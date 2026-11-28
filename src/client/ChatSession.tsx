@@ -27,6 +27,7 @@ import {
   approvalsByBot,
   archivePrompt,
   type BotActivity,
+  conversationBranch,
   type LastRead,
   listedBots,
   loadLastRead,
@@ -60,6 +61,7 @@ import {
 import {
   BotMark,
   botStatusLabel,
+  ChevronIcon,
   CloseIcon,
   MenuIcon,
   SpaceIcon,
@@ -203,6 +205,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [renamingCobot, setRenamingCobot] = useState<number>();
   const [confirmingArchive, setConfirmingArchive] = useState<number>();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => new Set<number>());
   // The space shown (COD-249): Chat, or one the agent's capabilities back. `?space=` links straight into one.
   const [chosenSpace, setChosenSpace] = useState<SpaceId>(() =>
     spaceFromSearch(window.location.search),
@@ -245,6 +248,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const topBots = [listed.main, ...listed.bots].filter(
     (bot): bot is ConversationSummary => bot !== undefined,
   );
+  const activeBranch =
+    activeConversationId === undefined
+      ? undefined
+      : conversationBranch(
+          new Map(session.conversations.map((summary) => [summary.id, summary])),
+          activeConversationId,
+        );
   const activity = activityByBot(session.conversations, activityGraph);
   const ownUnread = useUnread(
     sessionId,
@@ -514,11 +524,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     </a>
   );
 
-  const renderChildren = (id: number): ReactNode => {
+  const renderChildren = (id: number, hidden = false): ReactNode => {
     const children = listed.children.get(id);
     if (children === undefined) return null;
     return (
-      <ul className="bot-children">
+      <ul className="bot-children" id={`bot-children-${id}`} hidden={hidden}>
         {children.map((child) => (
           <li key={child.id}>
             {renderConversationLink(child)}
@@ -741,23 +751,43 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             </h2>
           </div>
           <div className="conversation-list" tabIndex={0}>
-            {listed.main === undefined && listed.bots.length === 0 ? (
+            {topBots.length === 0 ? (
               <p className="conversation-list-empty">No bots yet.</p>
             ) : (
               <ul>
-                {[listed.main, ...listed.bots].map((bot) =>
-                  bot === undefined ? null : (
+                {topBots.map((bot) => {
+                  const activeChild = activeConversationId !== bot.id && activeBranch?.has(bot.id);
+                  const expanded = activeChild || !collapsed.has(bot.id);
+                  return (
                     <li key={bot.id}>
-                      {renderConversationLink(bot)}
-                      {listed.children.has(bot.id) ? (
-                        <details className="bot-tree" open>
-                          <summary>Side chats and subagents</summary>
-                          {renderChildren(bot.id)}
-                        </details>
-                      ) : null}
+                      <div className="bot-row">
+                        {renderConversationLink(bot)}
+                        {listed.children.has(bot.id) ? (
+                          <button
+                            className="bot-expand"
+                            type="button"
+                            aria-expanded={expanded}
+                            aria-controls={`bot-children-${bot.id}`}
+                            aria-label={`${expanded ? "Hide" : "Show"} side chats for ${conversationLabel(bot)}`}
+                            aria-disabled={activeChild || undefined}
+                            onClick={() => {
+                              if (activeChild) return;
+                              setCollapsed((current) => {
+                                const next = new Set(current);
+                                if (next.has(bot.id)) next.delete(bot.id);
+                                else next.add(bot.id);
+                                return next;
+                              });
+                            }}
+                          >
+                            <ChevronIcon />
+                          </button>
+                        ) : null}
+                      </div>
+                      {renderChildren(bot.id, !expanded)}
                     </li>
-                  ),
-                )}
+                  );
+                })}
               </ul>
             )}
           </div>

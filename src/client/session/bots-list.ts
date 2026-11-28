@@ -37,8 +37,8 @@ function sidebarParent(summary: ConversationSummary | undefined): number | undef
   return summary?.owner?.conversationId ?? (summary?.kind === "cobot" ? summary.bot : undefined);
 }
 
-/** The row itself and each parent that should indicate its activity or unread entries. */
-function branchOf(
+/** The sidebar row itself and each of its ancestors. */
+export function conversationBranch(
   summaries: ReadonlyMap<number, ConversationSummary>,
   id: number,
 ): ReadonlySet<number> {
@@ -59,7 +59,7 @@ export function unreadByBot(
   const summaries = new Map(conversations.map((summary) => [summary.id, summary]));
   const result = new Set<number>();
   for (const id of unread) {
-    const branch = branchOf(summaries, id);
+    const branch = conversationBranch(summaries, id);
     if ([...branch].some((parent) => summaries.get(parent)?.archivedAt !== undefined)) continue;
     for (const parent of branch) result.add(parent);
   }
@@ -81,7 +81,9 @@ export function approvalsForBot(
   botId: number,
 ): readonly ApprovalSummary[] {
   const summaries = new Map(conversations.map((summary) => [summary.id, summary]));
-  return approvals.filter(({ conversationId }) => branchOf(summaries, conversationId).has(botId));
+  return approvals.filter(({ conversationId }) =>
+    conversationBranch(summaries, conversationId).has(botId),
+  );
 }
 
 /**
@@ -124,7 +126,7 @@ export function activityByBot(
   for (const task of Object.values(tasks)) {
     const state = taskActivity(task);
     if (state === undefined) continue;
-    for (const id of branchOf(summaries, conversationOf(task))) {
+    for (const id of conversationBranch(summaries, conversationOf(task))) {
       if (state === "running" || result.get(id) === undefined) result.set(id, state);
     }
   }
@@ -145,7 +147,7 @@ export function tasksOfBot(
   const conversationOf = (task: TaskGraphNode): number =>
     listedConversationOf(summaries, tasks, task);
   return Object.values(tasks)
-    .filter((task) => branchOf(summaries, conversationOf(task)).has(bot))
+    .filter((task) => conversationBranch(summaries, conversationOf(task)).has(bot))
     .sort((left, right) => left.id - right.id);
 }
 
