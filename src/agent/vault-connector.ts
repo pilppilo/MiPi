@@ -82,6 +82,7 @@ export interface VaultKeys {
 export interface AgentVault {
   open(keys: VaultKeys): Promise<void>;
   status(): VaultStatus;
+  secretName(id: string): string | undefined;
 }
 
 const bound = new WeakMap<Extension, AgentVault>();

@@ -21,6 +21,7 @@ import {
   defineDoc,
   defineExtension,
   defineSignal,
+  type ApprovalDescribeContext,
   type CallArguments,
   type ConversationId,
   type Extension,
@@ -129,11 +130,16 @@ export function approvalsExtension(tools: () => ReadonlyMap<string, ToolRegistra
 /** Where a `self` tool is after `awaitApproval`: go ahead, stop with this result, or park (return `park`). */
 export type ApprovalStep =
   | { readonly kind: "approved"; readonly note?: string }
-  | { readonly kind: "refused"; readonly result: ToolExecutionResult }
+  | {
+      readonly kind: "refused";
+      readonly reason: "denied" | "expired";
+      readonly result: ToolExecutionResult;
+    }
   | { readonly kind: "park"; readonly park: ToolPark };
 
-const refused = (text: string): ApprovalStep => ({
+const refused = (text: string, reason: "denied" | "expired" = "expired"): ApprovalStep => ({
   kind: "refused",
+  reason,
   result: { isError: true, output: [{ type: "text", text }] },
 });
 
@@ -159,7 +165,7 @@ export async function awaitApproval(
     case "signal": {
       const state = await api.readSignal(ApprovalSignal, key, context);
       if (state?.kind !== "value") return refused(EXPIRED_TEXT);
-      if (state.value.decision === "deny") return refused(deniedText(state.value.note));
+      if (state.value.decision === "deny") return refused(deniedText(state.value.note), "denied");
       return state.value.note === undefined
         ? { kind: "approved" }
         : { kind: "approved", note: state.value.note };
@@ -260,14 +266,21 @@ export async function describeApproval(
   ref: ApprovalRef,
   tools: ReadonlyMap<string, ToolRegistration>,
   context: Context,
+  describeContext?: ApprovalDescribeContext,
 ): Promise<PendingApproval | undefined> {
   const call = await callOf(harness, ref.taskId, context);
   if (call === undefined) return undefined;
-  const ask = tools.get(call.name)?.approval?.describe(call.arguments) ?? {
+  const policy = tools.get(call.name)?.approval;
+  const ask = policy?.describe(call.arguments, describeContext) ?? {
     summary: `Run ${call.name}`,
     reason: "This tool needs your approval.",
   };
-  return { ...ref, tool: call.name, arguments: call.arguments, ...ask };
+  return {
+    ...ref,
+    tool: call.name,
+    arguments: policy?.hideArguments === true ? {} : call.arguments,
+    ...ask,
+  };
 }
 
 export type ApprovalAnswer = {
@@ -506,6 +519,7 @@ export interface ApprovalWatchOptions {
   readonly report: (error: unknown) => void;
   /** The pending approvals as the owner is shown them, each time that list changes. */
   readonly onList?: (approvals: readonly PendingApproval[]) => void;
+  readonly describeContext?: ApprovalDescribeContext;
 }
 
 /** One pending approval for the web: what it asks, with its arguments as bounded JSON text. */
@@ -599,7 +613,13 @@ export class ApprovalWatch {
         const asked: PendingApproval[] = [];
         for (const ref of requested) {
           if (!live.has(ref.id) || this.#described.has(ref.id)) continue;
-          const approval = await describeApproval(harness, ref, tools, context);
+          const approval = await describeApproval(
+            harness,
+            ref,
+            tools,
+            context,
+            this.#options.describeContext,
+          );
           if (approval === undefined || !this.#tracker.pending.some(({ id }) => id === ref.id)) {
             continue;
           }

@@ -1,8 +1,9 @@
 import { obj, str } from "../../../agent/pi/schema.ts";
+import { MAX_TEXT } from "../../../agent/outbound.ts";
 
 /** The result is untrusted, so `remember` refuses in a run that called this tool. */
 export const WEB_FETCH_TOOL_NAME = "web_fetch";
-export const MAX_TEXT = 50_000;
+export { MAX_TEXT };
 export const MAX_URL_LENGTH = 2048;
 
 export const webFetchDefinition = {

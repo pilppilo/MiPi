@@ -740,6 +740,18 @@ export class Vault implements AgentVault {
     return id;
   }
 
+  /** The owner-facing name of a bot secret, for approval notices and cards. */
+  secretName(id: string): string | undefined {
+    if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return undefined;
+    const row = this.#sql
+      .exec<{ name: string | null }>(
+        `SELECT name FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'bot'`,
+        id,
+      )
+      .toArray()[0];
+    return row?.name ?? undefined;
+  }
+
   /** The bot secrets, metadata only. A row that doesn't read back is left out (and refused when used). */
   listBotSecrets(): BotSecretInfo[] {
     if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return [];
@@ -1241,10 +1253,11 @@ export async function askFacts(
   tx: Parameters<typeof runTouched>[0] & Tx,
   registry: Pick<RegistrySnapshot, "extension">,
   conversationId: ConversationId,
+  callId?: string,
 ): Promise<AskFacts> {
   const inputs = await connectorsOf(registry).origins.runInputs(tx, conversationId);
   return {
-    untrustedRun: await runTouched(tx, conversationId, untrustedToolNames(registry)),
+    untrustedRun: await runTouched(tx, conversationId, untrustedToolNames(registry), callId),
     nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
     automated: inputs.some(({ origin }) => origin.automated),
   };

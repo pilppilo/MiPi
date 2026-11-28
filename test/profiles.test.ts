@@ -173,6 +173,9 @@ describe("tool profiles", () => {
         "remember",
         "schedule",
         "search_history",
+        "secret_get",
+        "secret_request",
+        "vault_list",
         "web_fetch",
       ]);
 
@@ -302,6 +305,9 @@ describe("profile tools at startup", () => {
         "remember",
         "schedule",
         "search_history",
+        "secret_get",
+        "secret_request",
+        "vault_list",
         "web_fetch",
       ]);
       expect(agent.model).toEqual({ provider: "faux", modelId: "faux-2" });

@@ -94,7 +94,7 @@ describe("Pi seam contract", () => {
       "applyImmutable",
       "assertValidOp",
     ]);
-    expect(runtimeNames(schema)).toEqual(["int", "obj", "oneOf", "opt", "str"]);
+    expect(runtimeNames(schema)).toEqual(["int", "map", "obj", "oneOf", "opt", "str"]);
     expect(runtimeNames(ai)).toEqual(["isRetryableErrorText"]);
     expect(ai.isRetryableErrorText("429 Too Many Requests")).toBe(true);
     expect(ai.isRetryableErrorText("429 GoUsageLimitError")).toBe(false);
@@ -145,6 +145,7 @@ describe("Pi seam contract", () => {
           text: schema.str({ minLength: 1 }),
           times: schema.opt(schema.int({ minimum: 1, maximum: 3 })),
           mode: schema.oneOf(["plain", "loud"]),
+          headers: schema.opt(schema.map(schema.str())),
         }),
         replay: "safe",
         execute: async (args: { text: string; times?: number }, api, context) => {

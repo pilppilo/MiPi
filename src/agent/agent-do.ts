@@ -1136,6 +1136,7 @@ export class MipiAgent extends DurableObject<Env> {
         harness,
         delivery: composition.connectors.delivery,
         tools: composition.extensions.tools,
+        describeContext: { secretName: (id) => composition.vault?.secretName(id) },
         diag: this.#diag,
         watched: () => this.#connections().length > 0,
         origins: composition.connectors.origins,

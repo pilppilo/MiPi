@@ -18,6 +18,15 @@ const TOOLS: Readonly<Record<string, Named>> = {
   remember: { label: "Remember", summary: "Keep a fact or a preference for later" },
   forget: { label: "Forget", summary: "Drop something it was asked to remember" },
   web_fetch: { label: "Web pages", summary: "Open and read a web page" },
+  vault_list: { label: "Available secrets", summary: "See which vault secrets this bot may use" },
+  secret_get: {
+    label: "Read with a secret",
+    summary: "Read from a site allowed by a vault secret",
+  },
+  secret_request: {
+    label: "Send with a secret",
+    summary: "Send an approved request to a site allowed by a vault secret",
+  },
   create_bot: { label: "Make bots", summary: "Start a new bot with its own purpose" },
   bind_door: { label: "Connect channels", summary: "Point Telegram or the relay at a bot" },
   message_bot: { label: "Message bots", summary: "Hand work to another bot" },
