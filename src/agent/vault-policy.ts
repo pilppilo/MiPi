@@ -9,6 +9,7 @@ import {
   HTTP_METHODS,
   MAX_SECRET_LENGTH,
   MIN_SECRET_LENGTH,
+  PERSONAL_ONLY_CATEGORIES,
   type BotAccess,
   type HttpMethod,
   type SecretPolicy,
@@ -18,6 +19,7 @@ export {
   HTTP_METHODS,
   MAX_SECRET_LENGTH,
   MIN_SECRET_LENGTH,
+  PERSONAL_ONLY_CATEGORIES,
   type BotAccess,
   type HttpMethod,
   type SecretPolicy,
@@ -27,9 +29,6 @@ import { refusedUrl } from "./outbound.ts";
 
 /** Methods that only read: the ones `auto` may allow, and the only ones that follow a redirect. */
 export const READ_METHODS: readonly HttpMethod[] = ["GET", "HEAD"];
-
-/** Categories that are personal only, in code: there is no policy that lets the assistant use them. */
-export const PERSONAL_ONLY_CATEGORIES = ["payment", "login", "contact"] as const;
 
 /** A bot secret's category: lowercase letters, digits and dashes, never a personal-only one. */
 const CATEGORY = /^[a-z][a-z0-9-]{0,31}$/;

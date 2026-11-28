@@ -16,7 +16,7 @@ export type VaultKeyValue =
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 /** Bytes from standard base64; undefined when it isn't. */
-export function fromBase64(text: string): Uint8Array | undefined {
+export function fromBase64(text: string): Uint8Array<ArrayBuffer> | undefined {
   if (!BASE64.test(text) || text.length % 4 !== 0) return undefined;
   let binary: string;
   try {

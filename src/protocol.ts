@@ -390,6 +390,7 @@ export interface DiagSnapshot {
 
 export {
   BOT_ACCESS,
+  PERSONAL_CATEGORIES,
   HTTP_METHODS,
   MIN_SECRET_LENGTH,
   MAX_SECRET_LENGTH,
@@ -404,6 +405,13 @@ export type {
   BotSecretPatch,
   HttpMethod,
   NewBotSecret,
+  NewPersonalItem,
+  PersonalCategory,
+  PersonalItem,
+  PersonalItemWrite,
+  PersonalKeyPatch,
+  PersonalKeys,
+  PersonalStatus,
   SecretAuditQuery,
   SecretPolicy,
   VaultAudit,

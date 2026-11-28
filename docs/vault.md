@@ -36,4 +36,20 @@ MiPi checks the current policy again after approval.
 
 Each card shows its latest audit time, or **Never used**. Choose **View audit** to see the calling bot, tool, HTTP method, destination, decision and status or reason. The audit lists newest entries first and omits URL query strings.
 
-Personal vault items are planned separately.
+## Keep personal items
+
+Open **Vault → Personal** for logins, payment cards, contacts and notes. Choose a passphrase of at least 12 characters and confirm it.
+Copy the recovery key somewhere safe before finishing setup. The browser shows it once.
+
+Use your passphrase to unlock on any device signed in to MiPi. **Use recovery key** lets you set a new passphrase
+if you forget the old one. You can also change the passphrase while unlocked. Both flows keep your existing items.
+If you lose both the passphrase and the recovery key, your items cannot be recovered, even from a backup.
+
+Your browser encrypts names, hints and fields before saving. The server syncs encrypted items, their categories
+and timestamps. Personal items are never available to MiPi's tools. You can search your items while the vault is
+unlocked, reveal or copy sensitive fields, and lock it at any time. The vault also locks after 15 minutes of
+inactivity or when you leave the page.
+
+MiPi serves the JavaScript that opens the vault. A compromised Worker could serve altered code that captures a
+passphrase or vault contents. The page's Content Security Policy limits injected scripts. Subresource Integrity
+cannot protect against a Worker that controls both the page and its integrity hashes.

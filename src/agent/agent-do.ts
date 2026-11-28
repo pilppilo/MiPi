@@ -57,6 +57,10 @@ import { checkStoredData } from "./guard.ts";
 import type {
   BotSecretPatch,
   NewBotSecret,
+  NewPersonalItem,
+  PersonalItemWrite,
+  PersonalKeyPatch,
+  PersonalKeys,
   SecretAuditQuery,
   VaultAudit,
   VaultItem,
@@ -704,6 +708,37 @@ export class MipiAgent extends DurableObject<Env> {
         ? { ok: false, kind: "missing", reason: "No such bot secret" }
         : { ok: true, data: { rows } };
     });
+  }
+
+  vaultPersonalStatus() {
+    return this.#withVault(async (vault) => ({ ok: true, data: vault.personalStatus() }));
+  }
+
+  vaultSetupPersonal(keys: PersonalKeys) {
+    return this.#withVault(async (vault) => vault.setupPersonalKeys(keys));
+  }
+
+  vaultUpdatePersonalKeys(patch: PersonalKeyPatch) {
+    return this.#withVault(async (vault) => vault.updatePersonalKeys(patch));
+  }
+
+  vaultListPersonal() {
+    return this.#withVault(async (vault) => ({
+      ok: true,
+      data: { items: vault.listPersonalItems() },
+    }));
+  }
+
+  vaultCreatePersonal(input: NewPersonalItem) {
+    return this.#withVault(async (vault) => vault.createPersonalItem(input));
+  }
+
+  vaultUpdatePersonal(id: string, input: PersonalItemWrite) {
+    return this.#withVault(async (vault) => vault.updatePersonalItem(id, input));
+  }
+
+  vaultDeletePersonal(id: string) {
+    return this.#withVault(async (vault) => vault.removePersonalItem(id));
   }
 
   /** The vault's status; before it opened (refused, maintenance), what is stored, read without writing. */

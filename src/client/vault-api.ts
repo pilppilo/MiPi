@@ -1,6 +1,12 @@
 import type {
   BotSecretPatch,
   NewBotSecret,
+  NewPersonalItem,
+  PersonalItem,
+  PersonalItemWrite,
+  PersonalKeyPatch,
+  PersonalKeys,
+  PersonalStatus,
   VaultAudit,
   VaultItem,
   VaultList,
@@ -17,7 +23,7 @@ async function request<T>(
     signal,
   }: {
     method?: string;
-    body?: BotSecretPatch;
+    body?: BotSecretPatch | NewPersonalItem | PersonalItemWrite | PersonalKeyPatch | PersonalKeys;
     signal?: AbortSignal | undefined;
   } = {},
 ): Promise<T> {
@@ -47,6 +53,25 @@ async function request<T>(
   }
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
+
+const PERSONAL = "/api/vault/personal";
+const PERSONAL_ITEMS = PERSONAL + "/items";
+const personalPath = (id: string) => `${PERSONAL_ITEMS}/${encodeURIComponent(id)}`;
+
+export const personalVaultApi = {
+  status: (signal?: AbortSignal) => request<PersonalStatus>(PERSONAL + "/status", { signal }),
+  setup: (body: PersonalKeys, signal: AbortSignal) =>
+    request<PersonalStatus>(PERSONAL + "/setup", { method: "POST", body, signal }),
+  changeKeys: (body: PersonalKeyPatch, signal: AbortSignal) =>
+    request<PersonalStatus>(PERSONAL + "/keys", { method: "PUT", body, signal }),
+  list: (signal: AbortSignal) => request<{ items: PersonalItem[] }>(PERSONAL_ITEMS, { signal }),
+  create: (body: NewPersonalItem, signal: AbortSignal) =>
+    request<{ item: PersonalItem }>(PERSONAL_ITEMS, { method: "POST", body, signal }),
+  update: (id: string, body: PersonalItemWrite, signal: AbortSignal) =>
+    request<{ item: PersonalItem }>(personalPath(id), { method: "PATCH", body, signal }),
+  remove: (id: string, signal: AbortSignal) =>
+    request<void>(personalPath(id), { method: "DELETE", signal }),
+};
 
 export const vaultApi = {
   list: (signal?: AbortSignal) => request<VaultList>(ITEMS, { signal }),
