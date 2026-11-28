@@ -13,10 +13,10 @@ If Vault is locked, its banner shows the reason. You can still edit metadata or 
 
 ## Add or change a bot secret
 
-1. Choose **Add secret** and enter a category such as `token`, a name, an optional hint and the secret value. MiPi values must have at least eight characters.
-2. Choose **No bot access**, **Ask for approval** or **Allow eligible reads**. Select each bot that should be allowed to use the secret. Archived grants stay visible so you can revoke them. An empty list grants access to no bots.
-3. Enter exact HTTPS hostnames. Leave the port blank for 443. Choose the HTTP methods and optionally enter path prefixes such as `/projects`. A prefix matches complete path segments.
-4. Enter the header name and a template with one `{}` placeholder. For bearer tokens, use `Authorization` and `Bearer {}`. Add an expiry if the grant should end at a specific time, then save.
+1. Choose **Add secret**. Pick a service preset for GitHub, Linear or Cloudflare, or use **Generic** and set the type and allowed hosts yourself.
+2. Give the secret a name and enter its value. MiPi values must have at least eight characters. **Bearer token** uses the Authorization header with the Bearer prefix. **API key header** sends the value in the header you name.
+3. Choose **No bot access**, **Ask for approval** or **Allow eligible reads**, and select the bots that may use the secret. Archived grants stay visible so you can revoke them. An empty list grants access to no bots.
+4. Open **Advanced** to allow other HTTP methods, limit requests by path, set a port, add a hint or set an expiry. By default, the policy allows GET on port 443. A path prefix such as `/projects` matches complete path segments. **Custom header** opens Advanced so you can enter a header name and a template with one `{}` placeholder.
 
 Use **Edit → Replace value** to rotate a stored token. The input opens blank. The secret keeps its ID and audit trail. **Delete** removes the secret and keeps its audit on the server.
 

@@ -8,17 +8,26 @@ import {
   type BotSecretInfo,
   type BotSecretPatch,
   type ConversationSummary,
+  type HttpMethod,
   type NewBotSecret,
   type SecretPolicy,
   type VaultProviderInfo,
 } from "../protocol.ts";
+import {
+  hasAdvancedPolicy,
+  HEADER_NAME,
+  inferSecretType,
+  SECRET_AUTH_TYPES,
+  SECRET_AUTH_TYPES_LIST,
+  SECRET_PRESETS,
+} from "./vault-presets.ts";
 
 const DEFAULT_POLICY: SecretPolicy = {
   botAccess: "none",
   bots: [],
   hosts: [],
   methods: ["GET"],
-  inject: { header: "Authorization", template: "Bearer {}" },
+  inject: SECRET_AUTH_TYPES.bearer.inject,
 };
 
 export const accessLabel: Record<BotAccess, string> = {
@@ -66,6 +75,16 @@ export function VaultSecretForm({
   readonly close: () => void;
 }) {
   const policy = item?.policy ?? DEFAULT_POLICY;
+  const [preset, setPreset] = useState("generic");
+  const [type, setType] = useState(item === undefined ? "bearer" : inferSecretType(item));
+  const [category, setCategory] = useState(item?.category ?? SECRET_AUTH_TYPES.bearer.category);
+  const [inject, setInject] = useState(policy.inject);
+  const [hosts, setHosts] = useState(policy.hosts.join("\n"));
+  const [methods, setMethods] = useState(policy.methods);
+  const [paths, setPaths] = useState(policy.paths?.join("\n") ?? "");
+  const [port, setPort] = useState(policy.port?.toString() ?? "");
+  const [expiry, setExpiry] = useState(localDateTime(policy.expiresAt));
+  const [advancedOpen, setAdvancedOpen] = useState(item !== undefined && hasAdvancedPolicy(item));
   const [replace, setReplace] = useState(false);
   const [provider, setProvider] = useState(item?.provider ?? providers[0]?.id ?? "mipi");
   const [busy, setBusy] = useState(false);
@@ -77,6 +96,32 @@ export function VaultSecretForm({
       (kind === "main" || kind === "bot") && (archivedAt === undefined || policy.bots.includes(id)),
   );
   const missingBots = policy.bots.filter((id) => !eligible.some((bot) => bot.id === id));
+
+  const editRawHeader = (next: SecretPolicy["inject"]): void => {
+    setInject(next);
+    if (next.header === inject.header && next.template === inject.template) return;
+    setType("custom");
+    if (item === undefined) setCategory(SECRET_AUTH_TYPES.custom.category);
+  };
+
+  const setMethod = (method: HttpMethod, checked: boolean): void => {
+    setMethods((current) =>
+      HTTP_METHODS.filter((candidate) =>
+        candidate === method ? checked : current.includes(candidate),
+      ),
+    );
+  };
+
+  const pathPrefixes = lines(paths);
+  const advancedSummary = [
+    methods.length === 1 ? methods[0] + " only" : methods.join(", ") || "No methods",
+    inject.header + ": " + inject.template,
+    port === "" ? undefined : "Port " + port,
+    pathPrefixes.length === 0 ? undefined : "Paths " + pathPrefixes.join(", "),
+    expiry === "" ? undefined : "Expires " + expiry.replace("T", " "),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const save = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -91,20 +136,28 @@ export function VaultSecretForm({
       return;
     }
     const botAccess = BOT_ACCESS.find((access) => access === field("botAccess")) ?? "none";
-    const methods = HTTP_METHODS.filter((method) => form.getAll("methods").includes(method));
-    const hosts = lines(field("hosts"));
-    if (hosts.length === 0 || methods.length === 0) {
+    const allowedHosts = lines(hosts);
+    if (methods.length === 0) setAdvancedOpen(true);
+    if (allowedHosts.length === 0 || methods.length === 0) {
       setError("Enter at least one host and select at least one method.");
       return;
     }
-    const template = field("template");
-    if (template.split("{}").length !== 2) {
+    const header = inject.header.trim();
+    if (!HEADER_NAME.test(header)) {
+      if (type !== "api-key") setAdvancedOpen(true);
+      setError("Enter a valid header name.");
+      return;
+    }
+    if (inject.template.split("{}").length !== 2) {
+      setAdvancedOpen(true);
       setError("Use {} exactly once in the header template.");
       return;
     }
-    const port = field("port");
-    const paths = lines(field("paths"));
-    const expiry = field("expiresAt");
+    if (pathPrefixes.some((path) => !path.startsWith("/"))) {
+      setAdvancedOpen(true);
+      setError("Start each path prefix with /.");
+      return;
+    }
     const expiresAt =
       expiry === localDateTime(policy.expiresAt)
         ? policy.expiresAt
@@ -112,21 +165,22 @@ export function VaultSecretForm({
           ? undefined
           : new Date(expiry).getTime();
     if (expiresAt !== undefined && !Number.isFinite(expiresAt)) {
+      setAdvancedOpen(true);
       setError("Enter a valid expiry.");
       return;
     }
     const change = {
-      category: field("category").trim(),
+      category,
       name: field("name").trim(),
       hint: field("hint").trim() || null,
       policy: {
         botAccess,
         bots: form.getAll("bots").map(Number),
-        hosts,
+        hosts: allowedHosts,
         methods,
-        inject: { header: field("header").trim(), template },
+        inject: { header, template: inject.template },
         ...(port === "" ? {} : { port: Number(port) }),
-        ...(paths.length === 0 ? {} : { paths }),
+        ...(pathPrefixes.length === 0 ? {} : { paths: pathPrefixes }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
       },
     };
@@ -150,26 +204,74 @@ export function VaultSecretForm({
       onSubmit={save}
     >
       <h3>{item === undefined ? "Add bot secret" : `Edit ${item.name}`}</h3>
+      <p className="vault-muted">
+        Bot secrets are API keys and tokens attached to HTTPS request headers. Store website logins
+        and cards in Personal.
+      </p>
       <fieldset className="vault-fields" disabled={busy}>
-        <div className="vault-field-grid">
+        {item === undefined ? (
           <label>
-            Name
-            <input name="name" defaultValue={item?.name} maxLength={80} required />
+            Preset
+            <select
+              value={preset}
+              onChange={(event) => {
+                const selected = SECRET_PRESETS.find(({ id }) => id === event.currentTarget.value);
+                if (selected === undefined) return;
+                setPreset(selected.id);
+                if (selected.id === "generic") return;
+                setType(selected.type);
+                setCategory(SECRET_AUTH_TYPES[selected.type].category);
+                setHosts(selected.host);
+                setInject(selected.inject);
+              }}
+            >
+              {SECRET_PRESETS.map(({ id, label }) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
           </label>
+        ) : null}
+        <label>
+          Type
+          <select
+            value={type}
+            onChange={(event) => {
+              const selected = SECRET_AUTH_TYPES_LIST.find(
+                (key) => key === event.currentTarget.value,
+              );
+              if (selected === undefined) return;
+              setType(selected);
+              setCategory(
+                selected === "custom" && item !== undefined
+                  ? item.category
+                  : SECRET_AUTH_TYPES[selected].category,
+              );
+              if (selected === "custom") setAdvancedOpen(true);
+              else setInject(SECRET_AUTH_TYPES[selected].inject);
+            }}
+          >
+            {SECRET_AUTH_TYPES_LIST.map((key) => (
+              <option key={key} value={key}>
+                {SECRET_AUTH_TYPES[key].label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {type === "api-key" ? (
           <label>
-            Category
+            Header name
             <input
-              name="category"
-              defaultValue={item?.category ?? "token"}
-              pattern="[a-z][a-z0-9\x2d]{0,31}"
-              maxLength={32}
+              value={inject.header}
+              onChange={(event) => setInject({ ...inject, header: event.currentTarget.value })}
               required
             />
           </label>
-        </div>
+        ) : null}
         <label>
-          Hint <span className="vault-muted">(optional)</span>
-          <input name="hint" defaultValue={item?.hint} maxLength={120} />
+          Name
+          <input name="name" defaultValue={item?.name} maxLength={80} required />
         </label>
         {item === undefined ? null : (
           <label className="vault-check">
@@ -223,6 +325,16 @@ export function VaultSecretForm({
           </>
         ) : null}
         <label>
+          Allowed hosts <span className="vault-muted">(comma or line separated)</span>
+          <textarea
+            name="hosts"
+            rows={2}
+            value={hosts}
+            onChange={(event) => setHosts(event.currentTarget.value)}
+            required
+          />
+        </label>
+        <label>
           Bot access
           <select name="botAccess" defaultValue={policy.botAccess}>
             {BOT_ACCESS.map((access) => (
@@ -255,60 +367,97 @@ export function VaultSecretForm({
             </label>
           ))}
         </fieldset>
-        <div className="vault-field-grid">
-          <label>
-            Hosts <span className="vault-muted">(comma or line separated)</span>
-            <textarea name="hosts" rows={2} defaultValue={policy.hosts.join("\n")} required />
-          </label>
-          <label>
-            Port <span className="vault-muted">(optional)</span>
-            <input
-              name="port"
-              type="number"
-              min={1}
-              max={65535}
-              placeholder="443"
-              defaultValue={policy.port}
-            />
-          </label>
-        </div>
-        <fieldset className="vault-choices">
-          <legend>HTTP methods</legend>
-          {HTTP_METHODS.map((method) => (
-            <label key={method} className="vault-check">
-              <input
-                type="checkbox"
-                name="methods"
-                value={method}
-                defaultChecked={policy.methods.includes(method)}
+        <details
+          className="vault-advanced"
+          open={advancedOpen}
+          onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+          onInvalid={(event) => {
+            event.currentTarget.open = true;
+            setAdvancedOpen(true);
+          }}
+        >
+          <summary>
+            Advanced <span className="vault-muted">· {advancedSummary}</span>
+          </summary>
+          <div className="vault-fields">
+            <fieldset className="vault-choices">
+              <legend>HTTP methods</legend>
+              {HTTP_METHODS.map((method) => (
+                <label key={method} className="vault-check">
+                  <input
+                    type="checkbox"
+                    name="methods"
+                    value={method}
+                    checked={methods.includes(method)}
+                    onChange={(event) => setMethod(method, event.currentTarget.checked)}
+                  />
+                  {method}
+                </label>
+              ))}
+            </fieldset>
+            <div className="vault-field-grid">
+              <label>
+                Header
+                <input
+                  name="header"
+                  value={inject.header}
+                  onChange={(event) =>
+                    editRawHeader({ ...inject, header: event.currentTarget.value })
+                  }
+                  required
+                />
+              </label>
+              <label>
+                Header template
+                <input
+                  name="template"
+                  value={inject.template}
+                  onChange={(event) =>
+                    editRawHeader({ ...inject, template: event.currentTarget.value })
+                  }
+                  required
+                />
+              </label>
+            </div>
+            <label>
+              Path prefixes <span className="vault-muted">(optional, comma or line separated)</span>
+              <textarea
+                name="paths"
+                rows={2}
+                value={paths}
+                onChange={(event) => setPaths(event.currentTarget.value)}
               />
-              {method}
             </label>
-          ))}
-        </fieldset>
-        <label>
-          Path prefixes <span className="vault-muted">(optional, comma or line separated)</span>
-          <textarea name="paths" rows={2} defaultValue={policy.paths?.join("\n")} />
-        </label>
-        <div className="vault-field-grid">
-          <label>
-            Header
-            <input name="header" defaultValue={policy.inject.header} required />
-          </label>
-          <label>
-            Header template
-            <input name="template" defaultValue={policy.inject.template} required />
-          </label>
-        </div>
-        <label>
-          Expires <span className="vault-muted">(optional, local time)</span>
-          <input
-            name="expiresAt"
-            type="datetime-local"
-            step="0.001"
-            defaultValue={localDateTime(policy.expiresAt)}
-          />
-        </label>
+            <div className="vault-field-grid">
+              <label>
+                Port <span className="vault-muted">(optional)</span>
+                <input
+                  name="port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  placeholder="443"
+                  value={port}
+                  onChange={(event) => setPort(event.currentTarget.value)}
+                />
+              </label>
+              <label>
+                Expires <span className="vault-muted">(optional, local time)</span>
+                <input
+                  name="expiresAt"
+                  type="datetime-local"
+                  step="0.001"
+                  value={expiry}
+                  onChange={(event) => setExpiry(event.currentTarget.value)}
+                />
+              </label>
+            </div>
+            <label>
+              Hint <span className="vault-muted">(optional)</span>
+              <input name="hint" defaultValue={item?.hint} maxLength={120} />
+            </label>
+          </div>
+        </details>
       </fieldset>
       {error === undefined ? null : (
         <p className="vault-error" role="alert">

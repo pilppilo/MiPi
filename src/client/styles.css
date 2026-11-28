@@ -2691,6 +2691,28 @@ ul.diagnostics {
   font-weight: 400;
 }
 
+.vault-advanced {
+  min-inline-size: 0;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.vault-advanced summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.vault-advanced summary .vault-muted {
+  font-weight: 400;
+}
+
+.vault-advanced > .vault-fields {
+  margin-block-start: 0.75rem;
+}
+
 .vault-key input,
 .vault-audit-target {
   font-family: var(--mono);
