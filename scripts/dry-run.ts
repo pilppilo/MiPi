@@ -22,6 +22,7 @@ for (const lane of LANES) {
   else env.CLOUDFLARE_ENV = lane.env;
   console.log(`\n== ${lane.name}: build and dry-run deploy`);
   run(["build"], env);
+  execFileSync(process.execPath, ["scripts/check-spa-csp.ts"], { stdio: "inherit", env });
   run(
     ["exec", "wrangler", "deploy", "--dry-run", "--outdir", `.wrangler/dry-run/${lane.name}`],
     env,
