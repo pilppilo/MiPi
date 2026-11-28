@@ -113,9 +113,12 @@ describe("Pi seam contract", () => {
 
       const faux = fauxProvider();
       faux.setResponses([
-        fauxAssistantMessage([fauxToolCall("echo", { text: "hi", times: 2, mode: "plain" })], {
-          stopReason: "toolUse",
-        }),
+        fauxAssistantMessage(
+          [fauxToolCall("echo", { text: "hi", times: 2, mode: "plain", headers: { x: "1" } })],
+          {
+            stopReason: "toolUse",
+          },
+        ),
         fauxAssistantMessage([fauxText("Echoed.")]),
         fauxAssistantMessage([fauxText("Admitted in a commit.")]),
       ]);
