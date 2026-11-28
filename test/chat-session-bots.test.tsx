@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { ChatSession } from "../src/client/ChatSession.tsx";
+import { SettingsIcon } from "../src/client/marks.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
 
 /** Which conversation the mocked session has open. */
@@ -96,8 +97,13 @@ it("lists the main bot by its own name first, then purpose bots with their dots,
     // New cobot is in the open bot's details, not under every bot in the list (COD-244).
     expect(html.match(/>New cobot<\/button>/g)).toHaveLength(1);
     expect(html).toMatch(/class="bot-profile-panel">.*>New cobot<\/button>/);
+    expect(html).not.toContain("Side chats and subagents");
     expect(html).toMatch(
-      /Groceries.*<details[^>]*>.*<ul class="bot-children">.*Dinner.*<ul class="bot-children">.*Subagent \(id: 8, owner: 7\)/,
+      /<div class="bot-row">.*Groceries.*<button class="bot-expand" type="button" aria-expanded="true" aria-controls="bot-children-6" aria-label="Hide side chats for Groceries"/,
+    );
+    expect(html.match(/class="bot-expand"/g)).toHaveLength(1);
+    expect(html).toMatch(
+      /<ul class="bot-children" id="bot-children-6">.*Dinner.*<ul class="bot-children" id="bot-children-7">.*Subagent \(id: 8, owner: 7\)/,
     );
     expect(html).not.toContain("Subagent (id: 10");
     // The archived chat from before bots isn't listed.
@@ -141,6 +147,12 @@ it("puts the cobot approval above the composer and marks it and its parent", () 
     const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
     expect(html.match(/aria-label="Needs your approval"/g)).toHaveLength(2);
     expect(html).toMatch(
+      /aria-expanded="true" aria-controls="bot-children-6" aria-label="Hide side chats for Groceries" aria-disabled="true"/,
+    );
+    expect(html).toMatch(
+      /<ul class="bot-children" id="bot-children-6">.*aria-current="page".*Dinner/,
+    );
+    expect(html).toMatch(
       /<\/section><ol class="approval-cards approval-cards--chat".*?Save my dinner preference.*?<\/ol><form class="prompt-bar"/,
     );
     expect(html).not.toContain("drawer-approval-dot");
@@ -149,4 +161,11 @@ it("puts the cobot approval above the composer and marks it and its parent", () 
     open.waiting = false;
     vi.unstubAllGlobals();
   }
+});
+
+it("draws Settings as a gear with a hub and a continuous toothed outline", () => {
+  const html = renderToStaticMarkup(<SettingsIcon />);
+  expect(html).toContain('viewBox="0 0 24 24"');
+  expect(html).toContain('<circle cx="12" cy="12" r="3"');
+  expect(html).toMatch(/<path d="M10[.]3 2[.]5h3[.]4.*z"/);
 });

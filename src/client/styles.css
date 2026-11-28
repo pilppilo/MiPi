@@ -455,25 +455,73 @@ textarea {
   display: none;
 }
 
-.bot-tree {
-  margin-inline-start: 2.875rem;
-  font-size: 0.8125rem;
+.bot-row {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
 }
 
-.bot-tree summary {
-  min-block-size: 2rem;
-  padding-block: 0.25rem;
+.bot-row .bot-link {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.bot-expand {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 2.25rem;
+  padding: 0;
+  border-radius: 0.625rem;
+  background: transparent;
   color: var(--muted);
-  cursor: pointer;
+}
+
+.bot-expand[aria-disabled="true"] {
+  cursor: default;
+}
+
+.bot-expand > svg {
+  transition: transform 0.15s var(--ease);
+}
+
+.bot-expand[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
 }
 
 .conversation-list .bot-children {
   gap: 0;
-  margin-inline-start: -0.5rem;
+  margin-inline-start: 1.4375rem;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 1px solid var(--line);
+}
+
+.conversation-list .bot-children[hidden] {
+  display: none;
 }
 
 .bot-children .bot-link {
-  min-block-size: 2.5rem;
+  min-block-size: 2.25rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: 0.625rem;
+  color: var(--muted);
+  transition:
+    background 0.2s ease,
+    color 0.2s ease;
+}
+
+.bot-children .bot-link:hover,
+.bot-children .bot-link[aria-current="page"] {
+  color: var(--ink);
+}
+
+.bot-children .bot-name {
+  font-size: 0.875rem;
+  font-weight: 450;
+}
+
+.bot-children .bot-link[aria-current="page"] .bot-name {
+  font-weight: 500;
 }
 
 .bot-mark {
@@ -995,7 +1043,6 @@ textarea {
 @media (pointer: coarse), (width < 44rem) {
   button:not(.text-button, .send-button, .drawer-scrim),
   select,
-  .bot-tree summary,
   .settings-sections button {
     min-block-size: var(--touch);
   }
@@ -1003,11 +1050,20 @@ textarea {
   .text-button {
     min-block-size: var(--touch);
   }
+
+  .bot-expand {
+    inline-size: var(--touch);
+  }
+
+  .bot-children .bot-link {
+    min-block-size: 2.5rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .session-main,
   .session-sidebar,
+  .bot-expand > svg,
   button {
     transition: none;
   }
