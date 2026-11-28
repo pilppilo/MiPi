@@ -37,7 +37,16 @@ function decode(value: string, length?: number): Uint8Array<ArrayBuffer> {
 }
 
 async function derivePassphraseKey(subtle: SubtleCrypto, passphrase: string, params: PersonalKdf) {
-  if (params.kdf !== "pbkdf2") throw new Error("This browser vault cannot open that key format.");
+  switch (params.kdf) {
+    case "pbkdf2":
+      break;
+    case "argon2id":
+      throw new Error("This browser vault cannot open that key format.");
+    default: {
+      const _: never = params;
+      throw new Error("Unknown personal vault key format.");
+    }
+  }
   if (
     !Number.isSafeInteger(params.iterations) ||
     params.iterations < PERSONAL_PBKDF2_ITERATIONS ||

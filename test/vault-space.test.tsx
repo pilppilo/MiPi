@@ -4,6 +4,7 @@ import type { BotSecretInfo, ConversationSummary } from "../src/protocol.ts";
 import { makeLaneKey, VaultSpace } from "../src/client/VaultSpace.tsx";
 import { VaultSecretForm } from "../src/client/VaultSecretForm.tsx";
 import {
+  PassphraseForm,
   PersonalRecoveryKey,
   PersonalUnlockForm,
   PersonalVault,
@@ -59,6 +60,7 @@ describe("Personal Vault", () => {
     expect(locked).toContain("Personal vault locked");
     expect(locked).toContain("2 login · 1 payment · 0 contact · 4 note");
     expect(locked).toContain("Use recovery key");
+    expect(locked).not.toContain("minLength");
     expect(locked).not.toContain("Search personal items");
     const recovery = renderToStaticMarkup(<PersonalUnlockForm {...args} recovery />);
     expect(recovery).toContain('type="password"');
@@ -76,7 +78,22 @@ describe("Personal Vault", () => {
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Finish setup/);
   });
 
+  it("requires a longer new passphrase and disables cancel while saving", () => {
+    const html = renderToStaticMarkup(
+      <PassphraseForm
+        title="Change passphrase"
+        submit="Save passphrase"
+        busy
+        save={() => {}}
+        cancel={() => {}}
+      />,
+    );
+    expect(html.match(/minLength="12"/gi)).toHaveLength(2);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Cancel/);
+  });
+
   it("shows decrypted search headers while keeping item fields out of the list", async () => {
+    const passwordSentinel = "vault-test-only-password-sentinel";
     const vaultKey = await crypto.subtle.importKey("raw", new Uint8Array(32), "AES-GCM", false, [
       "encrypt",
     ]);
@@ -99,10 +116,11 @@ describe("Personal Vault", () => {
             data: {
               name: "Work login",
               hint: "Work",
-              fields: { password: "only-visible-after-reveal" },
+              fields: { password: passwordSentinel },
             },
           },
         ]}
+        passphraseBusy={false}
         passphraseForm={() => null}
         countChanged={() => {}}
       />,
@@ -110,7 +128,7 @@ describe("Personal Vault", () => {
     expect(html).toContain("Work login");
     expect(html).toContain("Search personal items");
     expect(html).toContain("Change passphrase");
-    expect(html).not.toContain("only-visible-after-reveal");
+    expect(html).not.toContain(passwordSentinel);
   });
 });
 

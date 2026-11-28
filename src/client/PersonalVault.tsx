@@ -13,6 +13,7 @@ import { personalVaultApi } from "./vault-api.ts";
 import { CopyPersonalValue, UnlockedPersonalVault } from "./PersonalVaultItems.tsx";
 
 const PERSONAL_IDLE_MS = 15 * 60 * 1000;
+const MIN_PASSPHRASE_LENGTH = 12;
 
 type Setup = Awaited<ReturnType<typeof setupPersonalVault>>;
 export type OpenPersonalItem = { readonly row: PersonalItem; readonly data: PersonalPayload };
@@ -30,7 +31,7 @@ const errorText = (failure: unknown) =>
     ? failure.message
     : "The key could not open the personal vault.";
 
-function PassphraseForm({
+export function PassphraseForm({
   title,
   submit,
   busy,
@@ -49,6 +50,10 @@ function PassphraseForm({
     const form = event.currentTarget;
     const values = new FormData(form);
     const phrase = String(values.get("passphrase") ?? "");
+    if (phrase.trim().length < MIN_PASSPHRASE_LENGTH) {
+      setError("Use at least 12 characters, excluding spaces at the start or end.");
+      return;
+    }
     if (phrase !== values.get("confirm")) {
       setError("The passphrases do not match.");
       return;
@@ -60,6 +65,7 @@ function PassphraseForm({
   return (
     <form className="vault-card vault-form" method="post" onSubmit={onSubmit}>
       <h3>{title}</h3>
+      <p>Use at least 12 characters.</p>
       <fieldset className="vault-fields" disabled={busy}>
         <label>
           New passphrase
@@ -68,6 +74,7 @@ function PassphraseForm({
             name="passphrase"
             autoComplete="new-password"
             required
+            minLength={MIN_PASSPHRASE_LENGTH}
             maxLength={1024}
           />
         </label>
@@ -78,6 +85,7 @@ function PassphraseForm({
             name="confirm"
             autoComplete="new-password"
             required
+            minLength={MIN_PASSPHRASE_LENGTH}
             maxLength={1024}
           />
         </label>
@@ -92,7 +100,7 @@ function PassphraseForm({
           {submit}
         </button>
         {cancel === undefined ? null : (
-          <button className="pill-button" type="button" onClick={cancel}>
+          <button className="pill-button" type="button" onClick={cancel} disabled={busy}>
             Cancel
           </button>
         )}
@@ -189,6 +197,7 @@ export function PersonalVault() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
+  const [passphraseUpdated, setPassphraseUpdated] = useState(false);
   const operation = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
@@ -211,6 +220,7 @@ export function PersonalVault() {
     operation.current?.abort();
     operation.current = undefined;
     setView(LOCKED);
+    setPassphraseUpdated(false);
     setBusy(false);
     setError(undefined);
   };
@@ -256,6 +266,7 @@ export function PersonalVault() {
     const controller = new AbortController();
     operation.current = controller;
     setError(undefined);
+    setPassphraseUpdated(false);
     setBusy(true);
     try {
       await work(controller.signal);
@@ -334,7 +345,10 @@ export function PersonalVault() {
       if (signal.aborted) return;
       setStatus(result);
       if (onSaved === undefined) await openItems(key, signal);
-      else onSaved();
+      else {
+        setPassphraseUpdated(true);
+        onSaved();
+      }
     });
 
   return (
@@ -352,6 +366,7 @@ export function PersonalVault() {
           {error}
         </p>
       )}
+      {passphraseUpdated ? <p role="status">Passphrase updated.</p> : null}
       {status === undefined ? (
         error === undefined ? (
           <p role="status">Loading personal vault…</p>
@@ -394,6 +409,7 @@ export function PersonalVault() {
           keyVersion={status.keys.passphrase.keyVersion}
           initialItems={view.items}
           unreadable={view.unreadable}
+          passphraseBusy={busy}
           passphraseForm={(close) => (
             <PassphraseForm
               title="Change passphrase"

@@ -82,11 +82,16 @@ function ItemForm({
   readonly close: () => void;
 }) {
   const [category, setCategory] = useState<PersonalCategory>(item?.row.category ?? "login");
+  const [nameError, setNameError] = useState(false);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const name = String(form.get("name") ?? "").trim();
-    if (name === "") return;
+    if (name === "") {
+      setNameError(true);
+      return;
+    }
+    setNameError(false);
     const hint = String(form.get("hint") ?? "").trim();
     const fields = Object.fromEntries(
       FIELDS[category].map((field) => [field.name, String(form.get(field.name) ?? "")]),
@@ -115,12 +120,24 @@ function ItemForm({
         ) : null}
         <label>
           Name
-          <input name="name" required maxLength={160} defaultValue={item?.data.name} />
+          <input
+            name="name"
+            required
+            maxLength={160}
+            defaultValue={item?.data.name}
+            aria-invalid={nameError}
+            onChange={() => setNameError(false)}
+          />
         </label>
         <label>
           Hint
           <input name="hint" maxLength={400} defaultValue={item?.data.hint} />
         </label>
+        {nameError ? (
+          <p className="vault-error" role="alert">
+            Enter a name for this item.
+          </p>
+        ) : null}
         {FIELDS[category].map((field) => (
           <label key={field.name}>
             {field.label}
@@ -163,6 +180,7 @@ type OpenArgs = {
   readonly keyVersion: number;
   readonly initialItems: OpenPersonalItem[];
   readonly unreadable: number;
+  readonly passphraseBusy: boolean;
   readonly passphraseForm: (close: () => void) => ReactNode;
   readonly countChanged: (category: PersonalCategory, delta: number) => void;
 };
@@ -172,6 +190,7 @@ export function UnlockedPersonalVault({
   keyVersion,
   initialItems,
   unreadable,
+  passphraseBusy,
   passphraseForm,
   countChanged,
 }: OpenArgs) {
@@ -271,7 +290,12 @@ export function UnlockedPersonalVault({
         >
           Add personal item
         </button>
-        <button className="pill-button" type="button" onClick={() => setChanging(!changing)}>
+        <button
+          className="pill-button"
+          type="button"
+          disabled={passphraseBusy}
+          onClick={() => setChanging(!changing)}
+        >
           {changing ? "Close passphrase form" : "Change passphrase"}
         </button>
       </div>

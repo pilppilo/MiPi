@@ -13,6 +13,11 @@ COD-258 adds personal items to Vault.
 
 - The web app serves a strict Content Security Policy. Personal Vault uses the Web Crypto PBKDF2-HMAC-SHA-256 fallback at 600,000 iterations without adding a WASM dependency.
 
+**Fixed**
+
+- Require at least 12 characters when setting a personal passphrase and show when a passphrase update succeeds.
+- Keep the passphrase form open while it saves, and show a validation message when a personal item name is blank.
+
 **Pi Durable**
 
 - No changes.

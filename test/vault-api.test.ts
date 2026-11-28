@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { Vault } from "../src/agent/vault.ts";
 import { toBase64 } from "../src/lib/vault-key.ts";
+import { MAX_PERSONAL_CIPHERTEXT_BYTES } from "../src/lib/vault-personal.ts";
 import worker from "../src/worker/index.ts";
 import type { VaultItem, VaultList } from "../src/protocol.ts";
 
@@ -343,6 +344,7 @@ describe("the owner Vault API", () => {
       configured: false,
       counts: { login: 0, payment: 0, contact: 0, note: 0 },
     });
+    expect((await send(PERSONAL_ITEMS, "POST", opaqueItem)).status).toBe(409);
     expect((await send(setup, "POST", keyPair)).status).toBe(201);
     expect((await send(setup, "POST", keyPair)).status).toBe(409);
     const created = await send(PERSONAL_ITEMS, "POST", opaqueItem);
@@ -389,9 +391,46 @@ describe("the owner Vault API", () => {
       counts: { login: 0, note: 1 },
       keys: { passphrase, recovery: keyWrap },
     });
+    const rotatedRecovery = { ...keyWrap, wrapped: toBase64(new Uint8Array(48).fill(9)) };
+    const keysPath = PERSONAL + "/keys";
+    expect(
+      (
+        await send(keysPath, "PUT", {
+          passphrase,
+          recovery: { ...rotatedRecovery, keyVersion: 2 },
+        })
+      ).status,
+    ).toBe(400);
+    const rotated = await send(keysPath, "PUT", { passphrase, recovery: rotatedRecovery });
+    expect(rotated.status).toBe(200);
+    expect(await rotated.json()).toMatchObject({ keys: { passphrase, recovery: rotatedRecovery } });
     expect((await request(itemPath, { method: "DELETE" })).status).toBe(204);
     expect((await request(itemPath, { method: "DELETE" })).status).toBe(404);
     expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({ items: [] });
+  });
+
+  it("leaves room in the request body for metadata at the ciphertext limit", async () => {
+    const request = api("personal-vault-size-limit");
+    const post = (path: string, body: unknown) =>
+      request(path, { method: "POST", body: JSON.stringify(body) });
+    expect((await post(PERSONAL + "/setup", keyPair)).status).toBe(201);
+    const item = { ...opaqueItem, category: "payment" };
+    expect(
+      (
+        await post(PERSONAL_ITEMS, {
+          ...item,
+          ciphertext: toBase64(new Uint8Array(MAX_PERSONAL_CIPHERTEXT_BYTES + 1)),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await post(PERSONAL_ITEMS, {
+          ...item,
+          ciphertext: toBase64(new Uint8Array(MAX_PERSONAL_CIPHERTEXT_BYTES)),
+        })
+      ).status,
+    ).toBe(201);
   });
 
   it("returns a clear unavailable response during maintenance", async () => {

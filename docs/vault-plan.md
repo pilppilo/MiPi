@@ -180,7 +180,7 @@ while maintenance runs). They are included in every export as ciphertext. No Pi 
 | Table             | Holds                                                                                                                                                                                                                    | In exports?        |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------ |
 | `app_vault_items` | One row per item: id, tier (`personal` or `bot`), category, name and hint (NULL on personal rows), policy (bot rows; name, hint and policy are nullable from day one), provider, ciphertext, IV, key version, timestamps | Yes, as ciphertext |
-| `app_vault_keys`  | The bot data key wrapped by `MIPI_VAULT_KEY`, with the key's fingerprint; later the personal vault key wrapped twice (passphrase, recovery key), with the Argon2id parameters                                            | Yes, wrapped only  |
+| `app_vault_keys`  | The bot data key wrapped by `MIPI_VAULT_KEY`, with the key's fingerprint; the personal vault key wrapped with both the passphrase and recovery key, with PBKDF2-HMAC-SHA-256 parameters stored as JSON                   | Yes, wrapped only  |
 | `app_vault_audit` | One row per use or refusal, with the calling conversation. Each row carries the hash of the one before it, so a gap or edit shows (`verifyAudit`). Kept for good                                                         | Yes                |
 
 **Keys: envelope encryption**

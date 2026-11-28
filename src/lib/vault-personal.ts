@@ -14,6 +14,10 @@ import {
   type WrappedPersonalKey,
 } from "./vault.ts";
 
+export const PERSONAL_BODY_LIMIT = 64 * 1024;
+// Leave room for the JSON fields around the base64 ciphertext, including the item ID.
+export const MAX_PERSONAL_CIPHERTEXT_BYTES = Math.floor((PERSONAL_BODY_LIMIT - 256) / 4) * 3;
+
 export function isPersonalCategory(value: unknown): value is PersonalCategory {
   return PERSONAL_CATEGORIES.some((category) => category === value);
 }
@@ -87,7 +91,7 @@ const CIPHER_FIELDS = ["category", "ciphertext", "iv", "keyVersion"];
 function itemData(value: Record<string, unknown>): boolean {
   return (
     isPersonalCategory(value.category) &&
-    sizedBase64(value.ciphertext, 16, 48 * 1024) &&
+    sizedBase64(value.ciphertext, 16, MAX_PERSONAL_CIPHERTEXT_BYTES) &&
     sizedBase64(value.iv, 12) &&
     integer(value.keyVersion, 1)
   );

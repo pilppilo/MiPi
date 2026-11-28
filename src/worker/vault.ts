@@ -8,6 +8,7 @@ import {
   type SecretAuditQuery,
 } from "../protocol.ts";
 import {
+  PERSONAL_BODY_LIMIT,
   newPersonalItem,
   newPersonalKeys,
   personalItemWrite,
@@ -23,7 +24,6 @@ const ITEM_PATH = /^\/api\/vault\/items\/([^/]+)(\/audit)?$/;
 const PERSONAL = ROOT + "/personal";
 const PERSONAL_ITEMS = PERSONAL + "/items";
 const PERSONAL_ITEM_PATH = /^\/api\/vault\/personal\/items\/([^/]+)$/;
-const PERSONAL_BODY_LIMIT = 64 * 1024;
 const BODY_LIMIT = 32 * 1024;
 const JSON_METHODS = new Set(["POST", "PUT", "PATCH"]);
 const FAILURE_STATUS = { invalid: 400, missing: 404, locked: 409, unavailable: 503 } as const;

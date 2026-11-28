@@ -38,7 +38,7 @@ Each card shows its latest audit time, or **Never used**. Choose **View audit** 
 
 ## Keep personal items
 
-Open **Vault → Personal** for logins, payment cards, contacts and notes. Choose a long passphrase and confirm it.
+Open **Vault → Personal** for logins, payment cards, contacts and notes. Choose a passphrase of at least 12 characters and confirm it.
 Copy the recovery key somewhere safe before finishing setup. The browser shows it once.
 
 Use your passphrase to unlock on any device signed in to MiPi. **Use recovery key** lets you set a new passphrase
