@@ -10,6 +10,7 @@ import { toBase64, VAULT_KEY_BYTES } from "../lib/vault-key.ts";
 import { toolName } from "./names.ts";
 import { vaultApi } from "./vault-api.ts";
 import { accessLabel, VaultSecretForm } from "./VaultSecretForm.tsx";
+import { PersonalVault } from "./PersonalVault.tsx";
 
 const AUDIT_PAGE_SIZE = 25;
 const dateText = (at: number) => new Date(at).toLocaleString();
@@ -288,6 +289,35 @@ function SecretCard({
 type Editor = { readonly kind: "add" } | { readonly kind: "edit"; readonly id: string };
 
 export function VaultSpace(names: BotNames) {
+  const [personal, setPersonal] = useState(false);
+  return (
+    <section className="vault-scroll" aria-label="Vault">
+      <div className="vault-content">
+        <nav className="vault-actions" aria-label="Vault sections">
+          <button
+            className="pill-button"
+            type="button"
+            aria-pressed={!personal}
+            onClick={() => setPersonal(false)}
+          >
+            Bot secrets
+          </button>
+          <button
+            className="pill-button"
+            type="button"
+            aria-pressed={personal}
+            onClick={() => setPersonal(true)}
+          >
+            Personal
+          </button>
+        </nav>
+        {personal ? <PersonalVault /> : <BotSecrets {...names} />}
+      </div>
+    </section>
+  );
+}
+
+function BotSecrets(names: BotNames) {
   const [vault, setVault] = useState<VaultList>();
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -340,84 +370,82 @@ export function VaultSpace(names: BotNames) {
   const locked = vault?.status.state === "locked";
 
   return (
-    <section className="vault-scroll" aria-label="Vault">
-      <div className="vault-content">
-        {error === undefined ? null : (
-          <div className="vault-card">
-            <p className="vault-error" role="alert">
-              {error}
-            </p>
-            <button className="pill-button" type="button" onClick={refresh}>
-              Retry Vault
-            </button>
-          </div>
-        )}
-        {vault === undefined ? (
-          error === undefined ? (
-            <p role="status">Loading Vault…</p>
-          ) : null
-        ) : (
-          <>
-            <header className="vault-toolbar">
-              <h2>Bot secrets</h2>
-              <div className="vault-actions">
-                <button
-                  className="pill-button"
-                  type="button"
-                  disabled={laneKey !== undefined}
-                  onClick={() => setLaneKey(makeLaneKey())}
-                >
-                  Make a lane key
-                </button>
-                <button
-                  className="primary-button"
-                  type="button"
-                  disabled={locked || editor !== undefined}
-                  onClick={() => setEditor({ kind: "add" })}
-                >
-                  Add secret
-                </button>
-              </div>
-            </header>
-            {vault.status.state === "locked" ? (
-              <div className="vault-card vault-locked" role="status">
-                <p>
-                  <strong>Vault locked.</strong> {vault.status.reason}.
-                </p>
-              </div>
-            ) : null}
-            {laneKey === undefined ? null : (
-              <LaneKey value={laneKey} close={() => setLaneKey(undefined)} />
-            )}
-            {editor?.kind === "add" || edited !== undefined ? (
-              <VaultSecretForm
-                key={edited?.id ?? "add"}
-                {...(edited === undefined ? {} : { item: edited })}
-                providers={vault.providers}
-                {...names}
-                locked={locked}
-                create={async (input) => storeItem(await vaultApi.create(input))}
-                update={async (id, patch) => storeItem(await vaultApi.update(id, patch))}
-                close={() => setEditor(undefined)}
-              />
-            ) : null}
-            {vault.items.length === 0 && editor === undefined ? (
-              <p className="vault-muted">No bot secrets yet.</p>
-            ) : null}
-            <div className="vault-items">
-              {vault.items.map((item) => (
-                <SecretCard
-                  key={item.id}
-                  item={item}
-                  names={names}
-                  edit={() => setEditor({ kind: "edit", id: item.id })}
-                  remove={() => remove(item.id)}
-                />
-              ))}
+    <>
+      {error === undefined ? null : (
+        <div className="vault-card">
+          <p className="vault-error" role="alert">
+            {error}
+          </p>
+          <button className="pill-button" type="button" onClick={refresh}>
+            Retry Vault
+          </button>
+        </div>
+      )}
+      {vault === undefined ? (
+        error === undefined ? (
+          <p role="status">Loading Vault…</p>
+        ) : null
+      ) : (
+        <>
+          <header className="vault-toolbar">
+            <h2>Bot secrets</h2>
+            <div className="vault-actions">
+              <button
+                className="pill-button"
+                type="button"
+                disabled={laneKey !== undefined}
+                onClick={() => setLaneKey(makeLaneKey())}
+              >
+                Make a lane key
+              </button>
+              <button
+                className="primary-button"
+                type="button"
+                disabled={locked || editor !== undefined}
+                onClick={() => setEditor({ kind: "add" })}
+              >
+                Add secret
+              </button>
             </div>
-          </>
-        )}
-      </div>
-    </section>
+          </header>
+          {vault.status.state === "locked" ? (
+            <div className="vault-card vault-locked" role="status">
+              <p>
+                <strong>Vault locked.</strong> {vault.status.reason}.
+              </p>
+            </div>
+          ) : null}
+          {laneKey === undefined ? null : (
+            <LaneKey value={laneKey} close={() => setLaneKey(undefined)} />
+          )}
+          {editor?.kind === "add" || edited !== undefined ? (
+            <VaultSecretForm
+              key={edited?.id ?? "add"}
+              {...(edited === undefined ? {} : { item: edited })}
+              providers={vault.providers}
+              {...names}
+              locked={locked}
+              create={async (input) => storeItem(await vaultApi.create(input))}
+              update={async (id, patch) => storeItem(await vaultApi.update(id, patch))}
+              close={() => setEditor(undefined)}
+            />
+          ) : null}
+          {vault.items.length === 0 && editor === undefined ? (
+            <p className="vault-muted">No bot secrets yet.</p>
+          ) : null}
+          <div className="vault-items">
+            {vault.items.map((item) => (
+              <SecretCard
+                key={item.id}
+                item={item}
+                names={names}
+                edit={() => setEditor({ kind: "edit", id: item.id })}
+                remove={() => remove(item.id)}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </>
   );
 }

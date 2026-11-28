@@ -5,7 +5,7 @@
 > the design they share, kept in the repo and updated in the same PR as each issue's code. Where the two disagree,
 > Linear and the code win, and this file is fixed. The end-user guide is [Using the Vault](vault.md).
 
-**Status:** the vault core (COD-255), Vault space and owner API (COD-256), and bot tools (COD-257) are implemented.
+**Status:** the vault core (COD-255), Vault space and owner API (COD-256), bot tools (COD-257), and browser-encrypted personal items (COD-258) are implemented.
 
 ## What the vault is
 
@@ -87,9 +87,10 @@ Telegram and the relay have no vault screens.
 The server stores and syncs personal items but can never read them: the browser derives the key from your passphrase,
 and only ciphertext leaves it.
 
-- The passphrase goes through Argon2id (a WASM build) to make a wrapping key. If the WASM package fails review,
-  PBKDF2-SHA-256 from Web Crypto is the fallback. Both at OWASP's minimums: Argon2id with m ≥ 19 MiB, t ≥ 2, p = 1, or
-  PBKDF2-HMAC-SHA256 with 600,000 iterations. The parameters are stored with the vault so they can be raised later.
+- The passphrase goes through Web Crypto PBKDF2-HMAC-SHA-256 with 600,000 iterations to make a wrapping key.
+  The parameters are stored with the vault so they can be raised later. The Argon2id candidates hash-wasm and
+  argon2-browser have compatible MIT licenses. The published WASM artifacts' provenance was not established for
+  this release, so COD-258 uses the Web Crypto fallback.
 - A random 256-bit vault key encrypts every item (AES-256-GCM, a fresh 96-bit IV per write, the item id as AAD). The
   server stores it only wrapped by the passphrase key, and a second copy wrapped by a recovery key.
 - The recovery key is shown once at setup. MiPi can't recover the vault without it.
@@ -97,10 +98,8 @@ and only ciphertext leaves it.
 - **What the server stores per item:** id, category, timestamps and the ciphertext. The name and hint are encrypted with
   the item (`name`, `hint` and `policy` are `NULL` on personal rows). On unlock the browser decrypts every header for
   search. While locked, the Vault space can still show counts per category.
-- **Where the code goes.** The crypto is plain Web Crypto plus Argon2id in `src/lib/vault-crypto.ts`, with no Pi
-  imports and no door, so a later native door can reuse it; it takes the `SubtleCrypto` it uses as a parameter. Unlock
-  state lives in the web view layer, outside `src/client/session/`. Core only stores and serves opaque rows (today:
-  `Vault.putPersonal`).
+- **Where the code goes.** The crypto is in `src/lib/vault-crypto.ts` and takes `SubtleCrypto` as a parameter.
+  Unlock state lives in the web view layer. Core stores and serves only opaque personal vault rows.
 
 **Limits, stated plainly**
 
@@ -108,8 +107,7 @@ and only ciphertext leaves it.
   passphrase. Subresource Integrity can't stop that, because the Worker serves both the page and its hashes. A separate
   static deploy for the Vault UI would close it, and is deferred (see Decisions).
 - A strict Content Security Policy still limits injected script. It is set on the SPA's `index.html` response and tested
-  against Vite's production build. Argon2id in WASM needs `'wasm-unsafe-eval'` in `script-src`, and nothing wider; if
-  PBKDF2 ships instead, that is left out too.
+  against Vite's production build. The Web Crypto implementation needs no WebAssembly or script evaluation permission.
 - Categories `payment`, `login` and `contact` are personal only, in code (`PERSONAL_ONLY_CATEGORIES`). No setting lets
   the assistant use them.
 
@@ -266,7 +264,7 @@ build on them. Each PR carries a changeset and its docs, and updates this file.
 | 1 · COD-255 | Vault core                          | Tables, envelope keys and AAD, `MIPI_VAULT_KEY` and `_PREVIOUS` in `deploy.yml`, the deploy's vault check, vault status in admin status. `fetchWithSecret` with bot scoping, URL, header and redirect rules, the ask decision, scrubber, audit | —             | Done    |
 | 2 · COD-256 | Vault routes and space              | `/api/vault/*` behind the owner check, same-origin checks on changes, JSON only on POST, PUT and PATCH, `no-store`. The Vault space: bot secrets and their policy, the bots checklist, the audit view, **Make a lane key**                     | 1             | Done    |
 | 3 · COD-257 | Vault extension                     | `vault_list`, `secret_get`, `secret_request`, approval cards that name the secret, offered in `main` and `default`                                                                                                                             | 1             | Done    |
-| 4 · COD-258 | Personal items                      | `src/lib/vault-crypto.ts`, encrypted names and hints, unlock, recovery key, idle lock, CSP on `index.html`                                                                                                                                     | 2             | Planned |
+| 4 · COD-258 | Personal items                      | `src/lib/vault-crypto.ts`, encrypted names and hints, unlock, recovery key, idle lock, CSP on `index.html`                                                                                                                                     | 2             | Done    |
 | 5 · COD-259 | Assistant asks for a missing secret | A masked input card with the policy pre-filled: Save & continue, Save locked, Deny                                                                                                                                                             | 2, 3          | Planned |
 | 6 · COD-260 | Bitwarden spike, then extension     | HTTP API with Web Crypto first; the Rust SDK only if needed. Then `optional/bitwarden/`                                                                                                                                                        | 1             | Planned |
 | 7 · COD-261 | Sandbox egress (COD-191)            | Outbound Worker handler using the same policy; only pre-approved grants or clean `auto` reads pass                                                                                                                                             | 1, containers | Planned |

@@ -7,6 +7,12 @@ import {
   type NewBotSecret,
   type SecretAuditQuery,
 } from "../protocol.ts";
+import {
+  newPersonalItem,
+  newPersonalKeys,
+  personalItemWrite,
+  personalKeyPatch,
+} from "../lib/vault-personal.ts";
 import type { VaultResult } from "../lib/vault.ts";
 import { isSameOriginBrowserRequest } from "./auth.ts";
 import { readBounded } from "./body.ts";
@@ -14,6 +20,10 @@ import { readBounded } from "./body.ts";
 const ROOT = "/api/vault";
 const ITEMS = ROOT + "/items";
 const ITEM_PATH = /^\/api\/vault\/items\/([^/]+)(\/audit)?$/;
+const PERSONAL = ROOT + "/personal";
+const PERSONAL_ITEMS = PERSONAL + "/items";
+const PERSONAL_ITEM_PATH = /^\/api\/vault\/personal\/items\/([^/]+)$/;
+const PERSONAL_BODY_LIMIT = 64 * 1024;
 const BODY_LIMIT = 32 * 1024;
 const JSON_METHODS = new Set(["POST", "PUT", "PATCH"]);
 const FAILURE_STATUS = { invalid: 400, missing: 404, locked: 409, unavailable: 503 } as const;
@@ -75,6 +85,43 @@ function newSecret(input: BotSecretPatch): input is NewBotSecret {
   );
 }
 
+async function handlePersonal(
+  method: string,
+  path: string,
+  input: unknown,
+  agent: () => DurableObjectStub<MipiAgent>,
+): Promise<Response> {
+  if (path === PERSONAL + "/status")
+    return method === "GET" ? result(await agent().vaultPersonalStatus()) : methodNotAllowed("GET");
+  if (path === PERSONAL + "/setup") {
+    if (method !== "POST") return methodNotAllowed("POST");
+    return newPersonalKeys(input)
+      ? result(await agent().vaultSetupPersonal(input), 201)
+      : error("Invalid encrypted personal keys", 400);
+  }
+  if (path === PERSONAL + "/keys") {
+    if (method !== "PUT") return methodNotAllowed("PUT");
+    return personalKeyPatch(input)
+      ? result(await agent().vaultUpdatePersonalKeys(input))
+      : error("Invalid encrypted personal keys", 400);
+  }
+  if (path === PERSONAL_ITEMS) {
+    if (method === "GET") return result(await agent().vaultListPersonal());
+    if (method !== "POST") return methodNotAllowed("GET, POST");
+    return newPersonalItem(input)
+      ? result(await agent().vaultCreatePersonal(input), 201)
+      : error("Invalid encrypted personal item", 400);
+  }
+  const id = PERSONAL_ITEM_PATH.exec(path)?.[1];
+  if (id === undefined) return error("Not found", 404);
+  if (!SECRET_ID.test(id)) return error("Invalid item ID", 400);
+  if (method === "DELETE") return result(await agent().vaultDeletePersonal(id), 204);
+  if (method !== "PATCH") return methodNotAllowed("PATCH, DELETE");
+  return personalItemWrite(input)
+    ? result(await agent().vaultUpdatePersonal(id, input))
+    : error("Invalid encrypted personal item", 400);
+}
+
 export async function handleVault(
   request: Request,
   url: URL,
@@ -88,13 +135,13 @@ export async function handleVault(
   }
 
   try {
-    let patch: BotSecretPatch | undefined;
+    const personal = url.pathname === PERSONAL || url.pathname.startsWith(PERSONAL + "/");
+    let input: unknown;
     if (hasBody) {
       const type = request.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
       if (type !== "application/json") return error("Expected application/json", 415);
-      const bytes = await readBounded(request, BODY_LIMIT);
+      const bytes = await readBounded(request, personal ? PERSONAL_BODY_LIMIT : BODY_LIMIT);
       if (bytes === undefined) return error("Vault request is too large", 413);
-      let input: unknown;
       try {
         input = JSON.parse(
           new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
@@ -102,9 +149,11 @@ export async function handleVault(
       } catch {
         return error("Expected a JSON body", 400);
       }
-      patch = secretPatch(input);
-      if (patch === undefined) return error("Invalid bot secret fields", 400);
     }
+    if (personal) return await handlePersonal(method, url.pathname, input, agent);
+
+    const patch = secretPatch(input);
+    if (hasBody && patch === undefined) return error("Invalid bot secret fields", 400);
 
     if (url.pathname === ITEMS) {
       if (method === "GET") return result(await agent().vaultListBotSecrets());

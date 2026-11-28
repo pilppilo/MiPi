@@ -68,6 +68,63 @@ export type VaultLock =
   | { readonly state: "locked"; readonly reason: string };
 
 export const SECRET_ID = /^sec_[0-9a-f]{24}$/;
+export const PERSONAL_ONLY_CATEGORIES = ["payment", "login", "contact"] as const;
+export const PERSONAL_CATEGORIES = ["login", "payment", "contact", "note"] as const;
+export type PersonalCategory = (typeof PERSONAL_CATEGORIES)[number];
+
+export const PERSONAL_PBKDF2_ITERATIONS = 600_000;
+export const PERSONAL_KDF_MAX_ITERATIONS = 10_000_000;
+
+export type PersonalKdf =
+  | { readonly kdf: "pbkdf2"; readonly salt: string; readonly iterations: number }
+  | {
+      readonly kdf: "argon2id";
+      readonly salt: string;
+      readonly memoryKiB: number;
+      readonly iterations: number;
+      readonly parallelism: number;
+    };
+
+export interface WrappedPersonalKey {
+  readonly wrapped: string;
+  readonly iv: string;
+  readonly keyVersion: number;
+}
+
+export interface WrappedPassphraseKey extends WrappedPersonalKey {
+  readonly params: PersonalKdf;
+}
+
+export interface PersonalKeys {
+  readonly passphrase: WrappedPassphraseKey;
+  readonly recovery: WrappedPersonalKey;
+}
+
+export type PersonalKeyPatch = Pick<PersonalKeys, "passphrase"> &
+  Partial<Pick<PersonalKeys, "recovery">>;
+
+export type PersonalCounts = Record<PersonalCategory, number>;
+export type PersonalStatus = { readonly counts: PersonalCounts } & (
+  | { readonly configured: false }
+  | { readonly configured: true; readonly keys: PersonalKeys }
+);
+
+export interface PersonalItemWrite {
+  readonly category: PersonalCategory;
+  readonly ciphertext: string;
+  readonly iv: string;
+  readonly keyVersion: number;
+}
+
+export interface NewPersonalItem extends PersonalItemWrite {
+  readonly id: string;
+}
+
+export interface PersonalItem extends NewPersonalItem {
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 export const MAX_SECRET_AUDIT_ROWS = 200;
 
 export interface VaultProviderInfo {

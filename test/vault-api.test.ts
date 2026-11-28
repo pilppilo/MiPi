@@ -6,6 +6,28 @@ import { toBase64 } from "../src/lib/vault-key.ts";
 import worker from "../src/worker/index.ts";
 import type { VaultItem, VaultList } from "../src/protocol.ts";
 
+const PERSONAL = "/api/vault/personal";
+const PERSONAL_ITEMS = PERSONAL + "/items";
+const ID = "sec_abcdefabcdefabcdefabcdef";
+const opaqueItem = {
+  id: ID,
+  category: "login",
+  ciphertext: toBase64(new Uint8Array(32)),
+  iv: toBase64(new Uint8Array(12)),
+  keyVersion: 1,
+};
+const keyWrap = {
+  wrapped: toBase64(new Uint8Array(48)),
+  iv: toBase64(new Uint8Array(12)),
+  keyVersion: 1,
+};
+const keyPair = {
+  passphrase: {
+    ...keyWrap,
+    params: { kdf: "pbkdf2", salt: toBase64(new Uint8Array(16)), iterations: 600_000 },
+  },
+  recovery: keyWrap,
+};
 const ORIGIN = "https://mipi.example:8443";
 const ITEMS = "/api/vault/items";
 const VALUE = "test-value-only-for-the-vault";
@@ -238,6 +260,138 @@ describe("the owner Vault API", () => {
         200,
       ),
     ).toEqual({ item: { ...item, name: "Renamed while locked", updatedAt: expect.any(Number) } });
+  });
+
+  it("authenticates personal reads and validates mutations before the DO", async () => {
+    const request = api("personal-vault-validation");
+    expect((await request(PERSONAL + "/status", { token: "" })).status).toBe(401);
+    expect((await request(PERSONAL_ITEMS, { token: "test-admin-token" })).status).toBe(401);
+    expect(
+      (await request(PERSONAL + "/setup", { method: "POST", site: "cross-site" })).status,
+    ).toBe(403);
+    expect((await request(PERSONAL + "/keys", { method: "PUT", origin: "" })).status).toBe(403);
+    expect(
+      (await request(PERSONAL_ITEMS + "/" + ID, { method: "DELETE", site: "same-site" })).status,
+    ).toBe(403);
+    expect(
+      (await request(PERSONAL_ITEMS, { method: "POST", body: "{}", media: "text/plain" })).status,
+    ).toBe(415);
+    expect(
+      (
+        await request(PERSONAL_ITEMS, {
+          method: "POST",
+          body: JSON.stringify("x".repeat(64 * 1024)),
+        })
+      ).status,
+    ).toBe(413);
+    for (const extra of [
+      { name: "plaintext" },
+      { hint: "plaintext" },
+      { policy: null },
+      { category: "token" },
+      { iv: "AAAA" },
+      { ciphertext: "!!!!" },
+      { keyVersion: 0 },
+      { id: "invalid" },
+    ]) {
+      expect(
+        (
+          await request(PERSONAL_ITEMS, {
+            method: "POST",
+            body: JSON.stringify({ ...opaqueItem, ...extra }),
+          })
+        ).status,
+      ).toBe(400);
+    }
+    expect(
+      (
+        await request(PERSONAL + "/setup", {
+          method: "POST",
+          body: JSON.stringify({
+            ...keyPair,
+            passphrase: {
+              ...keyPair.passphrase,
+              params: { ...keyPair.passphrase.params, iterations: 1 },
+            },
+          }),
+        })
+      ).status,
+    ).toBe(400);
+  });
+
+  it("stores only opaque personal items, including when the bot vault is locked", async () => {
+    const owner = "personal-vault-crud";
+    const request = api(owner);
+    const send = (path: string, method: string, input: unknown) =>
+      request(path, { method, body: JSON.stringify(input) });
+    const { item: bot } = await metadata<VaultItem>(await send(ITEMS, "POST", INPUT), 201);
+    const agent = env.AGENT.getByName(owner);
+    await runInDurableObject(agent, async (_instance, state) => {
+      const vault = new Vault(state.storage.sql);
+      await vault.open({
+        current: toBase64(new Uint8Array(32).fill(7)),
+        previous: env.MIPI_VAULT_KEY,
+      });
+    });
+    await evictDurableObject(agent);
+    expect((await metadata<VaultList>(await request(ITEMS), 200)).status.state).toBe("locked");
+    const status = PERSONAL + "/status";
+    const setup = PERSONAL + "/setup";
+    const itemPath = PERSONAL_ITEMS + "/" + ID;
+    const { id, ...changes } = opaqueItem;
+    expect(await (await request(status)).json()).toEqual({
+      configured: false,
+      counts: { login: 0, payment: 0, contact: 0, note: 0 },
+    });
+    expect((await send(setup, "POST", keyPair)).status).toBe(201);
+    expect((await send(setup, "POST", keyPair)).status).toBe(409);
+    const created = await send(PERSONAL_ITEMS, "POST", opaqueItem);
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({
+      item: { ...opaqueItem, createdAt: expect.any(Number) },
+    });
+    expect((await send(PERSONAL_ITEMS, "POST", opaqueItem)).status).toBe(409);
+    expect(await (await request(status)).json()).toMatchObject({
+      counts: { login: 1 },
+      keys: keyPair,
+    });
+    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({
+      items: [expect.objectContaining({ id })],
+    });
+
+    let row = await runInDurableObject(agent, (_instance, state) =>
+      state.storage.sql
+        .exec("SELECT name, hint, policy, tier, provider FROM app_vault_items WHERE id = ?", id)
+        .one(),
+    );
+    expect(row).toEqual({
+      name: null,
+      hint: null,
+      policy: null,
+      tier: "personal",
+      provider: "mipi",
+    });
+    expect((await send(PERSONAL_ITEMS + "/" + bot.id, "PATCH", changes)).status).toBe(404);
+    expect((await request(PERSONAL_ITEMS + "/" + bot.id, { method: "DELETE" })).status).toBe(404);
+    expect((await send(ITEMS + "/" + id, "PATCH", { name: "plaintext" })).status).toBe(404);
+    expect((await request(ITEMS + "/" + id, { method: "DELETE" })).status).toBe(404);
+    expect((await send(itemPath, "PATCH", { ...changes, name: "plaintext" })).status).toBe(400);
+    expect((await send(itemPath, "PATCH", { ...changes, category: "note" })).status).toBe(200);
+    row = await runInDurableObject(agent, (_instance, state) =>
+      state.storage.sql
+        .exec("SELECT name, hint, policy, category FROM app_vault_items WHERE id = ?", id)
+        .one(),
+    );
+    expect(row).toEqual({ name: null, hint: null, policy: null, category: "note" });
+    const passphrase = { ...keyPair.passphrase, iv: toBase64(new Uint8Array(12).fill(7)) };
+    expect((await send(PERSONAL + "/keys", "PUT", { passphrase })).status).toBe(200);
+    expect(await (await request(status)).json()).toMatchObject({
+      counts: { login: 0, note: 1 },
+      keys: { passphrase, recovery: keyWrap },
+    });
+    expect((await request(itemPath, { method: "DELETE" })).status).toBe(204);
+    expect((await request(itemPath, { method: "DELETE" })).status).toBe(404);
+    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({ items: [] });
   });
 
   it("returns a clear unavailable response during maintenance", async () => {

@@ -23,6 +23,14 @@
  */
 import {
   SECRET_ID,
+  PERSONAL_CATEGORIES,
+  type PersonalCounts,
+  type PersonalStatus,
+  type PersonalKeys,
+  type PersonalKeyPatch,
+  type PersonalItem,
+  type NewPersonalItem,
+  type PersonalItemWrite,
   MAX_SECRET_AUDIT_ROWS,
   type AuditDecision,
   type AuditRow,
@@ -70,7 +78,8 @@ import {
   valueRefusal,
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
-import { parseVaultKey, vaultKeyFingerprint } from "../lib/vault-key.ts";
+import { fromBase64, parseVaultKey, toBase64, vaultKeyFingerprint } from "../lib/vault-key.ts";
+import { isPersonalCategory, newPersonalKeys } from "../lib/vault-personal.ts";
 import { MIPI_VERSION } from "../version.ts";
 
 export const VAULT_ITEMS_TABLE = "app_vault_items";
@@ -80,6 +89,17 @@ export const VAULT_TABLES = [VAULT_ITEMS_TABLE, VAULT_KEYS_TABLE, VAULT_AUDIT_TA
 
 /** The bot data key's row in `app_vault_keys`. */
 const BOT_KEY_ID = "bot";
+const PERSONAL_PASSPHRASE = "personal:passphrase";
+const PERSONAL_RECOVERY = "personal:recovery";
+
+const missingPersonal = () =>
+  ({ ok: false, kind: "missing", reason: "No such personal item" }) as const;
+
+function storedBytes(value: string): Uint8Array {
+  const bytes = fromBase64(value);
+  if (bytes === undefined) throw new Error("Invalid base64 vault data");
+  return bytes;
+}
 
 /** The previous hash of the first audit row. */
 export const AUDIT_GENESIS = "0".repeat(64);
@@ -162,6 +182,20 @@ type ItemRow = {
   created_at: number;
   updated_at: number;
 };
+
+function personalItem(row: ItemRow): PersonalItem {
+  if (!isPersonalCategory(row.category) || row.provider !== MIPI_PROVIDER)
+    throw new Error("Invalid stored personal item");
+  return {
+    id: row.id,
+    category: row.category,
+    ciphertext: toBase64(new Uint8Array(row.ciphertext)),
+    iv: toBase64(new Uint8Array(row.iv)),
+    keyVersion: row.key_version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
 
 /** The AAD of an item: its id, tier, provider and key version, so ciphertext can't move between rows. */
 const itemAad = (id: string, tier: VaultTier, provider: string, keyVersion: number): Uint8Array =>
@@ -738,6 +772,178 @@ export class Vault implements AgentVault {
       now,
     );
     return id;
+  }
+
+  #personalKeys(): PersonalKeys | undefined {
+    const rows = this.#sql
+      .exec<{
+        id: string;
+        wrapped: ArrayBuffer;
+        iv: ArrayBuffer;
+        params: string | null;
+        key_version: number;
+      }>(
+        `SELECT id, wrapped, iv, params, key_version FROM ${VAULT_KEYS_TABLE} WHERE id IN (?, ?)`,
+        PERSONAL_PASSPHRASE,
+        PERSONAL_RECOVERY,
+      )
+      .toArray();
+    if (rows.length === 0) return undefined;
+    const passphrase = rows.find(({ id }) => id === PERSONAL_PASSPHRASE);
+    const recovery = rows.find(({ id }) => id === PERSONAL_RECOVERY);
+    if (
+      passphrase === undefined ||
+      recovery === undefined ||
+      passphrase.params === null ||
+      passphrase.key_version !== recovery.key_version
+    )
+      throw new Error("Incomplete personal vault keys");
+    const encode = (row: typeof passphrase) => ({
+      wrapped: toBase64(new Uint8Array(row.wrapped)),
+      iv: toBase64(new Uint8Array(row.iv)),
+      keyVersion: row.key_version,
+    });
+    const keys = {
+      passphrase: { ...encode(passphrase), params: JSON.parse(passphrase.params) as unknown },
+      recovery: encode(recovery),
+    };
+    if (!newPersonalKeys(keys)) throw new Error("Invalid stored personal vault keys");
+    return keys;
+  }
+
+  personalStatus(): PersonalStatus {
+    const counts = Object.fromEntries(
+      PERSONAL_CATEGORIES.map((category) => [category, 0]),
+    ) as PersonalCounts;
+    for (const { category, count } of this.#sql.exec<{ category: string; count: number }>(
+      `SELECT category, count(*) AS count FROM ${VAULT_ITEMS_TABLE} WHERE tier = 'personal' GROUP BY category`,
+    )) {
+      if (isPersonalCategory(category)) counts[category] = count;
+    }
+    const keys = this.#personalKeys();
+    return keys === undefined ? { configured: false, counts } : { configured: true, counts, keys };
+  }
+
+  setupPersonalKeys(keys: PersonalKeys): VaultResult<PersonalStatus> {
+    if (this.#personalKeys() !== undefined) {
+      return { ok: false, kind: "locked", reason: "The personal vault is already configured" };
+    }
+    const { passphrase, recovery } = keys;
+    const now = this.#now();
+    this.#sql.exec(
+      `INSERT INTO ${VAULT_KEYS_TABLE} (id, wrapped, iv, params, key_version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?), (?, ?, ?, NULL, ?, ?, ?)`,
+      PERSONAL_PASSPHRASE,
+      storedBytes(passphrase.wrapped),
+      storedBytes(passphrase.iv),
+      JSON.stringify(passphrase.params),
+      passphrase.keyVersion,
+      now,
+      now,
+      PERSONAL_RECOVERY,
+      storedBytes(recovery.wrapped),
+      storedBytes(recovery.iv),
+      recovery.keyVersion,
+      now,
+      now,
+    );
+    return { ok: true, data: this.personalStatus() };
+  }
+
+  updatePersonalKeys(patch: PersonalKeyPatch): VaultResult<PersonalStatus> {
+    const keys = this.#personalKeys();
+    if (keys === undefined)
+      return { ok: false, kind: "missing", reason: "The personal vault is not configured" };
+    const { passphrase, recovery } = patch;
+    if (
+      passphrase.keyVersion !== keys.passphrase.keyVersion ||
+      (recovery !== undefined && recovery.keyVersion !== keys.recovery.keyVersion)
+    ) {
+      return { ok: false, kind: "invalid", reason: "Personal vault key versions must match" };
+    }
+    this.#sql.exec(
+      `UPDATE ${VAULT_KEYS_TABLE}
+       SET wrapped = CASE WHEN id = ? THEN ? ELSE ? END,
+           iv = CASE WHEN id = ? THEN ? ELSE ? END,
+           params = CASE WHEN id = ? THEN ? ELSE NULL END, updated_at = ?
+       WHERE id = ? OR (id = ? AND ?)`,
+      PERSONAL_PASSPHRASE,
+      storedBytes(passphrase.wrapped),
+      storedBytes((recovery ?? keys.recovery).wrapped),
+      PERSONAL_PASSPHRASE,
+      storedBytes(passphrase.iv),
+      storedBytes((recovery ?? keys.recovery).iv),
+      PERSONAL_PASSPHRASE,
+      JSON.stringify(passphrase.params),
+      this.#now(),
+      PERSONAL_PASSPHRASE,
+      PERSONAL_RECOVERY,
+      recovery === undefined ? 0 : 1,
+    );
+    return { ok: true, data: this.personalStatus() };
+  }
+
+  listPersonalItems(): PersonalItem[] {
+    return this.#sql
+      .exec<ItemRow>(
+        `SELECT * FROM ${VAULT_ITEMS_TABLE} WHERE tier = 'personal' ORDER BY created_at, id`,
+      )
+      .toArray()
+      .map(personalItem);
+  }
+
+  createPersonalItem(row: NewPersonalItem): VaultResult<{ item: PersonalItem }> {
+    if (row.keyVersion !== this.#personalKeys()?.passphrase.keyVersion)
+      return { ok: false, kind: "locked", reason: "The personal vault key is unavailable" };
+    const now = this.#now();
+    const stored = this.#sql
+      .exec<ItemRow>(
+        `INSERT INTO ${VAULT_ITEMS_TABLE}
+         (id, tier, category, name, hint, policy, provider, ciphertext, iv, key_version, created_at, updated_at)
+       VALUES (?, 'personal', ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO NOTHING RETURNING *`,
+        row.id,
+        row.category,
+        MIPI_PROVIDER,
+        storedBytes(row.ciphertext),
+        storedBytes(row.iv),
+        row.keyVersion,
+        now,
+        now,
+      )
+      .toArray()[0];
+    return stored === undefined
+      ? { ok: false, kind: "locked", reason: "That item ID is already in use" }
+      : { ok: true, data: { item: personalItem(stored) } };
+  }
+
+  updatePersonalItem(id: string, row: PersonalItemWrite): VaultResult<{ item: PersonalItem }> {
+    if (row.keyVersion !== this.#personalKeys()?.passphrase.keyVersion)
+      return { ok: false, kind: "locked", reason: "The personal vault key is unavailable" };
+    const stored = this.#sql
+      .exec<ItemRow>(
+        `UPDATE ${VAULT_ITEMS_TABLE}
+       SET category = ?, name = NULL, hint = NULL, policy = NULL, provider = ?, ciphertext = ?,
+           iv = ?, key_version = ?, updated_at = ? WHERE id = ? AND tier = 'personal' RETURNING *`,
+        row.category,
+        MIPI_PROVIDER,
+        storedBytes(row.ciphertext),
+        storedBytes(row.iv),
+        row.keyVersion,
+        this.#now(),
+        id,
+      )
+      .toArray()[0];
+    return stored === undefined
+      ? missingPersonal()
+      : { ok: true, data: { item: personalItem(stored) } };
+  }
+
+  removePersonalItem(id: string): VaultResult<null> {
+    return this.#sql.exec(`DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'personal'`, id)
+      .rowsWritten
+      ? { ok: true, data: null }
+      : missingPersonal();
   }
 
   /** The owner-facing name of a bot secret, for approval notices and cards. */
