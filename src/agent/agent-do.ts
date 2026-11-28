@@ -677,13 +677,7 @@ export class MipiAgent extends DurableObject<Env> {
   vaultCreateBotSecret(input: NewBotSecret): Promise<VaultResult<VaultItem>> {
     return this.#withVault(async (vault) => {
       const result = await vault.saveBotSecret(input);
-      if (!result.ok) {
-        return {
-          ok: false,
-          kind: result.reason.startsWith("locked:") ? "locked" : "invalid",
-          reason: result.reason,
-        };
-      }
+      if (!result.ok) return result;
       const item = vault.botSecret(result.id);
       if (item === undefined)
         return { ok: false, kind: "unavailable", reason: "The saved metadata couldn't be read" };

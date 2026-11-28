@@ -551,16 +551,17 @@ export class Vault implements AgentVault {
   async saveBotSecret(
     input: NewBotSecret,
   ): Promise<
-    { readonly ok: true; readonly id: string } | { readonly ok: false; readonly reason: string }
+    | { readonly ok: true; readonly id: string }
+    | { readonly ok: false; readonly kind: "invalid" | "locked"; readonly reason: string }
   > {
     const refused = this.#botSecretRefusal(input);
-    if (refused !== undefined) return { ok: false, reason: refused };
+    if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
     const checked = checkPolicy(input.policy);
-    if (!checked.ok) return { ok: false, reason: checked.reason };
+    if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
     const provider = input.provider ?? MIPI_PROVIDER;
     const id = newSecretId();
     const encrypted = await this.#encryptBotValue(id, provider, input.value);
-    if (encrypted === undefined) return { ok: false, reason: this.#lockReason() };
+    if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
     const { ciphertext, iv, version } = encrypted;
     const now = this.#now();
     this.#sql.exec(
@@ -692,6 +693,7 @@ export class Vault implements AgentVault {
 
   /** Deletes only bot secrets. Their audit rows stay. */
   removeBotSecret(id: string): boolean {
+    if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return false;
     return (
       this.#sql.exec(`DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'bot'`, id)
         .rowsWritten > 0
@@ -1072,6 +1074,7 @@ export class Vault implements AgentVault {
   }
 
   lastUsedBySecret(): ReadonlyMap<string, number> {
+    if (!tableExists(this.#sql, VAULT_AUDIT_TABLE)) return new Map();
     return new Map(
       this.#sql
         .exec<{ secret_id: string; at: number }>(
@@ -1089,6 +1092,7 @@ export class Vault implements AgentVault {
   ): AuditRow[] | undefined {
     const item = this.#row(id);
     if (item !== undefined && item.tier !== "bot") return undefined;
+    if (!tableExists(this.#sql, VAULT_AUDIT_TABLE)) return item === undefined ? undefined : [];
     const rows = this.#sql
       .exec<StoredAuditRow>(
         `SELECT * FROM ${VAULT_AUDIT_TABLE} WHERE secret_id = ?

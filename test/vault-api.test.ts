@@ -1,7 +1,8 @@
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { Vault } from "../src/agent/vault.ts";
+import { toBase64 } from "../src/lib/vault-key.ts";
 import worker from "../src/worker/index.ts";
 import type { VaultItem, VaultList } from "../src/protocol.ts";
 
@@ -191,6 +192,52 @@ describe("the owner Vault API", () => {
       expect.objectContaining({ tool: "secret_get", decision: "denied", path: "/data" }),
     ]);
     expect(await metadata(await request(path + "/audit?before=1"), 200)).toEqual({ rows: [] });
+  });
+
+  it("returns 409 for creation and replacement while locked and still allows metadata edits", async () => {
+    const owner = "vault-http-locked";
+    const request = api(owner);
+    const { item } = await metadata<VaultItem>(
+      await request(ITEMS, { method: "POST", body: JSON.stringify(INPUT) }),
+      201,
+    );
+    const path = ITEMS + "/" + item.id;
+    const agent = env.AGENT.getByName(owner);
+
+    // Rewrap the test vault under a different key, then reopen the DO with its original binding.
+    await runInDurableObject(agent, async (_instance, state) => {
+      const vault = new Vault(state.storage.sql);
+      await vault.open({
+        current: toBase64(new Uint8Array(32).fill(7)),
+        previous: env.MIPI_VAULT_KEY,
+      });
+      expect(vault.lock.state).toBe("open");
+    });
+    await evictDurableObject(agent);
+
+    const list = await metadata<VaultList>(await request(ITEMS), 200);
+    expect(list.status.state).toBe("locked");
+    expect(
+      await metadata(await request(ITEMS, { method: "POST", body: JSON.stringify(INPUT) }), 409),
+    ).toEqual({ error: expect.stringMatching(/^locked:/) });
+    expect(
+      await metadata(
+        await request(path, {
+          method: "PATCH",
+          body: JSON.stringify({ value: "replacement-value-only" }),
+        }),
+        409,
+      ),
+    ).toEqual({ error: expect.stringMatching(/^locked:/) });
+    expect(
+      await metadata<VaultItem>(
+        await request(path, {
+          method: "PATCH",
+          body: JSON.stringify({ name: "Renamed while locked" }),
+        }),
+        200,
+      ),
+    ).toEqual({ item: { ...item, name: "Renamed while locked", updatedAt: expect.any(Number) } });
   });
 
   it("returns a clear unavailable response during maintenance", async () => {

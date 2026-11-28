@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   AuditRow,
   BotSecretInfo,
@@ -82,9 +82,11 @@ function SecretAudit({ id, names }: { readonly id: string; readonly names: BotNa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [firstPage, setFirstPage] = useState(0);
+  const auditRequest = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
+    auditRequest.current = controller;
     void vaultApi.audit(id, AUDIT_PAGE_SIZE, undefined, controller.signal).then(
       ({ rows }) => {
         if (controller.signal.aborted) return;
@@ -101,17 +103,19 @@ function SecretAudit({ id, names }: { readonly id: string; readonly names: BotNa
 
   const loadMore = async () => {
     const before = rows.at(-1)?.id;
-    if (busy || before === undefined) return;
+    const signal = auditRequest.current?.signal;
+    if (busy || before === undefined || signal === undefined || signal.aborted) return;
     setBusy(true);
     setError(undefined);
     try {
-      const page = await vaultApi.audit(id, AUDIT_PAGE_SIZE, before);
+      const page = await vaultApi.audit(id, AUDIT_PAGE_SIZE, before, signal);
+      if (signal.aborted) return;
       setRows((current) => [...current, ...page.rows]);
       setMore(page.rows.length === AUDIT_PAGE_SIZE);
     } catch (failure) {
-      setError(errorText(failure));
+      if (!signal.aborted) setError(errorText(failure));
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   };
 

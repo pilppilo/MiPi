@@ -136,6 +136,16 @@ describe("vault keys", () => {
     expect(fingerprint).not.toBe(await vaultKeyFingerprint(new Uint8Array(32).fill(9)));
   });
 
+  it("treats unopened vault tables as empty for owner reads and deletion", async () => {
+    await withSql("vault-unopened", async (sql) => {
+      const vault = new Vault(sql);
+      const id = "sec_000000000000000000000000";
+      expect(vault.lastUsedBySecret().size).toBe(0);
+      expect(vault.readSecretAudit(id)).toBeUndefined();
+      expect(vault.removeBotSecret(id)).toBe(false);
+    });
+  });
+
   it("makes the tables and a data key on first open, and stores only ciphertext", async () => {
     await withSql("vault-first-open", async (sql) => {
       const { vault, id } = await seeded(sql);
@@ -293,6 +303,7 @@ describe("saving bot secrets", () => {
       expect(await save({ category: "payment" })).toMatchObject({ ok: false });
       expect(await save({ provider: "bitwarden" })).toEqual({
         ok: false,
+        kind: "invalid",
         reason: 'the provider "bitwarden" isn\'t installed',
       });
       expect(await save({ policy: { ...POLICY, hosts: [] } })).toMatchObject({ ok: false });
