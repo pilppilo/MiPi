@@ -38,13 +38,19 @@ export function untrustedToolNames(
 }
 
 /** Whether an entry is a call to one of `tools` or its result. */
-export function entryTouches(entry: EntryRecord, tools: ReadonlySet<string>): boolean {
+export function entryTouches(
+  entry: EntryRecord,
+  tools: ReadonlySet<string>,
+  exceptCallId?: string,
+): boolean {
   if (tools.size === 0) return false;
   return (entry.model ?? []).some(
     (message) =>
       (message.role === "toolResult" && tools.has(message.toolName)) ||
       (message.role === "assistant" &&
-        message.content.some((part) => part.type === "toolCall" && tools.has(part.name))),
+        message.content.some(
+          (part) => part.type === "toolCall" && part.id !== exceptCallId && tools.has(part.name),
+        )),
   );
 }
 
@@ -55,12 +61,14 @@ type ScanTx = Parameters<Parameters<Parameters<ToolRegistration["execute"]>[1]["
 /**
  * Whether the run calling a tool has called one of `tools`: its entries from `run.first` on. A run without `first` (one
  * started before it was recorded) is read back to its last user message. A call in the same answer as the asking tool
- * counts too, since that answer is committed before its tools run.
+ * counts too, since that answer is committed before its tools run. A tool can skip its own call when checking
+ * whether the run was already untrusted. Its output still counts.
  */
 export async function runTouched(
   tx: ScanTx,
   conversationId: ConversationId,
   tools: ReadonlySet<string>,
+  exceptCallId?: string,
 ): Promise<boolean> {
   if (tools.size === 0) return false;
   const first = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
@@ -74,7 +82,7 @@ export async function runTouched(
       cursor,
     );
     for (const entry of page.items) {
-      if (entryTouches(entry, tools)) return true;
+      if (entryTouches(entry, tools, exceptCallId)) return true;
       if (first === undefined && UserEntry.is(entry)) return false;
     }
     cursor = page.next;

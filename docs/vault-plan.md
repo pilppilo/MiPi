@@ -5,7 +5,7 @@
 > the design they share, kept in the repo and updated in the same PR as each issue's code. Where the two disagree,
 > Linear and the code win, and this file is fixed. The end-user guide is [Using the Vault](vault.md).
 
-**Status:** issues 1 and 2 (vault core, owner API and Vault space) are implemented. Issues 3 to 7 are planned.
+**Status:** the vault core (COD-255), Vault space and owner API (COD-256), and bot tools (COD-257) are implemented.
 
 ## What the vault is
 
@@ -149,9 +149,8 @@ leaves that function only in the outgoing request's header.
 3. Decide whether to ask (`askDecision`). A change always asks. A read asks under `approve`, and under `auto` too when
    the run touched an untrusted tool, any input of the turn has authority other than `owner` (the relay, a bot hop), or
    any input is automated (a reminder). `askFacts` reads these in the tool's commit.
-4. An ask returns `{ kind: "ask" }` with what the card shows (the secret's name, method, host and path). Issue 3 parks
-   the tool with the approval gate's `self` path and calls again with `approved` after the yes; every check runs again.
-   A no or a timeout is recorded with `recordDenied`.
+4. The tool parks on an ask and runs the same policy checks again after approval. The card shows the secret's name,
+   HTTP method, host and path. The name lookup reads only metadata. A denial or timeout is recorded with `recordDenied`.
 5. Decrypt with AES-256-GCM under the lane's data key. The AAD binds the row id, tier, provider and key version, so
    ciphertext can't move between rows, tiers or providers. For another provider, the decrypted text is its reference,
    resolved at send time within the request deadline. The value goes into the header template as is: `$&` or `$$` in a
@@ -169,10 +168,11 @@ leaves that function only in the outgoing request's header.
 - **Two tools, because replay is fixed per tool** (Pi Durable 1.6.1 `ToolRegistration.replay`): `secret_get` handles
   `GET` and `HEAD` with `replay: "safe"` and is the only tool `auto` applies to. `secret_request` handles every other
   method, with `replay: "unsafe"`, `writesOutside: true` and a `self` approval.
-- **Inject in `execute()`, never in `beforeTool`** (ledger L14): approval cards show the arguments as the model sent
-  them. Arguments hold the secret id, never the value.
+- **Inject in `execute()`** (ledger L14). Vault approval cards describe the original tool call and omit raw arguments,
+  including the URL query, headers and body.
 - **Scrub inside `execute()`, errors included**, so Pi Durable only ever stores clean results. No ledger entry.
-- **Results are untrusted.** Both tools are declared in `untrustedTools` and fenced like a web page.
+- **Responses are untrusted.** Both request tools are declared in `untrustedTools` and fence their responses.
+  A request checks other untrusted calls in its turn. `vault_list` returns owner-written metadata.
 
 ## Storage, keys, backups and upgrades (COD-255)
 
@@ -265,7 +265,7 @@ build on them. Each PR carries a changeset and its docs, and updates this file.
 | ----------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------- |
 | 1 · COD-255 | Vault core                          | Tables, envelope keys and AAD, `MIPI_VAULT_KEY` and `_PREVIOUS` in `deploy.yml`, the deploy's vault check, vault status in admin status. `fetchWithSecret` with bot scoping, URL, header and redirect rules, the ask decision, scrubber, audit | —             | Done    |
 | 2 · COD-256 | Vault routes and space              | `/api/vault/*` behind the owner check, same-origin checks on changes, JSON only on POST, PUT and PATCH, `no-store`. The Vault space: bot secrets and their policy, the bots checklist, the audit view, **Make a lane key**                     | 1             | Done    |
-| 3 · COD-257 | Vault extension                     | `vault_list`, `secret_get`, `secret_request`, approval cards that name the secret, offered in `main` and `default`                                                                                                                             | 1             | Planned |
+| 3 · COD-257 | Vault extension                     | `vault_list`, `secret_get`, `secret_request`, approval cards that name the secret, offered in `main` and `default`                                                                                                                             | 1             | Done    |
 | 4 · COD-258 | Personal items                      | `src/lib/vault-crypto.ts`, encrypted names and hints, unlock, recovery key, idle lock, CSP on `index.html`                                                                                                                                     | 2             | Planned |
 | 5 · COD-259 | Assistant asks for a missing secret | A masked input card with the policy pre-filled: Save & continue, Save locked, Deny                                                                                                                                                             | 2, 3          | Planned |
 | 6 · COD-260 | Bitwarden spike, then extension     | HTTP API with Web Crypto first; the Rust SDK only if needed. Then `optional/bitwarden/`                                                                                                                                                        | 1             | Planned |

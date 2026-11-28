@@ -65,14 +65,21 @@ describe("resolveExtensions", () => {
       "provider-limits",
       "history-search",
       "reminders",
+      "vault",
       "web-fetch",
       "memory",
     ]);
-    expect(resolved.switchable).toEqual(["history-search", "reminders", "web-fetch", "memory"]);
+    expect(resolved.switchable).toEqual([
+      "history-search",
+      "reminders",
+      "vault",
+      "web-fetch",
+      "memory",
+    ]);
     // The search subagent's extension is installed, never selected by default.
     expect(resolved.installed.map(({ name }) => name)).toContain("conversation-search");
     expect(resolved.selection.map(({ name }) => name)).not.toContain("conversation-search");
-    expect([...resolved.untrustedTools]).toEqual(["web_fetch"]);
+    expect([...resolved.untrustedTools]).toEqual(["web_fetch", "secret_get", "secret_request"]);
     expect(resolved.replacements).toEqual([]);
   });
 
@@ -176,7 +183,7 @@ describe("resolveExtensions", () => {
       extension("my-fetch", ["web_fetch"]),
     ]);
     // Pages the replaced built-in fetched are still in the stored entries.
-    expect([...resolved.untrustedTools]).toEqual(["web_fetch"]);
+    expect([...resolved.untrustedTools]).toEqual(["web_fetch", "secret_get", "secret_request"]);
   });
 
   it("refuses a replacement that reuses the replaced extension's task name", () => {
@@ -251,11 +258,19 @@ describe("input origin", () => {
 
   it("finds untrusted tools from any registry the extensions are installed in", () => {
     const { options } = composeMipi();
-    expect([...untrustedToolNames(options.registry.snapshot())]).toEqual(["web_fetch"]);
+    expect([...untrustedToolNames(options.registry.snapshot())]).toEqual([
+      "web_fetch",
+      "secret_get",
+      "secret_request",
+    ]);
     // Bound per agent: a bare one declares none, and composing it leaves the other as it was.
     const bare = composeMipi({ extensions: [] });
     expect([...untrustedToolNames(bare.options.registry.snapshot())]).toEqual([]);
-    expect([...untrustedToolNames(options.registry.snapshot())]).toEqual(["web_fetch"]);
+    expect([...untrustedToolNames(options.registry.snapshot())]).toEqual([
+      "web_fetch",
+      "secret_get",
+      "secret_request",
+    ]);
   });
 });
 
@@ -325,7 +340,14 @@ describe("switching an extension off for one conversation", () => {
       await harness.commit((tx) => composition.switchOff(tx, off.id, ["memory"]), ctx);
       await (await off.submit({ type: "input", content: "hi" }, ctx)).wait(ctx);
       const offPrompt = offered(requests.at(-1)!);
-      expect(offPrompt.tools).toEqual(["schedule", "search_history", "web_fetch"]);
+      expect(offPrompt.tools).toEqual([
+        "schedule",
+        "search_history",
+        "secret_get",
+        "secret_request",
+        "vault_list",
+        "web_fetch",
+      ]);
       expect(offPrompt.prompt).not.toContain("The owner drinks tea.");
 
       const other = await create();
@@ -338,6 +360,9 @@ describe("switching an extension off for one conversation", () => {
         "remember",
         "schedule",
         "search_history",
+        "secret_get",
+        "secret_request",
+        "vault_list",
         "web_fetch",
       ]);
 
@@ -376,14 +401,28 @@ describe("switching an extension off for one conversation", () => {
       await harness.commit((tx) => composition.switchOff(tx, conversation.id, ["memory"]), ctx);
       await harness.commit((tx) => setProfile(tx, conversation.id, "empty", profiles), ctx);
       await harness.commit((tx) => setProfile(tx, conversation.id, "default", profiles), ctx);
-      expect(await toolsOf(conversation.id)).toEqual(["schedule", "search_history", "web_fetch"]);
+      expect(await toolsOf(conversation.id)).toEqual([
+        "schedule",
+        "search_history",
+        "secret_get",
+        "secret_request",
+        "vault_list",
+        "web_fetch",
+      ]);
 
       // A boot after a profile change runs the sync over every conversation: it finds nothing to give back.
       await harness.commit(async (tx) => {
         delete (await tx.doc(AgentSettings)).profileTools;
       }, ctx);
       expect(await syncProfileTools(harness, profiles)).toEqual([]);
-      expect(await toolsOf(conversation.id)).toEqual(["schedule", "search_history", "web_fetch"]);
+      expect(await toolsOf(conversation.id)).toEqual([
+        "schedule",
+        "search_history",
+        "secret_get",
+        "secret_request",
+        "vault_list",
+        "web_fetch",
+      ]);
     } finally {
       await harness.close(ctx);
     }
@@ -511,6 +550,9 @@ describe("the startup profile sync with an extension switched off", () => {
       expect(agent.tools.map(({ name }) => name).sort()).toEqual([
         "schedule",
         "search_history",
+        "secret_get",
+        "secret_request",
+        "vault_list",
         "web_fetch",
       ]);
       expect(agent.extensions.map(({ name }) => name)).not.toContain("memory");

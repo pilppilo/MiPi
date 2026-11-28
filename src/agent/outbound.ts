@@ -13,6 +13,8 @@ export const MAX_REDIRECTS = 3;
 export const FETCH_TIMEOUT_MS = 10_000;
 /** The most of a response body read; past it the rest is cancelled and the response is marked cut. */
 export const MAX_RAW_BYTES = 1024 * 1024;
+/** How much response text a tool can pass to the model. */
+export const MAX_TEXT = 50_000;
 
 /** Host names that only mean something on a local network, or to the machine itself. */
 const LOCAL_SUFFIXES = ["localhost", "local", "internal", "home.arpa", "lan", "intranet"];

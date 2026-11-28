@@ -12,6 +12,7 @@ MiPi runs in your own Cloudflare account, so your conversations stay with you an
 - **Remind you and do things later.** Ask for a reminder or a repeating task in plain words, such as "remind me to call the dentist tomorrow at 9" or "every Monday, ask me for my weekly goals". Times use your own time zone.
 - **Remember what you tell it to.** Ask it to keep a preference or a fact about you, and it carries that into every later conversation. If it read a web page in that turn, it asks you to approve first, on the web, so a page can't put words in your memory.
 - **Look back.** Ask what you decided about something last month, and it searches your past conversations for the answer.
+- **Use bot secrets on approved sites.** Grant a bot access to an API key or token in the Vault so it can make requests within the rules you set. Requests that change data always ask you first. [Using bot secrets](docs/vault.md).
 
 MiPi only does what it has been given tools for. It cannot read your files or run programs on your computer.
 

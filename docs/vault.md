@@ -20,8 +20,20 @@ If Vault is locked, its banner shows the reason. You can still edit metadata or 
 
 Use **Edit → Replace value** to rotate a stored token. The input opens blank. The secret keeps its ID and audit trail. **Delete** removes the secret and keeps its audit on the server.
 
+## Use a bot secret
+
+MiPi can attach an API key or token to an HTTPS request within the policy you set. A bot's side chats inherit its grants. The assistant can list the names, categories and hosts of the active secrets granted to its bot.
+
+Open MiPi on the web to answer an approval request. The card shows the secret's name, the HTTP method and the destination host and path.
+
+- **Ask for approval** asks every time.
+- **Allow eligible reads** allows GET and HEAD during a direct owner turn that has used no untrusted tools. A read also asks if the turn came from a reminder, the relay or another bot, or if MiPi used an untrusted tool such as Web pages.
+- POST, PUT, PATCH and DELETE always ask. If you deny the request or leave it unanswered for 24 hours, MiPi skips it.
+
+MiPi checks the current policy again after approval.
+
 ## Check how a secret was used
 
 Each card shows its latest audit time, or **Never used**. Choose **View audit** to see the calling bot, tool, HTTP method, destination, decision and status or reason. The audit lists newest entries first and omits URL query strings.
 
-The separate bot-tool rollout enables bots to use the policies configured here. Personal vault items are planned separately.
+Personal vault items are planned separately.

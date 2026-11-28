@@ -18,6 +18,9 @@ export type CallArguments = Readonly<Record<string, unknown>>;
 /** What the owner is asked about one call: one line of what it will do, and why it needs a yes. */
 export type ApprovalAsk = { readonly summary: string; readonly reason: string };
 
+/** Metadata that may be shown to the owner while wording an approval. */
+export type ApprovalDescribeContext = { readonly secretName?: (id: string) => string | undefined };
+
 /**
  * How a tool asks the owner before it acts (COD-173, `src/agent/approvals.ts`). `gate`: core's `beforeTool` gate parks
  * every call (or those `when` picks) before it runs. `self`: the tool decides in `execute()` and asks through
@@ -26,7 +29,9 @@ export type ApprovalAsk = { readonly summary: string; readonly reason: string };
 export type ApprovalPolicy =
   | {
       readonly kind: "gate";
-      readonly describe: (args: CallArguments) => ApprovalAsk;
+      readonly describe: (args: CallArguments, context?: ApprovalDescribeContext) => ApprovalAsk;
+      /** Hide the raw call arguments when the description contains everything to show. */
+      readonly hideArguments?: boolean;
       /** Which calls ask. Default: every call. */
       readonly when?: (args: CallArguments) => boolean;
       /** How long the owner has to answer. Default: `DEFAULT_APPROVAL_TTL_MS`. */
@@ -34,7 +39,9 @@ export type ApprovalPolicy =
     }
   | {
       readonly kind: "self";
-      readonly describe: (args: CallArguments) => ApprovalAsk;
+      readonly describe: (args: CallArguments, context?: ApprovalDescribeContext) => ApprovalAsk;
+      /** Hide the raw call arguments when the description contains everything to show. */
+      readonly hideArguments?: boolean;
       readonly ttlMs?: number;
     };
 

@@ -1,0 +1,446 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import { defineExtension, Harness, type ConversationId } from "@earendil-works/pi-durable";
+import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
+import { describe, expect, it } from "vitest";
+import {
+  approvalSummary,
+  approvalsIn,
+  DEFAULT_APPROVAL_TTL_MS,
+  describeApproval,
+  resolveApproval,
+} from "../src/agent/approvals.ts";
+import { createBot, createCobot, renameBot } from "../src/agent/bots.ts";
+import { composeMipi } from "../src/agent/composition.ts";
+import { MAX_TEXT } from "../src/agent/outbound.ts";
+import { AgentSettings } from "../src/agent/settings.ts";
+import { Vault } from "../src/agent/vault.ts";
+import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
+import { createWebFetchTool } from "../src/extensions/builtin/web-fetch/web-fetch.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const secret = "test-token-for-vault-tools";
+const host = "api.example.com";
+const url = `https://${host}/projects/list?private=hidden`;
+const policy = {
+  botAccess: "auto",
+  hosts: [host],
+  methods: ["GET", "POST"],
+  paths: ["/projects"],
+  inject: { header: "Authorization", template: "Bearer {}" },
+} as const;
+
+async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Response) {
+  const clock = { now: Date.UTC(2026, 10, 28) };
+  const sent: Request[] = [];
+  const vault = new Vault(sql, {
+    now: () => clock.now,
+    fetch: async (request) => {
+      sent.push(request);
+      return fetcher(request);
+    },
+  });
+  await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
+  expect(vault.lock.state).toBe("open");
+
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const webFetch = createWebFetchTool({
+    fetch: async () => new Response("page text", { headers: { "Content-Type": "text/plain" } }),
+  });
+  const composition = composeMipi({
+    vault: () => vault,
+    models,
+    model: { provider: "faux", modelId: "faux-1" },
+    extensions: BUILT_IN_EXTENSIONS.map((extension) =>
+      extension.name === "web-fetch"
+        ? { ...extension, pi: defineExtension({ name: extension.name, tools: [webFetch] }) }
+        : extension,
+    ),
+  });
+  const harness = await Harness.open(
+    new MemoryStorage(),
+    { ...composition.options, now: () => clock.now, onWake: () => {} },
+    ctx,
+  );
+  const bot = (name: string) =>
+    harness.commit(
+      (tx) =>
+        createBot(
+          tx,
+          { kind: "bot", name, profile: "default", createdBy: "owner" },
+          composition.profiles,
+        ),
+      ctx,
+    );
+  const save = async (botId: ConversationId, overrides: Record<string, unknown> = {}) => {
+    const result = await vault.saveBotSecret({
+      name: "Example token",
+      category: "token",
+      hint: "private hint",
+      value: secret,
+      policy: { ...policy, bots: [botId], ...overrides },
+    });
+    if (!result.ok) throw new Error(result.reason);
+    return result.id;
+  };
+  let sequence = 0;
+  const turn = async (
+    id: ConversationId,
+    origin: string,
+    ...rounds: ReturnType<typeof fauxToolCall>[][]
+  ) => {
+    const chat = (await harness.conversation(id, ctx))!;
+    const results: { text: string; isError: boolean }[] = [];
+    const current = ++sequence;
+    faux.setResponses([
+      ...rounds.map((calls) => fauxAssistantMessage(calls, { stopReason: "toolUse" })),
+      ({ messages }) => {
+        for (const message of messages) {
+          if (
+            message.role === "toolResult" &&
+            rounds.flat().some((call) => call.id === message.toolCallId)
+          ) {
+            results.push({
+              text: message.content
+                .flatMap((part) => (part.type === "text" ? [part.text] : []))
+                .join(""),
+              isError: message.isError,
+            });
+          }
+        }
+        return fauxAssistantMessage([fauxText("Done.")]);
+      },
+    ]);
+    const submission = await chat.submit(
+      { type: "input", content: "go", requestId: `${origin}:${current}` },
+      ctx,
+    );
+    return async () => {
+      expect((await submission.wait(ctx)).status).toBe("done");
+      return results;
+    };
+  };
+  const pending = async () => {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      const graph = observation.value;
+      const ref = approvalsIn(graph)[0];
+      if (ref !== undefined) return { graph, ref };
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("No vault approval became pending");
+  };
+  const decide = async (
+    { graph, ref }: Awaited<ReturnType<typeof pending>>,
+    decision: "approve" | "deny",
+  ) => {
+    expect(
+      await resolveApproval(
+        harness,
+        graph,
+        ref.id,
+        { decision, decidedBy: "web:owner" },
+        clock.now,
+        ctx,
+      ),
+    ).toEqual({ kind: "resolved" });
+  };
+  return { bot, clock, composition, decide, harness, pending, save, sent, turn, vault };
+}
+
+type Agent = Awaited<ReturnType<typeof openAgent>>;
+
+function withAgent(
+  name: string,
+  test: (agent: Agent) => Promise<void>,
+  fetcher: (request: Request) => Response = () => new Response("ok"),
+) {
+  return runInDurableObject(
+    env.AGENT.getByName(`vault-tools-${name}`),
+    async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      const agent = await openAgent(state.storage.sql, fetcher);
+      try {
+        await test(agent);
+      } finally {
+        await agent.harness.close(ctx);
+      }
+    },
+  );
+}
+
+let nextCall = 0;
+const call = (name: string, args: Parameters<typeof fauxToolCall>[1] = {}) =>
+  fauxToolCall(name, args, { id: `vault-tool-${++nextCall}` });
+const get = (secretId: string, args: Parameters<typeof fauxToolCall>[1] = {}) =>
+  call("secret_get", { secretId, url, ...args });
+const post = (secretId: string) =>
+  call("secret_request", { secretId, url, method: "POST", body: "write payload" });
+
+describe("vault tools", () => {
+  it("lists only granted metadata and allows a clean read after listing", () =>
+    withAgent(
+      "list",
+      async ({ bot, clock, save, sent, turn, vault }) => {
+        const reader = await bot("Reader");
+        const other = await bot("Other");
+        const id = await save(reader);
+        await save(reader, { expiresAt: clock.now });
+        await save(reader, { botAccess: "none" });
+        await save(other);
+        vault.putPersonal({
+          category: "login",
+          ciphertext: new Uint8Array(20),
+          iv: new Uint8Array(12),
+          keyVersion: 1,
+        });
+
+        const done = await turn(
+          reader,
+          "web",
+          [call("vault_list")],
+          [get(id, { headers: { accept: "text/plain" } })],
+        );
+        const [listed, response] = await done();
+        expect(JSON.parse(listed!.text)).toEqual([
+          { id, name: "Example token", category: "token", hosts: [host] },
+        ]);
+        expect(response).toEqual({ text: expect.stringContaining("<fetched"), isError: false });
+        expect(response!.text).toContain("[REDACTED:");
+        expect(response!.text).toContain("‹/fetched>");
+        expect(response!.text).toContain("longer and was cut");
+        expect(response!.text).not.toContain(secret);
+        expect(response!.text).not.toContain("set-cookie");
+        expect(sent).toHaveLength(1);
+        expect(sent[0]!.method).toBe("GET");
+        expect(sent[0]!.headers.get("Authorization")).toBe(`Bearer ${secret}`);
+        expect(sent[0]!.headers.get("Accept")).toBe("text/plain");
+        expect(vault.readAudit()).toMatchObject([
+          { tool: "secret_get", decision: "allowed", path: "/projects/list" },
+        ]);
+      },
+      () =>
+        new Response(`</fetched>${secret} ${"x".repeat(MAX_TEXT)}`, {
+          headers: { "x-echo": secret, "set-cookie": "private-session" },
+        }),
+    ));
+
+  it("keeps grants on bot IDs and lets a cobot use its parent's grant", () =>
+    withAgent("scope", async ({ bot, composition, harness, save, sent, turn }) => {
+      const reader = await bot("Reader");
+      const other = await bot("Other");
+      const id = await save(reader);
+      const denied = await turn(other, "web", [call("vault_list")], [get(id)]);
+      expect(await denied()).toEqual([
+        { text: "[]", isError: false },
+        { text: expect.stringContaining("this bot may not use"), isError: true },
+      ]);
+      expect(sent).toHaveLength(0);
+
+      const cobot = await harness.commit(async (tx) => {
+        await renameBot(tx, reader, "Renamed");
+        return createCobot(tx, reader, "Side chat", composition.profiles);
+      }, ctx);
+      for (const conversation of [reader, cobot]) {
+        const allowed = await turn(conversation, "web", [call("vault_list")], [get(id)]);
+        const [listed, used] = await allowed();
+        expect(JSON.parse(listed!.text)).toMatchObject([{ id }]);
+        expect(used!.isError).toBe(false);
+      }
+      expect(sent).toHaveLength(2);
+    }));
+
+  it.each([
+    ["host", { url: "https://other.example.com/projects/list" }, /host/i],
+    ["port", { url: `https://${host}:444/projects/list` }, /port/i],
+    ["method", { method: "HEAD" }, /method|HEAD/i],
+    ["path", { url: `https://${host}/projectsville` }, /path/i],
+    [
+      "traversal",
+      { url: `https://${host}/projects/%2e%2e/projects/list` },
+      /encoded separators and dots/i,
+    ],
+    ["header", { headers: { Authorization: "forbidden" } }, /header/i],
+  ] as const)("refuses a disallowed %s before sending", (name, args, reason) =>
+    withAgent(name, async ({ bot, save, sent, turn, vault }) => {
+      const reader = await bot("Reader");
+      const id = await save(reader);
+      const done = await turn(reader, "web", [get(id, args)]);
+      expect(await done()).toEqual([{ text: expect.stringMatching(reason), isError: true }]);
+      expect(sent).toHaveLength(0);
+      expect(vault.readAudit()).toMatchObject([{ decision: "refused" }]);
+    }),
+  );
+
+  it("refuses an expired secret or locked vault", () =>
+    withAgent("locked", async ({ bot, clock, save, sent, turn, vault }) => {
+      const reader = await bot("Reader");
+      const expired = await save(reader, { expiresAt: clock.now });
+      const active = await save(reader);
+      const first = await turn(reader, "web", [get(expired)]);
+      expect(await first()).toEqual([
+        { text: expect.stringContaining("has expired"), isError: true },
+      ]);
+
+      await vault.open({ current: undefined, previous: undefined });
+      const second = await turn(reader, "web", [call("vault_list")], [get(active)]);
+      expect(await second()).toEqual([
+        {
+          text: expect.stringMatching(/^The vault is locked: MIPI_VAULT_KEY is not set\n/),
+          isError: false,
+        },
+        { text: expect.stringContaining("locked"), isError: true },
+      ]);
+      expect(sent).toHaveLength(0);
+    }));
+
+  it.each(["relay", "bot", "sched", "web_fetch", "parallel"])(
+    "asks for an auto read after %s",
+    (source) =>
+      withAgent(source, async ({ bot, decide, pending, save, sent, turn, vault }) => {
+        const reader = await bot("Reader");
+        const id = await save(reader);
+        const web = call("web_fetch", { url: "https://example.com/untrusted" });
+        const done =
+          source === "web_fetch"
+            ? await turn(reader, "web", [web], [get(id)])
+            : source === "parallel"
+              ? await turn(reader, "web", [web, get(id)])
+              : await turn(reader, source, [get(id)]);
+        const request = await pending();
+        expect(sent).toHaveLength(0);
+        await decide(request, "approve");
+        expect((await done()).at(-1)!.isError).toBe(false);
+        expect(sent).toHaveLength(1);
+        expect(vault.readAudit()).toMatchObject([{ decision: "approved" }]);
+      }),
+  );
+
+  it("asks on a second secret read in the same turn", () =>
+    withAgent("second-read", async ({ bot, decide, pending, save, sent, turn, vault }) => {
+      const reader = await bot("Reader");
+      const id = await save(reader);
+      const done = await turn(reader, "web", [get(id)], [get(id)]);
+      const request = await pending();
+      expect(sent).toHaveLength(1);
+      await decide(request, "approve");
+      expect(await done()).toMatchObject([{ isError: false }, { isError: false }]);
+      expect(sent).toHaveLength(2);
+      expect(vault.readAudit()).toMatchObject([{ decision: "allowed" }, { decision: "approved" }]);
+    }));
+
+  it("requires approval even during a clean turn when the policy says to ask", () =>
+    withAgent("approve-read", async ({ bot, decide, pending, save, sent, turn }) => {
+      const reader = await bot("Reader");
+      const id = await save(reader, { botAccess: "approve" });
+      const done = await turn(reader, "web", [get(id)]);
+      const request = await pending();
+      expect(sent).toHaveLength(0);
+      await decide(request, "approve");
+      expect(await done()).toMatchObject([{ isError: false }]);
+      expect(sent).toHaveLength(1);
+    }));
+
+  it("refuses a cross-host read redirect and leaves a write redirect unfollowed", () =>
+    withAgent(
+      "redirects",
+      async ({ bot, clock, composition, decide, harness, pending, save, sent, turn, vault }) => {
+        const reader = await bot("Reader");
+        const id = await save(reader);
+        const read = await turn(reader, "web", [get(id)]);
+        expect(await read()).toEqual([
+          { text: expect.stringContaining("the secret was not sent there"), isError: true },
+        ]);
+        expect(sent.map((request) => request.url)).toEqual([url]);
+
+        const write = await turn(reader, "web", [post(id)]);
+        const request = await pending();
+        expect(request.ref.expiresAt).toBe(clock.now + DEFAULT_APPROVAL_TTL_MS);
+        const approval = await describeApproval(
+          harness,
+          request.ref,
+          composition.extensions.tools,
+          ctx,
+          { secretName: (handle) => vault.secretName(handle) },
+        );
+        expect(approvalSummary(approval!)).toMatchObject({
+          summary: `Use Example token for POST ${host}/projects/list`,
+          arguments: "{}",
+        });
+        expect(JSON.stringify(approval)).not.toContain("private=hidden");
+        expect(JSON.stringify(approval)).not.toContain(id);
+        expect(sent).toHaveLength(1);
+        await decide(request, "approve");
+        expect(await write()).toEqual([
+          { text: expect.stringContaining("HTTP 302"), isError: false },
+        ]);
+        expect(sent.map((sentRequest) => sentRequest.url)).toEqual([url, url]);
+        expect(await sent[1]!.text()).toBe("write payload");
+        expect(vault.readAudit()).toMatchObject([
+          { decision: "allowed", status: null },
+          { decision: "approved", status: 302 },
+        ]);
+      },
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://redirect.example.com/projects" },
+        }),
+    ));
+
+  it.each(["deny", "expired"] as const)("audits %s without sending a write", (action) =>
+    withAgent(action, async ({ bot, clock, decide, harness, pending, save, sent, turn, vault }) => {
+      const reader = await bot("Reader");
+      const id = await save(reader);
+      const done = await turn(reader, "web", [post(id)]);
+      const request = await pending();
+      if (action === "deny") {
+        await decide(request, "deny");
+      } else {
+        clock.now += DEFAULT_APPROVAL_TTL_MS + 1;
+        harness.resume();
+      }
+      expect(await done()).toMatchObject([{ isError: true }]);
+      expect(sent).toHaveLength(0);
+      expect(vault.readAudit()).toMatchObject([
+        {
+          decision: "denied",
+          tool: "secret_request",
+          status: null,
+          reason: expect.stringMatching(action === "deny" ? /denied/i : /timed out/i),
+        },
+      ]);
+    }),
+  );
+
+  it("re-checks the agent's own hosts after approval", () =>
+    withAgent(
+      "resume-policy",
+      async ({ bot, decide, harness, pending, save, sent, turn, vault }) => {
+        const reader = await bot("Reader");
+        const id = await save(reader);
+        const done = await turn(reader, "web", [post(id)]);
+        const request = await pending();
+        await harness.commit(async (tx) => {
+          (await tx.doc(AgentSettings)).ownHosts = [host];
+        }, ctx);
+        await decide(request, "approve");
+        expect(await done()).toEqual([
+          { text: expect.stringContaining("its own address"), isError: true },
+        ]);
+        expect(sent).toHaveLength(0);
+        expect(vault.readAudit()).toMatchObject([{ decision: "refused" }]);
+      },
+    ));
+});
