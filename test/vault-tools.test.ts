@@ -296,7 +296,10 @@ describe("vault tools", () => {
       await vault.open({ current: undefined, previous: undefined });
       const second = await turn(reader, "web", [call("vault_list")], [get(active)]);
       expect(await second()).toEqual([
-        { text: expect.stringMatching(/^The vault is locked\./), isError: false },
+        {
+          text: expect.stringMatching(/^The vault is locked: MIPI_VAULT_KEY is not set\n/),
+          isError: false,
+        },
         { text: expect.stringContaining("locked"), isError: true },
       ]);
       expect(sent).toHaveLength(0);

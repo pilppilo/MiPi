@@ -54,7 +54,10 @@ export const vaultListTool: ToolRegistration = {
           : [],
       );
     const text = JSON.stringify(secrets);
-    return toolText(vault.lock.state === "locked" ? `The vault is locked.\n${text}` : text);
+    const lock = vault.lock;
+    return toolText(
+      lock.state === "locked" ? `The vault is locked: ${lock.reason}\n${text}` : text,
+    );
   },
 };
 
