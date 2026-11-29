@@ -12,7 +12,7 @@
 
 **Fixed**
 
-- Use OpenRouter’s authenticated probe and refuse tests without credentials. Remove credentials when a custom provider is removed or its endpoint changes. Allow locked-Vault credential removal through the owner DELETE route, which takes no body.
+- Use OpenRouter’s authenticated probe and refuse tests without credentials. Remove credentials when a custom provider is removed or its endpoint changes. A changed endpoint clears the old key before the change is committed, so a failed commit can't route the old key to the new endpoint; a removed provider's key goes once the removal is committed. Neither Vault write runs inside a Pi Durable commit, which can't roll it back. Allow locked-Vault credential removal through the owner DELETE route, which takes no body.
 - Check streaming deltas without rescanning the full response on each token. Refresh open tabs on key changes and report credential sources for disabled providers.
 
 **Pi Durable**

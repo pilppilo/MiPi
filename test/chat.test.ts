@@ -838,6 +838,29 @@ describe("chat application", () => {
         { id: "gateway", name: gateway.name, authSource: "vault" },
       ]);
       await first.run({ type: "provider.save", provider: gateway });
+      const authOf = (options: unknown) =>
+        (options as ModelOptions).providers.find(({ id }) => id === "gateway")?.authSource;
+      // A refused endpoint change commits nothing and keeps the key.
+      expect(
+        await first.refused({
+          type: "provider.save",
+          provider: { ...gateway, baseUrl: "https://example.com/v1" },
+        }),
+      ).toContain("own address");
+      expect(authOf((await first.run({ type: "options.list" })).options)).toBe("vault");
+      // A new endpoint clears the key saved for the old one, and moving back doesn't restore it.
+      const moved = await first.run({
+        type: "provider.save",
+        provider: { ...gateway, baseUrl: "https://moved.example.com/v1" },
+      });
+      expect(authOf(moved.options)).toBe("none");
+      expect(authOf((await first.run({ type: "provider.save", provider: gateway })).options)).toBe(
+        "none",
+      );
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toEqual({
+        ok: true,
+        data: null,
+      });
       expect(await agent.vaultDeleteProviderKey("gateway")).toEqual({ ok: true, data: null });
 
       // A conversation runs on it, with its compaction reserve from the custom limits.

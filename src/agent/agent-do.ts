@@ -2245,14 +2245,15 @@ export class MipiAgent extends DurableObject<Env> {
           const runtime = this.#providers!;
           const fallback = this.#composition!.fallbackModel;
           await this.#exclusive(async () => {
-            let removeKey: string | undefined;
-            const config = await this.#harness.commit(async (tx): Promise<ProviderConfig> => {
-              const settings = await tx.doc(AgentSettings);
-              const doc = await tx.doc(ProviderConfigDoc);
+            // Pure: the next config, and the custom provider whose Vault key must go with this change. It runs on a
+            // snapshot before the commit and again inside it, so it must not write anything (raw Vault SQL included).
+            const plan = (
+              settings: Readonly<ModelDefaults & { ownHosts?: readonly string[] }>,
+              stored: unknown,
+              report: (error: unknown) => void,
+            ): { readonly next: ProviderConfig; readonly removeKey?: string } => {
               const ownHosts = settings.ownHosts ?? [];
-              const current = storedProviderConfig(doc, ownHosts, (error) =>
-                reportError("A stored provider setting was left out", error),
-              );
+              const current = storedProviderConfig(stored, ownHosts, report);
               const context: ConfigContext = {
                 ownHosts,
                 protectedRefs:
@@ -2261,47 +2262,64 @@ export class MipiAgent extends DurableObject<Env> {
                     : [{ ref: settings.defaultModel, name: "the agent's default model" }],
                 defaultOn: runtime.defaultOn(),
               };
-              let next: ProviderConfig;
               switch (command.type) {
-                case "provider.save":
-                  next = saveProvider(current, command.provider, context);
-                  if (command.provider.kind === "custom") {
-                    const prior = current.providers.find(({ id }) => id === command.provider.id);
-                    if (prior?.kind !== "custom" || prior.baseUrl !== command.provider.baseUrl) {
-                      // Clear an old credential before the same ID can be routed to a new endpoint.
-                      this.#removeCustomProviderKey(command.provider.id);
-                    }
-                  }
-                  break;
-                case "provider.delete":
-                  next = deleteProvider(current, command.providerId, context);
-                  if (
-                    current.providers.some(
-                      ({ id, kind }) => id === command.providerId && kind === "custom",
-                    )
+                case "provider.save": {
+                  const next = saveProvider(current, command.provider, context);
+                  if (command.provider.kind !== "custom") return { next };
+                  const prior = current.providers.find(({ id }) => id === command.provider.id);
+                  // A key saved for one endpoint never follows the same ID to another.
+                  return prior?.kind !== "custom" || prior.baseUrl !== command.provider.baseUrl
+                    ? { next, removeKey: command.provider.id }
+                    : { next };
+                }
+                case "provider.delete": {
+                  const next = deleteProvider(current, command.providerId, context);
+                  return current.providers.some(
+                    ({ id, kind }) => id === command.providerId && kind === "custom",
                   )
-                    removeKey = command.providerId;
-                  break;
+                    ? { next, removeKey: command.providerId }
+                    : { next };
+                }
                 case "model.save":
-                  next = saveModel(current, command.model);
-                  break;
+                  return { next: saveModel(current, command.model) };
                 case "model.delete":
-                  next = deleteModel(
-                    current,
-                    { provider: command.provider, modelId: command.modelId },
-                    context,
-                  );
-                  break;
+                  return {
+                    next: deleteModel(
+                      current,
+                      { provider: command.provider, modelId: command.modelId },
+                      context,
+                    ),
+                  };
                 default: {
                   const _: never = command;
                   throw new Error("Unknown provider command");
                 }
               }
-              const stored = storedForm(next);
+            };
+            if (command.type === "provider.save") {
+              // A changed endpoint clears the old key before the commit: if the commit then fails, the owner
+              // re-enters a key, but the stored config can never point the old key at the new endpoint. The Vault
+              // write stays outside the Pi Durable commit, which can't roll it back. #exclusive keeps both reads
+              // and the commit in step with Vault key saves.
+              const before = plan(
+                (await this.#harness.snapshot(AgentSettings, BACKGROUND_CONTEXT)) ?? {},
+                await this.#harness.snapshot(ProviderConfigDoc, BACKGROUND_CONTEXT),
+                () => {},
+              );
+              if (before.removeKey !== undefined) this.#removeCustomProviderKey(before.removeKey);
+            }
+            const { next: config, removeKey } = await this.#harness.commit(async (tx) => {
+              const settings = await tx.doc(AgentSettings);
+              const doc = await tx.doc(ProviderConfigDoc);
+              const planned = plan(settings, doc, (error) =>
+                reportError("A stored provider setting was left out", error),
+              );
+              const stored = storedForm(planned.next);
               doc.providers = stored.providers;
               doc.models = stored.models;
-              return next;
+              return planned;
             }, BACKGROUND_CONTEXT);
+            // A deleted provider's key goes once the deletion is committed (for a save it is already gone).
             if (removeKey !== undefined) this.#removeCustomProviderKey(removeKey);
             this.#applyProviderConfig(config);
           });
