@@ -138,14 +138,6 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** `.oxlintrc.json` sets `no-restricted-globals` on `src/client/session/**` for the host globals (scope-aware, so a parameter named `window` is fine). The core takes them from `Platform` instead (`src/client/session/platform.ts`).
 - **Remove when:** pi-ai's public types no longer pull in `@types/node` (or provider SDK types), so the no-DOM build alone rejects these globals. Then drop the lint override and check that `tsc -p tsconfig.session.json` fails on `setTimeout`.
 
-### L16 · Vault saves share the approval signal's SQLite transaction
-
-- **Kind:** choice
-- **Since:** COD-259
-- **Upstream:** Pi Durable commits `harness.signal` through the Cloudflare SQLite adapter's `DurableObjectStorage.transaction`.
-- **MiPi:** the Vault approval endpoint saves the encrypted row and sends the signal inside one outer Durable Object storage transaction. The adapter's nested transaction lets both writes commit together. The endpoint rolls back the save if the signal is refused.
-- **Revisit when:** Pi Durable changes its Cloudflare transaction adapter or offers a way to include application writes in a signal commit.
-
 ## Closed
 
 None yet.

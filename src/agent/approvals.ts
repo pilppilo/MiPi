@@ -41,7 +41,7 @@ import {
 import type { SecretRequest } from "../lib/vault.ts";
 import type { Context } from "./pi/context.ts";
 import { int, obj, oneOf, opt, str } from "./pi/schema.ts";
-import type { Delivery } from "./delivery.ts";
+import type { Delivery, DeliveryDestination } from "./delivery.ts";
 import { type ApprovalSummary, MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../protocol.ts";
 import type { DiagSink } from "./diag.ts";
 import type { Origins } from "./origin.ts";
@@ -495,7 +495,7 @@ export async function noticeApprovals(
   pending: readonly ApprovalRef[],
   now: number,
   context: Context,
-  shouldTell: (tx: Tx, approval: PendingApproval) => boolean | Promise<boolean>,
+  destination: (tx: Tx, approval: PendingApproval) => Promise<boolean | DeliveryDestination>,
 ): Promise<string[]> {
   return harness.commit(async (tx) => {
     const state = await tx.doc(ApprovalNotices);
@@ -505,10 +505,12 @@ export async function noticeApprovals(
     const told: string[] = [];
     for (const approval of approvals) {
       if (!live.has(approval.id) || state.notified.includes(approval.id)) continue;
-      if (!(await shouldTell(tx, approval))) continue;
+      const target = await destination(tx, approval);
+      if (target === false) continue;
       // Nobody to tell yet (no door knows where the owner is): left untold, as the cap notice is.
       const notice = { id: `approval:${approval.id}`, text: noticeText(approval) };
-      if (!(await delivery.tellOwner(tx, notice, now))) continue;
+      if (!(await delivery.tellOwner(tx, notice, now, target === true ? undefined : target)))
+        continue;
       state.notified.push(approval.id);
       told.push(approval.id);
     }
@@ -646,12 +648,18 @@ export class ApprovalWatch {
           this.#tracker.pending,
           now(),
           context,
-          async (tx, approval) =>
-            (approval.secretRequest !== undefined &&
-              (await origins?.replyTo(tx, approval.conversationId)) !== undefined) ||
-            tell ||
-            approval.background ||
-            (origins?.runAutomatedOnly(tx, approval.conversationId) ?? false),
+          async (tx, approval) => {
+            const preferred =
+              approval.secretRequest === undefined
+                ? undefined
+                : await origins?.replyTo(tx, approval.conversationId);
+            return (
+              preferred ??
+              (tell ||
+                approval.background ||
+                (await origins?.runAutomatedOnly(tx, approval.conversationId)) === true)
+            );
+          },
         );
       })
       .catch(report);

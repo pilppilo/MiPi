@@ -14,6 +14,7 @@ import { HEADER_NAME, SECRET_AUTH_TYPES, SECRET_PRESETS } from "./vault-presets.
 export function MissingSecretCard({
   approval,
   request,
+  botName,
   expiry,
   disabled,
   where,
@@ -21,6 +22,7 @@ export function MissingSecretCard({
 }: {
   readonly approval: ApprovalSummary;
   readonly request: SecretRequest;
+  readonly botName: string;
   readonly expiry: string | undefined;
   readonly disabled: boolean;
   readonly where?: string;
@@ -29,6 +31,9 @@ export function MissingSecretCard({
   const heading = useId();
   const preset = SECRET_PRESETS.find(
     (candidate) => candidate.id !== "generic" && candidate.host === request.host,
+  );
+  const [presetId, setPresetId] = useState(
+    request.inject === undefined ? (preset?.id ?? "generic") : "generic",
   );
   const [host, setHost] = useState(request.host);
   const [inject, setInject] = useState(
@@ -162,12 +167,14 @@ export function MissingSecretCard({
             <label>
               Preset
               <select
-                defaultValue={request.inject === undefined ? (preset?.id ?? "generic") : "generic"}
+                value={presetId}
                 onChange={(event) => {
                   const selected = SECRET_PRESETS.find(
                     ({ id }) => id === event.currentTarget.value,
                   );
-                  if (selected === undefined || selected.id === "generic") return;
+                  if (selected === undefined) return;
+                  setPresetId(selected.id);
+                  if (selected.id === "generic") return;
                   setHost(selected.host);
                   setInject(selected.inject);
                 }}
@@ -183,7 +190,10 @@ export function MissingSecretCard({
               Allowed host
               <input
                 value={host}
-                onChange={(event) => setHost(event.currentTarget.value)}
+                onChange={(event) => {
+                  setHost(event.currentTarget.value);
+                  setPresetId("generic");
+                }}
                 required
               />
             </label>
@@ -202,7 +212,10 @@ export function MissingSecretCard({
               Header
               <input
                 value={inject.header}
-                onChange={(event) => setInject({ ...inject, header: event.currentTarget.value })}
+                onChange={(event) => {
+                  setInject({ ...inject, header: event.currentTarget.value });
+                  setPresetId("generic");
+                }}
                 required
               />
             </label>
@@ -210,7 +223,10 @@ export function MissingSecretCard({
               Header template
               <input
                 value={inject.template}
-                onChange={(event) => setInject({ ...inject, template: event.currentTarget.value })}
+                onChange={(event) => {
+                  setInject({ ...inject, template: event.currentTarget.value });
+                  setPresetId("generic");
+                }}
                 required
               />
             </label>
@@ -244,9 +260,7 @@ export function MissingSecretCard({
               </label>
             ))}
           </fieldset>
-          <p className="approval-reason">
-            Access is scoped to the requesting bot (#{request.botId}).
-          </p>
+          <p className="approval-reason">Access is scoped to {botName}.</p>
           <div className="approval-actions">
             <button type="submit" value="save_and_continue">
               Save &amp; continue

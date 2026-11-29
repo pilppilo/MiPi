@@ -43,6 +43,7 @@ import {
   parseClientCommand,
   parseServerEventEnvelope,
 } from "../src/protocol.ts";
+import type { DeliveryDestination } from "../src/agent/delivery.ts";
 import type { DiagInput } from "../src/agent/diag.ts";
 import type { MipiExtension } from "../src/agent/extensions.ts";
 import { Origins } from "../src/agent/origin.ts";
@@ -499,10 +500,11 @@ describe("a tool that asks for itself", () => {
 /** What one approval watch reported: the owner notices and the diagnostics. */
 interface Seen {
   readonly told: { id: string; text: string }[];
+  readonly preferred: (DeliveryDestination | undefined)[];
   readonly events: DiagInput[];
 }
 
-const seen = (): Seen => ({ told: [], events: [] });
+const seen = (): Seen => ({ told: [], preferred: [], events: [] });
 
 /** An approval watch over `harness`, reporting into `into`; `reach` says whether a door can reach the owner. */
 function approvalWatch(
@@ -513,19 +515,21 @@ function approvalWatch(
     reach?: () => boolean;
     now?: () => number;
     origins?: Origins;
+    post?: ToolRegistration;
   } = {},
 ): ApprovalWatch {
   return new ApprovalWatch({
     harness,
     delivery: {
-      tellOwner: async (_tx, notice) => {
+      tellOwner: async (_tx, notice, _now, prefer) => {
         if (options.reach !== undefined && !options.reach()) return false;
         into.told.push(notice);
+        into.preferred.push(prefer);
         return true;
       },
     },
     tools: new Map([
-      ["post", postTool],
+      ["post", options.post ?? postTool],
       ["note", noteTool],
     ]),
     diag: { emit: (event) => into.events.push(event) },
@@ -795,6 +799,54 @@ describe("the approval watch", () => {
       await watch().seed(graph, ctx);
       await watch().seed(graph, ctx);
       expect(notices.told).toHaveLength(1);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("directs a missing-secret notice to the requesting Telegram chat with a web tab open", async () => {
+    const agent = await openAgent([call("post", { text: "private-purpose" }), say("Done.")]);
+    try {
+      const chat = await conversation(agent.harness);
+      await chat.submit({ type: "input", content: "get a key", requestId: "tg:test" }, ctx);
+      const graph = await pending(agent.harness);
+      const notices = seen();
+      const destination = { kind: "telegram", chatId: 42 };
+      const watch = () =>
+        approvalWatch(agent.harness, notices, {
+          watched: () => true,
+          origins: new Origins([
+            {
+              prefix: "tg",
+              source: "telegram",
+              automated: false,
+              replyTo: async () => destination,
+            },
+          ]),
+          post: {
+            ...postTool,
+            approval: {
+              kind: "gate",
+              describe: () => ({
+                summary: "A private purpose",
+                reason: "The owner needs to provide a key.",
+                secretRequest: {
+                  purpose: "private-purpose",
+                  botId: chat.id,
+                  host: "api.example.com",
+                  methods: ["GET"],
+                  readOnly: true,
+                },
+              }),
+            },
+          },
+        });
+      await watch().seed(graph, ctx);
+      await watch().seed(graph, ctx);
+      expect(notices.preferred).toEqual([destination]);
+      expect(notices.told.map(({ text }) => text)).toEqual([
+        "A bot needs a Vault secret. Open MiPi on the web to enter it or deny the request. Never paste a secret in Telegram.",
+      ]);
     } finally {
       await agent.close();
     }

@@ -751,41 +751,36 @@ export class MipiAgent extends DurableObject<Env> {
 
       // Arm recovery before creating the secret. The input gate serializes concurrent saves and denials.
       await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
-      // pi-ledger L16: the signal's SQLite commit nests inside this transaction, with the encrypted row.
-      const saved = await this.ctx.storage.transaction(
-        async (tx): Promise<VaultResult<VaultItem>> => {
-          const created = await vault.saveBotSecret({ ...secret, policy });
-          if (!created.ok) return created;
-          const item = vault.botSecret(created.id);
-          if (item === undefined) throw new Error("The saved metadata couldn't be read");
-          const at = Date.now();
-          if (pending.expiresAt !== undefined && pending.expiresAt <= at) {
-            tx.rollback();
-            return ended;
-          }
-          const result = await resolveApproval(
-            this.#harness,
-            this.#activity.value,
-            id,
-            locked
-              ? {
-                  decision: "deny",
-                  note: "Saved locked in Vault; configure its policy in Vault before using it.",
-                  decidedBy: "web",
-                }
-              : { decision: "approve", secretId: created.id, decidedBy: "web" },
-            at,
-            BACKGROUND_CONTEXT,
-          );
-          if (result.kind !== "resolved") {
-            tx.rollback();
-            return ended;
-          }
-          return { ok: true, data: { item } };
-        },
-      );
-      if (saved.ok) approvals.answered(id);
-      return saved;
+      const created = await vault.saveBotSecret({ ...secret, policy });
+      if (!created.ok) return created;
+      let delivered = false;
+      try {
+        const item = vault.botSecret(created.id);
+        if (item === undefined) throw new Error("The saved metadata couldn't be read");
+        const at = Date.now();
+        if (pending.expiresAt !== undefined && pending.expiresAt <= at) return ended;
+        // Pi Durable commits on its own queue. If delivery fails, remove only the new Vault row.
+        const result = await resolveApproval(
+          this.#harness,
+          this.#activity.value,
+          id,
+          locked
+            ? {
+                decision: "deny",
+                note: "Saved locked in Vault; configure its policy in Vault before using it.",
+                decidedBy: "web",
+              }
+            : { decision: "approve", secretId: created.id, decidedBy: "web" },
+          at,
+          BACKGROUND_CONTEXT,
+        );
+        if (result.kind !== "resolved") return ended;
+        delivered = true;
+        approvals.answered(id);
+        return { ok: true, data: { item } };
+      } finally {
+        if (!delivered) vault.removeBotSecret(created.id);
+      }
     });
   }
 

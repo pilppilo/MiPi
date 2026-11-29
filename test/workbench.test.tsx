@@ -152,6 +152,7 @@ describe("Workbench", () => {
     expect(html).toContain('autoComplete="off"');
     expect(html).toContain('value="api.example.com"');
     expect(html).toContain("Read the project list");
+    expect(html).toContain("Access is scoped to Planner.");
     expect(html).toContain("Save &amp; continue");
     expect(html).toContain("Save locked");
     expect(html).toContain(">Deny</button>");

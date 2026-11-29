@@ -19,7 +19,7 @@ import {
   type InboxState,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withSpikeToken } from "./spike.ts";
 import { Bots, ConversationMeta } from "../src/agent/conversations.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
@@ -1534,6 +1534,19 @@ describe("chat application", () => {
         const ownerEnv = { ...env, MIPI_OWNER: sessionId } as Env;
         const items = "https://example.com/api/vault/items";
         const endpoint = `https://example.com/api/vault/approvals/${approval!.id}`;
+        const secret = {
+          name: "Project key",
+          category: "api-key",
+          value: secretValue,
+          policy: {
+            botAccess: "auto",
+            bots: [main],
+            hosts: ["api.example.com"],
+            methods: ["GET"],
+            paths: ["/projects"],
+            inject: { header: "X-Project-Key", template: "{}" },
+          },
+        };
         const post = (origin = "https://example.com") =>
           worker.fetch(
             withSpikeToken(endpoint, {
@@ -1545,19 +1558,7 @@ describe("chat application", () => {
               },
               body: JSON.stringify({
                 action: action === "deny" ? "save_and_continue" : action,
-                secret: {
-                  name: "Project key",
-                  category: "api-key",
-                  value: secretValue,
-                  policy: {
-                    botAccess: "auto",
-                    bots: [main],
-                    hosts: ["api.example.com"],
-                    methods: ["GET"],
-                    paths: ["/projects"],
-                    inject: { header: "X-Project-Key", template: "{}" },
-                  },
-                },
+                secret,
               }),
             }),
             ownerEnv,
@@ -1567,6 +1568,52 @@ describe("chat application", () => {
           await expect(decide("deny")).resolves.toMatchObject({ ok: true });
         } else {
           expect((await post("https://other.example")).status).toBe(403);
+          if (action === "save_and_continue") {
+            const stub = env.AGENT.getByName(sessionId);
+            await runInDurableObject(stub, async (instance, state) => {
+              const openReader = async () =>
+                Harness.open(
+                  await openDurableObjectSqliteStorage(state.storage),
+                  { ...createHarnessOptions(), readOnly: true },
+                  BACKGROUND_CONTEXT,
+                );
+              const probe = await openReader();
+              // The public Harness export is a factory. Use an opened harness to reach its implementation.
+              const prototype = Object.getPrototypeOf(probe) as Pick<Harness, "signal">;
+              await probe.close(BACKGROUND_CONTEXT);
+              const signal = vi.spyOn(prototype, "signal");
+              const input = { action, secret } as const;
+              try {
+                signal.mockImplementationOnce(async function (this: Harness) {
+                  await this.commit(async (tx) => {
+                    (await tx.doc(MemoryDoc)).nextId = 4;
+                  }, BACKGROUND_CONTEXT);
+                  return "closed";
+                });
+                await expect(
+                  instance.vaultAnswerSecretRequest(approval!.id, input),
+                ).resolves.toMatchObject({ ok: false, kind: "missing" });
+                signal.mockRejectedValueOnce(new Error("Signal storage failed"));
+                await expect(
+                  instance.vaultAnswerSecretRequest(approval!.id, input),
+                ).rejects.toThrow("Signal storage failed");
+                expect(signal).toHaveBeenCalledTimes(2);
+              } finally {
+                signal.mockRestore();
+              }
+
+              const reader = await openReader();
+              try {
+                expect(await reader.snapshot(MemoryDoc, BACKGROUND_CONTEXT)).toMatchObject({
+                  nextId: 4,
+                });
+              } finally {
+                await reader.close(BACKGROUND_CONTEXT);
+              }
+            });
+            const list = await worker.fetch(withSpikeToken(items), ownerEnv);
+            expect(((await list.json()) as VaultList).items).toEqual([]);
+          }
           const replies = await Promise.all([post(), post()]);
           expect(replies.map(({ status }) => status).sort()).toEqual([201, 404]);
           const saved = replies.find(({ status }) => status === 201)!;

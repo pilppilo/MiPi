@@ -141,6 +141,10 @@ export function Workbench({
                   <ApprovalCard
                     approval={approval}
                     disabled={!canDecideApproval}
+                    botLabel={(botId) => {
+                      const requester = conversations.find(({ id }) => id === botId);
+                      return requester === undefined ? undefined : label(requester);
+                    }}
                     onDecide={(decision, note) => onDecideApproval(approval.id, decision, note)}
                     {...(where === undefined ? {} : { where })}
                   />

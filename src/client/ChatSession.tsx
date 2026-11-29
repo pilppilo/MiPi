@@ -1168,6 +1168,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                   <ApprovalCard
                     approval={approval}
                     disabled={!isConnected || readOnly}
+                    botLabel={(botId) => {
+                      const bot = session.conversations.find(({ id }) => id === botId);
+                      return bot === undefined ? undefined : conversationLabel(bot);
+                    }}
                     onDecide={(decision, note) =>
                       session.decideApproval(approval.id, decision, note)
                     }

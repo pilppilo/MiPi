@@ -23,7 +23,7 @@ export function expiryText(expiresAt: number, now: number = Date.now()): string 
  * and Approve / Deny with an optional note. The buttons wait for the agent's answer, so a second click can't send a
  * second decision; a refusal (answered elsewhere, timed out) shows here.
  */
-export function ApprovalCard({ approval, ...props }: ApprovalCardProps) {
+export function ApprovalCard({ approval, botLabel, ...props }: ApprovalCardProps) {
   return approval.secretRequest === undefined ? (
     <ToolApprovalCard approval={approval} {...props} />
   ) : (
@@ -31,6 +31,7 @@ export function ApprovalCard({ approval, ...props }: ApprovalCardProps) {
       key={approval.id}
       approval={approval}
       request={approval.secretRequest}
+      botName={botLabel?.(approval.secretRequest.botId) ?? `#${approval.secretRequest.botId}`}
       expiry={approval.expiresAt === undefined ? undefined : expiryText(approval.expiresAt)}
       {...props}
     />
@@ -41,6 +42,7 @@ interface ApprovalCardProps {
   readonly approval: ApprovalSummary;
   readonly disabled: boolean;
   readonly where?: string;
+  readonly botLabel?: (id: number) => string | undefined;
   readonly onDecide: (decision: ApprovalDecision, note: string) => Promise<DecisionResult>;
 }
 
