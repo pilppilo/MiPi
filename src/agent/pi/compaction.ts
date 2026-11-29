@@ -2,6 +2,10 @@
 import type { Model } from "@earendil-works/pi-ai";
 import { type CompactionSettings, DEFAULT_COMPACTION_POLICY } from "@earendil-works/pi-durable";
 
+import type { CompactionPolicy, ModelRef } from "./shared.ts";
+
+export { DEFAULT_COMPACTION_POLICY };
+
 /** What `summaryReserve` reads of a model. */
 export type ReserveModel = Pick<Model<never>, "provider" | "id" | "contextWindow" | "maxTokens">;
 
@@ -29,13 +33,48 @@ export function summaryReserve(model: ReserveModel): number {
 }
 
 /** Harness compaction settings that give every listed model room for its summary, keyed `provider/modelId`. */
-export function compactionSettings(models: readonly ReserveModel[]): CompactionSettings {
+export function compactionSettings(
+  models: readonly ReserveModel[],
+  overrides?: Partial<CompactionPolicy>,
+): CompactionSettings {
+  // An explicit global reserve takes the place of the automatic per-model reserves.
+  if (overrides?.reserveTokens !== undefined) return overrides;
   return {
+    ...overrides,
     modelOverrides: Object.fromEntries(
       models.map((model) => [
         `${model.provider}/${model.id}`,
         { reserveTokens: summaryReserve(model) },
       ]),
     ),
+  };
+}
+
+/** Pi Durable gives model overrides priority over generic conversation fields. */
+export function conversationCompaction(
+  policy: Partial<CompactionPolicy>,
+  models: readonly ReserveModel[],
+): CompactionSettings {
+  const { reserveTokens } = policy;
+  if (reserveTokens === undefined) return policy;
+  // pi-ledger L4: a bot's explicit reserve wins over MiPi's automatic reserve for any model it switches to.
+  return {
+    ...policy,
+    modelOverrides: Object.fromEntries(
+      models.map(({ provider, id }) => [`${provider}/${id}`, { reserveTokens }]),
+    ),
+  };
+}
+
+/** Defaults shown for the selected model, including MiPi's automatic reserve when enabled. */
+export function compactionDefaults(
+  settings: CompactionSettings,
+  model: ModelRef,
+): CompactionPolicy {
+  const { modelOverrides, ...policy } = settings;
+  return {
+    ...DEFAULT_COMPACTION_POLICY,
+    ...policy,
+    ...modelOverrides?.[`${model.provider}/${model.modelId}`],
   };
 }

@@ -2,7 +2,7 @@
  * The MiPi extension contract (COD-208, COD-209). A MiPi extension is a Pi Durable extension (`pi`: tools, sections,
  * hooks, wraps, tasks) plus what Pi Durable doesn't model: its tier, whether a later extension may replace it, its
  * prompt slot, the tools whose output is untrusted, the request-id prefixes it builds (origin), the wake sources it
- * runs in the background, and the provider pieces it adds (usage, model list). There is no second registry: tools and
+ * runs in the background, and the provider pieces it adds (usage, model list). Tools may provide a display label on their MiPi registration. There is no second registry: tools and
  * sections reach the model only through Pi Durable. An extension with only agent-wide pieces (a provider's) has no
  * Pi Durable part (COD-212): it is never in a conversation's selection and can't be switched off.
  *

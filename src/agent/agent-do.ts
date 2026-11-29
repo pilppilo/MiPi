@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
+  AgentDoc,
   type Conversation,
   type ConversationId,
   type ConversationRecord,
@@ -31,7 +32,9 @@ import {
   syncProfileTools,
 } from "./conversations.ts";
 import { ModelList } from "./model-list.ts";
-import { DEFAULT_MODEL_ID } from "./pi/models.ts";
+import { clampThinkingLevel } from "./pi/models.ts";
+import { compactionDefaults, compactionSettings, conversationCompaction } from "./pi/compaction.ts";
+import type { ModelRef } from "./pi/shared.ts";
 import {
   DEFAULT_PROFILE,
   isProfileName,
@@ -51,7 +54,14 @@ import {
   restoreBot,
 } from "./archive.ts";
 import { nameFromFirstMessage, writeTitle } from "./titles.ts";
-import { AgentSettings, withOwnHost } from "./settings.ts";
+import {
+  AGENT_SETTINGS_KIND,
+  AgentSettings,
+  configureModel,
+  DEFAULT_THINKING_LEVEL,
+  type ModelDefaults,
+  withOwnHost,
+} from "./settings.ts";
 import { ownerTimeZone, stampInput } from "./stamp.ts";
 import { checkStoredData } from "./guard.ts";
 import type {
@@ -111,7 +121,7 @@ import {
   type DiagHealth,
   type DiagSnapshot,
   DEFAULT_DIAG_TAIL,
-  type Options,
+  type ModelOptions,
   type ServerEvent,
   type UsageReadout,
 } from "../protocol.ts";
@@ -382,6 +392,8 @@ export class MipiAgent extends DurableObject<Env> {
   /** The agent as composed at the last start: core, the built-in extensions, the profile table. */
   #composition: AgentComposition | undefined;
   #modelList!: ModelList;
+  #modelDefaults: Readonly<ModelDefaults> = {};
+  readonly #settingsUpdates = new KeyedSerialQueue<"defaults">();
   #state: AgentState = { kind: "refused", reason: "Starting" };
   #pendingAlarmLost: number | undefined;
   /** The close in progress before maintenance (`#closeForMaintenance`). */
@@ -826,6 +838,7 @@ export class MipiAgent extends DurableObject<Env> {
     const composition = composeMipi({
       diag: this.#diag,
       modelId: this.env.MIPI_MODEL,
+      modelDefaults: () => this.#modelDefaults,
       profile: profileOrDefault(this.env.MIPI_PROFILE),
       readEnv: (name) => {
         const value: unknown = (this.env as unknown as Record<string, unknown>)[name];
@@ -1110,6 +1123,7 @@ export class MipiAgent extends DurableObject<Env> {
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
     const composition = this.#composition ?? this.#compose();
     const { options, profiles } = composition;
+    this.#modelDefaults = {};
     this.#models = options.models as MutableModels;
     const read = (name: string) => this.#setting(name);
     this.#modelList = new ModelList(composition.providers.modelSources(read), fetch, this.#diag);
@@ -1166,6 +1180,7 @@ export class MipiAgent extends DurableObject<Env> {
         const settings = await tx.doc(AgentSettings);
         if (settings.timeZone !== timeZone) settings.timeZone = timeZone;
       }, BACKGROUND_CONTEXT);
+      this.#modelDefaults = (await harness.snapshot(AgentSettings, BACKGROUND_CONTEXT)) ?? {};
       // Pending approvals (COD-173), read off the task graph for the web list and owner notices.
       const approvals = new ApprovalWatch({
         harness,
@@ -1205,6 +1220,14 @@ export class MipiAgent extends DurableObject<Env> {
           // Each conversation's newest stored entry: the list's unread dots, from the commit itself (COD-197).
           const heads = new Map<number, number>();
           for (const change of publication.changes) {
+            if (
+              change.type === "document" &&
+              change.kind === "change" &&
+              change.record.kind === AGENT_SETTINGS_KIND
+            ) {
+              // The published settings revision is immutable, committed, and available to synchronous policy reads.
+              this.#modelDefaults = change.value as Readonly<ModelDefaults>;
+            }
             if (change.type === "entry") {
               const { conversationId, id } = change.value;
               heads.set(conversationId, Math.max(id, heads.get(conversationId) ?? 0));
@@ -2058,25 +2081,82 @@ export class MipiAgent extends DurableObject<Env> {
         });
         return;
       }
+      case "settings.update": {
+        await this.#settingsUpdates.run("defaults", async () => {
+          const { defaultModel, defaultThinkingLevel, compaction } = command;
+          if (defaultModel != null) {
+            await this.#modelList.require(defaultModel);
+            this.#requireModel(defaultModel);
+          }
+          await this.#harness.commit(async (tx) => {
+            const settings = await tx.doc(AgentSettings);
+            if (defaultModel === null) delete settings.defaultModel;
+            else if (defaultModel !== undefined) settings.defaultModel = { ...defaultModel };
+            if (defaultThinkingLevel === null) delete settings.defaultThinkingLevel;
+            else if (defaultThinkingLevel !== undefined)
+              settings.defaultThinkingLevel = defaultThinkingLevel;
+            if (compaction === null) delete settings.compaction;
+            else if (compaction !== undefined) settings.compaction = { ...compaction };
+          }, BACKGROUND_CONTEXT);
+          const options = await this.#options();
+          this.#broadcast({ type: "options.updated", options });
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: true,
+            options,
+          });
+        });
+        return;
+      }
       case "conversation.configure": {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        if (command.profile !== undefined && !isProfileName(command.profile)) {
+        if (command.profile != null && !isProfileName(command.profile)) {
           throw new Error(
             `${command.profile} is not a profile: pick one of ${PICKABLE_PROFILES.join(", ")}`,
           );
         }
         // Checked before the commit: a model outside the live list ∩ catalog is refused.
-        const model =
-          command.model === undefined ? undefined : await this.#modelList.require(command.model);
+        const selected =
+          command.model == null ? undefined : await this.#modelList.require(command.model);
         const profile = command.profile;
         await this.#harness.commit(async (tx) => {
           // Read-only while archived (COD-201): nothing about it changes until it is restored.
           const archived = await archivedRefusal(tx, conversation.id);
           if (archived !== undefined) throw new Error(archived);
-          if (model !== undefined) await configure(tx, conversation.id, { model });
-          if (profile !== undefined && isProfileName(profile)) {
+          if (command.model !== undefined || command.thinkingLevel !== undefined) {
+            const defaults = await tx.doc(AgentSettings);
+            const current = await tx.doc(AgentDoc, conversation.id);
+            const fallback = defaults.defaultModel ?? this.#composition!.fallbackModel;
+            const model =
+              selected === undefined
+                ? command.model === null
+                  ? fallback
+                  : (current.model ?? fallback)
+                : { provider: selected.provider, modelId: selected.id };
+            const level =
+              command.thinkingLevel === null
+                ? (defaults.defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL)
+                : command.thinkingLevel;
+            await configureModel(tx, conversation.id, this.#requireModel(model), level);
+          }
+          if (command.compaction !== undefined) {
+            await configure(tx, conversation.id, {
+              compaction:
+                command.compaction === null
+                  ? null
+                  : conversationCompaction(command.compaction, this.#models.getModels()),
+            });
+          }
+          if (profile === null) {
+            const meta = await tx.doc(ConversationMeta, conversation.id);
+            const fallback =
+              meta.kind === "main" ? MAIN_PROFILE : profileOrDefault(this.env.MIPI_PROFILE);
+            await setProfile(tx, conversation.id, fallback, this.#composition!.profiles);
+          } else if (profile !== undefined && isProfileName(profile)) {
             await setProfile(tx, conversation.id, profile, this.#composition!.profiles);
           }
         }, BACKGROUND_CONTEXT);
@@ -2241,22 +2321,53 @@ export class MipiAgent extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
+  #requireModel({ provider, modelId }: ModelRef) {
+    const model = this.#models.getModel(provider, modelId);
+    if (model === undefined)
+      throw new Error(provider + "/" + modelId + " is not in the agent catalog.");
+    return model;
+  }
+
   /** What the web pickers offer. A failed live model list leaves the model picker empty, with the reason. */
-  async #options(): Promise<Options> {
-    const table = this.#composition!.profiles;
-    const profiles = PICKABLE_PROFILES.map((name) => ({ id: name, name: table.description(name) }));
-    const defaultModel = this.env.MIPI_MODEL || DEFAULT_MODEL_ID;
+  async #options(): Promise<ModelOptions> {
+    let models: ModelOptions["models"] = [];
+    let modelsError: string | undefined;
     try {
-      return { models: await this.#modelList.models(), profiles, defaultModel };
+      models = await this.#modelList.models();
     } catch (error) {
       reportError("Reading the model list failed", error);
-      return {
-        models: [],
-        profiles,
-        defaultModel,
-        modelsError: error instanceof Error ? error.message : String(error),
-      };
+      modelsError = errorText(error);
     }
+    const composition = this.#composition!;
+    const table = composition.profiles;
+    const profiles = PICKABLE_PROFILES.map((id) => {
+      const label = table.label(id);
+      return { id, name: table.description(id), ...(label === undefined ? {} : { label }) };
+    });
+    const tools = [...composition.extensions.tools.values()].map(
+      ({ name, description, label }) => ({
+        id: name,
+        name: description,
+        ...(label === undefined ? {} : { label }),
+      }),
+    );
+    const defaults = this.#modelDefaults;
+    const defaultModel = defaults.defaultModel ?? composition.fallbackModel;
+    const model = this.#models.getModel(defaultModel.provider, defaultModel.modelId);
+    const effort = defaults.defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL;
+    return {
+      models,
+      profiles,
+      providers: this.#modelList.providers(),
+      tools,
+      defaultModel,
+      defaultThinkingLevel: model === undefined ? effort : clampThinkingLevel(model, effort),
+      compaction: compactionDefaults(
+        compactionSettings(this.#models.getModels(), defaults.compaction),
+        defaultModel,
+      ),
+      ...(modelsError === undefined ? {} : { modelsError }),
+    };
   }
 
   /**

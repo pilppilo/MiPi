@@ -6,7 +6,13 @@
 export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 export { applyImmutable, assertValidOp, type Op } from "@earendil-works/chord/delta";
 export type { JsonValue } from "@earendil-works/chord/json";
-export type { AssistantMessage, Message, NestedToolCalls } from "@earendil-works/pi-ai";
+export { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
+export type {
+  ModelThinkingLevel,
+  AssistantMessage,
+  Message,
+  NestedToolCalls,
+} from "@earendil-works/pi-ai";
 export {
   CompactionEntry,
   ConversationTranscript,
@@ -16,6 +22,8 @@ export {
 export type {
   AgentState,
   BlockedReason,
+  CompactionPolicy,
+  ModelRef,
   CompactionReason,
   ConversationView,
   Cursor,

@@ -412,6 +412,10 @@ export class SessionClient {
       if (parsed.ok) this.#update({ ...this.#state, usage: parsed.usage });
       return;
     }
+    if (parsed.type === "options.updated") {
+      this.#update({ ...this.#state, options: parsed.options });
+      return;
+    }
     if (parsed.type === "command.result" && parsed.command === "options.list") {
       if (parsed.ok) this.#update({ ...this.#state, options: parsed.options });
       else this.#dispatch({ type: "error", message: parsed.error.message });

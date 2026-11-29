@@ -50,6 +50,7 @@ export type ApprovalPolicy =
  * `approval` how it asks the owner first. A `writesOutside` tool needs an `approval` to be offered outside `main`.
  */
 export type ToolRegistration = PiToolRegistration & {
+  readonly label?: string;
   readonly writesOutside?: boolean;
   readonly approval?: ApprovalPolicy;
 };
@@ -66,6 +67,7 @@ export function abortConversation(
 }
 
 export {
+  AgentDoc,
   AssistantEntry,
   configure,
   ConversationIdle,
@@ -89,6 +91,7 @@ export {
 } from "@earendil-works/pi-durable";
 
 export type {
+  CompactionSettings,
   Conversation,
   ConversationId,
   ConversationRecord,

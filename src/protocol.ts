@@ -1,6 +1,9 @@
-import { assertValidOp, type Op } from "./agent/pi/shared.ts";
+import { assertValidOp, MODEL_THINKING_LEVELS, type Op } from "./agent/pi/shared.ts";
 import type {
   BlockedReason,
+  CompactionPolicy,
+  ModelRef,
+  ModelThinkingLevel,
   ConversationView,
   Cursor,
   EntryRecord,
@@ -262,10 +265,22 @@ const BOT_KINDS = new Set<string>(["main", "bot", "cobot"]);
 export interface Choice {
   readonly id: string;
   readonly name: string;
+  readonly label?: string;
+}
+
+export interface ModelChoice extends Choice {
+  readonly provider: string;
+  readonly api: string;
+  readonly contextWindow: number;
+  readonly maxTokens: number;
+  readonly reasoning: boolean;
+  readonly supportedThinkingLevels: readonly ModelThinkingLevel[];
+  readonly input: readonly ("text" | "image")[];
+  readonly source: "builtin";
 }
 
 /** What the pickers offer: `options.list`'s result. */
-export interface Options {
+interface LegacyOptions {
   readonly models: readonly Choice[];
   readonly profiles: readonly Choice[];
   /** The model a conversation without its own runs on (`MIPI_MODEL`). */
@@ -273,6 +288,24 @@ export interface Options {
   /** Set when the live model list couldn't be read: the model picker is then unavailable. */
   readonly modelsError?: string;
 }
+
+export type Options = LegacyOptions | ModelOptions;
+
+export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
+  readonly models: readonly ModelChoice[];
+  readonly providers: readonly Choice[];
+  readonly tools: readonly Choice[];
+  readonly defaultModel: ModelRef;
+  readonly defaultThinkingLevel: ModelThinkingLevel;
+  readonly compaction: CompactionPolicy;
+}
+
+/** Omitted fields stay as they are. Null clears a saved setting; compaction replaces its whole override. */
+export type ModelDefaultsPatch = {
+  readonly defaultModel?: ModelRef | null;
+  readonly defaultThinkingLevel?: ModelThinkingLevel | null;
+  readonly compaction?: Partial<CompactionPolicy> | null;
+};
 
 export const MAX_CHOICE_ID_CHARACTERS = 128;
 
@@ -432,6 +465,7 @@ export const CORE_CAPABILITIES = [
   "activity",
   "approvals",
   "diagnostics",
+  "models.configure",
   "usage",
   "vault",
 ] as const;
@@ -554,13 +588,19 @@ export type ClientCommand =
       readonly type: "usage.read";
       readonly requestId: string;
     }
+  | ({
+      readonly type: "settings.update";
+      readonly requestId: string;
+    } & ModelDefaultsPatch)
   | {
-      /** Switches a conversation's model, tool profile, or both, from its next request. */
+      /** Changes a conversation's settings from its next request. */
       readonly type: "conversation.configure";
       readonly requestId: string;
       readonly conversationId: number;
-      readonly model?: string;
-      readonly profile?: string;
+      readonly model?: string | ModelRef | null;
+      readonly thinkingLevel?: ModelThinkingLevel | null;
+      readonly compaction?: Partial<CompactionPolicy> | null;
+      readonly profile?: string | null;
     }
   | {
       /**
@@ -616,6 +656,7 @@ export type CommandResult =
     };
 
 export type ServerEvent =
+  | { readonly type: "options.updated"; readonly options: ModelOptions }
   | {
       readonly type: "session.snapshot";
       readonly session: {
@@ -749,14 +790,123 @@ const parseChoices = (value: unknown, name: string): Choice[] => {
     if (!isRecord(item) || typeof item.id !== "string" || typeof item.name !== "string") {
       throw new Error(`${name} is invalid`);
     }
-    return { id: item.id, name: item.name };
+    if (item.label !== undefined && typeof item.label !== "string") {
+      throw new Error(name + " label is invalid");
+    }
+    return {
+      id: item.id,
+      name: item.name,
+      ...(item.label === undefined ? {} : { label: item.label }),
+    };
   });
 };
 
-const parseOptions = (value: unknown): Options => {
-  if (!isRecord(value) || typeof value.defaultModel !== "string") {
-    throw new Error("Options are invalid");
+const isThinkingLevel = (value: unknown): value is ModelThinkingLevel =>
+  (MODEL_THINKING_LEVELS as readonly unknown[]).includes(value);
+
+function parseThinkingLevel(value: unknown): ModelThinkingLevel {
+  if (!isThinkingLevel(value)) throw new InvalidClientCommand("Invalid thinking level");
+  return value;
+}
+
+function parseModelRef(value: unknown): ModelRef {
+  if (!isRecord(value)) throw new InvalidClientCommand("A model needs a provider and modelId");
+  const provider = optionalChoiceId(value.provider, "provider");
+  const modelId = optionalChoiceId(value.modelId, "modelId");
+  if (provider === undefined || modelId === undefined) {
+    throw new InvalidClientCommand("A model needs a provider and modelId");
   }
+  return { provider, modelId };
+}
+
+function parseCompaction(value: unknown): Partial<CompactionPolicy> {
+  if (!isRecord(value)) throw new InvalidClientCommand("compaction must be an object");
+  const policy: Partial<CompactionPolicy> = {};
+  if (value.enabled !== undefined) {
+    if (typeof value.enabled !== "boolean")
+      throw new InvalidClientCommand("enabled must be a boolean");
+    policy.enabled = value.enabled;
+  }
+  for (const key of ["reserveTokens", "keepRecentTokens", "backgroundTokens"] as const) {
+    const tokens = value[key];
+    if (tokens === undefined) continue;
+    if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens < 0) {
+      throw new InvalidClientCommand(key + " must be a nonnegative integer");
+    }
+    policy[key] = tokens;
+  }
+  if (Object.keys(value).some((key) => !Object.hasOwn(policy, key))) {
+    throw new InvalidClientCommand("Unknown compaction setting");
+  }
+  return policy;
+}
+
+function parseOptionalOverride<T>(
+  value: unknown,
+  parse: (value: unknown) => T,
+): T | null | undefined {
+  return value === undefined || value === null ? value : parse(value);
+}
+
+function parseModelChoices(value: unknown): ModelChoice[] {
+  if (!Array.isArray(value)) throw new Error("options.models is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      typeof item.name !== "string" ||
+      typeof item.provider !== "string" ||
+      typeof item.api !== "string" ||
+      typeof item.reasoning !== "boolean" ||
+      item.source !== "builtin" ||
+      !Array.isArray(item.supportedThinkingLevels) ||
+      !item.supportedThinkingLevels.every(isThinkingLevel) ||
+      !Array.isArray(item.input) ||
+      !item.input.every((mode: unknown) => mode === "text" || mode === "image")
+    ) {
+      throw new Error("options.models is invalid");
+    }
+    return {
+      id: item.id,
+      name: item.name,
+      provider: item.provider,
+      api: item.api,
+      reasoning: item.reasoning,
+      source: item.source,
+      supportedThinkingLevels: item.supportedThinkingLevels,
+      input: item.input,
+      contextWindow: finite(item.contextWindow, "contextWindow"),
+      maxTokens: finite(item.maxTokens, "maxTokens"),
+    };
+  });
+}
+
+function parseModelOptions(value: Record<string, unknown>): ModelOptions {
+  const compaction = parseCompaction(value.compaction);
+  const { enabled, reserveTokens, keepRecentTokens, backgroundTokens } = compaction;
+  if (
+    enabled === undefined ||
+    reserveTokens === undefined ||
+    keepRecentTokens === undefined ||
+    backgroundTokens === undefined
+  ) {
+    throw new Error("Options compaction defaults are incomplete");
+  }
+  return {
+    models: parseModelChoices(value.models),
+    profiles: parseChoices(value.profiles, "options.profiles"),
+    providers: parseChoices(value.providers, "options.providers"),
+    tools: parseChoices(value.tools, "options.tools"),
+    defaultModel: parseModelRef(value.defaultModel),
+    defaultThinkingLevel: parseThinkingLevel(value.defaultThinkingLevel),
+    compaction: { enabled, reserveTokens, keepRecentTokens, backgroundTokens },
+    ...(typeof value.modelsError === "string" ? { modelsError: value.modelsError } : {}),
+  };
+}
+
+const parseOptions = (value: unknown): Options => {
+  if (!isRecord(value)) throw new Error("Options are invalid");
+  if (typeof value.defaultModel !== "string") return parseModelOptions(value);
   return {
     models: parseChoices(value.models, "options.models"),
     profiles: parseChoices(value.profiles, "options.profiles"),
@@ -866,6 +1016,7 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.fork",
   "prompt.submit",
   "options.list",
+  "settings.update",
   "usage.read",
   "conversation.configure",
   "diag.subscribe",
@@ -1172,6 +1323,9 @@ export function parseClientCommand(message: string): ClientCommand {
   }
 
   const requestId = requireRequestId(value.requestId);
+  if (!isCommandType(value.type)) {
+    throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
+  }
   switch (value.type) {
     case "conversation.open":
       return {
@@ -1262,17 +1416,51 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(after === undefined ? {} : { after }),
       };
     }
+    case "settings.update": {
+      const defaultModel = parseOptionalOverride(value.defaultModel, parseModelRef);
+      const defaultThinkingLevel = parseOptionalOverride(
+        value.defaultThinkingLevel,
+        parseThinkingLevel,
+      );
+      const compaction = parseOptionalOverride(value.compaction, parseCompaction);
+      if (
+        defaultModel === undefined &&
+        defaultThinkingLevel === undefined &&
+        compaction === undefined
+      ) {
+        throw new InvalidClientCommand("settings.update needs at least one setting");
+      }
+      return {
+        type: value.type,
+        requestId,
+        ...(defaultModel === undefined ? {} : { defaultModel }),
+        ...(defaultThinkingLevel === undefined ? {} : { defaultThinkingLevel }),
+        ...(compaction === undefined ? {} : { compaction }),
+      };
+    }
     case "conversation.configure": {
-      const model = optionalChoiceId(value.model, "model");
-      const profile = optionalChoiceId(value.profile, "profile");
-      if (model === undefined && profile === undefined) {
-        throw new InvalidClientCommand("conversation.configure needs a model or a profile");
+      const model =
+        typeof value.model === "string"
+          ? optionalChoiceId(value.model, "model")
+          : parseOptionalOverride(value.model, parseModelRef);
+      const thinkingLevel = parseOptionalOverride(value.thinkingLevel, parseThinkingLevel);
+      const compaction = parseOptionalOverride(value.compaction, parseCompaction);
+      const profile = value.profile === null ? null : optionalChoiceId(value.profile, "profile");
+      if (
+        model === undefined &&
+        thinkingLevel === undefined &&
+        compaction === undefined &&
+        profile === undefined
+      ) {
+        throw new InvalidClientCommand("conversation.configure needs at least one setting");
       }
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         ...(model === undefined ? {} : { model }),
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        ...(compaction === undefined ? {} : { compaction }),
         ...(profile === undefined ? {} : { profile }),
       };
     }
@@ -1326,8 +1514,10 @@ export function parseClientCommand(message: string): ClientCommand {
         limit: value.limit,
       };
     }
-    default:
-      throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
+    default: {
+      const _: never = value.type;
+      throw new InvalidClientCommand("Unknown command type");
+    }
   }
 }
 
@@ -1339,6 +1529,9 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
   }
 
   switch (value.type) {
+    case "options.updated":
+      if (!isRecord(value.options)) throw new Error("Options are invalid");
+      return { type: value.type, options: parseModelOptions(value.options) };
     case "session.snapshot": {
       if (!isRecord(value.session) || !Array.isArray(value.session.conversations)) {
         throw new Error("Session snapshot payload is invalid");

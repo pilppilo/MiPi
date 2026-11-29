@@ -1,20 +1,34 @@
 /**
  * Settings of this agent that its tasks read, stored in its own session rather than in module state, so every agent
- * (and every test harness) has its own. The Durable Object writes them from its bindings when it opens.
+ * (and every test harness) has its own. The Durable Object seeds binding-backed settings on open and saves owner edits.
  */
-import { defineDoc } from "./pi/durable.ts";
+import type { CompactionPolicy, ModelRef, ModelThinkingLevel } from "./pi/shared.ts";
+import { AgentDoc, configure, type ConversationId, type Tx, defineDoc } from "./pi/durable.ts";
+import { clampThinkingLevel, type Api, type Model } from "./pi/models.ts";
 
-export const AgentSettings = defineDoc<{
-  timeZone?: string;
-  /** The profiles' tool lists when every conversation was last given its profile's tools (`syncProfileTools`). */
-  profileTools?: string;
-  /**
-   * The hostnames this agent was reached on (web, Telegram, relay), newest last: `web_fetch` refuses them, so a page
-   * can't make MiPi fetch itself (its Access login, its open routes). Recorded by the Durable Object as requests arrive.
-   */
-  ownHosts?: string[];
-}>({
-  kind: "app.settings",
+export type ModelDefaults = {
+  defaultModel?: ModelRef;
+  defaultThinkingLevel?: ModelThinkingLevel;
+  compaction?: Partial<CompactionPolicy>;
+};
+
+export const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = "low";
+
+export const AGENT_SETTINGS_KIND = "app.settings";
+
+export const AgentSettings = defineDoc<
+  ModelDefaults & {
+    timeZone?: string;
+    /** The profiles' tool lists when every conversation was last given its profile's tools (`syncProfileTools`). */
+    profileTools?: string;
+    /**
+     * The hostnames this agent was reached on (web, Telegram, relay), newest last: `web_fetch` refuses them, so a page
+     * can't make MiPi fetch itself (its Access login, its open routes). Recorded by the Durable Object as requests arrive.
+     */
+    ownHosts?: string[];
+  }
+>({
+  kind: AGENT_SETTINGS_KIND,
   version: 1,
   scope: "session",
   initial: () => ({}),
@@ -37,4 +51,18 @@ export function withOwnHost(
   const current = hosts ?? [];
   if (current.includes(normal)) return undefined;
   return [...current, normal].slice(-OWN_HOSTS_KEPT);
+}
+
+/** Set the model and clamp the selected or existing effort in the same transaction, whichever door asked. */
+export async function configureModel(
+  tx: Tx,
+  id: ConversationId,
+  model: Model<Api>,
+  thinkingLevel?: ModelThinkingLevel,
+): Promise<void> {
+  const current = await tx.doc(AgentDoc, id);
+  await configure(tx, id, {
+    model: { provider: model.provider, modelId: model.id },
+    thinkingLevel: clampThinkingLevel(model, thinkingLevel ?? current.thinkingLevel ?? "off"),
+  });
 }
