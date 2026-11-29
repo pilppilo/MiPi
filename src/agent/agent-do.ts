@@ -709,7 +709,7 @@ export class MipiAgent extends DurableObject<Env> {
       if (!this.#knownProvider(id))
         return { ok: false, kind: "missing", reason: "No such provider" };
       const result = await vault.saveProviderKey(id, value);
-      if (result.ok) this.#modelList.invalidate(id);
+      if (result.ok) this.#forgetProviderReads(id);
       return result;
     });
     if (saved.ok) await this.#publishProviderOptions();
@@ -719,7 +719,7 @@ export class MipiAgent extends DurableObject<Env> {
   async vaultDeleteProviderKey(id: string): Promise<VaultResult<null>> {
     const deleted = await this.#withVault(async (vault) => {
       const result = vault.removeProviderKey(id);
-      if (result.ok) this.#modelList.invalidate(id);
+      if (result.ok) this.#forgetProviderReads(id);
       return result;
     });
     if (deleted.ok) await this.#publishProviderOptions();
@@ -1235,10 +1235,12 @@ export class MipiAgent extends DurableObject<Env> {
       providers,
       (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
     );
+    // The usage meter reads with the same Vault-first key as the model seam and the live model list.
     this.#providerUsage = new ProviderUsageCache(
       composition.providers.usageSources(read),
       fetch,
       this.#diag,
+      (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
     );
     const harness = await Harness.open(
       storage,
@@ -2555,7 +2557,13 @@ export class MipiAgent extends DurableObject<Env> {
   #removeCustomProviderKey(id: string): void {
     const vault = this.#composition?.vault;
     if (vault instanceof Vault) vault.removeProviderKey(id);
+    this.#forgetProviderReads(id);
+  }
+
+  /** After a provider's key changes: its live model list and usage figures are read again with the new key. */
+  #forgetProviderReads(id: string): void {
     this.#modelList.invalidate(id);
+    this.#providerUsage.invalidate(id);
   }
 
   /** Applies provider settings to the agent's models (hot reload): conversations and compaction use them at once. */

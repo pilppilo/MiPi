@@ -13,8 +13,8 @@ If Vault is locked, its banner shows the reason. You can still edit metadata or 
 
 ## Model provider keys
 
-Model provider API keys use the lane key configured above. MiPi uses provider keys for model requests and connection
-tests. Bot tools and the Vault item lists have no access to these keys. When there is no stored key or the Vault is
+Model provider API keys use the lane key configured above. MiPi uses provider keys for model requests, connection
+tests and the OpenCode Go usage readout. Bot tools and the Vault item lists have no access to these keys. When there is no stored key or the Vault is
 locked, MiPi can still use a provider key configured in the Worker's environment.
 
 Use same-origin owner requests. Send `{"apiKey":"…"}` with `PUT /api/vault/providers/:id/key` to

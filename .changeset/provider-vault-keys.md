@@ -8,7 +8,7 @@
 
 **Changed**
 
-- The model seam checks the Vault before falling back to Worker bindings. Model options publish the credential source. The deploy guard protects Vaults with provider keys even when they have no bot secrets.
+- The model seam checks the Vault before falling back to Worker bindings. The OpenCode Go usage readout uses the same order (after `OPENCODE_USAGE_KEY`, when set) and reads again as soon as the Vault key is saved or removed. Model options publish the credential source. The deploy guard protects Vaults with provider keys even when they have no bot secrets.
 
 **Fixed**
 

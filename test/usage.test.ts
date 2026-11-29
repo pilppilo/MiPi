@@ -90,16 +90,19 @@ describe("OpenCode Go's usage", () => {
     ).toThrow("rolling usage");
   });
 
-  it("has no reader without a key, and prefers the usage key, with the workspace when set", async () => {
-    expect(goUsageSource(env({}))).toBeUndefined();
-    expect(goUsageSource(env({ OPENCODE_API_KEY: "  " }))).toBeUndefined();
+  it("reads nothing without a key, and prefers the usage key, with the workspace when set", async () => {
+    const none = fakeFetch(200, goBody());
+    expect(await goUsageSource(env({})).read(none.fetcher)).toBeUndefined();
+    expect(await goUsageSource(env({ OPENCODE_API_KEY: "  " })).read(none.fetcher)).toBeUndefined();
+    expect(await goUsageSource(env({})).read(none.fetcher, " ")).toBeUndefined();
+    expect(none.calls).toEqual([]);
     // `off` is what the deploy writes when a lane has no usage key: the model key is used.
     const off = fakeFetch(200, goBody());
     await goUsageSource(env({ OPENCODE_API_KEY: "model-key", OPENCODE_USAGE_KEY: "off" }))!.read(
       off.fetcher,
     );
     expect(off.calls[0]!.headers.Authorization).toBe("Bearer model-key");
-    expect(usageSources(env({}))).toEqual([]);
+    expect(await new ProviderUsageCache(usageSources(env({}))).read(0)).toEqual([]);
     const { calls, fetcher } = fakeFetch(200, goBody());
     const source = goUsageSource(
       env({
@@ -128,6 +131,20 @@ describe("OpenCode Go's usage", () => {
     });
   });
 
+  it("reads with the Vault key before the binding, and the usage key before both", async () => {
+    const vault = fakeFetch(200, goBody());
+    await goUsageSource(env({ OPENCODE_API_KEY: "binding-key" })).read(vault.fetcher, "vault-key");
+    await goUsageSource(env({})).read(vault.fetcher, "vault-key");
+    await goUsageSource(
+      env({ OPENCODE_API_KEY: "binding-key", OPENCODE_USAGE_KEY: "usage-key" }),
+    ).read(vault.fetcher, "vault-key");
+    expect(vault.calls.map(({ headers }) => headers.Authorization)).toEqual([
+      "Bearer vault-key",
+      "Bearer vault-key",
+      "Bearer usage-key",
+    ]);
+  });
+
   it("says why when the key can't read usage", async () => {
     const source = goUsageSource(env({ OPENCODE_API_KEY: "k" }))!;
     for (const [status, reason] of [
@@ -146,6 +163,61 @@ describe("OpenCode Go's usage", () => {
 });
 
 describe("the provider cache", () => {
+  it("reads with the provider's Vault key, and again with the new one after a key change", async () => {
+    const keys: Array<string | undefined> = [];
+    const source: UsageSource = {
+      provider: "p",
+      label: "P",
+      read: async (_fetcher, providerKey) => {
+        keys.push(providerKey);
+        return providerKey === undefined
+          ? undefined
+          : { provider: "p", label: "P", status: "ok", windows: [] };
+      },
+    };
+    const vault = new Map<string, string>();
+    const cache = new ProviderUsageCache([source], fetch, undefined, async (id) => vault.get(id));
+    // No key: nothing shown, and that answer is cached too.
+    expect(await cache.read(0)).toEqual([]);
+    expect(cache.cached(0)).toEqual([]);
+    vault.set("p", "first");
+    expect(await cache.read(1)).toEqual([]);
+    cache.invalidate("p");
+    expect(await cache.read(2)).toEqual([{ provider: "p", label: "P", status: "ok", windows: [] }]);
+    vault.set("p", "second");
+    cache.invalidate("p");
+    await cache.read(3);
+    expect(keys).toEqual([undefined, "first", "second"]);
+  });
+
+  it("doesn't cache a read that started before a key change", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const keys: Array<string | undefined> = [];
+    const source: UsageSource = {
+      provider: "p",
+      label: "P",
+      read: async (_fetcher, providerKey) => {
+        keys.push(providerKey);
+        if (providerKey === "old") await gate;
+        return { provider: "p", label: "P", status: "ok", windows: [] };
+      },
+    };
+    let key = "old";
+    const cache = new ProviderUsageCache([source], fetch, undefined, async () => key);
+    const stale = cache.read(0);
+    await Promise.resolve();
+    await Promise.resolve();
+    key = "new";
+    cache.invalidate("p");
+    release();
+    await stale;
+    await cache.read(1);
+    expect(keys).toEqual(["old", "new"]);
+  });
+
   it("shares one read between callers at the same moment", async () => {
     let reads = 0;
     let release!: () => void;

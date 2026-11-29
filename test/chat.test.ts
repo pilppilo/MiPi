@@ -40,6 +40,7 @@ import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { approvalsIn } from "../src/agent/approvals.ts";
 import { clampThinkingLevel, goModels, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
 import { GO_MODELS_URL } from "../src/extensions/optional/opencode-go/models.ts";
+import { GO_USAGE_URL } from "../src/extensions/optional/opencode-go/usage.ts";
 
 /**
  * Opens a socket on a session's object directly. The Worker routes only the owner's id (tested on its own), and each
@@ -914,6 +915,55 @@ describe("chat application", () => {
     } finally {
       for (const socket of sockets)
         if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reads OpenCode Go's usage with its Vault key first, and again after the key changes", async () => {
+    const sessionId = "provider-usage-vault-key";
+    const fetcher = globalThis.fetch;
+    const usageAuth: Array<string | null> = [];
+    const window = { status: "ok", percent: 10, resetsAt: "2026-12-01T00:00:00.000Z" };
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input === GO_USAGE_URL) {
+        usageAuth.push(new Headers(init?.headers).get("Authorization"));
+        return Promise.resolve(
+          Response.json({ usage: { rolling: window, weekly: window, monthly: window } }),
+        );
+      }
+      return fetcher(input, init);
+    });
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "usage"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    try {
+      await messages.nextMatching(({ type }: { type: string }) => type === "conversation.view");
+      const readUsage = async () => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ type: "usage.read", requestId }));
+        await messages.nextMatching(
+          (message: { type: string; requestId?: string }) =>
+            message.type === "command.result" && message.requestId === requestId,
+        );
+      };
+      const agent = env.AGENT.getByName(sessionId);
+      await readUsage();
+      expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, "vault-go-key")).toEqual({
+        ok: true,
+        data: null,
+      });
+      await readUsage();
+      expect(await agent.vaultDeleteProviderKey(MODEL_PROVIDER)).toEqual({ ok: true, data: null });
+      await readUsage();
+      // Each key change is read at once, not after the five-minute cache.
+      expect(usageAuth).toEqual([
+        "Bearer test-opencode-key",
+        "Bearer vault-go-key",
+        "Bearer test-opencode-key",
+      ]);
+    } finally {
+      if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
       vi.unstubAllGlobals();
     }
   });

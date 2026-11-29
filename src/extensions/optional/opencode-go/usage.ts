@@ -46,18 +46,19 @@ export function parseGoUsage(body: unknown): UsageWindow[] {
 }
 
 /**
- * OpenCode Go's reader, with `OPENCODE_USAGE_KEY` when set (a key with usage permission), otherwise the model key.
- * `OPENCODE_ORG_ID`, when set, names the workspace, as OpenCode's own client does. No key: no reader.
+ * OpenCode Go's reader, with `OPENCODE_USAGE_KEY` when set (a key with usage permission), otherwise the model key: the
+ * Vault's first, then the `OPENCODE_API_KEY` binding, the order the model seam uses. `OPENCODE_ORG_ID`, when set,
+ * names the workspace, as OpenCode's own client does. No key: nothing is read.
  */
-export function goUsageSource(readEnv: ReadEnv): UsageSource | undefined {
+export function goUsageSource(readEnv: ReadEnv): UsageSource {
   // An empty secret counts as unset, and so does `off`: the deploy writes it when the Environment has no usage key,
   // since a deploy only adds secrets and would otherwise keep a removed one.
   const setting = (name: string) => {
     const value = readEnv(name)?.trim();
     return value === undefined || value === "" || value === "off" ? undefined : value;
   };
-  const key = setting("OPENCODE_USAGE_KEY") ?? setting("OPENCODE_API_KEY");
-  if (key === undefined) return undefined;
+  const usageKey = setting("OPENCODE_USAGE_KEY");
+  const bindingKey = setting("OPENCODE_API_KEY");
   const org = setting("OPENCODE_ORG_ID");
   const label = "OpenCode Go";
   const unavailable = (reason: string): ProviderUsage => ({
@@ -69,7 +70,10 @@ export function goUsageSource(readEnv: ReadEnv): UsageSource | undefined {
   return {
     provider: MODEL_PROVIDER,
     label,
-    read: async (fetcher) => {
+    read: async (fetcher, providerKey) => {
+      const vaultKey = providerKey?.trim();
+      const key = usageKey ?? (vaultKey === "" ? undefined : vaultKey) ?? bindingKey;
+      if (key === undefined) return undefined;
       const response = await fetcher(GO_USAGE_URL, {
         headers: {
           Authorization: `Bearer ${key}`,
