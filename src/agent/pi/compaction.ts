@@ -53,16 +53,14 @@ export function compactionSettings(
 /** Pi Durable gives model overrides priority over generic conversation fields. */
 export function conversationCompaction(
   policy: Partial<CompactionPolicy>,
-  models: readonly ReserveModel[],
+  model: ModelRef | undefined,
 ): CompactionSettings {
   const { reserveTokens } = policy;
-  if (reserveTokens === undefined) return policy;
-  // pi-ledger L4: a bot's explicit reserve wins over MiPi's automatic reserve for any model it switches to.
+  if (reserveTokens === undefined || model === undefined) return policy;
+  // pi-ledger L4: a bot's explicit reserve wins over MiPi's automatic reserve for its active model.
   return {
     ...policy,
-    modelOverrides: Object.fromEntries(
-      models.map(({ provider, id }) => [`${provider}/${id}`, { reserveTokens }]),
-    ),
+    modelOverrides: { [model.provider + "/" + model.modelId]: { reserveTokens } },
   };
 }
 

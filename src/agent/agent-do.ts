@@ -42,7 +42,7 @@ import {
   PICKABLE_PROFILES,
   profileOrDefault,
 } from "./profiles.ts";
-import { createBot, createCobot, ensureBots, renameBot } from "./bots.ts";
+import { cobotProfile, createBot, createCobot, ensureBots, renameBot } from "./bots.ts";
 import { bindBotDoor, BOT_LIST_CHANGE } from "./bot-tools.ts";
 import {
   abortArchived,
@@ -2088,7 +2088,7 @@ export class MipiAgent extends DurableObject<Env> {
             await this.#modelList.require(defaultModel);
             this.#requireModel(defaultModel);
           }
-          await this.#harness.commit(async (tx) => {
+          const committed = await this.#harness.commit(async (tx): Promise<ModelDefaults> => {
             const settings = await tx.doc(AgentSettings);
             if (defaultModel === null) delete settings.defaultModel;
             else if (defaultModel !== undefined) settings.defaultModel = { ...defaultModel };
@@ -2097,8 +2097,16 @@ export class MipiAgent extends DurableObject<Env> {
               settings.defaultThinkingLevel = defaultThinkingLevel;
             if (compaction === null) delete settings.compaction;
             else if (compaction !== undefined) settings.compaction = { ...compaction };
+            return {
+              defaultModel:
+                settings.defaultModel === undefined ? undefined : { ...settings.defaultModel },
+              defaultThinkingLevel: settings.defaultThinkingLevel,
+              compaction:
+                settings.compaction === undefined ? undefined : { ...settings.compaction },
+            };
           }, BACKGROUND_CONTEXT);
-          const options = await this.#options();
+          this.#modelDefaults = committed;
+          const options = await this.#options(committed);
           this.#broadcast({ type: "options.updated", options });
           this.#send(socket, {
             type: "command.result",
@@ -2148,13 +2156,19 @@ export class MipiAgent extends DurableObject<Env> {
               compaction:
                 command.compaction === null
                   ? null
-                  : conversationCompaction(command.compaction, this.#models.getModels()),
+                  : conversationCompaction(
+                      command.compaction,
+                      (await tx.doc(AgentDoc, conversation.id)).model,
+                    ),
             });
           }
           if (profile === null) {
             const meta = await tx.doc(ConversationMeta, conversation.id);
-            const fallback =
+            let fallback =
               meta.kind === "main" ? MAIN_PROFILE : profileOrDefault(this.env.MIPI_PROFILE);
+            if (meta.kind === "cobot" && meta.bot !== undefined) {
+              fallback = cobotProfile(await tx.doc(ConversationMeta, meta.bot as ConversationId));
+            }
             await setProfile(tx, conversation.id, fallback, this.#composition!.profiles);
           } else if (profile !== undefined && isProfileName(profile)) {
             await setProfile(tx, conversation.id, profile, this.#composition!.profiles);
@@ -2329,7 +2343,7 @@ export class MipiAgent extends DurableObject<Env> {
   }
 
   /** What the web pickers offer. A failed live model list leaves the model picker empty, with the reason. */
-  async #options(): Promise<ModelOptions> {
+  async #options(committed?: Readonly<ModelDefaults>): Promise<ModelOptions> {
     let models: ModelOptions["models"] = [];
     let modelsError: string | undefined;
     try {
@@ -2351,7 +2365,7 @@ export class MipiAgent extends DurableObject<Env> {
         ...(label === undefined ? {} : { label }),
       }),
     );
-    const defaults = this.#modelDefaults;
+    const defaults = committed ?? this.#modelDefaults;
     const defaultModel = defaults.defaultModel ?? composition.fallbackModel;
     const model = this.#models.getModel(defaultModel.provider, defaultModel.modelId);
     const effort = defaults.defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL;

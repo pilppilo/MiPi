@@ -16,7 +16,14 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { archivedIn, backfillArchived } from "./archive.ts";
-import { Bots, type BotsState, ConversationMeta, profileOf, setProfile } from "./conversations.ts";
+import {
+  Bots,
+  type BotsState,
+  ConversationMeta,
+  type ConversationMetaState,
+  profileOf,
+  setProfile,
+} from "./conversations.ts";
 import {
   DEFAULT_PROFILE,
   MAIN_PROFILE,
@@ -100,6 +107,11 @@ export async function createBot(
   return id;
 }
 
+/** A cobot of MiPi gets the default profile. A purpose bot shares its current profile with its cobot. */
+export function cobotProfile(parent: Pick<ConversationMetaState, "kind" | "profile">): ProfileName {
+  return parent.kind === "main" ? DEFAULT_PROFILE : profileOf(parent);
+}
+
 /** Opens an independent side chat on the bot's purpose and profile as they are now. */
 export async function createCobot(
   tx: Tx,
@@ -132,7 +144,7 @@ export async function prepareCobot(
     throw new Error("A cobot needs a live parent bot.");
   }
   const purpose = parent.purpose;
-  const profile = parent.kind === "main" ? DEFAULT_PROFILE : profileOf(parent);
+  const profile = cobotProfile(parent);
   return () =>
     createBotConversation(
       tx,

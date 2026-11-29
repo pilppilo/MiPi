@@ -612,20 +612,30 @@ describe("chat application", () => {
         model: initial,
         thinkingLevel: effort,
         tools: [],
-        compaction: {
-          enabled: true,
-          reserveTokens: 2_000,
-          modelOverrides: {
-            [initial.provider + "/" + initial.modelId]: { reserveTokens: 2_000 },
-          },
+      });
+      expect(changed.docs["pi.agent"]).toHaveProperty("compaction", {
+        enabled: true,
+        reserveTokens: 2_000,
+        modelOverrides: {
+          [initial.provider + "/" + initial.modelId]: { reserveTokens: 2_000 },
         },
       });
+      const cobot = (await first.run({ type: "cobot.create", bot, name: "Side chat" }))
+        .conversationId!;
+      await first.run({
+        type: "conversation.configure",
+        conversationId: cobot,
+        profile: "default",
+      });
+      await first.run({ type: "conversation.configure", conversationId: cobot, profile: null });
+      await first.run({ type: "conversation.open", conversationId: cobot });
+      expect(first.messages.views.get(cobot)?.docs["pi.agent"]).toMatchObject({ tools: [] });
+      await first.run({ type: "conversation.open", conversationId: bot });
       await first.run({
         type: "conversation.configure",
         conversationId: bot,
         model: null,
         thinkingLevel: null,
-        compaction: null,
         profile: null,
       });
       const cleared = await first.messages.untilView(
@@ -638,7 +648,16 @@ describe("chat application", () => {
         model: alternate,
         thinkingLevel: fallbackEffort,
       });
-      expect(cleared.docs["pi.agent"]).not.toHaveProperty("compaction");
+      expect(cleared.docs["pi.agent"]).toHaveProperty("compaction", {
+        enabled: true,
+        reserveTokens: 2_000,
+        modelOverrides: {
+          [alternate.provider + "/" + alternate.modelId]: { reserveTokens: 2_000 },
+        },
+      });
+      await first.run({ type: "conversation.configure", conversationId: bot, compaction: null });
+      await first.run({ type: "conversation.open", conversationId: bot });
+      expect(first.messages.views.get(bot)?.docs["pi.agent"]).not.toHaveProperty("compaction");
 
       // Maintenance closes the harness and reopens it from Durable Object SQLite.
       await runInDurableObject(env.AGENT.getByName(sessionId), async (instance) => {

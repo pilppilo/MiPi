@@ -128,7 +128,7 @@ describe("Pi seam contract", () => {
     const policy: shared.CompactionPolicy = { ...DEFAULT_COMPACTION_POLICY, reserveTokens: 8_000 };
     const settings: durable.CompactionSettings = compactionSettings([model], policy);
     expect(compactionDefaults(settings, reference)).toEqual(policy);
-    expect(conversationCompaction({ reserveTokens: 4_000 }, [model])).toEqual({
+    expect(conversationCompaction({ reserveTokens: 4_000 }, reference)).toEqual({
       reserveTokens: 4_000,
       modelOverrides: { [model.provider + "/" + model.id]: { reserveTokens: 4_000 } },
     });

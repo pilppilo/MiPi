@@ -5,6 +5,7 @@
 import type { CompactionPolicy, ModelRef, ModelThinkingLevel } from "./pi/shared.ts";
 import { AgentDoc, configure, type ConversationId, type Tx, defineDoc } from "./pi/durable.ts";
 import { clampThinkingLevel, type Api, type Model } from "./pi/models.ts";
+import { conversationCompaction } from "./pi/compaction.ts";
 
 export type ModelDefaults = {
   defaultModel?: ModelRef;
@@ -61,8 +62,13 @@ export async function configureModel(
   thinkingLevel?: ModelThinkingLevel,
 ): Promise<void> {
   const current = await tx.doc(AgentDoc, id);
+  const ref = { provider: model.provider, modelId: model.id };
+  const compaction = current.compaction;
   await configure(tx, id, {
-    model: { provider: model.provider, modelId: model.id },
+    model: ref,
     thinkingLevel: clampThinkingLevel(model, thinkingLevel ?? current.thinkingLevel ?? "off"),
+    ...(compaction?.reserveTokens === undefined
+      ? {}
+      : { compaction: conversationCompaction(compaction, ref) }),
   });
 }
