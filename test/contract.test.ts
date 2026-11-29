@@ -26,9 +26,15 @@ import * as durable from "../src/agent/pi/durable.ts";
 import * as schema from "../src/agent/pi/schema.ts";
 import * as shared from "../src/agent/pi/shared.ts";
 import {
+  BUILTIN_PROVIDERS,
+  builtinProviderChoices,
+  catalogModels,
   clampThinkingLevel,
+  createGoModels,
   getSupportedThinkingLevels,
   goModels,
+  ProviderRuntime,
+  thinkingLevelMapFor,
 } from "../src/agent/pi/models.ts";
 import {
   compactionDefaults,
@@ -113,6 +119,79 @@ describe("Pi seam contract", () => {
     expect(ai.isRetryableErrorText("429 GoUsageLimitError")).toBe(false);
     expect(runtimeNames(context)).toEqual(["BACKGROUND_CONTEXT"]);
     expect(shared.BACKGROUND_CONTEXT).toBe(context.BACKGROUND_CONTEXT);
+  });
+
+  it("builds runtime providers through pi-ai's provider API (COD-270)", async () => {
+    // Every built-in provider factory makes a provider of its id with a catalog of its own models.
+    for (const [id, create] of Object.entries(BUILTIN_PROVIDERS)) {
+      const provider = create();
+      expect(provider.id).toBe(id);
+      expect(catalogModels(id).length, id).toBeGreaterThan(0);
+    }
+    expect(builtinProviderChoices().map(({ id }) => id)).toEqual(Object.keys(BUILTIN_PROVIDERS));
+
+    // A thinking level map gives exactly the levels asked for, `xhigh` and `max` included.
+    const model = goModels()[0]!;
+    for (const levels of [
+      ["off", "low"],
+      ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      ["low", "max"],
+    ] as shared.ModelThinkingLevel[][]) {
+      const thinkingLevelMap = thinkingLevelMapFor(true, levels);
+      expect(getSupportedThinkingLevels({ ...model, reasoning: true, thinkingLevelMap })).toEqual(
+        levels,
+      );
+    }
+    expect(thinkingLevelMapFor(false, ["off"])).toBeUndefined();
+
+    // `createProvider` with the four bundled chat APIs, registered and dispatched by `MutableModels`.
+    const models = createGoModels(() => undefined);
+    const runtime = new ProviderRuntime(models);
+    expect(runtime.target).toBe(models);
+    expect(runtime.defaultOn()).toEqual(new Set(["opencode-go"]));
+    const apis = [
+      "openai-completions",
+      "openai-responses",
+      "anthropic-messages",
+      "google-generative-ai",
+    ];
+    runtime.apply({
+      providers: [
+        {
+          kind: "custom",
+          id: "gateway",
+          name: "Gateway",
+          baseUrl: "https://llm.example.com/v1",
+          api: "openai-completions",
+          enabled: true,
+        },
+      ],
+      models: apis.map((api) => ({
+        kind: "custom" as const,
+        provider: "gateway",
+        id: api,
+        name: api,
+        api,
+        contextWindow: 10_000,
+        maxTokens: 1_000,
+        reasoning: false,
+        input: ["text" as const],
+      })),
+    });
+    expect(models.getModels("gateway").map(({ api }) => api)).toEqual(apis);
+    expect(runtime.models("gateway")).toHaveLength(4);
+    expect(runtime.configured()).toEqual([{ id: "gateway", name: "Gateway" }]);
+    expect(runtime.isCustom("gateway", "openai-responses")).toBe(true);
+    // Each API's stream exists: a request to an unreachable host fails as a stream error, never as a throw.
+    const failing = models.stream(
+      models.getModel("gateway", "openai-completions")!,
+      {
+        messages: [{ role: "user", content: "hi", timestamp: 0 }],
+      },
+      { signal: AbortSignal.abort() },
+    );
+    const result = await failing.result();
+    expect(result.stopReason === "error" || result.stopReason === "aborted").toBe(true);
   });
 
   it("reads model effort and compaction through the Pi seam", () => {

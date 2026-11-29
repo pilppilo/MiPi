@@ -1,0 +1,506 @@
+import { describe, expect, it } from "vitest";
+import { ModelList } from "../src/agent/model-list.ts";
+import { compactionSettings, summaryReserve } from "../src/agent/pi/compaction.ts";
+import {
+  BUILTIN_PROVIDERS,
+  catalogModels,
+  createGoModels,
+  DEFAULT_MODEL_ID,
+  getSupportedThinkingLevels,
+  goModels,
+  MODEL_PROVIDER,
+  ProviderRuntime,
+} from "../src/agent/pi/models.ts";
+import {
+  type ConfigContext,
+  deleteModel,
+  deleteProvider,
+  EMPTY_PROVIDER_CONFIG,
+  refusedProvider,
+  saveModel,
+  saveProvider,
+  storedForm,
+  storedProviderConfig,
+} from "../src/agent/provider-config.ts";
+import type { ModelListSource } from "../src/agent/providers.ts";
+import {
+  InvalidClientCommand,
+  type ModelSetting,
+  parseClientCommand,
+  parseModelSetting,
+  parseProviderSetting,
+  type ProviderConfig,
+  type ProviderSetting,
+} from "../src/protocol.ts";
+import { goModelListSource } from "../src/extensions/optional/opencode-go/models.ts";
+
+const gateway: Extract<ProviderSetting, { kind: "custom" }> = {
+  kind: "custom",
+  id: "gateway",
+  name: "My gateway",
+  baseUrl: "https://llm.example.com/v1",
+  api: "openai-completions",
+  headers: { "X-Team": "home" },
+  enabled: true,
+};
+
+const gatewayModel: Extract<ModelSetting, { kind: "custom" }> = {
+  kind: "custom",
+  provider: "gateway",
+  id: "big-model",
+  name: "Big Model",
+  contextWindow: 400_000,
+  maxTokens: 20_000,
+  reasoning: true,
+  supportedThinkingLevels: ["off", "low", "high", "max"],
+  input: ["text", "image"],
+  cost: { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 0 },
+};
+
+const context = (overrides: Partial<ConfigContext> = {}): ConfigContext => ({
+  ownHosts: ["mipi.example.dev"],
+  protectedRefs: [
+    {
+      ref: { provider: MODEL_PROVIDER, modelId: DEFAULT_MODEL_ID },
+      name: "the lane's default model",
+    },
+  ],
+  defaultOn: new Set([MODEL_PROVIDER]),
+  ...overrides,
+});
+
+const runtime = () => {
+  const models = createGoModels(() => undefined);
+  return { models, providers: new ProviderRuntime(models) };
+};
+
+const goWith = (load: () => Promise<string[]>): ModelListSource => ({
+  ...goModelListSource(() => undefined),
+  liveIds: load,
+});
+
+describe("provider settings: validation", () => {
+  it("accepts a custom HTTPS provider and refuses unsafe endpoints", () => {
+    expect(refusedProvider(gateway, [])).toBeUndefined();
+    const at = (baseUrl: string) => refusedProvider({ ...gateway, baseUrl }, ["mipi.example.dev"]);
+    expect(at("http://llm.example.com/v1")).toBe("baseUrl must use https");
+    expect(at("https://user:pw@llm.example.com/v1")).toContain("username or password");
+    expect(at("https://10.0.0.8/v1")).toContain("IP addresses");
+    expect(at("https://[::1]/v1")).toContain("IP addresses");
+    expect(at("https://localhost/v1")).toContain("single-label");
+    expect(at("https://box.internal/v1")).toContain("local and internal");
+    expect(at("https://mipi.example.dev/v1")).toContain("own address");
+    expect(at("https://llm.example.com/v1?key=1")).toContain("query");
+    expect(at("not a url")).toBe("baseUrl is not a URL");
+  });
+
+  it("refuses authentication and framing headers in a non-secret header map", () => {
+    for (const name of [
+      "Authorization",
+      "x-api-key",
+      "X-Auth-Token",
+      "Cookie",
+      "Host",
+      "x-goog-api-key",
+    ]) {
+      expect(refusedProvider({ ...gateway, headers: { [name]: "v" } }, [])).toContain(
+        `Header ${name} is refused`,
+      );
+    }
+    expect(refusedProvider({ ...gateway, headers: { "OpenAI-Organization": "org" } }, [])).toBe(
+      undefined,
+    );
+  });
+
+  it("refuses a custom provider with a built-in id, and an unknown built-in", () => {
+    expect(refusedProvider({ ...gateway, id: "anthropic" }, [])).toContain("built-in provider");
+    expect(refusedProvider({ kind: "builtin", id: "nope", enabled: true }, [])).toContain(
+      "not one of pi-ai's providers",
+    );
+    expect(refusedProvider({ kind: "builtin", id: "anthropic", enabled: true }, [])).toBe(
+      undefined,
+    );
+  });
+
+  it("refuses API key fields and malformed settings on the socket", () => {
+    const send = (command: Record<string, unknown>) =>
+      parseClientCommand(JSON.stringify({ requestId: "r", ...command }));
+    expect(() =>
+      send({ type: "provider.save", provider: { ...gateway, apiKey: "sk-123" } }),
+    ).toThrow("API keys are not sent over the session socket");
+    expect(() =>
+      send({ type: "model.save", model: { ...gatewayModel, api_key: "sk-123" } }),
+    ).toThrow(InvalidClientCommand);
+    expect(() =>
+      send({ type: "provider.save", provider: { ...gateway, accessToken: "t" } }),
+    ).toThrow("can't carry accessToken");
+    expect(() =>
+      send({ type: "provider.save", provider: { ...gateway, headers: { "Bad Name": "v" } } }),
+    ).toThrow("not a header name");
+    expect(() =>
+      send({ type: "provider.save", provider: { ...gateway, headers: { "X-A": "a\r\nB: c" } } }),
+    ).toThrow("one line");
+    expect(() =>
+      send({ type: "provider.save", provider: { ...gateway, id: "Has Space" } }),
+    ).toThrow("lowercase");
+    expect(() =>
+      send({ type: "model.save", model: { ...gatewayModel, maxTokens: 500_000 } }),
+    ).toThrow("maxTokens can't exceed contextWindow");
+    expect(() =>
+      send({ type: "model.save", model: { ...gatewayModel, reasoning: false } }),
+    ).toThrow("supports only the off level");
+    expect(() =>
+      send({
+        type: "model.save",
+        model: { kind: "override", provider: "anthropic", modelId: "m" },
+      }),
+    ).toThrow("An override needs");
+    expect(send({ type: "provider.save", provider: gateway })).toEqual({
+      type: "provider.save",
+      requestId: "r",
+      provider: gateway,
+    });
+    expect(
+      send({ type: "model.delete", provider: "openrouter", modelId: "vendor/model-1" }),
+    ).toEqual({
+      type: "model.delete",
+      requestId: "r",
+      provider: "openrouter",
+      modelId: "vendor/model-1",
+    });
+  });
+
+  it("reads stored settings back through the same checks", () => {
+    const reports: unknown[] = [];
+    const report = (error: unknown) => reports.push(error);
+    const stored = storedForm({ providers: [gateway], models: [gatewayModel] });
+    expect(storedProviderConfig(stored, [], report)).toEqual({
+      providers: [gateway],
+      models: [gatewayModel],
+    });
+    // A host MiPi answers on now, recorded after the provider was saved: left out with its models.
+    expect(storedProviderConfig(stored, ["llm.example.com"], report)).toEqual(
+      EMPTY_PROVIDER_CONFIG,
+    );
+    expect(storedProviderConfig({ providers: "nope" }, [], report)).toEqual(EMPTY_PROVIDER_CONFIG);
+    expect(storedProviderConfig(undefined, [], report)).toEqual(EMPTY_PROVIDER_CONFIG);
+    expect(reports).toHaveLength(2);
+  });
+});
+
+describe("provider settings: changes and the default model", () => {
+  it("saves, replaces and deletes a custom provider with its models", () => {
+    let config = saveProvider(EMPTY_PROVIDER_CONFIG, gateway, context());
+    config = saveModel(config, gatewayModel);
+    config = saveProvider(config, { ...gateway, name: "Renamed" }, context());
+    expect(config.providers).toEqual([{ ...gateway, name: "Renamed" }]);
+    expect(deleteProvider(config, "gateway", context())).toEqual(EMPTY_PROVIDER_CONFIG);
+  });
+
+  it("refuses to take away the default model", () => {
+    const go = { provider: MODEL_PROVIDER, modelId: DEFAULT_MODEL_ID };
+    expect(() =>
+      saveProvider(
+        EMPTY_PROVIDER_CONFIG,
+        { kind: "builtin", id: MODEL_PROVIDER, enabled: false },
+        context(),
+      ),
+    ).toThrow("is the lane's default model: pick another default model first");
+
+    let config = saveProvider(EMPTY_PROVIDER_CONFIG, gateway, context());
+    config = saveModel(config, gatewayModel);
+    const onGateway = context({
+      protectedRefs: [
+        { ref: { provider: "gateway", modelId: "big-model" }, name: "the agent's default model" },
+      ],
+    });
+    expect(() =>
+      deleteModel(config, { provider: "gateway", modelId: "big-model" }, onGateway),
+    ).toThrow("gateway/big-model is the agent's default model");
+    expect(() => deleteProvider(config, "gateway", onGateway)).toThrow("the agent's default model");
+    expect(() => saveProvider(config, { ...gateway, enabled: false }, onGateway)).toThrow(
+      "the agent's default model",
+    );
+    // With the default elsewhere, OpenCode Go can go too.
+    expect(
+      saveProvider(config, { kind: "builtin", id: MODEL_PROVIDER, enabled: false }, onGateway)
+        .providers,
+    ).toHaveLength(2);
+    expect(
+      deleteModel(config, { provider: "gateway", modelId: "big-model" }, context()).models,
+    ).toEqual([]);
+    void go;
+  });
+
+  it("checks models against the catalog: an override needs a catalog model, a custom model must not be one", () => {
+    const catalog = goModels()[0]!;
+    expect(() =>
+      saveModel(EMPTY_PROVIDER_CONFIG, {
+        ...gatewayModel,
+        provider: MODEL_PROVIDER,
+        id: catalog.id,
+      }),
+    ).toThrow("is in pi-ai's catalog: save an override instead");
+    expect(() =>
+      saveModel(EMPTY_PROVIDER_CONFIG, {
+        kind: "override",
+        provider: MODEL_PROVIDER,
+        modelId: "nope",
+        maxTokens: 10,
+      }),
+    ).toThrow("is not in pi-ai's catalog");
+    expect(() =>
+      saveModel(EMPTY_PROVIDER_CONFIG, {
+        kind: "override",
+        provider: MODEL_PROVIDER,
+        modelId: catalog.id,
+        maxTokens: catalog.contextWindow + 1,
+      }),
+    ).toThrow("maxTokens can't exceed contextWindow");
+    expect(() => saveModel(EMPTY_PROVIDER_CONFIG, gatewayModel)).toThrow(
+      "gateway is not a provider: add it first",
+    );
+    const override: ModelSetting = {
+      kind: "override",
+      provider: MODEL_PROVIDER,
+      modelId: catalog.id,
+      maxTokens: 1_000,
+    };
+    const saved = saveModel(EMPTY_PROVIDER_CONFIG, override);
+    expect(saveModel(saved, { ...override, maxTokens: 2_000 }).models).toEqual([
+      { ...override, maxTokens: 2_000 },
+    ]);
+  });
+});
+
+describe("provider settings: hot reload into the model registry", () => {
+  it("turns built-in providers on and off, and restores OpenCode Go's default", () => {
+    const { models, providers } = runtime();
+    expect(models.getProvider("anthropic")).toBeUndefined();
+    providers.apply({
+      providers: [{ kind: "builtin", id: "anthropic", enabled: true }],
+      models: [],
+    });
+    expect(models.getModels("anthropic").length).toBe(catalogModels("anthropic").length);
+    expect(providers.configured()).toEqual([
+      { id: "anthropic", name: models.getProvider("anthropic")!.name },
+    ]);
+
+    providers.apply({
+      providers: [
+        { kind: "builtin", id: "anthropic", enabled: false },
+        { kind: "builtin", id: MODEL_PROVIDER, enabled: false },
+      ],
+      models: [],
+    });
+    expect(models.getProvider("anthropic")).toBeUndefined();
+    expect(models.getProvider(MODEL_PROVIDER)).toBeUndefined();
+    expect(providers.models(MODEL_PROVIDER)).toBeUndefined();
+
+    providers.apply(EMPTY_PROVIDER_CONFIG);
+    expect(models.getModels(MODEL_PROVIDER).length).toBe(goModels().length);
+    expect(models.getProvider("anthropic")).toBeUndefined();
+  });
+
+  it("registers a custom provider's models with its endpoint and headers, and removes it again", async () => {
+    const { models, providers } = runtime();
+    providers.apply({ providers: [gateway], models: [gatewayModel] });
+    const model = models.getModel("gateway", "big-model")!;
+    expect(model).toMatchObject({
+      provider: "gateway",
+      api: "openai-completions",
+      baseUrl: "https://llm.example.com/v1",
+      headers: { "X-Team": "home" },
+      contextWindow: 400_000,
+      maxTokens: 20_000,
+      input: ["text", "image"],
+      cost: { input: 1, output: 4, cacheRead: 0.1, cacheWrite: 0 },
+    });
+    expect(getSupportedThinkingLevels(model)).toEqual(["off", "low", "high", "max"]);
+    expect(providers.isCustom("gateway", "big-model")).toBe(true);
+    // Keyless until the vault keeps provider keys: configured, with no key.
+    expect((await models.getAuth("gateway"))?.auth).toEqual({});
+
+    providers.apply({ providers: [{ ...gateway, enabled: false }], models: [gatewayModel] });
+    expect(models.getProvider("gateway")).toBeUndefined();
+    providers.apply({ providers: [gateway], models: [] });
+    expect(models.getModels("gateway")).toEqual([]);
+    providers.apply(EMPTY_PROVIDER_CONFIG);
+    expect(models.getProvider("gateway")).toBeUndefined();
+    expect(providers.isCustom("gateway", "big-model")).toBe(false);
+  });
+
+  it("merges custom models and overrides into a built-in provider", () => {
+    const { models, providers } = runtime();
+    const catalog = goModels()[0]!;
+    providers.apply({
+      providers: [],
+      models: [
+        { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-new-model", api: catalog.api },
+        {
+          kind: "override",
+          provider: MODEL_PROVIDER,
+          modelId: catalog.id,
+          contextWindow: 50_000,
+          maxTokens: 4_000,
+          thinkingLevelMap: { high: null },
+        },
+      ],
+    });
+    const added = models.getModel(MODEL_PROVIDER, "go-new-model")!;
+    expect(added.baseUrl).toBe(catalog.baseUrl);
+    expect(added.headers).toBeUndefined();
+    const overridden = models.getModel(MODEL_PROVIDER, catalog.id)!;
+    expect(overridden).toMatchObject({ contextWindow: 50_000, maxTokens: 4_000 });
+    expect(overridden.thinkingLevelMap?.high).toBeNull();
+    expect(models.getModels(MODEL_PROVIDER)).toHaveLength(goModels().length + 1);
+
+    providers.apply(EMPTY_PROVIDER_CONFIG);
+    expect(models.getModel(MODEL_PROVIDER, "go-new-model")).toBeUndefined();
+    expect(models.getModel(MODEL_PROVIDER, catalog.id)).toMatchObject({
+      contextWindow: catalog.contextWindow,
+      maxTokens: catalog.maxTokens,
+    });
+  });
+
+  it("recomputes compaction reserves from custom and overridden limits", () => {
+    const { models, providers } = runtime();
+    const catalog = goModels().find(({ id }) => id === DEFAULT_MODEL_ID)!;
+    const reserve = (provider: string, id: string) =>
+      compactionSettings(models.getModels()).modelOverrides?.[`${provider}/${id}`]?.reserveTokens;
+    expect(reserve(MODEL_PROVIDER, DEFAULT_MODEL_ID)).toBe(summaryReserve(catalog));
+
+    providers.apply({
+      providers: [gateway],
+      models: [
+        gatewayModel,
+        {
+          kind: "override",
+          provider: MODEL_PROVIDER,
+          modelId: DEFAULT_MODEL_ID,
+          contextWindow: 80_000,
+          maxTokens: 30_000,
+        },
+      ],
+    });
+    // 20,000 output tokens / 0.8 = 25,000, under the cap and a quarter of 400,000.
+    expect(reserve("gateway", "big-model")).toBe(25_000);
+    // A quarter of 80,000.
+    expect(reserve(MODEL_PROVIDER, DEFAULT_MODEL_ID)).toBe(20_000);
+  });
+});
+
+describe("provider settings: models by provider and id", () => {
+  it("resolves the same id on two providers by provider, and a legacy id on the first", async () => {
+    const { models, providers } = runtime();
+    providers.apply({
+      providers: [gateway],
+      models: [{ ...gatewayModel, id: DEFAULT_MODEL_ID, name: "Gateway's copy" }],
+    });
+    const list = new ModelList(
+      [goWith(async () => [DEFAULT_MODEL_ID])],
+      fetch,
+      undefined,
+      providers,
+    );
+    expect((await list.models()).map(({ provider, id, source }) => [provider, id, source])).toEqual(
+      [
+        [MODEL_PROVIDER, DEFAULT_MODEL_ID, "builtin"],
+        ["gateway", DEFAULT_MODEL_ID, "custom"],
+      ],
+    );
+    await expect(
+      list.require({ provider: "gateway", modelId: DEFAULT_MODEL_ID }),
+    ).resolves.toMatchObject({
+      provider: "gateway",
+      name: "Gateway's copy",
+    });
+    await expect(list.require(DEFAULT_MODEL_ID)).resolves.toMatchObject({
+      provider: MODEL_PROVIDER,
+    });
+    expect(list.providers()).toEqual([
+      { id: MODEL_PROVIDER, name: "OpenCode Go" },
+      { id: "gateway", name: "My gateway" },
+    ]);
+    void models;
+  });
+
+  it("offers a custom model on a live-listed provider, and picks a configured provider without its live list", async () => {
+    const { providers } = runtime();
+    let fail = false;
+    providers.apply({
+      providers: [gateway],
+      models: [gatewayModel, { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-preview" }],
+    });
+    const list = new ModelList(
+      [
+        goWith(async () => {
+          if (fail) throw new Error("offline");
+          return [DEFAULT_MODEL_ID];
+        }),
+      ],
+      fetch,
+      undefined,
+      providers,
+    );
+    const go = (await list.models()).filter(({ provider }) => provider === MODEL_PROVIDER);
+    expect(go.map(({ id }) => id)).toEqual([DEFAULT_MODEL_ID, "go-preview"]);
+    fail = true;
+    // Go's list isn't read for a model on another provider, and the cached list still serves Go's.
+    await expect(
+      list.require({ provider: "gateway", modelId: "big-model" }),
+    ).resolves.toMatchObject({
+      contextWindow: 400_000,
+    });
+  });
+
+  it("drops a provider that a setting turned off, without reading its list", async () => {
+    const { providers } = runtime();
+    let reads = 0;
+    providers.apply({
+      providers: [
+        { kind: "builtin", id: MODEL_PROVIDER, enabled: false },
+        { kind: "builtin", id: "deepseek", enabled: true },
+      ],
+      models: [],
+    });
+    const list = new ModelList(
+      [
+        goWith(async () => {
+          reads += 1;
+          return [DEFAULT_MODEL_ID];
+        }),
+      ],
+      fetch,
+      undefined,
+      providers,
+    );
+    const listed = await list.models();
+    expect(new Set(listed.map(({ provider }) => provider))).toEqual(new Set(["deepseek"]));
+    expect(listed).toHaveLength(catalogModels("deepseek").length);
+    expect(list.providers().map(({ id }) => id)).toEqual(["deepseek"]);
+    await expect(
+      list.require({ provider: MODEL_PROVIDER, modelId: DEFAULT_MODEL_ID }),
+    ).rejects.toThrow("is not available");
+    expect(reads).toBe(0);
+  });
+
+  it("knows every built-in provider's catalog", () => {
+    for (const id of Object.keys(BUILTIN_PROVIDERS)) {
+      expect(catalogModels(id).length, id).toBeGreaterThan(0);
+      expect(
+        catalogModels(id).every((model) => model.provider === id),
+        id,
+      ).toBe(true);
+    }
+  });
+});
+
+describe("provider settings: stored form", () => {
+  it("round-trips through the document's JSON", () => {
+    const config: ProviderConfig = { providers: [gateway], models: [gatewayModel] };
+    const parsed = parseProviderSetting(storedForm(config).providers[0]);
+    expect(parsed).toEqual(gateway);
+    expect(parseModelSetting(storedForm(config).models[0])).toEqual(gatewayModel);
+  });
+});
