@@ -8,7 +8,7 @@ import {
   type ModelThinkingLevel,
   type ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
-import { scrubPattern } from "../vault-scrub.ts";
+import { partialFormLength, scrubPattern, secretForms } from "../vault-scrub.ts";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
@@ -128,7 +128,12 @@ function withVaultAuth(provider: Provider, readKey?: ReadProviderKey): Provider 
   };
 }
 
-/** Refuse an upstream reply that echoes the request key, including across streamed deltas. */
+/**
+ * Refuse an upstream reply that echoes the request key, including across streamed deltas. Text and thinking deltas are
+ * forwarded only once checked, and the end of each delta that could be the start of the key (in any form the scrubber
+ * knows) is held back until the next delta settles it, so a key split across deltas never shows in part. Held text is
+ * forwarded before the next other event: providers end a block before they start another.
+ */
 export function guardedStream(
   model: Model<Api>,
   key: string | undefined,
@@ -140,14 +145,41 @@ export function guardedStream(
     async () => {
       if (key === undefined || key.length < 8) return start();
       const pattern = scrubPattern(key);
+      const forms = secretForms(key);
       const echoesKey = (value: string): boolean => {
         pattern.lastIndex = 0;
         return pattern.test(value);
       };
       const refused = () => new Error("The provider response contained its authentication key");
+      type TextDelta = Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" }>;
       return (async function* () {
         const tails = new Map<number, string>();
+        const held = new Map<number, { readonly type: TextDelta["type"]; readonly text: string }>();
         let partial: AssistantMessage | undefined;
+        // Progress rebuilt from checked text only.
+        const forward = (
+          index: number,
+          type: TextDelta["type"],
+          text: string,
+        ): TextDelta | undefined => {
+          const block = partial?.content[index];
+          if (partial === undefined || block === undefined || text === "") return undefined;
+          const content = [...partial.content];
+          if (type === "text_delta" && block.type === "text") {
+            content[index] = { ...block, text: block.text + text };
+          } else if (type === "thinking_delta" && block.type === "thinking") {
+            content[index] = { ...block, thinking: block.thinking + text };
+          } else return undefined;
+          partial = { ...partial, content };
+          return { type, contentIndex: index, delta: text, partial };
+        };
+        const flush = function* () {
+          for (const [index, { type, text }] of held) {
+            held.delete(index);
+            const event = forward(index, type, text);
+            if (event !== undefined) yield event;
+          }
+        };
         try {
           for await (const upstream of start()) {
             if (
@@ -159,27 +191,27 @@ export function guardedStream(
               const joined = (tails.get(index) ?? "") + upstream.delta;
               if (echoesKey(joined)) throw refused();
               tails.set(index, joined.slice(-key.length * 9));
-
-              // Rebuild progress from checked text. Tool arguments are published once their full block is checked.
-              const block = partial?.content[index];
-              if (partial === undefined || block === undefined) continue;
-              const content = [...partial.content];
-              if (upstream.type === "text_delta" && block.type === "text") {
-                content[index] = { ...block, text: block.text + upstream.delta };
-              } else if (upstream.type === "thinking_delta" && block.type === "thinking") {
-                content[index] = { ...block, thinking: block.thinking + upstream.delta };
-              } else continue;
-              partial = { ...partial, content };
-              yield { ...upstream, partial };
+              // Tool arguments are published once their full block is checked.
+              if (upstream.type === "toolcall_delta") continue;
+              const pending = (held.get(index)?.text ?? "") + upstream.delta;
+              const keep = Math.min(pending.length, partialFormLength(joined, forms));
+              held.set(index, { type: upstream.type, text: pending.slice(pending.length - keep) });
+              const event = forward(index, upstream.type, pending.slice(0, pending.length - keep));
+              if (event !== undefined) yield event;
               continue;
             }
 
             const event = structuredClone(upstream);
             if (echoesKey(JSON.stringify(event))) throw refused();
+            // Checked whole, the event shows the held text anyway: forward it first, in order.
+            yield* flush();
             if (event.type !== "done" && event.type !== "error") partial = event.partial;
             yield event;
           }
+          yield* flush();
         } catch (error) {
+          // lazyStream keeps only a thrown error's message (pi-ai's error message has no name or status), so the
+          // message is all that is checked and passed on. A provider's own failures arrive as `error` events above.
           if (!(error instanceof Error)) throw new Error("The provider request failed");
           if (echoesKey(error.message)) throw refused();
           throw new Error(error.message);

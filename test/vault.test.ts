@@ -26,7 +26,7 @@ import {
   valueRefusal,
   categoryRefusal,
 } from "../src/agent/vault-policy.ts";
-import { scrub, scrubPattern } from "../src/agent/vault-scrub.ts";
+import { partialFormLength, scrub, scrubPattern, secretForms } from "../src/agent/vault-scrub.ts";
 import {
   askFacts,
   createVaultProviders,
@@ -522,6 +522,23 @@ describe("the scrubber", () => {
       expect(scrubbed, form).toBe("before [REDACTED:sec_1] after");
     }
     expect(scrub("nothing here", pattern, "sec_1")).toBe("nothing here");
+  });
+
+  it("measures how much of a text's end could start a form of the value", () => {
+    const value = "tok/en+val=ue?1234";
+    const forms = secretForms(value);
+    expect(partialFormLength("", forms)).toBe(0);
+    expect(partialFormLength("nothing here", forms)).toBe(0);
+    expect(partialFormLength("say tok/en+va", forms)).toBe("tok/en+va".length);
+    // A whole form isn't a start: the scrubber's own match handles it.
+    expect(partialFormLength(`say ${value}`, forms)).toBe(0);
+    // Percent-encoded, with its hex digits in either case.
+    expect(partialFormLength("see tok%2F", forms)).toBe("tok%2F".length);
+    expect(partialFormLength("see tok%2f", forms)).toBe("tok%2f".length);
+    // JSON-escaped, and base64.
+    expect(partialFormLength("x tok\\/e", forms)).toBe("tok\\/e".length);
+    const b64 = toBase64(new TextEncoder().encode(value));
+    expect(partialFormLength(`x ${b64.slice(0, 7)}`, forms)).toBe(7);
   });
 });
 

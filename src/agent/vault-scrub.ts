@@ -23,13 +23,21 @@ function percentPattern(encoded: string): string {
     .join("");
 }
 
-/** Every form of `value` the scrubber looks for, as one pattern, longest first so a longer form wins. */
-export function scrubPattern(value: string): RegExp {
+/**
+ * The forms of `value` the scrubber looks for. `exact` forms match as they are; in the `folded` (percent-encoded) forms
+ * the hex digits match in any case.
+ */
+export interface SecretForms {
+  readonly exact: readonly string[];
+  readonly folded: readonly string[];
+}
+
+export function secretForms(value: string): SecretForms {
   const bytes = new TextEncoder().encode(value);
   const base64 = toBase64(bytes);
   const base64url = base64.replaceAll("+", "-").replaceAll("/", "_");
   const json = JSON.stringify(value).slice(1, -1);
-  const literals = new Set<string>([
+  const exact = new Set<string>([
     value,
     json,
     json.replaceAll("/", "\\/"),
@@ -42,13 +50,47 @@ export function scrubPattern(value: string): RegExp {
     encodeURIComponent(value),
     [...bytes].map((byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""),
   ]);
+  return {
+    exact: [...exact].filter((form) => form.length > 0),
+    folded: [...percent].filter((form) => form.length > 0),
+  };
+}
+
+/** Every form of `value` the scrubber looks for, as one pattern, longest first so a longer form wins. */
+export function scrubPattern(value: string): RegExp {
+  const { exact, folded } = secretForms(value);
   const patterns = [
-    ...[...literals].map((literal) => ({ length: literal.length, source: escapeRegExp(literal) })),
-    ...[...percent].map((encoded) => ({ length: encoded.length, source: percentPattern(encoded) })),
-  ]
-    .filter(({ length }) => length > 0)
-    .sort((a, b) => b.length - a.length);
+    ...exact.map((literal) => ({ length: literal.length, source: escapeRegExp(literal) })),
+    ...folded.map((encoded) => ({ length: encoded.length, source: percentPattern(encoded) })),
+  ].sort((a, b) => b.length - a.length);
   return new RegExp(patterns.map(({ source }) => source).join("|"), "g");
+}
+
+/**
+ * How many trailing characters of `text` could be the start of one of the forms, short of a whole one. A stream holds
+ * those back until the next part shows whether the form completes. Folded forms compare ASCII letters in any case,
+ * which can only hold back more than needed.
+ */
+export function partialFormLength(text: string, forms: SecretForms): number {
+  let held = 0;
+  for (const form of forms.exact) held = Math.max(held, startAtEnd(text, form, held, false));
+  for (const form of forms.folded) held = Math.max(held, startAtEnd(text, form, held, true));
+  return held;
+}
+
+/** The longest proper prefix of `form`, longer than `atLeast`, that `text` ends with; 0 when there is none. */
+function startAtEnd(text: string, form: string, atLeast: number, fold: boolean): number {
+  const lower = (char: string) => (char >= "A" && char <= "Z" ? char.toLowerCase() : char);
+  const same = (char: string, expected: string) =>
+    char === expected || (fold && lower(char) === lower(expected));
+  for (let length = Math.min(form.length - 1, text.length); length > atLeast; length--) {
+    let matches = true;
+    for (let i = 0; i < length && matches; i++) {
+      matches = same(text[text.length - length + i]!, form[i]!);
+    }
+    if (matches) return length;
+  }
+  return 0;
 }
 
 /** `text` with every form of the secret replaced. */

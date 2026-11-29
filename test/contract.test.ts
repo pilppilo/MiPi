@@ -12,7 +12,7 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { Message, SystemMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessageEvent, Message, SystemMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
@@ -141,11 +141,112 @@ describe("Pi seam contract", () => {
     });
     const events = [];
     for await (const event of stream) events.push(event);
-    expect(events.map(({ type }) => type)).toEqual(["text_start", "text_delta", "error"]);
-    expect(JSON.stringify(events)).not.toContain(key);
+    // The first delta could be the start of the key, so it is held back and never shown.
+    expect(events.map(({ type }) => type)).toEqual(["text_start", "error"]);
+    expect(JSON.stringify(events)).not.toContain(key.slice(0, 12));
     expect((await stream.result()).errorMessage).toBe(
       "The provider response contained its authentication key",
     );
+  });
+
+  describe("guarded streams (COD-271)", () => {
+    const key = "fixture-provider-credential-0123";
+    const model = goModels()[0]!;
+    const message = (text: string) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop" as const,
+      timestamp: 0,
+    });
+    /** A provider streaming `deltas` as one text block, then (unless `end` is false) ending it. */
+    const run = async (deltas: string[], end = true) => {
+      const stream = guardedStream(model, key, undefined, async function* () {
+        yield { type: "text_start", contentIndex: 0, partial: message("") };
+        let text = "";
+        for (const delta of deltas) {
+          text += delta;
+          yield { type: "text_delta", contentIndex: 0, delta, partial: message(text) };
+        }
+        if (!end) return;
+        yield { type: "text_end", contentIndex: 0, content: text, partial: message(text) };
+        yield { type: "done", reason: "stop", message: message(text) };
+      });
+      const events: AssistantMessageEvent[] = [];
+      for await (const event of stream) events.push(event);
+      // A stream that never ends its message has no result to wait for.
+      return { events, result: end ? await stream.result() : undefined };
+    };
+    const forwarded = (events: AssistantMessageEvent[]) =>
+      events.flatMap((event) => (event.type === "text_delta" ? [event] : []));
+
+    it("never shows a key split as all but its last character, then that character", async () => {
+      const { events, result } = await run([key.slice(0, -1), key.slice(-1)]);
+      expect(events.map(({ type }) => type)).toEqual(["text_start", "error"]);
+      expect(JSON.stringify(events)).not.toContain(key.slice(0, -1));
+      expect(result?.errorMessage).toBe("The provider response contained its authentication key");
+    });
+
+    it("refuses a percent-encoded key split across deltas, in any hex case, without showing its start", async () => {
+      const encoded = [...new TextEncoder().encode(key)]
+        .map((byte) => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`)
+        .join("");
+      const { events } = await run(["see ", encoded.slice(0, 40), encoded.slice(40)]);
+      expect(events.map(({ type }) => type)).toEqual(["text_start", "text_delta", "error"]);
+      expect(forwarded(events).map(({ delta }) => delta)).toEqual(["see "]);
+    });
+
+    it("forwards held text that turns out not to be the key, in order, before the block ends", async () => {
+      const deltas = ["The id is fixture-pro", "vider-other, ", "and the tail is fixture-"];
+      const { events, result } = await run(deltas);
+      const shown = forwarded(events);
+      expect(shown.map(({ delta }) => delta).join("")).toBe(deltas.join(""));
+      // Each forwarded delta's progress has exactly the text forwarded so far.
+      let text = "";
+      for (const event of shown) {
+        text += event.delta;
+        expect(event.partial.content[0]).toEqual({ type: "text", text });
+      }
+      expect(events.map(({ type }) => type).slice(-2)).toEqual(["text_end", "done"]);
+      expect(events.findIndex(({ type }) => type === "text_end")).toBeGreaterThan(
+        events.indexOf(shown.at(-1)!),
+      );
+      expect(result?.stopReason).toBe("stop");
+    });
+
+    it("forwards held text when a stream ends without closing its block", async () => {
+      const { events } = await run(["ends with fixture-prov"], false);
+      expect(
+        forwarded(events)
+          .map(({ delta }) => delta)
+          .join(""),
+      ).toBe("ends with fixture-prov");
+    });
+
+    it("passes a thrown error's message on, unless it echoes the key", async () => {
+      const failing = (failure: Error) =>
+        guardedStream(model, key, undefined, async function* () {
+          yield { type: "text_start", contentIndex: 0, partial: message("") };
+          throw failure;
+        });
+      const limited = failing(Object.assign(new Error("429 GoUsageLimitError"), { status: 429 }));
+      expect((await limited.result()).errorMessage).toBe("429 GoUsageLimitError");
+      expect(ai.isRetryableErrorText((await limited.result()).errorMessage!)).toBe(false);
+      const echoed = failing(new Error(`bad key ${key}`));
+      expect((await echoed.result()).errorMessage).toBe(
+        "The provider response contained its authentication key",
+      );
+    });
   });
 
   it("exports exactly the names MiPi uses, all defined", () => {
