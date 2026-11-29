@@ -29,12 +29,23 @@ export async function fetchLiveGoModelIds(
   );
 }
 
-/** Go's model list, read with the model key. */
+/**
+ * Go's model list, read with the model key: the Vault's first, then the `OPENCODE_API_KEY` binding, the order the model
+ * seam uses. No key: Go serves nothing MiPi could run, so the list is empty, with no request and no failure, and
+ * another provider's models stay the only ones offered.
+ */
 export function goModelListSource(readEnv: ReadEnv): ModelListSource {
+  const present = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+  };
   return {
     provider: MODEL_PROVIDER,
     label: "OpenCode Go",
     catalog: goModels,
-    liveIds: (fetcher, key) => fetchLiveGoModelIds(key ?? readEnv("OPENCODE_API_KEY"), fetcher),
+    liveIds: async (fetcher, key) => {
+      const apiKey = present(key) ?? present(readEnv("OPENCODE_API_KEY"));
+      return apiKey === undefined ? [] : fetchLiveGoModelIds(apiKey, fetcher);
+    },
   };
 }
