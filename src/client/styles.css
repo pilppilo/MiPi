@@ -8,6 +8,8 @@
   color-scheme: light dark;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* The wordmark and bot names (COD-274); body text keeps the system font. */
+  --font-names: "Manrope Variable", var(--font);
 
   --backdrop: #ececf1;
   --surface: #fafafc;
@@ -208,7 +210,9 @@ textarea {
 
 .page h1 {
   margin: 0;
+  font-family: var(--font-names);
   font-size: 2rem;
+  letter-spacing: -0.02em;
 }
 
 .page header p {
@@ -318,14 +322,28 @@ textarea {
 
 .session-header h1 {
   margin: 0 0 0.25rem;
+  font-family: var(--font-names);
   font-size: 1.625rem;
-  font-weight: 700;
+  font-weight: 750;
+  letter-spacing: -0.02em;
   line-height: 1.2;
 }
 
 .product-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
   color: inherit;
   text-decoration: none;
+}
+
+/* The logo beside the wordmark: MiPi's own mark, at rest. */
+.mipi-logo {
+  display: block;
+  inline-size: 1.875rem;
+  block-size: 1.875rem;
+  border-radius: 0.625rem;
+  background: linear-gradient(135deg, #5b50e8, #8a7bff);
 }
 
 .connection-status {
@@ -440,8 +458,10 @@ textarea {
   gap: 0.375rem;
   min-inline-size: 0;
   overflow: hidden;
+  font-family: var(--font-names);
   font-size: 0.9375rem;
-  font-weight: 500;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -537,6 +557,13 @@ textarea {
     hsl(var(--bot-hue) 82% 60%),
     hsl(calc(var(--bot-hue) + 22) 92% 72%)
   );
+}
+
+/* The logo's "Mi", on MiPi's own mark and beside the wordmark. */
+.mi-glyph {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
 }
 
 .bot-mark--large {
@@ -679,8 +706,9 @@ textarea {
   max-inline-size: 14rem;
   margin: 0;
   overflow: hidden;
+  font-family: var(--font-names);
   font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2435,7 +2463,8 @@ ul.diagnostics {
 
 .workbench-bot-text strong {
   overflow: hidden;
-  font-weight: 600;
+  font-family: var(--font-names);
+  font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
