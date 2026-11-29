@@ -194,23 +194,30 @@ export class ProviderUsageCache {
     const read = (async (): Promise<ProviderUsage | undefined> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let usage: ProviderUsage | undefined;
+      let providerKey: string | undefined;
+      const timedOut = new Error("Usage read timed out");
       try {
-        const providerKey = await this.#readKey?.(source.provider);
+        providerKey = await this.#readKey?.(source.provider);
         const request = source.read(this.#fetcher, providerKey);
         void request.catch(() => undefined);
         usage = await Promise.race([
           request,
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Usage read timed out")), 5_000);
+            timer = setTimeout(() => reject(timedOut), 5_000);
           }),
         ]);
       } catch (error) {
-        usage = {
-          provider: source.provider,
-          label: source.label,
-          status: "unavailable",
-          reason: error instanceof Error ? error.message : String(error),
-        };
+        // A failure from a request with the Vault key can contain upstream response data (as in ModelList): only
+        // MiPi's own timeout keeps its words. A source's own reasons come back as `unavailable`, not as a throw.
+        const reason =
+          error === timedOut
+            ? timedOut.message
+            : providerKey !== undefined
+              ? `${source.label}'s usage could not be read`
+              : error instanceof Error
+                ? error.message
+                : String(error);
+        usage = { provider: source.provider, label: source.label, status: "unavailable", reason };
       } finally {
         clearTimeout(timer);
       }

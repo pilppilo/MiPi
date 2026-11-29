@@ -160,9 +160,76 @@ describe("OpenCode Go's usage", () => {
       });
     }
   });
+
+  it("sends the key to OpenCode only, never on a redirect", async () => {
+    const inits: Array<RequestInit | undefined> = [];
+    await goUsageSource(env({})).read(async (_url, init) => {
+      inits.push(init);
+      return new Response(JSON.stringify(goBody()));
+    }, "vault-key");
+    expect(inits[0]?.redirect).toBe("error");
+  });
+
+  it("says, in its own words, when the answer isn't usage", async () => {
+    const source = goUsageSource(env({}));
+    const notJson = async () => new Response("vault-key is not JSON", { status: 200 });
+    expect(await source.read(notJson, "vault-key")).toEqual({
+      provider: "opencode-go",
+      label: "OpenCode Go",
+      status: "unavailable",
+      reason: "its answer isn't JSON",
+    });
+    expect(await source.read(fakeFetch(200, { usage: {} }).fetcher, "vault-key")).toMatchObject({
+      status: "unavailable",
+      reason: "OpenCode Go's rolling usage has an unexpected shape",
+    });
+  });
 });
 
 describe("the provider cache", () => {
+  it("never shows or records a failure of a read with the Vault key", async () => {
+    const key = "sk-vault-secret-123";
+    const failures: Array<() => Promise<Response>> = [
+      // A transport error that quotes the request.
+      async () => {
+        throw new Error(`connect failed: Authorization: Bearer ${key}`);
+      },
+      // A body whose parsing throws with the answer in the message.
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          body: null,
+          json: async () => {
+            throw new SyntaxError(`Unexpected token in "${key}"`);
+          },
+        }) as unknown as Response,
+    ];
+    for (const failure of failures) {
+      const diag: DiagInput[] = [];
+      const cache = new ProviderUsageCache(
+        [goUsageSource(env({}))],
+        failure,
+        { emit: (event) => diag.push(event) },
+        async () => key,
+      );
+      const usage = await cache.read(0);
+      expect(usage).toHaveLength(1);
+      expect(usage[0]).toMatchObject({ status: "unavailable" });
+      expect(JSON.stringify(usage)).not.toContain(key);
+      expect(JSON.stringify(diag)).not.toContain(key);
+      expect(diag).toHaveLength(1);
+    }
+    // The source's own reason still comes through with the key.
+    const cache = new ProviderUsageCache(
+      [goUsageSource(env({}))],
+      fakeFetch(401, {}).fetcher,
+      undefined,
+      async () => key,
+    );
+    expect(await cache.read(0)).toMatchObject([{ reason: "the key has no usage permission" }]);
+  });
+
   it("reads with the provider's Vault key, and again with the new one after a key change", async () => {
     const keys: Array<string | undefined> = [];
     const source: UsageSource = {

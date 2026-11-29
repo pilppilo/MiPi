@@ -81,6 +81,8 @@ export function goUsageSource(readEnv: ReadEnv): UsageSource {
           ...(org === undefined ? {} : { "x-opencode-org-id": org }),
         },
         signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+        // The key goes to this host only, as the model list and the connection test send theirs.
+        redirect: "error",
       });
       if (!response.ok) {
         // Unread, so the connection is let go.
@@ -90,12 +92,22 @@ export function goUsageSource(readEnv: ReadEnv): UsageSource {
         if (response.status === 403) return unavailable("no Go plan for this key");
         return unavailable(`it answered ${response.status}`);
       }
-      return {
-        provider: MODEL_PROVIDER,
-        label,
-        status: "ok",
-        windows: parseGoUsage(await response.json()),
-      };
+      // Reasons of MiPi's own words only: a parse error can quote the answer, and the answer can echo the key.
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        return unavailable("its answer isn't JSON");
+      }
+      let windows: UsageWindow[];
+      try {
+        windows = parseGoUsage(body);
+      } catch (error) {
+        return unavailable(
+          error instanceof Error ? error.message : "its answer has an unexpected shape",
+        );
+      }
+      return { provider: MODEL_PROVIDER, label, status: "ok", windows };
     },
   };
 }

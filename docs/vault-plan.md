@@ -174,7 +174,7 @@ leaves that function only in the outgoing request's header.
 ## Model provider keys (COD-271)
 
 The `provider` tier stores one key per model provider under the lane data key. AES-256-GCM binds the ciphertext to
-its row ID, tier, provider ID and key version. The model seam resolves the key for inference, the live model list and the OpenCode Go
+its row ID, tier, provider ID and key version. MiPi resolves the key for inference (in the model seam), the live model list and the OpenCode Go
 usage readout, with Worker bindings as a fallback when the Vault is locked or has no key for that provider. Model
 options include only the credential source.
 
