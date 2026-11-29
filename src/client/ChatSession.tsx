@@ -60,6 +60,7 @@ import {
 } from "./names.ts";
 import {
   BotMark,
+  MiPiLogo,
   botStatusLabel,
   ChevronIcon,
   CloseIcon,
@@ -668,6 +669,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         <header className="session-header">
           <h1>
             <a className="product-link" href="/">
+              <MiPiLogo />
               MiPi
             </a>
           </h1>
