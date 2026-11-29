@@ -1,0 +1,270 @@
+import { type SubmitEvent, useId, useState } from "react";
+import {
+  HTTP_METHODS,
+  MAX_SECRET_LENGTH,
+  MIN_SECRET_LENGTH,
+  type ApprovalSummary,
+  type HttpMethod,
+  type SecretRequest,
+} from "../protocol.ts";
+import type { DecisionResult } from "./session/session-client.ts";
+import { vaultApi } from "./vault-api.ts";
+import { HEADER_NAME, SECRET_AUTH_TYPES, SECRET_PRESETS } from "./vault-presets.ts";
+
+export function MissingSecretCard({
+  approval,
+  request,
+  expiry,
+  disabled,
+  where,
+  onDecide,
+}: {
+  readonly approval: ApprovalSummary;
+  readonly request: SecretRequest;
+  readonly expiry: string | undefined;
+  readonly disabled: boolean;
+  readonly where?: string;
+  readonly onDecide: (decision: "deny", note: string) => Promise<DecisionResult>;
+}) {
+  const heading = useId();
+  const preset = SECRET_PRESETS.find(
+    (candidate) => candidate.id !== "generic" && candidate.host === request.host,
+  );
+  const [host, setHost] = useState(request.host);
+  const [inject, setInject] = useState(
+    request.inject ??
+      (preset !== undefined && preset.id !== "generic"
+        ? preset.inject
+        : SECRET_AUTH_TYPES.bearer.inject),
+  );
+  const [methods, setMethods] = useState(request.methods);
+  const [access, setAccess] = useState<"approve" | "auto">("approve");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const canAuto =
+    methods.length > 0 && methods.every((method) => method === "GET" || method === "HEAD");
+
+  function toggleMethod(method: HttpMethod, selected: boolean) {
+    setMethods(
+      HTTP_METHODS.filter((candidate) =>
+        candidate === method ? selected : methods.includes(candidate),
+      ),
+    );
+    if (selected && method !== "GET" && method !== "HEAD") setAccess("approve");
+  }
+
+  async function save(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || disabled) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const field = (name: string) => String(fields.get(name) ?? "");
+    const value = field("value");
+    const paths = field("path")
+      .split(/[,\n]/)
+      .map((path) => path.trim())
+      .filter(Boolean);
+    const port = field("port");
+    const header = inject.header.trim();
+    if (value.length < MIN_SECRET_LENGTH) {
+      setError(`Enter at least ${MIN_SECRET_LENGTH} characters.`);
+      return;
+    }
+    if (
+      methods.length === 0 ||
+      !HEADER_NAME.test(header) ||
+      inject.template.split("{}").length !== 2
+    ) {
+      setError("Select a method, enter a valid header name, and use {} once in its template.");
+      return;
+    }
+    const locked = event.nativeEvent.submitter?.getAttribute("value") === "save_locked";
+    const type =
+      header.toLowerCase() === "authorization" && inject.template === "Bearer {}"
+        ? "bearer"
+        : inject.template === "{}"
+          ? "api-key"
+          : "custom";
+    setBusy(true);
+    setError(undefined);
+    try {
+      await vaultApi.answerSecretRequest(approval.id, {
+        action: locked ? "save_locked" : "save_and_continue",
+        secret: {
+          category: SECRET_AUTH_TYPES[type].category,
+          name: field("name").trim(),
+          value,
+          policy: {
+            bots: [request.botId],
+            hosts: [host.trim()],
+            methods,
+            botAccess: canAuto ? access : "approve",
+            inject: { header, template: inject.template },
+            ...(port === "" ? {} : { port: Number(port) }),
+            ...(paths.length === 0 ? {} : { paths }),
+          },
+        },
+      });
+      form.reset();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn't save the secret.");
+      setBusy(false);
+    }
+  }
+
+  async function deny() {
+    if (busy || disabled) return;
+    setBusy(true);
+    setError(undefined);
+    const result = await onDecide("deny", "");
+    if (!result.ok) {
+      setError(result.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <article className="approval-card missing-secret-card" aria-labelledby={heading}>
+      <header>
+        <h3 id={heading}>Vault secret needed</h3>
+      </header>
+      {where === undefined ? null : <p className="approval-reason">{where}</p>}
+      <p className="approval-summary">{request.purpose}</p>
+      {expiry === undefined ? null : <p className="approval-expiry">{expiry}</p>}
+      <form
+        method="post"
+        action={`/api/vault/approvals/${encodeURIComponent(approval.id)}`}
+        onSubmit={(event) => void save(event)}
+      >
+        <fieldset className="vault-fields" disabled={disabled || busy}>
+          <label>
+            Secret value
+            <input
+              name="value"
+              type="password"
+              required
+              autoComplete="off"
+              spellCheck={false}
+              minLength={MIN_SECRET_LENGTH}
+              maxLength={MAX_SECRET_LENGTH}
+            />
+          </label>
+          <div className="vault-field-grid">
+            <label>
+              Name
+              <input
+                name="name"
+                defaultValue={request.name ?? request.host.slice(0, 80)}
+                maxLength={80}
+                required
+              />
+            </label>
+            <label>
+              Preset
+              <select
+                defaultValue={request.inject === undefined ? (preset?.id ?? "generic") : "generic"}
+                onChange={(event) => {
+                  const selected = SECRET_PRESETS.find(
+                    ({ id }) => id === event.currentTarget.value,
+                  );
+                  if (selected === undefined || selected.id === "generic") return;
+                  setHost(selected.host);
+                  setInject(selected.inject);
+                }}
+              >
+                {SECRET_PRESETS.map(({ id, label }) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Allowed host
+              <input
+                value={host}
+                onChange={(event) => setHost(event.currentTarget.value)}
+                required
+              />
+            </label>
+            <label>
+              Port
+              <input
+                type="number"
+                name="port"
+                min={1}
+                max={65535}
+                placeholder="443"
+                defaultValue={request.port}
+              />
+            </label>
+            <label>
+              Header
+              <input
+                value={inject.header}
+                onChange={(event) => setInject({ ...inject, header: event.currentTarget.value })}
+                required
+              />
+            </label>
+            <label>
+              Header template
+              <input
+                value={inject.template}
+                onChange={(event) => setInject({ ...inject, template: event.currentTarget.value })}
+                required
+              />
+            </label>
+            <label>
+              Path prefixes
+              <input name="path" defaultValue={request.paths?.join(", ")} placeholder="Any path" />
+            </label>
+            <label>
+              Bot access
+              <select
+                value={canAuto ? access : "approve"}
+                onChange={(event) =>
+                  setAccess(event.currentTarget.value === "auto" ? "auto" : "approve")
+                }
+              >
+                <option value="approve">Ask for approval</option>
+                {canAuto ? <option value="auto">Allow eligible reads</option> : null}
+              </select>
+            </label>
+          </div>
+          <fieldset className="vault-choices">
+            <legend>HTTP methods</legend>
+            {HTTP_METHODS.map((method) => (
+              <label key={method} className="vault-check">
+                <input
+                  type="checkbox"
+                  checked={methods.includes(method)}
+                  onChange={(event) => toggleMethod(method, event.currentTarget.checked)}
+                />
+                {method}
+              </label>
+            ))}
+          </fieldset>
+          <p className="approval-reason">
+            Access is scoped to the requesting bot (#{request.botId}).
+          </p>
+          <div className="approval-actions">
+            <button type="submit" value="save_and_continue">
+              Save &amp; continue
+            </button>
+            <button className="approval-deny" type="submit" value="save_locked">
+              Save locked
+            </button>
+            <button className="approval-deny" type="button" onClick={() => void deny()}>
+              Deny
+            </button>
+          </div>
+        </fieldset>
+      </form>
+      {error === undefined ? null : (
+        <p className="approval-error" role="alert">
+          {error}
+        </p>
+      )}
+    </article>
+  );
+}

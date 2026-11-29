@@ -32,6 +32,18 @@ Open MiPi on the web to answer an approval request. The card shows the secret's 
 
 MiPi checks the current policy again after approval.
 
+## When a bot needs a secret
+
+A bot can ask for a missing API key or token. Open the request in Chat or Workbench and enter the
+value in the masked field. Review the requesting bot, host, methods and header before saving.
+Telegram points you to MiPi on the web. Always enter the value in the Vault card.
+
+- **Save & continue** stores the secret and gives the waiting bot its Vault ID. Access asks for
+  approval by default. You can allow eligible reads automatically if you select only GET or HEAD.
+- **Save locked** stores the secret with no bot access and ends the request. Configure access in
+  Vault when you're ready to use it.
+- **Deny** ends the request without saving a secret.
+
 ## Check how a secret was used
 
 Each card shows its latest audit time, or **Never used**. Choose **View audit** to see the calling bot, tool, HTTP method, destination, decision and status or reason. The audit lists newest entries first and omits URL query strings.

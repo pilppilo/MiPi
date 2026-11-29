@@ -7,7 +7,7 @@ import type { ProfileTable } from "../agent/profiles.ts";
 
 const EVERYDAY = ["schedule", "search_history", "remember", "forget", "web_fetch"] as const;
 
-const VAULT = ["vault_list", "secret_get", "secret_request"] as const;
+const VAULT = ["vault_list", "secret_get", "secret_request", "vault_request_secret"] as const;
 
 export const PROFILE_TABLE: ProfileTable = {
   default: {

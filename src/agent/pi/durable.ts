@@ -10,16 +10,24 @@ import type {
   Conversation,
   ToolRegistration as PiToolRegistration,
 } from "@earendil-works/pi-durable";
+import type { SecretRequest } from "../../lib/vault.ts";
 import type { Context } from "./context.ts";
 
 /** A call's arguments as a policy reads them: a model's call (pi-ai) and a nested call (Pi Durable) alike. */
 export type CallArguments = Readonly<Record<string, unknown>>;
 
 /** What the owner is asked about one call: one line of what it will do, and why it needs a yes. */
-export type ApprovalAsk = { readonly summary: string; readonly reason: string };
+export type ApprovalAsk = {
+  readonly summary: string;
+  readonly reason: string;
+  readonly secretRequest?: SecretRequest;
+};
 
 /** Metadata that may be shown to the owner while wording an approval. */
-export type ApprovalDescribeContext = { readonly secretName?: (id: string) => string | undefined };
+export type ApprovalDescribeContext = {
+  readonly secretName?: (id: string) => string | undefined;
+  readonly botId?: number;
+};
 
 /**
  * How a tool asks the owner before it acts (COD-173, `src/agent/approvals.ts`). `gate`: core's `beforeTool` gate parks

@@ -33,7 +33,9 @@ import {
 } from "../src/protocol.ts";
 import { DeliverScheduledInstruction } from "../src/extensions/builtin/reminders/schedule-task.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
-import { approvalsIn } from "../src/agent/approvals.ts";
+import { approvalsIn, noticeText } from "../src/agent/approvals.ts";
+import { Vault } from "../src/agent/vault.ts";
+import type { ApprovalSummary, VaultItem, VaultList } from "../src/protocol.ts";
 
 /**
  * Opens a socket on a session's object directly. The Worker routes only the owner's id (tested on its own), and each
@@ -154,7 +156,7 @@ const jsonMessages = (socket: WebSocket) => {
  */
 async function seedSession<T>(
   sessionId: string,
-  options: HarnessOptions,
+  options: HarnessOptions | ((sql: SqlStorage) => Promise<HarnessOptions>),
   seed: (harness: Harness) => Promise<T>,
 ): Promise<T> {
   const stub = env.AGENT.getByName(sessionId);
@@ -162,7 +164,11 @@ async function seedSession<T>(
     // Let the Session finish opening its harness before writing beside it.
     await state.blockConcurrencyWhile(async () => {});
     const storage = await openDurableObjectSqliteStorage(state.storage);
-    const harness = await Harness.open(storage, options, BACKGROUND_CONTEXT);
+    const harness = await Harness.open(
+      storage,
+      typeof options === "function" ? await options(state.storage.sql) : options,
+      BACKGROUND_CONTEXT,
+    );
     try {
       return await seed(harness);
     } finally {
@@ -1219,6 +1225,7 @@ describe("chat application", () => {
               "vault_list",
               "secret_get",
               "secret_request",
+              "vault_request_secret",
               "create_bot",
               "bind_door",
               "message_bot",
@@ -1409,6 +1416,206 @@ describe("chat application", () => {
     expect(extraSegmentResponse.status).toBe(404);
     await extraSegmentResponse.body?.cancel();
   });
+
+  it.each(["save_and_continue", "save_locked", "deny"] as const)(
+    "answers a missing Vault secret through %s",
+    async (action) => {
+      const sessionId = `missing-secret-${action}`;
+      const secretValue = "test-key-that-must-stay-in-vault";
+      const main = await seedSession(
+        sessionId,
+        async (sql) => {
+          const models = createModels();
+          const faux = fauxProvider();
+          faux.setResponses([
+            fauxAssistantMessage(
+              [
+                fauxToolCall("vault_request_secret", {
+                  purpose: "Read the project list",
+                  host: "API.Example.com",
+                  methods: ["GET"],
+                  path: "/projects",
+                  name: "Project key",
+                  header: "X-Project-Key",
+                }),
+              ],
+              { stopReason: "toolUse" },
+            ),
+          ]);
+          models.setProvider(faux.provider);
+          sql.exec("CREATE TABLE test_approval_signals (record TEXT NOT NULL)");
+          sql.exec(`CREATE TRIGGER test_capture_approval_signal AFTER UPDATE ON tasks
+          WHEN instr(NEW.record, '"decidedBy":"web"') > 0
+          BEGIN INSERT INTO test_approval_signals VALUES (NEW.record); END`);
+          const vault = new Vault(sql);
+          await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
+          return createHarnessOptions({
+            models,
+            model: { provider: "faux", modelId: "faux-1" },
+            vault: () => vault,
+          });
+        },
+        async (harness) => {
+          const id = (await harness.commit(
+            async (tx) => (await tx.doc(Bots)).mainId,
+            BACKGROUND_CONTEXT,
+          ))! as ConversationId;
+          const conversation = (await harness.conversation(id, BACKGROUND_CONTEXT))!;
+          await conversation.configure(
+            { model: { provider: "faux", modelId: "faux-1" } },
+            BACKGROUND_CONTEXT,
+          );
+          await conversation.submit(
+            {
+              type: "input",
+              content: "List my projects",
+              requestId: "web:request-secret",
+            },
+            BACKGROUND_CONTEXT,
+          );
+          for (let attempt = 0; attempt < 200; attempt++) {
+            const observation = await harness.observeTaskGraph(
+              { advance() {}, end() {} },
+              BACKGROUND_CONTEXT,
+            );
+            observation.detach();
+            if (approvalsIn(observation.value).length > 0) return id;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          throw new Error("The tool did not park for the missing secret");
+        },
+      );
+
+      const response = await openSession(sessionSocketUrl(sessionId, "owner", "vault-approver"));
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      try {
+        type List = { type: "approvals.list"; approvals: readonly ApprovalSummary[] };
+        const {
+          approvals: [approval],
+        } = await messages.nextMatching<List>(
+          (frame) => frame.type === "approvals.list" && frame.approvals.length === 1,
+        );
+        expect(approval).toMatchObject({
+          arguments: "{}",
+          tool: "vault_request_secret",
+          secretRequest: {
+            purpose: "Read the project list",
+            botId: main,
+            host: "api.example.com",
+            methods: ["GET"],
+            readOnly: true,
+            name: "Project key",
+            paths: ["/projects"],
+            inject: { header: "X-Project-Key", template: "{}" },
+          },
+        });
+        expect(noticeText(approval!)).toBe(
+          "A bot needs a Vault secret. Open MiPi on the web to enter it or deny the request. Never paste a secret in Telegram.",
+        );
+        const decide = async (decision: "approve" | "deny") => {
+          socket.send(
+            JSON.stringify({
+              type: "approval.decide",
+              requestId: decision,
+              approvalId: approval!.id,
+              decision,
+            }),
+          );
+          return messages.nextMatching<{ type?: string; requestId?: string; ok: boolean }>(
+            (frame) => frame.type === "command.result" && frame.requestId === decision,
+          );
+        };
+        await expect(decide("approve")).resolves.toMatchObject({
+          ok: false,
+          error: { message: "Enter the secret in the Vault approval card." },
+        });
+        const ownerEnv = { ...env, MIPI_OWNER: sessionId } as Env;
+        const items = "https://example.com/api/vault/items";
+        const endpoint = `https://example.com/api/vault/approvals/${approval!.id}`;
+        const post = (origin = "https://example.com") =>
+          worker.fetch(
+            withSpikeToken(endpoint, {
+              method: "POST",
+              headers: {
+                Origin: origin,
+                "Sec-Fetch-Site": "same-origin",
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                action: action === "deny" ? "save_and_continue" : action,
+                secret: {
+                  name: "Project key",
+                  category: "api-key",
+                  value: secretValue,
+                  policy: {
+                    botAccess: "auto",
+                    bots: [main],
+                    hosts: ["api.example.com"],
+                    methods: ["GET"],
+                    paths: ["/projects"],
+                    inject: { header: "X-Project-Key", template: "{}" },
+                  },
+                },
+              }),
+            }),
+            ownerEnv,
+          );
+        let expectedResult = "Denied by the owner.";
+        if (action === "deny") {
+          await expect(decide("deny")).resolves.toMatchObject({ ok: true });
+        } else {
+          expect((await post("https://other.example")).status).toBe(403);
+          const replies = await Promise.all([post(), post()]);
+          expect(replies.map(({ status }) => status).sort()).toEqual([201, 404]);
+          const saved = replies.find(({ status }) => status === 201)!;
+          expect(saved.status, await saved.clone().text()).toBe(201);
+          expect(saved.headers.get("Cache-Control")).toBe("no-store");
+          const body = await saved.text();
+          expect(body).not.toContain(secretValue);
+          const { item } = JSON.parse(body) as VaultItem;
+          expect(item.id).toMatch(/^sec_/);
+          expect(item.policy).toMatchObject(
+            action === "save_locked"
+              ? { botAccess: "none", bots: [] }
+              : { botAccess: "auto", bots: [main] },
+          );
+          expectedResult = action === "save_locked" ? "Saved locked in Vault" : item.id;
+        }
+        expect((await post()).status).toBe(404);
+        const vaultList = await worker.fetch(withSpikeToken(items), ownerEnv);
+        expect(((await vaultList.json()) as VaultList).items).toHaveLength(
+          action === "deny" ? 0 : 1,
+        );
+        const view = await messages.untilView(main, (current) =>
+          current.entries.some((entry) =>
+            entry.model?.some(
+              (message) =>
+                message.role === "toolResult" && JSON.stringify(message).includes(expectedResult),
+            ),
+          ),
+        );
+        expect(JSON.stringify(view.entries)).not.toContain(secretValue);
+        const stub = env.AGENT.getByName(sessionId);
+        expect(JSON.stringify(await stub.diagEvents())).not.toContain(secretValue);
+        await runInDurableObject(stub, (_instance, state) => {
+          const signals = state.storage.sql
+            .exec<{ record: string }>("SELECT record FROM test_approval_signals")
+            .toArray();
+          expect(signals.length).toBeGreaterThan(0);
+          const payloads = signals.map(({ record }) => record).join("\n");
+          expect(payloads).not.toContain(secretValue);
+          expect(payloads).toContain(
+            action === "save_and_continue" ? '"decision":"approve"' : '"decision":"deny"',
+          );
+          if (action === "save_and_continue") expect(payloads).toContain(expectedResult);
+        });
+      } finally {
+        socket.close(1000, "test complete");
+      }
+    },
+  );
 
   it("asks the owner on the web to save a lesson from a turn that read a page, and saves it once approved (COD-173)", async () => {
     const sessionId = "approval-remember";

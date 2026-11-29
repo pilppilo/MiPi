@@ -346,6 +346,7 @@ describe("switching an extension off for one conversation", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_secret",
         "web_fetch",
       ]);
       expect(offPrompt.prompt).not.toContain("The owner drinks tea.");
@@ -363,6 +364,7 @@ describe("switching an extension off for one conversation", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_secret",
         "web_fetch",
       ]);
 
@@ -407,6 +409,7 @@ describe("switching an extension off for one conversation", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_secret",
         "web_fetch",
       ]);
 
@@ -421,6 +424,7 @@ describe("switching an extension off for one conversation", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_secret",
         "web_fetch",
       ]);
     } finally {
@@ -553,6 +557,7 @@ describe("the startup profile sync with an extension switched off", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_secret",
         "web_fetch",
       ]);
       expect(agent.extensions.map(({ name }) => name)).not.toContain("memory");

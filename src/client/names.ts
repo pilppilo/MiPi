@@ -18,6 +18,7 @@ const TOOLS: Readonly<Record<string, Named>> = {
   remember: { label: "Remember", summary: "Keep a fact or a preference for later" },
   forget: { label: "Forget", summary: "Drop something it was asked to remember" },
   web_fetch: { label: "Web pages", summary: "Open and read a web page" },
+  vault_request_secret: { label: "Missing secret", summary: "Ask the owner for a Vault secret" },
   vault_list: { label: "Available secrets", summary: "See which vault secrets this bot may use" },
   secret_get: {
     label: "Read with a secret",

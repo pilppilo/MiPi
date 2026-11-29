@@ -127,6 +127,37 @@ describe("Workbench", () => {
     expect(render(6)).not.toContain("Waiting on you");
   });
 
+  it("shows a masked Vault form for a missing secret", () => {
+    const html = render(6, {
+      approvals: [
+        {
+          id: "101",
+          conversationId: 7,
+          tool: "vault_request_secret",
+          summary: "Add a Vault secret",
+          reason: "Review the policy.",
+          arguments: "{}",
+          secretRequest: {
+            purpose: "Read the project list",
+            botId: 6,
+            host: "api.example.com",
+            methods: ["GET"],
+            readOnly: true,
+          },
+        },
+      ],
+    });
+    expect(html).toContain('action="/api/vault/approvals/101"');
+    expect(html).toContain('type="password"');
+    expect(html).toContain('autoComplete="off"');
+    expect(html).toContain('value="api.example.com"');
+    expect(html).toContain("Read the project list");
+    expect(html).toContain("Save &amp; continue");
+    expect(html).toContain("Save locked");
+    expect(html).toContain(">Deny</button>");
+    expect(html).not.toContain(">Approve</button>");
+  });
+
   it("shows what it waits on, with when it wakes", () => {
     const html = render(6);
     const waiting = html.match(/aria-labelledby="workbench-waiting">(.*?)<\/section>/)?.[1] ?? "";
