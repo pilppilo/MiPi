@@ -559,6 +559,21 @@ textarea {
   );
 }
 
+/* A bot's initial on its mark (COD-274). */
+.bot-mark:not(:empty) {
+  display: grid;
+  place-items: center;
+  color: var(--bot-ink, #fff);
+  font-family: var(--font-names);
+  font-size: 0.875rem;
+  font-weight: 750;
+  line-height: 1;
+}
+
+.bot-mark--large:not(:empty) {
+  font-size: 1.375rem;
+}
+
 /* The logo's "Mi", on MiPi's own mark and beside the wordmark. */
 .mi-glyph {
   display: block;
