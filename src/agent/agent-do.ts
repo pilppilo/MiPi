@@ -2452,7 +2452,13 @@ export class MipiAgent extends DurableObject<Env> {
     let models: ModelOptions["models"] = [];
     let modelsError: string | undefined;
     try {
-      models = await this.#modelList.models();
+      const listed = await this.#modelList.models();
+      models = listed.models;
+      // A provider whose live list can't be read is left out; the others stay pickable.
+      if (listed.failed.length > 0) {
+        reportError("Reading a model list failed", new Error(listed.failed.join("; ")));
+        modelsError = listed.failed.join("; ");
+      }
     } catch (error) {
       reportError("Reading the model list failed", error);
       modelsError = errorText(error);

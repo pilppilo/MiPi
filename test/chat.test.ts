@@ -772,6 +772,11 @@ describe("chat application", () => {
       ).toContain("pick another default model first");
 
       await first.run({ type: "provider.save", provider: gateway });
+      // A typo in a value is a refused command: the socket stays open for the next try.
+      expect(
+        await first.refused({ type: "model.save", model: { ...model, maxTokens: 500_000 } }),
+      ).toContain("maxTokens can't exceed contextWindow");
+      expect(first.socket.readyState).toBe(WebSocket.OPEN);
       const saved = await first.run({ type: "model.save", model });
       const options = saved.options as ModelOptions;
       expect(options.providerConfig).toEqual({ providers: [gateway], models: [model] });

@@ -9,10 +9,12 @@
  * Core code: it names no provider. pi-ai's list of providers comes from the model seam.
  */
 import { defineDoc } from "./pi/durable.ts";
-import { BUILTIN_PROVIDERS, catalogModels } from "./pi/models.ts";
+import { BUILTIN_PROVIDERS, builtinApis, catalogModels } from "./pi/models.ts";
 import type { JsonValue, ModelRef } from "./pi/shared.ts";
 import { refusedUrl } from "./outbound.ts";
 import {
+  MAX_CONTEXT_WINDOW,
+  MAX_COST_PER_MILLION,
   MAX_CUSTOM_PROVIDERS,
   MAX_MODEL_SETTINGS,
   type ModelSetting,
@@ -65,7 +67,7 @@ const FORBIDDEN_HEADERS = new Set([
   "origin",
   "referer",
 ]);
-const SECRET_HEADER = /auth|key|token|secret|session|password|credential|cookie|signature/i;
+const SECRET_HEADER = /auth|key|token|secret|session|password|credential|cookie|signature|bearer/i;
 
 /** Why a provider setting can't be saved, or undefined. `ownHosts`: the hostnames MiPi answers on. */
 export function refusedProvider(
@@ -99,6 +101,60 @@ export function refusedProvider(
       }
       return undefined;
     }
+    default: {
+      const _: never = setting;
+      return _;
+    }
+  }
+}
+
+const tokenRange = (value: number, name: string): string | undefined =>
+  value < 1 || value > MAX_CONTEXT_WINDOW
+    ? `${name} must be from 1 to ${MAX_CONTEXT_WINDOW}`
+    : undefined;
+
+/**
+ * Why a model setting's values can't be used, or undefined: its limits' ranges and how they compare, its efforts and
+ * prices, and for a custom model on a built-in provider, an API that provider streams. These are the owner's input,
+ * so a mistake is a refused command (the socket stays open), not a malformed frame. Whether the provider and catalog
+ * model exist is `saveModel`'s to check.
+ */
+export function refusedModel(setting: ModelSetting): string | undefined {
+  switch (setting.kind) {
+    case "custom": {
+      const range =
+        tokenRange(setting.contextWindow, "contextWindow") ??
+        tokenRange(setting.maxTokens, "maxTokens");
+      if (range !== undefined) return range;
+      if (setting.maxTokens > setting.contextWindow) return "maxTokens can't exceed contextWindow";
+      if (
+        !setting.reasoning &&
+        setting.supportedThinkingLevels?.some((level) => level !== "off") === true
+      ) {
+        return "A model that doesn't reason supports only the off level";
+      }
+      const cost = setting.cost;
+      if (
+        cost !== undefined &&
+        Object.values(cost).some((rate) => rate < 0 || rate > MAX_COST_PER_MILLION)
+      ) {
+        return `cost must be dollars per million tokens, 0 to ${MAX_COST_PER_MILLION}`;
+      }
+      const apis = builtinApis(setting.provider);
+      if (BUILTIN_PROVIDERS[setting.provider] !== undefined && setting.api !== undefined) {
+        if (!apis.includes(setting.api)) {
+          return `${setting.provider} streams ${apis.join(" and ")}, not ${setting.api}`;
+        }
+      }
+      return undefined;
+    }
+    case "override":
+      return (
+        (setting.contextWindow === undefined
+          ? undefined
+          : tokenRange(setting.contextWindow, "contextWindow")) ??
+        (setting.maxTokens === undefined ? undefined : tokenRange(setting.maxTokens, "maxTokens"))
+      );
     default: {
       const _: never = setting;
       return _;
@@ -205,6 +261,8 @@ export function deleteProvider(
 
 /** `config` with a custom model or an override added or replaced. Throws with the reason when it can't be. */
 export function saveModel(config: ProviderConfig, setting: ModelSetting): ProviderConfig {
+  const refused = refusedModel(setting);
+  if (refused !== undefined) throw new Error(refused);
   const provider = config.providers.find(({ id }) => id === setting.provider);
   const builtin = BUILTIN_PROVIDERS[setting.provider] !== undefined;
   if (provider === undefined && !builtin) {
@@ -298,9 +356,13 @@ export function storedProviderConfig(
     refused.add(setting.id);
     report(new Error(`Provider ${setting.id} is left out: ${reason}`));
   }
-  if (refused.size === 0) return config;
-  return {
-    providers: config.providers.filter(({ id }) => !refused.has(id)),
-    models: config.models.filter(({ provider }) => !refused.has(provider)),
-  };
+  const models = config.models.filter((setting) => {
+    if (refused.has(setting.provider)) return false;
+    const reason = refusedModel(setting);
+    if (reason === undefined) return true;
+    report(new Error(`Model setting for ${setting.provider} is left out: ${reason}`));
+    return false;
+  });
+  if (refused.size === 0 && models.length === config.models.length) return config;
+  return { providers: config.providers.filter(({ id }) => !refused.has(id)), models };
 }

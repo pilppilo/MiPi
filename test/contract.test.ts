@@ -182,16 +182,57 @@ describe("Pi seam contract", () => {
     expect(runtime.models("gateway")).toHaveLength(4);
     expect(runtime.configured()).toEqual([{ id: "gateway", name: "Gateway" }]);
     expect(runtime.isCustom("gateway", "openai-responses")).toBe(true);
-    // Each API's stream exists: a request to an unreachable host fails as a stream error, never as a throw.
-    const failing = models.stream(
-      models.getModel("gateway", "openai-completions")!,
-      {
-        messages: [{ role: "user", content: "hi", timestamp: 0 }],
-      },
-      { signal: AbortSignal.abort() },
+    // Each bundled API's stream exists: an aborted request ends as a stream result, never a throw or a missing API.
+    const ends = async (model: NonNullable<ReturnType<typeof models.getModel>>) => {
+      const result = await models
+        .stream(
+          model,
+          { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+          { signal: AbortSignal.abort() },
+        )
+        .result();
+      expect(result.stopReason, model.api).toMatch(/^(error|aborted)$/);
+      expect(result.errorMessage ?? "", model.api).not.toContain("no API implementation");
+    };
+    for (const api of apis) await ends(models.getModel("gateway", api)!);
+
+    // pi-ledger L16: a built-in provider registered as a copy (`withModels`), with an override and a custom model,
+    // still streams each of its APIs and resolves its key.
+    const go = goModels()[0]!;
+    runtime.apply({
+      providers: [],
+      models: [
+        {
+          kind: "override",
+          provider: "opencode-go",
+          modelId: go.id,
+          maxTokens: Math.min(go.maxTokens, 1_000),
+        },
+        ...apis.map((api) => ({
+          kind: "custom" as const,
+          provider: "opencode-go",
+          id: "copy-" + api,
+          name: api,
+          api,
+          contextWindow: 10_000,
+          maxTokens: 1_000,
+          reasoning: false,
+          input: ["text" as const],
+        })),
+      ],
+    });
+    expect(models.getProvider("opencode-go")).not.toBe(BUILTIN_PROVIDERS["opencode-go"]!());
+    expect(models.getModel("opencode-go", go.id)!.maxTokens).toBe(Math.min(go.maxTokens, 1_000));
+    await ends(models.getModel("opencode-go", go.id)!);
+    for (const api of apis) await ends(models.getModel("opencode-go", "copy-" + api)!);
+    const keyed = new ProviderRuntime(
+      createGoModels((name) => (name === "OPENCODE_API_KEY" ? "k" : undefined)),
     );
-    const result = await failing.result();
-    expect(result.stopReason === "error" || result.stopReason === "aborted").toBe(true);
+    keyed.apply({
+      providers: [],
+      models: [{ kind: "override", provider: "opencode-go", modelId: go.id, maxTokens: 1_000 }],
+    });
+    expect((await keyed.target.getAuth("opencode-go"))?.auth).toMatchObject({ apiKey: "k" });
   });
 
   it("reads model effort and compaction through the Pi seam", () => {

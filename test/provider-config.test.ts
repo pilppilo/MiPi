@@ -3,6 +3,7 @@ import { ModelList } from "../src/agent/model-list.ts";
 import { compactionSettings, summaryReserve } from "../src/agent/pi/compaction.ts";
 import {
   BUILTIN_PROVIDERS,
+  builtinApis,
   catalogModels,
   createGoModels,
   DEFAULT_MODEL_ID,
@@ -30,6 +31,7 @@ import {
   parseModelSetting,
   parseProviderSetting,
   type ProviderConfig,
+  PROVIDER_APIS,
   type ProviderSetting,
 } from "../src/protocol.ts";
 import { goModelListSource } from "../src/extensions/optional/opencode-go/models.ts";
@@ -107,6 +109,9 @@ describe("provider settings: validation", () => {
         `Header ${name} is refused`,
       );
     }
+    expect(refusedProvider({ ...gateway, headers: { "X-Bearer": "v" } }, [])).toContain(
+      "Header X-Bearer is refused",
+    );
     expect(refusedProvider({ ...gateway, headers: { "OpenAI-Organization": "org" } }, [])).toBe(
       undefined,
     );
@@ -143,12 +148,27 @@ describe("provider settings: validation", () => {
     expect(() =>
       send({ type: "provider.save", provider: { ...gateway, id: "Has Space" } }),
     ).toThrow("lowercase");
+    // A key or an unknown field beside the setting, on the command itself, is refused too, never dropped.
+    expect(() => send({ type: "provider.save", provider: gateway, apiKey: "sk-123" })).toThrow(
+      "A command can't carry apiKey",
+    );
+    expect(() => send({ type: "model.save", model: gatewayModel, token: "t" })).toThrow(
+      "can't carry token",
+    );
+    expect(() => send({ type: "model.delete", provider: "a", modelId: "b", extra: 1 })).toThrow(
+      "unknown field: extra",
+    );
+    // An empty effort map changes nothing, so it doesn't count as an override.
     expect(() =>
+      send({
+        type: "model.save",
+        model: { kind: "override", provider: "anthropic", modelId: "m", thinkingLevelMap: {} },
+      }),
+    ).toThrow("An override needs");
+    // The owner's typos in values are the agent's to refuse (`refusedModel`): the frame itself is fine.
+    expect(
       send({ type: "model.save", model: { ...gatewayModel, maxTokens: 500_000 } }),
-    ).toThrow("maxTokens can't exceed contextWindow");
-    expect(() =>
-      send({ type: "model.save", model: { ...gatewayModel, reasoning: false } }),
-    ).toThrow("supports only the off level");
+    ).toMatchObject({ model: { maxTokens: 500_000 } });
     expect(() =>
       send({
         type: "model.save",
@@ -183,8 +203,17 @@ describe("provider settings: validation", () => {
       EMPTY_PROVIDER_CONFIG,
     );
     expect(storedProviderConfig({ providers: "nope" }, [], report)).toEqual(EMPTY_PROVIDER_CONFIG);
+    // A model an older build let through (an API its provider doesn't stream) is left out, the rest kept.
+    const wrongApi = { ...gatewayModel, provider: "anthropic", id: "x", api: "openai-completions" };
+    expect(
+      storedProviderConfig(
+        storedForm({ providers: [gateway], models: [gatewayModel, wrongApi as ModelSetting] }),
+        [],
+        report,
+      ),
+    ).toEqual({ providers: [gateway], models: [gatewayModel] });
     expect(storedProviderConfig(undefined, [], report)).toEqual(EMPTY_PROVIDER_CONFIG);
-    expect(reports).toHaveLength(2);
+    expect(reports).toHaveLength(3);
   });
 });
 
@@ -198,7 +227,6 @@ describe("provider settings: changes and the default model", () => {
   });
 
   it("refuses to take away the default model", () => {
-    const go = { provider: MODEL_PROVIDER, modelId: DEFAULT_MODEL_ID };
     expect(() =>
       saveProvider(
         EMPTY_PROVIDER_CONFIG,
@@ -229,7 +257,68 @@ describe("provider settings: changes and the default model", () => {
     expect(
       deleteModel(config, { provider: "gateway", modelId: "big-model" }, context()).models,
     ).toEqual([]);
-    void go;
+  });
+
+  it("refuses a model's values with a reason: ranges, efforts, prices", () => {
+    const config = saveProvider(EMPTY_PROVIDER_CONFIG, gateway, context());
+    const refused = (model: ModelSetting) => () => saveModel(config, model);
+    expect(refused({ ...gatewayModel, maxTokens: 500_000 })).toThrow(
+      "maxTokens can't exceed contextWindow",
+    );
+    expect(refused({ ...gatewayModel, contextWindow: 0 })).toThrow("contextWindow must be from 1");
+    expect(refused({ ...gatewayModel, contextWindow: 20_000_000 })).toThrow(
+      "contextWindow must be from 1",
+    );
+    expect(refused({ ...gatewayModel, reasoning: false })).toThrow("supports only the off level");
+    expect(
+      refused({ ...gatewayModel, cost: { input: -1, output: 1, cacheRead: 0, cacheWrite: 0 } }),
+    ).toThrow("cost must be dollars per million tokens");
+    expect(
+      refused({
+        kind: "override",
+        provider: MODEL_PROVIDER,
+        modelId: DEFAULT_MODEL_ID,
+        maxTokens: 0,
+      }),
+    ).toThrow("maxTokens must be from 1");
+  });
+
+  it("puts a custom model on a built-in provider only on an API that provider streams", () => {
+    const on = (provider: string, api?: (typeof PROVIDER_APIS)[number]) =>
+      saveModel(EMPTY_PROVIDER_CONFIG, {
+        ...gatewayModel,
+        provider,
+        id: "custom-x",
+        ...(api === undefined ? {} : { api }),
+      });
+    expect(builtinApis("anthropic")).toEqual(["anthropic-messages"]);
+    expect(() => on("anthropic", "openai-completions")).toThrow(
+      "anthropic streams anthropic-messages, not openai-completions",
+    );
+    expect(() => on("openrouter", "openai-responses")).toThrow(
+      "openrouter streams anthropic-messages and openai-completions, not openai-responses",
+    );
+    expect(() => on("openrouter", "google-generative-ai")).toThrow("not google-generative-ai");
+    for (const api of PROVIDER_APIS) expect(on(MODEL_PROVIDER, api).models).toHaveLength(1);
+    expect(on("openrouter", "anthropic-messages").models).toHaveLength(1);
+
+    // Left out, the API is the provider's first, with that API's endpoint.
+    const { models, providers } = runtime();
+    providers.apply({
+      providers: [{ kind: "builtin", id: "anthropic", enabled: true }],
+      models: on("anthropic").models,
+    });
+    expect(models.getModel("anthropic", "custom-x")).toMatchObject({
+      api: "anthropic-messages",
+      baseUrl: catalogModels("anthropic")[0]!.baseUrl,
+    });
+    // Each of OpenCode Go's APIs has its own endpoint, never an empty one.
+    for (const api of PROVIDER_APIS) {
+      providers.apply({ providers: [], models: on(MODEL_PROVIDER, api).models });
+      const model = models.getModel(MODEL_PROVIDER, "custom-x")!;
+      expect(model.baseUrl).toBe(catalogModels(MODEL_PROVIDER).find((m) => m.api === api)!.baseUrl);
+      expect(model.baseUrl.length).toBeGreaterThan(0);
+    }
   });
 
   it("checks models against the catalog: an override needs a catalog model, a custom model must not be one", () => {
@@ -392,7 +481,7 @@ describe("provider settings: hot reload into the model registry", () => {
 
 describe("provider settings: models by provider and id", () => {
   it("resolves the same id on two providers by provider, and a legacy id on the first", async () => {
-    const { models, providers } = runtime();
+    const { providers } = runtime();
     providers.apply({
       providers: [gateway],
       models: [{ ...gatewayModel, id: DEFAULT_MODEL_ID, name: "Gateway's copy" }],
@@ -403,12 +492,12 @@ describe("provider settings: models by provider and id", () => {
       undefined,
       providers,
     );
-    expect((await list.models()).map(({ provider, id, source }) => [provider, id, source])).toEqual(
-      [
-        [MODEL_PROVIDER, DEFAULT_MODEL_ID, "builtin"],
-        ["gateway", DEFAULT_MODEL_ID, "custom"],
-      ],
-    );
+    expect(
+      (await list.models()).models.map(({ provider, id, source }) => [provider, id, source]),
+    ).toEqual([
+      [MODEL_PROVIDER, DEFAULT_MODEL_ID, "builtin"],
+      ["gateway", DEFAULT_MODEL_ID, "custom"],
+    ]);
     await expect(
       list.require({ provider: "gateway", modelId: DEFAULT_MODEL_ID }),
     ).resolves.toMatchObject({
@@ -422,7 +511,6 @@ describe("provider settings: models by provider and id", () => {
       { id: MODEL_PROVIDER, name: "OpenCode Go" },
       { id: "gateway", name: "My gateway" },
     ]);
-    void models;
   });
 
   it("offers a custom model on a live-listed provider, and picks a configured provider without its live list", async () => {
@@ -443,7 +531,7 @@ describe("provider settings: models by provider and id", () => {
       undefined,
       providers,
     );
-    const go = (await list.models()).filter(({ provider }) => provider === MODEL_PROVIDER);
+    const go = (await list.models()).models.filter(({ provider }) => provider === MODEL_PROVIDER);
     expect(go.map(({ id }) => id)).toEqual([DEFAULT_MODEL_ID, "go-preview"]);
     fail = true;
     // Go's list isn't read for a model on another provider, and the cached list still serves Go's.
@@ -451,6 +539,39 @@ describe("provider settings: models by provider and id", () => {
       list.require({ provider: "gateway", modelId: "big-model" }),
     ).resolves.toMatchObject({
       contextWindow: 400_000,
+    });
+  });
+
+  it("keeps every other provider in the pickers when one live list can't be read", async () => {
+    const { providers } = runtime();
+    providers.apply({
+      providers: [gateway, { kind: "builtin", id: "deepseek", enabled: true }],
+      models: [gatewayModel, { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-preview" }],
+    });
+    const list = new ModelList(
+      [goWith(async () => Promise.reject(new Error("offline")))],
+      fetch,
+      undefined,
+      providers,
+    );
+    const { models, failed } = await list.models();
+    expect(failed).toEqual(["offline"]);
+    // Go keeps the owner's own model; the gateway and DeepSeek are listed as usual.
+    expect(
+      models.filter(({ provider }) => provider === MODEL_PROVIDER).map(({ id }) => id),
+    ).toEqual(["go-preview"]);
+    expect(models.some(({ provider }) => provider === "gateway")).toBe(true);
+    expect(models.filter(({ provider }) => provider === "deepseek")).toHaveLength(
+      catalogModels("deepseek").length,
+    );
+    // A Go catalog model can't be picked while its list is unread, and says why.
+    await expect(
+      list.require({ provider: MODEL_PROVIDER, modelId: DEFAULT_MODEL_ID }),
+    ).rejects.toThrow("offline");
+    await expect(
+      list.require({ provider: MODEL_PROVIDER, modelId: "go-preview" }),
+    ).resolves.toMatchObject({
+      id: "go-preview",
     });
   });
 
@@ -475,7 +596,7 @@ describe("provider settings: models by provider and id", () => {
       undefined,
       providers,
     );
-    const listed = await list.models();
+    const { models: listed } = await list.models();
     expect(new Set(listed.map(({ provider }) => provider))).toEqual(new Set(["deepseek"]));
     expect(listed).toHaveLength(catalogModels("deepseek").length);
     expect(list.providers().map(({ id }) => id)).toEqual(["deepseek"]);

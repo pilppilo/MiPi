@@ -23,6 +23,11 @@ export function pickableModels(source: ModelListSource, live: Iterable<string>):
   return source.catalog().filter((model) => served.has(model.id));
 }
 
+interface Listing {
+  readonly models: readonly Model<Api>[];
+  readonly failed: readonly { readonly provider: string; readonly error: unknown }[];
+}
+
 /**
  * The agent's models as the owner's provider settings leave them (COD-270, `ProviderRuntime`): a provider's registered
  * list with overrides and custom models in it, and the providers turned on beyond the ones with a live list.
@@ -96,33 +101,55 @@ export class ModelList {
     return ids;
   }
 
-  /** The pickable models, of one provider when `only` is given (only its live list is then read). */
-  async #listed(now: number, only?: string): Promise<readonly Model<Api>[]> {
+  /**
+   * The pickable models, of one provider when `only` is given (only its live list is then read). A live list that
+   * can't be read costs only its own provider: that provider keeps the owner's custom models, every other provider is
+   * listed as usual, and the failure comes back in `failed`.
+   */
+  async #listed(now: number, only?: string): Promise<Listing> {
     const configured = this.#configured;
     const sourced = new Set(this.#sources.map(({ provider }) => provider));
+    const failed: { readonly provider: string; readonly error: unknown }[] = [];
     const perSource = await Promise.all(
       this.#sources.map(async (source): Promise<readonly Model<Api>[]> => {
         if (only !== undefined && source.provider !== only) return [];
         const registered = configured?.models(source.provider);
         // Turned off by a setting: nothing to list, and no reason to ask the provider.
         if (configured !== undefined && registered === undefined) return [];
-        const served = await this.#liveIds(source, now);
+        const custom = (model: Model<Api>) =>
+          configured?.isCustom(model.provider, model.id) === true;
+        let served: ReadonlySet<string>;
+        try {
+          served = await this.#liveIds(source, now);
+        } catch (error) {
+          failed.push({ provider: source.provider, error });
+          return (registered ?? []).filter(custom);
+        }
         return (registered ?? source.catalog()).filter(
-          (model) =>
-            served.has(model.id) || configured?.isCustom(model.provider, model.id) === true,
+          (model) => served.has(model.id) || custom(model),
         );
       }),
     );
     const extra = (configured?.configured() ?? []).flatMap(({ id }) =>
       sourced.has(id) || (only !== undefined && id !== only) ? [] : (configured?.models(id) ?? []),
     );
-    return [...perSource.flat(), ...extra];
+    return { models: [...perSource.flat(), ...extra], failed };
   }
 
-  async models(now: number = Date.now()): Promise<readonly ModelChoice[]> {
-    return (await this.#listed(now)).map((model) =>
-      modelChoice(model, this.#configured?.isCustom(model.provider, model.id) === true),
-    );
+  /**
+   * Every pickable model, with the reason for each live list that couldn't be read (`failed`). One provider's outage
+   * leaves the others in the pickers.
+   */
+  async models(
+    now: number = Date.now(),
+  ): Promise<{ readonly models: readonly ModelChoice[]; readonly failed: readonly string[] }> {
+    const { models, failed } = await this.#listed(now);
+    return {
+      models: models.map((model) =>
+        modelChoice(model, this.#configured?.isCustom(model.provider, model.id) === true),
+      ),
+      failed: failed.map(({ error }) => errorText(error)),
+    };
   }
 
   /** The providers whose models the pickers offer: those with a live list that are on, then those a setting turned on. */
@@ -149,11 +176,16 @@ export class ModelList {
     }
     const id = typeof selection === "string" ? selection : selection.modelId;
     const provider = typeof selection === "string" ? undefined : selection.provider;
-    const listed = await this.#listed(Date.now(), provider);
+    const { models: listed, failed } = await this.#listed(Date.now(), provider);
     const found = listed.find(
       (model) => model.id === id && (provider === undefined || model.provider === provider),
     );
     if (found === undefined) {
+      // Not found because a list couldn't be read: say that, not "not available".
+      const unread = failed.find(
+        (failure) => provider === undefined || failure.provider === provider,
+      );
+      if (unread !== undefined) throw unread.error;
       const available = listed.filter(
         (model) => provider === undefined || model.provider === provider,
       );

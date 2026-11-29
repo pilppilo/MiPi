@@ -81,9 +81,10 @@ describe("model list", () => {
       fetch,
       { emit: (event) => diag.push(event) },
     );
-    await expect(list.models()).rejects.toThrow("offline");
+    // A list that can't be read leaves its provider out, with the reason.
+    await expect(list.models()).resolves.toEqual({ models: [], failed: ["offline"] });
     fail = false;
-    await expect(list.models()).resolves.toHaveLength(1);
+    expect((await list.models()).models).toHaveLength(1);
     // The failed read is an event; the good one isn't.
     expect(diag).toEqual([
       expect.objectContaining({
@@ -104,7 +105,7 @@ describe("model list", () => {
       liveIds: async () => ["o-1"],
     };
     const list = new ModelList([goWith(async () => [DEFAULT_MODEL_ID]), other]);
-    expect((await list.models()).map(({ id }) => id)).toEqual([DEFAULT_MODEL_ID, "o-1"]);
+    expect((await list.models()).models.map(({ id }) => id)).toEqual([DEFAULT_MODEL_ID, "o-1"]);
     await expect(list.require("o-1")).resolves.toMatchObject({ provider: "other", id: "o-1" });
     await expect(list.require({ provider: "other", modelId: "o-1" })).resolves.toMatchObject({
       provider: "other",
@@ -117,7 +118,7 @@ describe("model list", () => {
 
   it("with no source, lists nothing and refuses clearly", async () => {
     const list = new ModelList([]);
-    await expect(list.models()).resolves.toEqual([]);
+    await expect(list.models()).resolves.toEqual({ models: [], failed: [] });
     await expect(list.require(DEFAULT_MODEL_ID)).rejects.toThrow(
       "No provider lists models in this build.",
     );

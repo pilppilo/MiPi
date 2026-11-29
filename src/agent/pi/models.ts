@@ -171,6 +171,15 @@ export function catalogModels(provider: string): readonly Model<Api>[] {
 }
 
 /**
+ * The chat APIs a built-in provider streams, in catalog order: exactly the APIs of its catalog models (pi-ai 1.6.1 wires
+ * one API for most, two for OpenRouter, four for OpenCode Go). A custom model on it must use one of these, so its
+ * endpoint comes from a catalog model of the same API.
+ */
+export function builtinApis(provider: string): readonly string[] {
+  return [...new Set(catalogModels(provider).map(({ api }) => api))];
+}
+
+/**
  * Applies the owner's provider and model settings to a `MutableModels`, again on every change (hot reload): built-in
  * providers turned on or off, custom providers set or removed, and custom models and overrides merged into their
  * provider's list. Providers the settings never named are left as they are, so OpenCode Go stays on by default and a
@@ -301,17 +310,17 @@ export class ProviderRuntime {
 
   #customModel(model: Extract<SeamModel, { kind: "custom" }>, config: SeamConfig): Model<Api> {
     const provider = config.providers.find(({ id }) => id === model.provider);
-    const catalog = catalogModels(model.provider);
-    const api =
-      model.api ??
-      (provider?.kind === "custom" ? provider.api : catalog[0]?.api) ??
-      "openai-completions";
+    const custom = provider?.kind === "custom" ? provider : undefined;
+    const api = model.api ?? custom?.api ?? builtinApis(model.provider)[0];
+    // A built-in provider's endpoint for this API: its catalog's (`refusedModel` checks the API is one of them).
     const baseUrl =
-      provider?.kind === "custom"
-        ? provider.baseUrl
-        : (catalog.find((candidate) => candidate.api === api)?.baseUrl ??
-          shippedProvider(model.provider)?.baseUrl ??
-          "");
+      custom?.baseUrl ??
+      catalogModels(model.provider).find((candidate) => candidate.api === api)?.baseUrl;
+    if (api === undefined || baseUrl === undefined || baseUrl.length === 0) {
+      throw new Error(
+        `${model.provider}/${model.id} has no endpoint for ${api ?? "any API"}: its provider doesn't stream that API`,
+      );
+    }
     const thinkingLevelMap = thinkingLevelMapFor(model.reasoning, model.supportedThinkingLevels);
     return {
       id: model.id,
@@ -325,9 +334,7 @@ export class ProviderRuntime {
       cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
-      ...(provider?.kind === "custom" && provider.headers !== undefined
-        ? { headers: { ...provider.headers } }
-        : {}),
+      ...(custom?.headers === undefined ? {} : { headers: { ...custom.headers } }),
     };
   }
 }

@@ -960,7 +960,7 @@ const SECRET_FIELD =
 const MAX_HEADER_VALUE_CHARACTERS = 1024;
 const MAX_MODEL_ID_CHARACTERS = 200;
 const MAX_URL_CHARACTERS = 2048;
-const MAX_COST_PER_MILLION = 10_000;
+export const MAX_COST_PER_MILLION = 10_000;
 
 /** Throws when a setting names a field that looks like a key: keys never travel over the socket. */
 function refuseSecretFields(value: Record<string, unknown>, name: string): void {
@@ -1003,14 +1003,13 @@ function providerApi(value: unknown): ProviderApi {
   return value as ProviderApi;
 }
 
+/**
+ * A token count's type. Its range, and how it compares with the other limits, are the agent's to check
+ * (`refusedModel` in `provider-config.ts`): a form typo then comes back as a refused command, and the socket stays open.
+ */
 function tokenCount(value: unknown, name: string): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > MAX_CONTEXT_WINDOW
-  ) {
-    throw new InvalidClientCommand(`${name} must be an integer from 1 to ${MAX_CONTEXT_WINDOW}`);
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    throw new InvalidClientCommand(`${name} must be an integer`);
   }
   return value;
 }
@@ -1086,15 +1085,9 @@ function parseCost(value: unknown): ModelCostRates | undefined {
   onlyKeys(value, ["input", "output", "cacheRead", "cacheWrite"], "cost");
   const rate = (key: string, fallback?: number): number => {
     const rate = value[key] ?? fallback;
-    if (
-      typeof rate !== "number" ||
-      !Number.isFinite(rate) ||
-      rate < 0 ||
-      rate > MAX_COST_PER_MILLION
-    ) {
-      throw new InvalidClientCommand(
-        `cost.${key} must be dollars per million tokens, 0 to ${MAX_COST_PER_MILLION}`,
-      );
+    // The range is the agent's to check (`refusedModel`).
+    if (typeof rate !== "number" || !Number.isFinite(rate)) {
+      throw new InvalidClientCommand(`cost.${key} must be a number of dollars per million tokens`);
     }
     return rate;
   };
@@ -1122,7 +1115,8 @@ function parseThinkingLevelMap(value: unknown): ThinkingLevelMap | undefined {
     }
     map[level] = mapped;
   }
-  return map;
+  // An empty map changes nothing: as if left out, so an override still needs a real change.
+  return Object.keys(map).length === 0 ? undefined : map;
 }
 
 /** A model setting's shape. Whether its provider and catalog model exist is checked by the agent. */
@@ -1153,9 +1147,6 @@ export function parseModelSetting(value: unknown): ModelSetting {
       }
       const contextWindow = tokenCount(value.contextWindow, "contextWindow");
       const maxTokens = tokenCount(value.maxTokens, "maxTokens");
-      if (maxTokens > contextWindow) {
-        throw new InvalidClientCommand("maxTokens can't exceed contextWindow");
-      }
       const input = value.input ?? ["text"];
       if (
         !Array.isArray(input) ||
@@ -1172,9 +1163,6 @@ export function parseModelSetting(value: unknown): ModelSetting {
           throw new InvalidClientCommand("supportedThinkingLevels must list thinking levels");
         }
         levels = MODEL_THINKING_LEVELS.filter((level) => given.includes(level));
-        if (!value.reasoning && levels.some((level) => level !== "off")) {
-          throw new InvalidClientCommand("A model that doesn't reason supports only the off level");
-        }
       }
       const cost = parseCost(value.cost);
       return {
@@ -1842,16 +1830,28 @@ export function parseClientCommand(message: string): ClientCommand {
       };
     }
     case "provider.save":
+      // A key beside the setting is refused like one inside it, never dropped.
+      refuseSecretFields(value, "A command");
+      onlyKeys(value, ["type", "requestId", "provider"], "provider.save");
       return { type: value.type, requestId, provider: parseProviderSetting(value.provider) };
     case "provider.delete":
+      // A key beside the setting is refused like one inside it, never dropped.
+      refuseSecretFields(value, "A command");
+      onlyKeys(value, ["type", "requestId", "providerId"], "provider.delete");
       return {
         type: value.type,
         requestId,
         providerId: providerId(value.providerId, "providerId"),
       };
     case "model.save":
+      // A key beside the setting is refused like one inside it, never dropped.
+      refuseSecretFields(value, "A command");
+      onlyKeys(value, ["type", "requestId", "model"], "model.save");
       return { type: value.type, requestId, model: parseModelSetting(value.model) };
     case "model.delete":
+      // A key beside the setting is refused like one inside it, never dropped.
+      refuseSecretFields(value, "A command");
+      onlyKeys(value, ["type", "requestId", "provider", "modelId"], "model.delete");
       return {
         type: value.type,
         requestId,
