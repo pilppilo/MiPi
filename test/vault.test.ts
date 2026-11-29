@@ -165,7 +165,7 @@ describe("vault keys", () => {
       expect(vault.status()).toMatchObject({
         state: "open",
         keyFingerprint: await vaultKeyFingerprint(new Uint8Array(32).fill(7)),
-        rows: { personal: 0, bot: 1, audit: 0 },
+        rows: { personal: 0, bot: 1, provider: 0, audit: 0 },
       });
       // name, hint and policy are nullable from day one: personal rows store NULL.
       vault.putPersonal({
@@ -180,7 +180,7 @@ describe("vault keys", () => {
         )
         .one();
       expect(personal).toEqual({ name: null, hint: null, policy: null });
-      expect(readVaultRows(sql).rows).toEqual({ personal: 1, bot: 1, audit: 0 });
+      expect(readVaultRows(sql).rows).toEqual({ personal: 1, bot: 1, provider: 0, audit: 0 });
     });
   });
 
@@ -193,7 +193,7 @@ describe("vault keys", () => {
         [{ current: "abc", previous: undefined }, "MIPI_VAULT_KEY is not base64"],
         [
           { current: KEY_B, previous: undefined },
-          "MIPI_VAULT_KEY doesn't match the key this lane's bot secrets were saved with",
+          "MIPI_VAULT_KEY doesn't match the key this lane's encrypted items were saved with",
         ],
       ] as const) {
         const vault = new Vault(sql, { fetch: () => Promise.reject(new Error("never sent")) });
@@ -237,6 +237,40 @@ describe("vault keys", () => {
       const old = new Vault(sql);
       await old.open({ current: KEY_A, previous: undefined });
       expect(old.lock.state).toBe("locked");
+    });
+  });
+
+  it("seals provider keys away from bot and personal items and protects a provider-only data key", async () => {
+    await withSql("vault-provider-only", async (sql) => {
+      const vault = new Vault(sql);
+      await vault.open({ current: KEY_A, previous: undefined });
+      expect(await vault.saveProviderKey("openai", SECRET)).toEqual({ ok: true, data: null });
+      expect(await vault.providerKey("openai")).toBe(SECRET);
+      expect(vault.listBotSecrets()).toEqual([]);
+      expect(vault.listPersonalItems()).toEqual([]);
+      expect(vault.botSecret("provider:openai")).toBeUndefined();
+      expect(vault.removeBotSecret("provider:openai")).toBe(false);
+      const row = sql
+        .exec<{ ciphertext: ArrayBuffer }>(
+          "SELECT ciphertext FROM app_vault_items WHERE tier = 'provider'",
+        )
+        .one();
+      expect(new TextDecoder().decode(row.ciphertext)).not.toContain(SECRET);
+      const locked = new Vault(sql);
+      await locked.open({ current: KEY_B, previous: undefined });
+      expect(locked.lock.state).toBe("locked");
+      expect(await locked.providerKey("openai")).toBeUndefined();
+      expect(await locked.saveProviderKey("openai", SECRET)).toMatchObject({ kind: "locked" });
+      expect(locked.removeProviderKey("openai")).toMatchObject({ kind: "locked" });
+      const rotated = new Vault(sql);
+      await rotated.open({ current: KEY_B, previous: KEY_A });
+      expect(await rotated.providerKey("openai")).toBe(SECRET);
+      expect(await rotated.saveProviderKey("openai", SECRET + "-rotated")).toMatchObject({
+        ok: true,
+      });
+      expect(await rotated.providerKey("openai")).toBe(SECRET + "-rotated");
+      expect(rotated.removeProviderKey("openai")).toEqual({ ok: true, data: null });
+      expect(await rotated.providerKey("openai")).toBeUndefined();
     });
   });
 
@@ -964,7 +998,7 @@ describe("the agent's vault", () => {
       keyFingerprint: await vaultKeyFingerprint(
         Uint8Array.from({ length: 32 }, (_, index) => index),
       ),
-      rows: { personal: 0, bot: 0, audit: 0 },
+      rows: { personal: 0, bot: 0, provider: 0, audit: 0 },
     });
     // Exported like every other table.
     expect(status.rows).toMatchObject({

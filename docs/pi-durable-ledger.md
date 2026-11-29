@@ -24,7 +24,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** workaround
 - **Since:** 0.1.0-alpha.2
 - **Upstream:** pi-ai 1.6.0 reads API keys through `globalThis.process.env`, which a Worker has only with `nodejs_compat`.
-- **MiPi:** `createGoModels` passes `createModels` an `authContext` that reads the Worker's own bindings, and says no files exist.
+- **MiPi:** `createGoModels` passes `createModels` an `authContext` that reads the Worker's own bindings, and says no files exist. Provider auth checks the Vault before falling back to those bindings.
 - **Remove when:** pi-ai resolves keys in a Worker without `nodejs_compat`, or takes an env object by default.
 
 ### L2 · Startup guard reads Pi Durable's tables

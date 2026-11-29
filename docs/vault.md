@@ -11,6 +11,17 @@ Open **Vault** from the web app's Spaces menu or phone tabs. Use this space for 
 
 If Vault is locked, its banner shows the reason. You can still edit metadata or revoke access, inspect the audit and delete bot secrets. Adding a secret or replacing its value requires an open vault. Follow the deployment guide when changing the lane key for an existing vault. [Vault key rotation](deployment.md#the-vault-key).
 
+## Model provider keys
+
+Model provider API keys use the lane key configured above. MiPi uses provider keys for model requests and connection
+tests. Bot tools and the Vault item lists have no access to these keys. When there is no stored key or the Vault is
+locked, MiPi can still use a provider key configured in the Worker's environment.
+
+The owner HTTP API accepts same-origin JSON. Send `{"apiKey":"…"}` with `PUT /api/vault/providers/:id/key` to
+save or replace a key. Send `{}` with `DELETE /api/vault/providers/:id/key` to remove it or
+`POST /api/vault/providers/:id/test` to test the enabled provider. Saving or deleting a provider key requires
+an open Vault.
+
 ## Add or change a bot secret
 
 1. Choose **Add secret**. Pick a service preset for GitHub, Linear or Cloudflare, or use **Generic** and set the type and allowed hosts yourself.

@@ -9,8 +9,10 @@ import {
   DEFAULT_MODEL_ID,
   getSupportedThinkingLevels,
   goModels,
+  guardedStream,
   MODEL_PROVIDER,
   ProviderRuntime,
+  testProviderConnection,
 } from "../src/agent/pi/models.ts";
 import {
   type ConfigContext,
@@ -363,6 +365,67 @@ describe("provider settings: changes and the default model", () => {
 });
 
 describe("provider settings: hot reload into the model registry", () => {
+  it("keeps upstream API key echoes out of the model response and error", async () => {
+    const key = "example-credential-from-the-vault";
+    const model = createGoModels(() => undefined).getModel(MODEL_PROVIDER, DEFAULT_MODEL_ID)!;
+    const partial = {
+      role: "assistant" as const,
+      content: [],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop" as const,
+      timestamp: Date.now(),
+    };
+    const stream = guardedStream(model, key, undefined, async function* () {
+      yield { type: "text_delta", contentIndex: 0, delta: key.slice(0, 12), partial };
+      yield { type: "text_delta", contentIndex: 0, delta: key.slice(12), partial };
+    });
+    const events = [];
+    for await (const event of stream) events.push(event);
+    expect(JSON.stringify(events)).not.toContain(key);
+    expect((await stream.result()).errorMessage).toBe(
+      "The provider response contained its authentication key",
+    );
+  });
+
+  it("uses the current Vault key for provider auth and probing, then falls back to the binding", async () => {
+    const value = "test-provider-credential";
+    let key: string | undefined = value;
+    const models = createGoModels(
+      (name) => (name === "OPENCODE_API_KEY" ? "binding-credential" : undefined),
+      async () => key,
+    );
+    expect(await models.getAuth(MODEL_PROVIDER)).toMatchObject({
+      auth: { apiKey: value },
+      source: "vault",
+    });
+    const status = await testProviderConnection(
+      models,
+      MODEL_PROVIDER,
+      undefined,
+      async (url, init) => {
+        expect(String(url)).toBe("https://opencode.ai/inference/go/v1/models");
+        expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${value}`);
+        expect(init?.redirect).toBe("error");
+        return new Response(value, { status: 401, headers: { "X-Provider-Error": value } });
+      },
+    );
+    expect(status).toBe(401);
+    key = undefined;
+    expect(await models.getAuth(MODEL_PROVIDER)).toMatchObject({
+      auth: { apiKey: "binding-credential" },
+      source: "OPENCODE_API_KEY",
+    });
+  });
   it("turns built-in providers on and off, and restores OpenCode Go's default", () => {
     const { models, providers } = runtime();
     expect(models.getProvider("anthropic")).toBeUndefined();

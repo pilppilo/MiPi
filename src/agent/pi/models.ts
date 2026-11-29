@@ -1,4 +1,12 @@
-import type { Api, Model, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
+import {
+  lazyStream,
+  type Api,
+  type AssistantMessageEvent,
+  type Model,
+  type ModelThinkingLevel,
+  type ThinkingLevelMap,
+} from "@earendil-works/pi-ai";
+import { scrubPattern } from "../vault-scrub.ts";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
@@ -7,6 +15,7 @@ import {
   createModels,
   createProvider,
   type MutableModels,
+  type Models,
   type Provider,
 } from "@earendil-works/pi-ai/models";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
@@ -31,6 +40,7 @@ export const DEFAULT_MODEL_ID = "deepseek-v4.1-flash";
 
 /** Reads one Worker binding (var or secret) by name. */
 export type ReadEnv = (name: string) => string | undefined;
+export type ReadProviderKey = (provider: string) => Promise<string | undefined>;
 
 /** The OpenCode Go models pi-ai knows (with their compat flags and prices). */
 export function goModels() {
@@ -43,7 +53,7 @@ export function goModels() {
  * Worker's own bindings instead, so `OPENCODE_API_KEY` resolves without `nodejs_compat`.
  */
 // pi-ledger L1: keys from Worker bindings, not process.env.
-export function createGoModels(readEnv: ReadEnv): MutableModels {
+export function createGoModels(readEnv: ReadEnv, readKey?: ReadProviderKey): MutableModels {
   const models = createModels({
     authContext: {
       env: async (name) => {
@@ -54,7 +64,7 @@ export function createGoModels(readEnv: ReadEnv): MutableModels {
       fileExists: async () => false,
     },
   });
-  models.setProvider(opencodeGoProvider());
+  models.setProvider(withVaultAuth(opencodeGoProvider(), readKey));
   return models;
 }
 
@@ -62,7 +72,7 @@ export function createGoModels(readEnv: ReadEnv): MutableModels {
 
 /**
  * pi-ai's providers the owner can turn on, by id. Each reads its key from the Worker's bindings (ledger L1), for
- * example `ANTHROPIC_API_KEY`; encrypted keys from the vault come in a later slice. OpenCode Go is on unless turned off.
+ * example `ANTHROPIC_API_KEY`, when no Vault key resolves. OpenCode Go is on unless turned off.
  */
 export const BUILTIN_PROVIDERS: Readonly<Record<string, () => Provider>> = {
   "opencode-go": opencodeGoProvider,
@@ -75,10 +85,132 @@ export const BUILTIN_PROVIDERS: Readonly<Record<string, () => Provider>> = {
   groq: groqProvider,
 };
 
-/** One built-in provider as pi-ai ships it, made once: its catalog is read for checks, never changed. */
+/** Use the Vault key before the provider binding lookup. */
+function withVaultAuth(provider: Provider, readKey?: ReadProviderKey): Provider {
+  const apiKey = provider.auth.apiKey;
+  if (readKey === undefined || apiKey === undefined) return provider;
+  return {
+    ...provider,
+    stream: (model, context, options) =>
+      guardedStream(model, options?.apiKey, options?.signal, () =>
+        provider.stream(model, context, options),
+      ),
+    streamSimple: (model, context, options) =>
+      guardedStream(model, options?.apiKey, options?.signal, () =>
+        provider.streamSimple(model, context, options),
+      ),
+    auth: {
+      ...provider.auth,
+      apiKey: {
+        ...apiKey,
+        resolve: async (context) => {
+          const key = context.credential?.key ?? (await readKey(provider.id));
+          context.signal.throwIfAborted();
+          return key === undefined
+            ? apiKey.resolve(context)
+            : { auth: { apiKey: key }, source: "vault" };
+        },
+      },
+    },
+  };
+}
+
+/** Refuse an upstream reply that echoes the request key, including across streamed deltas. */
+export function guardedStream(
+  model: Model<Api>,
+  key: string | undefined,
+  signal: AbortSignal | undefined,
+  start: () => AsyncIterable<AssistantMessageEvent>,
+) {
+  return lazyStream(
+    model,
+    async () => {
+      if (key === undefined || key.length < 8) return start();
+      const pattern = scrubPattern(key);
+      const echoesKey = (value: string): boolean => {
+        pattern.lastIndex = 0;
+        return pattern.test(value);
+      };
+      const refused = () => new Error("The provider response contained its authentication key");
+      return (async function* () {
+        const tails = new Map<string, string>();
+        try {
+          for await (const upstream of start()) {
+            const event = structuredClone(upstream);
+            if (echoesKey(JSON.stringify(event))) throw refused();
+            if (
+              event.type === "text_delta" ||
+              event.type === "thinking_delta" ||
+              event.type === "toolcall_delta"
+            ) {
+              const block = `${event.contentIndex}:${event.type}`;
+              const joined = (tails.get(block) ?? "") + event.delta;
+              if (echoesKey(joined)) throw refused();
+              // Hold enough text to recognize a percent-encoded UTF-8 key across deltas.
+              tails.set(block, joined.slice(-key.length * 9));
+            }
+            yield event;
+          }
+        } catch (error) {
+          if (!(error instanceof Error)) throw new Error("The provider request failed");
+          if (echoesKey(error.message)) throw refused();
+          throw new Error(error.message);
+        }
+      })();
+    },
+    undefined,
+    signal,
+  );
+}
+
+/** Tests the configured endpoint with a bounded, read-only model-list request. */
+export async function testProviderConnection(
+  models: Models,
+  id: string,
+  custom: Extract<SeamProvider, { kind: "custom" }> | undefined,
+  fetcher: typeof fetch = fetch,
+): Promise<number | undefined> {
+  const provider = models.getProvider(id);
+  const auth = (await models.getAuth(id))?.auth;
+  const model = provider?.getModels()[0];
+  const baseUrl = custom?.baseUrl ?? provider?.baseUrl ?? model?.baseUrl;
+  if (baseUrl === undefined) return undefined;
+  const url = new URL(baseUrl);
+  const api = custom?.api ?? model?.api;
+  const headers = new Headers(custom?.headers);
+  for (const [name, value] of Object.entries(auth?.headers ?? {})) {
+    if (typeof value === "string") headers.set(name, value);
+  }
+  if (id === MODEL_PROVIDER) url.pathname = "/inference/go/v1/models";
+  else if (api === "anthropic-messages") {
+    const base = url.pathname.replace(/\/+$/, "");
+    url.pathname = (base.endsWith("/v1") ? base : base + "/v1") + "/models";
+    headers.set("anthropic-version", "2023-06-01");
+    if (auth?.apiKey !== undefined) headers.set("x-api-key", auth.apiKey);
+  } else if (api === "google-generative-ai") {
+    const base = url.pathname.replace(/\/+$/, "");
+    url.pathname = (base === "" ? "/v1beta" : base) + "/models";
+    if (auth?.apiKey !== undefined) headers.set("x-goog-api-key", auth.apiKey);
+  } else url.pathname = url.pathname.replace(/\/+$/, "") + "/models";
+  if (
+    auth?.apiKey !== undefined &&
+    (id === MODEL_PROVIDER || (api !== "anthropic-messages" && api !== "google-generative-ai"))
+  ) {
+    headers.set("Authorization", `Bearer ${auth.apiKey}`);
+  }
+  const response = await fetcher(url, {
+    headers,
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+  await response.body?.cancel().catch(() => undefined);
+  return response.status;
+}
+
+/** One built-in provider as pi-ai ships it, made once for read-only catalog checks. */
 const shipped = new Map<string, Provider>();
 function shippedProvider(id: string): Provider | undefined {
-  const create = BUILTIN_PROVIDERS[id];
+  const create = Object.hasOwn(BUILTIN_PROVIDERS, id) ? BUILTIN_PROVIDERS[id] : undefined;
   if (create === undefined) return undefined;
   let provider = shipped.get(id);
   if (provider === undefined) {
@@ -188,6 +320,7 @@ export function builtinApis(provider: string): readonly string[] {
  */
 export class ProviderRuntime {
   readonly #models: MutableModels;
+  readonly #readKey: ReadProviderKey | undefined;
   /** The models this runtime changes. */
   readonly target: MutableModels;
   /** The built-in providers registered before any setting: on unless a setting turns them off. */
@@ -199,8 +332,9 @@ export class ProviderRuntime {
   /** Providers on because of a setting (not by default), in settings order. */
   #configured: { id: string; name: string }[] = [];
 
-  constructor(models: MutableModels) {
+  constructor(models: MutableModels, readKey?: ReadProviderKey) {
     this.#models = models;
+    this.#readKey = readKey;
     this.target = models;
     this.#defaultOn = new Set(
       Object.keys(BUILTIN_PROVIDERS).filter((id) => models.getProvider(id) !== undefined),
@@ -253,7 +387,7 @@ export class ProviderRuntime {
         continue;
       }
       const provider = withModels(create(), added.get(id) ?? [], adjust);
-      this.#models.setProvider(provider);
+      this.#models.setProvider(withVaultAuth(provider, this.#readKey));
       if (setting !== undefined && !this.#defaultOn.has(id)) {
         configured.push({ id, name: provider.name });
       }
@@ -269,12 +403,13 @@ export class ProviderRuntime {
         id: setting.id,
         name: setting.name,
         baseUrl: setting.baseUrl,
-        // Keyless until the vault keeps provider keys (slice 3): the endpoint is called without one.
         auth: { apiKey: { name: setting.name + " key", resolve: async () => ({ auth: {} }) } },
         models: [],
         api: customApis(),
       });
-      this.#models.setProvider(withModels(base, added.get(setting.id) ?? [], adjust));
+      this.#models.setProvider(
+        withVaultAuth(withModels(base, added.get(setting.id) ?? [], adjust), this.#readKey),
+      );
       configured.push({ id: setting.id, name: setting.name });
     }
     // A custom provider applied before and no longer in the settings goes.

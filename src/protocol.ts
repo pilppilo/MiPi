@@ -366,9 +366,16 @@ interface LegacyOptions {
 
 export type Options = LegacyOptions | ModelOptions;
 
+export type ProviderAuthSource = "vault" | "env" | "none";
+
+export interface ModelProviderChoice extends Choice {
+  /** Absent when an older agent supplies the provider list. */
+  readonly authSource?: ProviderAuthSource;
+}
+
 export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
   readonly models: readonly ModelChoice[];
-  readonly providers: readonly Choice[];
+  readonly providers: readonly ModelProviderChoice[];
   readonly tools: readonly Choice[];
   readonly defaultModel: ModelRef;
   readonly defaultThinkingLevel: ModelThinkingLevel;
@@ -888,6 +895,17 @@ const optionalChoiceId = (value: unknown, name: string): string | undefined => {
   return value;
 };
 
+function parseModelProviders(value: unknown): ModelProviderChoice[] {
+  const choices = parseChoices(value, "options.providers");
+  return choices.map((choice, index) => {
+    const { authSource } = (value as { authSource?: unknown }[])[index]!;
+    if (authSource === undefined) return choice;
+    if (authSource !== "vault" && authSource !== "env" && authSource !== "none")
+      throw new Error("options.providers authSource is invalid");
+    return { ...choice, authSource };
+  });
+}
+
 const parseChoices = (value: unknown, name: string): Choice[] => {
   if (!Array.isArray(value)) throw new Error(`${name} is invalid`);
   return value.map((item) => {
@@ -948,7 +966,7 @@ function parseCompaction(value: unknown): Partial<CompactionPolicy> {
 // ---- Provider and model settings (COD-270) ----
 
 /** A provider id: lowercase letters, digits and dashes, as pi-ai names its own. */
-const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** An HTTP header name (RFC 9110 token). */
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
 /**
@@ -1276,7 +1294,7 @@ function parseModelOptions(value: Record<string, unknown>): ModelOptions {
   return {
     models: parseModelChoices(value.models),
     profiles: parseChoices(value.profiles, "options.profiles"),
-    providers: parseChoices(value.providers, "options.providers"),
+    providers: parseModelProviders(value.providers),
     tools: parseChoices(value.tools, "options.tools"),
     defaultModel: parseModelRef(value.defaultModel),
     defaultThinkingLevel: parseThinkingLevel(value.defaultThinkingLevel),

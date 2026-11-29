@@ -34,7 +34,7 @@ export interface ModelListSource {
   /** The models pi-ai knows for it (compat flags, prices): only these can be picked safely. */
   catalog(): readonly Model<Api>[];
   /** The ids it serves now. Throws with a short reason when the list can't be read. */
-  liveIds(fetcher: FetchLike): Promise<string[]>;
+  liveIds(fetcher: FetchLike, providerKey?: string): Promise<string[]>;
 }
 
 /**

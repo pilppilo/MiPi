@@ -43,7 +43,7 @@ import {
   storedForm,
   storedProviderConfig,
 } from "./provider-config.ts";
-import { builtinProviderChoices, ProviderRuntime } from "./pi/models.ts";
+import { builtinProviderChoices, ProviderRuntime, testProviderConnection } from "./pi/models.ts";
 import { clampThinkingLevel } from "./pi/models.ts";
 import { compactionDefaults, compactionSettings, conversationCompaction } from "./pi/compaction.ts";
 import type { ModelRef } from "./pi/shared.ts";
@@ -692,6 +692,63 @@ export class MipiAgent extends DurableObject<Env> {
     });
   }
 
+  #knownProvider(id: string): boolean {
+    return (
+      builtinProviderChoices().some((provider) => provider.id === id) ||
+      this.#providerConfig.providers.some((provider) => provider.id === id)
+    );
+  }
+
+  vaultSaveProviderKey(id: string, value: string): Promise<VaultResult<null>> {
+    return this.#withVault(async (vault) => {
+      if (!this.#knownProvider(id))
+        return { ok: false, kind: "missing", reason: "No such provider" };
+      const result = await vault.saveProviderKey(id, value);
+      if (result.ok) this.#modelList.invalidate(id);
+      return result;
+    });
+  }
+
+  vaultDeleteProviderKey(id: string): Promise<VaultResult<null>> {
+    return this.#withVault(async (vault) => {
+      const result = vault.removeProviderKey(id);
+      if (result.ok) this.#modelList.invalidate(id);
+      return result;
+    });
+  }
+
+  async vaultTestProvider(id: string): Promise<VaultResult<{ status: number }>> {
+    await this.#reopenIfStaleExport();
+    if (this.#state.kind !== "open") {
+      return { ok: false, kind: "unavailable", reason: "The agent is unavailable" };
+    }
+    if (this.#models.getProvider(id) === undefined) {
+      return { ok: false, kind: "missing", reason: "The provider is missing or disabled" };
+    }
+    const custom = this.#providerConfig.providers.find(
+      (setting) => setting.kind === "custom" && setting.id === id,
+    );
+    try {
+      const status = await testProviderConnection(
+        this.#models,
+        id,
+        custom?.kind === "custom" ? custom : undefined,
+      );
+      if (status !== undefined && status >= 200 && status < 300)
+        return { ok: true, data: { status } };
+      return {
+        ok: false,
+        kind: "unavailable",
+        reason:
+          status === undefined
+            ? "The provider has no model-list endpoint"
+            : `The provider answered HTTP ${status}`,
+      };
+    } catch {
+      return { ok: false, kind: "unavailable", reason: "Could not reach the provider" };
+    }
+  }
+
   vaultListBotSecrets(): Promise<VaultResult<VaultList>> {
     return this.#withVault(async (vault) => {
       const lastUsed = vault.lastUsedBySecret();
@@ -1143,7 +1200,10 @@ export class MipiAgent extends DurableObject<Env> {
     this.#models = options.models as MutableModels;
     // A reopen keeps the runtime: the models it changed are the same object, and their defaults are known only to it.
     if (this.#providers?.target !== this.#models)
-      this.#providers = new ProviderRuntime(this.#models);
+      this.#providers = new ProviderRuntime(
+        this.#models,
+        (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
+      );
     const providers = this.#providers;
     const read = (name: string) => this.#setting(name);
     this.#modelList = new ModelList(
@@ -1151,6 +1211,7 @@ export class MipiAgent extends DurableObject<Env> {
       fetch,
       this.#diag,
       providers,
+      (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
     );
     this.#providerUsage = new ProviderUsageCache(
       composition.providers.usageSources(read),
@@ -2483,7 +2544,15 @@ export class MipiAgent extends DurableObject<Env> {
     return {
       models,
       profiles,
-      providers: this.#modelList.providers(),
+      providers: await Promise.all(
+        this.#modelList.providers().map(async (choice) => {
+          const source = (await this.#models.getAuth(choice.id))?.source;
+          return {
+            ...choice,
+            authSource: source === "vault" ? "vault" : source === undefined ? "none" : "env",
+          };
+        }),
+      ),
       tools,
       defaultModel,
       defaultThinkingLevel: model === undefined ? effort : clampThinkingLevel(model, effort),

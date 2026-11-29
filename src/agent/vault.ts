@@ -1,5 +1,5 @@
 /**
- * The vault (COD-254, COD-255): a core connector for secrets. It keeps two tiers of items in raw Durable Object SQLite,
+ * The vault (COD-254, COD-255): a core connector for secrets. It keeps three tiers of items in raw Durable Object SQLite,
  * outside Pi Durable, as ciphertext only:
  *
  * - **personal** items, encrypted and decrypted in the owner's browser. Core stores and serves their rows and never
@@ -9,7 +9,7 @@
  *   Nothing the model reads ever holds it: the result is scrubbed, errors included.
  *
  * Keys are envelope keys: the lane's `MIPI_VAULT_KEY` (a Worker secret, never in the database) wraps one random data
- * key, and the data key encrypts the bot rows (AES-256-GCM, a fresh IV per write, AAD binding the row's id, tier,
+ * key, and the data key encrypts the bot and provider rows (AES-256-GCM, a fresh IV per write, AAD binding the row's id, tier,
  * provider and key version). Rotating the lane key rewraps that one row (`MIPI_VAULT_KEY_PREVIOUS` for one deploy). A
  * missing or wrong key locks the vault alone: every secret call refuses with the reason, and the rest of MiPi runs.
  *
@@ -107,7 +107,7 @@ export const AUDIT_GENESIS = "0".repeat(64);
 /** The most of a request body sent. */
 export const MAX_REQUEST_BODY = 64 * 1024;
 
-export type VaultTier = "personal" | "bot";
+export type VaultTier = "personal" | "bot" | "provider";
 
 export {
   createVaultProviders,
@@ -149,6 +149,7 @@ export function readVaultRows(sql: SqlStorage): {
     rows: {
       personal: count(VAULT_ITEMS_TABLE, "WHERE tier = 'personal'"),
       bot: count(VAULT_ITEMS_TABLE, "WHERE tier = 'bot'"),
+      provider: count(VAULT_ITEMS_TABLE, "WHERE tier = 'provider'"),
       audit: count(VAULT_AUDIT_TABLE),
     },
     ...(fingerprint === undefined ? {} : { keyFingerprint: fingerprint }),
@@ -438,7 +439,7 @@ export class Vault implements AgentVault {
 
   /**
    * Opens the vault with the lane's keys: makes the tables, then unwraps the data key. A first open makes the data key.
-   * A key that matches `previous` is rotated: the data key is rewrapped with `current`. With no bot secrets stored, a
+   * A key that matches `previous` is rotated: the data key is rewrapped with `current`. With no lane-encrypted items stored, a
    * new key simply replaces the data key, since nothing is lost. Anything else locks the vault alone, with a reason.
    * Never throws: a failure is a lock.
    */
@@ -470,15 +471,17 @@ export class Vault implements AgentVault {
       )
       .toArray()[0];
     const kek = await importAesKey(current.bytes, ["encrypt", "decrypt"]);
-    const botRows = readVaultRows(this.#sql).rows.bot;
+    const { bot, provider } = readVaultRows(this.#sql).rows;
+    const hasEncryptedItems = bot + provider > 0;
     if (stored === undefined) {
+      if (hasEncryptedItems) return this.#locked("the data key for the stored items is missing");
       await this.#newDataKey(kek, fingerprint, 1, "insert");
       return this.#opened("made the data key");
     }
     if (stored.fingerprint === fingerprint) {
       const dataKey = await unwrapDataKey(kek, stored);
       if (dataKey === undefined) {
-        return botRows === 0
+        return !hasEncryptedItems
           ? this.#replaceEmpty(kek, fingerprint, stored.key_version)
           : this.#locked("the stored data key doesn't open with MIPI_VAULT_KEY");
       }
@@ -513,16 +516,16 @@ export class Vault implements AgentVault {
       this.#dataKey = { key: dataKey.key, version: stored.key_version };
       return this.#opened("rewrapped the data key with the new MIPI_VAULT_KEY");
     }
-    if (botRows === 0) return this.#replaceEmpty(kek, fingerprint, stored.key_version);
+    if (!hasEncryptedItems) return this.#replaceEmpty(kek, fingerprint, stored.key_version);
     return this.#locked(
-      "MIPI_VAULT_KEY doesn't match the key this lane's bot secrets were saved with",
+      "MIPI_VAULT_KEY doesn't match the key this lane's encrypted items were saved with",
     );
   }
 
-  /** No bot secret depends on the stored data key: a new one replaces it. */
+  /** No lane-encrypted item depends on the stored data key: a new one replaces it. */
   async #replaceEmpty(kek: CryptoKey, fingerprint: string, version: number): Promise<void> {
     await this.#newDataKey(kek, fingerprint, version + 1, "update");
-    this.#opened("replaced the data key: no bot secrets were stored");
+    this.#opened("replaced the data key: no lane-encrypted items were stored");
   }
 
   async #newDataKey(
@@ -579,6 +582,74 @@ export class Vault implements AgentVault {
     });
   }
 
+  // ---- Provider credentials ----
+
+  async saveProviderKey(provider: string, value: string): Promise<VaultResult<null>> {
+    if (this.#lock.state === "locked")
+      return { ok: false, kind: "locked", reason: this.#lockReason() };
+    const invalid = valueRefusal(value);
+    if (invalid !== undefined) return { ok: false, kind: "invalid", reason: invalid };
+    const id = `provider:${provider}`;
+    const encrypted = await this.#encryptValue(id, "provider", provider, value);
+    if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
+    const now = this.#now();
+    const saved = this.#sql.exec(
+      `INSERT INTO ${VAULT_ITEMS_TABLE}
+         (id, tier, category, provider, ciphertext, iv, key_version, created_at, updated_at)
+       VALUES (?, 'provider', 'api-key', ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET ciphertext = excluded.ciphertext, iv = excluded.iv,
+         key_version = excluded.key_version, updated_at = excluded.updated_at
+       WHERE tier = 'provider' AND provider = excluded.provider`,
+      id,
+      provider,
+      encrypted.ciphertext,
+      encrypted.iv,
+      encrypted.version,
+      now,
+      now,
+    ).rowsWritten;
+    return saved > 0
+      ? { ok: true, data: null }
+      : { ok: false, kind: "unavailable", reason: "Could not store the provider key" };
+  }
+
+  async providerKey(provider: string): Promise<string | undefined> {
+    const dataKey = this.#dataKey;
+    if (this.#lock.state !== "open" || dataKey === undefined) return undefined;
+    const row = this.#row(`provider:${provider}`);
+    if (
+      row?.tier !== "provider" ||
+      row.provider !== provider ||
+      row.key_version !== dataKey.version
+    )
+      return undefined;
+    try {
+      const plain = await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: row.iv,
+          additionalData: itemAad(row.id, "provider", provider, row.key_version),
+        },
+        dataKey.key,
+        row.ciphertext,
+      );
+      return new TextDecoder().decode(plain);
+    } catch {
+      return undefined;
+    }
+  }
+
+  removeProviderKey(provider: string): VaultResult<null> {
+    if (this.#lock.state === "locked")
+      return { ok: false, kind: "locked", reason: this.#lockReason() };
+    this.#sql.exec(
+      `DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'provider' AND provider = ?`,
+      `provider:${provider}`,
+      provider,
+    );
+    return { ok: true, data: null };
+  }
+
   // ---- Items ----
 
   /** Saves a new bot secret, checked: its category, name, policy, provider and value. Returns its id. */
@@ -594,7 +665,7 @@ export class Vault implements AgentVault {
     if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
     const provider = input.provider ?? MIPI_PROVIDER;
     const id = newSecretId();
-    const encrypted = await this.#encryptBotValue(id, provider, input.value);
+    const encrypted = await this.#encryptValue(id, "bot", provider, input.value);
     if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
     const { ciphertext, iv, version } = encrypted;
     const now = this.#now();
@@ -617,12 +688,12 @@ export class Vault implements AgentVault {
     return { ok: true, id };
   }
 
-  async #encryptBotValue(id: string, provider: string, value: string) {
+  async #encryptValue(id: string, tier: "bot" | "provider", provider: string, value: string) {
     if (this.#dataKey === undefined || this.#lock.state !== "open") return undefined;
     const { key, version } = this.#dataKey;
     const iv = randomBytes(12);
     const ciphertext = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: itemAad(id, "bot", provider, version) },
+      { name: "AES-GCM", iv, additionalData: itemAad(id, tier, provider, version) },
       key,
       new TextEncoder().encode(value),
     );
@@ -683,7 +754,7 @@ export class Vault implements AgentVault {
       const provider = patch.provider ?? row.provider;
       const refusedValue = this.#secretValueRefusal(provider, patch.value);
       if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
-      const value = await this.#encryptBotValue(id, provider, patch.value);
+      const value = await this.#encryptValue(id, "bot", provider, patch.value);
       if (value === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
       encrypted = { provider, ...value };
     }
@@ -750,9 +821,14 @@ export class Vault implements AgentVault {
     return changed > 0 ? { ok: true } : { ok: false, reason: "no such bot secret" };
   }
 
-  /** Deletes an item of either tier. Its audit rows stay. */
+  /** Deletes a bot secret or a personal item. Its audit rows stay. */
   remove(id: string): boolean {
-    return this.#sql.exec(`DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ?`, id).rowsWritten > 0;
+    return (
+      this.#sql.exec(
+        `DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier IN ('bot', 'personal')`,
+        id,
+      ).rowsWritten > 0
+    );
   }
 
   /** Stores a personal item's row as the browser encrypted it: no name, hint or policy here (COD-258). */

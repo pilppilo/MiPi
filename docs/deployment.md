@@ -44,12 +44,12 @@ production backup restored to staging can't open production's bot secrets, which
 - The deploy always writes both names, an unset one as `off` (`--secrets-file` only adds, so a deleted secret would
   otherwise stay live in Cloudflare). `off` is never a key.
 - Before the backup and `wrangler deploy`, `node scripts/deploy.ts vault-check` reads the running agent's admin status
-  and refuses the deploy when the lane has bot secrets and this deploy's `MIPI_VAULT_KEY` is missing, isn't a 32-byte
-  base64 key, or matches neither the stored key's fingerprint nor `MIPI_VAULT_KEY_PREVIOUS`. A lane with no bot secrets
+  and refuses the deploy when the lane has bot secrets or provider keys and this deploy's `MIPI_VAULT_KEY` is missing, isn't a 32-byte
+  base64 key, or matches neither the stored key's fingerprint nor `MIPI_VAULT_KEY_PREVIOUS`. A lane with no bot secrets or provider keys
   deploys with or without a key.
 - If the running agent still has no key or the wrong one (set by hand in Cloudflare, say), the vault alone is locked:
   the admin status shows `vault.state: "locked"` with the reason, every secret call refuses with it, and chat, Telegram
-  and reminders keep working. With no bot secrets stored, a new key simply replaces the data key.
+  and reminders keep working. With no bot secrets or provider keys stored, a new key simply replaces the data key.
 
 The admin status's `vault` holds the lock state and reason, the stored key's fingerprint (a hash, never the key) and
 row counts per tier. It never holds a key, a value or a secret's name.

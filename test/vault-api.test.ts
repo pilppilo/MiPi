@@ -89,6 +89,41 @@ async function metadata<T>(response: Response, expectedStatus: number): Promise<
 }
 
 describe("the owner Vault API", () => {
+  it("requires owner auth, same-origin JSON, and keeps provider credentials out of item listings", async () => {
+    const request = api("vault-provider-http");
+    const key = "/api/vault/providers/opencode-go/key";
+    const probe = "/api/vault/providers/opencode-go/test";
+    const body = JSON.stringify({ apiKey: VALUE });
+    expect((await request(key, { method: "PUT", token: "", body })).status).toBe(401);
+    expect((await request(key, { method: "PUT", site: "cross-site", body })).status).toBe(403);
+    expect((await request(key, { method: "PUT", body, media: "text/plain" })).status).toBe(415);
+    expect((await request(probe, { method: "POST", body: "{}", origin: "" })).status).toBe(403);
+    expect((await request(probe, { method: "POST" })).status).toBe(415);
+    expect((await request(key, { method: "DELETE" })).status).toBe(415);
+    const saved = await request(key, { method: "PUT", body });
+    expect(saved.status).toBe(204);
+    expect(await saved.text()).toBe("");
+    expect(await metadata<VaultList>(await request(ITEMS), 200)).toMatchObject({ items: [] });
+    expect(await metadata<{ items: unknown[] }>(await request(PERSONAL_ITEMS), 200)).toEqual({
+      items: [],
+    });
+    const agent = env.AGENT.getByName("vault-provider-http");
+    await agent.exportBegin();
+    try {
+      const rows = [];
+      let cursor;
+      do {
+        const page = await agent.exportPage(cursor);
+        rows.push(...page.rows);
+        cursor = page.next;
+      } while (cursor !== undefined);
+      expect(rows.filter(({ table }) => table === "app_vault_items")).toHaveLength(1);
+      expect(JSON.stringify(rows)).not.toContain(VALUE);
+    } finally {
+      await agent.exportEnd();
+    }
+    expect((await request(key, { method: "DELETE", body: "{}" })).status).toBe(204);
+  });
   it("requires owner auth and both exact origin signals for all mutations", async () => {
     const request = api("vault-http-auth");
     expect((await request(ITEMS, { token: "" })).status).toBe(401);

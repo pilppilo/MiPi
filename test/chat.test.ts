@@ -537,7 +537,7 @@ describe("chat application", () => {
           catalog.find(({ id }) => id === initial.modelId)!,
           "low",
         ),
-        providers: [{ id: MODEL_PROVIDER, name: "OpenCode Go" }],
+        providers: [{ id: MODEL_PROVIDER, name: "OpenCode Go", authSource: "env" }],
         profiles: expect.arrayContaining([
           { id: "empty", label: "Just chat", name: expect.any(String) },
         ]),
@@ -781,8 +781,8 @@ describe("chat application", () => {
       const options = saved.options as ModelOptions;
       expect(options.providerConfig).toEqual({ providers: [gateway], models: [model] });
       expect(options.providers).toEqual([
-        { id: MODEL_PROVIDER, name: "OpenCode Go" },
-        { id: "gateway", name: "My gateway" },
+        { id: MODEL_PROVIDER, name: "OpenCode Go", authSource: "env" },
+        { id: "gateway", name: "My gateway", authSource: "none" },
       ]);
       expect(options.builtinProviders).toEqual(
         expect.arrayContaining([{ id: "anthropic", name: expect.any(String) }]),
@@ -805,6 +805,17 @@ describe("chat application", () => {
           type === "options.updated" && options.providerConfig?.models.length === 1,
       );
       expect(broadcast.options).toEqual(options);
+
+      const providerKey = "provider-key-that-must-stay-off-the-socket";
+      const agent = env.AGENT.getByName(sessionId);
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toEqual({
+        ok: true,
+        data: null,
+      });
+      const withKey = (await first.run({ type: "options.list" })).options as ModelOptions;
+      expect(withKey.providers.find(({ id }) => id === "gateway")?.authSource).toBe("vault");
+      expect(JSON.stringify(withKey)).not.toContain(providerKey);
+      expect(await agent.vaultDeleteProviderKey("gateway")).toEqual({ ok: true, data: null });
 
       // A conversation runs on it, with its compaction reserve from the custom limits.
       await first.run({

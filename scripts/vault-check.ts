@@ -1,6 +1,6 @@
 /**
  * The deploy's vault check (COD-255): before `wrangler deploy` ships a lane's `MIPI_VAULT_KEY`, it reads the running
- * agent's admin status and refuses a deploy that would lock bot secrets: a lane with bot secrets but no key, a key
+ * agent's admin status and refuses a deploy that would lock server-encrypted Vault items: a lane with encrypted items but no key, a key
  * that matches neither the stored fingerprint nor (while rotating) `MIPI_VAULT_KEY_PREVIOUS`, or a key that isn't a
  * key. Kept apart from `deploy.ts` (which runs on import) so tests can call it.
  */
@@ -10,7 +10,7 @@ import { parseVaultKey, vaultKeyFingerprint } from "../src/lib/vault-key.ts";
 export interface DeployedVault {
   readonly state?: string;
   readonly keyFingerprint?: string;
-  readonly rows?: { readonly bot?: number };
+  readonly rows?: { readonly bot?: number; readonly provider?: number };
 }
 
 export type VaultCheck =
@@ -30,8 +30,13 @@ export async function vaultDeployCheck(
   }
   if (vault === undefined) return { ok: true, message: "The running build has no vault yet." };
   const bot = vault.rows?.bot ?? 0;
-  if (bot === 0) return { ok: true, message: "The lane has no bot secrets." };
-  const count = `The lane has ${bot} bot secret${bot === 1 ? "" : "s"}`;
+  const provider = vault.rows?.provider ?? 0;
+  if (bot + provider === 0)
+    return { ok: true, message: "The lane has no server-encrypted Vault items." };
+  const count =
+    provider === 0
+      ? `The lane has ${bot} bot secret${bot === 1 ? "" : "s"}`
+      : `The lane has ${bot + provider} server-encrypted Vault items`;
   if (current.kind === "unset") {
     return {
       ok: false,
