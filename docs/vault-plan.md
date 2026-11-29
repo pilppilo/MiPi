@@ -174,11 +174,13 @@ leaves that function only in the outgoing request's header.
 ## Model provider keys (COD-271)
 
 The `provider` tier stores one key per model provider under the lane data key. AES-256-GCM binds the ciphertext to
-its row ID, tier, provider ID and key version. The model seam resolves the key for inference, with Worker bindings as
-a fallback when the Vault is locked or has no key for that provider. Model options include only the credential source.
+its row ID, tier, provider ID and key version. The model seam resolves the key for inference, the live model list and the OpenCode Go
+usage readout, with Worker bindings as a fallback when the Vault is locked or has no key for that provider. Model
+options include only the credential source.
 
-The owner saves or deletes keys over the JSON Vault HTTP routes. The connection test uses the current credential
-and returns status only. Bot tools and the bot and Personal Vault item APIs have no access to provider items.
+The owner saves or replaces a key with a JSON `PUT` and removes it with a bodyless `DELETE`, which also works on a
+locked Vault for recovery. A custom provider's key is cleared before a change to its endpoint is committed, and when
+the provider is deleted. The connection test uses the current credential and returns status only. Bot tools and the bot and Personal Vault item APIs have no access to provider items.
 
 ## Storage, keys, backups and upgrades (COD-255)
 
