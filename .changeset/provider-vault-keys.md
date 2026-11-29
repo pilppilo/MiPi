@@ -10,9 +10,14 @@
 
 - The model seam checks the Vault before falling back to Worker bindings. Model options publish the credential source. The deploy guard protects Vaults with provider keys even when they have no bot secrets.
 
+**Fixed**
+
+- Use OpenRouter’s authenticated probe and refuse tests without credentials. Remove credentials when a custom provider is removed or its endpoint changes. Allow locked-Vault credential removal through the owner DELETE route, which takes no body.
+- Check streaming deltas without rescanning the full response on each token. Refresh open tabs on key changes and report credential sources for disabled providers.
+
 **Pi Durable**
 
-- Ledger L1 records the Vault-first credential resolver and Worker binding fallback.
+- Ledger L1 records the Vault-first credential resolver and Worker binding fallback. L16 also covers the provider auth and stream wrappers.
 
 **Migration**
 

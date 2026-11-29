@@ -17,10 +17,10 @@ Model provider API keys use the lane key configured above. MiPi uses provider ke
 tests. Bot tools and the Vault item lists have no access to these keys. When there is no stored key or the Vault is
 locked, MiPi can still use a provider key configured in the Worker's environment.
 
-The owner HTTP API accepts same-origin JSON. Send `{"apiKey":"…"}` with `PUT /api/vault/providers/:id/key` to
-save or replace a key. Send `{}` with `DELETE /api/vault/providers/:id/key` to remove it or
-`POST /api/vault/providers/:id/test` to test the enabled provider. Saving or deleting a provider key requires
-an open Vault.
+Use same-origin owner requests. Send `{"apiKey":"…"}` with `PUT /api/vault/providers/:id/key` to
+save or replace a key, and `{}` with `POST /api/vault/providers/:id/test` to test the enabled provider.
+`DELETE /api/vault/providers/:id/key` takes no body. It can remove an unreadable credential during
+locked Vault recovery. Saving or replacing a key requires an open Vault.
 
 ## Add or change a bot secret
 

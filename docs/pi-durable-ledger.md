@@ -143,7 +143,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** internals
 - **Since:** 0.2.0-alpha.1
 - **Upstream:** pi-ai 1.6.1's `Provider` lists its models through `getModels()`, and a provider made by `createProvider` (every built-in one) is a plain object of closures. There is no API to add models to a built-in provider or change a catalog model's limits; `models.json` custom providers do this only in Node, from a file.
-- **MiPi:** `ProviderRuntime` (`src/agent/pi/models.ts`, COD-270) registers a built-in provider as a copy (`{ ...provider, getModels }`) whose list has the owner's custom models added and overrides applied, and relies on the copy streaming the same way. `test/contract.test.ts` checks that each built-in factory still builds, and that a custom provider made by `createProvider` dispatches each bundled API.
+- **MiPi:** `ProviderRuntime` (`src/agent/pi/models.ts`, COD-270) registers a built-in provider as a copy (`{ ...provider, getModels }`) whose list has the owner's custom models added and overrides applied, and relies on the copy streaming the same way. COD-271 also copies the provider object to add Vault-first auth and guard its streaming closures. `test/contract.test.ts` checks that each built-in factory still builds, and that a custom provider made by `createProvider` dispatches each bundled API.
 - **Remove when:** pi-ai lets a `Models` collection add models to a registered provider or override a model's limits, or a provider stops being a plain object (then wrap it with delegating methods).
 
 ## Closed

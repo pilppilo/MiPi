@@ -1,7 +1,9 @@
 import {
   lazyStream,
   type Api,
+  type AssistantMessage,
   type AssistantMessageEvent,
+  type AuthContext,
   type Model,
   type ModelThinkingLevel,
   type ThinkingLevelMap,
@@ -54,18 +56,28 @@ export function goModels() {
  */
 // pi-ledger L1: keys from Worker bindings, not process.env.
 export function createGoModels(readEnv: ReadEnv, readKey?: ReadProviderKey): MutableModels {
-  const models = createModels({
-    authContext: {
-      env: async (name) => {
-        const value = readEnv(name);
-        return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-      },
-      // No files in a Worker.
-      fileExists: async () => false,
-    },
-  });
+  const models = createModels({ authContext: workerAuthContext(readEnv) });
   models.setProvider(withVaultAuth(opencodeGoProvider(), readKey));
   return models;
+}
+
+function workerAuthContext(readEnv: ReadEnv): AuthContext {
+  return {
+    env: async (name) => {
+      const value = readEnv(name);
+      return value?.trim() ? value : undefined;
+    },
+    fileExists: async () => false,
+  };
+}
+
+/** Read whether a disabled built-in has usable Worker bindings without registering it. */
+export async function builtinHasBinding(id: string, readEnv: ReadEnv): Promise<boolean> {
+  const resolved = await shippedProvider(id)?.auth.apiKey?.resolve({
+    ctx: workerAuthContext(readEnv),
+    signal: AbortSignal.timeout(1000),
+  });
+  return resolved !== undefined;
 }
 
 // ---- Runtime providers (COD-270) ----
@@ -86,6 +98,7 @@ export const BUILTIN_PROVIDERS: Readonly<Record<string, () => Provider>> = {
 };
 
 /** Use the Vault key before the provider binding lookup. */
+// pi-ledger L16: copy pi-ai’s plain provider object while replacing its auth and stream closures.
 function withVaultAuth(provider: Provider, readKey?: ReadProviderKey): Provider {
   const apiKey = provider.auth.apiKey;
   if (readKey === undefined || apiKey === undefined) return provider;
@@ -133,22 +146,37 @@ export function guardedStream(
       };
       const refused = () => new Error("The provider response contained its authentication key");
       return (async function* () {
-        const tails = new Map<string, string>();
+        const tails = new Map<number, string>();
+        let partial: AssistantMessage | undefined;
         try {
           for await (const upstream of start()) {
+            if (
+              upstream.type === "text_delta" ||
+              upstream.type === "thinking_delta" ||
+              upstream.type === "toolcall_delta"
+            ) {
+              const index = upstream.contentIndex;
+              const joined = (tails.get(index) ?? "") + upstream.delta;
+              if (echoesKey(joined)) throw refused();
+              tails.set(index, joined.slice(-key.length * 9));
+
+              // Rebuild progress from checked text. Tool arguments are published once their full block is checked.
+              const block = partial?.content[index];
+              if (partial === undefined || block === undefined) continue;
+              const content = [...partial.content];
+              if (upstream.type === "text_delta" && block.type === "text") {
+                content[index] = { ...block, text: block.text + upstream.delta };
+              } else if (upstream.type === "thinking_delta" && block.type === "thinking") {
+                content[index] = { ...block, thinking: block.thinking + upstream.delta };
+              } else continue;
+              partial = { ...partial, content };
+              yield { ...upstream, partial };
+              continue;
+            }
+
             const event = structuredClone(upstream);
             if (echoesKey(JSON.stringify(event))) throw refused();
-            if (
-              event.type === "text_delta" ||
-              event.type === "thinking_delta" ||
-              event.type === "toolcall_delta"
-            ) {
-              const block = `${event.contentIndex}:${event.type}`;
-              const joined = (tails.get(block) ?? "") + event.delta;
-              if (echoesKey(joined)) throw refused();
-              // Hold enough text to recognize a percent-encoded UTF-8 key across deltas.
-              tails.set(block, joined.slice(-key.length * 9));
-            }
+            if (event.type !== "done" && event.type !== "error") partial = event.partial;
             yield event;
           }
         } catch (error) {
@@ -169,9 +197,11 @@ export async function testProviderConnection(
   id: string,
   custom: Extract<SeamProvider, { kind: "custom" }> | undefined,
   fetcher: typeof fetch = fetch,
-): Promise<number | undefined> {
+): Promise<number | "missing-credential" | undefined> {
   const provider = models.getProvider(id);
   const auth = (await models.getAuth(id))?.auth;
+  if (auth?.apiKey === undefined && Object.keys(auth?.headers ?? {}).length === 0)
+    return "missing-credential";
   const model = provider?.getModels()[0];
   const baseUrl = custom?.baseUrl ?? provider?.baseUrl ?? model?.baseUrl;
   if (baseUrl === undefined) return undefined;
@@ -182,6 +212,7 @@ export async function testProviderConnection(
     if (typeof value === "string") headers.set(name, value);
   }
   if (id === MODEL_PROVIDER) url.pathname = "/inference/go/v1/models";
+  else if (id === "openrouter") url.pathname = url.pathname.replace(/\/+$/, "") + "/models/user";
   else if (api === "anthropic-messages") {
     const base = url.pathname.replace(/\/+$/, "");
     url.pathname = (base.endsWith("/v1") ? base : base + "/v1") + "/models";
@@ -194,7 +225,9 @@ export async function testProviderConnection(
   } else url.pathname = url.pathname.replace(/\/+$/, "") + "/models";
   if (
     auth?.apiKey !== undefined &&
-    (id === MODEL_PROVIDER || (api !== "anthropic-messages" && api !== "google-generative-ai"))
+    (id === MODEL_PROVIDER ||
+      id === "openrouter" ||
+      (api !== "anthropic-messages" && api !== "google-generative-ai"))
   ) {
     headers.set("Authorization", `Bearer ${auth.apiKey}`);
   }

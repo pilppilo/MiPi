@@ -785,7 +785,13 @@ describe("chat application", () => {
         { id: "gateway", name: "My gateway", authSource: "none" },
       ]);
       expect(options.builtinProviders).toEqual(
-        expect.arrayContaining([{ id: "anthropic", name: expect.any(String) }]),
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "anthropic",
+            name: expect.any(String),
+            authSource: "none",
+          }),
+        ]),
       );
       expect(options.models).toEqual(
         expect.arrayContaining([
@@ -815,6 +821,23 @@ describe("chat application", () => {
       const withKey = (await first.run({ type: "options.list" })).options as ModelOptions;
       expect(withKey.providers.find(({ id }) => id === "gateway")?.authSource).toBe("vault");
       expect(JSON.stringify(withKey)).not.toContain(providerKey);
+      const keyUpdate = await second.messages.nextMatching<
+        Extract<ServerEvent, { type: "options.updated" }>
+      >(
+        (event) =>
+          event.type === "options.updated" &&
+          event.options.providers.some(
+            (provider) => provider.id === "gateway" && provider.authSource === "vault",
+          ),
+      );
+      expect(JSON.stringify(keyUpdate)).not.toContain(providerKey);
+      const disabled = (
+        await first.run({ type: "provider.save", provider: { ...gateway, enabled: false } })
+      ).options as ModelOptions;
+      expect(disabled.disabledCustomProviders).toEqual([
+        { id: "gateway", name: gateway.name, authSource: "vault" },
+      ]);
+      await first.run({ type: "provider.save", provider: gateway });
       expect(await agent.vaultDeleteProviderKey("gateway")).toEqual({ ok: true, data: null });
 
       // A conversation runs on it, with its compaction reserve from the custom limits.
@@ -853,10 +876,18 @@ describe("chat application", () => {
         expect.arrayContaining([expect.objectContaining({ provider: "gateway", id: "big-model" })]),
       );
       await restarted.run({ type: "settings.update", defaultModel: null });
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toMatchObject({ ok: true });
       const removed = (await restarted.run({ type: "provider.delete", providerId: "gateway" }))
         .options as ModelOptions;
       expect(removed.providerConfig).toEqual({ providers: [], models: [] });
       expect(removed.models.some(({ provider }) => provider === "gateway")).toBe(false);
+      const recreated = (
+        await restarted.run({
+          type: "provider.save",
+          provider: { ...gateway, baseUrl: "https://replacement.example.com/v1" },
+        })
+      ).options as ModelOptions;
+      expect(recreated.providers.find(({ id }) => id === "gateway")?.authSource).toBe("none");
     } finally {
       for (const socket of sockets)
         if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");

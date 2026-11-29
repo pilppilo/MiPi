@@ -131,7 +131,7 @@ export async function handleVault(
 ): Promise<Response> {
   const method = request.method;
   const provider = PROVIDER_PATH.exec(url.pathname);
-  const hasBody = JSON_METHODS.has(method) || (provider !== null && method === "DELETE");
+  const hasBody = JSON_METHODS.has(method);
   if ((hasBody || method === "DELETE") && !isSameOriginBrowserRequest(request)) {
     logRefusedRequest("vault.csrf", request, 403, "Cross-origin vault mutation refused");
     return error("Cross-origin vault mutation refused", 403);
@@ -160,6 +160,7 @@ export async function handleVault(
       if (action === "test" && method !== "POST") return methodNotAllowed("POST");
       if (action === "key" && method !== "PUT" && method !== "DELETE")
         return methodNotAllowed("PUT, DELETE");
+      if (method === "DELETE") return result(await agent().vaultDeleteProviderKey(id), 204);
       if (input === null || typeof input !== "object" || Array.isArray(input))
         return error("Invalid provider request", 400);
       const fields = Object.entries(input);
@@ -170,9 +171,7 @@ export async function handleVault(
         return result(await agent().vaultSaveProviderKey(id, value), 204);
       }
       if (fields.length !== 0) return error("Expected an empty JSON object", 400);
-      return method === "DELETE"
-        ? result(await agent().vaultDeleteProviderKey(id), 204)
-        : result(await agent().vaultTestProvider(id));
+      return result(await agent().vaultTestProvider(id));
     }
 
     const patch = secretPatch(input);

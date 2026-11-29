@@ -427,13 +427,14 @@ export class Vault implements AgentVault {
   #locked(reason: string): void {
     this.#lock = { state: "locked", reason };
     this.#dataKey = undefined;
+    const { bot: botRows, provider: providerRows } = readVaultRows(this.#sql).rows;
     this.#diag.emit({
       level: "warn",
       source: "vault",
       kind: "vault.locked",
       outcome: "refused",
       summary: `The vault is locked: ${reason}`,
-      detail: { botRows: readVaultRows(this.#sql).rows.bot },
+      detail: { botRows, providerRows },
     });
   }
 
@@ -572,13 +573,14 @@ export class Vault implements AgentVault {
 
   #opened(change?: string): void {
     this.#lock = { state: "open" };
+    const { bot: botRows, provider: providerRows } = readVaultRows(this.#sql).rows;
     this.#diag.emit({
       level: "info",
       source: "vault",
       kind: "vault.open",
       outcome: "ok",
       summary: change === undefined ? "The vault opened" : `The vault opened and ${change}`,
-      detail: { botRows: readVaultRows(this.#sql).rows.bot },
+      detail: { botRows, providerRows },
     });
   }
 
@@ -639,9 +641,8 @@ export class Vault implements AgentVault {
     }
   }
 
+  /** Owner recovery can remove an unreadable credential without opening the Vault. */
   removeProviderKey(provider: string): VaultResult<null> {
-    if (this.#lock.state === "locked")
-      return { ok: false, kind: "locked", reason: this.#lockReason() };
     this.#sql.exec(
       `DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'provider' AND provider = ?`,
       `provider:${provider}`,

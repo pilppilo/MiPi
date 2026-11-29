@@ -381,7 +381,9 @@ export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultMod
   readonly defaultThinkingLevel: ModelThinkingLevel;
   readonly compaction: CompactionPolicy;
   /** pi-ai's providers that `provider.save` can turn on (COD-270). Absent from an older agent. */
-  readonly builtinProviders?: readonly Choice[];
+  readonly builtinProviders?: readonly ModelProviderChoice[];
+  /** Configured custom providers that are currently disabled. */
+  readonly disabledCustomProviders?: readonly ModelProviderChoice[];
   /** The owner's provider and model configuration (COD-270). Absent from an older agent. */
   readonly providerConfig?: ProviderConfig;
 }
@@ -895,13 +897,13 @@ const optionalChoiceId = (value: unknown, name: string): string | undefined => {
   return value;
 };
 
-function parseModelProviders(value: unknown): ModelProviderChoice[] {
-  const choices = parseChoices(value, "options.providers");
+function parseModelProviders(value: unknown, name = "options.providers"): ModelProviderChoice[] {
+  const choices = parseChoices(value, name);
   return choices.map((choice, index) => {
     const { authSource } = (value as { authSource?: unknown }[])[index]!;
     if (authSource === undefined) return choice;
     if (authSource !== "vault" && authSource !== "env" && authSource !== "none")
-      throw new Error("options.providers authSource is invalid");
+      throw new Error(name + " authSource is invalid");
     return { ...choice, authSource };
   });
 }
@@ -1193,7 +1195,7 @@ export function parseModelSetting(value: unknown): ModelSetting {
         maxTokens,
         reasoning: value.reasoning,
         ...(levels === undefined ? {} : { supportedThinkingLevels: levels }),
-        input: input as ("text" | "image")[],
+        input: [...(input as ("text" | "image")[])],
         ...(cost === undefined ? {} : { cost }),
       };
     }
@@ -1301,7 +1303,17 @@ function parseModelOptions(value: Record<string, unknown>): ModelOptions {
     compaction: { enabled, reserveTokens, keepRecentTokens, backgroundTokens },
     ...(value.builtinProviders === undefined
       ? {}
-      : { builtinProviders: parseChoices(value.builtinProviders, "options.builtinProviders") }),
+      : {
+          builtinProviders: parseModelProviders(value.builtinProviders, "options.builtinProviders"),
+        }),
+    ...(value.disabledCustomProviders === undefined
+      ? {}
+      : {
+          disabledCustomProviders: parseModelProviders(
+            value.disabledCustomProviders,
+            "options.disabledCustomProviders",
+          ),
+        }),
     ...(value.providerConfig === undefined
       ? {}
       : { providerConfig: parseProviderConfig(value.providerConfig) }),

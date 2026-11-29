@@ -261,7 +261,7 @@ describe("vault keys", () => {
       expect(locked.lock.state).toBe("locked");
       expect(await locked.providerKey("openai")).toBeUndefined();
       expect(await locked.saveProviderKey("openai", SECRET)).toMatchObject({ kind: "locked" });
-      expect(locked.removeProviderKey("openai")).toMatchObject({ kind: "locked" });
+
       const rotated = new Vault(sql);
       await rotated.open({ current: KEY_B, previous: KEY_A });
       expect(await rotated.providerKey("openai")).toBe(SECRET);
@@ -1037,6 +1037,13 @@ describe("the deploy's vault check", () => {
 
   it("refuses a lane with bot secrets and no key or the wrong key, and passes the right key or a rotation", async () => {
     const vault = { rows: { bot: 2 }, keyFingerprint: await fingerprintA() };
+    const providerOnly = { ...vault, rows: { bot: 0, provider: 1 } };
+    expect(
+      await vaultDeployCheck(providerOnly, { current: undefined, previous: undefined }),
+    ).toMatchObject({ ok: false });
+    expect(
+      await vaultDeployCheck(providerOnly, { current: KEY_A, previous: undefined }),
+    ).toMatchObject({ ok: true });
     expect(
       await vaultDeployCheck(vault, { current: undefined, previous: undefined }),
     ).toMatchObject({

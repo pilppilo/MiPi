@@ -33,6 +33,9 @@ import {
   createGoModels,
   getSupportedThinkingLevels,
   goModels,
+  guardedStream,
+  builtinHasBinding,
+  testProviderConnection,
   ProviderRuntime,
   thinkingLevelMapFor,
 } from "../src/agent/pi/models.ts";
@@ -77,6 +80,74 @@ const runtimeNames = (module: Record<string, unknown>): string[] => {
 };
 
 describe("Pi seam contract", () => {
+  it("probes OpenRouter with resolved Bearer auth and refuses to fetch without a credential", async () => {
+    const credential = "fixture-openrouter-credential";
+    const readEnv = (name: string) => (name === "OPENROUTER_API_KEY" ? credential : undefined);
+    expect(await builtinHasBinding("openrouter", readEnv)).toBe(true);
+    const models = createGoModels(readEnv);
+    const providers = new ProviderRuntime(models, async () => undefined);
+    const config = {
+      providers: [{ kind: "builtin" as const, id: "openrouter", enabled: true }],
+      models: [],
+    };
+    providers.apply(config);
+    expect(
+      await testProviderConnection(models, "openrouter", undefined, async (url, init) => {
+        expect(String(url)).toBe("https://openrouter.ai/api/v1/models/user");
+        const headers = new Headers(init?.headers);
+        expect(headers.get("Authorization")).toBe(`Bearer ${credential}`);
+        expect(headers.has("x-api-key")).toBe(false);
+        return new Response(null, { status: 200 });
+      }),
+    ).toBe(200);
+
+    const noKey = createGoModels(() => undefined);
+    new ProviderRuntime(noKey).apply(config);
+    let requests = 0;
+    expect(
+      await testProviderConnection(noKey, "openrouter", undefined, async () => {
+        requests++;
+        return new Response(null, { status: 200 });
+      }),
+    ).toBe("missing-credential");
+    expect(requests).toBe(0);
+  });
+
+  it("checks stream deltas before forwarding progress and refuses a split provider key", async () => {
+    const key = "fixture-provider-credential";
+    const model = goModels()[0]!;
+    const partial = {
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: "" }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop" as const,
+      timestamp: Date.now(),
+    };
+    const stream = guardedStream(model, key, undefined, async function* () {
+      yield { type: "text_start", contentIndex: 0, partial };
+      partial.content[0]!.text = key;
+      yield { type: "text_delta", contentIndex: 0, delta: key.slice(0, 12), partial };
+      yield { type: "text_delta", contentIndex: 0, delta: key.slice(12), partial };
+    });
+    const events = [];
+    for await (const event of stream) events.push(event);
+    expect(events.map(({ type }) => type)).toEqual(["text_start", "text_delta", "error"]);
+    expect(JSON.stringify(events)).not.toContain(key);
+    expect((await stream.result()).errorMessage).toBe(
+      "The provider response contained its authentication key",
+    );
+  });
+
   it("exports exactly the names MiPi uses, all defined", () => {
     // Adding a name to a seam file means adding it here too, on purpose.
     expect(runtimeNames(durable)).toEqual([
