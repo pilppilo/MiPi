@@ -1058,6 +1058,24 @@ describe("chat application", () => {
       return frame.options as ModelOptions;
     };
     const vaultKey = "opencode-key-for-opencode-ai-only";
+    const gateway = {
+      kind: "custom",
+      id: "gateway",
+      name: "My gateway",
+      baseUrl: "https://llm.example.com/v1",
+      api: "openai-completions",
+      enabled: true,
+    };
+    const bigModel = {
+      kind: "custom",
+      provider: "gateway",
+      id: "big-model",
+      name: "Big Model",
+      contextWindow: 400_000,
+      maxTokens: 20_000,
+      reasoning: false,
+      input: ["text"],
+    };
     const agent = env.AGENT.getByName(sessionId);
     try {
       expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, vaultKey)).toMatchObject({
@@ -1076,11 +1094,64 @@ describe("chat application", () => {
           baseUrl: "https://proxy.example.com/go",
         },
       });
-      expect(moved.providers.find(({ id }) => id === MODEL_PROVIDER)?.authSource).not.toBe("vault");
+      // The Vault key went with the move, and the lane's binding belongs to opencode.ai: no key at all.
+      expect(moved.providers.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
+        authSource: "none",
+        connection: { state: "no_key" },
+      });
+      expect(
+        await agent.vaultDiscoverProviders({ kind: "saved", provider: MODEL_PROVIDER }),
+      ).toEqual({ ok: false, kind: "invalid", reason: "The provider has no usable credential" });
+      expect(sent.filter(({ url }) => url.startsWith("https://proxy.example.com/"))).toEqual([]);
+
+      // Deleted, then added again on a moved endpoint with a key saved first (the add form's order): the key stays.
+      await run({ type: "provider.save", provider: gateway });
+      await run({ type: "model.save", model: bigModel });
+      await run({
+        type: "settings.update",
+        defaultModel: { provider: "gateway", modelId: "big-model" },
+      });
+      const removed = await run({ type: "provider.delete", providerId: MODEL_PROVIDER });
+      expect(removed.providerConfig?.providers).toContainEqual(
+        expect.objectContaining({ id: MODEL_PROVIDER, removed: true }),
+      );
+      const proxyKey = "proxy-key-saved-before-the-add";
+      expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, proxyKey)).toMatchObject({
+        ok: true,
+      });
+      const readded = await run({
+        type: "provider.save",
+        provider: {
+          kind: "builtin",
+          id: MODEL_PROVIDER,
+          enabled: true,
+          baseUrl: "https://proxy.example.com/go",
+        },
+      });
+      expect(readded.providers.find(({ id }) => id === MODEL_PROVIDER)?.authSource).toBe("vault");
       await agent.vaultDiscoverProviders({ kind: "saved", provider: MODEL_PROVIDER });
-      const toProxy = sent.filter(({ url }) => url.startsWith("https://proxy.example.com/"));
-      expect(toProxy.length).toBeGreaterThan(0);
-      expect(JSON.stringify(toProxy)).not.toContain(vaultKey);
+      expect(sent.at(-1)).toEqual({
+        url: "https://proxy.example.com/go/v1/models",
+        auth: `Bearer ${proxyKey}`,
+      });
+      expect(JSON.stringify(sent.filter(({ url }) => url.includes("proxy")))).not.toContain(
+        vaultKey,
+      );
+      // Turned off on its moved endpoint with no Vault key: the lane's binding doesn't count there either.
+      expect(await agent.vaultDeleteProviderKey(MODEL_PROVIDER)).toMatchObject({ ok: true });
+      const off = await run({
+        type: "provider.save",
+        provider: {
+          kind: "builtin",
+          id: MODEL_PROVIDER,
+          enabled: false,
+          baseUrl: "https://proxy.example.com/go",
+        },
+      });
+      expect(off.builtinProviders?.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
+        authSource: "none",
+        connection: { state: "no_key" },
+      });
 
       // A built-in with no credential can't be checked: a 400-kind answer, not a failed connection.
       await run({

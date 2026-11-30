@@ -2532,8 +2532,10 @@ export class MipiAgent extends DurableObject<Env> {
                   // fresh install) calls its shipped endpoint and may already hold a key for it.
                   if (command.provider.kind === "builtin") {
                     const priorBaseUrl = prior?.kind === "builtin" ? prior.baseUrl : undefined;
+                    // A removed provider's tombstone has no endpoint: its key went with the deletion, and a key
+                    // saved since (the add form saves it before the provider) is for the endpoint now saved.
                     const hadEndpoint =
-                      prior?.kind === "builtin" ||
+                      (prior?.kind === "builtin" && prior.removed !== true) ||
                       (prior === undefined && context.defaultOn.has(command.provider.id));
                     return hadEndpoint && priorBaseUrl !== command.provider.baseUrl
                       ? { next, removeKey: command.provider.id }
@@ -2841,7 +2843,12 @@ export class MipiAgent extends DurableObject<Env> {
       if (vault.lock.state === "locked") return undefined;
       if ((await vault.providerKey(setting.id)) !== undefined) return undefined;
     }
-    if (await builtinHasBinding(setting.id, (name) => this.#setting(name))) return undefined;
+    // A moved endpoint never answers with the lane's binding (it belongs to the vendor's shipped endpoint).
+    if (
+      setting.baseUrl === undefined &&
+      (await builtinHasBinding(setting.id, (name) => this.#setting(name)))
+    )
+      return undefined;
     const name = builtinProviderChoices().find(({ id }) => id === setting.id)?.name ?? setting.id;
     return `${name} has no API key: save its key before turning it on`;
   }
@@ -2943,10 +2950,15 @@ export class MipiAgent extends DurableObject<Env> {
         return { ...facts, authSource, connection: this.#connection(id, authSource) };
       }
       const key = await composition.vault?.providerKey(id);
+      // Off with a moved endpoint: the lane's binding wouldn't answer there, so it doesn't count (MIPI-93).
+      const moved = this.#providerConfig.providers.some(
+        (setting) =>
+          setting.id === id && setting.kind === "builtin" && setting.baseUrl !== undefined,
+      );
       const authSource =
         key !== undefined
           ? ("vault" as const)
-          : (await builtinHasBinding(id, (name) => this.#setting(name)))
+          : !moved && (await builtinHasBinding(id, (name) => this.#setting(name)))
             ? ("env" as const)
             : ("none" as const);
       return { ...facts, authSource, connection: this.#connection(id, authSource) };

@@ -316,7 +316,10 @@ describe("checking a saved provider's endpoint (PR #80 review)", () => {
 
   it("sends Test connection, saved discovery and custom models to a built-in's endpoint override", async () => {
     const models = createGoModels(keyed);
-    const runtime = new ProviderRuntime(models);
+    let vaultKey: string | undefined = "vault-key-for-the-proxy";
+    const runtime = new ProviderRuntime(models, async (id) =>
+      id === "anthropic" ? vaultKey : undefined,
+    );
     runtime.apply({
       providers: [
         {
@@ -353,8 +356,15 @@ describe("checking a saved provider's endpoint (PR #80 review)", () => {
       "https://proxy.example.com/v1/models",
       "https://proxy.example.com/v1/models",
     ]);
-    expect(sent.every(({ headers }) => headers.get("x-api-key") === "test-binding")).toBe(true);
-    // No override: the shipped endpoint, and no endpoint to report.
+    expect(sent.every(({ headers }) => headers.get("x-api-key") === vaultKey)).toBe(true);
+    // A moved built-in answers only with its Vault key: the lane's binding belongs to the shipped endpoint.
+    vaultKey = undefined;
+    expect(await runtime.credentialed("anthropic")).toBe(false);
+    expect(await testProviderConnection(models, "anthropic", undefined, fetcher)).toBe(
+      "missing-credential",
+    );
+    expect(sent).toHaveLength(2);
+    // No override: the shipped endpoint with the binding, and no endpoint to report.
     runtime.apply({
       providers: [
         { kind: "builtin", id: "anthropic", enabled: true, chosenModels: [anthropic.id] },
@@ -368,7 +378,9 @@ describe("checking a saved provider's endpoint (PR #80 review)", () => {
 
   it("keeps each built-in's own list request while no models are chosen yet", async () => {
     const models = createGoModels(keyed);
-    const runtime = new ProviderRuntime(models);
+    const runtime = new ProviderRuntime(models, async (id) =>
+      id === MODEL_PROVIDER ? "go-vault-key" : undefined,
+    );
     runtime.apply({
       providers: (["anthropic", "google", MODEL_PROVIDER] as const).map((id) => ({
         kind: "builtin" as const,
@@ -392,7 +404,7 @@ describe("checking a saved provider's endpoint (PR #80 review)", () => {
     expect(toGoogle!.headers.get("x-goog-api-key")).toBe("test-binding");
     expect(toGoogle!.headers.get("Authorization")).toBeNull();
     expect(toGo!.url).toBe("https://opencode.ai/inference/go/v1/models");
-    expect(toGo!.headers.get("Authorization")).toBe("Bearer test-binding");
+    expect(toGo!.headers.get("Authorization")).toBe("Bearer go-vault-key");
     // Go with an override and nothing chosen goes to the override.
     runtime.apply({
       providers: [
@@ -408,6 +420,7 @@ describe("checking a saved provider's endpoint (PR #80 review)", () => {
     });
     await discoverSavedModels(models, MODEL_PROVIDER, undefined, fetcher);
     expect(sent.at(-1)!.url).toBe("https://proxy.example.com/go/v1/models");
+    expect(sent.at(-1)!.headers.get("Authorization")).toBe("Bearer go-vault-key");
   });
 
   it("checks a keyless custom endpoint, and calls a keyless built-in invalid rather than failed", async () => {

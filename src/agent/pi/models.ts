@@ -113,11 +113,14 @@ export const BUILTIN_PROVIDERS: Readonly<Record<string, () => Provider>> = {
   groq: groqProvider,
 };
 
-/** Use the Vault key before the provider binding lookup. */
+/**
+ * Use the Vault key before the provider binding lookup. `vaultOnly` (a built-in moved to the owner's endpoint, MIPI-93):
+ * the Vault key or nothing, since the Worker bindings belong to the vendor's shipped endpoint.
+ */
 // pi-ledger L16: copy pi-ai’s plain provider object while replacing its auth and stream closures.
-function withVaultAuth(provider: Provider, readKey?: ReadProviderKey): Provider {
+function withVaultAuth(provider: Provider, readKey?: ReadProviderKey, vaultOnly = false): Provider {
   const apiKey = provider.auth.apiKey;
-  if (readKey === undefined || apiKey === undefined) return provider;
+  if (apiKey === undefined || (readKey === undefined && !vaultOnly)) return provider;
   return {
     ...provider,
     stream: (model, context, options) =>
@@ -133,11 +136,10 @@ function withVaultAuth(provider: Provider, readKey?: ReadProviderKey): Provider 
       apiKey: {
         ...apiKey,
         resolve: async (context) => {
-          const key = context.credential?.key ?? (await readKey(provider.id));
+          const key = context.credential?.key ?? (await readKey?.(provider.id));
           context.signal.throwIfAborted();
-          return key === undefined
-            ? apiKey.resolve(context)
-            : { auth: { apiKey: key }, source: "vault" };
+          if (key !== undefined) return { auth: { apiKey: key }, source: "vault" };
+          return vaultOnly ? undefined : apiKey.resolve(context);
         },
       },
     },
@@ -757,7 +759,10 @@ export class ProviderRuntime {
         (model) => rebase(adjust(model)),
         chosen === undefined ? undefined : new Set(chosen),
       );
-      this.#models.setProvider(withVaultAuth(provider, this.#readKey));
+      // A moved built-in answers only with a Vault key saved for its new endpoint, never the lane's binding.
+      this.#models.setProvider(
+        withVaultAuth(provider, this.#readKey, builtin?.baseUrl !== undefined),
+      );
       if (builtin?.baseUrl !== undefined) endpoints.set(id, builtin.baseUrl);
       if (setting !== undefined && !this.#defaultOn.has(id)) {
         configured.push({ id, name: provider.name });
