@@ -154,6 +154,7 @@ describe("Worker fetch redirects (MIPI-92)", () => {
       { path: "src/agent/a.ts", text: 'fetch(u, { redirect: "error" });' },
       { path: "src/extensions/optional/x/b.ts", text: "fetch(u, { redirect:'error' });" },
       { path: "src/worker/c.ts", text: "fetch(u, { redirect : `error` });" },
+      { path: "src/lib/e.ts", text: 'fetch(u, { redirect: "error" });' },
       {
         path: "src/doors/d.ts",
         text: '// was redirect: "error"\nfetch(u, { redirect: "manual" });',
@@ -164,6 +165,7 @@ describe("Worker fetch redirects (MIPI-92)", () => {
       "src/agent/a.ts",
       "src/extensions/optional/x/b.ts",
       "src/worker/c.ts",
+      "src/lib/e.ts",
     ]);
   });
 });

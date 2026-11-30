@@ -180,8 +180,14 @@ export function standaloneProblems(
   return problems;
 }
 
-/** Folders whose code runs in the Worker or the Durable Object, where `fetch` refuses `redirect: "error"` (MIPI-92). */
-export const WORKER_SOURCE_DIRS = ["src/agent/", "src/doors/", "src/extensions/", "src/worker/"];
+/** Folders whose code runs in the Worker or the Durable Object (`src/lib/` too), where `fetch` refuses `redirect: "error"` (MIPI-92). */
+export const WORKER_SOURCE_DIRS = [
+  "src/agent/",
+  "src/doors/",
+  "src/extensions/",
+  "src/lib/",
+  "src/worker/",
+];
 
 /**
  * Worker-side files that ask fetch for `redirect: "error"`: Cloudflare Workers reject it at runtime, so a keyed request

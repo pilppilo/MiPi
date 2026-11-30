@@ -23,7 +23,11 @@ export async function fetchLiveGoModelIds(
     },
     fetcher,
   );
-  if (!response.ok) throw new Error(`OpenCode Go's model list answered ${response.status}`);
+  if (!response.ok) {
+    // Unread, so the connection is let go.
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`OpenCode Go's model list answered ${response.status}`);
+  }
   const body = (await response.json()) as { data?: unknown };
   if (!Array.isArray(body.data))
     throw new Error("OpenCode Go's model list has an unexpected shape");

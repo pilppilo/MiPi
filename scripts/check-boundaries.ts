@@ -79,7 +79,7 @@ console.log(
   `Standalone scripts load only node: modules and scripts/ (${STANDALONE_SCRIPTS.join(", ")}).`,
 );
 
-const workerFiles: SourceFile[] = ["agent", "doors", "extensions", "worker"]
+const workerFiles: SourceFile[] = ["agent", "doors", "extensions", "lib", "worker"]
   .flatMap((dir) => sourceFiles(join("src", dir)))
   .map((path) => ({
     path: relative(".", path).split(sep).join("/"),

@@ -41,9 +41,16 @@ describe("model list", () => {
       fetchLiveGoModelIds("k", async () => new Response(null, { status: 301 })),
     ).rejects.toThrow("redirect");
 
+    let cancelled = false;
+    const unread = new ReadableStream({
+      cancel: () => {
+        cancelled = true;
+      },
+    });
     await expect(
-      fetchLiveGoModelIds("k", async () => new Response("", { status: 401 })),
+      fetchLiveGoModelIds("k", async () => new Response(unread, { status: 401 })),
     ).rejects.toThrow("answered 401");
+    expect(cancelled).toBe(true);
     await expect(fetchLiveGoModelIds("k", async () => Response.json({}))).rejects.toThrow(
       "unexpected shape",
     );

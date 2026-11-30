@@ -42,6 +42,7 @@ import {
 import { goModelListSource } from "../src/extensions/optional/opencode-go/models.ts";
 import { goUsageSource } from "../src/extensions/optional/opencode-go/usage.ts";
 import { RedirectRefused } from "../src/lib/fetch-no-redirect.ts";
+import { providerTestResult } from "../src/agent/providers.ts";
 
 const gateway: Extract<ProviderSetting, { kind: "custom" }> = {
   kind: "custom",
@@ -756,5 +757,35 @@ describe("provider settings: stored form", () => {
     const parsed = parseProviderSetting(storedForm(config).providers[0]);
     expect(parsed).toEqual(gateway);
     expect(parseModelSetting(storedForm(config).models[0])).toEqual(gatewayModel);
+  });
+});
+
+describe("provider settings: what a connection test tells the owner", () => {
+  it("passes a 2xx, names a refused redirect, and words every failure itself", () => {
+    expect(providerTestResult({ kind: "answered", status: 200 })).toEqual({
+      ok: true,
+      data: { status: 200 },
+    });
+    expect(providerTestResult({ kind: "answered", status: 401 })).toEqual({
+      ok: false,
+      kind: "unavailable",
+      reason: "The provider answered HTTP 401",
+    });
+    expect(providerTestResult({ kind: "answered", status: undefined })).toMatchObject({
+      reason: "The provider has no model-list endpoint",
+    });
+    expect(providerTestResult({ kind: "answered", status: "missing-credential" })).toEqual({
+      ok: false,
+      kind: "invalid",
+      reason: "The provider has no usable credential",
+    });
+    expect(providerTestResult({ kind: "threw", error: new RedirectRefused(302) })).toEqual({
+      ok: false,
+      kind: "unavailable",
+      reason: "The provider answered with a redirect",
+    });
+    expect(
+      providerTestResult({ kind: "threw", error: new Error("https://x.example/?key=secret") }),
+    ).toEqual({ ok: false, kind: "unavailable", reason: "Could not reach the provider" });
   });
 });
