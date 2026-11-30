@@ -743,4 +743,33 @@ describe("models and providers settings (COD-273)", () => {
     void client.configureConversation(1, { model: null, thinkingLevel: null });
     expect(transport.sent.at(-1)).toMatchObject({ model: null, thinkingLevel: null });
   });
+
+  it("reports a disconnected or failed settings send to the form alone, leaving nothing waiting", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(["models.configure"]));
+    // Not open (a reconnect pending), after the agent said it can configure.
+    transport.open = false;
+    await expect(client.deleteProvider("gateway")).resolves.toEqual({
+      ok: false,
+      message: "The session is not connected",
+    });
+    expect(client.getState().session.error).toBeUndefined();
+    // A bot's configure still says so on the error line.
+    await expect(client.configureConversation(1, { thinkingLevel: "low" })).resolves.toMatchObject({
+      ok: false,
+    });
+    expect(client.getState().session.error).toBe("The session is not connected");
+
+    transport.open = true;
+    transport.send = () => {
+      throw new Error("socket closed");
+    };
+    await expect(
+      client.saveModel({ kind: "override", provider: "p", modelId: "m" }),
+    ).resolves.toEqual({
+      ok: false,
+      message: "The connection closed before the agent answered.",
+    });
+  });
 });

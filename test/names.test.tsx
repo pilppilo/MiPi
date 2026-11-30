@@ -73,4 +73,33 @@ describe("plain names", () => {
     expect(thinkingName("off")).toBe("Off");
     expect(thinkingName("turbo")).toBe("Turbo");
   });
+
+  it("prefers the agent's own labels for tools and profiles, and its description for a tool it alone knows", () => {
+    const agent: Options = {
+      models: [],
+      providers: [],
+      profiles: [
+        { id: "default", name: "Everyday tools", label: "Daily kit" },
+        { id: "empty", name: "Plain chat", label: " " },
+      ],
+      tools: [
+        { id: "web_fetch", name: "Fetch a URL and return its text", label: "Browse" },
+        { id: "brand_new_tool", name: "Does something new" },
+      ],
+      defaultModel: { provider: "p", modelId: "m" },
+      defaultThinkingLevel: "off",
+      compaction: { enabled: true, reserveTokens: 1, keepRecentTokens: 1, backgroundTokens: 0 },
+    };
+    expect(toolName("web_fetch", agent)).toBe("Browse");
+    expect(profileName("default", agent)).toBe("Daily kit");
+    // A blank label falls back to this client's name, and no label to the id made readable.
+    expect(profileName("empty", agent)).toBe("Just chat");
+    expect(toolName("brand_new_tool", agent)).toBe("Brand new tool");
+    // The curated line stays for a tool this client knows; the agent's description fills in for one it doesn't.
+    expect(toolSummary("web_fetch", agent)).toBe("Open and read a web page");
+    expect(toolSummary("brand_new_tool", agent)).toBe("Does something new");
+    // An older agent's options (no tools) change nothing.
+    expect(toolName("web_fetch", options)).toBe("Web pages");
+    expect(toolSummary("brand_new_tool", options)).toBeUndefined();
+  });
 });

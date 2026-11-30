@@ -1,5 +1,5 @@
 import { type RefObject, useState } from "react";
-import type { ConversationSummary, ModelOptions } from "../protocol.ts";
+import type { ConversationSummary, ModelOptions, VaultLock } from "../protocol.ts";
 import { type ArchivedEntry, archivedEntries } from "./session/bots-list.ts";
 import type { DiagState } from "./session/diag-buffer.ts";
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
@@ -23,6 +23,8 @@ export interface ModelsProps {
   /** Undefined until the agent sent them, or from an agent too old to configure. */
   readonly options: ModelOptions | undefined;
   readonly actions: ModelsActions;
+  /** For an agent with a vault: whether it is locked, so a stored key can still be removed (locked-Vault recovery). */
+  readonly readLock?: () => Promise<VaultLock>;
 }
 
 /** What the Diagnostics section needs from the session (`usePiSession`). */
@@ -110,6 +112,7 @@ export function SettingsPanel({
               options={models.options}
               disabled={disabled}
               actions={models.actions}
+              {...(models.readLock === undefined ? {} : { readLock: models.readLock })}
             />
           ) : null}
           {/* Mounted only while shown: leaving it (Archived, Close) unsubscribes the live tail. */}

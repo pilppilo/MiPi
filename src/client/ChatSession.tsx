@@ -40,7 +40,13 @@ import {
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
-import { CompactionFields, EffortPicker, ModelPicker } from "./SettingsModelsSection.tsx";
+import {
+  CompactionFields,
+  EffortPicker,
+  ModelPicker,
+  readVaultLock,
+  useResetOn,
+} from "./SettingsModelsSection.tsx";
 import {
   clampEffort,
   compactionForm,
@@ -253,6 +259,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const hasActivity = session.capabilities.has("activity");
   const hasDiagnostics = session.capabilities.has("diagnostics");
   const hasModels = session.capabilities.has("models.configure");
+  const hasVault = session.capabilities.has("vault");
   const activityGraph = hasActivity ? session.activity : undefined;
   const usage = hasUsage ? session.usage : undefined;
   const listed = listedBots(session.conversations);
@@ -1331,6 +1338,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                       saveModel: session.saveModel,
                       deleteModel: session.deleteModel,
                     },
+                    ...(hasVault ? { readLock: readVaultLock } : {}),
                   }
                 : undefined
             }
@@ -1519,7 +1527,7 @@ function NewBotForm({
                 onChange={() => setProfile(id)}
               />
               <span className="toolkit-choice-text">
-                <strong>{profileName(id)}</strong>
+                <strong>{profileName(id, options)}</strong>
                 {summary === undefined ? null : <span>{summary}</span>}
               </span>
             </label>
@@ -1600,11 +1608,16 @@ function ConversationDetails({
                 onChange={(key) => {
                   const next = parseModelKey(key);
                   if (next === undefined) return;
-                  // The effort goes with it, clamped to what the new model takes.
-                  void onConfigure({
-                    model: next,
-                    thinkingLevel: clampEffort(findModel(providerAware, next), effort),
-                  });
+                  // With effort settings, the effort goes with it, clamped to what the new model takes. An agent without
+                  // them (no `models.configure`) is sent the model alone.
+                  void onConfigure(
+                    configurable
+                      ? {
+                          model: next,
+                          thinkingLevel: clampEffort(findModel(providerAware, next), effort),
+                        }
+                      : { model: next },
+                  );
                 }}
               />
             </>
@@ -1655,7 +1668,7 @@ function ConversationDetails({
               className="detail-value"
               title="MiPi always has its own toolkit"
             >
-              {profileName(shownProfile)}
+              {profileName(shownProfile, options)}
             </output>
           ) : (
             <select
@@ -1667,11 +1680,11 @@ function ConversationDetails({
               {/* A profile no picker offers (the relay's old `pidu`) is shown as it is, never as another. */}
               {options === undefined ||
               options.profiles.some(({ id }) => id === shownProfile) ? null : (
-                <option value={shownProfile}>{profileName(shownProfile)}</option>
+                <option value={shownProfile}>{profileName(shownProfile, options)}</option>
               )}
               {(options?.profiles ?? [{ id: shownProfile, name: "" }]).map((choice) => (
                 <option key={choice.id} value={choice.id} title={choice.name}>
-                  {profileName(choice.id)}
+                  {profileName(choice.id, options)}
                 </option>
               ))}
             </select>
@@ -1682,8 +1695,8 @@ function ConversationDetails({
 
       {configurable && providerAware !== undefined ? (
         <BotContextOptions
-          // The bot's settings as the agent last sent them start the form over.
-          key={JSON.stringify([conversation.id, agent?.compaction ?? null, ref ?? null])}
+          // Another bot starts over; this bot's own changes refill the form in place (`useResetOn`).
+          key={conversation.id}
           own={agent?.compaction}
           defaults={providerAware.compaction}
           contextWindow={model?.contextWindow}
@@ -1699,15 +1712,15 @@ function ConversationDetails({
           <p className="detail-note">
             {removed === undefined
               ? "The usual tools"
-              : `The usual tools, except ${removed.map(toolName).join(", ")}`}
+              : `The usual tools, except ${removed.map((id) => toolName(id, options)).join(", ")}`}
           </p>
         ) : tools.length === 0 ? (
           <p className="detail-note">Nothing but chat</p>
         ) : (
           <ul className="tool-chips">
             {tools.map((id) => (
-              <li key={id} title={toolSummary(id) ?? id}>
-                {toolName(id)}
+              <li key={id} title={toolSummary(id, options) ?? id}>
+                {toolName(id, options)}
               </li>
             ))}
           </ul>
@@ -1744,26 +1757,26 @@ function BotContextOptions({
   readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
   readonly onReset: () => void;
 }) {
-  const fields =
-    own === undefined
-      ? {}
-      : (({ enabled, reserveTokens, keepRecentTokens, backgroundTokens }) => ({
-          ...(enabled === undefined ? {} : { enabled }),
-          ...(reserveTokens === undefined ? {} : { reserveTokens }),
-          ...(keepRecentTokens === undefined ? {} : { keepRecentTokens }),
-          ...(backgroundTokens === undefined ? {} : { backgroundTokens }),
-        }))(own);
+  const fields = ownCompaction(own);
   const hasOwn = Object.keys(fields).length > 0;
   const [custom, setCustom] = useState(hasOwn);
   const [form, setForm] = useState(() => compactionForm({ ...defaults, ...fields }));
   const [error, setError] = useState<string | undefined>();
+  const [notice, setNotice] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  const send = async (change: ConversationChange) => {
+  // The bot's own values or the agent's defaults changed (here or in another tab): the form follows, staying open.
+  useResetOn(JSON.stringify([fields, defaults]), () => {
+    setForm(compactionForm({ ...defaults, ...fields }));
+    setCustom(hasOwn);
+  });
+  const send = async (change: ConversationChange, done: string) => {
     setBusy(true);
     setError(undefined);
+    setNotice(undefined);
     const result = await onConfigure(change);
     setBusy(false);
     if (result !== undefined && !result.ok) setError(result.message);
+    else setNotice(done);
   };
   return (
     <details className="bot-context">
@@ -1776,7 +1789,7 @@ function BotContextOptions({
             checked={!custom}
             onChange={() => {
               setCustom(false);
-              if (hasOwn) void send({ compaction: null });
+              if (hasOwn) void send({ compaction: null }, "Back to the agent's defaults.");
             }}
           />
           Use the agent's defaults
@@ -1786,7 +1799,11 @@ function BotContextOptions({
             type="radio"
             name="bot-context"
             checked={custom}
-            onChange={() => setCustom(true)}
+            onChange={() => {
+              // Starting its own from what it runs on now: the agent's current defaults.
+              if (!hasOwn) setForm(compactionForm(defaults));
+              setCustom(true);
+            }}
           />
           Its own
         </label>
@@ -1800,7 +1817,7 @@ function BotContextOptions({
                 setError(policy.reason);
                 return;
               }
-              void send({ compaction: policy.value });
+              void send({ compaction: policy.value }, "Saved.");
             }}
           >
             <CompactionFields
@@ -1814,7 +1831,13 @@ function BotContextOptions({
             </div>
           </form>
         ) : null}
-        {error === undefined ? null : (
+        {error === undefined ? (
+          notice === undefined ? null : (
+            <p className="vault-muted" role="status">
+              {notice}
+            </p>
+          )
+        ) : (
           <p className="vault-error" role="alert">
             {error}
           </p>
@@ -1827,6 +1850,20 @@ function BotContextOptions({
       </fieldset>
     </details>
   );
+}
+
+/** The compaction fields a bot set itself, without its per-model overrides. */
+function ownCompaction(
+  own: Readonly<Partial<CompactionPolicy>> | undefined,
+): Partial<CompactionPolicy> {
+  if (own === undefined) return {};
+  const { enabled, reserveTokens, keepRecentTokens, backgroundTokens } = own;
+  return {
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(reserveTokens === undefined ? {} : { reserveTokens }),
+    ...(keepRecentTokens === undefined ? {} : { keepRecentTokens }),
+    ...(backgroundTokens === undefined ? {} : { backgroundTokens }),
+  };
 }
 
 interface UsageTotals {

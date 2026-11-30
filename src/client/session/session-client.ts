@@ -665,11 +665,22 @@ export class SessionClient {
     if (needsCapability && !this.#capabilities.has("models.configure")) {
       return Promise.resolve({ ok: false, message: MODELS_UNAVAILABLE });
     }
+    // A settings command reports only to its form. A bot's configure also keeps the session's error line, as before.
+    const sessionError = !SETTINGS_COMMANDS.has(command.type);
+    const transport = this.#open();
+    if (transport === undefined) {
+      if (sessionError) this.#dispatch({ type: "error", message: "The session is not connected" });
+      return Promise.resolve({ ok: false, message: "The session is not connected" });
+    }
+    if (sessionError) this.#dispatch({ type: "clear-error" });
     return new Promise((resolve) => {
       this.#mutations.set(command.requestId, resolve);
-      if (!this.#send(command)) {
+      try {
+        this.#sendOn(transport, command);
+      } catch {
+        // As `decideApproval`: a send that throws settles as not done, and leaves nothing waiting.
         this.#mutations.delete(command.requestId);
-        resolve({ ok: false, message: "The session is not connected" });
+        resolve({ ok: false, message: SETTINGS_CONNECTION_CLOSED });
       }
     });
   }

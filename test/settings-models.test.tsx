@@ -168,6 +168,34 @@ describe("Settings → Models & Providers", () => {
     expect(field).toContain('value=""');
   });
 
+  it("offers Remove key on every provider while the Vault is locked, since no key reads as stored then", () => {
+    // Locked: the agent reports Env key or Unconfigured even where a Vault key is stored.
+    const locked = {
+      ...options,
+      providers: options.providers.map((provider) => ({
+        ...provider,
+        authSource: "none" as const,
+      })),
+    };
+    const html = section({
+      options: locked,
+      initialLock: { state: "locked", reason: "MIPI_VAULT_KEY doesn't match" },
+    });
+    expect(html).toContain("The Vault is locked: MIPI_VAULT_KEY doesn&#x27;t match.");
+    for (const id of ["opencode-go", "gateway"]) {
+      const row = entry(html, `data-provider="${id}"`);
+      expect(row).toContain(">Remove key<");
+      // Saving can't work until it opens.
+      expect(row).toMatch(
+        /<button type="submit" disabled="" title="The Vault is locked">Save key</,
+      );
+    }
+    // Open again: Remove key only where a Vault key is stored.
+    const open = section({ options: locked, initialLock: { state: "open" } });
+    expect(open).not.toContain("The Vault is locked");
+    expect(entry(open, 'data-provider="gateway"')).not.toContain(">Remove key<");
+  });
+
   it("lists models by provider with their limits, and lets the owner edit or remove their own", () => {
     const html = section();
     const mine = entry(html, 'data-model="gateway/big/model"');

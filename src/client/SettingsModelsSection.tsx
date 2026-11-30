@@ -6,7 +6,7 @@
  * answers each change with `options.updated`, which redraws this. A provider's API key never does: it goes over HTTPS
  * alone (`providerKeyApi`), from a password field the browser doesn't fill or keep.
  */
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import {
   MODEL_THINKING_LEVELS,
   PROVIDER_APIS,
@@ -16,6 +16,7 @@ import {
   type ModelSetting,
   type ModelThinkingLevel,
   type ProviderSetting,
+  type VaultLock,
 } from "../protocol.ts";
 import {
   addableBuiltins,
@@ -43,7 +44,7 @@ import {
   type ProviderRow,
 } from "./models-settings.ts";
 import type { MutationResult } from "./session/session-client.ts";
-import { providerKeyApi } from "./vault-api.ts";
+import { providerKeyApi, vaultApi } from "./vault-api.ts";
 
 /** What the section changes on the agent (`usePiSession`). */
 export interface ModelsActions {
@@ -56,6 +57,9 @@ export interface ModelsActions {
 
 /** A provider's key over HTTPS; `providerKeyApi` unless a test gives its own. */
 export type ProviderKeys = typeof providerKeyApi;
+
+/** Whether the Vault is open (`GET /api/vault/items`' status). */
+export const readVaultLock = async (): Promise<VaultLock> => (await vaultApi.list()).status;
 
 /** One form's run: busy while it waits, then the agent's refusal or a short note. */
 function useAction() {
@@ -87,6 +91,18 @@ function useAction() {
   return { busy, error, notice, run, fail: setError };
 }
 
+/**
+ * Calls `reset` when `basis` changes: new values from the agent (`options.updated`, which arrives before the change's
+ * own result) refill a form in place. A remount would drop the form's "Saved." and close what the owner had open.
+ */
+export function useResetOn(basis: string, reset: () => void): void {
+  const [seen, setSeen] = useState(basis);
+  if (seen !== basis) {
+    setSeen(basis);
+    reset();
+  }
+}
+
 function Status({ error, notice }: { readonly error?: string; readonly notice?: string }) {
   if (error !== undefined) {
     return (
@@ -107,13 +123,29 @@ export function SettingsModelsSection({
   disabled,
   actions,
   keys = providerKeyApi,
+  readLock,
+  initialLock,
 }: {
   /** Undefined until the agent sent them, or from an agent too old to configure. */
   readonly options: ModelOptions | undefined;
   readonly disabled: boolean;
   readonly actions: ModelsActions;
   readonly keys?: ProviderKeys;
+  /**
+   * Reads whether the Vault is open, for an agent with a vault. While it is locked, a stored key can't be read, so the
+   * agent reports no Vault key for any provider: every row then offers Remove key, the locked-Vault recovery.
+   */
+  readonly readLock?: () => Promise<VaultLock>;
+  /** The lock as already known (a test's, or the last read). */
+  readonly initialLock?: VaultLock;
 }) {
+  const [lock, setLock] = useState<VaultLock | undefined>(initialLock);
+  const refreshLock = useCallback(() => {
+    if (readLock === undefined) return;
+    // A status that can't be read changes nothing: the rows go by the agent's key sources alone.
+    readLock().then(setLock, () => undefined);
+  }, [readLock]);
+  useEffect(refreshLock, [refreshLock]);
   return (
     <section aria-labelledby="models-heading" className="settings-section models-settings">
       <header className="settings-section-head">
@@ -132,20 +164,20 @@ export function SettingsModelsSection({
               Some model lists can't be read right now: {options.modelsError}
             </p>
           )}
-          <AgentDefaults
-            // New defaults from the agent start the form over.
-            key={JSON.stringify([options.defaultModel, options.defaultThinkingLevel])}
-            options={options}
-            disabled={disabled}
-            onSave={actions.updateSettings}
-          />
+          <AgentDefaults options={options} disabled={disabled} onSave={actions.updateSettings} />
           <CompactionDefaults
-            key={JSON.stringify(options.compaction)}
             options={options}
             disabled={disabled}
             onSave={actions.updateSettings}
           />
-          <Providers options={options} disabled={disabled} actions={actions} keys={keys} />
+          <Providers
+            options={options}
+            disabled={disabled}
+            actions={actions}
+            keys={keys}
+            lock={lock}
+            onKeyChange={refreshLock}
+          />
           <Models options={options} disabled={disabled} actions={actions} />
         </>
       )}
@@ -298,6 +330,10 @@ function AgentDefaults({
 }) {
   const [key, setKey] = useState(() => modelKey(options.defaultModel));
   const [effort, setEffort] = useState<ModelThinkingLevel>(options.defaultThinkingLevel);
+  useResetOn(JSON.stringify([options.defaultModel, options.defaultThinkingLevel]), () => {
+    setKey(modelKey(options.defaultModel));
+    setEffort(options.defaultThinkingLevel);
+  });
   const { busy, error, notice, run, fail } = useAction();
   const ref = parseModelKey(key);
   const model = findModel(options, ref);
@@ -397,6 +433,7 @@ function CompactionDefaults({
   readonly onSave: (patch: ModelDefaultsPatch) => Promise<MutationResult>;
 }) {
   const [form, setForm] = useState(() => compactionForm(options.compaction));
+  useResetOn(JSON.stringify(options.compaction), () => setForm(compactionForm(options.compaction)));
   const { busy, error, notice, run, fail } = useAction();
   const contextWindow = findModel(options, options.defaultModel)?.contextWindow;
   const save = (event: FormEvent) => {
@@ -454,17 +491,28 @@ function Providers({
   disabled,
   actions,
   keys,
+  lock,
+  onKeyChange,
 }: {
   readonly options: ModelOptions;
   readonly disabled: boolean;
   readonly actions: ModelsActions;
   readonly keys: ProviderKeys;
+  readonly lock: VaultLock | undefined;
+  readonly onKeyChange: () => void;
 }) {
   const rows = providerRows(options);
   const [adding, setAdding] = useState(false);
+  const locked = lock?.state === "locked";
   return (
     <section className="vault-card models-card" aria-labelledby="models-providers-heading">
       <h4 id="models-providers-heading">Providers</h4>
+      {lock?.state === "locked" ? (
+        <p className="vault-locked models-locked" role="status">
+          The Vault is locked: {lock.reason}. Keys can't be saved or read until it opens, so the
+          badges below can't show a Vault key. Remove key still clears a stored one.
+        </p>
+      ) : null}
       {rows.length === 0 ? (
         <p className="vault-muted">No provider is set up.</p>
       ) : (
@@ -473,9 +521,11 @@ function Providers({
             <ProviderEntry
               key={`${row.id}:${row.setting?.kind === "custom" ? row.setting.baseUrl : ""}`}
               row={row}
+              locked={locked}
               disabled={disabled}
               actions={actions}
               keys={keys}
+              onKeyChange={onKeyChange}
             />
           ))}
         </ul>
@@ -505,14 +555,20 @@ function Providers({
 
 function ProviderEntry({
   row,
+  locked,
   disabled,
   actions,
   keys,
+  onKeyChange,
 }: {
   readonly row: ProviderRow;
+  /** The Vault is locked: a stored key reads as none, so Remove key is offered on every row. */
+  readonly locked: boolean;
   readonly disabled: boolean;
   readonly actions: ModelsActions;
   readonly keys: ProviderKeys;
+  /** After a key action: the Vault's lock is read again, since a refused save can mean it just locked. */
+  readonly onKeyChange: () => void;
 }) {
   const [apiKey, setApiKey] = useState("");
   const [editing, setEditing] = useState(false);
@@ -538,6 +594,7 @@ function ProviderEntry({
     // Cleared at once: the key isn't kept in the page any longer than the request needs it.
     setApiKey("");
     await run(() => keys.save(row.id, value), "Key saved in the Vault.");
+    onKeyChange();
   };
 
   return (
@@ -576,15 +633,25 @@ function ProviderEntry({
           />
         </label>
         <div className="vault-actions">
-          <button type="submit" disabled={disabled || busy || apiKey.trim() === ""}>
+          <button
+            type="submit"
+            disabled={disabled || busy || locked || apiKey.trim() === ""}
+            title={locked ? "The Vault is locked" : undefined}
+          >
             {hasVaultKey ? "Replace key" : "Save key"}
           </button>
-          {/* Usable while the Vault is locked: an unreadable key can still be removed. */}
-          {hasVaultKey ? (
+          {/* While the Vault is locked no key reads as stored, so it is offered on every row: removing is a bodyless
+              DELETE the agent allows while locked, and does nothing where no key is stored. */}
+          {hasVaultKey || locked ? (
             <button
               type="button"
               disabled={disabled || busy}
-              onClick={() => void run(() => keys.remove(row.id), "Key removed.")}
+              onClick={() =>
+                void run(
+                  () => keys.remove(row.id),
+                  locked ? "Any stored key is removed." : "Key removed.",
+                ).then(onKeyChange)
+              }
             >
               Remove key
             </button>
@@ -659,10 +726,13 @@ function AddProvider({
   readonly onClose: () => void;
 }) {
   const builtins = addableBuiltins(options);
-  const [kind, setKind] = useState<"builtin" | "custom">(
+  const [chosenKind, setKind] = useState<"builtin" | "custom">(
     builtins.length > 0 ? "builtin" : "custom",
   );
-  const [builtin, setBuiltin] = useState(builtins[0]?.id ?? "");
+  const [chosen, setBuiltin] = useState(builtins[0]?.id ?? "");
+  // Read against the current list: another tab may have turned the chosen one on, or the last one, meanwhile.
+  const builtin = builtins.some(({ id }) => id === chosen) ? chosen : (builtins[0]?.id ?? "");
+  const kind = builtins.length === 0 ? "custom" : chosenKind;
   const { busy, error, run } = useAction();
   return (
     <div className="models-add" aria-label="Add provider">
