@@ -1,6 +1,6 @@
 /**
  * The Spaces shell's small marks (COD-244, D · Spaces): a bot's mark, a rounded square in its own colour that glows
- * while the bot works and fades while it sleeps, and the shell's line icons.
+ * while the bot works and fades while it sleeps (MiPi's own carries the logo, any other its initial), the logo, and the shell's line icons.
  */
 import type { SpaceId } from "./spaces.ts";
 import type { CSSProperties } from "react";
@@ -30,12 +30,60 @@ export function BotMark({
   readonly size?: "small" | "large";
 }) {
   const state = activity === "running" ? "awake" : activity === "waiting" ? "waiting" : "asleep";
+  const hue = botHue(summary);
   return (
     <span
       className={`bot-mark bot-mark--${size} bot-mark--${state}`}
-      style={{ "--bot-hue": botHue(summary) } as CSSProperties}
+      style={{ "--bot-hue": hue, "--bot-ink": botInk(hue) } as CSSProperties}
       aria-hidden="true"
-    />
+    >
+      {summary.kind === "main" ? <MiGlyph /> : botInitial(summary)}
+    </span>
+  );
+}
+
+/** White reads on most marks; the light yellows and greens take a dark ink of their own hue instead. */
+const botInk = (hue: number): string => (hue >= 40 && hue <= 170 ? `hsl(${hue} 90% 18%)` : "#fff");
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Any other bot's mark carries the first character of its name (COD-274), or nothing while it has none. */
+const botInitial = ({ name, title }: ConversationSummary): string | null => {
+  const label = (name ?? title)?.trim();
+  if (label === undefined || label.length === 0) return null;
+  const first = graphemes.segment(label)[Symbol.iterator]().next().value?.segment;
+  return first === undefined ? null : first.toLocaleUpperCase();
+};
+
+/**
+ * MiPi's logo (COD-274): the "Mi" with its lavender dot, drawn on MiPi's own mark. Same geometry as
+ * `public/icons/mipi.svg`, whose squircle spans 32–480, so the view box below fills the mark edge to edge.
+ */
+function MiGlyph() {
+  return (
+    <svg className="mi-glyph" viewBox="32 32 448 448" aria-hidden="true" focusable="false">
+      <g
+        transform="translate(-4 4)"
+        fill="none"
+        stroke="#fff"
+        strokeWidth={44}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M144 336V184l72 88 72-88v152" />
+        <path d="M368 264v72" />
+      </g>
+      <circle cx={364} cy={188} r={30} fill="#d4ccff" />
+    </svg>
+  );
+}
+
+/** The logo beside the wordmark: MiPi's mark at rest, without a bot's state. */
+export function MiPiLogo() {
+  return (
+    <span className="mipi-logo" aria-hidden="true">
+      <MiGlyph />
+    </span>
   );
 }
 

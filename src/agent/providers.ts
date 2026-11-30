@@ -129,12 +129,20 @@ export const USAGE_CACHE_MS = 5 * 60_000;
 
 // ---- The cache ----
 
-/** Each source read at most every five minutes; a failed read is kept as "unavailable" for as long. */
+/** Whether a provider is on now, as the owner's provider settings leave it. Read on every call (hot reload). */
+export type ProviderEnabled = (provider: string) => boolean;
+
+/**
+ * Each source read at most every five minutes; a failed read is kept as "unavailable" for as long. A provider the
+ * owner turned off (`enabled`) is neither read nor shown, as in `ModelList`, even with a key still in the Vault or a
+ * binding; turned on again, it reads as usual.
+ */
 export class ProviderUsageCache {
   readonly #sources: readonly UsageSource[];
   readonly #fetcher: FetchLike;
   readonly #diag: DiagSink;
   readonly #readKey: ReadProviderKey | undefined;
+  readonly #enabled: ProviderEnabled;
   readonly #cached = new Map<
     string,
     { readonly at: number; readonly usage: ProviderUsage | undefined }
@@ -149,11 +157,18 @@ export class ProviderUsageCache {
     fetcher: FetchLike = fetch,
     diag: DiagSink = NOOP_DIAG,
     readKey?: ReadProviderKey,
+    enabled: ProviderEnabled = () => true,
   ) {
     this.#sources = sources;
     this.#fetcher = fetcher;
     this.#diag = diag;
     this.#readKey = readKey;
+    this.#enabled = enabled;
+  }
+
+  /** The sources of the providers that are on now. */
+  #active(): UsageSource[] {
+    return this.#sources.filter(({ provider }) => this.#enabled(provider));
   }
 
   /** Forgets a provider's figures, as when its Vault key is saved or removed: the next read uses the current key. */
@@ -165,7 +180,7 @@ export class ProviderUsageCache {
 
   /** What was read last, at most five minutes ago, without reading again: for callers that mustn't wait on a provider. */
   cached(now: number = Date.now()): ProviderUsage[] {
-    return this.#sources.flatMap((source) => {
+    return this.#active().flatMap((source) => {
       const cached = this.#cached.get(source.provider);
       return cached?.usage !== undefined && now - cached.at < USAGE_CACHE_MS ? [cached.usage] : [];
     });
@@ -173,7 +188,7 @@ export class ProviderUsageCache {
 
   async read(now: number = Date.now()): Promise<ProviderUsage[]> {
     const read = await Promise.all(
-      this.#sources.map((source) => {
+      this.#active().map((source) => {
         const cached = this.#cached.get(source.provider);
         if (cached !== undefined && now - cached.at < USAGE_CACHE_MS) return cached.usage;
         return this.#read(source, now);
@@ -183,7 +198,7 @@ export class ProviderUsageCache {
   }
 
   readFresh(provider: string, now: number = Date.now()): Promise<ProviderUsage | undefined> {
-    const source = this.#sources.find((candidate) => candidate.provider === provider);
+    const source = this.#active().find((candidate) => candidate.provider === provider);
     return source === undefined ? Promise.resolve(undefined) : this.#read(source, now);
   }
 
