@@ -125,7 +125,9 @@ export function checkPolicy(
     if (typeof host !== "string") return refuse("hosts must be host names");
     const normal = normalHost(host.trim());
     if (!HOST_LABELS.test(normal)) return refuse(`"${host}" isn't a host name`);
-    const refused = refusedUrl(new URL(`https://${normal}/`));
+    const url = URL.parse(`https://${normal}/`);
+    if (url === null) return refuse(`"${host}" isn't a host name`);
+    const refused = refusedUrl(url);
     if (refused !== undefined) return refuse(`"${host}": ${refused}`);
     if (!hosts.includes(normal)) hosts.push(normal);
   }

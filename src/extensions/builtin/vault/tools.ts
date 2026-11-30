@@ -7,7 +7,10 @@ import type {
   ToolExecutionResult,
   ToolRegistration,
 } from "../../../agent/pi/durable.ts";
-import { map, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
+import { arr, int, map, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
+import { HTTP_METHODS, type HttpMethod } from "../../../lib/vault.ts";
+import { refusedUrl } from "../../../agent/outbound.ts";
+import { checkPolicy, READ_METHODS } from "../../../agent/vault-policy.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
 import {
   askFacts,
@@ -18,7 +21,6 @@ import {
 } from "../../../agent/vault.ts";
 import { fencedResponse } from "./fenced.ts";
 
-const READ_METHODS = ["GET", "HEAD"] as const;
 const CHANGE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
 const requestParameters = {
@@ -71,6 +73,124 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
     reason: "This request needs your approval to use a vault secret.",
   };
 }
+
+const missingSecretParameters = obj({
+  purpose: str({ minLength: 1, maxLength: 500 }),
+  host: str({ minLength: 1, maxLength: 253 }),
+  methods: arr(oneOf(HTTP_METHODS), { minItems: 1, maxItems: HTTP_METHODS.length }),
+  name: opt(str({ minLength: 1, maxLength: 80 })),
+  path: opt(str({ maxLength: 2048 })),
+  port: opt(int({ minimum: 1, maximum: 65535 })),
+  header: opt(str({ maxLength: 256 })),
+  template: opt(str({ maxLength: 512 })),
+});
+
+type MissingSecretArguments = {
+  readonly purpose: string;
+  readonly host: string;
+  readonly methods: readonly HttpMethod[];
+  readonly name?: string;
+  readonly path?: string;
+  readonly port?: number;
+  readonly header?: string;
+  readonly template?: string;
+};
+
+function missingSecretPolicy(args: MissingSecretArguments, botId: number) {
+  return checkPolicy({
+    botAccess: "approve",
+    bots: [botId],
+    hosts: [args.host],
+    port: args.port,
+    methods: args.methods,
+    paths: args.path === undefined ? undefined : [args.path],
+    inject: {
+      header: args.header ?? "Authorization",
+      template: args.template ?? (args.header === undefined ? "Bearer {}" : "{}"),
+    },
+  });
+}
+
+function describeMissingSecret(args: CallArguments, context?: ApprovalDescribeContext) {
+  const request = args as MissingSecretArguments;
+  const ask = {
+    summary: "Add a Vault secret",
+    reason: "Enter the secret in this card and review the policy before saving.",
+  };
+  const botId = context?.botId;
+  if (botId === undefined) return ask;
+  const checked = missingSecretPolicy(request, botId);
+  if (!checked.ok) return ask;
+  const { hosts, port, methods, paths, inject } = checked.policy;
+  return {
+    ...ask,
+    secretRequest: {
+      purpose: request.purpose,
+      botId,
+      host: hosts[0]!,
+      methods,
+      readOnly: methods.every((method) => READ_METHODS.includes(method)),
+      ...(port === undefined ? {} : { port }),
+      ...(paths === undefined ? {} : { paths }),
+      ...(request.name === undefined ? {} : { name: request.name }),
+      ...(request.header === undefined && request.template === undefined ? {} : { inject }),
+    },
+  };
+}
+
+export const vaultRequestSecretTool: ToolRegistration = {
+  name: "vault_request_secret",
+  description:
+    "Ask the owner to supply a missing API key or token in the web Vault. Give its purpose, host and methods. Never ask for the value in chat.",
+  parameters: missingSecretParameters,
+  replay: "safe",
+  approval: { kind: "self", describe: describeMissingSecret, hideArguments: true },
+  execute: async (args, api, context) => {
+    const vault = vaultOf(api.registry);
+    if (api.wake === undefined) {
+      if (vault.lock.state === "locked") {
+        return toolText(`The vault is locked: ${vault.lock.reason}`, true);
+      }
+      const { botId, ownHosts } = await api.commit(
+        async (tx) => ({
+          botId: await resolveBotId(tx, api.conversationId),
+          ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
+        }),
+        context,
+      );
+      if (botId === undefined)
+        return toolText("Only a bot or its cobot can request a secret.", true);
+      const request = args as MissingSecretArguments;
+      if (request.purpose.trim() === "") return toolText("Give a purpose for the secret.", true);
+      const checked = missingSecretPolicy(request, botId);
+      if (!checked.ok) return toolText(`Vault secret request refused: ${checked.reason}`, true);
+      const refused = refusedUrl(new URL(`https://${checked.policy.hosts[0]!}/`), ownHosts);
+      if (refused !== undefined) return toolText(`Vault secret request refused: ${refused}`, true);
+    }
+    const step = await awaitApproval(api, context);
+    switch (step.kind) {
+      case "park":
+        return step.park;
+      case "refused":
+        return step.result;
+      case "approved": {
+        const item = step.secretId === undefined ? undefined : vault.botSecret(step.secretId);
+        if (item === undefined) return toolText("No usable Vault secret was saved.", true);
+        const {
+          id,
+          name,
+          category,
+          policy: { hosts, methods, botAccess },
+        } = item;
+        return toolText(JSON.stringify({ id, name, category, hosts, methods, botAccess }));
+      }
+      default: {
+        const _: never = step;
+        throw new Error("Unknown approval step");
+      }
+    }
+  },
+};
 
 type RequestArguments = Omit<SecretCall, "intent" | "method"> & { readonly method?: string };
 
@@ -132,7 +252,7 @@ export const secretGetTool: ToolRegistration = {
   name: "secret_get",
   description:
     "Use a vault secret to send a GET or HEAD request to an allowed site. MiPi attaches the secret and returns the response. The owner may need to approve.",
-  parameters: obj({ ...requestParameters, method: opt(oneOf(READ_METHODS)) }),
+  parameters: obj({ ...requestParameters, method: opt(oneOf(["GET", "HEAD"])) }),
   replay: "safe",
   approval: { kind: "self", describe: describeRequest, hideArguments: true },
   execute: (args, api, context) => {

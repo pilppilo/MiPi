@@ -38,9 +38,10 @@ import {
   type Tx,
   type WakeReason,
 } from "./pi/durable.ts";
+import type { SecretRequest } from "../lib/vault.ts";
 import type { Context } from "./pi/context.ts";
 import { int, obj, oneOf, opt, str } from "./pi/schema.ts";
-import type { Delivery } from "./delivery.ts";
+import type { Delivery, DeliveryDestination } from "./delivery.ts";
 import { type ApprovalSummary, MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../protocol.ts";
 import type { DiagSink } from "./diag.ts";
 import type { Origins } from "./origin.ts";
@@ -63,6 +64,7 @@ export const ApprovalSignal = defineSignal({
   version: 1,
   schema: obj({
     decision: oneOf(APPROVAL_DECISIONS),
+    secretId: opt(str()),
     note: opt(str({ maxLength: MAX_APPROVAL_NOTE })),
     decidedBy: str({ minLength: 1 }),
     decidedAt: int(),
@@ -129,7 +131,7 @@ export function approvalsExtension(tools: () => ReadonlyMap<string, ToolRegistra
 
 /** Where a `self` tool is after `awaitApproval`: go ahead, stop with this result, or park (return `park`). */
 export type ApprovalStep =
-  | { readonly kind: "approved"; readonly note?: string }
+  | { readonly kind: "approved"; readonly note?: string; readonly secretId?: string }
   | {
       readonly kind: "refused";
       readonly reason: "denied" | "expired";
@@ -166,9 +168,12 @@ export async function awaitApproval(
       const state = await api.readSignal(ApprovalSignal, key, context);
       if (state?.kind !== "value") return refused(EXPIRED_TEXT);
       if (state.value.decision === "deny") return refused(deniedText(state.value.note), "denied");
-      return state.value.note === undefined
-        ? { kind: "approved" }
-        : { kind: "approved", note: state.value.note };
+      const { note, secretId } = state.value;
+      return {
+        kind: "approved",
+        ...(note === undefined ? {} : { note }),
+        ...(secretId === undefined ? {} : { secretId }),
+      };
     }
     case "expired":
       return refused(EXPIRED_TEXT);
@@ -221,6 +226,7 @@ export interface PendingApproval extends ApprovalRef {
   readonly arguments: CallArguments;
   readonly summary: string;
   readonly reason: string;
+  readonly secretRequest?: SecretRequest;
 }
 
 /** The call a tool task runs: from its assistant entry (a model's call) or its input (a nested call). */
@@ -285,6 +291,7 @@ export async function describeApproval(
 
 export type ApprovalAnswer = {
   readonly decision: ApprovalDecisionKind;
+  readonly secretId?: string;
   readonly note?: string;
   /** Who decided: the door and person, such as `web:owner`. */
   readonly decidedBy: string;
@@ -318,6 +325,7 @@ export async function resolveApproval(
     id,
     {
       decision: answer.decision,
+      ...(answer.secretId === undefined ? {} : { secretId: answer.secretId }),
       ...(note ? { note } : {}),
       decidedBy: answer.decidedBy,
       decidedAt: Math.floor(now),
@@ -471,8 +479,10 @@ export const ApprovalNotices = defineDoc<{ notified: string[] }>({
   checkpointWhen: () => false,
 });
 
-export const noticeText = (approval: Pick<PendingApproval, "summary">): string =>
-  `Approval needed: ${approval.summary}. Open MiPi on the web to approve or deny.`;
+export const noticeText = (approval: Pick<PendingApproval, "summary" | "secretRequest">): string =>
+  approval.secretRequest === undefined
+    ? `Approval needed: ${approval.summary}. Open MiPi on the web to approve or deny.`
+    : "A bot needs a Vault secret. Open MiPi on the web to enter it or deny the request. Never paste a secret in Telegram.";
 
 /**
  * Tells the owner about each of `approvals` not told yet, where they can be reached (`Delivery.tellOwner`), and forgets
@@ -485,7 +495,7 @@ export async function noticeApprovals(
   pending: readonly ApprovalRef[],
   now: number,
   context: Context,
-  shouldTell: (tx: Tx, approval: PendingApproval) => boolean | Promise<boolean>,
+  destination: (tx: Tx, approval: PendingApproval) => Promise<boolean | DeliveryDestination>,
 ): Promise<string[]> {
   return harness.commit(async (tx) => {
     const state = await tx.doc(ApprovalNotices);
@@ -495,10 +505,12 @@ export async function noticeApprovals(
     const told: string[] = [];
     for (const approval of approvals) {
       if (!live.has(approval.id) || state.notified.includes(approval.id)) continue;
-      if (!(await shouldTell(tx, approval))) continue;
+      const target = await destination(tx, approval);
+      if (target === false) continue;
       // Nobody to tell yet (no door knows where the owner is): left untold, as the cap notice is.
       const notice = { id: `approval:${approval.id}`, text: noticeText(approval) };
-      if (!(await delivery.tellOwner(tx, notice, now))) continue;
+      if (!(await delivery.tellOwner(tx, notice, now, target === true ? undefined : target)))
+        continue;
       state.notified.push(approval.id);
       told.push(approval.id);
     }
@@ -514,12 +526,12 @@ export interface ApprovalWatchOptions {
   readonly diag: DiagSink;
   /** Whether a web socket is open. Background calls notify the owner even when one is open. */
   readonly watched: () => boolean;
-  readonly origins?: Pick<Origins, "runAutomatedOnly">;
+  readonly origins?: Pick<Origins, "runAutomatedOnly" | "replyTo">;
   readonly now: () => number;
   readonly report: (error: unknown) => void;
   /** The pending approvals as the owner is shown them, each time that list changes. */
   readonly onList?: (approvals: readonly PendingApproval[]) => void;
-  readonly describeContext?: ApprovalDescribeContext;
+  readonly describeContext?: (conversationId: ConversationId) => Promise<ApprovalDescribeContext>;
 }
 
 /** One pending approval for the web: what it asks, with its arguments as bounded JSON text. */
@@ -531,6 +543,7 @@ export function approvalSummary(approval: PendingApproval): ApprovalSummary {
     tool: approval.tool,
     summary: approval.summary,
     reason: approval.reason,
+    ...(approval.secretRequest === undefined ? {} : { secretRequest: approval.secretRequest }),
     arguments:
       json.length <= MAX_APPROVAL_ARGUMENTS_CHARACTERS
         ? json
@@ -618,7 +631,7 @@ export class ApprovalWatch {
             ref,
             tools,
             context,
-            this.#options.describeContext,
+            await this.#options.describeContext?.(ref.conversationId),
           );
           if (approval === undefined || !this.#tracker.pending.some(({ id }) => id === ref.id)) {
             continue;
@@ -635,10 +648,18 @@ export class ApprovalWatch {
           this.#tracker.pending,
           now(),
           context,
-          (tx, approval) =>
-            tell ||
-            approval.background ||
-            (origins?.runAutomatedOnly(tx, approval.conversationId) ?? false),
+          async (tx, approval) => {
+            const preferred =
+              approval.secretRequest === undefined
+                ? undefined
+                : await origins?.replyTo(tx, approval.conversationId);
+            return (
+              preferred ??
+              (tell ||
+                approval.background ||
+                (await origins?.runAutomatedOnly(tx, approval.conversationId)) === true)
+            );
+          },
         );
       })
       .catch(report);

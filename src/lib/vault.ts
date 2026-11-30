@@ -13,6 +13,19 @@ export const MAX_SECRET_LENGTH = 8192;
 /** Where the value goes: a header, with `{}` standing for the value. Never the URL. */
 export type SecretInjection = { readonly header: string; readonly template: string };
 
+/** Policy hints the owner sees when a tool asks for a missing secret. */
+export interface SecretRequest {
+  readonly purpose: string;
+  readonly botId: number;
+  readonly host: string;
+  readonly port?: number;
+  readonly methods: readonly HttpMethod[];
+  readonly paths?: readonly string[];
+  readonly name?: string;
+  readonly inject?: SecretInjection;
+  readonly readOnly: boolean;
+}
+
 export type SecretPolicy = {
   readonly botAccess: BotAccess;
   /** The conversation ids of the bots that may use it (MiPi, purpose bots). Ids, never names. */
@@ -154,6 +167,11 @@ export interface NewBotSecret {
   readonly policy: unknown;
   readonly value: string;
   readonly provider?: string;
+}
+
+export interface VaultApprovalSubmission {
+  readonly action: "save_and_continue" | "save_locked";
+  readonly secret: NewBotSecret;
 }
 
 export type BotSecretPatch = Partial<NewBotSecret>;

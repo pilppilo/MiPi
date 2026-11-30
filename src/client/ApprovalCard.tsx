@@ -5,6 +5,7 @@ import {
   MAX_APPROVAL_NOTE_CHARACTERS,
 } from "../protocol.ts";
 import type { DecisionResult } from "./session/session-client.ts";
+import { MissingSecretCard } from "./MissingSecretCard.tsx";
 import { toolName } from "./names.ts";
 
 /** When a request times out, as the owner reads it: a time today, or a date and time. */
@@ -22,17 +23,30 @@ export function expiryText(expiresAt: number, now: number = Date.now()): string 
  * and Approve / Deny with an optional note. The buttons wait for the agent's answer, so a second click can't send a
  * second decision; a refusal (answered elsewhere, timed out) shows here.
  */
-export function ApprovalCard({
-  approval,
-  disabled,
-  onDecide,
-  where,
-}: {
+export function ApprovalCard({ approval, botLabel, ...props }: ApprovalCardProps) {
+  return approval.secretRequest === undefined ? (
+    <ToolApprovalCard approval={approval} {...props} />
+  ) : (
+    <MissingSecretCard
+      key={approval.id}
+      approval={approval}
+      request={approval.secretRequest}
+      botName={botLabel?.(approval.secretRequest.botId) ?? `#${approval.secretRequest.botId}`}
+      expiry={approval.expiresAt === undefined ? undefined : expiryText(approval.expiresAt)}
+      {...props}
+    />
+  );
+}
+
+interface ApprovalCardProps {
   readonly approval: ApprovalSummary;
   readonly disabled: boolean;
   readonly where?: string;
+  readonly botLabel?: (id: number) => string | undefined;
   readonly onDecide: (decision: ApprovalDecision, note: string) => Promise<DecisionResult>;
-}) {
+}
+
+function ToolApprovalCard({ approval, disabled, onDecide, where }: ApprovalCardProps) {
   const [note, setNote] = useState("");
   const [sending, setSending] = useState<ApprovalDecision>();
   const [error, setError] = useState<string>();

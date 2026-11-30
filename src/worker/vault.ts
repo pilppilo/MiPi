@@ -1,6 +1,7 @@
 import type { MipiAgent } from "../agent/agent-do.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
 import {
+  isApprovalId,
   MAX_SECRET_AUDIT_ROWS,
   PROVIDER_ID,
   SECRET_ID,
@@ -21,6 +22,7 @@ import { readBounded } from "./body.ts";
 
 const ROOT = "/api/vault";
 const ITEMS = ROOT + "/items";
+const APPROVAL_PATH = /^\/api\/vault\/approvals\/([^/]+)$/;
 const ITEM_PATH = /^\/api\/vault\/items\/([^/]+)(\/audit)?$/;
 const PROVIDER_PATH = /^\/api\/vault\/providers\/([^/]+)\/(key|test)$/;
 const PERSONAL = ROOT + "/personal";
@@ -172,6 +174,28 @@ export async function handleVault(
       }
       if (fields.length !== 0) return error("Expected an empty JSON object", 400);
       return result(await agent().vaultTestProvider(id));
+    }
+
+    const approvalId = APPROVAL_PATH.exec(url.pathname)?.[1];
+    if (approvalId !== undefined) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      if (!isApprovalId(approvalId)) return error("Invalid approval ID", 400);
+      if (input === null || typeof input !== "object" || Array.isArray(input)) {
+        return error("Invalid Vault approval submission", 400);
+      }
+      const { action, secret } = input as Record<string, unknown>;
+      const patch = secretPatch(secret);
+      if (
+        (action !== "save_and_continue" && action !== "save_locked") ||
+        patch === undefined ||
+        !newSecret(patch)
+      ) {
+        return error("Action, category, name, policy and value are required", 400);
+      }
+      return result(
+        await agent().vaultAnswerSecretRequest(approvalId, { action, secret: patch }),
+        201,
+      );
     }
 
     const patch = secretPatch(input);

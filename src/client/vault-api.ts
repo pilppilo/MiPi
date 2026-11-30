@@ -7,6 +7,7 @@ import type {
   PersonalKeyPatch,
   PersonalKeys,
   PersonalStatus,
+  VaultApprovalSubmission,
   VaultAudit,
   VaultItem,
   VaultList,
@@ -27,6 +28,7 @@ async function request<T>(
   }: {
     method?: string;
     body?:
+      | VaultApprovalSubmission
       | BotSecretPatch
       | NewPersonalItem
       | PersonalItemWrite
@@ -84,6 +86,8 @@ export const personalVaultApi = {
 };
 
 export const vaultApi = {
+  answerSecretRequest: (id: string, body: VaultApprovalSubmission) =>
+    request<VaultItem>(`/api/vault/approvals/${encodeURIComponent(id)}`, { method: "POST", body }),
   list: (signal?: AbortSignal) => request<VaultList>(ITEMS, { signal }),
   create: (body: NewBotSecret) => request<VaultItem>(ITEMS, { method: "POST", body }),
   update: (id: string, body: BotSecretPatch) =>

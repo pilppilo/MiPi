@@ -2564,6 +2564,16 @@ ul.diagnostics {
   overflow-wrap: anywhere;
 }
 
+.missing-secret-card form > fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.missing-secret-card .approval-actions {
+  flex-wrap: wrap;
+}
+
 .approval-card header {
   display: flex;
   align-items: baseline;

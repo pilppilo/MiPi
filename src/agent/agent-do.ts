@@ -89,12 +89,14 @@ import type {
   PersonalKeyPatch,
   PersonalKeys,
   SecretAuditQuery,
+  VaultApprovalSubmission,
   VaultAudit,
   VaultItem,
   VaultList,
   VaultResult,
 } from "../lib/vault.ts";
-import { readVaultRows, Vault, type VaultStatus } from "./vault.ts";
+import { readVaultRows, resolveBotId, Vault, type VaultStatus } from "./vault.ts";
+import { checkPolicy, READ_METHODS } from "./vault-policy.ts";
 import { parseDailyRunCap, Proactive } from "./proactive.ts";
 import { measureSpend, PAUSED_REPLY, parsePaused, parseSpendCap, Spend } from "./spend.ts";
 import { bindLimitRecorder } from "./limits.ts";
@@ -155,7 +157,7 @@ import {
 } from "./alarm.ts";
 import { type HeartbeatStatus, readHeartbeat } from "./heartbeat.ts";
 import { WakeSources } from "./wake-sources.ts";
-import { approvalSummary, ApprovalWatch, resolveApproval } from "./approvals.ts";
+import { approvalsIn, approvalSummary, ApprovalWatch, resolveApproval } from "./approvals.ts";
 import { DIAG_TABLE, type DiagInput, DiagLog, type DiagQuery, errorText } from "./diag.ts";
 import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/channel.ts";
 import { botApiSender } from "../doors/telegram/bot-api.ts";
@@ -796,6 +798,99 @@ export class MipiAgent extends DurableObject<Env> {
     });
   }
 
+  vaultAnswerSecretRequest(
+    id: string,
+    { action, secret }: VaultApprovalSubmission,
+  ): Promise<VaultResult<VaultItem>> {
+    return this.#withVault(async (vault) => {
+      const approvals = this.#approvals;
+      const ended = {
+        ok: false,
+        kind: "missing",
+        reason: "That approval was already answered or has ended.",
+      } as const;
+      const pending = approvals?.list.find((approval) => approval.id === id);
+      const request = pending?.secretRequest;
+      const now = Date.now();
+      if (
+        approvals === undefined ||
+        pending === undefined ||
+        request === undefined ||
+        (pending.expiresAt !== undefined && pending.expiresAt <= now) ||
+        !approvalsIn(this.#activity.value).some((ref) => ref.id === id)
+      )
+        return ended;
+
+      const archived = await this.#harness.commit(
+        (tx) => archivedRefusal(tx, pending.conversationId),
+        BACKGROUND_CONTEXT,
+      );
+      if (archived !== undefined) return { ...ended, reason: archived };
+      if (vault.lock.state === "locked")
+        return { ok: false, kind: "locked", reason: vault.lock.reason };
+
+      const locked = action === "save_locked";
+      const inputPolicy = secret.policy;
+      const checked = checkPolicy(
+        locked &&
+          typeof inputPolicy === "object" &&
+          inputPolicy !== null &&
+          !Array.isArray(inputPolicy)
+          ? { ...inputPolicy, botAccess: "none", bots: [] }
+          : inputPolicy,
+      );
+      if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
+      const { policy } = checked;
+      if (
+        !locked &&
+        (policy.botAccess === "none" ||
+          !policy.bots.includes(request.botId) ||
+          (policy.botAccess === "auto" &&
+            !policy.methods.every((method) => READ_METHODS.includes(method))))
+      ) {
+        return {
+          ok: false,
+          kind: "invalid",
+          reason:
+            "Grant access to the requesting bot and use automatic access only for GET and HEAD.",
+        };
+      }
+
+      // Arm recovery before creating the secret. The input gate serializes concurrent saves and denials.
+      await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
+      const created = await vault.saveBotSecret({ ...secret, policy });
+      if (!created.ok) return created;
+      let delivered = false;
+      try {
+        const item = vault.botSecret(created.id);
+        if (item === undefined) throw new Error("The saved metadata couldn't be read");
+        const at = Date.now();
+        if (pending.expiresAt !== undefined && pending.expiresAt <= at) return ended;
+        // Pi Durable commits on its own queue. If delivery fails, remove only the new Vault row.
+        const result = await resolveApproval(
+          this.#harness,
+          this.#activity.value,
+          id,
+          locked
+            ? {
+                decision: "deny",
+                note: "Saved locked in Vault; configure its policy in Vault before using it.",
+                decidedBy: "web",
+              }
+            : { decision: "approve", secretId: created.id, decidedBy: "web" },
+          at,
+          BACKGROUND_CONTEXT,
+        );
+        if (result.kind !== "resolved") return ended;
+        delivered = true;
+        approvals.answered(id);
+        return { ok: true, data: { item } };
+      } finally {
+        if (!delivered) vault.removeBotSecret(created.id);
+      }
+    });
+  }
+
   vaultUpdateBotSecret(id: string, patch: BotSecretPatch): Promise<VaultResult<VaultItem>> {
     return this.#withVault((vault) => vault.updateBotSecret(id, patch));
   }
@@ -1307,7 +1402,16 @@ export class MipiAgent extends DurableObject<Env> {
         harness,
         delivery: composition.connectors.delivery,
         tools: composition.extensions.tools,
-        describeContext: { secretName: (id) => composition.vault?.secretName(id) },
+        describeContext: async (conversationId) => {
+          const botId = await harness.commit(
+            (tx) => resolveBotId(tx, conversationId),
+            BACKGROUND_CONTEXT,
+          );
+          return {
+            secretName: (id) => composition.vault?.secretName(id),
+            ...(botId === undefined ? {} : { botId }),
+          };
+        },
         diag: this.#diag,
         watched: () => this.#connections().length > 0,
         origins: composition.connectors.origins,
@@ -2440,49 +2544,49 @@ export class MipiAgent extends DurableObject<Env> {
         return;
       }
       case "approval.decide": {
-        const approvals = this.#approvals;
-        const ref = approvals?.pending.find(({ id }) => id === command.approvalId);
-        if (approvals === undefined || ref === undefined) {
-          throw new Error("That approval was already answered or has ended.");
-        }
-        // Archiving aborts what a bot was doing, so this only catches the moment in between.
-        const archived = await this.#harness.commit(
-          (tx) => archivedRefusal(tx, ref.conversationId),
-          BACKGROUND_CONTEXT,
-        );
-        if (archived !== undefined) throw new Error(archived);
-        // The answer wakes the call: armed first, as before `submit()`.
-        await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
-        const result = await resolveApproval(
-          this.#harness,
-          this.#activity.value,
-          command.approvalId,
-          {
-            decision: command.decision,
-            decidedBy: "web",
-            ...(command.note === undefined ? {} : { note: command.note }),
-          },
-          Date.now(),
-          BACKGROUND_CONTEXT,
-        );
-        switch (result.kind) {
-          case "resolved":
-            approvals.answered(command.approvalId);
-            break;
-          case "already_decided":
-          case "not_found":
+        const conversationId = await this.#exclusive(async () => {
+          const approvals = this.#approvals;
+          const ref = approvals?.pending.find(({ id }) => id === command.approvalId);
+          if (approvals === undefined || ref === undefined) {
             throw new Error("That approval was already answered or has ended.");
-          default: {
-            const _: never = result;
-            throw new Error("Unknown approval result");
           }
-        }
+          if (command.decision === "approve") {
+            const ask = approvals.list.find(({ id }) => id === ref.id);
+            if (ask === undefined) throw new Error("That approval is not ready. Try again.");
+            if (ask.secretRequest !== undefined)
+              throw new Error("Enter the secret in the Vault approval card.");
+          }
+          // Archiving aborts what a bot was doing, so this only catches the moment in between.
+          const archived = await this.#harness.commit(
+            (tx) => archivedRefusal(tx, ref.conversationId),
+            BACKGROUND_CONTEXT,
+          );
+          if (archived !== undefined) throw new Error(archived);
+          // The answer wakes the call: armed first, as before `submit()`.
+          await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
+          const result = await resolveApproval(
+            this.#harness,
+            this.#activity.value,
+            command.approvalId,
+            {
+              decision: command.decision,
+              decidedBy: "web",
+              ...(command.note === undefined ? {} : { note: command.note }),
+            },
+            Date.now(),
+            BACKGROUND_CONTEXT,
+          );
+          if (result.kind !== "resolved")
+            throw new Error("That approval was already answered or has ended.");
+          approvals.answered(command.approvalId);
+          return ref.conversationId;
+        });
         this.#send(socket, {
           type: "command.result",
           command: command.type,
           requestId: command.requestId,
           ok: true,
-          conversationId: ref.conversationId,
+          conversationId,
         });
         return;
       }

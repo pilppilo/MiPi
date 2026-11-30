@@ -156,7 +156,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
       ),
     ).toEqual({ kind: "resolved" });
   };
-  return { bot, clock, composition, decide, harness, pending, save, sent, turn, vault };
+  return { bot, clock, composition, decide, faux, harness, pending, save, sent, turn, vault };
 }
 
 type Agent = Awaited<ReturnType<typeof openAgent>>;
@@ -235,6 +235,61 @@ describe("vault tools", () => {
           headers: { "x-echo": secret, "set-cookie": "private-session" },
         }),
     ));
+
+  it("can use the new ID for an immediate eligible read in the same turn", () =>
+    withAgent("missing-secret", async ({ bot, clock, faux, harness, pending, save, sent }) => {
+      const botId = await bot("Reader");
+      const conversation = (await harness.conversation(botId, ctx))!;
+      let metadata: { id: string; botAccess: string } | undefined;
+      faux.setResponses([
+        fauxAssistantMessage(
+          [
+            call("vault_request_secret", {
+              purpose: "Read projects",
+              host,
+              methods: ["GET"],
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        ({ messages }) => {
+          const result = messages.findLast((message) => message.role === "toolResult");
+          if (result?.role !== "toolResult" || result.content[0]?.type !== "text") {
+            throw new Error("Missing tool result");
+          }
+          expect(result.isError).toBe(false);
+          expect(result.content[0].text).not.toContain(secret);
+          metadata = JSON.parse(result.content[0].text) as NonNullable<typeof metadata>;
+          return fauxAssistantMessage([get(metadata.id)], { stopReason: "toolUse" });
+        },
+        fauxAssistantMessage([fauxText("Done.")]),
+      ]);
+      const submission = await conversation.submit(
+        { type: "input", content: "Read my projects", requestId: "web:missing-secret" },
+        ctx,
+      );
+      const { graph, ref } = await pending();
+      const secretId = await save(botId, { methods: ["GET"] });
+      expect(
+        await resolveApproval(
+          harness,
+          graph,
+          ref.id,
+          {
+            decision: "approve",
+            secretId,
+            decidedBy: "web",
+          },
+          clock.now,
+          ctx,
+        ),
+      ).toEqual({ kind: "resolved" });
+      expect((await submission.wait(ctx)).status).toBe("done");
+      expect(metadata).toMatchObject({ id: secretId, botAccess: "auto" });
+      expect(sent.map((request) => request.headers.get("Authorization"))).toEqual([
+        `Bearer ${secret}`,
+      ]);
+    }));
 
   it("keeps grants on bot IDs and lets a cobot use its parent's grant", () =>
     withAgent("scope", async ({ bot, composition, harness, save, sent, turn }) => {

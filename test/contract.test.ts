@@ -285,7 +285,7 @@ describe("Pi seam contract", () => {
       "applyImmutable",
       "assertValidOp",
     ]);
-    expect(runtimeNames(schema)).toEqual(["int", "map", "obj", "oneOf", "opt", "str"]);
+    expect(runtimeNames(schema)).toEqual(["arr", "int", "map", "obj", "oneOf", "opt", "str"]);
     expect(runtimeNames(ai)).toEqual(["isRetryableErrorText"]);
     expect(ai.isRetryableErrorText("429 Too Many Requests")).toBe(true);
     expect(ai.isRetryableErrorText("429 GoUsageLimitError")).toBe(false);
@@ -456,7 +456,15 @@ describe("Pi seam contract", () => {
       const faux = fauxProvider();
       faux.setResponses([
         fauxAssistantMessage(
-          [fauxToolCall("echo", { text: "hi", times: 2, mode: "plain", headers: { x: "1" } })],
+          [
+            fauxToolCall("echo", {
+              text: "hi",
+              times: 2,
+              mode: "plain",
+              headers: { x: "1" },
+              tags: ["contract"],
+            }),
+          ],
           {
             stopReason: "toolUse",
           },
@@ -491,6 +499,7 @@ describe("Pi seam contract", () => {
           times: schema.opt(schema.int({ minimum: 1, maximum: 3 })),
           mode: schema.oneOf(["plain", "loud"]),
           headers: schema.opt(schema.map(schema.str())),
+          tags: schema.arr(schema.str(), { minItems: 1 }),
         }),
         replay: "safe",
         execute: async (args: { text: string; times?: number }, api, context) => {

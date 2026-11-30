@@ -1,3 +1,4 @@
+import { HTTP_METHODS, type HttpMethod, type SecretRequest } from "./lib/vault.ts";
 import { assertValidOp, MODEL_THINKING_LEVELS, type Op } from "./agent/pi/shared.ts";
 import type {
   BlockedReason,
@@ -539,6 +540,8 @@ export type {
   PersonalStatus,
   SecretAuditQuery,
   SecretPolicy,
+  SecretRequest,
+  VaultApprovalSubmission,
   VaultAudit,
   VaultItem,
   VaultList,
@@ -588,6 +591,7 @@ export interface ApprovalSummary {
   readonly arguments: string;
   /** When it times out (milliseconds since the epoch): then it counts as denied. */
   readonly expiresAt?: number;
+  readonly secretRequest?: SecretRequest;
 }
 
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
@@ -1698,8 +1702,55 @@ export const parseDiagSnapshot = (value: unknown): DiagSnapshot => {
   return { events: value.events.map(parseDiagEvent), health: parseDiagHealth(value.health) };
 };
 
-const isApprovalId = (value: unknown): value is string =>
+export const isApprovalId = (value: unknown): value is string =>
   typeof value === "string" && value.length <= MAX_APPROVAL_ID_CHARACTERS && /^\d+$/.test(value);
+
+function parseSecretRequest(value: unknown): SecretRequest {
+  if (!isRecord(value)) throw new Error("Secret request is invalid");
+  const inject = value.inject;
+  let injection;
+  if (inject !== undefined) {
+    if (
+      !isRecord(inject) ||
+      typeof inject.header !== "string" ||
+      typeof inject.template !== "string"
+    ) {
+      throw new Error("Secret request injection is invalid");
+    }
+    injection = { header: inject.header, template: inject.template };
+  }
+  if (
+    typeof value.purpose !== "string" ||
+    typeof value.host !== "string" ||
+    !Array.isArray(value.methods) ||
+    value.methods.length === 0 ||
+    !value.methods.every((method): method is HttpMethod => HTTP_METHODS.includes(method)) ||
+    (value.paths !== undefined &&
+      (!Array.isArray(value.paths) ||
+        value.paths.length === 0 ||
+        !value.paths.every((path): path is string => typeof path === "string"))) ||
+    (value.port !== undefined &&
+      (typeof value.port !== "number" ||
+        !Number.isSafeInteger(value.port) ||
+        value.port < 1 ||
+        value.port > 65535)) ||
+    (value.name !== undefined && typeof value.name !== "string") ||
+    value.readOnly !== value.methods.every((method) => method === "GET" || method === "HEAD")
+  ) {
+    throw new Error("Secret request is invalid");
+  }
+  return {
+    purpose: value.purpose,
+    botId: requireId(value.botId, "approval.secretRequest.botId"),
+    host: value.host,
+    methods: value.methods,
+    readOnly: value.readOnly,
+    ...(value.port === undefined ? {} : { port: value.port }),
+    ...(value.paths === undefined ? {} : { paths: value.paths }),
+    ...(value.name === undefined ? {} : { name: value.name }),
+    ...(injection === undefined ? {} : { inject: injection }),
+  };
+}
 
 const parseApprovalSummary = (value: unknown): ApprovalSummary => {
   if (
@@ -1721,6 +1772,9 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
     summary: value.summary,
     reason: value.reason,
     arguments: value.arguments,
+    ...(value.secretRequest === undefined
+      ? {}
+      : { secretRequest: parseSecretRequest(value.secretRequest) }),
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
   };
 };
