@@ -1,6 +1,10 @@
 import { createModels, type MutableModels } from "@earendil-works/pi-ai/models";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 
+export { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+export type { Api, Model } from "@earendil-works/pi-ai";
+export type { Models } from "@earendil-works/pi-ai/models";
+
 /** pi-ai's built-in OpenCode Go provider. It reads `OPENCODE_API_KEY` and sends OpenCode's session header. */
 export const MODEL_PROVIDER = "opencode-go";
 

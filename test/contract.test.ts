@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { ConversationMeta } from "../src/agent/conversations.ts";
-import { parseServerEventEnvelope } from "../src/protocol.ts";
+import { parseClientCommand, parseServerEventEnvelope } from "../src/protocol.ts";
 import { CORE_PREAMBLE } from "../src/agent/harness.ts";
 import { PROFILES } from "./mipi.ts";
 import * as ai from "../src/agent/pi/ai.ts";
@@ -25,6 +25,17 @@ import * as context from "../src/agent/pi/context.ts";
 import * as durable from "../src/agent/pi/durable.ts";
 import * as schema from "../src/agent/pi/schema.ts";
 import * as shared from "../src/agent/pi/shared.ts";
+import {
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+  goModels,
+} from "../src/agent/pi/models.ts";
+import {
+  compactionDefaults,
+  compactionSettings,
+  conversationCompaction,
+  DEFAULT_COMPACTION_POLICY,
+} from "../src/agent/pi/compaction.ts";
 import { openDurableObjectSqliteStorage } from "../src/agent/pi/sqlite.ts";
 import {
   BUILT_IN_TASKS,
@@ -63,6 +74,7 @@ describe("Pi seam contract", () => {
   it("exports exactly the names MiPi uses, all defined", () => {
     // Adding a name to a seam file means adding it here too, on purpose.
     expect(runtimeNames(durable)).toEqual([
+      "AgentDoc",
       "AssistantEntry",
       "ConversationIdle",
       "GenerationTask",
@@ -89,6 +101,7 @@ describe("Pi seam contract", () => {
       "BACKGROUND_CONTEXT",
       "CompactionEntry",
       "ConversationTranscript",
+      "MODEL_THINKING_LEVELS",
       "ResetEntry",
       "ToolResultEntry",
       "applyImmutable",
@@ -100,6 +113,43 @@ describe("Pi seam contract", () => {
     expect(ai.isRetryableErrorText("429 GoUsageLimitError")).toBe(false);
     expect(runtimeNames(context)).toEqual(["BACKGROUND_CONTEXT"]);
     expect(shared.BACKGROUND_CONTEXT).toBe(context.BACKGROUND_CONTEXT);
+  });
+
+  it("reads model effort and compaction through the Pi seam", () => {
+    const model = goModels()[0]!;
+    const off = { ...model, reasoning: false };
+    const effort: shared.ModelThinkingLevel = "max";
+    expect(shared.MODEL_THINKING_LEVELS).toContain(effort);
+    expect(getSupportedThinkingLevels(off)).toEqual(["off"]);
+    expect(clampThinkingLevel(off, effort)).toBe("off");
+    expect(getSupportedThinkingLevels(model)).toContain(clampThinkingLevel(model, effort));
+
+    const reference: shared.ModelRef = { provider: model.provider, modelId: model.id };
+    const policy: shared.CompactionPolicy = { ...DEFAULT_COMPACTION_POLICY, reserveTokens: 8_000 };
+    const settings: durable.CompactionSettings = compactionSettings([model], policy);
+    expect(compactionDefaults(settings, reference)).toEqual(policy);
+    expect(conversationCompaction({ reserveTokens: 4_000 }, reference)).toEqual({
+      reserveTokens: 4_000,
+      modelOverrides: { [model.provider + "/" + model.id]: { reserveTokens: 4_000 } },
+    });
+  });
+
+  it("validates model configuration at the command boundary", () => {
+    const configure = { type: "conversation.configure", requestId: "configure", conversationId: 2 };
+    expect(parseClientCommand(JSON.stringify({ ...configure, model: "legacy" }))).toMatchObject({
+      model: "legacy",
+    });
+    for (const patch of [
+      { model: { provider: "go" } },
+      { thinkingLevel: "extra" },
+      { compaction: { keepRecentTokens: -1 } },
+      { compaction: { modelOverrides: {} } },
+    ]) {
+      expect(() => parseClientCommand(JSON.stringify({ ...configure, ...patch }))).toThrow();
+    }
+    expect(
+      parseClientCommand(JSON.stringify({ ...configure, thinkingLevel: null, compaction: null })),
+    ).toMatchObject({ thinkingLevel: null, compaction: null });
   });
 
   it("runs a tool-using turn through the seam on Durable Object SQLite", async () => {
@@ -678,6 +728,7 @@ describe("Pi seam contract", () => {
         "activity",
         "approvals",
         "diagnostics",
+        "models.configure",
         "usage",
         "vault",
       ]);

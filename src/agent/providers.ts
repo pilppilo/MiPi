@@ -11,7 +11,7 @@
  * Core code: it names no provider. A provider's URLs, key names and response shapes live in its optional extension.
  */
 import type { ProviderUsage } from "../protocol.ts";
-import type { ReadEnv } from "./pi/models.ts";
+import type { Api, Model, ReadEnv } from "./pi/models.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -32,7 +32,7 @@ export interface ModelListSource {
   /** How a failure names it. */
   readonly label: string;
   /** The models pi-ai knows for it (compat flags, prices): only these can be picked safely. */
-  catalog(): readonly { readonly id: string; readonly name: string }[];
+  catalog(): readonly Model<Api>[];
   /** The ids it serves now. Throws with a short reason when the list can't be read. */
   liveIds(fetcher: FetchLike): Promise<string[]>;
 }

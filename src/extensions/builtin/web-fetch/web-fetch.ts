@@ -142,6 +142,7 @@ export async function fetchPage(address: string, options: WebFetchOptions): Prom
 export function createWebFetchTool(options: WebFetchOptions): ToolRegistration {
   return {
     ...webFetchDefinition,
+    label: "Web pages",
     // A GET changes nothing, so a rerun after a restart fetches again.
     replay: "safe",
     execute: async (args, api, context) => {

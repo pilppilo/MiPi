@@ -238,6 +238,7 @@ function reduceServerEvent(state: SessionState, event: ReceivedServerEvent): Ses
       });
       return changed ? { ...state, conversations } : state;
     }
+    case "options.updated":
     case "approvals.list":
       return state;
     case "session.activity":

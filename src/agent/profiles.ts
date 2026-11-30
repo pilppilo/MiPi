@@ -17,6 +17,7 @@ export type ProfileName = (typeof PROFILE_NAMES)[number];
 export interface ProfileEntry {
   /** One line for pickers. */
   readonly description: string;
+  readonly label?: string;
   /** Tool names, in the order they are offered. */
   readonly tools: readonly string[];
   /**
@@ -77,6 +78,10 @@ export class Profiles {
         }
       }
     }
+  }
+
+  label(profile: ProfileName): string | undefined {
+    return this.#table[profile].label;
   }
 
   description(profile: ProfileName): string {

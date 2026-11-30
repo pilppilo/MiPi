@@ -19,7 +19,7 @@ import {
   type InboxState,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withSpikeToken } from "./spike.ts";
 import { Bots, ConversationMeta } from "../src/agent/conversations.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
@@ -27,13 +27,19 @@ import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
 import { MEMORY_IDLE_MS } from "../src/extensions/builtin/memory/memory-pass.ts";
 import worker from "../src/worker/index.ts";
 import {
+  type CommandResult,
   type ConversationSummary,
+  type ModelOptions,
+  type ServerEvent,
+  parseServerEventEnvelope,
   MAX_CLIENT_FRAME_CHARACTERS,
   queuedInputs,
 } from "../src/protocol.ts";
 import { DeliverScheduledInstruction } from "../src/extensions/builtin/reminders/schedule-task.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { approvalsIn } from "../src/agent/approvals.ts";
+import { clampThinkingLevel, goModels, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
+import { GO_MODELS_URL } from "../src/extensions/optional/opencode-go/models.ts";
 
 /**
  * Opens a socket on a session's object directly. The Worker routes only the owner's id (tested on its own), and each
@@ -475,6 +481,208 @@ describe("chat application", () => {
       error: { message: expect.stringContaining("not a profile") },
     });
     socket.close(1000, "test complete");
+  });
+
+  it("publishes and persists model defaults and configures a bot through the session protocol", async () => {
+    const sessionId = "model-settings";
+    const catalog = goModels();
+    const initial = { provider: MODEL_PROVIDER, modelId: env.MIPI_MODEL! };
+    const selected = catalog.find(({ id }) => id !== initial.modelId)!;
+    const alternate = { provider: selected.provider, modelId: selected.id };
+    const fallbackEffort = clampThinkingLevel(selected, "max");
+    const defaults = { enabled: false, reserveTokens: 8_000 };
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      input === GO_MODELS_URL
+        ? Promise.resolve(
+            Response.json({ data: [{ id: initial.modelId }, { id: alternate.modelId }] }),
+          )
+        : fetcher(input, init),
+    );
+    const sockets: WebSocket[] = [];
+    const open = async (clientId: string) => {
+      const response = await openSession(sessionSocketUrl(sessionId, "Alice", clientId));
+      const socket = response.webSocket!;
+      sockets.push(socket);
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const main = (
+        await messages.nextMatching<{ type: string; conversationId: number }>(
+          ({ type }) => type === "conversation.view",
+        )
+      ).conversationId;
+      const run = async (command: Record<string, unknown>) => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ ...command, requestId }));
+        const frame = await messages.nextMatching<
+          CommandResult | Extract<ServerEvent, { type: "error" }>
+        >(
+          (message) =>
+            message.type === "error" ||
+            (message.type === "command.result" && message.requestId === requestId),
+        );
+        const result = parseServerEventEnvelope(JSON.stringify(frame));
+        if (result.type === "command.result" && result.ok) return result;
+        throw new Error("Command failed: " + JSON.stringify(result));
+      };
+      return { socket, messages, main, run };
+    };
+    try {
+      const first = await open("model-settings-1");
+      const second = await open("model-settings-2");
+      const initialOptions = (await first.run({ type: "options.list" })).options;
+      expect(initialOptions).toMatchObject({
+        defaultModel: initial,
+        defaultThinkingLevel: clampThinkingLevel(
+          catalog.find(({ id }) => id === initial.modelId)!,
+          "low",
+        ),
+        providers: [{ id: MODEL_PROVIDER, name: "OpenCode Go" }],
+        profiles: expect.arrayContaining([
+          { id: "empty", label: "Just chat", name: expect.any(String) },
+        ]),
+        tools: expect.arrayContaining([
+          { id: "web_fetch", label: "Web pages", name: expect.any(String) },
+        ]),
+        models: expect.arrayContaining([
+          expect.objectContaining({
+            provider: alternate.provider,
+            id: alternate.modelId,
+            api: selected.api,
+            contextWindow: selected.contextWindow,
+            maxTokens: selected.maxTokens,
+            reasoning: selected.reasoning,
+            input: selected.input,
+            supportedThinkingLevels: expect.arrayContaining([fallbackEffort]),
+            source: "builtin",
+          }),
+        ]),
+      });
+      const updated = await first.run({
+        type: "settings.update",
+        defaultModel: alternate,
+        defaultThinkingLevel: "max",
+        compaction: defaults,
+      });
+      expect(updated.options).toMatchObject({
+        defaultModel: alternate,
+        defaultThinkingLevel: fallbackEffort,
+        compaction: defaults,
+      });
+      const broadcast = await second.messages.nextMatching<
+        Extract<ServerEvent, { type: "options.updated" }>
+      >(({ type }) => type === "options.updated");
+      expect(broadcast.options).toEqual(updated.options);
+      expect(first.messages.views.get(first.main)?.docs["pi.agent"]).toMatchObject({
+        model: initial,
+      });
+
+      const bot = (
+        await first.run({
+          type: "bot.create",
+          name: "Model settings bot",
+          purpose: "Test model settings.",
+          profile: "default",
+        })
+      ).conversationId!;
+      await first.run({ type: "conversation.open", conversationId: bot });
+      expect(first.messages.views.get(bot)?.docs["pi.agent"]).toMatchObject({
+        model: alternate,
+        thinkingLevel: fallbackEffort,
+      });
+      const effort = clampThinkingLevel(
+        catalog.find(({ id }) => id === initial.modelId)!,
+        "off",
+      );
+      await first.run({
+        type: "conversation.configure",
+        conversationId: bot,
+        model: initial,
+        thinkingLevel: "off",
+        compaction: { enabled: true, reserveTokens: 2_000 },
+        profile: "empty",
+      });
+      const changed = await first.messages.untilView(
+        bot,
+        ({ docs }) =>
+          (docs["pi.agent"] as { model?: { modelId?: string } })?.model?.modelId ===
+          initial.modelId,
+      );
+      expect(changed.docs["pi.agent"]).toMatchObject({
+        model: initial,
+        thinkingLevel: effort,
+        tools: [],
+      });
+      expect(changed.docs["pi.agent"]).toHaveProperty("compaction", {
+        enabled: true,
+        reserveTokens: 2_000,
+        modelOverrides: {
+          [initial.provider + "/" + initial.modelId]: { reserveTokens: 2_000 },
+        },
+      });
+      const cobot = (await first.run({ type: "cobot.create", bot, name: "Side chat" }))
+        .conversationId!;
+      await first.run({
+        type: "conversation.configure",
+        conversationId: cobot,
+        profile: "default",
+      });
+      await first.run({ type: "conversation.configure", conversationId: cobot, profile: null });
+      await first.run({ type: "conversation.open", conversationId: cobot });
+      expect(first.messages.views.get(cobot)?.docs["pi.agent"]).toMatchObject({ tools: [] });
+      await first.run({ type: "conversation.open", conversationId: bot });
+      await first.run({
+        type: "conversation.configure",
+        conversationId: bot,
+        model: null,
+        thinkingLevel: null,
+        profile: null,
+      });
+      const cleared = await first.messages.untilView(
+        bot,
+        ({ docs }) =>
+          (docs["pi.agent"] as { model?: { modelId?: string } })?.model?.modelId ===
+          alternate.modelId,
+      );
+      expect(cleared.docs["pi.agent"]).toMatchObject({
+        model: alternate,
+        thinkingLevel: fallbackEffort,
+      });
+      expect(cleared.docs["pi.agent"]).toHaveProperty("compaction", {
+        enabled: true,
+        reserveTokens: 2_000,
+        modelOverrides: {
+          [alternate.provider + "/" + alternate.modelId]: { reserveTokens: 2_000 },
+        },
+      });
+      await first.run({ type: "conversation.configure", conversationId: bot, compaction: null });
+      await first.run({ type: "conversation.open", conversationId: bot });
+      expect(first.messages.views.get(bot)?.docs["pi.agent"]).not.toHaveProperty("compaction");
+
+      // Maintenance closes the harness and reopens it from Durable Object SQLite.
+      await runInDurableObject(env.AGENT.getByName(sessionId), async (instance) => {
+        await instance.exportBegin();
+        await instance.exportEnd();
+      });
+      const restarted = await open("model-settings-restarted");
+      const options = (await restarted.run({ type: "options.list" })).options as ModelOptions;
+      expect(options).toEqual(updated.options);
+      const reset = await restarted.run({
+        type: "settings.update",
+        defaultModel: null,
+        defaultThinkingLevel: null,
+        compaction: null,
+      });
+      expect(reset.options).toMatchObject({
+        defaultModel: initial,
+        compaction:
+          initialOptions && "compaction" in initialOptions ? initialOptions.compaction : undefined,
+      });
+    } finally {
+      for (const socket of sockets)
+        if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
   });
 
   it("acknowledges and deduplicates retried bot creation", async () => {
@@ -1193,7 +1401,14 @@ describe("chat application", () => {
         conversations: [{ id: expect.any(Number), kind: "main", name: "MiPi", profile: "main" }],
         activity: { tasks: {} },
         // What the agent can do beyond chat (COD-246).
-        capabilities: ["activity", "approvals", "diagnostics", "usage", "vault"],
+        capabilities: [
+          "activity",
+          "approvals",
+          "diagnostics",
+          "models.configure",
+          "usage",
+          "vault",
+        ],
       },
     });
     const main = session.session.conversations[0]!.id;

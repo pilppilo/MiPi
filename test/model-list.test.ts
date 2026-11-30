@@ -1,7 +1,7 @@
 import type { DiagInput } from "../src/agent/diag.ts";
 import { describe, expect, it } from "vitest";
 import { ModelList, pickableModels } from "../src/agent/model-list.ts";
-import { DEFAULT_MODEL_ID } from "../src/agent/pi/models.ts";
+import { DEFAULT_MODEL_ID, goModels } from "../src/agent/pi/models.ts";
 import type { ModelListSource } from "../src/agent/providers.ts";
 import {
   fetchLiveGoModelIds,
@@ -60,9 +60,9 @@ describe("model list", () => {
         return [DEFAULT_MODEL_ID];
       }),
     ]);
-    await expect(list.require(DEFAULT_MODEL_ID)).resolves.toEqual({
+    await expect(list.require(DEFAULT_MODEL_ID)).resolves.toMatchObject({
       provider: "opencode-go",
-      modelId: DEFAULT_MODEL_ID,
+      id: DEFAULT_MODEL_ID,
     });
     await expect(list.require("gpt-oss-imaginary")).rejects.toThrow("is not available");
     expect(loads).toBe(1);
@@ -100,12 +100,19 @@ describe("model list", () => {
     const other: ModelListSource = {
       provider: "other",
       label: "Other",
-      catalog: () => [{ id: "o-1", name: "Other One" }],
+      catalog: () => [{ ...goModels()[0]!, provider: "other", id: "o-1", name: "Other One" }],
       liveIds: async () => ["o-1"],
     };
     const list = new ModelList([goWith(async () => [DEFAULT_MODEL_ID]), other]);
     expect((await list.models()).map(({ id }) => id)).toEqual([DEFAULT_MODEL_ID, "o-1"]);
-    await expect(list.require("o-1")).resolves.toEqual({ provider: "other", modelId: "o-1" });
+    await expect(list.require("o-1")).resolves.toMatchObject({ provider: "other", id: "o-1" });
+    await expect(list.require({ provider: "other", modelId: "o-1" })).resolves.toMatchObject({
+      provider: "other",
+      id: "o-1",
+    });
+    await expect(list.require({ provider: "opencode-go", modelId: "o-1" })).rejects.toThrow(
+      "opencode-go/o-1 is not available",
+    );
   });
 
   it("with no source, lists nothing and refuses clearly", async () => {

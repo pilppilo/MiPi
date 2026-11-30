@@ -33,7 +33,7 @@ export function goModelListSource(readEnv: ReadEnv): ModelListSource {
   return {
     provider: MODEL_PROVIDER,
     label: "OpenCode Go",
-    catalog: () => goModels().map((model) => ({ id: model.id, name: model.name })),
+    catalog: goModels,
     liveIds: (fetcher) => fetchLiveGoModelIds(readEnv("OPENCODE_API_KEY"), fetcher),
   };
 }

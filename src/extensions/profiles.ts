@@ -11,12 +11,14 @@ const VAULT = ["vault_list", "secret_get", "secret_request"] as const;
 
 export const PROFILE_TABLE: ProfileTable = {
   default: {
+    label: "Everyday",
     description: "Everyday tools: scheduling, history search, memory, web pages and vault access",
     tools: [...EVERYDAY, ...VAULT],
     // A purpose bot on default manages its own cobots (COD-233); its cobots and plain chats don't get these.
     botTools: ["list_cobots", "archive_cobot"],
   },
   empty: {
+    label: "Just chat",
     description: "Plain chat, no tools",
     tools: [],
   },

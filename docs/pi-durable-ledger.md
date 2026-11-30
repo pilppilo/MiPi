@@ -48,7 +48,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** workaround
 - **Since:** 0.1.0-alpha.1
 - **Upstream:** Pi Durable's default `reserveTokens` (16,384) gives a summary budget of 13,107 tokens. A long-lived conversation's summary grows past it, and then compaction fails on every run.
-- **MiPi:** `summaryReserve` sets a per-model reserve of up to 32,768 tokens (adapted from Pi Pocket).
+- **MiPi:** `summaryReserve` sets a per-model reserve of up to 32,768 tokens (adapted from Pi Pocket). An explicit global reserve replaces those automatic reserves. Pi Durable resolves a harness model override before generic conversation fields, so an explicit conversation reserve is also set for its active model. Changing models moves that override to the new model.
 - **Remove when:** Pi Durable's default reserve scales with the model's output limit, or a failed summary no longer blocks later compactions.
 
 ### L5 · Compaction resets the prompt cache

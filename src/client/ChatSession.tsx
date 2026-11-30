@@ -1527,7 +1527,10 @@ function ConversationDetails({
 }) {
   const agent = conversation.agent;
   const totals = usageTotals(conversation.usage);
-  const modelId = agent?.model?.modelId ?? options?.defaultModel;
+  const defaultModel = options?.defaultModel;
+  const modelId =
+    agent?.model?.modelId ??
+    (typeof defaultModel === "string" ? defaultModel : defaultModel?.modelId);
   const shownProfile = profile ?? (fixedProfile ? "main" : "default");
   const summary = profileSummary(shownProfile, options);
   // What the bot can use right now, by plain name (`names.ts`); the ids stay in each chip's title.
