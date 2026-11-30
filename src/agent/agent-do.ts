@@ -148,6 +148,7 @@ import {
 } from "../protocol.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import type { TelegramInbound } from "../doors/telegram/update.ts";
+import { RedirectRefused } from "../lib/fetch-no-redirect.ts";
 import type { TelegramAdmission } from "../worker/telegram.ts";
 import {
   AlarmScheduler,
@@ -769,7 +770,9 @@ export class MipiAgent extends DurableObject<Env> {
             ? "The provider has no model-list endpoint"
             : `The provider answered HTTP ${status}`,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof RedirectRefused)
+        return { ok: false, kind: "unavailable", reason: "The provider answered with a redirect" };
       return { ok: false, kind: "unavailable", reason: "Could not reach the provider" };
     }
   }

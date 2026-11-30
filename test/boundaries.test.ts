@@ -4,6 +4,7 @@ import {
   boundaryProblems,
   extensionOf,
   importSpecifiers,
+  redirectErrorProblems,
   runtimeSpecifiers,
   sessionCoreProblems,
   standaloneProblems,
@@ -144,5 +145,25 @@ describe("the session core boundary", () => {
       "../usePiSession.ts",
     ]);
     expect(problems[3]!.reason).toContain("src/client/platform/web.ts");
+  });
+});
+
+describe("Worker fetch redirects (MIPI-92)", () => {
+  it('refuses redirect "error" in Worker-side folders, and allows it in the browser client and comments', () => {
+    const files = [
+      { path: "src/agent/a.ts", text: 'fetch(u, { redirect: "error" });' },
+      { path: "src/extensions/optional/x/b.ts", text: "fetch(u, { redirect:'error' });" },
+      { path: "src/worker/c.ts", text: "fetch(u, { redirect : `error` });" },
+      {
+        path: "src/doors/d.ts",
+        text: '// was redirect: "error"\nfetch(u, { redirect: "manual" });',
+      },
+      { path: "src/client/vault-api.ts", text: 'fetch(u, { redirect: "error" });' },
+    ];
+    expect(redirectErrorProblems(files).map((problem) => problem.file)).toEqual([
+      "src/agent/a.ts",
+      "src/extensions/optional/x/b.ts",
+      "src/worker/c.ts",
+    ]);
   });
 });

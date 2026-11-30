@@ -4,6 +4,7 @@
  */
 import type { FetchLike, ModelListSource } from "../../../agent/providers.ts";
 import { goModels, MODEL_PROVIDER, type ReadEnv } from "../../../agent/pi/models.ts";
+import { fetchNoRedirect } from "../../../lib/fetch-no-redirect.ts";
 
 /** OpenCode Go's model list (OpenAI-shaped: `{ data: [{ id }] }`). */
 export const GO_MODELS_URL = "https://opencode.ai/inference/go/v1/models";
@@ -13,11 +14,15 @@ export async function fetchLiveGoModelIds(
   apiKey: string | undefined,
   fetcher: FetchLike = fetch,
 ): Promise<string[]> {
-  const response = await fetcher(GO_MODELS_URL, {
-    headers: apiKey === undefined ? {} : { Authorization: `Bearer ${apiKey}` },
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000),
-  });
+  // The key goes to this host only: a redirect is refused, never followed.
+  const response = await fetchNoRedirect(
+    GO_MODELS_URL,
+    {
+      headers: apiKey === undefined ? {} : { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(10_000),
+    },
+    fetcher,
+  );
   if (!response.ok) throw new Error(`OpenCode Go's model list answered ${response.status}`);
   const body = (await response.json()) as { data?: unknown };
   if (!Array.isArray(body.data))

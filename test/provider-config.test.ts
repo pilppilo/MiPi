@@ -41,6 +41,7 @@ import {
 } from "../src/protocol.ts";
 import { goModelListSource } from "../src/extensions/optional/opencode-go/models.ts";
 import { goUsageSource } from "../src/extensions/optional/opencode-go/usage.ts";
+import { RedirectRefused } from "../src/lib/fetch-no-redirect.ts";
 
 const gateway: Extract<ProviderSetting, { kind: "custom" }> = {
   kind: "custom",
@@ -390,11 +391,21 @@ describe("provider settings: hot reload into the model registry", () => {
       async (url, init) => {
         expect(String(url)).toBe("https://opencode.ai/inference/go/v1/models");
         expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${value}`);
-        expect(init?.redirect).toBe("error");
+        // Workers refuse "error" (MIPI-92); a redirect is refused by hand.
+        expect(init?.redirect).toBe("manual");
         return new Response(value, { status: 401, headers: { "X-Provider-Error": value } });
       },
     );
     expect(status).toBe(401);
+    await expect(
+      testProviderConnection(
+        models,
+        MODEL_PROVIDER,
+        undefined,
+        async () =>
+          new Response(null, { status: 302, headers: { Location: "https://evil.example/" } }),
+      ),
+    ).rejects.toThrow(RedirectRefused);
     key = undefined;
     expect(await models.getAuth(MODEL_PROVIDER)).toMatchObject({
       auth: { apiKey: "binding-credential" },

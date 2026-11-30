@@ -29,6 +29,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
+import { fetchNoRedirect } from "../../lib/fetch-no-redirect.ts";
 
 export { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 export type { Api, Model } from "@earendil-works/pi-ai";
@@ -263,11 +264,12 @@ export async function testProviderConnection(
   ) {
     headers.set("Authorization", `Bearer ${auth.apiKey}`);
   }
-  const response = await fetcher(url, {
-    headers,
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000),
-  });
+  // The key goes to this host only: a redirect is refused (`RedirectRefused`), never followed.
+  const response = await fetchNoRedirect(
+    url,
+    { headers, signal: AbortSignal.timeout(10_000) },
+    fetcher,
+  );
   await response.body?.cancel().catch(() => undefined);
   return response.status;
 }

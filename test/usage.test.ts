@@ -167,7 +167,25 @@ describe("OpenCode Go's usage", () => {
       inits.push(init);
       return new Response(JSON.stringify(goBody()));
     }, "vault-key");
-    expect(inits[0]?.redirect).toBe("error");
+    // Workers refuse "error" (MIPI-92): "manual", and a redirect is refused unread.
+    expect(inits[0]?.redirect).toBe("manual");
+    let cancelled = false;
+    const redirect = async () =>
+      new Response(
+        new ReadableStream({
+          cancel: () => {
+            cancelled = true;
+          },
+        }),
+        { status: 307, headers: { Location: "https://evil.example/vault-key" } },
+      );
+    expect(await goUsageSource(env({})).read(redirect, "vault-key")).toEqual({
+      provider: "opencode-go",
+      label: "OpenCode Go",
+      status: "unavailable",
+      reason: "it answered with a redirect",
+    });
+    expect(cancelled).toBe(true);
   });
 
   it("says, in its own words, when the answer isn't usage", async () => {

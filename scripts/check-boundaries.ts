@@ -1,7 +1,8 @@
 /**
  * Fails when one extension imports another, when the web session core (`src/client/session/`) imports React,
  * PartySocket or the rest of the client, or when a script a workflow runs without `pnpm install` loads anything
- * outside `scripts/` (`scripts/boundaries.ts`). Part of `pnpm check`.
+ * outside `scripts/`, or when Worker-side code asks fetch for `redirect: "error"` (`scripts/boundaries.ts`). Part of
+ * `pnpm check`.
  *
  *   node scripts/check-boundaries.ts
  */
@@ -9,6 +10,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import {
   boundaryProblems,
+  redirectErrorProblems,
   sessionCoreProblems,
   type SourceFile,
   standaloneProblems,
@@ -76,3 +78,19 @@ if (standalone.length > 0) {
 console.log(
   `Standalone scripts load only node: modules and scripts/ (${STANDALONE_SCRIPTS.join(", ")}).`,
 );
+
+const workerFiles: SourceFile[] = ["agent", "doors", "extensions", "worker"]
+  .flatMap((dir) => sourceFiles(join("src", dir)))
+  .map((path) => ({
+    path: relative(".", path).split(sep).join("/"),
+    text: readFileSync(path, "utf8"),
+  }));
+const redirectProblems = redirectErrorProblems(workerFiles);
+for (const { file, specifier, reason } of redirectProblems) {
+  console.error(`${file}: "${specifier}": ${reason}`);
+}
+if (redirectProblems.length > 0) {
+  console.error(`${redirectProblems.length} Worker fetch redirect problem(s).`);
+  process.exit(1);
+}
+console.log(`No Worker code asks fetch for redirect "error" (${workerFiles.length} files).`);
