@@ -627,3 +627,120 @@ describe("approval decisions", () => {
     expect(transport.sent).toEqual([]);
   });
 });
+
+describe("models and providers settings (COD-273)", () => {
+  const result = (requestId: unknown, command: string, ok = true) =>
+    ok
+      ? { type: "command.result", command, requestId, ok: true }
+      : {
+          type: "command.result",
+          command,
+          requestId,
+          ok: false,
+          error: { code: "invalid_command", message: "The default model can't be removed" },
+        };
+
+  it("sends each settings command and gives its result back to the form, not the error line", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(["models.configure"]));
+    transport.clear();
+
+    const ref = { provider: "gateway", modelId: "big/model" };
+    const calls = [
+      client.updateSettings({ defaultModel: ref, defaultThinkingLevel: "high" }),
+      client.saveProvider({ kind: "builtin", id: "anthropic", enabled: true }),
+      client.deleteProvider("gateway"),
+      client.saveModel({
+        kind: "override",
+        provider: "opencode-go",
+        modelId: "kimi",
+        maxTokens: 4_000,
+      }),
+      client.deleteModel("gateway", "big/model"),
+    ];
+    expect(transport.sent).toEqual([
+      {
+        type: "settings.update",
+        requestId: "id-2",
+        defaultModel: ref,
+        defaultThinkingLevel: "high",
+      },
+      {
+        type: "provider.save",
+        requestId: "id-3",
+        provider: { kind: "builtin", id: "anthropic", enabled: true },
+      },
+      { type: "provider.delete", requestId: "id-4", providerId: "gateway" },
+      {
+        type: "model.save",
+        requestId: "id-5",
+        model: { kind: "override", provider: "opencode-go", modelId: "kimi", maxTokens: 4_000 },
+      },
+      { type: "model.delete", requestId: "id-6", provider: "gateway", modelId: "big/model" },
+    ]);
+    // Nothing secret on the socket: no command carries a key field.
+    expect(JSON.stringify(transport.sent)).not.toMatch(/apiKey|secret|password/i);
+
+    transport.sent.forEach((command, index) =>
+      transport.receive(result(command.requestId, String(command.type), index !== 2)),
+    );
+    await expect(Promise.all(calls)).resolves.toEqual([
+      { ok: true },
+      { ok: true },
+      { ok: false, message: "The default model can't be removed" },
+      { ok: true },
+      { ok: true },
+    ]);
+    expect(client.getState().session.error).toBeUndefined();
+  });
+
+  it("refuses the settings commands on an agent without models.configure, and settles them on a close", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot([]));
+    transport.clear();
+    await expect(client.updateSettings({ compaction: null })).resolves.toEqual({
+      ok: false,
+      message: "This agent can't change models and providers.",
+    });
+    expect(transport.sent).toEqual([]);
+
+    transport.receive(snapshot(["models.configure"]));
+    const pending = client.deleteProvider("gateway");
+    transport.drop();
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      message: "The connection closed before the agent answered.",
+    });
+  });
+
+  it("configures a conversation's model, effort and compaction, keeping a refusal on the error line too", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot([]));
+    transport.clear();
+    const change = client.configureConversation(1, {
+      model: { provider: "gateway", modelId: "big/model" },
+      thinkingLevel: "low",
+      compaction: { enabled: false },
+    });
+    expect(transport.sent).toEqual([
+      {
+        type: "conversation.configure",
+        requestId: "id-2",
+        conversationId: 1,
+        model: { provider: "gateway", modelId: "big/model" },
+        thinkingLevel: "low",
+        compaction: { enabled: false },
+      },
+    ]);
+    transport.receive(result("id-2", "conversation.configure", false));
+    await expect(change).resolves.toMatchObject({ ok: false });
+    expect(client.getState().session.error).toBe("The default model can't be removed");
+
+    // Null goes back to the agent's defaults.
+    void client.configureConversation(1, { model: null, thinkingLevel: null });
+    expect(transport.sent.at(-1)).toMatchObject({ model: null, thinkingLevel: null });
+  });
+});

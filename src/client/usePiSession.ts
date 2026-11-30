@@ -9,7 +9,10 @@ import type {
   ApprovalSummary,
   ConnectionStatus,
   ConversationSummary,
+  ModelDefaultsPatch,
+  ModelSetting,
   Options,
+  ProviderSetting,
   TaskGraph,
   UsageReadout,
 } from "../protocol.ts";
@@ -17,7 +20,12 @@ import { webPlatform } from "./platform/web.ts";
 import { connectWebTransport } from "./platform/web-transport.ts";
 import type { DiagState } from "./session/diag-buffer.ts";
 import type { Platform } from "./session/platform.ts";
-import { type DecisionResult, SessionClient } from "./session/session-client.ts";
+import {
+  type ConversationChange,
+  type DecisionResult,
+  type MutationResult,
+  SessionClient,
+} from "./session/session-client.ts";
 import type { ConversationSnapshot, TranscriptGap } from "./session/session-state.ts";
 import type { ConnectTransport } from "./session/transport.ts";
 
@@ -52,11 +60,17 @@ export interface PiSession {
   subscribeDiag(query?: { readonly limit?: number; readonly after?: number }): void;
   /** Stops the live tail. */
   unsubscribeDiag(): void;
-  /** Switches a conversation's model or tool profile from its next request. */
+  /** Switches a conversation's model, thinking effort, compaction or tool profile from its next request. */
   configureConversation(
     conversationId: number,
-    change: { readonly model?: string; readonly profile?: string },
-  ): void;
+    change: ConversationChange,
+  ): Promise<MutationResult>;
+  /** Settings → Models & Providers (COD-273), behind `models.configure`. Each resolves with the agent's answer. */
+  updateSettings(patch: ModelDefaultsPatch): Promise<MutationResult>;
+  saveProvider(provider: ProviderSetting): Promise<MutationResult>;
+  deleteProvider(providerId: string): Promise<MutationResult>;
+  saveModel(model: ModelSetting): Promise<MutationResult>;
+  deleteModel(provider: string, modelId: string): Promise<MutationResult>;
   openConversation(conversationId: number): void;
   /** Makes a purpose bot and opens it. Resolves with whether the agent accepted it (a name may be taken). */
   createBot(bot: {
@@ -127,6 +141,11 @@ export function usePiSession(
     subscribeDiag: client.subscribeDiag,
     unsubscribeDiag: client.unsubscribeDiag,
     configureConversation: client.configureConversation,
+    updateSettings: client.updateSettings,
+    saveProvider: client.saveProvider,
+    deleteProvider: client.deleteProvider,
+    saveModel: client.saveModel,
+    deleteModel: client.deleteModel,
     openConversation: client.openConversation,
     createBot: client.createBot,
     createCobot: client.createCobot,

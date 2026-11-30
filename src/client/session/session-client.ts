@@ -16,12 +16,18 @@ import {
   type ApprovalDecision,
   type ApprovalSummary,
   type ClientCommand,
+  type CompactionPolicy,
   type ConversationSummary,
   type ConversationView,
   type Cursor,
   type EntryRecord,
+  type ModelDefaultsPatch,
+  type ModelRef,
+  type ModelSetting,
+  type ModelThinkingLevel,
   type Options,
   type Page,
+  type ProviderSetting,
   type UsageReadout,
 } from "../../protocol.ts";
 import { CommandOutbox, type RetriableCommand } from "./command-outbox.ts";
@@ -46,6 +52,39 @@ import type { ConnectTransport, Transport, TransportEvent } from "./transport.ts
 export type DecisionResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
+
+/** How a settings change ended: the agent's own reason when it refused, shown beside the form that sent it. */
+export type MutationResult = DecisionResult;
+
+/** A conversation's own settings (`conversation.configure`). Null goes back to the agent's default. */
+export type ConversationChange = {
+  readonly model?: string | ModelRef | null;
+  readonly thinkingLevel?: ModelThinkingLevel | null;
+  readonly compaction?: Partial<CompactionPolicy> | null;
+  readonly profile?: string | null;
+};
+
+/** The settings commands whose results come back to their caller (COD-273), not to the session's error line. */
+type SettingsCommand = Extract<
+  ClientCommand,
+  {
+    readonly type:
+      | "settings.update"
+      | "provider.save"
+      | "provider.delete"
+      | "model.save"
+      | "model.delete";
+  }
+>;
+const SETTINGS_COMMANDS = new Set<string>([
+  "settings.update",
+  "provider.save",
+  "provider.delete",
+  "model.save",
+  "model.delete",
+]);
+const MODELS_UNAVAILABLE = "This agent can't change models and providers.";
+const SETTINGS_CONNECTION_CLOSED = "The connection closed before the agent answered.";
 
 const NO_APPROVALS: readonly ApprovalSummary[] = [];
 const APPROVAL_CONNECTION_CLOSED = "The connection closed before the agent answered.";
@@ -129,6 +168,8 @@ export class SessionClient {
   readonly #transcripts = new Map<number, ConversationTranscript>();
   readonly #pages = new Map<string, PendingPage>();
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
+  // Settings and configure commands waiting for their results, by request id.
+  readonly #mutations = new Map<string, (result: MutationResult) => void>();
   // Whether Diagnostics wants the tail (asked again after a reconnect), and the newest event id held.
   #diagWanted = false;
   #diagLastId: number | undefined;
@@ -209,6 +250,7 @@ export class SessionClient {
     connection.stopVisibility();
     this.#outbox.clear();
     this.#closePages();
+    this.#settleMutations(SETTINGS_CONNECTION_CLOSED);
     this.#capabilities = initialSessionState.capabilities;
     this.#resetApprovals(APPROVAL_CONNECTION_CLOSED);
     this.#diagLive = false;
@@ -267,6 +309,7 @@ export class SessionClient {
 
   #onClose(connection: Connection, code: number, reason: string): void {
     this.#closePages();
+    this.#settleMutations(SETTINGS_CONNECTION_CLOSED);
     // The new socket subscribes again (`#resubscribeDiag`); until then nothing streams.
     this.#diagLive = false;
     // The next agent may be another build (a rollback): nothing optional is sent until its snapshot says so.
@@ -290,6 +333,11 @@ export class SessionClient {
     } else {
       this.#dispatch({ type: "connection", status: "connecting" });
     }
+  }
+
+  #settleMutations(message: string): void {
+    for (const complete of this.#mutations.values()) complete({ ok: false, message });
+    this.#mutations.clear();
   }
 
   #resetApprovals(message: string): void {
@@ -378,6 +426,13 @@ export class SessionClient {
         if (approvals !== this.#state.approvals) this.#update({ ...this.#state, approvals });
       }
       return;
+    }
+    if (parsed.type === "command.result" && this.#mutations.has(parsed.requestId)) {
+      const complete = this.#mutations.get(parsed.requestId)!;
+      this.#mutations.delete(parsed.requestId);
+      complete(parsed.ok ? { ok: true } : { ok: false, message: parsed.error.message });
+      // A settings form shows its own refusal. A bot's configure keeps the session's error line too, as before.
+      if (SETTINGS_COMMANDS.has(parsed.command)) return;
     }
     if (parsed.type === "command.result" && parsed.command === "approval.decide") {
       const complete = this.#decisions.get(parsed.requestId);
@@ -562,17 +617,62 @@ export class SessionClient {
     this.#send({ type: "conversation.open", requestId: this.#platform.randomId(), conversationId });
   };
 
+  /** Changes a conversation's model, thinking effort, compaction or toolkit from its next request. */
   readonly configureConversation = (
     conversationId: number,
-    change: { readonly model?: string; readonly profile?: string },
-  ): void => {
-    this.#send({
-      type: "conversation.configure",
+    change: ConversationChange,
+  ): Promise<MutationResult> =>
+    this.#mutate(
+      {
+        type: "conversation.configure",
+        requestId: this.#platform.randomId(),
+        conversationId,
+        ...change,
+      },
+      false,
+    );
+
+  /** The agent's defaults: model, thinking effort and compaction. Null clears a saved one. */
+  readonly updateSettings = (patch: ModelDefaultsPatch): Promise<MutationResult> =>
+    this.#mutate({ type: "settings.update", requestId: this.#platform.randomId(), ...patch });
+
+  /** Adds or replaces one provider's non-secret settings. Its API key goes through `providerKeyApi`, never here. */
+  readonly saveProvider = (provider: ProviderSetting): Promise<MutationResult> =>
+    this.#mutate({ type: "provider.save", requestId: this.#platform.randomId(), provider });
+
+  readonly deleteProvider = (providerId: string): Promise<MutationResult> =>
+    this.#mutate({ type: "provider.delete", requestId: this.#platform.randomId(), providerId });
+
+  readonly saveModel = (model: ModelSetting): Promise<MutationResult> =>
+    this.#mutate({ type: "model.save", requestId: this.#platform.randomId(), model });
+
+  readonly deleteModel = (provider: string, modelId: string): Promise<MutationResult> =>
+    this.#mutate({
+      type: "model.delete",
       requestId: this.#platform.randomId(),
-      conversationId,
-      ...change,
+      provider,
+      modelId,
     });
-  };
+
+  /**
+   * Sends a settings command and resolves with its result. Not retried: each is a whole replacement the owner can
+   * send again, and a closed connection settles it as not done. The settings commands need `models.configure`.
+   */
+  #mutate(
+    command: SettingsCommand | Extract<ClientCommand, { readonly type: "conversation.configure" }>,
+    needsCapability = true,
+  ): Promise<MutationResult> {
+    if (needsCapability && !this.#capabilities.has("models.configure")) {
+      return Promise.resolve({ ok: false, message: MODELS_UNAVAILABLE });
+    }
+    return new Promise((resolve) => {
+      this.#mutations.set(command.requestId, resolve);
+      if (!this.#send(command)) {
+        this.#mutations.delete(command.requestId);
+        resolve({ ok: false, message: "The session is not connected" });
+      }
+    });
+  }
 
   readonly createBot = (bot: {
     readonly name: string;
