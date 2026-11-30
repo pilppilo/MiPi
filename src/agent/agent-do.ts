@@ -142,6 +142,7 @@ import {
   DEFAULT_DIAG_TAIL,
   type ModelOptions,
   type ProviderConfig,
+  type ProviderSetting,
   type ServerEvent,
   type UsageReadout,
 } from "../protocol.ts";
@@ -2353,7 +2354,7 @@ export class MipiAgent extends DurableObject<Env> {
           const runtime = this.#providers!;
           const fallback = this.#composition!.fallbackModel;
           await this.#exclusive(async () => {
-            // Pure: the next config, and the custom provider whose Vault key must go with this change. It runs on a
+            // Pure: the next config, and the provider whose Vault key must go with this change. It runs on a
             // snapshot before the commit and again inside it, so it must not write anything (raw Vault SQL included).
             const plan = (
               settings: Readonly<ModelDefaults & { ownHosts?: readonly string[] }>,
@@ -2382,9 +2383,10 @@ export class MipiAgent extends DurableObject<Env> {
                 }
                 case "provider.delete": {
                   const next = deleteProvider(current, command.providerId, context);
-                  return current.providers.some(
-                    ({ id, kind }) => id === command.providerId && kind === "custom",
-                  )
+                  // Removing a provider the owner added (custom, or a built-in one off by default) takes its Vault
+                  // key too (MIPI-91). Resetting a default-on one (OpenCode Go) keeps its key: it stays on.
+                  return current.providers.some(({ id }) => id === command.providerId) &&
+                    !context.defaultOn.has(command.providerId)
                     ? { next, removeKey: command.providerId }
                     : { next };
                 }
@@ -2405,6 +2407,9 @@ export class MipiAgent extends DurableObject<Env> {
               }
             };
             if (command.type === "provider.save") {
+              // The prerequisite the add form and a row's Turn on enforce, enforced here too (MIPI-91).
+              const missing = await this.#missingProviderKey(command.provider, runtime.defaultOn());
+              if (missing !== undefined) throw new Error(missing);
               // A changed endpoint clears the old key before the commit: if the commit then fails, the owner
               // re-enters a key, but the stored config can never point the old key at the new endpoint. The Vault
               // write stays outside the Pi Durable commit, which can't roll it back. #exclusive keeps both reads
@@ -2414,7 +2419,7 @@ export class MipiAgent extends DurableObject<Env> {
                 await this.#harness.snapshot(ProviderConfigDoc, BACKGROUND_CONTEXT),
                 () => {},
               );
-              if (before.removeKey !== undefined) this.#removeCustomProviderKey(before.removeKey);
+              if (before.removeKey !== undefined) this.#removeProviderKey(before.removeKey);
             }
             const { next: config, removeKey } = await this.#harness.commit(async (tx) => {
               const settings = await tx.doc(AgentSettings);
@@ -2428,7 +2433,7 @@ export class MipiAgent extends DurableObject<Env> {
               return planned;
             }, BACKGROUND_CONTEXT);
             // A deleted provider's key goes once the deletion is committed (for a save it is already gone).
-            if (removeKey !== undefined) this.#removeCustomProviderKey(removeKey);
+            if (removeKey !== undefined) this.#removeProviderKey(removeKey);
             this.#applyProviderConfig(config);
           });
           const options = await this.#options();
@@ -2660,7 +2665,29 @@ export class MipiAgent extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
-  #removeCustomProviderKey(id: string): void {
+  /**
+   * Why `setting` can't be saved: it turns on a built-in provider that is off by default and has no key to answer
+   * with, neither in the Vault nor in the lane's bindings (MIPI-91). Undefined when it can. A default-on provider
+   * (OpenCode Go) and custom endpoints (some need no key) aren't held back, nor is anything while the Vault is locked,
+   * since a stored key can't be read then. Runs under `#exclusive`, in step with Vault key saves.
+   */
+  async #missingProviderKey(
+    setting: ProviderSetting,
+    defaultOn: ReadonlySet<string>,
+  ): Promise<string | undefined> {
+    if (setting.kind !== "builtin" || !setting.enabled || defaultOn.has(setting.id))
+      return undefined;
+    const vault = this.#composition?.vault;
+    if (vault instanceof Vault) {
+      if (vault.lock.state === "locked") return undefined;
+      if ((await vault.providerKey(setting.id)) !== undefined) return undefined;
+    }
+    if (await builtinHasBinding(setting.id, (name) => this.#setting(name))) return undefined;
+    const name = builtinProviderChoices().find(({ id }) => id === setting.id)?.name ?? setting.id;
+    return `${name} has no API key: save its key before turning it on`;
+  }
+
+  #removeProviderKey(id: string): void {
     const vault = this.#composition?.vault;
     if (vault instanceof Vault) vault.removeProviderKey(id);
     this.#forgetProviderReads(id);
@@ -2718,12 +2745,27 @@ export class MipiAgent extends DurableObject<Env> {
     const defaultModel = defaults.defaultModel ?? composition.fallbackModel;
     const model = this.#models.getModel(defaultModel.provider, defaultModel.modelId);
     const effort = defaults.defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL;
+    // What Settings shows of each provider beside its key (MIPI-91): the endpoint it calls, and whether it is on by
+    // default (so deleting its setting is a reset, not a removal).
+    const builtins = builtinProviderChoices();
+    const endpoints = new Map<string, string>();
+    for (const { id, baseUrl } of builtins) if (baseUrl !== undefined) endpoints.set(id, baseUrl);
+    for (const setting of this.#providerConfig.providers)
+      if (setting.kind === "custom") endpoints.set(setting.id, setting.baseUrl);
+    const defaultOn = this.#providers?.defaultOn() ?? new Set<string>();
     const authChoice = async (choice: { id: string; name: string }) => {
       const { id } = choice;
+      const baseUrl = endpoints.get(id);
+      const facts = {
+        id,
+        name: choice.name,
+        ...(baseUrl === undefined ? {} : { baseUrl }),
+        ...(defaultOn.has(id) ? { defaultOn: true as const } : {}),
+      };
       if (this.#models.getProvider(id) !== undefined) {
         const source = (await this.#models.getAuth(id))?.source;
         return {
-          ...choice,
+          ...facts,
           authSource:
             source === "vault"
               ? ("vault" as const)
@@ -2739,12 +2781,12 @@ export class MipiAgent extends DurableObject<Env> {
           : (await builtinHasBinding(id, (name) => this.#setting(name)))
             ? ("env" as const)
             : ("none" as const);
-      return { ...choice, authSource };
+      return { ...facts, authSource };
     };
     const providers = await Promise.all(this.#modelList.providers().map(authChoice));
     const active = new Map(providers.map((provider) => [provider.id, provider]));
     const builtinProviders = await Promise.all(
-      builtinProviderChoices().map((choice) => active.get(choice.id) ?? authChoice(choice)),
+      builtins.map((choice) => active.get(choice.id) ?? authChoice(choice)),
     );
     const disabledCustomProviders = await Promise.all(
       this.#providerConfig.providers.flatMap((setting) =>

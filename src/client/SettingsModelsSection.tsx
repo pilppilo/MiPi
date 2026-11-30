@@ -13,6 +13,7 @@ import {
   type ModelChoice,
   type ModelDefaultsPatch,
   type ModelOptions,
+  type ModelProviderChoice,
   type ModelSetting,
   type ModelThinkingLevel,
   type ProviderSetting,
@@ -20,6 +21,7 @@ import {
 } from "../protocol.ts";
 import {
   addableBuiltins,
+  addFormView,
   authLabel,
   clampEffort,
   compactionForm,
@@ -38,6 +40,7 @@ import {
   overrideSetting,
   parseModelKey,
   providerRows,
+  removesProvider,
   tokens,
   type CompactionForm,
   type CustomModelForm,
@@ -535,6 +538,9 @@ function Providers({
           options={options}
           disabled={disabled}
           onSave={actions.saveProvider}
+          keys={keys}
+          locked={locked}
+          onKeyChange={onKeyChange}
           onClose={() => setAdding(false)}
         />
       ) : (
@@ -574,6 +580,11 @@ function ProviderEntry({
   const [editing, setEditing] = useState(false);
   const { busy, error, notice, run } = useAction();
   const hasVaultKey = row.authSource === "vault";
+  // A built-in provider can't answer without a key, so it turns on only once it has one (MIPI-91), as in the add form.
+  // Not while the Vault is locked: a stored key reads as none then, and turning on is harmless. A custom endpoint may
+  // need no key, and an older agent that doesn't say where keys come from isn't held back either.
+  const needsKeyToTurnOn =
+    !row.enabled && row.kind === "builtin" && !locked && row.authSource === "none";
   const custom = row.setting?.kind === "custom" ? row.setting : undefined;
 
   const toggle = () =>
@@ -613,11 +624,7 @@ function ProviderEntry({
           {authLabel(row.authSource)}
         </span>
       </div>
-      {custom === undefined ? null : (
-        <p className="vault-muted models-provider-url">
-          {custom.baseUrl} · {custom.api}
-        </p>
-      )}
+      <ProviderFacts row={row} />
       <form className="models-key" onSubmit={(event) => void saveKey(event)}>
         <label htmlFor={`provider-key-${row.id}`} className="vault-key">
           API key
@@ -669,7 +676,12 @@ function ProviderEntry({
           >
             Test connection
           </button>
-          <button type="button" disabled={disabled || busy} onClick={() => void toggle()}>
+          <button
+            type="button"
+            disabled={disabled || busy || needsKeyToTurnOn}
+            title={needsKeyToTurnOn ? "Save its API key first" : undefined}
+            onClick={() => void toggle()}
+          >
             {row.enabled ? "Turn off" : "Turn on"}
           </button>
           {custom === undefined ? null : (
@@ -681,19 +693,26 @@ function ProviderEntry({
               {editing ? "Close" : "Edit"}
             </button>
           )}
+          {/* Remove provider for one the owner added (custom, or a built-in one off by default), which also takes its
+              Vault key; Reset only for a default-on provider (OpenCode Go), which stays on with its key. */}
           {row.setting === undefined ? null : (
             <button
               type="button"
               className="vault-danger"
               disabled={disabled || busy}
+              title={
+                removesProvider(row)
+                  ? "Removes it and any key saved for it in the Vault"
+                  : "Puts it back as MiPi ships it"
+              }
               onClick={() =>
                 void run(
                   () => actions.deleteProvider(row.id),
-                  custom === undefined ? "Back to its built-in state." : "Removed.",
-                )
+                  removesProvider(row) ? "Removed." : "Back to its built-in state.",
+                ).then(onKeyChange)
               }
             >
-              {custom === undefined ? "Reset" : "Remove provider"}
+              {removesProvider(row) ? "Remove provider" : "Reset"}
             </button>
           )}
         </div>
@@ -714,26 +733,158 @@ function ProviderEntry({
   );
 }
 
-function AddProvider({
+/**
+ * Turns a built-in provider on with its key in one step (MIPI-91). The key goes first, over HTTPS, so the provider is
+ * never on without one; a refused or failed turn-on takes the new key back out, but only where it needed one (there
+ * was no key before): a key that replaced an older one can't bring the old one back, so it stays. Throws when the key
+ * can't be saved, and then nothing is turned on.
+ */
+export async function addBuiltinProvider(
+  keys: Pick<ProviderKeys, "save" | "remove">,
+  onSave: (provider: ProviderSetting) => Promise<MutationResult>,
+  id: string,
+  apiKey: string,
+  needsKey: boolean,
+): Promise<MutationResult> {
+  if (needsKey && apiKey === "") return { ok: false, message: "It needs its API key" };
+  if (apiKey !== "") await keys.save(id, apiKey);
+  const undo = async () => {
+    if (apiKey !== "" && needsKey) await keys.remove(id).catch(() => undefined);
+  };
+  let result: MutationResult;
+  try {
+    result = await onSave({ kind: "builtin", id, enabled: true });
+  } catch (failure) {
+    await undo();
+    throw failure;
+  }
+  if (!result.ok) await undo();
+  return result;
+}
+
+/**
+ * Adds a custom provider and its key in one submit (MIPI-91). The provider goes first: the agent clears any key under a
+ * new provider's id when it saves it, so the key can only follow. A key that then can't be saved leaves the provider
+ * added and says so; submitting again saves the same provider (its key kept) and retries the key.
+ */
+export async function addCustomProvider(
+  keys: Pick<ProviderKeys, "save">,
+  onSave: (provider: ProviderSetting) => Promise<MutationResult>,
+  provider: Extract<ProviderSetting, { kind: "custom" }>,
+  apiKey: string,
+): Promise<MutationResult> {
+  const result = await onSave(provider);
+  if (!result.ok || apiKey === "") return result;
+  try {
+    await keys.save(provider.id, apiKey);
+  } catch (failure) {
+    throw new Error(
+      `The provider is added, but its key wasn't saved: ${
+        failure instanceof Error ? failure.message : String(failure)
+      }`,
+      { cause: failure },
+    );
+  }
+  return result;
+}
+
+/** Where a provider sends requests, and how many models it offers: shown on every row, built-in or custom. */
+function ProviderFacts({ row }: { readonly row: ProviderRow }) {
+  const facts = [
+    ...(row.baseUrl === undefined ? [] : [row.baseUrl]),
+    ...(row.api === undefined ? [] : [row.api]),
+    ...(row.enabled ? [`${row.modelCount} ${row.modelCount === 1 ? "model" : "models"}`] : []),
+  ];
+  return facts.length === 0 ? null : (
+    <p className="vault-muted models-provider-url">{facts.join(" · ")}</p>
+  );
+}
+
+/**
+ * The API key field of the add form: a password field the browser doesn't fill or keep. The key goes over HTTPS alone
+ * (`keys.save`), never on the socket.
+ */
+function KeyField({
+  id,
+  value,
+  required,
+  disabled,
+  onChange,
+}: {
+  readonly id: string;
+  readonly value: string;
+  readonly required: boolean;
+  readonly disabled: boolean;
+  readonly onChange: (value: string) => void;
+}) {
+  return (
+    <label htmlFor={id} className="vault-key">
+      API key {required ? null : <span className="vault-muted">(optional)</span>}
+      <input
+        id={id}
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        placeholder="Paste a key"
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.currentTarget.value)}
+      />
+    </label>
+  );
+}
+
+/** Exported for its render test; Settings opens it from the Add provider button. */
+export function AddProvider({
   options,
   disabled,
   onSave,
+  keys,
+  locked,
+  onKeyChange,
   onClose,
 }: {
   readonly options: ModelOptions;
   readonly disabled: boolean;
   readonly onSave: (provider: ProviderSetting) => Promise<MutationResult>;
+  readonly keys: ProviderKeys;
+  /** The Vault is locked: no key can be saved, so a provider that needs one can't be added yet. */
+  readonly locked: boolean;
+  readonly onKeyChange: () => void;
   readonly onClose: () => void;
 }) {
-  const builtins = addableBuiltins(options);
-  const [chosenKind, setKind] = useState<"builtin" | "custom">(
-    builtins.length > 0 ? "builtin" : "custom",
+  const addable = addableBuiltins(options);
+  const [chosenKind, setChosenKind] = useState<"builtin" | "custom">(
+    addable.length > 0 ? "builtin" : "custom",
   );
-  const [chosen, setBuiltin] = useState(builtins[0]?.id ?? "");
-  // Read against the current list: another tab may have turned the chosen one on, or the last one, meanwhile.
-  const builtin = builtins.some(({ id }) => id === chosen) ? chosen : (builtins[0]?.id ?? "");
-  const kind = builtins.length === 0 ? "custom" : chosenKind;
+  const [chosen, setChosen] = useState(addable[0]?.id ?? "");
+  const [apiKey, setApiKey] = useState("");
+  // The built-in provider being added, held from submit until the owner picks again (`addFormView`).
+  const [pending, setPending] = useState<ModelProviderChoice | undefined>();
+  const { builtins, builtin, choice, needsKey, kind } = addFormView(
+    addable,
+    chosenKind,
+    chosen,
+    pending,
+  );
+  const setKind = (next: "builtin" | "custom") => {
+    setPending(undefined);
+    setChosenKind(next);
+  };
+  const setBuiltin = (next: string) => {
+    setPending(undefined);
+    setChosen(next);
+  };
   const { busy, error, run } = useAction();
+  const keyBlocked = locked && (needsKey || apiKey.trim() !== "");
+
+  const addBuiltin = (): Promise<MutationResult> => {
+    const value = apiKey.trim();
+    // Cleared at once: the key isn't kept in the page any longer than the request needs it.
+    setApiKey("");
+    return addBuiltinProvider(keys, onSave, builtin, value, needsKey);
+  };
+
   return (
     <div className="models-add" aria-label="Add provider">
       <fieldset className="vault-choices" disabled={disabled}>
@@ -763,7 +914,11 @@ function AddProvider({
           className="vault-fields"
           onSubmit={(event) => {
             event.preventDefault();
-            void run(() => onSave({ kind: "builtin", id: builtin, enabled: true })).then((ok) => {
+            if (needsKey && apiKey.trim() === "") return;
+            setPending(choice);
+            setChosen(builtin);
+            void run(addBuiltin).then((ok) => {
+              onKeyChange();
               if (ok) onClose();
             });
           }}
@@ -783,14 +938,38 @@ function AddProvider({
               ))}
             </select>
           </label>
+          {choice?.baseUrl === undefined ? null : (
+            <p className="vault-muted models-provider-url">{choice.baseUrl}</p>
+          )}
+          <KeyField
+            id="provider-add-key"
+            value={apiKey}
+            required={needsKey}
+            disabled={disabled || busy}
+            onChange={setApiKey}
+          />
+          <p className="vault-muted">
+            {locked
+              ? "The Vault is locked: a key can't be saved until it opens."
+              : needsKey
+                ? "It needs its API key to answer. The key is saved in the Vault."
+                : `It already has an ${authLabel(choice?.authSource)}; a key here is saved in the Vault.`}
+          </p>
           <Status error={error} />
           <div className="vault-actions">
             <button
               className="primary-button"
               type="submit"
-              disabled={disabled || busy || builtin === ""}
+              disabled={
+                disabled ||
+                busy ||
+                builtin === "" ||
+                keyBlocked ||
+                (needsKey && apiKey.trim() === "")
+              }
+              title={keyBlocked ? "The Vault is locked" : undefined}
             >
-              Turn on
+              {busy ? "Adding…" : "Add provider"}
             </button>
             <button className="pill-button" type="button" onClick={onClose}>
               Cancel
@@ -803,8 +982,13 @@ function AddProvider({
           lockId={false}
           disabled={disabled}
           submitLabel="Add provider"
-          note="Add its API key once it's saved."
+          note={
+            locked
+              ? "The Vault is locked: add it without a key, or wait until it opens."
+              : "The key is saved in the Vault. Leave it empty for an endpoint that needs none."
+          }
           onSave={onSave}
+          withKey={{ keys, locked, onKeyChange }}
           onDone={onClose}
         />
       )}
@@ -819,6 +1003,7 @@ function CustomProviderFields({
   submitLabel,
   note,
   onSave,
+  withKey,
   onDone,
 }: {
   readonly initial: Extract<ProviderSetting, { kind: "custom" }> | undefined;
@@ -827,8 +1012,15 @@ function CustomProviderFields({
   readonly submitLabel: string;
   readonly note: string;
   readonly onSave: (provider: ProviderSetting) => Promise<MutationResult>;
+  /** Adding: the form takes the API key too, saved over HTTPS once the provider is. */
+  readonly withKey?: {
+    readonly keys: ProviderKeys;
+    readonly locked: boolean;
+    readonly onKeyChange: () => void;
+  };
   readonly onDone: () => void;
 }) {
+  const [apiKey, setApiKey] = useState("");
   const [form, setForm] = useState({
     id: initial?.id ?? "",
     name: initial?.name ?? "",
@@ -844,10 +1036,20 @@ function CustomProviderFields({
       fail(checked.reason);
       return;
     }
-    void run(() => onSave(checked.value)).then((ok) => {
+    const value = withKey === undefined ? "" : apiKey.trim();
+    setApiKey("");
+    void run(async () => {
+      if (withKey === undefined || value === "") return onSave(checked.value);
+      try {
+        return await addCustomProvider(withKey.keys, onSave, checked.value, value);
+      } finally {
+        withKey.onKeyChange();
+      }
+    }).then((ok) => {
       if (ok) onDone();
     });
   };
+  const keyBlocked = withKey?.locked === true && apiKey.trim() !== "";
   const text = (field: "id" | "name" | "baseUrl", label: string, extra: ReactNode = null) => (
     <label htmlFor={`${prefix}-${field}`}>
       {label} {extra}
@@ -885,11 +1087,25 @@ function CustomProviderFields({
             ))}
           </select>
         </label>
+        {withKey === undefined ? null : (
+          <KeyField
+            id={`${prefix}-key`}
+            value={apiKey}
+            required={false}
+            disabled={disabled || busy}
+            onChange={setApiKey}
+          />
+        )}
       </fieldset>
       <p className="vault-muted">{note}</p>
       <Status error={error} />
       <div className="vault-actions">
-        <button className="primary-button" type="submit" disabled={disabled || busy}>
+        <button
+          className="primary-button"
+          type="submit"
+          disabled={disabled || busy || keyBlocked}
+          title={keyBlocked ? "The Vault is locked" : undefined}
+        >
           {busy ? "Saving…" : submitLabel}
         </button>
         <button className="pill-button" type="button" onClick={onDone}>

@@ -788,8 +788,14 @@ describe("chat application", () => {
       const options = saved.options as ModelOptions;
       expect(options.providerConfig).toEqual({ providers: [gateway], models: [model] });
       expect(options.providers).toEqual([
-        { id: MODEL_PROVIDER, name: "OpenCode Go", authSource: "env" },
-        { id: "gateway", name: "My gateway", authSource: "none" },
+        {
+          id: MODEL_PROVIDER,
+          name: "OpenCode Go",
+          authSource: "env",
+          baseUrl: expect.stringMatching(/^https:\/\//),
+          defaultOn: true,
+        },
+        { id: "gateway", name: "My gateway", authSource: "none", baseUrl: gateway.baseUrl },
       ]);
       expect(options.builtinProviders).toEqual(
         expect.arrayContaining([
@@ -797,6 +803,7 @@ describe("chat application", () => {
             id: "anthropic",
             name: expect.any(String),
             authSource: "none",
+            baseUrl: expect.stringMatching(/^https:\/\//),
           }),
         ]),
       );
@@ -842,7 +849,7 @@ describe("chat application", () => {
         await first.run({ type: "provider.save", provider: { ...gateway, enabled: false } })
       ).options as ModelOptions;
       expect(disabled.disabledCustomProviders).toEqual([
-        { id: "gateway", name: gateway.name, authSource: "vault" },
+        { id: "gateway", name: gateway.name, authSource: "vault", baseUrl: gateway.baseUrl },
       ]);
       await first.run({ type: "provider.save", provider: gateway });
       const authOf = (options: unknown) =>
@@ -918,6 +925,59 @@ describe("chat application", () => {
         })
       ).options as ModelOptions;
       expect(recreated.providers.find(({ id }) => id === "gateway")?.authSource).toBe("none");
+
+      // MIPI-91: a built-in provider off by default turns on only with a key, as the add form asks ...
+      expect(
+        await restarted.refused({
+          type: "provider.save",
+          provider: { kind: "builtin", id: "anthropic", enabled: true },
+        }),
+      ).toContain("has no API key: save its key before turning it on");
+      expect(
+        ((await restarted.run({ type: "options.list" })).options as ModelOptions).providerConfig
+          ?.providers,
+      ).toEqual([{ ...gateway, baseUrl: "https://replacement.example.com/v1" }]);
+      // ... turning it off needs none ...
+      await restarted.run({
+        type: "provider.save",
+        provider: { kind: "builtin", id: "anthropic", enabled: false },
+      });
+      expect(await agent.vaultSaveProviderKey("anthropic", providerKey)).toMatchObject({
+        ok: true,
+      });
+      await restarted.run({
+        type: "provider.save",
+        provider: { kind: "builtin", id: "anthropic", enabled: true },
+      });
+      // ... and removing one the owner added takes its Vault key too ...
+      const anthropicOn = (await restarted.run({ type: "options.list" })).options as ModelOptions;
+      expect(anthropicOn.providers.find(({ id }) => id === "anthropic")).toMatchObject({
+        authSource: "vault",
+      });
+      expect(anthropicOn.providers.find(({ id }) => id === "anthropic")).not.toHaveProperty(
+        "defaultOn",
+      );
+      const anthropicGone = (
+        await restarted.run({ type: "provider.delete", providerId: "anthropic" })
+      ).options as ModelOptions;
+      expect(anthropicGone.builtinProviders?.find(({ id }) => id === "anthropic")?.authSource).toBe(
+        "none",
+      );
+      // ... while resetting a default-on provider keeps its key: it stays on and still needs it.
+      await restarted.run({
+        type: "provider.save",
+        provider: { kind: "builtin", id: MODEL_PROVIDER, enabled: true },
+      });
+      expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, providerKey)).toMatchObject({
+        ok: true,
+      });
+      const reset = (await restarted.run({ type: "provider.delete", providerId: MODEL_PROVIDER }))
+        .options as ModelOptions;
+      expect(reset.providers.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
+        authSource: "vault",
+        defaultOn: true,
+      });
+      expect(JSON.stringify(reset)).not.toContain(providerKey);
     } finally {
       for (const socket of sockets)
         if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");

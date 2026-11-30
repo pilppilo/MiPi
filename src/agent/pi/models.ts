@@ -285,9 +285,42 @@ function shippedProvider(id: string): Provider | undefined {
   return provider;
 }
 
-/** The built-in providers by id and display name, in `BUILTIN_PROVIDERS` order. */
-export function builtinProviderChoices(): { id: string; name: string }[] {
-  return Object.keys(BUILTIN_PROVIDERS).map((id) => ({ id, name: shippedProvider(id)!.name }));
+/**
+ * What a provider's catalog models call, as one endpoint: the URL they share, or, when they differ only below one
+ * origin, their longest common path (OpenCode Go's three APIs under `https://opencode.ai/inference/go`). Undefined when
+ * they share no origin, or no model has a URL.
+ */
+export function commonEndpoint(urls: readonly string[]): string | undefined {
+  const distinct = [...new Set(urls.filter((url) => url.length > 0))];
+  if (distinct.length <= 1) return distinct[0];
+  let parsed: URL[];
+  try {
+    parsed = distinct.map((url) => new URL(url));
+  } catch {
+    return undefined;
+  }
+  const origin = parsed[0]!.origin;
+  if (parsed.some((url) => url.origin !== origin)) return undefined;
+  const paths = parsed.map((url) => url.pathname.split("/").filter((part) => part !== ""));
+  const shared: string[] = [];
+  for (const [index, part] of paths[0]!.entries()) {
+    if (!paths.every((path) => path[index] === part)) break;
+    shared.push(part);
+  }
+  return shared.length === 0 ? origin : `${origin}/${shared.join("/")}`;
+}
+
+/**
+ * The built-in providers by id, display name and endpoint, in `BUILTIN_PROVIDERS` order. The endpoint is the provider's
+ * own base URL, else what its catalog models share (`commonEndpoint`).
+ */
+export function builtinProviderChoices(): { id: string; name: string; baseUrl?: string }[] {
+  return Object.keys(BUILTIN_PROVIDERS).map((id) => {
+    const provider = shippedProvider(id)!;
+    const baseUrl =
+      provider.baseUrl || commonEndpoint(provider.getModels().map(({ baseUrl }) => baseUrl));
+    return { id, name: provider.name, ...(baseUrl ? { baseUrl } : {}) };
+  });
 }
 
 /** The chat APIs a custom provider gets, all four: each model picks one by its `api`. */
