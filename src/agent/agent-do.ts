@@ -48,6 +48,7 @@ import {
 } from "./provider-config.ts";
 import {
   BUILTIN_PROVIDERS,
+  builtinBindingKey,
   builtinHasBinding,
   builtinProviderChoices,
   builtinTarget,
@@ -835,11 +836,18 @@ export class MipiAgent extends DurableObject<Env> {
             kind: "unavailable",
             reason: "The provider has no model-list endpoint",
           };
+        // No key typed and the shipped endpoint: the lane's env key for that vendor answers, as it would once added
+        // (MIPI-94's "Env key active"). A moved endpoint never gets it.
+        const apiKey =
+          request.apiKey ??
+          (request.baseUrl === undefined
+            ? await builtinBindingKey(request.provider, (name) => this.#setting(name))
+            : undefined);
         found = () =>
           discoverModels({
             provider: request.provider,
             ...target,
-            ...(request.apiKey === undefined ? {} : { apiKey: request.apiKey }),
+            ...(apiKey === undefined ? {} : { apiKey }),
           });
         break;
       }
@@ -870,11 +878,11 @@ export class MipiAgent extends DurableObject<Env> {
         data: { status: "ok", checkedAt: Date.now(), models: models.map(discoveredChoice) },
       };
     } catch (error) {
-      reply = {
-        ok: false,
-        kind: "unavailable",
-        reason: error instanceof DiscoveryFailed ? error.message : "Could not reach the provider",
-      };
+      // A built-in with no credential can't be checked (`invalid`), so it isn't recorded as a failed connection.
+      reply =
+        error instanceof DiscoveryFailed
+          ? { ok: false, kind: error.kind, reason: error.message }
+          : { ok: false, kind: "unavailable", reason: "Could not reach the provider" };
     }
     if (request.kind === "saved") {
       this.#recordConnection(request.provider, reply);
@@ -1474,6 +1482,7 @@ export class MipiAgent extends DurableObject<Env> {
       this.#diag,
       (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
       (id) => providers.models(id) !== undefined,
+      (id) => providers.endpoint(id),
     );
     const harness = await Harness.open(
       storage,
@@ -2519,11 +2528,17 @@ export class MipiAgent extends DurableObject<Env> {
                   const next = saveProvider(current, command.provider, context);
                   const prior = current.providers.find(({ id }) => id === command.provider.id);
                   // A key saved for one endpoint never follows the same ID to another: a custom provider's, or a
-                  // built-in one's override (MIPI-93).
-                  if (command.provider.kind === "builtin")
-                    return prior?.kind === "builtin" && prior.baseUrl !== command.provider.baseUrl
+                  // built-in one's override (MIPI-93). A default-on built-in with no setting yet (OpenCode Go on a
+                  // fresh install) calls its shipped endpoint and may already hold a key for it.
+                  if (command.provider.kind === "builtin") {
+                    const priorBaseUrl = prior?.kind === "builtin" ? prior.baseUrl : undefined;
+                    const hadEndpoint =
+                      prior?.kind === "builtin" ||
+                      (prior === undefined && context.defaultOn.has(command.provider.id));
+                    return hadEndpoint && priorBaseUrl !== command.provider.baseUrl
                       ? { next, removeKey: command.provider.id }
                       : { next };
+                  }
                   return prior?.kind !== "custom" || prior.baseUrl !== command.provider.baseUrl
                     ? { next, removeKey: command.provider.id }
                     : { next };

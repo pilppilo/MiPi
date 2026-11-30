@@ -26,9 +26,15 @@ export interface UsageSource {
   readonly label: string;
   /**
    * Reads the figures. `providerKey` is the provider's Vault key, when it has one. Undefined when there is no key to
-   * read with: nothing is shown, and the estimate stands alone.
+   * read with: nothing is shown, and the estimate stands alone. `endpoint` is the owner's endpoint override for the
+   * provider (MIPI-93): a Vault key saved for it belongs to that endpoint, so a reader with a fixed host must not send
+   * it there.
    */
-  read(fetcher: FetchLike, providerKey?: string): Promise<ProviderUsage | undefined>;
+  read(
+    fetcher: FetchLike,
+    providerKey?: string,
+    endpoint?: string,
+  ): Promise<ProviderUsage | undefined>;
 }
 
 /** One provider's model list. */
@@ -39,8 +45,11 @@ export interface ModelListSource {
   readonly label: string;
   /** The models pi-ai knows for it (compat flags, prices): only these can be picked safely. */
   catalog(): readonly Model<Api>[];
-  /** The ids it serves now. Throws with a short reason when the list can't be read. */
-  liveIds(fetcher: FetchLike, providerKey?: string): Promise<string[]>;
+  /**
+   * The ids it serves now. Throws with a short reason when the list can't be read. `endpoint` is the owner's endpoint
+   * override (MIPI-93): the Vault key belongs to it, so the list is read there or not with that key.
+   */
+  liveIds(fetcher: FetchLike, providerKey?: string, endpoint?: string): Promise<string[]>;
 }
 
 /**
@@ -133,6 +142,8 @@ export const USAGE_CACHE_MS = 5 * 60_000;
 
 /** Whether a provider is on now, as the owner's provider settings leave it. Read on every call (hot reload). */
 export type ProviderEnabled = (provider: string) => boolean;
+/** The owner's endpoint override for a provider (MIPI-93), or undefined when it calls its shipped endpoint. */
+export type ProviderEndpoint = (provider: string) => string | undefined;
 
 /**
  * Each source read at most every five minutes; a failed read is kept as "unavailable" for as long. A provider the
@@ -145,6 +156,7 @@ export class ProviderUsageCache {
   readonly #diag: DiagSink;
   readonly #readKey: ReadProviderKey | undefined;
   readonly #enabled: ProviderEnabled;
+  readonly #endpoint: ProviderEndpoint;
   readonly #cached = new Map<
     string,
     { readonly at: number; readonly usage: ProviderUsage | undefined }
@@ -160,12 +172,14 @@ export class ProviderUsageCache {
     diag: DiagSink = NOOP_DIAG,
     readKey?: ReadProviderKey,
     enabled: ProviderEnabled = () => true,
+    endpoint: ProviderEndpoint = () => undefined,
   ) {
     this.#sources = sources;
     this.#fetcher = fetcher;
     this.#diag = diag;
     this.#readKey = readKey;
     this.#enabled = enabled;
+    this.#endpoint = endpoint;
   }
 
   /** The sources of the providers that are on now. */
@@ -215,7 +229,7 @@ export class ProviderUsageCache {
       const timedOut = new Error("Usage read timed out");
       try {
         providerKey = await this.#readKey?.(source.provider);
-        const request = source.read(this.#fetcher, providerKey);
+        const request = source.read(this.#fetcher, providerKey, this.#endpoint(source.provider));
         void request.catch(() => undefined);
         usage = await Promise.race([
           request,

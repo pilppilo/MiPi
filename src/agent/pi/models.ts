@@ -76,11 +76,24 @@ function workerAuthContext(readEnv: ReadEnv): AuthContext {
 
 /** Read whether a disabled built-in has usable Worker bindings without registering it. */
 export async function builtinHasBinding(id: string, readEnv: ReadEnv): Promise<boolean> {
-  const resolved = await shippedProvider(id)?.auth.apiKey?.resolve({
-    ctx: workerAuthContext(readEnv),
-    signal: AbortSignal.timeout(1000),
-  });
-  return resolved !== undefined;
+  return (await builtinBinding(id, readEnv)) !== undefined;
+}
+
+/**
+ * The key a built-in provider's Worker bindings resolve to, without registering it (for example `ANTHROPIC_API_KEY`).
+ * Only for its shipped endpoint: the binding is the lane's key for that vendor.
+ */
+export async function builtinBindingKey(id: string, readEnv: ReadEnv): Promise<string | undefined> {
+  return (await builtinBinding(id, readEnv))?.auth.apiKey;
+}
+
+function builtinBinding(id: string, readEnv: ReadEnv) {
+  return (
+    shippedProvider(id)?.auth.apiKey?.resolve({
+      ctx: workerAuthContext(readEnv),
+      signal: AbortSignal.timeout(1000),
+    }) ?? Promise.resolve(undefined)
+  );
 }
 
 // ---- Runtime providers (COD-270) ----
@@ -270,7 +283,8 @@ export function modelListRequest(target: ModelListTarget): { url: URL; headers: 
 
 /**
  * A registered provider's model-list target, with the key its auth resolves to: undefined when it has no endpoint,
- * `"missing-credential"` when it has no key.
+ * `"missing-credential"` when a built-in one has no key. A custom provider may need none (a local or Access-protected
+ * proxy), as `ProviderRuntime.credentialed` and a custom draft's discovery allow.
  */
 async function savedTarget(
   models: Models,
@@ -279,14 +293,21 @@ async function savedTarget(
 ): Promise<ModelListTarget | "missing-credential" | undefined> {
   const provider = models.getProvider(id);
   const auth = (await models.getAuth(id))?.auth;
-  if (auth?.apiKey === undefined && Object.keys(auth?.headers ?? {}).length === 0)
+  if (
+    custom === undefined &&
+    auth?.apiKey === undefined &&
+    Object.keys(auth?.headers ?? {}).length === 0
+  )
     return "missing-credential";
   const model = provider?.getModels()[0];
-  // A built-in provider's shared endpoint, moved by the owner's override (its models carry the move).
+  // A built-in provider's shared endpoint, moved by the owner's override (`ProviderRuntime.apply` sets it on the
+  // registered copy). With no models chosen yet, OpenCode Go (no provider URL of its own) falls back to its shipped one.
   const shared =
     provider === undefined
       ? undefined
-      : provider.baseUrl || commonEndpoint(provider.getModels().map(({ baseUrl }) => baseUrl));
+      : provider.baseUrl ||
+        commonEndpoint(provider.getModels().map(({ baseUrl }) => baseUrl)) ||
+        (custom === undefined ? builtinTarget(id, undefined)?.baseUrl : undefined);
   const baseUrl = custom?.baseUrl ?? shared ?? model?.baseUrl;
   if (baseUrl === undefined || baseUrl === "") return undefined;
   const authHeaders: Record<string, string> = {};
@@ -295,7 +316,8 @@ async function savedTarget(
   return {
     provider: id,
     baseUrl,
-    api: custom?.api ?? model?.api,
+    // No model chosen yet: the built-in's own API, so Anthropic and Google still get their own list request.
+    api: custom?.api ?? model?.api ?? (custom === undefined ? builtinApis(id)[0] : undefined),
     ...(custom?.headers === undefined ? {} : { headers: custom.headers }),
     ...(auth?.apiKey === undefined ? {} : { apiKey: auth.apiKey }),
     authHeaders,
@@ -342,11 +364,16 @@ export interface SeamDiscoveredModel {
   readonly inCatalog: boolean;
 }
 
-/** Why discovery found nothing, in MiPi's own words: no upstream text, URL or key ever goes in one. */
+/**
+ * Why discovery found nothing, in MiPi's own words: no upstream text, URL or key ever goes in one. `invalid` is a
+ * request that can't be checked as it stands (no credential), not a failed check; `unavailable` is a failed check.
+ */
 export class DiscoveryFailed extends Error {
-  constructor(reason: string) {
+  readonly kind: "invalid" | "unavailable";
+  constructor(reason: string, kind: "invalid" | "unavailable" = "unavailable") {
     super(reason);
     this.name = "DiscoveryFailed";
+    this.kind = kind;
   }
 }
 
@@ -469,7 +496,7 @@ export async function discoverSavedModels(
 ): Promise<SeamDiscoveredModel[]> {
   const target = await savedTarget(models, id, custom);
   if (target === "missing-credential")
-    throw new DiscoveryFailed("The provider has no usable credential");
+    throw new DiscoveryFailed("The provider has no usable credential", "invalid");
   if (target === undefined) throw new DiscoveryFailed("The provider has no model-list endpoint");
   return discoverModels(target, fetcher);
 }
@@ -654,6 +681,8 @@ export class ProviderRuntime {
   #custom = new Set<string>();
   /** Providers on because of a setting (not by default), in settings order. */
   #configured: { id: string; name: string }[] = [];
+  /** The owner's endpoint override of each built-in provider that is on with one. */
+  #endpoints = new Map<string, string>();
 
   constructor(models: MutableModels, readKey?: ReadProviderKey) {
     this.#models = models;
@@ -698,6 +727,7 @@ export class ProviderRuntime {
     ]);
     const configured: { id: string; name: string }[] = [];
     const touched = new Set<string>();
+    const endpoints = new Map<string, string>();
 
     for (const [id, create] of Object.entries(BUILTIN_PROVIDERS)) {
       // Untouched by every setting, now and before: leave it as it was registered.
@@ -719,13 +749,16 @@ export class ProviderRuntime {
         (builtin === undefined || this.#defaultOn.has(id) ? undefined : []);
       const shipped = create();
       const rebase = endpointRebase(shipped, builtin?.baseUrl);
+      // The override moves the provider's own URL too, so Test connection, saved discovery and pi-ai's model refresh
+      // all call the owner's endpoint; custom models on it take their URL from the catalog, so they move the same way.
       const provider = withModels(
-        shipped,
-        added.get(id) ?? [],
+        builtin?.baseUrl === undefined ? shipped : { ...shipped, baseUrl: builtin.baseUrl },
+        (added.get(id) ?? []).map(rebase),
         (model) => rebase(adjust(model)),
         chosen === undefined ? undefined : new Set(chosen),
       );
       this.#models.setProvider(withVaultAuth(provider, this.#readKey));
+      if (builtin?.baseUrl !== undefined) endpoints.set(id, builtin.baseUrl);
       if (setting !== undefined && !this.#defaultOn.has(id)) {
         configured.push({ id, name: provider.name });
       }
@@ -757,6 +790,12 @@ export class ProviderRuntime {
     this.#touched = touched;
     this.#custom = custom;
     this.#configured = configured;
+    this.#endpoints = endpoints;
+  }
+
+  /** A built-in provider's endpoint override, when it is on with one (MIPI-93). */
+  endpoint(provider: string): string | undefined {
+    return this.#endpoints.get(provider);
   }
 
   /** A provider's registered chat models, or undefined when it is off (`ConfiguredModels`). */
@@ -862,8 +901,9 @@ export function endpointRebase(
   if (shared === undefined) return (model) => model;
   const from = shared.replace(/\/+$/, "");
   const to = baseUrl.replace(/\/+$/, "");
+  // Whole path segments only: `https://x/v1` doesn't move `https://x/v10`.
   return (model) =>
-    model.baseUrl.startsWith(from)
+    model.baseUrl === from || model.baseUrl.startsWith(from + "/")
       ? { ...model, baseUrl: to + model.baseUrl.slice(from.length) }
       : model;
 }

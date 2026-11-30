@@ -1033,6 +1033,81 @@ describe("chat application", () => {
     }
   });
 
+  it("drops OpenCode Go's key on its first endpoint override, and calls a keyless check invalid (PR #80 review)", async () => {
+    const sessionId = "provider-go-first-override";
+    const fetcher = globalThis.fetch;
+    const sent: { url: string; auth: string | null }[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith("https://opencode.ai/") && !url.startsWith("https://proxy.example.com/"))
+        return fetcher(input, init);
+      sent.push({ url, auth: new Headers(init?.headers).get("Authorization") });
+      return Promise.resolve(Response.json({ data: [{ id: env.MIPI_MODEL! }] }));
+    });
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "go-override"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const run = async (command: Record<string, unknown>) => {
+      const requestId = crypto.randomUUID();
+      socket.send(JSON.stringify({ ...command, requestId }));
+      const frame = await messages.nextMatching<CommandResult>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+      if (!frame.ok) throw new Error("Command failed: " + JSON.stringify(frame));
+      return frame.options as ModelOptions;
+    };
+    const vaultKey = "opencode-key-for-opencode-ai-only";
+    const agent = env.AGENT.getByName(sessionId);
+    try {
+      expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, vaultKey)).toMatchObject({
+        ok: true,
+      });
+      // A fresh install: Go is on with no setting, and its Vault key is for opencode.ai.
+      const before = await run({ type: "options.list" });
+      expect(before.providerConfig?.providers ?? []).toEqual([]);
+      expect(before.providers.find(({ id }) => id === MODEL_PROVIDER)?.authSource).toBe("vault");
+      const moved = await run({
+        type: "provider.save",
+        provider: {
+          kind: "builtin",
+          id: MODEL_PROVIDER,
+          enabled: true,
+          baseUrl: "https://proxy.example.com/go",
+        },
+      });
+      expect(moved.providers.find(({ id }) => id === MODEL_PROVIDER)?.authSource).not.toBe("vault");
+      await agent.vaultDiscoverProviders({ kind: "saved", provider: MODEL_PROVIDER });
+      const toProxy = sent.filter(({ url }) => url.startsWith("https://proxy.example.com/"));
+      expect(toProxy.length).toBeGreaterThan(0);
+      expect(JSON.stringify(toProxy)).not.toContain(vaultKey);
+
+      // A built-in with no credential can't be checked: a 400-kind answer, not a failed connection.
+      await run({
+        type: "provider.save",
+        provider: { kind: "builtin", id: "anthropic", enabled: false },
+      });
+      expect(await agent.vaultSaveProviderKey("anthropic", vaultKey)).toMatchObject({ ok: true });
+      await run({
+        type: "provider.save",
+        provider: { kind: "builtin", id: "anthropic", enabled: true },
+      });
+      expect(await agent.vaultDeleteProviderKey("anthropic")).toMatchObject({ ok: true });
+      expect(await agent.vaultDiscoverProviders({ kind: "saved", provider: "anthropic" })).toEqual({
+        ok: false,
+        kind: "invalid",
+        reason: "The provider has no usable credential",
+      });
+      const after = await run({ type: "options.list" });
+      expect(after.providers.find(({ id }) => id === "anthropic")?.connection).toEqual({
+        state: "no_key",
+      });
+    } finally {
+      if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reads OpenCode Go's usage with its Vault key first, and again after the key changes", async () => {
     const sessionId = "provider-usage-vault-key";
     const fetcher = globalThis.fetch;

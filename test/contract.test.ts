@@ -34,6 +34,7 @@ import {
   getSupportedThinkingLevels,
   goModels,
   guardedStream,
+  builtinBindingKey,
   builtinHasBinding,
   testProviderConnection,
   ProviderRuntime,
@@ -84,6 +85,8 @@ describe("Pi seam contract", () => {
     const credential = "fixture-openrouter-credential";
     const readEnv = (name: string) => (name === "OPENROUTER_API_KEY" ? credential : undefined);
     expect(await builtinHasBinding("openrouter", readEnv)).toBe(true);
+    expect(await builtinBindingKey("openrouter", readEnv)).toBe(credential);
+    expect(await builtinBindingKey("openrouter", () => undefined)).toBeUndefined();
     const models = createGoModels(readEnv);
     const providers = new ProviderRuntime(models, async () => undefined);
     const config = {

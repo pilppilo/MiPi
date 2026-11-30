@@ -9,6 +9,7 @@ import {
   createGoModels,
   DEFAULT_MODEL_ID,
   discoverModels,
+  discoverSavedModels,
   DiscoveryFailed,
   endpointRebase,
   goModels,
@@ -16,7 +17,10 @@ import {
   modelListRequest,
   parseDiscoveredModels,
   ProviderRuntime,
+  testProviderConnection,
 } from "../src/agent/pi/models.ts";
+import { goModelListSource } from "../src/extensions/optional/opencode-go/models.ts";
+import { goUsageSource } from "../src/extensions/optional/opencode-go/usage.ts";
 import {
   type ConfigContext,
   chosenFor,
@@ -295,6 +299,186 @@ describe("a built-in provider's endpoint override", () => {
         ),
       ).toThrow(/baseUrl/);
     }
+  });
+});
+
+describe("checking a saved provider's endpoint (PR #80 review)", () => {
+  /** A fetcher that records each request and answers an empty OpenAI-shaped list. */
+  const recorder = () => {
+    const sent: { url: string; headers: Headers }[] = [];
+    const fetcher = async (input: string | URL | Request, init?: RequestInit) => {
+      sent.push({ url: String(input), headers: new Headers(init?.headers) });
+      return Response.json({ data: [] });
+    };
+    return { sent, fetcher };
+  };
+  const anthropic = catalogModels("anthropic")[0]!;
+
+  it("sends Test connection, saved discovery and custom models to a built-in's endpoint override", async () => {
+    const models = createGoModels(keyed);
+    const runtime = new ProviderRuntime(models);
+    runtime.apply({
+      providers: [
+        {
+          kind: "builtin",
+          id: "anthropic",
+          enabled: true,
+          chosenModels: [anthropic.id],
+          baseUrl: "https://proxy.example.com",
+        },
+      ],
+      models: [
+        {
+          kind: "custom",
+          provider: "anthropic",
+          id: "claude-next",
+          name: "Claude next",
+          contextWindow: 200_000,
+          maxTokens: 8000,
+          reasoning: false,
+          input: ["text"],
+        },
+      ],
+    });
+    expect(models.getProvider("anthropic")?.baseUrl).toBe("https://proxy.example.com");
+    expect(runtime.endpoint("anthropic")).toBe("https://proxy.example.com");
+    expect(models.getModels("anthropic").map(({ id, baseUrl }) => [id, baseUrl])).toEqual([
+      [anthropic.id, "https://proxy.example.com"],
+      ["claude-next", "https://proxy.example.com"],
+    ]);
+    const { sent, fetcher } = recorder();
+    expect(await testProviderConnection(models, "anthropic", undefined, fetcher)).toBe(200);
+    await discoverSavedModels(models, "anthropic", undefined, fetcher);
+    expect(sent.map(({ url }) => url)).toEqual([
+      "https://proxy.example.com/v1/models",
+      "https://proxy.example.com/v1/models",
+    ]);
+    expect(sent.every(({ headers }) => headers.get("x-api-key") === "test-binding")).toBe(true);
+    // No override: the shipped endpoint, and no endpoint to report.
+    runtime.apply({
+      providers: [
+        { kind: "builtin", id: "anthropic", enabled: true, chosenModels: [anthropic.id] },
+      ],
+      models: [],
+    });
+    expect(runtime.endpoint("anthropic")).toBeUndefined();
+    await testProviderConnection(models, "anthropic", undefined, fetcher);
+    expect(sent.at(-1)!.url).toBe("https://api.anthropic.com/v1/models");
+  });
+
+  it("keeps each built-in's own list request while no models are chosen yet", async () => {
+    const models = createGoModels(keyed);
+    const runtime = new ProviderRuntime(models);
+    runtime.apply({
+      providers: (["anthropic", "google", MODEL_PROVIDER] as const).map((id) => ({
+        kind: "builtin" as const,
+        id,
+        enabled: true,
+        chosenModels: [],
+      })),
+      models: [],
+    });
+    const { sent, fetcher } = recorder();
+    for (const id of ["anthropic", "google", MODEL_PROVIDER]) {
+      expect(models.getModels(id)).toEqual([]);
+      expect(await testProviderConnection(models, id, undefined, fetcher), id).toBe(200);
+    }
+    const [toAnthropic, toGoogle, toGo] = sent;
+    expect(toAnthropic!.url).toBe("https://api.anthropic.com/v1/models");
+    expect(toAnthropic!.headers.get("x-api-key")).toBe("test-binding");
+    expect(toAnthropic!.headers.get("anthropic-version")).toBe("2023-06-01");
+    expect(toAnthropic!.headers.get("Authorization")).toBeNull();
+    expect(toGoogle!.url).toBe("https://generativelanguage.googleapis.com/v1beta/models");
+    expect(toGoogle!.headers.get("x-goog-api-key")).toBe("test-binding");
+    expect(toGoogle!.headers.get("Authorization")).toBeNull();
+    expect(toGo!.url).toBe("https://opencode.ai/inference/go/v1/models");
+    expect(toGo!.headers.get("Authorization")).toBe("Bearer test-binding");
+    // Go with an override and nothing chosen goes to the override.
+    runtime.apply({
+      providers: [
+        {
+          kind: "builtin",
+          id: MODEL_PROVIDER,
+          enabled: true,
+          chosenModels: [],
+          baseUrl: "https://proxy.example.com/go",
+        },
+      ],
+      models: [],
+    });
+    await discoverSavedModels(models, MODEL_PROVIDER, undefined, fetcher);
+    expect(sent.at(-1)!.url).toBe("https://proxy.example.com/go/v1/models");
+  });
+
+  it("checks a keyless custom endpoint, and calls a keyless built-in invalid rather than failed", async () => {
+    const models = createGoModels(() => undefined);
+    const runtime = new ProviderRuntime(models);
+    runtime.apply({
+      providers: [{ kind: "builtin", id: "deepseek", enabled: true, chosenModels: ds }, gateway],
+      models: [],
+    });
+    const { sent, fetcher } = recorder();
+    const custom = gateway.kind === "custom" ? gateway : undefined;
+    expect(await testProviderConnection(models, "gateway", custom, fetcher)).toBe(200);
+    expect(await discoverSavedModels(models, "gateway", custom, fetcher)).toEqual([]);
+    expect(sent.map(({ url }) => url)).toEqual([
+      "https://llm.example.com/v1/models",
+      "https://llm.example.com/v1/models",
+    ]);
+    expect(sent.every(({ headers }) => headers.get("Authorization") === null)).toBe(true);
+    expect(await testProviderConnection(models, "deepseek", undefined, fetcher)).toBe(
+      "missing-credential",
+    );
+    const error = await discoverSavedModels(models, "deepseek", undefined, fetcher).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(DiscoveryFailed);
+    expect(error).toMatchObject({
+      kind: "invalid",
+      message: "The provider has no usable credential",
+    });
+    expect(sent).toHaveLength(2);
+  });
+
+  it("moves only whole path segments", () => {
+    const openai = catalogModels("openai")[0]!;
+    const provider = { ...opencodeGoProvider(), baseUrl: "https://x.example/v1" };
+    const rebase = endpointRebase(provider, "https://proxy.example.com/v1");
+    expect(rebase({ ...openai, baseUrl: "https://x.example/v1" }).baseUrl).toBe(
+      "https://proxy.example.com/v1",
+    );
+    expect(rebase({ ...openai, baseUrl: "https://x.example/v1/chat" }).baseUrl).toBe(
+      "https://proxy.example.com/v1/chat",
+    );
+    expect(rebase({ ...openai, baseUrl: "https://x.example/v10" }).baseUrl).toBe(
+      "https://x.example/v10",
+    );
+  });
+
+  it("never sends OpenCode Go's Vault key to opencode.ai while its endpoint is moved", async () => {
+    const vaultKey = "vault-key-for-the-proxy";
+    const readEnv = (name: string) => (name === "OPENCODE_API_KEY" ? "lane-go-key" : undefined);
+    const { sent, fetcher } = recorder();
+    const list = goModelListSource(readEnv);
+    await list.liveIds(fetcher, vaultKey, "https://proxy.example.com/go");
+    expect(sent.at(-1)!.url).toBe("https://proxy.example.com/go/v1/models");
+    expect(sent.at(-1)!.headers.get("Authorization")).toBe(`Bearer ${vaultKey}`);
+    // No Vault key: the lane's opencode.ai key never goes to the override.
+    const before = sent.length;
+    expect(await list.liveIds(fetcher, undefined, "https://proxy.example.com/go")).toEqual([]);
+    expect(sent).toHaveLength(before);
+    await list.liveIds(fetcher, vaultKey, undefined);
+    expect(sent.at(-1)!.url).toBe("https://opencode.ai/inference/go/v1/models");
+
+    const usage = goUsageSource(readEnv)!;
+    await usage.read(fetcher, vaultKey, "https://proxy.example.com/go");
+    expect(sent.at(-1)!.url).toMatch(/^https:\/\/opencode\.ai\//);
+    expect(sent.at(-1)!.headers.get("Authorization")).toBe("Bearer lane-go-key");
+    const unkeyed = goUsageSource(() => undefined)!;
+    const count = sent.length;
+    expect(await unkeyed.read(fetcher, vaultKey, "https://proxy.example.com/go")).toBeUndefined();
+    expect(sent).toHaveLength(count);
+    expect(JSON.stringify(sent.map(({ url }) => url))).not.toContain(vaultKey);
   });
 });
 

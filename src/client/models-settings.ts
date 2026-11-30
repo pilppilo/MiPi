@@ -157,7 +157,8 @@ export const removesProvider = (row: ProviderRow): boolean =>
  * Every provider the owner can manage: those on (the pickers' list), then the owner's custom providers that are off,
  * then the built-in providers a setting turned off, then built-in providers that are off but already have a key (an
  * env key in the lane, or one left in the Vault), so a connected provider is never hidden in the add form (MIPI-91).
- * Built-in providers never mentioned, off and without a key are offered by the add form, not listed.
+ * Built-in providers never mentioned, off and without a key are offered by the add form, not listed, and so is a
+ * built-in provider the owner removed (MIPI-93), even with an env key in the lane: it stays removed until added again.
  */
 export function providerRows(options: ModelOptions): ProviderRow[] {
   const settings = new Map(
@@ -168,6 +169,10 @@ export function providerRows(options: ModelOptions): ProviderRow[] {
   const current = [...options.providers, ...(options.builtinProviders ?? [])].some(
     ({ baseUrl, defaultOn }) => baseUrl !== undefined || defaultOn === true,
   );
+  const removed = (id: string) => {
+    const setting = settings.get(id);
+    return setting?.kind === "builtin" && setting.removed === true;
+  };
   const counts = new Map<string, number>();
   for (const { provider } of options.models) counts.set(provider, (counts.get(provider) ?? 0) + 1);
   const row = (choice: ModelProviderChoice, enabled: boolean): ProviderRow => {
@@ -198,13 +203,14 @@ export function providerRows(options: ModelOptions): ProviderRow[] {
   }
   for (const choice of options.builtinProviders ?? []) {
     const setting = settings.get(choice.id);
+    if (removed(choice.id)) continue;
     if (!seen.has(choice.id) && setting?.kind === "builtin" && !setting.enabled) {
       rows.push(row(choice, false));
       seen.add(choice.id);
     }
   }
   for (const choice of options.builtinProviders ?? []) {
-    if (!seen.has(choice.id) && hasKey(choice.authSource)) {
+    if (!seen.has(choice.id) && !removed(choice.id) && hasKey(choice.authSource)) {
       rows.push(row(choice, false));
       seen.add(choice.id);
     }

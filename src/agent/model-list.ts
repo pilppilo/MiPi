@@ -60,6 +60,8 @@ export interface ConfiguredModels {
    * would fill the pickers with models that can't answer. Absent: every provider counts as keyed.
    */
   credentialed?(provider: string): Promise<boolean>;
+  /** The owner's endpoint override for a built-in provider (MIPI-93). Absent: none. */
+  endpoint?(provider: string): string | undefined;
 }
 
 const modelChoice = (model: Model<Api>, custom: boolean): ModelChoice => ({
@@ -119,7 +121,11 @@ export class ModelList {
     let live: string[];
     const key = await this.#readKey?.(source.provider);
     try {
-      live = await source.liveIds(this.#fetcher, key);
+      live = await source.liveIds(
+        this.#fetcher,
+        key,
+        this.#configured?.endpoint?.(source.provider),
+      );
     } catch (failure) {
       // A failure from a keyed request can contain upstream response data.
       const error =
