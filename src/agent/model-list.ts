@@ -4,89 +4,218 @@
  * used safely until a pi-ai bump adds it; one only in the catalog is no longer served. Every door (the web picker,
  * Telegram's `/model`) uses this.
  *
+ * The owner's provider settings (COD-270) add to it: custom models, overrides of catalog models' limits, and providers
+ * turned on with their whole catalog (`ConfiguredModels`).
+ *
  * Core code: it names no provider.
  */
 import type { FetchLike, ModelListSource } from "./providers.ts";
 import { type DiagSink, errorText, NOOP_DIAG } from "./diag.ts";
-
-export interface ModelChoice {
-  readonly id: string;
-  readonly name: string;
-}
+import type { Choice, ModelChoice } from "../protocol.ts";
+import {
+  getSupportedThinkingLevels,
+  type Api,
+  type Model,
+  type ReadProviderKey,
+} from "./pi/models.ts";
+import type { ModelRef } from "./pi/shared.ts";
 
 const CACHE_MS = 10 * 60_000;
 
-/** `source`'s catalog narrowed to the ids `live` lists, in catalog order. */
-export function pickableModels(source: ModelListSource, live: Iterable<string>): ModelChoice[] {
+/** The catalog narrowed to the models the provider serves right now, in catalog order. */
+export function pickableModels(source: ModelListSource, live: Iterable<string>): Model<Api>[] {
   const served = new Set(live);
-  return source
-    .catalog()
-    .filter((model) => served.has(model.id))
-    .map((model) => ({ id: model.id, name: model.name }));
+  return source.catalog().filter((model) => served.has(model.id));
 }
 
-type Listed = { readonly provider: string; readonly model: ModelChoice };
+interface Listing {
+  readonly models: readonly Model<Api>[];
+  readonly failed: readonly { readonly provider: string; readonly error: unknown }[];
+}
 
-/** The pickable models of every source, in source order, fetched at most every 10 minutes. A failed fetch is not cached. */
+/**
+ * The agent's models as the owner's provider settings leave them (COD-270, `ProviderRuntime`): a provider's registered
+ * list with overrides and custom models in it, and the providers turned on beyond the ones with a live list.
+ */
+export interface ConfiguredModels {
+  /** A provider's registered chat models, or undefined when it is off. */
+  models(provider: string): readonly Model<Api>[] | undefined;
+  /** Whether the owner inserted this model. */
+  isCustom(provider: string, id: string): boolean;
+  /** Providers on because of a setting, in settings order. */
+  configured(): readonly Choice[];
+}
+
+const modelChoice = (model: Model<Api>, custom: boolean): ModelChoice => ({
+  provider: model.provider,
+  id: model.id,
+  name: model.name,
+  api: model.api,
+  contextWindow: model.contextWindow,
+  maxTokens: model.maxTokens,
+  reasoning: model.reasoning,
+  supportedThinkingLevels: getSupportedThinkingLevels(model),
+  input: model.input,
+  source: custom ? "custom" : "builtin",
+});
+
+/**
+ * The pickable models of every provider, keyed by `{ provider, modelId }`: each source's live list (read at most every
+ * 10 minutes; a failed read is not cached) narrowed to the provider's registered models, plus the owner's custom models,
+ * then every provider turned on by a setting with its whole list. Model lists come from the registration on each call,
+ * so a change to the settings shows at once.
+ */
 export class ModelList {
-  #cached: { readonly at: number; readonly listed: readonly Listed[] } | undefined;
+  readonly #live = new Map<string, { readonly at: number; readonly ids: ReadonlySet<string> }>();
   readonly #sources: readonly ModelListSource[];
+  readonly #generations = new Map<string, number>();
   readonly #fetcher: FetchLike;
   readonly #diag: DiagSink;
+  readonly #configured: ConfiguredModels | undefined;
+  readonly #readKey: ReadProviderKey | undefined;
 
   constructor(
     sources: readonly ModelListSource[],
     fetcher: FetchLike = fetch,
     diag: DiagSink = NOOP_DIAG,
+    configured?: ConfiguredModels,
+    readKey?: ReadProviderKey,
   ) {
     this.#sources = sources;
     this.#fetcher = fetcher;
     this.#diag = diag;
+    this.#configured = configured;
+    this.#readKey = readKey;
   }
 
-  async #listed(now: number): Promise<readonly Listed[]> {
-    if (this.#cached !== undefined && now - this.#cached.at < CACHE_MS) return this.#cached.listed;
-    const perSource = await Promise.all(
-      this.#sources.map(async (source) => {
-        let live: string[];
-        try {
-          live = await source.liveIds(this.#fetcher);
-        } catch (error) {
-          this.#diag.emit({
-            level: "warn",
-            source: "provider",
-            kind: "provider.models_failed",
-            outcome: "fault",
-            summary: `${source.label}'s model list can't be read: ${errorText(error)}`,
-            detail: { provider: source.provider },
-          });
-          throw error;
-        }
-        return pickableModels(source, live).map((model) => ({ provider: source.provider, model }));
-      }),
-    );
-    const listed = perSource.flat();
-    this.#cached = { at: now, listed };
-    return listed;
+  invalidate(provider: string): void {
+    this.#live.delete(provider);
+    this.#generations.set(provider, (this.#generations.get(provider) ?? 0) + 1);
   }
 
-  async models(now: number = Date.now()): Promise<readonly ModelChoice[]> {
-    return (await this.#listed(now)).map(({ model }) => model);
+  async #liveIds(source: ModelListSource, now: number): Promise<ReadonlySet<string>> {
+    const cached = this.#live.get(source.provider);
+    if (cached !== undefined && now - cached.at < CACHE_MS) return cached.ids;
+    const generation = this.#generations.get(source.provider);
+    let live: string[];
+    const key = await this.#readKey?.(source.provider);
+    try {
+      live = await source.liveIds(this.#fetcher, key);
+    } catch (failure) {
+      // A failure from a keyed request can contain upstream response data.
+      const error =
+        key === undefined ? failure : new Error(`${source.label}'s model list could not be read`);
+      this.#diag.emit({
+        level: "warn",
+        source: "provider",
+        kind: "provider.models_failed",
+        outcome: "fault",
+        summary: `${source.label}'s model list can't be read: ${errorText(error)}`,
+        detail: { provider: source.provider },
+      });
+      throw error;
+    }
+    const ids = new Set(live);
+    if (this.#generations.get(source.provider) === generation)
+      this.#live.set(source.provider, { at: now, ids });
+    return ids;
   }
 
   /**
-   * The model ref for `id`, from the first source that lists it, or a clear error when none does. An id two providers
-   * both serve goes to the first; that needs a decision once there is a second provider.
+   * The pickable models, of one provider when `only` is given (only its live list is then read). A live list that
+   * can't be read costs only its own provider: that provider keeps the owner's custom models, every other provider is
+   * listed as usual, and the failure comes back in `failed`.
    */
-  async require(id: string): Promise<{ provider: string; modelId: string }> {
-    if (this.#sources.length === 0) throw new Error("No provider lists models in this build.");
-    const listed = await this.#listed(Date.now());
-    const found = listed.find(({ model }) => model.id === id);
+  async #listed(now: number, only?: string): Promise<Listing> {
+    const configured = this.#configured;
+    const sourced = new Set(this.#sources.map(({ provider }) => provider));
+    const failed: { readonly provider: string; readonly error: unknown }[] = [];
+    const perSource = await Promise.all(
+      this.#sources.map(async (source): Promise<readonly Model<Api>[]> => {
+        if (only !== undefined && source.provider !== only) return [];
+        const registered = configured?.models(source.provider);
+        // Turned off by a setting: nothing to list, and no reason to ask the provider.
+        if (configured !== undefined && registered === undefined) return [];
+        const custom = (model: Model<Api>) =>
+          configured?.isCustom(model.provider, model.id) === true;
+        let served: ReadonlySet<string>;
+        try {
+          served = await this.#liveIds(source, now);
+        } catch (error) {
+          failed.push({ provider: source.provider, error });
+          return (registered ?? []).filter(custom);
+        }
+        return (registered ?? source.catalog()).filter(
+          (model) => served.has(model.id) || custom(model),
+        );
+      }),
+    );
+    const extra = (configured?.configured() ?? []).flatMap(({ id }) =>
+      sourced.has(id) || (only !== undefined && id !== only) ? [] : (configured?.models(id) ?? []),
+    );
+    return { models: [...perSource.flat(), ...extra], failed };
+  }
+
+  /**
+   * Every pickable model, with the reason for each live list that couldn't be read (`failed`). One provider's outage
+   * leaves the others in the pickers.
+   */
+  async models(
+    now: number = Date.now(),
+  ): Promise<{ readonly models: readonly ModelChoice[]; readonly failed: readonly string[] }> {
+    const { models, failed } = await this.#listed(now);
+    return {
+      models: models.map((model) =>
+        modelChoice(model, this.#configured?.isCustom(model.provider, model.id) === true),
+      ),
+      failed: failed.map(({ error }) => errorText(error)),
+    };
+  }
+
+  /** The providers whose models the pickers offer: those with a live list that are on, then those a setting turned on. */
+  providers(): Choice[] {
+    const configured = this.#configured;
+    const sourced = this.#sources
+      .filter(
+        ({ provider }) => configured === undefined || configured.models(provider) !== undefined,
+      )
+      .map(({ provider, label }) => ({ id: provider, name: label }));
+    const seen = new Set(sourced.map(({ id }) => id));
+    return [
+      ...sourced,
+      ...(configured?.configured() ?? [])
+        .filter(({ id }) => !seen.has(id))
+        .map(({ id, name }) => ({ id, name })),
+    ];
+  }
+
+  /** A legacy id picks the first provider that lists it. A qualified selection never falls back to another provider. */
+  async require(selection: string | ModelRef): Promise<Model<Api>> {
+    if (this.#sources.length === 0 && (this.#configured?.configured().length ?? 0) === 0) {
+      throw new Error("No provider lists models in this build.");
+    }
+    const id = typeof selection === "string" ? selection : selection.modelId;
+    const provider = typeof selection === "string" ? undefined : selection.provider;
+    const { models: listed, failed } = await this.#listed(Date.now(), provider);
+    const found = listed.find(
+      (model) => model.id === id && (provider === undefined || model.provider === provider),
+    );
     if (found === undefined) {
+      // Not found because a list couldn't be read: say that, not "not available".
+      const unread = failed.find(
+        (failure) => provider === undefined || failure.provider === provider,
+      );
+      if (unread !== undefined) throw unread.error;
+      const available = listed.filter(
+        (model) => provider === undefined || model.provider === provider,
+      );
+      const name = provider === undefined ? id : provider + "/" + id;
       throw new Error(
-        `${id} is not available: pick one of ${listed.map(({ model }) => model.id).join(", ") || "(none)"}`,
+        name +
+          " is not available: pick one of " +
+          (available.map((model) => model.id).join(", ") || "(none)"),
       );
     }
-    return { provider: found.provider, modelId: id };
+    return found;
   }
 }

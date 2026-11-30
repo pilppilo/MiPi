@@ -46,18 +46,19 @@ export function parseGoUsage(body: unknown): UsageWindow[] {
 }
 
 /**
- * OpenCode Go's reader, with `OPENCODE_USAGE_KEY` when set (a key with usage permission), otherwise the model key.
- * `OPENCODE_ORG_ID`, when set, names the workspace, as OpenCode's own client does. No key: no reader.
+ * OpenCode Go's reader, with `OPENCODE_USAGE_KEY` when set (a key with usage permission), otherwise the model key: the
+ * Vault's first, then the `OPENCODE_API_KEY` binding, the order the model seam uses. `OPENCODE_ORG_ID`, when set,
+ * names the workspace, as OpenCode's own client does. No key: nothing is read.
  */
-export function goUsageSource(readEnv: ReadEnv): UsageSource | undefined {
+export function goUsageSource(readEnv: ReadEnv): UsageSource {
   // An empty secret counts as unset, and so does `off`: the deploy writes it when the Environment has no usage key,
   // since a deploy only adds secrets and would otherwise keep a removed one.
   const setting = (name: string) => {
     const value = readEnv(name)?.trim();
     return value === undefined || value === "" || value === "off" ? undefined : value;
   };
-  const key = setting("OPENCODE_USAGE_KEY") ?? setting("OPENCODE_API_KEY");
-  if (key === undefined) return undefined;
+  const usageKey = setting("OPENCODE_USAGE_KEY");
+  const bindingKey = setting("OPENCODE_API_KEY");
   const org = setting("OPENCODE_ORG_ID");
   const label = "OpenCode Go";
   const unavailable = (reason: string): ProviderUsage => ({
@@ -69,7 +70,10 @@ export function goUsageSource(readEnv: ReadEnv): UsageSource | undefined {
   return {
     provider: MODEL_PROVIDER,
     label,
-    read: async (fetcher) => {
+    read: async (fetcher, providerKey) => {
+      const vaultKey = providerKey?.trim();
+      const key = usageKey ?? (vaultKey === "" ? undefined : vaultKey) ?? bindingKey;
+      if (key === undefined) return undefined;
       const response = await fetcher(GO_USAGE_URL, {
         headers: {
           Authorization: `Bearer ${key}`,
@@ -77,6 +81,8 @@ export function goUsageSource(readEnv: ReadEnv): UsageSource | undefined {
           ...(org === undefined ? {} : { "x-opencode-org-id": org }),
         },
         signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+        // The key goes to this host only, as the model list and the connection test send theirs.
+        redirect: "error",
       });
       if (!response.ok) {
         // Unread, so the connection is let go.
@@ -86,12 +92,22 @@ export function goUsageSource(readEnv: ReadEnv): UsageSource | undefined {
         if (response.status === 403) return unavailable("no Go plan for this key");
         return unavailable(`it answered ${response.status}`);
       }
-      return {
-        provider: MODEL_PROVIDER,
-        label,
-        status: "ok",
-        windows: parseGoUsage(await response.json()),
-      };
+      // Reasons of MiPi's own words only: a parse error can quote the answer, and the answer can echo the key.
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        return unavailable("its answer isn't JSON");
+      }
+      let windows: UsageWindow[];
+      try {
+        windows = parseGoUsage(body);
+      } catch (error) {
+        return unavailable(
+          error instanceof Error ? error.message : "its answer has an unexpected shape",
+        );
+      }
+      return { provider: MODEL_PROVIDER, label, status: "ok", windows };
     },
   };
 }

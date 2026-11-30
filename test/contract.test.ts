@@ -12,12 +12,12 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { Message, SystemMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessageEvent, Message, SystemMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { ConversationMeta } from "../src/agent/conversations.ts";
-import { parseServerEventEnvelope } from "../src/protocol.ts";
+import { parseClientCommand, parseServerEventEnvelope } from "../src/protocol.ts";
 import { CORE_PREAMBLE } from "../src/agent/harness.ts";
 import { PROFILES } from "./mipi.ts";
 import * as ai from "../src/agent/pi/ai.ts";
@@ -25,6 +25,26 @@ import * as context from "../src/agent/pi/context.ts";
 import * as durable from "../src/agent/pi/durable.ts";
 import * as schema from "../src/agent/pi/schema.ts";
 import * as shared from "../src/agent/pi/shared.ts";
+import {
+  BUILTIN_PROVIDERS,
+  builtinProviderChoices,
+  catalogModels,
+  clampThinkingLevel,
+  createGoModels,
+  getSupportedThinkingLevels,
+  goModels,
+  guardedStream,
+  builtinHasBinding,
+  testProviderConnection,
+  ProviderRuntime,
+  thinkingLevelMapFor,
+} from "../src/agent/pi/models.ts";
+import {
+  compactionDefaults,
+  compactionSettings,
+  conversationCompaction,
+  DEFAULT_COMPACTION_POLICY,
+} from "../src/agent/pi/compaction.ts";
 import { openDurableObjectSqliteStorage } from "../src/agent/pi/sqlite.ts";
 import {
   BUILT_IN_TASKS,
@@ -60,9 +80,179 @@ const runtimeNames = (module: Record<string, unknown>): string[] => {
 };
 
 describe("Pi seam contract", () => {
+  it("probes OpenRouter with resolved Bearer auth and refuses to fetch without a credential", async () => {
+    const credential = "fixture-openrouter-credential";
+    const readEnv = (name: string) => (name === "OPENROUTER_API_KEY" ? credential : undefined);
+    expect(await builtinHasBinding("openrouter", readEnv)).toBe(true);
+    const models = createGoModels(readEnv);
+    const providers = new ProviderRuntime(models, async () => undefined);
+    const config = {
+      providers: [{ kind: "builtin" as const, id: "openrouter", enabled: true }],
+      models: [],
+    };
+    providers.apply(config);
+    expect(
+      await testProviderConnection(models, "openrouter", undefined, async (url, init) => {
+        expect(String(url)).toBe("https://openrouter.ai/api/v1/models/user");
+        const headers = new Headers(init?.headers);
+        expect(headers.get("Authorization")).toBe(`Bearer ${credential}`);
+        expect(headers.has("x-api-key")).toBe(false);
+        return new Response(null, { status: 200 });
+      }),
+    ).toBe(200);
+
+    const noKey = createGoModels(() => undefined);
+    new ProviderRuntime(noKey).apply(config);
+    let requests = 0;
+    expect(
+      await testProviderConnection(noKey, "openrouter", undefined, async () => {
+        requests++;
+        return new Response(null, { status: 200 });
+      }),
+    ).toBe("missing-credential");
+    expect(requests).toBe(0);
+  });
+
+  it("checks stream deltas before forwarding progress and refuses a split provider key", async () => {
+    const key = "fixture-provider-credential";
+    const model = goModels()[0]!;
+    const partial = {
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: "" }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop" as const,
+      timestamp: Date.now(),
+    };
+    const stream = guardedStream(model, key, undefined, async function* () {
+      yield { type: "text_start", contentIndex: 0, partial };
+      partial.content[0]!.text = key;
+      yield { type: "text_delta", contentIndex: 0, delta: key.slice(0, 12), partial };
+      yield { type: "text_delta", contentIndex: 0, delta: key.slice(12), partial };
+    });
+    const events = [];
+    for await (const event of stream) events.push(event);
+    // The first delta could be the start of the key, so it is held back and never shown.
+    expect(events.map(({ type }) => type)).toEqual(["text_start", "error"]);
+    expect(JSON.stringify(events)).not.toContain(key.slice(0, 12));
+    expect((await stream.result()).errorMessage).toBe(
+      "The provider response contained its authentication key",
+    );
+  });
+
+  describe("guarded streams (COD-271)", () => {
+    const key = "fixture-provider-credential-0123";
+    const model = goModels()[0]!;
+    const message = (text: string) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop" as const,
+      timestamp: 0,
+    });
+    /** A provider streaming `deltas` as one text block, then (unless `end` is false) ending it. */
+    const run = async (deltas: string[], end = true) => {
+      const stream = guardedStream(model, key, undefined, async function* () {
+        yield { type: "text_start", contentIndex: 0, partial: message("") };
+        let text = "";
+        for (const delta of deltas) {
+          text += delta;
+          yield { type: "text_delta", contentIndex: 0, delta, partial: message(text) };
+        }
+        if (!end) return;
+        yield { type: "text_end", contentIndex: 0, content: text, partial: message(text) };
+        yield { type: "done", reason: "stop", message: message(text) };
+      });
+      const events: AssistantMessageEvent[] = [];
+      for await (const event of stream) events.push(event);
+      // A stream that never ends its message has no result to wait for.
+      return { events, result: end ? await stream.result() : undefined };
+    };
+    const forwarded = (events: AssistantMessageEvent[]) =>
+      events.flatMap((event) => (event.type === "text_delta" ? [event] : []));
+
+    it("never shows a key split as all but its last character, then that character", async () => {
+      const { events, result } = await run([key.slice(0, -1), key.slice(-1)]);
+      expect(events.map(({ type }) => type)).toEqual(["text_start", "error"]);
+      expect(JSON.stringify(events)).not.toContain(key.slice(0, -1));
+      expect(result?.errorMessage).toBe("The provider response contained its authentication key");
+    });
+
+    it("refuses a percent-encoded key split across deltas, in any hex case, without showing its start", async () => {
+      const encoded = [...new TextEncoder().encode(key)]
+        .map((byte) => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`)
+        .join("");
+      const { events } = await run(["see ", encoded.slice(0, 40), encoded.slice(40)]);
+      expect(events.map(({ type }) => type)).toEqual(["text_start", "text_delta", "error"]);
+      expect(forwarded(events).map(({ delta }) => delta)).toEqual(["see "]);
+    });
+
+    it("forwards held text that turns out not to be the key, in order, before the block ends", async () => {
+      const deltas = ["The id is fixture-pro", "vider-other, ", "and the tail is fixture-"];
+      const { events, result } = await run(deltas);
+      const shown = forwarded(events);
+      expect(shown.map(({ delta }) => delta).join("")).toBe(deltas.join(""));
+      // Each forwarded delta's progress has exactly the text forwarded so far.
+      let text = "";
+      for (const event of shown) {
+        text += event.delta;
+        expect(event.partial.content[0]).toEqual({ type: "text", text });
+      }
+      expect(events.map(({ type }) => type).slice(-2)).toEqual(["text_end", "done"]);
+      expect(events.findIndex(({ type }) => type === "text_end")).toBeGreaterThan(
+        events.indexOf(shown.at(-1)!),
+      );
+      expect(result?.stopReason).toBe("stop");
+    });
+
+    it("forwards held text when a stream ends without closing its block", async () => {
+      const { events } = await run(["ends with fixture-prov"], false);
+      expect(
+        forwarded(events)
+          .map(({ delta }) => delta)
+          .join(""),
+      ).toBe("ends with fixture-prov");
+    });
+
+    it("passes a thrown error's message on, unless it echoes the key", async () => {
+      const failing = (failure: Error) =>
+        guardedStream(model, key, undefined, async function* () {
+          yield { type: "text_start", contentIndex: 0, partial: message("") };
+          throw failure;
+        });
+      const limited = failing(Object.assign(new Error("429 GoUsageLimitError"), { status: 429 }));
+      expect((await limited.result()).errorMessage).toBe("429 GoUsageLimitError");
+      expect(ai.isRetryableErrorText((await limited.result()).errorMessage!)).toBe(false);
+      const echoed = failing(new Error(`bad key ${key}`));
+      expect((await echoed.result()).errorMessage).toBe(
+        "The provider response contained its authentication key",
+      );
+    });
+  });
+
   it("exports exactly the names MiPi uses, all defined", () => {
     // Adding a name to a seam file means adding it here too, on purpose.
     expect(runtimeNames(durable)).toEqual([
+      "AgentDoc",
       "AssistantEntry",
       "ConversationIdle",
       "GenerationTask",
@@ -89,6 +279,7 @@ describe("Pi seam contract", () => {
       "BACKGROUND_CONTEXT",
       "CompactionEntry",
       "ConversationTranscript",
+      "MODEL_THINKING_LEVELS",
       "ResetEntry",
       "ToolResultEntry",
       "applyImmutable",
@@ -100,6 +291,157 @@ describe("Pi seam contract", () => {
     expect(ai.isRetryableErrorText("429 GoUsageLimitError")).toBe(false);
     expect(runtimeNames(context)).toEqual(["BACKGROUND_CONTEXT"]);
     expect(shared.BACKGROUND_CONTEXT).toBe(context.BACKGROUND_CONTEXT);
+  });
+
+  it("builds runtime providers through pi-ai's provider API (COD-270)", async () => {
+    // Every built-in provider factory makes a provider of its id with a catalog of its own models.
+    for (const [id, create] of Object.entries(BUILTIN_PROVIDERS)) {
+      const provider = create();
+      expect(provider.id).toBe(id);
+      expect(catalogModels(id).length, id).toBeGreaterThan(0);
+    }
+    expect(builtinProviderChoices().map(({ id }) => id)).toEqual(Object.keys(BUILTIN_PROVIDERS));
+
+    // A thinking level map gives exactly the levels asked for, `xhigh` and `max` included.
+    const model = goModels()[0]!;
+    for (const levels of [
+      ["off", "low"],
+      ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      ["low", "max"],
+    ] as shared.ModelThinkingLevel[][]) {
+      const thinkingLevelMap = thinkingLevelMapFor(true, levels);
+      expect(getSupportedThinkingLevels({ ...model, reasoning: true, thinkingLevelMap })).toEqual(
+        levels,
+      );
+    }
+    expect(thinkingLevelMapFor(false, ["off"])).toBeUndefined();
+
+    // `createProvider` with the four bundled chat APIs, registered and dispatched by `MutableModels`.
+    const models = createGoModels(() => undefined);
+    const runtime = new ProviderRuntime(models);
+    expect(runtime.target).toBe(models);
+    expect(runtime.defaultOn()).toEqual(new Set(["opencode-go"]));
+    const apis = [
+      "openai-completions",
+      "openai-responses",
+      "anthropic-messages",
+      "google-generative-ai",
+    ];
+    runtime.apply({
+      providers: [
+        {
+          kind: "custom",
+          id: "gateway",
+          name: "Gateway",
+          baseUrl: "https://llm.example.com/v1",
+          api: "openai-completions",
+          enabled: true,
+        },
+      ],
+      models: apis.map((api) => ({
+        kind: "custom" as const,
+        provider: "gateway",
+        id: api,
+        name: api,
+        api,
+        contextWindow: 10_000,
+        maxTokens: 1_000,
+        reasoning: false,
+        input: ["text" as const],
+      })),
+    });
+    expect(models.getModels("gateway").map(({ api }) => api)).toEqual(apis);
+    expect(runtime.models("gateway")).toHaveLength(4);
+    expect(runtime.configured()).toEqual([{ id: "gateway", name: "Gateway" }]);
+    expect(runtime.isCustom("gateway", "openai-responses")).toBe(true);
+    // Each bundled API's stream exists: an aborted request ends as a stream result, never a throw or a missing API.
+    const ends = async (model: NonNullable<ReturnType<typeof models.getModel>>) => {
+      const result = await models
+        .stream(
+          model,
+          { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+          { signal: AbortSignal.abort() },
+        )
+        .result();
+      expect(result.stopReason, model.api).toMatch(/^(error|aborted)$/);
+      expect(result.errorMessage ?? "", model.api).not.toContain("no API implementation");
+    };
+    for (const api of apis) await ends(models.getModel("gateway", api)!);
+
+    // pi-ledger L16: a built-in provider registered as a copy (`withModels`), with an override and a custom model,
+    // still streams each of its APIs and resolves its key.
+    const go = goModels()[0]!;
+    runtime.apply({
+      providers: [],
+      models: [
+        {
+          kind: "override",
+          provider: "opencode-go",
+          modelId: go.id,
+          maxTokens: Math.min(go.maxTokens, 1_000),
+        },
+        ...apis.map((api) => ({
+          kind: "custom" as const,
+          provider: "opencode-go",
+          id: "copy-" + api,
+          name: api,
+          api,
+          contextWindow: 10_000,
+          maxTokens: 1_000,
+          reasoning: false,
+          input: ["text" as const],
+        })),
+      ],
+    });
+    expect(models.getProvider("opencode-go")).not.toBe(BUILTIN_PROVIDERS["opencode-go"]!());
+    expect(models.getModel("opencode-go", go.id)!.maxTokens).toBe(Math.min(go.maxTokens, 1_000));
+    await ends(models.getModel("opencode-go", go.id)!);
+    for (const api of apis) await ends(models.getModel("opencode-go", "copy-" + api)!);
+    const keyed = new ProviderRuntime(
+      createGoModels((name) => (name === "OPENCODE_API_KEY" ? "k" : undefined)),
+    );
+    keyed.apply({
+      providers: [],
+      models: [{ kind: "override", provider: "opencode-go", modelId: go.id, maxTokens: 1_000 }],
+    });
+    expect((await keyed.target.getAuth("opencode-go"))?.auth).toMatchObject({ apiKey: "k" });
+  });
+
+  it("reads model effort and compaction through the Pi seam", () => {
+    const model = goModels()[0]!;
+    const off = { ...model, reasoning: false };
+    const effort: shared.ModelThinkingLevel = "max";
+    expect(shared.MODEL_THINKING_LEVELS).toContain(effort);
+    expect(getSupportedThinkingLevels(off)).toEqual(["off"]);
+    expect(clampThinkingLevel(off, effort)).toBe("off");
+    expect(getSupportedThinkingLevels(model)).toContain(clampThinkingLevel(model, effort));
+
+    const reference: shared.ModelRef = { provider: model.provider, modelId: model.id };
+    const policy: shared.CompactionPolicy = { ...DEFAULT_COMPACTION_POLICY, reserveTokens: 8_000 };
+    const settings: durable.CompactionSettings = compactionSettings([model], policy);
+    expect(compactionDefaults(settings, reference)).toEqual(policy);
+    expect(conversationCompaction({ reserveTokens: 4_000 }, reference)).toEqual({
+      reserveTokens: 4_000,
+      modelOverrides: { [model.provider + "/" + model.id]: { reserveTokens: 4_000 } },
+    });
+  });
+
+  it("validates model configuration at the command boundary", () => {
+    const configure = { type: "conversation.configure", requestId: "configure", conversationId: 2 };
+    expect(parseClientCommand(JSON.stringify({ ...configure, model: "legacy" }))).toMatchObject({
+      model: "legacy",
+    });
+    for (const patch of [
+      { model: { provider: "go" } },
+      { thinkingLevel: "extra" },
+      { compaction: { keepRecentTokens: -1 } },
+      { compaction: { modelOverrides: {} } },
+    ]) {
+      expect(() => parseClientCommand(JSON.stringify({ ...configure, ...patch }))).toThrow();
+    }
+    expect(
+      parseClientCommand(JSON.stringify({ ...configure, thinkingLevel: null, compaction: null })),
+    ).toMatchObject({ thinkingLevel: null, compaction: null });
   });
 
   it("runs a tool-using turn through the seam on Durable Object SQLite", async () => {
@@ -687,6 +1029,7 @@ describe("Pi seam contract", () => {
         "activity",
         "approvals",
         "diagnostics",
+        "models.configure",
         "usage",
         "vault",
       ]);

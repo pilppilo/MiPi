@@ -1,20 +1,31 @@
 import { type RefObject, useState } from "react";
-import type { ConversationSummary } from "../protocol.ts";
+import type { ConversationSummary, ModelOptions, VaultLock } from "../protocol.ts";
 import { type ArchivedEntry, archivedEntries } from "./session/bots-list.ts";
 import type { DiagState } from "./session/diag-buffer.ts";
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon } from "./marks.tsx";
+import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
 
 /**
- * Settings (COD-201): a wide panel over the conversation and activity columns, with a section list: Archived, and
- * Diagnostics (COD-236). Later sections (model, Telegram and relay, usage) slot in beside them.
+ * Settings (COD-201): a wide panel over the conversation and activity columns, with a section list: Archived, Models &
+ * Providers (COD-273) and Diagnostics (COD-236). Later sections (Telegram and relay, usage) slot in beside them.
  */
-export type SettingsSection = "archived" | "diagnostics";
+export type SettingsSection = "archived" | "models" | "diagnostics";
 
 const SECTIONS: readonly { readonly id: SettingsSection; readonly label: string }[] = [
   { id: "archived", label: "Archived" },
+  { id: "models", label: "Models & Providers" },
   { id: "diagnostics", label: "Diagnostics" },
 ];
+
+/** What the Models & Providers section needs from the session, when the agent has `models.configure`. */
+export interface ModelsProps {
+  /** Undefined until the agent sent them, or from an agent too old to configure. */
+  readonly options: ModelOptions | undefined;
+  readonly actions: ModelsActions;
+  /** For an agent with a vault: whether it is locked, so a stored key can still be removed (locked-Vault recovery). */
+  readonly readLock?: () => Promise<VaultLock>;
+}
 
 /** What the Diagnostics section needs from the session (`usePiSession`). */
 export interface DiagnosticsProps {
@@ -32,6 +43,7 @@ export function SettingsPanel({
   onClose,
   closeButtonRef,
   diagnostics,
+  models,
   initialSection = "archived",
 }: {
   readonly conversations: readonly ConversationSummary[];
@@ -43,10 +55,16 @@ export function SettingsPanel({
   readonly closeButtonRef?: RefObject<HTMLButtonElement | null>;
   /** Without it, Settings has no Diagnostics section. */
   readonly diagnostics?: DiagnosticsProps;
+  /** Without it, Settings has no Models & Providers section. */
+  readonly models?: ModelsProps;
   readonly initialSection?: SettingsSection;
 }) {
   const [chosen, setSection] = useState<SettingsSection>(initialSection);
-  const sections = SECTIONS.filter(({ id }) => id !== "diagnostics" || diagnostics !== undefined);
+  const sections = SECTIONS.filter(
+    ({ id }) =>
+      (id !== "diagnostics" || diagnostics !== undefined) &&
+      (id !== "models" || models !== undefined),
+  );
   // A section that went away while shown (an agent without diagnostics, COD-246) falls back to the first one.
   const section = sections.some(({ id }) => id === chosen) ? chosen : sections[0]!.id;
   return (
@@ -87,6 +105,14 @@ export function SettingsPanel({
               disabled={disabled}
               onOpen={onOpen}
               onRestore={onRestore}
+            />
+          ) : null}
+          {section === "models" && models !== undefined ? (
+            <SettingsModelsSection
+              options={models.options}
+              disabled={disabled}
+              actions={models.actions}
+              {...(models.readLock === undefined ? {} : { readLock: models.readLock })}
             />
           ) : null}
           {/* Mounted only while shown: leaving it (Archived, Close) unsubscribes the live tail. */}

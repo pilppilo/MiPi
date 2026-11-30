@@ -11,7 +11,6 @@
  */
 import { BACKGROUND_CONTEXT } from "../../agent/pi/context.ts";
 import {
-  configure,
   type Conversation,
   type ConversationId,
   ConversationIdle,
@@ -41,6 +40,7 @@ import type { Delivery } from "../../agent/delivery.ts";
 import { type DiagInput, type DiagSink, NOOP_DIAG } from "../../agent/diag.ts";
 import { isPaused, isPausedNow, PAUSED_REPLY, warnOwnerOverCap } from "../../agent/gates.ts";
 import type { ModelList } from "../../agent/model-list.ts";
+import { configureModel } from "../../agent/settings.ts";
 import {
   isProfileName,
   PICKABLE_PROFILES,
@@ -947,7 +947,7 @@ export class TelegramChannelRuntime {
       );
       for (const command of commands) {
         if (this.#closed) return;
-        let model: { provider: string; modelId: string } | undefined;
+        let model: Awaited<ReturnType<ModelList["require"]>> | undefined;
         let refusal: string | undefined;
         try {
           model = await this.#options.modelList.require(command.model);
@@ -964,8 +964,8 @@ export class TelegramChannelRuntime {
           if (await this.#busy(tx, command.conversationId as ConversationId)) {
             text = BUSY_REPLY;
           } else if (model !== undefined) {
-            await configure(tx, command.conversationId as ConversationId, { model });
-            text = `Model set to ${model.modelId}.`;
+            await configureModel(tx, command.conversationId as ConversationId, model);
+            text = `Model set to ${model.id}.`;
           } else {
             text = refusal ?? `${command.model} is not available.`;
           }

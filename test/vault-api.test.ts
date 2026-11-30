@@ -1,6 +1,6 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Vault } from "../src/agent/vault.ts";
 import { toBase64 } from "../src/lib/vault-key.ts";
 import { MAX_PERSONAL_CIPHERTEXT_BYTES } from "../src/lib/vault-personal.ts";
@@ -89,6 +89,97 @@ async function metadata<T>(response: Response, expectedStatus: number): Promise<
 }
 
 describe("the owner Vault API", () => {
+  it("requires owner auth, same-origin JSON, and keeps provider credentials out of item listings", async () => {
+    const request = api("vault-provider-http");
+    const key = "/api/vault/providers/opencode-go/key";
+    const probe = "/api/vault/providers/opencode-go/test";
+    const body = JSON.stringify({ apiKey: VALUE });
+    expect((await request(key, { method: "PUT", token: "", body })).status).toBe(401);
+    expect((await request(key, { method: "PUT", site: "cross-site", body })).status).toBe(403);
+    expect((await request(key, { method: "PUT", body, media: "text/plain" })).status).toBe(415);
+    expect((await request(probe, { method: "POST", body: "{}", origin: "" })).status).toBe(403);
+    expect((await request(probe, { method: "POST" })).status).toBe(415);
+    expect((await request(key, { method: "DELETE", origin: "" })).status).toBe(403);
+    const saved = await request(key, { method: "PUT", body });
+    expect(saved.status).toBe(204);
+    expect(await saved.text()).toBe("");
+    expect(await metadata<VaultList>(await request(ITEMS), 200)).toMatchObject({ items: [] });
+    expect(await metadata<{ items: unknown[] }>(await request(PERSONAL_ITEMS), 200)).toEqual({
+      items: [],
+    });
+    const agent = env.AGENT.getByName("vault-provider-http");
+    await agent.exportBegin();
+    try {
+      const rows = [];
+      let cursor;
+      do {
+        const page = await agent.exportPage(cursor);
+        rows.push(...page.rows);
+        cursor = page.next;
+      } while (cursor !== undefined);
+      expect(rows.filter(({ table }) => table === "app_vault_items")).toHaveLength(1);
+      expect(JSON.stringify(rows)).not.toContain(VALUE);
+    } finally {
+      await agent.exportEnd();
+    }
+    expect((await request(key, { method: "DELETE" })).status).toBe(204);
+  });
+
+  it("probes enabled providers without exposing an upstream credential echo", async () => {
+    const request = api("vault-http-probe");
+    const key = "/api/vault/providers/opencode-go/key";
+    const probe = "/api/vault/providers/opencode-go/test";
+    expect(
+      (await request(key, { method: "PUT", body: JSON.stringify({ apiKey: VALUE }) })).status,
+    ).toBe(204);
+    const before = globalThis.fetch;
+    let status = 200;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) !== "https://opencode.ai/inference/go/v1/models")
+        return before(input, init);
+      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${VALUE}`);
+      return new Response(VALUE, { status, headers: { "x-provider-detail": VALUE } });
+    });
+    try {
+      expect(await metadata(await request(probe, { method: "POST", body: "{}" }), 200)).toEqual({
+        status: 200,
+      });
+      status = 401;
+      expect(await metadata(await request(probe, { method: "POST", body: "{}" }), 503)).toEqual({
+        error: "The provider answered HTTP 401",
+      });
+      for (const id of ["openai", "missing"]) {
+        expect(
+          (await request(`/api/vault/providers/${id}/test`, { method: "POST", body: "{}" })).status,
+        ).toBe(404);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("allows deleting a provider key while the Vault is locked", async () => {
+    const owner = "vault-http-provider-locked";
+    const request = api(owner);
+    const key = "/api/vault/providers/opencode-go/key";
+    const body = JSON.stringify({ apiKey: VALUE });
+    expect((await request(key, { method: "PUT", body })).status).toBe(204);
+    const agent = env.AGENT.getByName(owner);
+    await runInDurableObject(agent, async (_instance, state) => {
+      const vault = new Vault(state.storage.sql);
+      await vault.open({
+        current: toBase64(new Uint8Array(32).fill(9)),
+        previous: env.MIPI_VAULT_KEY,
+      });
+    });
+    await evictDurableObject(agent);
+    expect(await metadata(await request(key, { method: "PUT", body }), 409)).toEqual({
+      error: expect.stringMatching(/^locked:/),
+    });
+    expect((await request(key, { method: "DELETE" })).status).toBe(204);
+    await evictDurableObject(agent);
+    expect((await request(key, { method: "PUT", body })).status).toBe(204);
+  });
   it("requires owner auth and both exact origin signals for all mutations", async () => {
     const request = api("vault-http-auth");
     expect((await request(ITEMS, { token: "" })).status).toBe(401);

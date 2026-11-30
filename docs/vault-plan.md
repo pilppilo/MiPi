@@ -9,8 +9,7 @@
 
 ## What the vault is
 
-The vault keeps two kinds of secrets in your own MiPi. MiPi can use only the second kind, only where you allow it, and
-never sees either kind's value.
+The vault keeps personal items, bot secrets and model provider API keys.
 
 |                              | Personal items                                                                 | Bot secrets                                                           |
 | ---------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
@@ -172,22 +171,33 @@ leaves that function only in the outgoing request's header.
 - **Responses are untrusted.** Both request tools are declared in `untrustedTools` and fence their responses.
   A request checks other untrusted calls in its turn. `vault_list` returns owner-written metadata.
 
+## Model provider keys (COD-271)
+
+The `provider` tier stores one key per model provider under the lane data key. AES-256-GCM binds the ciphertext to
+its row ID, tier, provider ID and key version. MiPi resolves the key for inference (in the model seam), the live model list and the OpenCode Go
+usage readout, with Worker bindings as a fallback when the Vault is locked or has no key for that provider. Model
+options include only the credential source.
+
+The owner saves or replaces a key with a JSON `PUT` and removes it with a bodyless `DELETE`, which also works on a
+locked Vault for recovery. A custom provider's key is cleared before a change to its endpoint is committed, and when
+the provider is deleted. The connection test uses the current credential and returns status only. Bot tools and the bot and Personal Vault item APIs have no access to provider items.
+
 ## Storage, keys, backups and upgrades (COD-255)
 
 The vault lives in its own raw SQLite tables next to `app_meta` and `app_diag_events`, made when the agent opens (never
 while maintenance runs). They are included in every export as ciphertext. No Pi Durable documents, so no ledger entry.
 
-| Table             | Holds                                                                                                                                                                                                                    | In exports?        |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------ |
-| `app_vault_items` | One row per item: id, tier (`personal` or `bot`), category, name and hint (NULL on personal rows), policy (bot rows; name, hint and policy are nullable from day one), provider, ciphertext, IV, key version, timestamps | Yes, as ciphertext |
-| `app_vault_keys`  | The bot data key wrapped by `MIPI_VAULT_KEY`, with the key's fingerprint; the personal vault key wrapped with both the passphrase and recovery key, with PBKDF2-HMAC-SHA-256 parameters stored as JSON                   | Yes, wrapped only  |
-| `app_vault_audit` | One row per use or refusal, with the calling conversation. Each row carries the hash of the one before it, so a gap or edit shows (`verifyAudit`). Kept for good                                                         | Yes                |
+| Table             | Holds                                                                                                                                                                                                                                 | In exports?        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `app_vault_items` | One row per item: id, tier (`personal`, `bot`, or `provider`), category, name and hint (NULL on personal rows), policy (bot rows; name, hint and policy are nullable from day one), provider, ciphertext, IV, key version, timestamps | Yes, as ciphertext |
+| `app_vault_keys`  | The lane data key wrapped by `MIPI_VAULT_KEY`, with the key's fingerprint; the personal vault key wrapped with both the passphrase and recovery key, with PBKDF2-HMAC-SHA-256 parameters stored as JSON                               | Yes, wrapped only  |
+| `app_vault_audit` | One row per use or refusal, with the calling conversation. Each row carries the hash of the one before it, so a gap or edit shows (`verifyAudit`). Kept for good                                                                      | Yes                |
 
 **Keys: envelope encryption**
 
 - `MIPI_VAULT_KEY` (32 random bytes, base64) is a secret in each GitHub Environment, `staging` and `production`, never
   the same value in both. `deploy.yml` passes it like the other lane secrets.
-- It wraps one random data key per lane, and the data key encrypts the bot rows, so rotating the lane key rewraps one
+- It wraps one random data key per lane, and the data key encrypts the bot and provider rows, so rotating the lane key rewraps one
   row instead of re-encrypting every secret.
 - Rotation follows the `_PREVIOUS` pattern: set the new key, put the old one in `MIPI_VAULT_KEY_PREVIOUS` for one
   deploy, and the agent rewraps the data key on open. Then delete the previous one.
@@ -195,21 +205,21 @@ while maintenance runs). They are included in every export as ciphertext. No Pi 
   `wrangler deploy --secrets-file` only adds. Core accepts only a valid 32-byte base64 key, so `off` is never one.
 - `app_vault_keys` stores the key's fingerprint (16 bytes of SHA-256 over a fixed label and the key), so a wrong or
   missing key is caught when the agent opens and before a deploy, not on first use.
-- With no bot secrets stored, a new key simply replaces the data key: nothing is lost.
+- With no bot secrets or provider keys stored, a new key simply replaces the data key: nothing is lost.
 
 **Failing clearly**
 
 - A missing, invalid or wrong key locks the vault alone (`locked: <reason>`), and every secret call refuses with that
   reason. Chat, Telegram and reminders keep working while you fix the key.
 - `scripts/deploy.ts vault-check` runs before the backup and `wrangler deploy`. It reads the running agent's admin
-  status (`vault`: state, key fingerprint, row counts) and refuses a lane that has bot secrets when the deploy's
+  status (`vault`: state, key fingerprint, row counts) and refuses a lane that has bot secrets or provider keys when the deploy's
   `MIPI_VAULT_KEY` is missing, isn't a key, or matches neither the stored fingerprint nor `MIPI_VAULT_KEY_PREVIOUS`.
 
 **Backups and restore**
 
 - The vault is the agent's data, not operational state, so unlike `app_diag_events` it stays in exports. An export
   holds no usable secret without the lane's key.
-- A production backup restored to staging can't open production's bot secrets, because the lanes have different keys.
+- A production backup restored to staging can't open production's bot secrets or provider keys, because the lanes have different keys.
   That is intended. Personal items open anywhere with your passphrase.
 
 **Fixtures (from 0.1.0-beta.1 on)**

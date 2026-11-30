@@ -2,9 +2,24 @@
  * What the web door calls things (COD-244): plain names for the agent's tools, profiles and models, in place of their
  * ids (`web_fetch`, `default`, `opencode-go/…`). Presentation only: the ids stay what the agent and the wire use, and
  * an id this list doesn't know is shown readably (`search_history` → "Search history"), never hidden. When the agent
- * sends names of its own (COD-247), they replace these.
+ * sends a label of its own in `options.list` (COD-247, COD-273), that label replaces these.
  */
-import type { Options } from "../protocol.ts";
+import type { Choice, Options } from "../protocol.ts";
+import { modelOptions } from "./models-settings.ts";
+
+/** The agent's own label for a tool or profile, if it sent one. */
+const agentLabel = (choices: readonly Choice[] | undefined, id: string): string | undefined => {
+  const label = choices?.find((choice) => choice.id === id)?.label?.trim();
+  return label === undefined || label.length === 0 ? undefined : label;
+};
+
+/** The agent's description of a tool (`options.tools[].name`), if it sent one. */
+const agentDescription = (options: Options | undefined, id: string): string | undefined => {
+  const description = modelOptions(options)
+    ?.tools.find((choice) => choice.id === id)
+    ?.name.trim();
+  return description === undefined || description.length === 0 ? undefined : description;
+};
 
 /** A tool's name for the owner, and a line on what it lets the bot do. */
 interface Named {
@@ -54,11 +69,20 @@ export const readable = (id: string): string => {
   return words.length === 0 ? id : words[0]!.toUpperCase() + words.slice(1);
 };
 
-export const toolName = (id: string): string => TOOLS[id]?.label ?? readable(id);
+/** A tool's name: the agent's label first, then this list's, then its id made readable. */
+export const toolName = (id: string, options?: Options): string =>
+  agentLabel(modelOptions(options)?.tools, id) ?? TOOLS[id]?.label ?? readable(id);
 
-export const toolSummary = (id: string): string | undefined => TOOLS[id]?.summary;
+/**
+ * What a tool lets a bot do: this list's line first, since the agent's description is written for the model, then the
+ * agent's description for a tool this list doesn't know.
+ */
+export const toolSummary = (id: string, options?: Options): string | undefined =>
+  TOOLS[id]?.summary ?? agentDescription(options, id);
 
-export const profileName = (id: string): string => PROFILES[id] ?? readable(id);
+/** A profile's name: the agent's label first, then this list's, then its id made readable. */
+export const profileName = (id: string, options?: Options): string =>
+  agentLabel(options?.profiles, id) ?? PROFILES[id] ?? readable(id);
 
 /** What a profile offers, as the agent describes it (`options.list`), if it does. */
 export const profileSummary = (id: string, options: Options | undefined): string | undefined => {

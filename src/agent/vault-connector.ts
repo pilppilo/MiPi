@@ -69,7 +69,12 @@ export interface VaultStatus {
   readonly reason?: string;
   /** The fingerprint of the lane key the data key is wrapped with: the deploy checks its key against it. */
   readonly keyFingerprint?: string;
-  readonly rows: { readonly personal: number; readonly bot: number; readonly audit: number };
+  readonly rows: {
+    readonly personal: number;
+    readonly bot: number;
+    readonly provider: number;
+    readonly audit: number;
+  };
 }
 
 /** The lane's keys, as the Worker's bindings hold them. */
@@ -83,6 +88,7 @@ export interface AgentVault {
   open(keys: VaultKeys): Promise<void>;
   status(): VaultStatus;
   secretName(id: string): string | undefined;
+  providerKey(provider: string): Promise<string | undefined>;
 }
 
 const bound = new WeakMap<Extension, AgentVault>();

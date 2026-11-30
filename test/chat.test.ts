@@ -27,7 +27,11 @@ import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
 import { MEMORY_IDLE_MS } from "../src/extensions/builtin/memory/memory-pass.ts";
 import worker from "../src/worker/index.ts";
 import {
+  type CommandResult,
   type ConversationSummary,
+  type ModelOptions,
+  type ServerEvent,
+  parseServerEventEnvelope,
   MAX_CLIENT_FRAME_CHARACTERS,
   queuedInputs,
 } from "../src/protocol.ts";
@@ -36,6 +40,9 @@ import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { approvalsIn, noticeText } from "../src/agent/approvals.ts";
 import { Vault } from "../src/agent/vault.ts";
 import type { ApprovalSummary, VaultItem, VaultList } from "../src/protocol.ts";
+import { clampThinkingLevel, goModels, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
+import { GO_MODELS_URL } from "../src/extensions/optional/opencode-go/models.ts";
+import { GO_USAGE_URL } from "../src/extensions/optional/opencode-go/usage.ts";
 
 /**
  * Opens a socket on a session's object directly. The Worker routes only the owner's id (tested on its own), and each
@@ -481,6 +488,490 @@ describe("chat application", () => {
       error: { message: expect.stringContaining("not a profile") },
     });
     socket.close(1000, "test complete");
+  });
+
+  it("publishes and persists model defaults and configures a bot through the session protocol", async () => {
+    const sessionId = "model-settings";
+    const catalog = goModels();
+    const initial = { provider: MODEL_PROVIDER, modelId: env.MIPI_MODEL! };
+    const selected = catalog.find(({ id }) => id !== initial.modelId)!;
+    const alternate = { provider: selected.provider, modelId: selected.id };
+    const fallbackEffort = clampThinkingLevel(selected, "max");
+    const defaults = { enabled: false, reserveTokens: 8_000 };
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      input === GO_MODELS_URL
+        ? Promise.resolve(
+            Response.json({ data: [{ id: initial.modelId }, { id: alternate.modelId }] }),
+          )
+        : fetcher(input, init),
+    );
+    const sockets: WebSocket[] = [];
+    const open = async (clientId: string) => {
+      const response = await openSession(sessionSocketUrl(sessionId, "Alice", clientId));
+      const socket = response.webSocket!;
+      sockets.push(socket);
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const main = (
+        await messages.nextMatching<{ type: string; conversationId: number }>(
+          ({ type }) => type === "conversation.view",
+        )
+      ).conversationId;
+      const run = async (command: Record<string, unknown>) => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ ...command, requestId }));
+        const frame = await messages.nextMatching<
+          CommandResult | Extract<ServerEvent, { type: "error" }>
+        >(
+          (message) =>
+            message.type === "error" ||
+            (message.type === "command.result" && message.requestId === requestId),
+        );
+        const result = parseServerEventEnvelope(JSON.stringify(frame));
+        if (result.type === "command.result" && result.ok) return result;
+        throw new Error("Command failed: " + JSON.stringify(result));
+      };
+      return { socket, messages, main, run };
+    };
+    try {
+      const first = await open("model-settings-1");
+      const second = await open("model-settings-2");
+      const initialOptions = (await first.run({ type: "options.list" })).options;
+      expect(initialOptions).toMatchObject({
+        defaultModel: initial,
+        defaultThinkingLevel: clampThinkingLevel(
+          catalog.find(({ id }) => id === initial.modelId)!,
+          "low",
+        ),
+        providers: [{ id: MODEL_PROVIDER, name: "OpenCode Go", authSource: "env" }],
+        profiles: expect.arrayContaining([
+          { id: "empty", label: "Just chat", name: expect.any(String) },
+        ]),
+        tools: expect.arrayContaining([
+          { id: "web_fetch", label: "Web pages", name: expect.any(String) },
+        ]),
+        models: expect.arrayContaining([
+          expect.objectContaining({
+            provider: alternate.provider,
+            id: alternate.modelId,
+            api: selected.api,
+            contextWindow: selected.contextWindow,
+            maxTokens: selected.maxTokens,
+            reasoning: selected.reasoning,
+            input: selected.input,
+            supportedThinkingLevels: expect.arrayContaining([fallbackEffort]),
+            source: "builtin",
+          }),
+        ]),
+      });
+      const updated = await first.run({
+        type: "settings.update",
+        defaultModel: alternate,
+        defaultThinkingLevel: "max",
+        compaction: defaults,
+      });
+      expect(updated.options).toMatchObject({
+        defaultModel: alternate,
+        defaultThinkingLevel: fallbackEffort,
+        compaction: defaults,
+      });
+      const broadcast = await second.messages.nextMatching<
+        Extract<ServerEvent, { type: "options.updated" }>
+      >(({ type }) => type === "options.updated");
+      expect(broadcast.options).toEqual(updated.options);
+      expect(first.messages.views.get(first.main)?.docs["pi.agent"]).toMatchObject({
+        model: initial,
+      });
+
+      const bot = (
+        await first.run({
+          type: "bot.create",
+          name: "Model settings bot",
+          purpose: "Test model settings.",
+          profile: "default",
+        })
+      ).conversationId!;
+      await first.run({ type: "conversation.open", conversationId: bot });
+      expect(first.messages.views.get(bot)?.docs["pi.agent"]).toMatchObject({
+        model: alternate,
+        thinkingLevel: fallbackEffort,
+      });
+      const effort = clampThinkingLevel(
+        catalog.find(({ id }) => id === initial.modelId)!,
+        "off",
+      );
+      await first.run({
+        type: "conversation.configure",
+        conversationId: bot,
+        model: initial,
+        thinkingLevel: "off",
+        compaction: { enabled: true, reserveTokens: 2_000 },
+        profile: "empty",
+      });
+      const changed = await first.messages.untilView(
+        bot,
+        ({ docs }) =>
+          (docs["pi.agent"] as { model?: { modelId?: string } })?.model?.modelId ===
+          initial.modelId,
+      );
+      expect(changed.docs["pi.agent"]).toMatchObject({
+        model: initial,
+        thinkingLevel: effort,
+        tools: [],
+      });
+      expect(changed.docs["pi.agent"]).toHaveProperty("compaction", {
+        enabled: true,
+        reserveTokens: 2_000,
+        modelOverrides: {
+          [initial.provider + "/" + initial.modelId]: { reserveTokens: 2_000 },
+        },
+      });
+      const cobot = (await first.run({ type: "cobot.create", bot, name: "Side chat" }))
+        .conversationId!;
+      await first.run({
+        type: "conversation.configure",
+        conversationId: cobot,
+        profile: "default",
+      });
+      await first.run({ type: "conversation.configure", conversationId: cobot, profile: null });
+      await first.run({ type: "conversation.open", conversationId: cobot });
+      expect(first.messages.views.get(cobot)?.docs["pi.agent"]).toMatchObject({ tools: [] });
+      await first.run({ type: "conversation.open", conversationId: bot });
+      await first.run({
+        type: "conversation.configure",
+        conversationId: bot,
+        model: null,
+        thinkingLevel: null,
+        profile: null,
+      });
+      const cleared = await first.messages.untilView(
+        bot,
+        ({ docs }) =>
+          (docs["pi.agent"] as { model?: { modelId?: string } })?.model?.modelId ===
+          alternate.modelId,
+      );
+      expect(cleared.docs["pi.agent"]).toMatchObject({
+        model: alternate,
+        thinkingLevel: fallbackEffort,
+      });
+      expect(cleared.docs["pi.agent"]).toHaveProperty("compaction", {
+        enabled: true,
+        reserveTokens: 2_000,
+        modelOverrides: {
+          [alternate.provider + "/" + alternate.modelId]: { reserveTokens: 2_000 },
+        },
+      });
+      await first.run({ type: "conversation.configure", conversationId: bot, compaction: null });
+      await first.run({ type: "conversation.open", conversationId: bot });
+      expect(first.messages.views.get(bot)?.docs["pi.agent"]).not.toHaveProperty("compaction");
+
+      // Maintenance closes the harness and reopens it from Durable Object SQLite.
+      await runInDurableObject(env.AGENT.getByName(sessionId), async (instance) => {
+        await instance.exportBegin();
+        await instance.exportEnd();
+      });
+      const restarted = await open("model-settings-restarted");
+      const options = (await restarted.run({ type: "options.list" })).options as ModelOptions;
+      expect(options).toEqual(updated.options);
+      const reset = await restarted.run({
+        type: "settings.update",
+        defaultModel: null,
+        defaultThinkingLevel: null,
+        compaction: null,
+      });
+      expect(reset.options).toMatchObject({
+        defaultModel: initial,
+        compaction:
+          initialOptions && "compaction" in initialOptions ? initialOptions.compaction : undefined,
+      });
+    } finally {
+      for (const socket of sockets)
+        if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("adds a custom provider and model, uses it in a conversation, and keeps it across a restart", async () => {
+    const sessionId = "provider-settings";
+    const initial = { provider: MODEL_PROVIDER, modelId: env.MIPI_MODEL! };
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      input === GO_MODELS_URL
+        ? Promise.resolve(Response.json({ data: [{ id: initial.modelId }] }))
+        : fetcher(input, init),
+    );
+    const sockets: WebSocket[] = [];
+    const open = async (clientId: string) => {
+      const response = await openSession(sessionSocketUrl(sessionId, "Alice", clientId));
+      const socket = response.webSocket!;
+      sockets.push(socket);
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const main = (
+        await messages.nextMatching<{ type: string; conversationId: number }>(
+          ({ type }) => type === "conversation.view",
+        )
+      ).conversationId;
+      const send = async (command: Record<string, unknown>) => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ ...command, requestId }));
+        const frame = await messages.nextMatching<
+          CommandResult | Extract<ServerEvent, { type: "error" }>
+        >(
+          (message) =>
+            message.type === "error" ||
+            (message.type === "command.result" && message.requestId === requestId),
+        );
+        return parseServerEventEnvelope(JSON.stringify(frame));
+      };
+      const run = async (command: Record<string, unknown>) => {
+        const result = await send(command);
+        if (result.type === "command.result" && result.ok) return result;
+        throw new Error("Command failed: " + JSON.stringify(result));
+      };
+      const refused = async (command: Record<string, unknown>): Promise<string> => {
+        const result = await send(command);
+        if (result.type === "command.result" && !result.ok) return result.error.message;
+        if (result.type === "error") return JSON.stringify(result);
+        throw new Error("Command succeeded: " + JSON.stringify(result));
+      };
+      return { socket, messages, main, run, refused };
+    };
+    const gateway = {
+      kind: "custom",
+      id: "gateway",
+      name: "My gateway",
+      baseUrl: "https://llm.example.com/v1",
+      api: "openai-completions",
+      enabled: true,
+    };
+    const model = {
+      kind: "custom",
+      provider: "gateway",
+      id: "big-model",
+      name: "Big Model",
+      contextWindow: 400_000,
+      maxTokens: 20_000,
+      reasoning: true,
+      supportedThinkingLevels: ["off", "low", "high"],
+      input: ["text"],
+    };
+    try {
+      // A key on the socket is a protocol violation: refused, and that socket closes.
+      const probe = await open("provider-settings-probe");
+      expect(
+        await probe.refused({ type: "provider.save", provider: { ...gateway, apiKey: "sk" } }),
+      ).toContain("API keys are not sent over the session socket");
+      const first = await open("provider-settings-1");
+      const second = await open("provider-settings-2");
+      expect(
+        await first.refused({
+          type: "provider.save",
+          provider: { ...gateway, baseUrl: "https://example.com/v1" },
+        }),
+      ).toContain("own address");
+      expect(
+        await first.refused({
+          type: "provider.save",
+          provider: { kind: "builtin", id: MODEL_PROVIDER, enabled: false },
+        }),
+      ).toContain("pick another default model first");
+
+      await first.run({ type: "provider.save", provider: gateway });
+      // A typo in a value is a refused command: the socket stays open for the next try.
+      expect(
+        await first.refused({ type: "model.save", model: { ...model, maxTokens: 500_000 } }),
+      ).toContain("maxTokens can't exceed contextWindow");
+      expect(first.socket.readyState).toBe(WebSocket.OPEN);
+      const saved = await first.run({ type: "model.save", model });
+      const options = saved.options as ModelOptions;
+      expect(options.providerConfig).toEqual({ providers: [gateway], models: [model] });
+      expect(options.providers).toEqual([
+        { id: MODEL_PROVIDER, name: "OpenCode Go", authSource: "env" },
+        { id: "gateway", name: "My gateway", authSource: "none" },
+      ]);
+      expect(options.builtinProviders).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "anthropic",
+            name: expect.any(String),
+            authSource: "none",
+          }),
+        ]),
+      );
+      expect(options.models).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            provider: "gateway",
+            id: "big-model",
+            source: "custom",
+            contextWindow: 400_000,
+            supportedThinkingLevels: ["off", "low", "high"],
+          }),
+        ]),
+      );
+      const broadcast = await second.messages.nextMatching<
+        Extract<ServerEvent, { type: "options.updated" }>
+      >(
+        ({ type, options }) =>
+          type === "options.updated" && options.providerConfig?.models.length === 1,
+      );
+      expect(broadcast.options).toEqual(options);
+
+      const providerKey = "provider-key-that-must-stay-off-the-socket";
+      const agent = env.AGENT.getByName(sessionId);
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toEqual({
+        ok: true,
+        data: null,
+      });
+      const withKey = (await first.run({ type: "options.list" })).options as ModelOptions;
+      expect(withKey.providers.find(({ id }) => id === "gateway")?.authSource).toBe("vault");
+      expect(JSON.stringify(withKey)).not.toContain(providerKey);
+      const keyUpdate = await second.messages.nextMatching<
+        Extract<ServerEvent, { type: "options.updated" }>
+      >(
+        (event) =>
+          event.type === "options.updated" &&
+          event.options.providers.some(
+            (provider) => provider.id === "gateway" && provider.authSource === "vault",
+          ),
+      );
+      expect(JSON.stringify(keyUpdate)).not.toContain(providerKey);
+      const disabled = (
+        await first.run({ type: "provider.save", provider: { ...gateway, enabled: false } })
+      ).options as ModelOptions;
+      expect(disabled.disabledCustomProviders).toEqual([
+        { id: "gateway", name: gateway.name, authSource: "vault" },
+      ]);
+      await first.run({ type: "provider.save", provider: gateway });
+      const authOf = (options: unknown) =>
+        (options as ModelOptions).providers.find(({ id }) => id === "gateway")?.authSource;
+      // A refused endpoint change commits nothing and keeps the key.
+      expect(
+        await first.refused({
+          type: "provider.save",
+          provider: { ...gateway, baseUrl: "https://example.com/v1" },
+        }),
+      ).toContain("own address");
+      expect(authOf((await first.run({ type: "options.list" })).options)).toBe("vault");
+      // A new endpoint clears the key saved for the old one, and moving back doesn't restore it.
+      const moved = await first.run({
+        type: "provider.save",
+        provider: { ...gateway, baseUrl: "https://moved.example.com/v1" },
+      });
+      expect(authOf(moved.options)).toBe("none");
+      expect(authOf((await first.run({ type: "provider.save", provider: gateway })).options)).toBe(
+        "none",
+      );
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toEqual({
+        ok: true,
+        data: null,
+      });
+      expect(await agent.vaultDeleteProviderKey("gateway")).toEqual({ ok: true, data: null });
+
+      // A conversation runs on it, with its compaction reserve from the custom limits.
+      await first.run({
+        type: "conversation.configure",
+        conversationId: first.main,
+        model: { provider: "gateway", modelId: "big-model" },
+        thinkingLevel: "max",
+      });
+      const configured = await first.messages.untilView(
+        first.main,
+        ({ docs }) =>
+          (docs["pi.agent"] as { model?: { provider?: string } })?.model?.provider === "gateway",
+      );
+      expect(configured.docs["pi.agent"]).toMatchObject({
+        model: { provider: "gateway", modelId: "big-model" },
+        thinkingLevel: "high",
+      });
+      await first.run({
+        type: "settings.update",
+        defaultModel: { provider: "gateway", modelId: "big-model" },
+      });
+      expect(
+        await first.refused({ type: "model.delete", provider: "gateway", modelId: "big-model" }),
+      ).toContain("is the agent's default model");
+
+      // Maintenance closes the harness and reopens it: the settings come back from the session.
+      await runInDurableObject(env.AGENT.getByName(sessionId), async (instance) => {
+        await instance.exportBegin();
+        await instance.exportEnd();
+      });
+      const restarted = await open("provider-settings-restarted");
+      const reopened = (await restarted.run({ type: "options.list" })).options as ModelOptions;
+      expect(reopened.providerConfig).toEqual({ providers: [gateway], models: [model] });
+      expect(reopened.models).toEqual(
+        expect.arrayContaining([expect.objectContaining({ provider: "gateway", id: "big-model" })]),
+      );
+      await restarted.run({ type: "settings.update", defaultModel: null });
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toMatchObject({ ok: true });
+      const removed = (await restarted.run({ type: "provider.delete", providerId: "gateway" }))
+        .options as ModelOptions;
+      expect(removed.providerConfig).toEqual({ providers: [], models: [] });
+      expect(removed.models.some(({ provider }) => provider === "gateway")).toBe(false);
+      const recreated = (
+        await restarted.run({
+          type: "provider.save",
+          provider: { ...gateway, baseUrl: "https://replacement.example.com/v1" },
+        })
+      ).options as ModelOptions;
+      expect(recreated.providers.find(({ id }) => id === "gateway")?.authSource).toBe("none");
+    } finally {
+      for (const socket of sockets)
+        if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reads OpenCode Go's usage with its Vault key first, and again after the key changes", async () => {
+    const sessionId = "provider-usage-vault-key";
+    const fetcher = globalThis.fetch;
+    const usageAuth: Array<string | null> = [];
+    const window = { status: "ok", percent: 10, resetsAt: "2026-12-01T00:00:00.000Z" };
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input === GO_USAGE_URL) {
+        usageAuth.push(new Headers(init?.headers).get("Authorization"));
+        return Promise.resolve(
+          Response.json({ usage: { rolling: window, weekly: window, monthly: window } }),
+        );
+      }
+      return fetcher(input, init);
+    });
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "usage"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    try {
+      await messages.nextMatching(({ type }: { type: string }) => type === "conversation.view");
+      const readUsage = async () => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ type: "usage.read", requestId }));
+        await messages.nextMatching(
+          (message: { type: string; requestId?: string }) =>
+            message.type === "command.result" && message.requestId === requestId,
+        );
+      };
+      const agent = env.AGENT.getByName(sessionId);
+      await readUsage();
+      expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, "vault-go-key")).toEqual({
+        ok: true,
+        data: null,
+      });
+      await readUsage();
+      expect(await agent.vaultDeleteProviderKey(MODEL_PROVIDER)).toEqual({ ok: true, data: null });
+      await readUsage();
+      // Each key change is read at once, not after the five-minute cache.
+      expect(usageAuth).toEqual([
+        "Bearer test-opencode-key",
+        "Bearer vault-go-key",
+        "Bearer test-opencode-key",
+      ]);
+    } finally {
+      if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
   });
 
   it("acknowledges and deduplicates retried bot creation", async () => {
@@ -1199,7 +1690,14 @@ describe("chat application", () => {
         conversations: [{ id: expect.any(Number), kind: "main", name: "MiPi", profile: "main" }],
         activity: { tasks: {} },
         // What the agent can do beyond chat (COD-246).
-        capabilities: ["activity", "approvals", "diagnostics", "usage", "vault"],
+        capabilities: [
+          "activity",
+          "approvals",
+          "diagnostics",
+          "models.configure",
+          "usage",
+          "vault",
+        ],
       },
     });
     const main = session.session.conversations[0]!.id;

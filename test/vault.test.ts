@@ -26,7 +26,7 @@ import {
   valueRefusal,
   categoryRefusal,
 } from "../src/agent/vault-policy.ts";
-import { scrub, scrubPattern } from "../src/agent/vault-scrub.ts";
+import { partialFormLength, scrub, scrubPattern, secretForms } from "../src/agent/vault-scrub.ts";
 import {
   askFacts,
   createVaultProviders,
@@ -165,7 +165,7 @@ describe("vault keys", () => {
       expect(vault.status()).toMatchObject({
         state: "open",
         keyFingerprint: await vaultKeyFingerprint(new Uint8Array(32).fill(7)),
-        rows: { personal: 0, bot: 1, audit: 0 },
+        rows: { personal: 0, bot: 1, provider: 0, audit: 0 },
       });
       // name, hint and policy are nullable from day one: personal rows store NULL.
       vault.putPersonal({
@@ -180,7 +180,7 @@ describe("vault keys", () => {
         )
         .one();
       expect(personal).toEqual({ name: null, hint: null, policy: null });
-      expect(readVaultRows(sql).rows).toEqual({ personal: 1, bot: 1, audit: 0 });
+      expect(readVaultRows(sql).rows).toEqual({ personal: 1, bot: 1, provider: 0, audit: 0 });
     });
   });
 
@@ -193,7 +193,7 @@ describe("vault keys", () => {
         [{ current: "abc", previous: undefined }, "MIPI_VAULT_KEY is not base64"],
         [
           { current: KEY_B, previous: undefined },
-          "MIPI_VAULT_KEY doesn't match the key this lane's bot secrets were saved with",
+          "MIPI_VAULT_KEY doesn't match the key this lane's encrypted items were saved with",
         ],
       ] as const) {
         const vault = new Vault(sql, { fetch: () => Promise.reject(new Error("never sent")) });
@@ -237,6 +237,40 @@ describe("vault keys", () => {
       const old = new Vault(sql);
       await old.open({ current: KEY_A, previous: undefined });
       expect(old.lock.state).toBe("locked");
+    });
+  });
+
+  it("seals provider keys away from bot and personal items and protects a provider-only data key", async () => {
+    await withSql("vault-provider-only", async (sql) => {
+      const vault = new Vault(sql);
+      await vault.open({ current: KEY_A, previous: undefined });
+      expect(await vault.saveProviderKey("openai", SECRET)).toEqual({ ok: true, data: null });
+      expect(await vault.providerKey("openai")).toBe(SECRET);
+      expect(vault.listBotSecrets()).toEqual([]);
+      expect(vault.listPersonalItems()).toEqual([]);
+      expect(vault.botSecret("provider:openai")).toBeUndefined();
+      expect(vault.removeBotSecret("provider:openai")).toBe(false);
+      const row = sql
+        .exec<{ ciphertext: ArrayBuffer }>(
+          "SELECT ciphertext FROM app_vault_items WHERE tier = 'provider'",
+        )
+        .one();
+      expect(new TextDecoder().decode(row.ciphertext)).not.toContain(SECRET);
+      const locked = new Vault(sql);
+      await locked.open({ current: KEY_B, previous: undefined });
+      expect(locked.lock.state).toBe("locked");
+      expect(await locked.providerKey("openai")).toBeUndefined();
+      expect(await locked.saveProviderKey("openai", SECRET)).toMatchObject({ kind: "locked" });
+
+      const rotated = new Vault(sql);
+      await rotated.open({ current: KEY_B, previous: KEY_A });
+      expect(await rotated.providerKey("openai")).toBe(SECRET);
+      expect(await rotated.saveProviderKey("openai", SECRET + "-rotated")).toMatchObject({
+        ok: true,
+      });
+      expect(await rotated.providerKey("openai")).toBe(SECRET + "-rotated");
+      expect(rotated.removeProviderKey("openai")).toEqual({ ok: true, data: null });
+      expect(await rotated.providerKey("openai")).toBeUndefined();
     });
   });
 
@@ -488,6 +522,23 @@ describe("the scrubber", () => {
       expect(scrubbed, form).toBe("before [REDACTED:sec_1] after");
     }
     expect(scrub("nothing here", pattern, "sec_1")).toBe("nothing here");
+  });
+
+  it("measures how much of a text's end could start a form of the value", () => {
+    const value = "tok/en+val=ue?1234";
+    const forms = secretForms(value);
+    expect(partialFormLength("", forms)).toBe(0);
+    expect(partialFormLength("nothing here", forms)).toBe(0);
+    expect(partialFormLength("say tok/en+va", forms)).toBe("tok/en+va".length);
+    // A whole form isn't a start: the scrubber's own match handles it.
+    expect(partialFormLength(`say ${value}`, forms)).toBe(0);
+    // Percent-encoded, with its hex digits in either case.
+    expect(partialFormLength("see tok%2F", forms)).toBe("tok%2F".length);
+    expect(partialFormLength("see tok%2f", forms)).toBe("tok%2f".length);
+    // JSON-escaped, and base64.
+    expect(partialFormLength("x tok\\/e", forms)).toBe("tok\\/e".length);
+    const b64 = toBase64(new TextEncoder().encode(value));
+    expect(partialFormLength(`x ${b64.slice(0, 7)}`, forms)).toBe(7);
   });
 });
 
@@ -964,7 +1015,7 @@ describe("the agent's vault", () => {
       keyFingerprint: await vaultKeyFingerprint(
         Uint8Array.from({ length: 32 }, (_, index) => index),
       ),
-      rows: { personal: 0, bot: 0, audit: 0 },
+      rows: { personal: 0, bot: 0, provider: 0, audit: 0 },
     });
     // Exported like every other table.
     expect(status.rows).toMatchObject({
@@ -1003,6 +1054,13 @@ describe("the deploy's vault check", () => {
 
   it("refuses a lane with bot secrets and no key or the wrong key, and passes the right key or a rotation", async () => {
     const vault = { rows: { bot: 2 }, keyFingerprint: await fingerprintA() };
+    const providerOnly = { ...vault, rows: { bot: 0, provider: 1 } };
+    expect(
+      await vaultDeployCheck(providerOnly, { current: undefined, previous: undefined }),
+    ).toMatchObject({ ok: false });
+    expect(
+      await vaultDeployCheck(providerOnly, { current: KEY_A, previous: undefined }),
+    ).toMatchObject({ ok: true });
     expect(
       await vaultDeployCheck(vault, { current: undefined, previous: undefined }),
     ).toMatchObject({

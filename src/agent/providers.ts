@@ -11,7 +11,7 @@
  * Core code: it names no provider. A provider's URLs, key names and response shapes live in its optional extension.
  */
 import type { ProviderUsage } from "../protocol.ts";
-import type { ReadEnv } from "./pi/models.ts";
+import type { Api, Model, ReadEnv, ReadProviderKey } from "./pi/models.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -22,7 +22,11 @@ export interface UsageSource {
   readonly provider: string;
   /** How the readout names it. */
   readonly label: string;
-  read(fetcher: FetchLike): Promise<ProviderUsage>;
+  /**
+   * Reads the figures. `providerKey` is the provider's Vault key, when it has one. Undefined when there is no key to
+   * read with: nothing is shown, and the estimate stands alone.
+   */
+  read(fetcher: FetchLike, providerKey?: string): Promise<ProviderUsage | undefined>;
 }
 
 /** One provider's model list. */
@@ -32,15 +36,16 @@ export interface ModelListSource {
   /** How a failure names it. */
   readonly label: string;
   /** The models pi-ai knows for it (compat flags, prices): only these can be picked safely. */
-  catalog(): readonly { readonly id: string; readonly name: string }[];
+  catalog(): readonly Model<Api>[];
   /** The ids it serves now. Throws with a short reason when the list can't be read. */
-  liveIds(fetcher: FetchLike): Promise<string[]>;
+  liveIds(fetcher: FetchLike, providerKey?: string): Promise<string[]>;
 }
 
 /**
  * What an extension registers for one provider. `provider` is static, so two registrations of the same piece are
  * caught when the agent composes, before any setting is read. The pieces are built from the settings when the agent
- * opens: `usage` returns undefined when there is no key to read with.
+ * opens. `usage` may return undefined when the provider can never be read; a reader that only lacks a key returns
+ * one whose `read` gives undefined, since the key can arrive in the Vault later.
  */
 export type LimitParser = {
   readonly label: string;
@@ -58,7 +63,7 @@ export interface ProviderRegistration {
 /** The registered providers, as the agent composed them. */
 export interface Providers {
   readonly limitParsers: readonly (LimitParser & { readonly provider: string })[];
-  /** Every provider with a usage reader and a key for it, in default extension order (slot, then name). */
+  /** Every provider with a usage reader, in default extension order (slot, then name). A reader with no key reads nothing. */
   usageSources(readEnv: ReadEnv): UsageSource[];
   /** Every provider with a model list, in default extension order (slot, then name). */
   modelSources(readEnv: ReadEnv): ModelListSource[];
@@ -124,74 +129,117 @@ export const USAGE_CACHE_MS = 5 * 60_000;
 
 // ---- The cache ----
 
-/** Each source read at most every five minutes; a failed read is kept as "unavailable" for as long. */
+/** Whether a provider is on now, as the owner's provider settings leave it. Read on every call (hot reload). */
+export type ProviderEnabled = (provider: string) => boolean;
+
+/**
+ * Each source read at most every five minutes; a failed read is kept as "unavailable" for as long. A provider the
+ * owner turned off (`enabled`) is neither read nor shown, as in `ModelList`, even with a key still in the Vault or a
+ * binding; turned on again, it reads as usual.
+ */
 export class ProviderUsageCache {
   readonly #sources: readonly UsageSource[];
   readonly #fetcher: FetchLike;
   readonly #diag: DiagSink;
-  readonly #cached = new Map<string, { readonly at: number; readonly usage: ProviderUsage }>();
+  readonly #readKey: ReadProviderKey | undefined;
+  readonly #enabled: ProviderEnabled;
+  readonly #cached = new Map<
+    string,
+    { readonly at: number; readonly usage: ProviderUsage | undefined }
+  >();
   /** Reads in flight, by provider: callers at the same moment share one. */
-  readonly #reading = new Map<string, Promise<ProviderUsage>>();
+  readonly #reading = new Map<string, Promise<ProviderUsage | undefined>>();
+  /** Bumped by `invalidate`: a read that started before a key change isn't cached. */
+  readonly #generations = new Map<string, number>();
 
   constructor(
     sources: readonly UsageSource[],
     fetcher: FetchLike = fetch,
     diag: DiagSink = NOOP_DIAG,
+    readKey?: ReadProviderKey,
+    enabled: ProviderEnabled = () => true,
   ) {
     this.#sources = sources;
     this.#fetcher = fetcher;
     this.#diag = diag;
+    this.#readKey = readKey;
+    this.#enabled = enabled;
+  }
+
+  /** The sources of the providers that are on now. */
+  #active(): UsageSource[] {
+    return this.#sources.filter(({ provider }) => this.#enabled(provider));
+  }
+
+  /** Forgets a provider's figures, as when its Vault key is saved or removed: the next read uses the current key. */
+  invalidate(provider: string): void {
+    this.#cached.delete(provider);
+    this.#reading.delete(provider);
+    this.#generations.set(provider, (this.#generations.get(provider) ?? 0) + 1);
   }
 
   /** What was read last, at most five minutes ago, without reading again: for callers that mustn't wait on a provider. */
   cached(now: number = Date.now()): ProviderUsage[] {
-    return this.#sources.flatMap((source) => {
+    return this.#active().flatMap((source) => {
       const cached = this.#cached.get(source.provider);
-      return cached !== undefined && now - cached.at < USAGE_CACHE_MS ? [cached.usage] : [];
+      return cached?.usage !== undefined && now - cached.at < USAGE_CACHE_MS ? [cached.usage] : [];
     });
   }
 
-  read(now: number = Date.now()): Promise<ProviderUsage[]> {
-    return Promise.all(
-      this.#sources.map((source) => {
+  async read(now: number = Date.now()): Promise<ProviderUsage[]> {
+    const read = await Promise.all(
+      this.#active().map((source) => {
         const cached = this.#cached.get(source.provider);
         if (cached !== undefined && now - cached.at < USAGE_CACHE_MS) return cached.usage;
         return this.#read(source, now);
       }),
     );
+    return read.filter((usage) => usage !== undefined);
   }
 
   readFresh(provider: string, now: number = Date.now()): Promise<ProviderUsage | undefined> {
-    const source = this.#sources.find((candidate) => candidate.provider === provider);
+    const source = this.#active().find((candidate) => candidate.provider === provider);
     return source === undefined ? Promise.resolve(undefined) : this.#read(source, now);
   }
 
-  #read(source: UsageSource, now: number): Promise<ProviderUsage> {
+  #read(source: UsageSource, now: number): Promise<ProviderUsage | undefined> {
     const reading = this.#reading.get(source.provider);
     if (reading !== undefined) return reading;
-    const read = (async (): Promise<ProviderUsage> => {
+    const generation = this.#generations.get(source.provider);
+    const read = (async (): Promise<ProviderUsage | undefined> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let usage: ProviderUsage;
+      let usage: ProviderUsage | undefined;
+      let providerKey: string | undefined;
+      const timedOut = new Error("Usage read timed out");
       try {
-        const request = source.read(this.#fetcher);
+        providerKey = await this.#readKey?.(source.provider);
+        const request = source.read(this.#fetcher, providerKey);
         void request.catch(() => undefined);
         usage = await Promise.race([
           request,
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Usage read timed out")), 5_000);
+            timer = setTimeout(() => reject(timedOut), 5_000);
           }),
         ]);
       } catch (error) {
-        usage = {
-          provider: source.provider,
-          label: source.label,
-          status: "unavailable",
-          reason: error instanceof Error ? error.message : String(error),
-        };
+        // A failure from a request with the Vault key can contain upstream response data (as in ModelList): only
+        // MiPi's own timeout keeps its words. A source's own reasons come back as `unavailable`, not as a throw.
+        const reason =
+          error === timedOut
+            ? timedOut.message
+            : providerKey !== undefined
+              ? `${source.label}'s usage could not be read`
+              : error instanceof Error
+                ? error.message
+                : String(error);
+        usage = { provider: source.provider, label: source.label, status: "unavailable", reason };
       } finally {
         clearTimeout(timer);
       }
-      this.#cached.set(source.provider, { at: now, usage });
+      if (this.#generations.get(source.provider) === generation)
+        this.#cached.set(source.provider, { at: now, usage });
+      // No key: nothing to read, and nothing to report.
+      if (usage === undefined) return undefined;
       // One event per read (at most every five minutes a provider): the reason, never the key or the response.
       this.#diag.emit(
         usage.status === "ok"
@@ -217,7 +265,9 @@ export class ProviderUsageCache {
             },
       );
       return usage;
-    })().finally(() => this.#reading.delete(source.provider));
+    })().finally(() => {
+      if (this.#reading.get(source.provider) === read) this.#reading.delete(source.provider);
+    });
     this.#reading.set(source.provider, read);
     return read;
   }

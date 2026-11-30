@@ -24,7 +24,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** workaround
 - **Since:** 0.1.0-alpha.2
 - **Upstream:** pi-ai 1.6.0 reads API keys through `globalThis.process.env`, which a Worker has only with `nodejs_compat`.
-- **MiPi:** `createGoModels` passes `createModels` an `authContext` that reads the Worker's own bindings, and says no files exist.
+- **MiPi:** `createGoModels` passes `createModels` an `authContext` that reads the Worker's own bindings, and says no files exist. Provider auth checks the Vault before falling back to those bindings.
 - **Remove when:** pi-ai resolves keys in a Worker without `nodejs_compat`, or takes an env object by default.
 
 ### L2 · Startup guard reads Pi Durable's tables
@@ -48,7 +48,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** workaround
 - **Since:** 0.1.0-alpha.1
 - **Upstream:** Pi Durable's default `reserveTokens` (16,384) gives a summary budget of 13,107 tokens. A long-lived conversation's summary grows past it, and then compaction fails on every run.
-- **MiPi:** `summaryReserve` sets a per-model reserve of up to 32,768 tokens (adapted from Pi Pocket).
+- **MiPi:** `summaryReserve` sets a per-model reserve of up to 32,768 tokens (adapted from Pi Pocket). An explicit global reserve replaces those automatic reserves. Pi Durable resolves a harness model override before generic conversation fields, so an explicit conversation reserve is also set for its active model. Changing models moves that override to the new model.
 - **Remove when:** Pi Durable's default reserve scales with the model's output limit, or a failed summary no longer blocks later compactions.
 
 ### L5 · Compaction resets the prompt cache
@@ -137,6 +137,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Upstream:** pi-ai 1.6.1's declarations import the provider SDKs' types, and `@anthropic-ai/sdk` references `@types/node`. Any program that imports a pi-ai type therefore gets Node's globals, with `types: []` or not. The web session core reaches pi-ai's message types through `src/protocol.ts`, so its no-DOM build (`tsconfig.session.json`, COD-245) still accepts `setTimeout`, `localStorage`, `WebSocket`, `navigator`, `crypto` and `console`. Only DOM-only names (`window`, `document`) fail.
 - **MiPi:** `.oxlintrc.json` sets `no-restricted-globals` on `src/client/session/**` for the host globals (scope-aware, so a parameter named `window` is fine). The core takes them from `Platform` instead (`src/client/session/platform.ts`).
 - **Remove when:** pi-ai's public types no longer pull in `@types/node` (or provider SDK types), so the no-DOM build alone rejects these globals. Then drop the lint override and check that `tsc -p tsconfig.session.json` fails on `setTimeout`.
+
+### L16 · Runtime providers copy pi-ai's provider objects
+
+- **Kind:** internals
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** pi-ai 1.6.1's `Provider` lists its models through `getModels()`, and a provider made by `createProvider` (every built-in one) is a plain object of closures. There is no API to add models to a built-in provider or change a catalog model's limits; `models.json` custom providers do this only in Node, from a file.
+- **MiPi:** `ProviderRuntime` (`src/agent/pi/models.ts`, COD-270) registers a built-in provider as a copy (`{ ...provider, getModels }`) whose list has the owner's custom models added and overrides applied, and relies on the copy streaming the same way. COD-271 also copies the provider object to add Vault-first auth and guard its streaming closures. `test/contract.test.ts` checks that each built-in factory still builds, and that a custom provider made by `createProvider` dispatches each bundled API.
+- **Remove when:** pi-ai lets a `Models` collection add models to a registered provider or override a model's limits, or a provider stops being a plain object (then wrap it with delegating methods).
 
 ## Closed
 

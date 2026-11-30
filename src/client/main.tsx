@@ -1,6 +1,8 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { SpikeGate } from "./SpikeGate.tsx";
+// The wordmark and bot names (COD-274). Bundled and served from MiPi's own origin, so the CSP needs no change.
+import "@fontsource-variable/manrope";
 import "./styles.css";
 
 const root = document.getElementById("root");

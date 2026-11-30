@@ -6,12 +6,13 @@ import {
   section,
   type HarnessOptions,
 } from "./pi/durable.ts";
+import { AgentSettings, DEFAULT_THINKING_LEVEL, type ModelDefaults } from "./settings.ts";
 import { compactionSettings } from "./pi/compaction.ts";
 import { STAMP_INSTRUCTIONS } from "./stamp.ts";
 import {
   createGoModels,
   DEFAULT_MODEL_ID,
-  goModels,
+  clampThinkingLevel,
   MODEL_PROVIDER,
   type ReadEnv,
 } from "./pi/models.ts";
@@ -58,6 +59,8 @@ export interface HarnessConfig {
   readonly profile?: ProfileName;
   /** Tests only: other model access and default model. */
   readonly models?: HarnessOptions["models"];
+  /** The Durable Object supplies the committed defaults to synchronous run policy reads. */
+  readonly modelDefaults?: () => Readonly<ModelDefaults>;
   readonly model?: { readonly provider: string; readonly modelId: string };
   /** The built-in and optional extensions, from the composition root (`composition.ts`). */
   readonly extensions: readonly MipiExtension[];
@@ -106,6 +109,7 @@ export function coreExtensions(
 /** The agent as composed: Pi Durable's options, plus what the Durable Object and the doors need from it. */
 export interface AgentComposition {
   readonly options: HarnessOptions;
+  readonly fallbackModel: NonNullable<HarnessConfig["model"]>;
   readonly extensions: ResolvedExtensions;
   readonly profiles: Profiles;
   /** Origin, delivery and the doors' pending inputs, as the doors and extensions registered them. */
@@ -173,15 +177,18 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const registry = createRegistry();
   // Every extension is installed, a replaced one too, so the tasks and documents it stored keep resolving.
   for (const extension of extensions.installed) registry.install(extension);
-  const defaultAgent = {
-    model: config.model ?? {
-      provider: MODEL_PROVIDER,
-      modelId: config.modelId || DEFAULT_MODEL_ID,
-    },
-    // The default model has no `off` level; `low` is its lightest.
-    thinkingLevel: "low" as const,
-    tools: profiles.toolsFor(profile),
+  const models =
+    config.models ??
+    createGoModels(
+      config.readEnv ?? (() => undefined),
+      vault === undefined ? undefined : (id) => vault.providerKey(id),
+    );
+  const currentModels = () => (typeof models === "function" ? models() : models);
+  const fallbackModel = config.model ?? {
+    provider: MODEL_PROVIDER,
+    modelId: config.modelId || DEFAULT_MODEL_ID,
   };
+  const tools = profiles.toolsFor(profile);
   const switchable = new Map(
     extensions.active.flatMap((extension) =>
       extension.pi === undefined ? [] : [[extension.name, extension.pi] as const],
@@ -189,12 +196,14 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   );
 
   const options: HarnessOptions = {
-    models: config.models ?? createGoModels(config.readEnv ?? (() => undefined)),
+    models,
     registry,
     settings: {
       // The default selection, in the order core fixes: a conversation edits it only by `{ remove }`.
       extensions: [...extensions.selection],
-      compaction: compactionSettings(goModels()),
+      get compaction() {
+        return compactionSettings(currentModels().getModels(), config.modelDefaults?.().compaction);
+      },
       stream: { cacheRetention: CACHE_RETENTION },
       // Every input queued behind a running turn joins the next turn together, whichever door it came through, so a
       // burst gets one answer instead of one turn per message.
@@ -204,12 +213,22 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     // Forks keep their parent's agent and profile, and subagents are configured by the tool that creates them.
     conversationCreated: async (tx, conversation) => {
       if (conversation.owner !== undefined || conversation.parent !== undefined) return;
-      await configure(tx, conversation.id, defaultAgent);
+      const defaults = await tx.doc(AgentSettings);
+      const model = defaults.defaultModel ?? fallbackModel;
+      const selected = currentModels().getModel(model.provider, model.modelId);
+      const thinkingLevel = defaults.defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL;
+      await configure(tx, conversation.id, {
+        model,
+        thinkingLevel:
+          selected === undefined ? thinkingLevel : clampThinkingLevel(selected, thinkingLevel),
+        tools,
+      });
       (await tx.doc(ConversationMeta, conversation.id)).profile = profile;
     },
   };
   return {
     options,
+    fallbackModel,
     extensions,
     profiles,
     connectors,

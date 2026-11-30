@@ -41,8 +41,8 @@ describe("providers connector", () => {
     expect(providers.modelSources(env({})).map(({ provider }) => provider)).toEqual([
       "opencode-go",
     ]);
-    // No key: no usage reader.
-    expect(providers.usageSources(env({}))).toEqual([]);
+    // The reader is there without a binding: the key can be in the Vault. With no key at all, it reads nothing.
+    expect(providers.usageSources(env({})).map(({ label }) => label)).toEqual(["OpenCode Go"]);
     expect(
       providers.usageSources(env({ OPENCODE_API_KEY: "k" })).map(({ label }) => label),
     ).toEqual(["OpenCode Go"]);
