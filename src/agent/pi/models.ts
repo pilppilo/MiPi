@@ -16,6 +16,7 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 import {
   createModels,
   createProvider,
+  getSupportedThinkingLevels,
   type MutableModels,
   type Models,
   type Provider,
@@ -29,7 +30,8 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
-import { fetchNoRedirect } from "../../lib/fetch-no-redirect.ts";
+import { fetchNoRedirect, RedirectRefused } from "../../lib/fetch-no-redirect.ts";
+import { readCapped } from "../../lib/read-capped.ts";
 
 export { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 export type { Api, Model } from "@earendil-works/pi-ai";
@@ -224,6 +226,82 @@ export function guardedStream(
   );
 }
 
+/** Where a provider's model list is, and how to ask for it: what a connection test and discovery both send. */
+export interface ModelListTarget {
+  /** The provider id: pi-ai's, for its own paths and catalog, or a custom one's. */
+  readonly provider: string;
+  readonly baseUrl: string;
+  readonly api: string | undefined;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly apiKey?: string;
+  /** Extra auth headers a provider's auth resolved to. */
+  readonly authHeaders?: Readonly<Record<string, string>>;
+}
+
+/** The model-list request for `target`: URL and headers, with the key where that API takes it. */
+export function modelListRequest(target: ModelListTarget): { url: URL; headers: Headers } {
+  const { provider: id, api, apiKey } = target;
+  const url = new URL(target.baseUrl);
+  const headers = new Headers(target.headers);
+  for (const [name, value] of Object.entries(target.authHeaders ?? {})) headers.set(name, value);
+  const base = url.pathname.replace(/\/+$/, "");
+  if (id === MODEL_PROVIDER) {
+    // Go's models share `…/inference/go` (or the owner's override), and its list is OpenAI-shaped below it.
+    url.pathname = (base.endsWith("/v1") ? base : base + "/v1") + "/models";
+  } else if (id === "openrouter") url.pathname = base + "/models/user";
+  else if (api === "anthropic-messages") {
+    url.pathname = (base.endsWith("/v1") ? base : base + "/v1") + "/models";
+    headers.set("anthropic-version", "2023-06-01");
+    if (apiKey !== undefined) headers.set("x-api-key", apiKey);
+  } else if (api === "google-generative-ai") {
+    url.pathname = (base === "" ? "/v1beta" : base) + "/models";
+    if (apiKey !== undefined) headers.set("x-goog-api-key", apiKey);
+  } else url.pathname = base + "/models";
+  if (
+    apiKey !== undefined &&
+    (id === MODEL_PROVIDER ||
+      id === "openrouter" ||
+      (api !== "anthropic-messages" && api !== "google-generative-ai"))
+  ) {
+    headers.set("Authorization", `Bearer ${apiKey}`);
+  }
+  return { url, headers };
+}
+
+/**
+ * A registered provider's model-list target, with the key its auth resolves to: undefined when it has no endpoint,
+ * `"missing-credential"` when it has no key.
+ */
+async function savedTarget(
+  models: Models,
+  id: string,
+  custom: Extract<SeamProvider, { kind: "custom" }> | undefined,
+): Promise<ModelListTarget | "missing-credential" | undefined> {
+  const provider = models.getProvider(id);
+  const auth = (await models.getAuth(id))?.auth;
+  if (auth?.apiKey === undefined && Object.keys(auth?.headers ?? {}).length === 0)
+    return "missing-credential";
+  const model = provider?.getModels()[0];
+  // A built-in provider's shared endpoint, moved by the owner's override (its models carry the move).
+  const shared =
+    provider === undefined
+      ? undefined
+      : provider.baseUrl || commonEndpoint(provider.getModels().map(({ baseUrl }) => baseUrl));
+  const baseUrl = custom?.baseUrl ?? shared ?? model?.baseUrl;
+  if (baseUrl === undefined || baseUrl === "") return undefined;
+  const authHeaders: Record<string, string> = {};
+  for (const [name, value] of Object.entries(auth?.headers ?? {}))
+    if (typeof value === "string") authHeaders[name] = value;
+  return {
+    provider: id,
+    baseUrl,
+    api: custom?.api ?? model?.api,
+    ...(custom?.headers === undefined ? {} : { headers: custom.headers }),
+    ...(auth?.apiKey === undefined ? {} : { apiKey: auth.apiKey }),
+    authHeaders,
+  };
+}
+
 /** Tests the configured endpoint with a bounded, read-only model-list request. */
 export async function testProviderConnection(
   models: Models,
@@ -231,39 +309,9 @@ export async function testProviderConnection(
   custom: Extract<SeamProvider, { kind: "custom" }> | undefined,
   fetcher: typeof fetch = fetch,
 ): Promise<number | "missing-credential" | undefined> {
-  const provider = models.getProvider(id);
-  const auth = (await models.getAuth(id))?.auth;
-  if (auth?.apiKey === undefined && Object.keys(auth?.headers ?? {}).length === 0)
-    return "missing-credential";
-  const model = provider?.getModels()[0];
-  const baseUrl = custom?.baseUrl ?? provider?.baseUrl ?? model?.baseUrl;
-  if (baseUrl === undefined) return undefined;
-  const url = new URL(baseUrl);
-  const api = custom?.api ?? model?.api;
-  const headers = new Headers(custom?.headers);
-  for (const [name, value] of Object.entries(auth?.headers ?? {})) {
-    if (typeof value === "string") headers.set(name, value);
-  }
-  if (id === MODEL_PROVIDER) url.pathname = "/inference/go/v1/models";
-  else if (id === "openrouter") url.pathname = url.pathname.replace(/\/+$/, "") + "/models/user";
-  else if (api === "anthropic-messages") {
-    const base = url.pathname.replace(/\/+$/, "");
-    url.pathname = (base.endsWith("/v1") ? base : base + "/v1") + "/models";
-    headers.set("anthropic-version", "2023-06-01");
-    if (auth?.apiKey !== undefined) headers.set("x-api-key", auth.apiKey);
-  } else if (api === "google-generative-ai") {
-    const base = url.pathname.replace(/\/+$/, "");
-    url.pathname = (base === "" ? "/v1beta" : base) + "/models";
-    if (auth?.apiKey !== undefined) headers.set("x-goog-api-key", auth.apiKey);
-  } else url.pathname = url.pathname.replace(/\/+$/, "") + "/models";
-  if (
-    auth?.apiKey !== undefined &&
-    (id === MODEL_PROVIDER ||
-      id === "openrouter" ||
-      (api !== "anthropic-messages" && api !== "google-generative-ai"))
-  ) {
-    headers.set("Authorization", `Bearer ${auth.apiKey}`);
-  }
+  const target = await savedTarget(models, id, custom);
+  if (target === undefined || target === "missing-credential") return target;
+  const { url, headers } = modelListRequest(target);
   // The key goes to this host only: a redirect is refused (`RedirectRefused`), never followed.
   const response = await fetchNoRedirect(
     url,
@@ -272,6 +320,174 @@ export async function testProviderConnection(
   );
   await response.body?.cancel().catch(() => undefined);
   return response.status;
+}
+
+// ---- Live model discovery (MIPI-93) ----
+
+/** The most of a model list read: OpenRouter's whole list is well under it. */
+export const MAX_DISCOVERY_BYTES = 4 * 1024 * 1024;
+/** The most models one discovery answers with. */
+export const MAX_DISCOVERED_MODELS = 2000;
+
+/** One model a list answered with, enriched from pi-ai's catalog when it is there (`DiscoveredModel` on the wire). */
+export interface SeamDiscoveredModel {
+  readonly id: string;
+  readonly name: string;
+  readonly api?: string;
+  readonly contextWindow?: number;
+  readonly maxTokens?: number;
+  readonly reasoning?: boolean;
+  readonly supportedThinkingLevels?: readonly ModelThinkingLevel[];
+  readonly input?: readonly ("text" | "image")[];
+  readonly inCatalog: boolean;
+}
+
+/** Why discovery found nothing, in MiPi's own words: no upstream text, URL or key ever goes in one. */
+export class DiscoveryFailed extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "DiscoveryFailed";
+  }
+}
+
+const positive = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+const shortText = (value: unknown, max: number): string | undefined =>
+  typeof value === "string" && value.trim() !== "" && value.length <= max
+    ? value.trim()
+    : undefined;
+
+/**
+ * The models in a list's answer: OpenAI-shaped (`{ data: [{ id }] }`, OpenRouter and OpenCode Go too), Anthropic's
+ * (`{ data: [{ id, display_name }] }`) or Google's (`{ models: [{ name: "models/…", displayName, inputTokenLimit,
+ * outputTokenLimit }] }`). Entries without a usable id are skipped. A model pi-ai's catalog has for `provider` takes
+ * its facts from there.
+ */
+export function parseDiscoveredModels(body: unknown, provider: string): SeamDiscoveredModel[] {
+  if (typeof body !== "object" || body === null)
+    throw new DiscoveryFailed("Its answer isn't a model list");
+  const record = body as { data?: unknown; models?: unknown };
+  const items = Array.isArray(record.data)
+    ? record.data
+    : Array.isArray(record.models)
+      ? record.models
+      : undefined;
+  if (items === undefined) throw new DiscoveryFailed("Its answer isn't a model list");
+  const catalog = new Map(catalogModels(provider).map((model) => [model.id, model]));
+  const seen = new Set<string>();
+  const found: SeamDiscoveredModel[] = [];
+  for (const item of items) {
+    if (found.length >= MAX_DISCOVERED_MODELS) break;
+    if (typeof item !== "object" || item === null) continue;
+    const entry = item as Record<string, unknown>;
+    const rawId = shortText(entry.id, 200) ?? shortText(entry.name, 200)?.replace(/^models\//, "");
+    if (rawId === undefined || /\s/.test(rawId) || seen.has(rawId)) continue;
+    seen.add(rawId);
+    const known = catalog.get(rawId);
+    if (known !== undefined) {
+      found.push({
+        id: known.id,
+        name: known.name,
+        api: known.api,
+        contextWindow: known.contextWindow,
+        maxTokens: known.maxTokens,
+        reasoning: known.reasoning,
+        supportedThinkingLevels: getSupportedThinkingLevels(known),
+        input: known.input,
+        inCatalog: true,
+      });
+      continue;
+    }
+    const name =
+      shortText(entry.display_name, 200) ??
+      shortText(entry.displayName, 200) ??
+      (entry.id === undefined ? undefined : shortText(entry.name, 200)) ??
+      rawId;
+    const contextWindow = positive(entry.inputTokenLimit) ?? positive(entry.context_length);
+    const maxTokens = positive(entry.outputTokenLimit);
+    found.push({
+      id: rawId,
+      name,
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      inCatalog: false,
+    });
+  }
+  return found;
+}
+
+/**
+ * Reads a model list from `target` and parses it (`parseDiscoveredModels`). Every failure is a `DiscoveryFailed` in
+ * MiPi's words: the request carries a key, so nothing of the answer, the URL or the error is passed on.
+ */
+export async function discoverModels(
+  target: ModelListTarget,
+  fetcher: (input: string, init?: RequestInit) => Promise<Response> = fetch,
+): Promise<SeamDiscoveredModel[]> {
+  const { url, headers } = modelListRequest(target);
+  let response: Response;
+  try {
+    response = await fetchNoRedirect(
+      url,
+      { headers, signal: AbortSignal.timeout(10_000) },
+      fetcher,
+    );
+  } catch (error) {
+    throw new DiscoveryFailed(
+      error instanceof RedirectRefused
+        ? "The provider answered with a redirect"
+        : "Could not reach the provider",
+    );
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new DiscoveryFailed(
+      response.status === 401 || response.status === 403
+        ? `The provider refused the key (HTTP ${response.status})`
+        : response.status === 404
+          ? "The provider has no model list at this endpoint"
+          : `The provider answered HTTP ${response.status}`,
+    );
+  }
+  const { bytes, cut } = await readCapped(response, MAX_DISCOVERY_BYTES);
+  if (cut) throw new DiscoveryFailed("Its model list is too large");
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new DiscoveryFailed("Its answer isn't JSON");
+  }
+  return parseDiscoveredModels(body, target.provider);
+}
+
+/** A registered provider's live models, read with the key its auth resolves to (MIPI-93). */
+export async function discoverSavedModels(
+  models: Models,
+  id: string,
+  custom: Extract<SeamProvider, { kind: "custom" }> | undefined,
+  fetcher?: (input: string, init?: RequestInit) => Promise<Response>,
+): Promise<SeamDiscoveredModel[]> {
+  const target = await savedTarget(models, id, custom);
+  if (target === "missing-credential")
+    throw new DiscoveryFailed("The provider has no usable credential");
+  if (target === undefined) throw new DiscoveryFailed("The provider has no model-list endpoint");
+  return discoverModels(target, fetcher);
+}
+
+/** A pi-ai provider's own endpoint and first API, for a draft that names one and moves no endpoint. */
+export function builtinTarget(
+  id: string,
+  baseUrl: string | undefined,
+): { readonly baseUrl: string; readonly api: string } | undefined {
+  const provider = shippedProvider(id);
+  if (provider === undefined) return undefined;
+  const shared =
+    provider.baseUrl || commonEndpoint(provider.getModels().map((model) => model.baseUrl));
+  const endpoint = baseUrl ?? shared;
+  const api = builtinApis(id)[0];
+  return endpoint === undefined || endpoint === "" || api === undefined
+    ? undefined
+    : { baseUrl: endpoint, api };
 }
 
 /** One built-in provider as pi-ai ships it, made once for read-only catalog checks. */
@@ -335,7 +551,14 @@ const customApis = () => ({
 
 /** What the seam reads of one configured provider (`ProviderSetting` on the wire). */
 export type SeamProvider =
-  | { readonly kind: "builtin"; readonly id: string; readonly enabled: boolean }
+  | {
+      readonly kind: "builtin";
+      readonly id: string;
+      readonly enabled: boolean;
+      readonly chosenModels?: readonly string[];
+      readonly baseUrl?: string;
+      readonly removed?: true;
+    }
   | {
       readonly kind: "custom";
       readonly id: string;
@@ -481,12 +704,27 @@ export class ProviderRuntime {
       if (!mentioned.has(id) && !this.#touched.has(id)) continue;
       touched.add(id);
       const setting = settings.get(id);
-      const on = setting === undefined ? this.#defaultOn.has(id) : setting.enabled;
+      const builtin = setting?.kind === "builtin" ? setting : undefined;
+      const on =
+        setting === undefined
+          ? this.#defaultOn.has(id)
+          : setting.enabled && builtin?.removed !== true;
       if (!on) {
         this.#models.deleteProvider(id);
         continue;
       }
-      const provider = withModels(create(), added.get(id) ?? [], adjust);
+      // Only the chosen catalog models (MIPI-93); a provider on by default with no list offers its whole catalog.
+      const chosen =
+        builtin?.chosenModels ??
+        (builtin === undefined || this.#defaultOn.has(id) ? undefined : []);
+      const shipped = create();
+      const rebase = endpointRebase(shipped, builtin?.baseUrl);
+      const provider = withModels(
+        shipped,
+        added.get(id) ?? [],
+        (model) => rebase(adjust(model)),
+        chosen === undefined ? undefined : new Set(chosen),
+      );
       this.#models.setProvider(withVaultAuth(provider, this.#readKey));
       if (setting !== undefined && !this.#defaultOn.has(id)) {
         configured.push({ id, name: provider.name });
@@ -531,6 +769,22 @@ export class ProviderRuntime {
   /** The built-in providers on before any setting. */
   defaultOn(): ReadonlySet<string> {
     return this.#defaultOn;
+  }
+
+  /**
+   * Whether a provider has a key to call with (MIPI-93): a Vault key or a binding. Only pi-ai's providers need one; a
+   * custom endpoint may need none (a local or Access-protected proxy), and a provider no setting knows is left alone.
+   * A locked Vault reads as no Vault key.
+   */
+  async credentialed(provider: string): Promise<boolean> {
+    // Off is a different answer ("not available"), told by the model list itself.
+    if (BUILTIN_PROVIDERS[provider] === undefined) return true;
+    if (this.#models.getProvider(provider) === undefined) return true;
+    try {
+      return (await this.#models.getAuth(provider)) !== undefined;
+    } catch {
+      return false;
+    }
   }
 
   /** Whether the owner inserted this model (`source: "custom"`). */
@@ -583,10 +837,33 @@ function withModels(
   base: Provider,
   added: readonly Model<Api>[],
   adjust: (model: Model<Api>) => Model<Api>,
+  chosen?: ReadonlySet<string>,
 ): Provider {
-  const chat = [...base.getModels().map(adjust), ...added];
+  const catalog = base.getModels().filter((model) => chosen === undefined || chosen.has(model.id));
+  const chat = [...catalog.map(adjust), ...added];
   const others = (base.getAllModels?.() ?? []).filter(
     (model) => model.type !== undefined && model.type !== "chat",
   );
   return { ...base, getModels: () => chat, getAllModels: () => [...chat, ...others] };
+}
+
+// pi-ledger L16: a built-in provider's catalog models called at another endpoint.
+/**
+ * Moves a built-in provider's catalog models to `baseUrl` (MIPI-93): the endpoint they share (`commonEndpoint`) is
+ * replaced, so OpenCode Go's `…/go/v1` paths become `<baseUrl>/v1`. No override, or no shared endpoint: unchanged.
+ */
+export function endpointRebase(
+  provider: Provider,
+  baseUrl: string | undefined,
+): (model: Model<Api>) => Model<Api> {
+  if (baseUrl === undefined) return (model) => model;
+  const shared =
+    provider.baseUrl || commonEndpoint(provider.getModels().map((model) => model.baseUrl));
+  if (shared === undefined) return (model) => model;
+  const from = shared.replace(/\/+$/, "");
+  const to = baseUrl.replace(/\/+$/, "");
+  return (model) =>
+    model.baseUrl.startsWith(from)
+      ? { ...model, baseUrl: to + model.baseUrl.slice(from.length) }
+      : model;
 }

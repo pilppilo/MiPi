@@ -135,15 +135,23 @@ export interface ProviderRow {
    * say, where a built-in one is taken as default-on, as Settings treated every built-in provider before MIPI-91.
    */
   readonly defaultOn: boolean | undefined;
+  /**
+   * The agent deletes any provider outright, OpenCode Go and its key included (MIPI-93); such an agent reports each
+   * provider's connection. False from an older one, which resets a default-on provider instead.
+   */
+  readonly deletesAny: boolean;
 }
 
 /** A provider has a key MiPi can use: one set in the lane's environment or saved in the Vault. */
 export const hasKey = (source: ProviderAuthSource | undefined): boolean =>
   source === "env" || source === "vault";
 
-/** Deleting the row's setting puts a default-on provider back as it ships; any other provider is removed. */
+/**
+ * Deleting the row's setting removes the provider and its key. An older agent (before MIPI-93) instead puts a
+ * default-on provider back as it ships.
+ */
 export const removesProvider = (row: ProviderRow): boolean =>
-  row.kind === "custom" || row.defaultOn === false;
+  row.kind === "custom" || row.deletesAny || row.defaultOn === false;
 
 /**
  * Every provider the owner can manage: those on (the pickers' list), then the owner's custom providers that are off,
@@ -178,6 +186,7 @@ export function providerRows(options: ModelOptions): ProviderRow[] {
       modelCount: enabled ? (counts.get(choice.id) ?? 0) : 0,
       defaultOn:
         kind === "custom" ? false : choice.defaultOn === true ? true : current ? false : undefined,
+      deletesAny: choice.connection !== undefined,
     };
   };
   const rows = options.providers.map((choice) => row(choice, true));

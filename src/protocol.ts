@@ -300,7 +300,21 @@ export type ProviderApi = (typeof PROVIDER_APIS)[number];
  * Google-compatible endpoint.
  */
 export type ProviderSetting =
-  | { readonly kind: "builtin"; readonly id: string; readonly enabled: boolean }
+  | {
+      readonly kind: "builtin";
+      readonly id: string;
+      readonly enabled: boolean;
+      /**
+       * The catalog models the owner chose (MIPI-93): only these, and the owner's custom models, are offered. Absent
+       * on a provider on by default (OpenCode Go): its whole live-narrowed catalog. A save that leaves it out keeps
+       * the list saved before.
+       */
+      readonly chosenModels?: readonly string[];
+      /** An endpoint in place of the one its catalog models share (https, no query). Changing it drops its key. */
+      readonly baseUrl?: string;
+      /** A provider on by default that the owner deleted: off, and back in the add list, until added again. */
+      readonly removed?: true;
+    }
   | {
       readonly kind: "custom";
       readonly id: string;
@@ -358,6 +372,8 @@ export const MAX_CUSTOM_PROVIDERS = 32;
 export const MAX_MODEL_SETTINGS = 256;
 export const MAX_PROVIDER_HEADERS = 16;
 export const MAX_CONTEXT_WINDOW = 10_000_000;
+/** The most catalog models one provider's chosen list holds. */
+export const MAX_CHOSEN_MODELS = 512;
 
 /** What the pickers offer: `options.list`'s result. */
 interface LegacyOptions {
@@ -373,6 +389,108 @@ export type Options = LegacyOptions | ModelOptions;
 
 export type ProviderAuthSource = "vault" | "env" | "none";
 
+/**
+ * What MiPi last learned of a provider (MIPI-93), kept in memory only. `unchecked`: it has a key but nothing has asked
+ * yet. `error.reason` is MiPi's own words, never the provider's answer.
+ */
+export type ProviderConnectionStatus =
+  | { readonly state: "connected"; readonly checkedAt: number }
+  | { readonly state: "no_key" }
+  | { readonly state: "unchecked" }
+  | { readonly state: "error"; readonly reason: string; readonly checkedAt: number };
+
+/** One model a provider's `/models` list answered with (MIPI-93), with pi-ai's facts when its catalog has it. */
+export interface DiscoveredModel {
+  readonly id: string;
+  readonly name: string;
+  readonly api?: ProviderApi;
+  readonly contextWindow?: number;
+  readonly maxTokens?: number;
+  readonly reasoning?: boolean;
+  readonly supportedThinkingLevels?: readonly ModelThinkingLevel[];
+  readonly input?: readonly ("text" | "image")[];
+  /** In pi-ai's catalog for this provider, so it can be chosen rather than added by hand. */
+  readonly inCatalog: boolean;
+}
+
+/**
+ * `POST /api/vault/providers/discover`'s body (MIPI-93): a saved provider, read with its own key, or a draft from the
+ * add or edit form. A draft's `apiKey` is used for this one request and never kept or logged; it travels over HTTPS
+ * only, never on the socket.
+ */
+export type ProviderDiscoverRequest =
+  | { readonly kind: "saved"; readonly provider: string }
+  | {
+      readonly kind: "builtin";
+      readonly provider: string;
+      readonly baseUrl?: string;
+      readonly apiKey?: string;
+    }
+  | {
+      readonly kind: "custom";
+      readonly baseUrl: string;
+      readonly api: ProviderApi;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly apiKey?: string;
+    };
+
+const MAX_DRAFT_KEY_CHARACTERS = 4096;
+
+function draftKey(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "string" ||
+    value.trim() === "" ||
+    value.length > MAX_DRAFT_KEY_CHARACTERS ||
+    /[\r\n\0]/.test(value)
+  )
+    throw new InvalidClientCommand("apiKey must be one line of text");
+  return value.trim();
+}
+
+/** A discover request's shape, at the HTTP trust boundary. URLs and headers are the agent's to check. */
+export function parseProviderDiscoverRequest(value: unknown): ProviderDiscoverRequest {
+  if (!isRecord(value)) throw new InvalidClientCommand("The discover request must be an object");
+  switch (value.kind) {
+    case "saved":
+      onlyKeys(value, ["kind", "provider"], "A saved provider's discovery");
+      return { kind: "saved", provider: providerId(value.provider) };
+    case "builtin": {
+      onlyKeys(value, ["kind", "provider", "baseUrl", "apiKey"], "A built-in draft");
+      const apiKey = draftKey(value.apiKey);
+      return {
+        kind: "builtin",
+        provider: providerId(value.provider),
+        ...(value.baseUrl === undefined
+          ? {}
+          : { baseUrl: settingText(value.baseUrl, "baseUrl", MAX_URL_CHARACTERS) }),
+        ...(apiKey === undefined ? {} : { apiKey }),
+      };
+    }
+    case "custom": {
+      onlyKeys(value, ["kind", "baseUrl", "api", "headers", "apiKey"], "A custom draft");
+      const apiKey = draftKey(value.apiKey);
+      const headers = parseHeaders(value.headers);
+      return {
+        kind: "custom",
+        baseUrl: settingText(value.baseUrl, "baseUrl", MAX_URL_CHARACTERS),
+        api: providerApi(value.api),
+        ...(headers === undefined ? {} : { headers }),
+        ...(apiKey === undefined ? {} : { apiKey }),
+      };
+    }
+    default:
+      throw new InvalidClientCommand('kind must be "saved", "builtin" or "custom"');
+  }
+}
+
+/** `POST /api/vault/providers/discover`'s answer. */
+export interface ProviderDiscoverResult {
+  readonly status: "ok";
+  readonly checkedAt: number;
+  readonly models: readonly DiscoveredModel[];
+}
+
 export interface ModelProviderChoice extends Choice {
   /** Absent when an older agent supplies the provider list. */
   readonly authSource?: ProviderAuthSource;
@@ -383,6 +501,8 @@ export interface ModelProviderChoice extends Choice {
    * when false, and from an older agent.
    */
   readonly defaultOn?: true;
+  /** What MiPi last learned of it (MIPI-93). Absent from an older agent. */
+  readonly connection?: ProviderConnectionStatus;
 }
 
 export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
@@ -916,8 +1036,13 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
   const choices = parseChoices(value, name);
   return choices.map((choice, index) => {
     // Each field is optional: an older agent sends none of them.
-    const { authSource, baseUrl, defaultOn } = (
-      value as { authSource?: unknown; baseUrl?: unknown; defaultOn?: unknown }[]
+    const { authSource, baseUrl, defaultOn, connection } = (
+      value as {
+        authSource?: unknown;
+        baseUrl?: unknown;
+        defaultOn?: unknown;
+        connection?: unknown;
+      }[]
     )[index]!;
     if (
       authSource !== undefined &&
@@ -935,8 +1060,32 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
       ...(authSource === undefined ? {} : { authSource }),
       ...(baseUrl === undefined ? {} : { baseUrl }),
       ...(defaultOn === undefined ? {} : { defaultOn }),
+      ...(connection === undefined ? {} : { connection: parseConnection(connection, name) }),
     };
   });
+}
+
+/** A provider's connection status from an agent. An unknown state is refused, as any other bad field is. */
+function parseConnection(value: unknown, name: string): ProviderConnectionStatus {
+  if (!isRecord(value)) throw new Error(name + " connection is invalid");
+  const checkedAt = (): number => {
+    if (typeof value.checkedAt !== "number" || !Number.isFinite(value.checkedAt))
+      throw new Error(name + " connection checkedAt is invalid");
+    return value.checkedAt;
+  };
+  switch (value.state) {
+    case "connected":
+      return { state: "connected", checkedAt: checkedAt() };
+    case "no_key":
+      return { state: "no_key" };
+    case "unchecked":
+      return { state: "unchecked" };
+    case "error":
+      if (typeof value.reason !== "string") throw new Error(name + " connection reason is invalid");
+      return { state: "error", reason: value.reason, checkedAt: checkedAt() };
+    default:
+      throw new Error(name + " connection state is invalid");
+  }
 }
 
 const parseChoices = (value: unknown, name: string): Choice[] => {
@@ -1105,9 +1254,28 @@ export function parseProviderSetting(value: unknown): ProviderSetting {
     throw new InvalidClientCommand("enabled must be a boolean");
   }
   switch (value.kind) {
-    case "builtin":
-      onlyKeys(value, ["kind", "id", "enabled"], "A built-in provider");
-      return { kind: "builtin", id: providerId(value.id, "id"), enabled: value.enabled };
+    case "builtin": {
+      onlyKeys(
+        value,
+        ["kind", "id", "enabled", "chosenModels", "baseUrl", "removed"],
+        "A built-in provider",
+      );
+      if (value.removed !== undefined && value.removed !== true)
+        throw new InvalidClientCommand("removed must be true when present");
+      if (value.removed === true && value.enabled)
+        throw new InvalidClientCommand("A removed provider can't be enabled");
+      const chosen = parseChosenModels(value.chosenModels);
+      return {
+        kind: "builtin",
+        id: providerId(value.id, "id"),
+        enabled: value.enabled,
+        ...(chosen === undefined ? {} : { chosenModels: chosen }),
+        ...(value.baseUrl === undefined
+          ? {}
+          : { baseUrl: settingText(value.baseUrl, "baseUrl", MAX_URL_CHARACTERS) }),
+        ...(value.removed === true ? { removed: true as const } : {}),
+      };
+    }
     case "custom": {
       onlyKeys(
         value,
@@ -1128,6 +1296,19 @@ export function parseProviderSetting(value: unknown): ProviderSetting {
     default:
       throw new InvalidClientCommand('A provider\'s kind must be "builtin" or "custom"');
   }
+}
+
+/** A chosen-model list: distinct catalog ids, in the owner's order. Whether each is in the catalog is the agent's. */
+function parseChosenModels(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value))
+    throw new InvalidClientCommand("chosenModels must be a list of model ids");
+  if (value.length > MAX_CHOSEN_MODELS)
+    throw new InvalidClientCommand(`At most ${MAX_CHOSEN_MODELS} chosen models`);
+  const ids = value.map((id) => modelId(id, "A chosen model"));
+  if (new Set(ids).size !== ids.length)
+    throw new InvalidClientCommand("chosenModels lists a model twice");
+  return ids;
 }
 
 function parseCost(value: unknown): ModelCostRates | undefined {

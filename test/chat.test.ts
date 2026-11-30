@@ -794,8 +794,17 @@ describe("chat application", () => {
           authSource: "env",
           baseUrl: expect.stringMatching(/^https:\/\//),
           defaultOn: true,
+          // The live list was read with the binding's key (MIPI-93).
+          connection: { state: "connected", checkedAt: expect.any(Number) },
         },
-        { id: "gateway", name: "My gateway", authSource: "none", baseUrl: gateway.baseUrl },
+        {
+          id: "gateway",
+          name: "My gateway",
+          authSource: "none",
+          baseUrl: gateway.baseUrl,
+          // A custom endpoint may need no key: not "no_key", just not checked yet.
+          connection: { state: "unchecked" },
+        },
       ]);
       expect(options.builtinProviders).toEqual(
         expect.arrayContaining([
@@ -804,6 +813,7 @@ describe("chat application", () => {
             name: expect.any(String),
             authSource: "none",
             baseUrl: expect.stringMatching(/^https:\/\//),
+            connection: { state: "no_key" },
           }),
         ]),
       );
@@ -849,7 +859,13 @@ describe("chat application", () => {
         await first.run({ type: "provider.save", provider: { ...gateway, enabled: false } })
       ).options as ModelOptions;
       expect(disabled.disabledCustomProviders).toEqual([
-        { id: "gateway", name: gateway.name, authSource: "vault", baseUrl: gateway.baseUrl },
+        {
+          id: "gateway",
+          name: gateway.name,
+          authSource: "vault",
+          baseUrl: gateway.baseUrl,
+          connection: { state: "unchecked" },
+        },
       ]);
       await first.run({ type: "provider.save", provider: gateway });
       const authOf = (options: unknown) =>
@@ -963,7 +979,7 @@ describe("chat application", () => {
       expect(anthropicGone.builtinProviders?.find(({ id }) => id === "anthropic")?.authSource).toBe(
         "none",
       );
-      // ... while resetting a default-on provider keeps its key: it stays on and still needs it.
+      // MIPI-93: OpenCode Go, on by default, can be deleted too, but not while it holds the default model ...
       await restarted.run({
         type: "provider.save",
         provider: { kind: "builtin", id: MODEL_PROVIDER, enabled: true },
@@ -971,13 +987,45 @@ describe("chat application", () => {
       expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, providerKey)).toMatchObject({
         ok: true,
       });
-      const reset = (await restarted.run({ type: "provider.delete", providerId: MODEL_PROVIDER }))
-        .options as ModelOptions;
-      expect(reset.providers.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
-        authSource: "vault",
-        defaultOn: true,
+      expect(
+        await restarted.refused({ type: "provider.delete", providerId: MODEL_PROVIDER }),
+      ).toContain("pick another default model first");
+      await restarted.run({ type: "model.save", model });
+      await restarted.run({
+        type: "settings.update",
+        defaultModel: { provider: "gateway", modelId: "big-model" },
       });
-      expect(JSON.stringify(reset)).not.toContain(providerKey);
+      // ... and once it doesn't, deleting it turns it off, takes its key, and keeps it removed ...
+      const goGone = (await restarted.run({ type: "provider.delete", providerId: MODEL_PROVIDER }))
+        .options as ModelOptions;
+      expect(goGone.providerConfig?.providers).toContainEqual({
+        kind: "builtin",
+        id: MODEL_PROVIDER,
+        enabled: false,
+        removed: true,
+        chosenModels: [],
+      });
+      expect(goGone.providers.some(({ id }) => id === MODEL_PROVIDER)).toBe(false);
+      expect(goGone.models.some(({ provider }) => provider === MODEL_PROVIDER)).toBe(false);
+      expect(goGone.builtinProviders?.find(({ id }) => id === MODEL_PROVIDER)?.authSource).not.toBe(
+        "vault",
+      );
+      expect(JSON.stringify(goGone)).not.toContain(providerKey);
+      await runInDurableObject(env.AGENT.getByName(sessionId), async (instance) => {
+        await instance.exportBegin();
+        await instance.exportEnd();
+      });
+      const again = await open("provider-settings-go-removed");
+      const afterRestart = (await again.run({ type: "options.list" })).options as ModelOptions;
+      expect(afterRestart.providers.some(({ id }) => id === MODEL_PROVIDER)).toBe(false);
+      // ... until it is added again.
+      const back = (
+        await again.run({
+          type: "provider.save",
+          provider: { kind: "builtin", id: MODEL_PROVIDER, enabled: true },
+        })
+      ).options as ModelOptions;
+      expect(back.providers.some(({ id }) => id === MODEL_PROVIDER)).toBe(true);
     } finally {
       for (const socket of sockets)
         if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");

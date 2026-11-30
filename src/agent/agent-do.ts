@@ -36,17 +36,26 @@ import {
   type ConfigContext,
   deleteModel,
   deleteProvider,
+  withChosenLists,
   EMPTY_PROVIDER_CONFIG,
   ProviderConfigDoc,
+  refusedBaseUrl,
+  refusedHeaders,
   saveModel,
   saveProvider,
   storedForm,
   storedProviderConfig,
 } from "./provider-config.ts";
 import {
+  BUILTIN_PROVIDERS,
   builtinHasBinding,
   builtinProviderChoices,
+  builtinTarget,
+  discoverModels,
+  discoverSavedModels,
+  DiscoveryFailed,
   ProviderRuntime,
+  type SeamDiscoveredModel,
   testProviderConnection,
 } from "./pi/models.ts";
 import { clampThinkingLevel } from "./pi/models.ts";
@@ -141,6 +150,12 @@ import {
   type DiagSnapshot,
   DEFAULT_DIAG_TAIL,
   type ModelOptions,
+  type DiscoveredModel,
+  PROVIDER_APIS,
+  type ProviderApi,
+  type ProviderConnectionStatus,
+  type ProviderDiscoverRequest,
+  type ProviderDiscoverResult,
   type ProviderConfig,
   type ProviderSetting,
   type ServerEvent,
@@ -408,6 +423,12 @@ export interface AdminStatus {
   };
 }
 
+/** A discovered model on the wire: an API pi-ai names that MiPi's settings don't is left off (MIPI-93). */
+function discoveredChoice({ api, ...model }: SeamDiscoveredModel): DiscoveredModel {
+  const known = (PROVIDER_APIS as readonly string[]).includes(api ?? "");
+  return known ? { ...model, api: api as ProviderApi } : model;
+}
+
 export class MipiAgent extends DurableObject<Env> {
   #harness!: Harness;
   #models!: MutableModels;
@@ -418,6 +439,8 @@ export class MipiAgent extends DurableObject<Env> {
   /** Applies the owner's provider settings to `#models` (COD-270). Made once per `#models`: it remembers the defaults. */
   #providers: ProviderRuntime | undefined;
   #providerConfig: ProviderConfig = EMPTY_PROVIDER_CONFIG;
+  /** What MiPi last learned of each provider's connection (MIPI-93), in memory only: a restart starts unchecked. */
+  readonly #providerStatus = new Map<string, ProviderConnectionStatus>();
   readonly #settingsUpdates = new KeyedSerialQueue<"defaults">();
   #state: AgentState = { kind: "refused", reason: "Starting" };
   #pendingAlarmLost: number | undefined;
@@ -765,7 +788,124 @@ export class MipiAgent extends DurableObject<Env> {
     } catch (error) {
       outcome = { kind: "threw", error };
     }
-    return providerTestResult(outcome);
+    const reply = providerTestResult(outcome);
+    this.#recordConnection(id, reply);
+    await this.#publishProviderOptions();
+    return reply;
+  }
+
+  /**
+   * A provider's live models (MIPI-93): a saved one's, read with its own key (and recorded as its connection status),
+   * or a draft's from the add or edit form, read with the key typed there. A draft's endpoint and headers get the
+   * same checks a save does, its key is used for this request only, and every failure is in MiPi's own words.
+   */
+  async vaultDiscoverProviders(
+    request: ProviderDiscoverRequest,
+  ): Promise<VaultResult<ProviderDiscoverResult>> {
+    await this.#reopenIfStaleExport();
+    if (this.#state.kind !== "open") {
+      return { ok: false, kind: "unavailable", reason: "The agent is unavailable" };
+    }
+    const ownHosts =
+      (await this.#harness.snapshot(AgentSettings, BACKGROUND_CONTEXT))?.ownHosts ?? [];
+    let found: () => Promise<readonly SeamDiscoveredModel[]>;
+    switch (request.kind) {
+      case "saved": {
+        const id = request.provider;
+        if (this.#models.getProvider(id) === undefined)
+          return { ok: false, kind: "missing", reason: "The provider is missing or disabled" };
+        const custom = this.#providerConfig.providers.find(
+          (setting) => setting.kind === "custom" && setting.id === id,
+        );
+        found = () =>
+          discoverSavedModels(this.#models, id, custom?.kind === "custom" ? custom : undefined);
+        break;
+      }
+      case "builtin": {
+        if (BUILTIN_PROVIDERS[request.provider] === undefined)
+          return { ok: false, kind: "invalid", reason: "Not one of pi-ai's providers" };
+        if (request.baseUrl !== undefined) {
+          const refused = refusedBaseUrl(request.baseUrl, ownHosts);
+          if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
+        }
+        const target = builtinTarget(request.provider, request.baseUrl);
+        if (target === undefined)
+          return {
+            ok: false,
+            kind: "unavailable",
+            reason: "The provider has no model-list endpoint",
+          };
+        found = () =>
+          discoverModels({
+            provider: request.provider,
+            ...target,
+            ...(request.apiKey === undefined ? {} : { apiKey: request.apiKey }),
+          });
+        break;
+      }
+      case "custom": {
+        const refused =
+          refusedBaseUrl(request.baseUrl, ownHosts) ?? refusedHeaders(request.headers);
+        if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
+        found = () =>
+          discoverModels({
+            provider: "custom",
+            baseUrl: request.baseUrl,
+            api: request.api,
+            ...(request.headers === undefined ? {} : { headers: request.headers }),
+            ...(request.apiKey === undefined ? {} : { apiKey: request.apiKey }),
+          });
+        break;
+      }
+      default: {
+        const _: never = request;
+        return _;
+      }
+    }
+    let reply: VaultResult<ProviderDiscoverResult>;
+    try {
+      const models = await found();
+      reply = {
+        ok: true,
+        data: { status: "ok", checkedAt: Date.now(), models: models.map(discoveredChoice) },
+      };
+    } catch (error) {
+      reply = {
+        ok: false,
+        kind: "unavailable",
+        reason: error instanceof DiscoveryFailed ? error.message : "Could not reach the provider",
+      };
+    }
+    if (request.kind === "saved") {
+      this.#recordConnection(request.provider, reply);
+      await this.#publishProviderOptions();
+    }
+    return reply;
+  }
+
+  /** A test or discovery's answer as the provider's connection status (MIPI-93). A missing key isn't a check. */
+  #recordConnection(id: string, reply: VaultResult<unknown>): void {
+    if (reply.ok) this.#noteConnection(id, undefined);
+    else if (reply.kind === "unavailable") this.#noteConnection(id, reply.reason);
+  }
+
+  /**
+   * Records a check's outcome: connected, or an error with MiPi's reason. `checkedAt` is when the status last changed,
+   * so a repeat of the same outcome leaves it (and every options frame built meanwhile) as it was.
+   */
+  #noteConnection(id: string, failure: string | undefined): void {
+    const prior = this.#providerStatus.get(id);
+    const same =
+      failure === undefined
+        ? prior?.state === "connected"
+        : prior?.state === "error" && prior.reason === failure;
+    if (same) return;
+    this.#providerStatus.set(
+      id,
+      failure === undefined
+        ? { state: "connected", checkedAt: Date.now() }
+        : { state: "error", reason: failure, checkedAt: Date.now() },
+    );
   }
 
   vaultListBotSecrets(): Promise<VaultResult<VaultList>> {
@@ -1324,6 +1464,7 @@ export class MipiAgent extends DurableObject<Env> {
       this.#diag,
       providers,
       (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
+      (id, outcome) => this.#noteConnection(id, outcome.ok ? undefined : outcome.reason),
     );
     // The usage meter reads with the same Vault-first key as the model seam and the live model list, and skips a
     // provider the owner turned off, as the live model list does.
@@ -1386,10 +1527,14 @@ export class MipiAgent extends DurableObject<Env> {
       this.#modelDefaults = agentSettings ?? {};
       // The owner's providers and models, before any door lists or picks a model.
       this.#applyProviderConfig(
-        storedProviderConfig(
-          await harness.snapshot(ProviderConfigDoc, BACKGROUND_CONTEXT),
-          agentSettings?.ownHosts ?? [],
-          (error) => reportError("A stored provider setting was left out", error),
+        withChosenLists(
+          storedProviderConfig(
+            await harness.snapshot(ProviderConfigDoc, BACKGROUND_CONTEXT),
+            agentSettings?.ownHosts ?? [],
+            (error) => reportError("A stored provider setting was left out", error),
+          ),
+          providers.defaultOn(),
+          [agentSettings?.defaultModel ?? composition.fallbackModel],
         ),
       );
       // Pending approvals (COD-173), read off the task graph for the web list and owner notices.
@@ -2356,7 +2501,11 @@ export class MipiAgent extends DurableObject<Env> {
               report: (error: unknown) => void,
             ): { readonly next: ProviderConfig; readonly removeKey?: string } => {
               const ownHosts = settings.ownHosts ?? [];
-              const current = storedProviderConfig(stored, ownHosts, report);
+              const current = withChosenLists(
+                storedProviderConfig(stored, ownHosts, report),
+                runtime.defaultOn(),
+                [settings.defaultModel ?? fallback],
+              );
               const context: ConfigContext = {
                 ownHosts,
                 protectedRefs:
@@ -2368,21 +2517,22 @@ export class MipiAgent extends DurableObject<Env> {
               switch (command.type) {
                 case "provider.save": {
                   const next = saveProvider(current, command.provider, context);
-                  if (command.provider.kind !== "custom") return { next };
                   const prior = current.providers.find(({ id }) => id === command.provider.id);
-                  // A key saved for one endpoint never follows the same ID to another.
+                  // A key saved for one endpoint never follows the same ID to another: a custom provider's, or a
+                  // built-in one's override (MIPI-93).
+                  if (command.provider.kind === "builtin")
+                    return prior?.kind === "builtin" && prior.baseUrl !== command.provider.baseUrl
+                      ? { next, removeKey: command.provider.id }
+                      : { next };
                   return prior?.kind !== "custom" || prior.baseUrl !== command.provider.baseUrl
                     ? { next, removeKey: command.provider.id }
                     : { next };
                 }
                 case "provider.delete": {
                   const next = deleteProvider(current, command.providerId, context);
-                  // Removing a provider the owner added (custom, or a built-in one off by default) takes its Vault
-                  // key too (MIPI-91). Resetting a default-on one (OpenCode Go) keeps its key: it stays on.
-                  return current.providers.some(({ id }) => id === command.providerId) &&
-                    !context.defaultOn.has(command.providerId)
-                    ? { next, removeKey: command.providerId }
-                    : { next };
+                  // Deleting any provider takes its Vault key too (MIPI-93), OpenCode Go's included: it stays
+                  // removed until added again, with a key.
+                  return { next, removeKey: command.providerId };
                 }
                 case "model.save":
                   return { next: saveModel(current, command.model) };
@@ -2691,6 +2841,17 @@ export class MipiAgent extends DurableObject<Env> {
   #forgetProviderReads(id: string): void {
     this.#modelList.invalidate(id);
     this.#providerUsage.invalidate(id);
+    this.#providerStatus.delete(id);
+  }
+
+  /**
+   * What Settings shows of a provider's connection (MIPI-93): `no_key` for one of pi-ai's with no key, else what the
+   * last live list, connection test or discovery found, else `unchecked`.
+   */
+  #connection(id: string, authSource: "vault" | "env" | "none"): ProviderConnectionStatus {
+    const builtin = builtinProviderChoices().some((choice) => choice.id === id);
+    if (builtin && authSource === "none") return { state: "no_key" };
+    return this.#providerStatus.get(id) ?? { state: "unchecked" };
   }
 
   /** Applies provider settings to the agent's models (hot reload): conversations and compaction use them at once. */
@@ -2745,7 +2906,7 @@ export class MipiAgent extends DurableObject<Env> {
     const endpoints = new Map<string, string>();
     for (const { id, baseUrl } of builtins) if (baseUrl !== undefined) endpoints.set(id, baseUrl);
     for (const setting of this.#providerConfig.providers)
-      if (setting.kind === "custom") endpoints.set(setting.id, setting.baseUrl);
+      if (setting.baseUrl !== undefined) endpoints.set(setting.id, setting.baseUrl);
     const defaultOn = this.#providers?.defaultOn() ?? new Set<string>();
     const authChoice = async (choice: { id: string; name: string }) => {
       const { id } = choice;
@@ -2758,15 +2919,13 @@ export class MipiAgent extends DurableObject<Env> {
       };
       if (this.#models.getProvider(id) !== undefined) {
         const source = (await this.#models.getAuth(id))?.source;
-        return {
-          ...facts,
-          authSource:
-            source === "vault"
-              ? ("vault" as const)
-              : source === undefined
-                ? ("none" as const)
-                : ("env" as const),
-        };
+        const authSource =
+          source === "vault"
+            ? ("vault" as const)
+            : source === undefined
+              ? ("none" as const)
+              : ("env" as const);
+        return { ...facts, authSource, connection: this.#connection(id, authSource) };
       }
       const key = await composition.vault?.providerKey(id);
       const authSource =
@@ -2775,7 +2934,7 @@ export class MipiAgent extends DurableObject<Env> {
           : (await builtinHasBinding(id, (name) => this.#setting(name)))
             ? ("env" as const)
             : ("none" as const);
-      return { ...facts, authSource };
+      return { ...facts, authSource, connection: this.#connection(id, authSource) };
     };
     const providers = await Promise.all(this.#modelList.providers().map(authChoice));
     const active = new Map(providers.map((provider) => [provider.id, provider]));

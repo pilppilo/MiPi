@@ -1,8 +1,10 @@
 import type { MipiAgent } from "../agent/agent-do.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
 import {
+  InvalidClientCommand,
   isApprovalId,
   MAX_SECRET_AUDIT_ROWS,
+  parseProviderDiscoverRequest,
   PROVIDER_ID,
   SECRET_ID,
   type BotSecretPatch,
@@ -25,6 +27,8 @@ const ITEMS = ROOT + "/items";
 const APPROVAL_PATH = /^\/api\/vault\/approvals\/([^/]+)$/;
 const ITEM_PATH = /^\/api\/vault\/items\/([^/]+)(\/audit)?$/;
 const PROVIDER_PATH = /^\/api\/vault\/providers\/([^/]+)\/(key|test)$/;
+/** Live model discovery (MIPI-93): a saved provider, or a draft from the add or edit form. */
+const DISCOVER_PATH = ROOT + "/providers/discover";
 const PERSONAL = ROOT + "/personal";
 const PERSONAL_ITEMS = PERSONAL + "/items";
 const PERSONAL_ITEM_PATH = /^\/api\/vault\/personal\/items\/([^/]+)$/;
@@ -156,6 +160,20 @@ export async function handleVault(
       }
     }
     if (personal) return await handlePersonal(method, url.pathname, input, agent);
+    if (url.pathname === DISCOVER_PATH) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      let discover;
+      try {
+        discover = parseProviderDiscoverRequest(input);
+      } catch (refused) {
+        // The shape's own words: they quote no value, the draft key least of all.
+        return error(
+          refused instanceof InvalidClientCommand ? refused.message : "Invalid discover request",
+          400,
+        );
+      }
+      return result(await agent().vaultDiscoverProviders(discover));
+    }
     if (provider !== null) {
       const [, id, action] = provider;
       if (id === undefined || !PROVIDER_ID.test(id)) return error("Invalid provider ID", 400);

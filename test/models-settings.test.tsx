@@ -231,6 +231,16 @@ describe("provider rows", () => {
     expect(older.get("anthropic")?.defaultOn).toBeUndefined();
     expect(removesProvider(older.get("anthropic")!)).toBe(false);
     expect(removesProvider(older.get("gateway")!)).toBe(true);
+    // An agent that reports connections (MIPI-93) deletes any provider, OpenCode Go and its key included.
+    const deletesAny: ModelOptions = {
+      ...current,
+      providers: current.providers.map((choice) => ({
+        ...choice,
+        connection: { state: "unchecked" as const },
+      })),
+    };
+    const latest = new Map(providerRows(deletesAny).map((row) => [row.id, row]));
+    expect(removesProvider(latest.get("opencode-go")!)).toBe(true);
   });
 
   it("keeps showing the built-in provider being added after its key moves it out of the add list", () => {

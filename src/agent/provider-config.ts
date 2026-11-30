@@ -69,37 +69,58 @@ const FORBIDDEN_HEADERS = new Set([
 ]);
 const SECRET_HEADER = /auth|key|token|secret|session|password|credential|cookie|signature|bearer/i;
 
+/** Why an endpoint the owner typed can't be called, or undefined: https, not refused, no query or fragment. */
+export function refusedBaseUrl(baseUrl: string, ownHosts: readonly string[]): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return "baseUrl is not a URL";
+  }
+  if (url.protocol !== "https:") return "baseUrl must use https";
+  const refused = refusedUrl(url, ownHosts);
+  if (refused !== undefined) return `baseUrl is refused: ${refused}`;
+  if (url.search !== "" || url.hash !== "") return "baseUrl can't have a query or a fragment";
+  return undefined;
+}
+
+/** Why a non-secret header map can't be sent, or undefined. */
+export function refusedHeaders(
+  headers: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  for (const name of Object.keys(headers ?? {})) {
+    const lower = name.toLowerCase();
+    if (FORBIDDEN_HEADERS.has(lower) || SECRET_HEADER.test(lower)) {
+      return `Header ${name} is refused: provider settings carry no secrets or request framing`;
+    }
+  }
+  return undefined;
+}
+
 /** Why a provider setting can't be saved, or undefined. `ownHosts`: the hostnames MiPi answers on. */
 export function refusedProvider(
   setting: ProviderSetting,
   ownHosts: readonly string[],
 ): string | undefined {
   switch (setting.kind) {
-    case "builtin":
-      return BUILTIN_PROVIDERS[setting.id] === undefined
-        ? `${setting.id} is not one of pi-ai's providers: pick one of ${Object.keys(BUILTIN_PROVIDERS).join(", ")}`
-        : undefined;
+    case "builtin": {
+      if (BUILTIN_PROVIDERS[setting.id] === undefined)
+        return `${setting.id} is not one of pi-ai's providers: pick one of ${Object.keys(BUILTIN_PROVIDERS).join(", ")}`;
+      if (setting.baseUrl !== undefined) {
+        const refused = refusedBaseUrl(setting.baseUrl, ownHosts);
+        if (refused !== undefined) return refused;
+      }
+      const catalog = new Set(catalogModels(setting.id).map(({ id }) => id));
+      const unknown = setting.chosenModels?.find((id) => !catalog.has(id));
+      return unknown === undefined
+        ? undefined
+        : `${setting.id}/${unknown} is not in pi-ai's catalog: add it as a custom model instead`;
+    }
     case "custom": {
       if (BUILTIN_PROVIDERS[setting.id] !== undefined) {
         return `${setting.id} is a built-in provider's id; give the custom provider another`;
       }
-      let url: URL;
-      try {
-        url = new URL(setting.baseUrl);
-      } catch {
-        return "baseUrl is not a URL";
-      }
-      if (url.protocol !== "https:") return "baseUrl must use https";
-      const refused = refusedUrl(url, ownHosts);
-      if (refused !== undefined) return `baseUrl is refused: ${refused}`;
-      if (url.search !== "" || url.hash !== "") return "baseUrl can't have a query or a fragment";
-      for (const name of Object.keys(setting.headers ?? {})) {
-        const lower = name.toLowerCase();
-        if (FORBIDDEN_HEADERS.has(lower) || SECRET_HEADER.test(lower)) {
-          return `Header ${name} is refused: provider settings carry no secrets or request framing`;
-        }
-      }
-      return undefined;
+      return refusedBaseUrl(setting.baseUrl, ownHosts) ?? refusedHeaders(setting.headers);
     }
     default: {
       const _: never = setting;
@@ -189,7 +210,53 @@ function available(
   ) {
     return true;
   }
-  return builtin && catalogModels(ref.provider).some(({ id }) => id === ref.modelId);
+  if (!builtin || !catalogModels(ref.provider).some(({ id }) => id === ref.modelId)) return false;
+  const chosen = chosenFor(setting, defaultOn);
+  return chosen === undefined || chosen.includes(ref.modelId);
+}
+
+/**
+ * The catalog models a built-in provider offers under its setting (MIPI-93), or undefined for its whole catalog: only
+ * a provider on by default with no list of its own (OpenCode Go on a fresh install) offers everything. Any other one
+ * offers only what the owner chose.
+ */
+export function chosenFor(
+  setting: ProviderSetting | undefined,
+  defaultOn: ReadonlySet<string>,
+): readonly string[] | undefined {
+  if (setting === undefined) return undefined;
+  if (setting.kind === "custom" || setting.removed === true) return [];
+  if (setting.chosenModels !== undefined) return setting.chosenModels;
+  return defaultOn.has(setting.id) ? undefined : [];
+}
+
+/**
+ * Settings an older build saved (MIPI-93): a built-in provider turned on before chosen lists existed offered its whole
+ * catalog (412 models for OpenRouter). Read back, it gets a list holding only the models in `keep` that are its own
+ * (the default model), so the pickers stop flooding and the default stays. A provider on by default keeps no list:
+ * its whole live-narrowed catalog, as before.
+ */
+export function withChosenLists(
+  config: ProviderConfig,
+  defaultOn: ReadonlySet<string>,
+  keep: readonly ModelRef[],
+): ProviderConfig {
+  let changed = false;
+  const providers = config.providers.map((setting) => {
+    if (setting.kind !== "builtin" || setting.chosenModels !== undefined) return setting;
+    if (defaultOn.has(setting.id)) return setting;
+    changed = true;
+    const catalog = new Set(catalogModels(setting.id).map(({ id }) => id));
+    const chosenModels = [
+      ...new Set(
+        keep
+          .filter((ref) => ref.provider === setting.id && catalog.has(ref.modelId))
+          .map(({ modelId }) => modelId),
+      ),
+    ];
+    return { ...setting, chosenModels };
+  });
+  return changed ? { providers, models: config.models } : config;
 }
 
 /** Why `next` can't replace `current`, or undefined: a default model must stay available. */
@@ -224,12 +291,25 @@ export function saveProvider(
   setting: ProviderSetting,
   context: ConfigContext,
 ): ProviderConfig {
+  if (setting.kind === "builtin" && setting.removed === true)
+    throw new Error("A provider is removed by deleting it");
   const refused = refusedProvider(setting, context.ownHosts);
   if (refused !== undefined) throw new Error(refused);
   const index = config.providers.findIndex(({ id }) => id === setting.id);
+  const prior = index === -1 ? undefined : config.providers[index];
+  // A save that leaves the chosen list out (a row's Turn on or off) keeps the one saved before, unless the provider
+  // had been removed: adding it again starts afresh.
+  const saved: ProviderSetting =
+    setting.kind === "builtin" &&
+    setting.chosenModels === undefined &&
+    prior?.kind === "builtin" &&
+    prior.removed !== true &&
+    prior.chosenModels !== undefined
+      ? { ...setting, chosenModels: prior.chosenModels }
+      : setting;
   const providers = [...config.providers];
-  if (index === -1) providers.push(setting);
-  else providers[index] = setting;
+  if (index === -1) providers.push(saved);
+  else providers[index] = saved;
   if (providers.filter(({ kind }) => kind === "custom").length > MAX_CUSTOM_PROVIDERS) {
     throw new Error(`At most ${MAX_CUSTOM_PROVIDERS} custom providers`);
   }
@@ -239,20 +319,36 @@ export function saveProvider(
   return next;
 }
 
-/** `config` without the provider (and a custom provider's models and overrides). */
+/**
+ * `config` without the provider (MIPI-93): any provider, custom or built-in, with every custom model and override on
+ * it. A provider on by default (OpenCode Go) can't just lose its setting, or it would be back on: it is kept as
+ * removed, off, with nothing chosen, until it is added again. Its Vault key is the caller's to remove.
+ */
 export function deleteProvider(
   config: ProviderConfig,
   id: string,
   context: ConfigContext,
 ): ProviderConfig {
   const setting = config.providers.find((candidate) => candidate.id === id);
-  if (setting === undefined) throw new Error(`No provider setting for ${id}`);
+  const defaultOn = context.defaultOn.has(id);
+  if (setting === undefined && !defaultOn) throw new Error(`No provider setting for ${id}`);
+  if (setting?.kind === "builtin" && setting.removed === true)
+    throw new Error(`${id} is already removed`);
+  const others = config.providers.filter((candidate) => candidate.id !== id);
   const next = {
-    providers: config.providers.filter((candidate) => candidate.id !== id),
-    models:
-      setting.kind === "custom"
-        ? config.models.filter((model) => model.provider !== id)
-        : config.models,
+    providers: defaultOn
+      ? [
+          ...others,
+          {
+            kind: "builtin" as const,
+            id,
+            enabled: false,
+            removed: true as const,
+            chosenModels: [],
+          },
+        ]
+      : others,
+    models: config.models.filter((model) => model.provider !== id),
   };
   const blocked = refusedChange(config, next, context);
   if (blocked !== undefined) throw new Error(blocked);
@@ -319,11 +415,22 @@ export function deleteModel(
   ref: ModelRef,
   context: ConfigContext,
 ): ProviderConfig {
-  if (!config.models.some((model) => sameModel(model, ref.provider, ref.modelId))) {
+  const setting = config.providers.find(({ id }) => id === ref.provider);
+  const chosen = chosenFor(setting, context.defaultOn);
+  // A chosen catalog model leaves the list (MIPI-93). One of a provider offering its whole catalog (OpenCode Go with
+  // no list) can't: the list it would leave doesn't exist yet. Choose models for it first.
+  const inChosen = setting?.kind === "builtin" && chosen?.includes(ref.modelId) === true;
+  if (!inChosen && !config.models.some((model) => sameModel(model, ref.provider, ref.modelId))) {
     throw new Error(`No model setting for ${ref.provider}/${ref.modelId}`);
   }
   const next = {
-    providers: config.providers,
+    providers: inChosen
+      ? config.providers.map((candidate) =>
+          candidate === setting && candidate.kind === "builtin"
+            ? { ...candidate, chosenModels: chosen!.filter((id) => id !== ref.modelId) }
+            : candidate,
+        )
+      : config.providers,
     models: config.models.filter((model) => !sameModel(model, ref.provider, ref.modelId)),
   };
   const blocked = refusedChange(config, next, context);

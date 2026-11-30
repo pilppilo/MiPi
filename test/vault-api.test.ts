@@ -125,6 +125,143 @@ describe("the owner Vault API", () => {
     expect((await request(key, { method: "DELETE" })).status).toBe(204);
   });
 
+  it("discovers a saved provider's and a draft's live models, checks drafts as a save does, and leaks no key", async () => {
+    const request = api("vault-http-discover");
+    const discover = "/api/vault/providers/discover";
+    const draftKey = "draft-key-only-for-this-request";
+    const post = (body: unknown, options: { site?: string; origin?: string } = {}) =>
+      request(discover, { method: "POST", body: JSON.stringify(body), ...options });
+    // Owner auth, same origin, JSON, POST only.
+    expect((await request(discover, { method: "POST", token: "", body: "{}" })).status).toBe(401);
+    expect(
+      (await post({ kind: "saved", provider: "opencode-go" }, { site: "cross-site" })).status,
+    ).toBe(403);
+    expect((await request(discover, { method: "GET" })).status).toBe(405);
+    // The shape is checked first; a bad field is named, the key never.
+    const bad = await post({
+      kind: "custom",
+      baseUrl: "https://llm.example.com/v1",
+      api: "openai-completions",
+      apiKey: draftKey,
+      extra: 1,
+    });
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).not.toContain(draftKey);
+    // A draft endpoint gets a save's checks: https, no own or local host, no secret headers.
+    for (const draft of [
+      { kind: "custom", baseUrl: "http://llm.example.com/v1", api: "openai-completions" },
+      { kind: "custom", baseUrl: "https://localhost/v1", api: "openai-completions" },
+      {
+        kind: "custom",
+        baseUrl: "https://llm.example.com/v1",
+        api: "openai-completions",
+        headers: { "X-Api-Key": "x" },
+      },
+      { kind: "builtin", provider: "anthropic", baseUrl: "https://10.0.0.1/v1" },
+      { kind: "builtin", provider: "not-a-provider" },
+    ]) {
+      expect((await post(draft)).status, JSON.stringify(draft)).toBe(400);
+    }
+
+    const before = globalThis.fetch;
+    const seen: { url: string; auth: string | null; key: string | null }[] = [];
+    let answer: () => Response = () =>
+      Response.json({
+        data: [{ id: "claude-sonnet-4-5" }, { id: "brand-new-model", display_name: "Brand new" }],
+      });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (
+        !url.startsWith("https://api.anthropic.com/") &&
+        !url.startsWith("https://llm.example.com/") &&
+        !url.startsWith("https://opencode.ai/")
+      )
+        return before(input, init);
+      const headers = new Headers(init?.headers);
+      seen.push({ url, auth: headers.get("Authorization"), key: headers.get("x-api-key") });
+      expect(init?.redirect).toBe("manual");
+      return answer();
+    });
+    try {
+      // A built-in draft: its own endpoint, its API's key header, catalog facts for a known model.
+      const builtin = await metadata<{
+        status: string;
+        models: { id: string; inCatalog: boolean; contextWindow?: number }[];
+      }>(await post({ kind: "builtin", provider: "anthropic", apiKey: draftKey }), 200);
+      expect(seen.at(-1)).toMatchObject({
+        url: "https://api.anthropic.com/v1/models",
+        key: draftKey,
+      });
+      expect(builtin.status).toBe("ok");
+      const brandNew = builtin.models.find(({ id }) => id === "brand-new-model");
+      expect(brandNew).toMatchObject({ name: "Brand new", inCatalog: false });
+      // A custom draft, OpenAI-shaped.
+      answer = () => Response.json({ data: [{ id: "big-model" }] });
+      expect(
+        await metadata(
+          await post({
+            kind: "custom",
+            baseUrl: "https://llm.example.com/v1",
+            api: "openai-completions",
+            apiKey: draftKey,
+          }),
+          200,
+        ),
+      ).toMatchObject({ models: [{ id: "big-model", name: "big-model", inCatalog: false }] });
+      expect(seen.at(-1)).toMatchObject({
+        url: "https://llm.example.com/v1/models",
+        auth: `Bearer ${draftKey}`,
+      });
+      // Failures are MiPi's words: the key and the answer stay out.
+      answer = () => new Response(draftKey, { status: 401, headers: { "x-echo": draftKey } });
+      const refused = await post({
+        kind: "custom",
+        baseUrl: "https://llm.example.com/v1",
+        api: "openai-completions",
+        apiKey: draftKey,
+      });
+      expect(refused.status).toBe(503);
+      const refusedText = await refused.text();
+      expect(refusedText).not.toContain(draftKey);
+      expect(JSON.parse(refusedText)).toEqual({ error: "The provider refused the key (HTTP 401)" });
+      answer = () =>
+        new Response(null, { status: 302, headers: { Location: "https://evil.example/" } });
+      expect(
+        await (
+          await post({
+            kind: "custom",
+            baseUrl: "https://llm.example.com/v1",
+            api: "openai-completions",
+          })
+        ).json(),
+      ).toEqual({
+        error: "The provider answered with a redirect",
+      });
+
+      // A saved provider is read with its own key, and the result shows as its connection status.
+      const key = "/api/vault/providers/opencode-go/key";
+      expect(
+        (await request(key, { method: "PUT", body: JSON.stringify({ apiKey: VALUE }) })).status,
+      ).toBe(204);
+      answer = () => Response.json({ data: [{ id: "deepseek-v4.1-flash" }] });
+      const saved = await metadata<{ models: { id: string; inCatalog: boolean }[] }>(
+        await post({ kind: "saved", provider: "opencode-go" }),
+        200,
+      );
+      expect(seen.at(-1)).toMatchObject({
+        url: "https://opencode.ai/inference/go/v1/models",
+        auth: `Bearer ${VALUE}`,
+      });
+      expect(saved.models).toEqual([
+        expect.objectContaining({ id: "deepseek-v4.1-flash", inCatalog: true }),
+      ]);
+      expect((await post({ kind: "saved", provider: "openai" })).status).toBe(404);
+      expect(JSON.stringify(seen)).not.toContain("evil.example");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("probes enabled providers without exposing an upstream credential echo", async () => {
     const request = api("vault-http-probe");
     const key = "/api/vault/providers/opencode-go/key";
