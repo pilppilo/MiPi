@@ -685,6 +685,174 @@ describe("chat application", () => {
     }
   });
 
+  it("adds a custom provider and model, uses it in a conversation, and keeps it across a restart", async () => {
+    const sessionId = "provider-settings";
+    const initial = { provider: MODEL_PROVIDER, modelId: env.MIPI_MODEL! };
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      input === GO_MODELS_URL
+        ? Promise.resolve(Response.json({ data: [{ id: initial.modelId }] }))
+        : fetcher(input, init),
+    );
+    const sockets: WebSocket[] = [];
+    const open = async (clientId: string) => {
+      const response = await openSession(sessionSocketUrl(sessionId, "Alice", clientId));
+      const socket = response.webSocket!;
+      sockets.push(socket);
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const main = (
+        await messages.nextMatching<{ type: string; conversationId: number }>(
+          ({ type }) => type === "conversation.view",
+        )
+      ).conversationId;
+      const send = async (command: Record<string, unknown>) => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ ...command, requestId }));
+        const frame = await messages.nextMatching<
+          CommandResult | Extract<ServerEvent, { type: "error" }>
+        >(
+          (message) =>
+            message.type === "error" ||
+            (message.type === "command.result" && message.requestId === requestId),
+        );
+        return parseServerEventEnvelope(JSON.stringify(frame));
+      };
+      const run = async (command: Record<string, unknown>) => {
+        const result = await send(command);
+        if (result.type === "command.result" && result.ok) return result;
+        throw new Error("Command failed: " + JSON.stringify(result));
+      };
+      const refused = async (command: Record<string, unknown>): Promise<string> => {
+        const result = await send(command);
+        if (result.type === "command.result" && !result.ok) return result.error.message;
+        if (result.type === "error") return JSON.stringify(result);
+        throw new Error("Command succeeded: " + JSON.stringify(result));
+      };
+      return { socket, messages, main, run, refused };
+    };
+    const gateway = {
+      kind: "custom",
+      id: "gateway",
+      name: "My gateway",
+      baseUrl: "https://llm.example.com/v1",
+      api: "openai-completions",
+      enabled: true,
+    };
+    const model = {
+      kind: "custom",
+      provider: "gateway",
+      id: "big-model",
+      name: "Big Model",
+      contextWindow: 400_000,
+      maxTokens: 20_000,
+      reasoning: true,
+      supportedThinkingLevels: ["off", "low", "high"],
+      input: ["text"],
+    };
+    try {
+      // A key on the socket is a protocol violation: refused, and that socket closes.
+      const probe = await open("provider-settings-probe");
+      expect(
+        await probe.refused({ type: "provider.save", provider: { ...gateway, apiKey: "sk" } }),
+      ).toContain("API keys are not sent over the session socket");
+      const first = await open("provider-settings-1");
+      const second = await open("provider-settings-2");
+      expect(
+        await first.refused({
+          type: "provider.save",
+          provider: { ...gateway, baseUrl: "https://example.com/v1" },
+        }),
+      ).toContain("own address");
+      expect(
+        await first.refused({
+          type: "provider.save",
+          provider: { kind: "builtin", id: MODEL_PROVIDER, enabled: false },
+        }),
+      ).toContain("pick another default model first");
+
+      await first.run({ type: "provider.save", provider: gateway });
+      // A typo in a value is a refused command: the socket stays open for the next try.
+      expect(
+        await first.refused({ type: "model.save", model: { ...model, maxTokens: 500_000 } }),
+      ).toContain("maxTokens can't exceed contextWindow");
+      expect(first.socket.readyState).toBe(WebSocket.OPEN);
+      const saved = await first.run({ type: "model.save", model });
+      const options = saved.options as ModelOptions;
+      expect(options.providerConfig).toEqual({ providers: [gateway], models: [model] });
+      expect(options.providers).toEqual([
+        { id: MODEL_PROVIDER, name: "OpenCode Go" },
+        { id: "gateway", name: "My gateway" },
+      ]);
+      expect(options.builtinProviders).toEqual(
+        expect.arrayContaining([{ id: "anthropic", name: expect.any(String) }]),
+      );
+      expect(options.models).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            provider: "gateway",
+            id: "big-model",
+            source: "custom",
+            contextWindow: 400_000,
+            supportedThinkingLevels: ["off", "low", "high"],
+          }),
+        ]),
+      );
+      const broadcast = await second.messages.nextMatching<
+        Extract<ServerEvent, { type: "options.updated" }>
+      >(
+        ({ type, options }) =>
+          type === "options.updated" && options.providerConfig?.models.length === 1,
+      );
+      expect(broadcast.options).toEqual(options);
+
+      // A conversation runs on it, with its compaction reserve from the custom limits.
+      await first.run({
+        type: "conversation.configure",
+        conversationId: first.main,
+        model: { provider: "gateway", modelId: "big-model" },
+        thinkingLevel: "max",
+      });
+      const configured = await first.messages.untilView(
+        first.main,
+        ({ docs }) =>
+          (docs["pi.agent"] as { model?: { provider?: string } })?.model?.provider === "gateway",
+      );
+      expect(configured.docs["pi.agent"]).toMatchObject({
+        model: { provider: "gateway", modelId: "big-model" },
+        thinkingLevel: "high",
+      });
+      await first.run({
+        type: "settings.update",
+        defaultModel: { provider: "gateway", modelId: "big-model" },
+      });
+      expect(
+        await first.refused({ type: "model.delete", provider: "gateway", modelId: "big-model" }),
+      ).toContain("is the agent's default model");
+
+      // Maintenance closes the harness and reopens it: the settings come back from the session.
+      await runInDurableObject(env.AGENT.getByName(sessionId), async (instance) => {
+        await instance.exportBegin();
+        await instance.exportEnd();
+      });
+      const restarted = await open("provider-settings-restarted");
+      const reopened = (await restarted.run({ type: "options.list" })).options as ModelOptions;
+      expect(reopened.providerConfig).toEqual({ providers: [gateway], models: [model] });
+      expect(reopened.models).toEqual(
+        expect.arrayContaining([expect.objectContaining({ provider: "gateway", id: "big-model" })]),
+      );
+      await restarted.run({ type: "settings.update", defaultModel: null });
+      const removed = (await restarted.run({ type: "provider.delete", providerId: "gateway" }))
+        .options as ModelOptions;
+      expect(removed.providerConfig).toEqual({ providers: [], models: [] });
+      expect(removed.models.some(({ provider }) => provider === "gateway")).toBe(false);
+    } finally {
+      for (const socket of sockets)
+        if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("acknowledges and deduplicates retried bot creation", async () => {
     const sessionId = "retried-conversation-create";
     const command = JSON.stringify({

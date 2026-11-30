@@ -276,8 +276,83 @@ export interface ModelChoice extends Choice {
   readonly reasoning: boolean;
   readonly supportedThinkingLevels: readonly ModelThinkingLevel[];
   readonly input: readonly ("text" | "image")[];
-  readonly source: "builtin";
+  /** `custom`: the owner inserted it (`model.save`); `builtin`: from pi-ai's catalog, maybe with an override. */
+  readonly source: "builtin" | "custom";
 }
+
+/** The chat APIs a custom provider or model can speak: the ones pi-ai bundles and MiPi's Worker build carries. */
+export const PROVIDER_APIS = [
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "google-generative-ai",
+] as const;
+export type ProviderApi = (typeof PROVIDER_APIS)[number];
+
+/**
+ * One provider the owner configured (COD-270). Non-secret only: an API key never travels here (slice 3 keeps keys in
+ * the vault). `builtin` turns one of pi-ai's providers on or off; `custom` adds an OpenAI-, Anthropic- or
+ * Google-compatible endpoint.
+ */
+export type ProviderSetting =
+  | { readonly kind: "builtin"; readonly id: string; readonly enabled: boolean }
+  | {
+      readonly kind: "custom";
+      readonly id: string;
+      readonly name: string;
+      readonly baseUrl: string;
+      readonly api: ProviderApi;
+      /** Non-secret request headers. Authentication headers are refused. */
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly enabled: boolean;
+    };
+
+/** Dollars per million tokens. */
+export type ModelCostRates = {
+  readonly input: number;
+  readonly output: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+};
+
+export type ThinkingLevelMap = Readonly<Partial<Record<ModelThinkingLevel, string | null>>>;
+
+/** A model the owner inserted, or an override of a catalog model's limits (COD-270). */
+export type ModelSetting =
+  | {
+      readonly kind: "custom";
+      readonly provider: string;
+      readonly id: string;
+      readonly name: string;
+      /** Default: the custom provider's API, or the API of the built-in provider's first catalog model. */
+      readonly api?: ProviderApi;
+      readonly contextWindow: number;
+      readonly maxTokens: number;
+      readonly reasoning: boolean;
+      /** The efforts it accepts. Default: every level up to `high` when it reasons, `off` otherwise. */
+      readonly supportedThinkingLevels?: readonly ModelThinkingLevel[];
+      readonly input: readonly ("text" | "image")[];
+      readonly cost?: ModelCostRates;
+    }
+  | {
+      readonly kind: "override";
+      readonly provider: string;
+      readonly modelId: string;
+      readonly contextWindow?: number;
+      readonly maxTokens?: number;
+      readonly thinkingLevelMap?: ThinkingLevelMap;
+    };
+
+/** The owner's non-secret provider and model configuration, as stored and as published. */
+export type ProviderConfig = {
+  readonly providers: readonly ProviderSetting[];
+  readonly models: readonly ModelSetting[];
+};
+
+export const MAX_CUSTOM_PROVIDERS = 32;
+export const MAX_MODEL_SETTINGS = 256;
+export const MAX_PROVIDER_HEADERS = 16;
+export const MAX_CONTEXT_WINDOW = 10_000_000;
 
 /** What the pickers offer: `options.list`'s result. */
 interface LegacyOptions {
@@ -298,6 +373,10 @@ export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultMod
   readonly defaultModel: ModelRef;
   readonly defaultThinkingLevel: ModelThinkingLevel;
   readonly compaction: CompactionPolicy;
+  /** pi-ai's providers that `provider.save` can turn on (COD-270). Absent from an older agent. */
+  readonly builtinProviders?: readonly Choice[];
+  /** The owner's provider and model configuration (COD-270). Absent from an older agent. */
+  readonly providerConfig?: ProviderConfig;
 }
 
 /** Omitted fields stay as they are. Null clears a saved setting; compaction replaces its whole override. */
@@ -593,6 +672,31 @@ export type ClientCommand =
       readonly requestId: string;
     } & ModelDefaultsPatch)
   | {
+      /** Adds or replaces one provider's non-secret settings (COD-270). */
+      readonly type: "provider.save";
+      readonly requestId: string;
+      readonly provider: ProviderSetting;
+    }
+  | {
+      /** Removes a custom provider with its models, or a built-in provider's setting. */
+      readonly type: "provider.delete";
+      readonly requestId: string;
+      readonly providerId: string;
+    }
+  | {
+      /** Adds or replaces a custom model or a catalog model's override. */
+      readonly type: "model.save";
+      readonly requestId: string;
+      readonly model: ModelSetting;
+    }
+  | {
+      /** Removes a custom model or a catalog model's override. */
+      readonly type: "model.delete";
+      readonly requestId: string;
+      readonly provider: string;
+      readonly modelId: string;
+    }
+  | {
       /** Changes a conversation's settings from its next request. */
       readonly type: "conversation.configure";
       readonly requestId: string;
@@ -841,6 +945,283 @@ function parseCompaction(value: unknown): Partial<CompactionPolicy> {
   return policy;
 }
 
+// ---- Provider and model settings (COD-270) ----
+
+/** A provider id: lowercase letters, digits and dashes, as pi-ai names its own. */
+const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+/** An HTTP header name (RFC 9110 token). */
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
+/**
+ * A field that looks like it carries a secret (`apiKey`, `api_key`, `accessToken`, `password`): refused with a clear
+ * reason in a provider or model setting. `maxTokens` is a count, not a token, so `token` counts only at the end.
+ */
+const SECRET_FIELD =
+  /api.?key|secret|password|credential|token$|^(key|auth|authorization|bearer)$/i;
+const MAX_HEADER_VALUE_CHARACTERS = 1024;
+const MAX_MODEL_ID_CHARACTERS = 200;
+const MAX_URL_CHARACTERS = 2048;
+export const MAX_COST_PER_MILLION = 10_000;
+
+/** Throws when a setting names a field that looks like a key: keys never travel over the socket. */
+function refuseSecretFields(value: Record<string, unknown>, name: string): void {
+  const field = Object.keys(value).find((key) => SECRET_FIELD.test(key));
+  if (field !== undefined) {
+    throw new InvalidClientCommand(
+      `${name} can't carry ${field}: API keys are not sent over the session socket`,
+    );
+  }
+}
+
+function settingText(value: unknown, name: string, max: number): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new InvalidClientCommand(`${name} must contain text`);
+  }
+  const text = value.trim();
+  if (text.length > max) throw new InvalidClientCommand(`${name} cannot exceed ${max} characters`);
+  return text;
+}
+
+function providerId(value: unknown, name = "provider"): string {
+  if (typeof value !== "string" || !PROVIDER_ID.test(value)) {
+    throw new InvalidClientCommand(
+      `${name} must be lowercase letters, digits and dashes, at most 63 characters`,
+    );
+  }
+  return value;
+}
+
+function modelId(value: unknown, name: string): string {
+  const id = settingText(value, name, MAX_MODEL_ID_CHARACTERS);
+  if (/\s/.test(id)) throw new InvalidClientCommand(`${name} can't contain spaces`);
+  return id;
+}
+
+function providerApi(value: unknown): ProviderApi {
+  if (!(PROVIDER_APIS as readonly unknown[]).includes(value)) {
+    throw new InvalidClientCommand(`api must be one of ${PROVIDER_APIS.join(", ")}`);
+  }
+  return value as ProviderApi;
+}
+
+/**
+ * A token count's type. Its range, and how it compares with the other limits, are the agent's to check
+ * (`refusedModel` in `provider-config.ts`): a form typo then comes back as a refused command, and the socket stays open.
+ */
+function tokenCount(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    throw new InvalidClientCommand(`${name} must be an integer`);
+  }
+  return value;
+}
+
+const optionalTokenCount = (value: unknown, name: string): number | undefined =>
+  value === undefined ? undefined : tokenCount(value, name);
+
+function parseHeaders(value: unknown): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new InvalidClientCommand("headers must be an object");
+  const entries = Object.entries(value);
+  if (entries.length > MAX_PROVIDER_HEADERS) {
+    throw new InvalidClientCommand(`At most ${MAX_PROVIDER_HEADERS} headers`);
+  }
+  const headers: Record<string, string> = {};
+  for (const [name, text] of entries) {
+    if (!HEADER_NAME.test(name)) throw new InvalidClientCommand(`${name} is not a header name`);
+    if (
+      typeof text !== "string" ||
+      text.length > MAX_HEADER_VALUE_CHARACTERS ||
+      /[\r\n\0]/.test(text)
+    ) {
+      throw new InvalidClientCommand(
+        `Header ${name} must be one line of at most ${MAX_HEADER_VALUE_CHARACTERS} characters`,
+      );
+    }
+    headers[name] = text;
+  }
+  return entries.length === 0 ? undefined : headers;
+}
+
+function onlyKeys(value: Record<string, unknown>, keys: readonly string[], name: string): void {
+  const extra = Object.keys(value).find((key) => !keys.includes(key));
+  if (extra !== undefined) throw new InvalidClientCommand(`${name} has an unknown field: ${extra}`);
+}
+
+/** A provider setting's shape. Its URL, headers and references are checked by the agent (`provider-config.ts`). */
+export function parseProviderSetting(value: unknown): ProviderSetting {
+  if (!isRecord(value)) throw new InvalidClientCommand("provider must be an object");
+  refuseSecretFields(value, "A provider");
+  if (typeof value.enabled !== "boolean") {
+    throw new InvalidClientCommand("enabled must be a boolean");
+  }
+  switch (value.kind) {
+    case "builtin":
+      onlyKeys(value, ["kind", "id", "enabled"], "A built-in provider");
+      return { kind: "builtin", id: providerId(value.id, "id"), enabled: value.enabled };
+    case "custom": {
+      onlyKeys(
+        value,
+        ["kind", "id", "name", "baseUrl", "api", "headers", "enabled"],
+        "A custom provider",
+      );
+      const headers = parseHeaders(value.headers);
+      return {
+        kind: "custom",
+        id: providerId(value.id, "id"),
+        name: settingText(value.name, "name", 80),
+        baseUrl: settingText(value.baseUrl, "baseUrl", MAX_URL_CHARACTERS),
+        api: providerApi(value.api),
+        ...(headers === undefined ? {} : { headers }),
+        enabled: value.enabled,
+      };
+    }
+    default:
+      throw new InvalidClientCommand('A provider\'s kind must be "builtin" or "custom"');
+  }
+}
+
+function parseCost(value: unknown): ModelCostRates | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new InvalidClientCommand("cost must be an object");
+  onlyKeys(value, ["input", "output", "cacheRead", "cacheWrite"], "cost");
+  const rate = (key: string, fallback?: number): number => {
+    const rate = value[key] ?? fallback;
+    // The range is the agent's to check (`refusedModel`).
+    if (typeof rate !== "number" || !Number.isFinite(rate)) {
+      throw new InvalidClientCommand(`cost.${key} must be a number of dollars per million tokens`);
+    }
+    return rate;
+  };
+  return {
+    input: rate("input"),
+    output: rate("output"),
+    cacheRead: rate("cacheRead", 0),
+    cacheWrite: rate("cacheWrite", 0),
+  };
+}
+
+function parseThinkingLevelMap(value: unknown): ThinkingLevelMap | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw new InvalidClientCommand("thinkingLevelMap must be an object");
+  const map: Partial<Record<ModelThinkingLevel, string | null>> = {};
+  for (const [level, mapped] of Object.entries(value)) {
+    if (!isThinkingLevel(level)) throw new InvalidClientCommand(`${level} is not a thinking level`);
+    if (
+      mapped !== null &&
+      (typeof mapped !== "string" || mapped.length === 0 || mapped.length > 64)
+    ) {
+      throw new InvalidClientCommand(
+        `thinkingLevelMap.${level} must be null or a provider value of at most 64 characters`,
+      );
+    }
+    map[level] = mapped;
+  }
+  // An empty map changes nothing: as if left out, so an override still needs a real change.
+  return Object.keys(map).length === 0 ? undefined : map;
+}
+
+/** A model setting's shape. Whether its provider and catalog model exist is checked by the agent. */
+export function parseModelSetting(value: unknown): ModelSetting {
+  if (!isRecord(value)) throw new InvalidClientCommand("model must be an object");
+  refuseSecretFields(value, "A model");
+  switch (value.kind) {
+    case "custom": {
+      onlyKeys(
+        value,
+        [
+          "kind",
+          "provider",
+          "id",
+          "name",
+          "api",
+          "contextWindow",
+          "maxTokens",
+          "reasoning",
+          "supportedThinkingLevels",
+          "input",
+          "cost",
+        ],
+        "A custom model",
+      );
+      if (typeof value.reasoning !== "boolean") {
+        throw new InvalidClientCommand("reasoning must be a boolean");
+      }
+      const contextWindow = tokenCount(value.contextWindow, "contextWindow");
+      const maxTokens = tokenCount(value.maxTokens, "maxTokens");
+      const input = value.input ?? ["text"];
+      if (
+        !Array.isArray(input) ||
+        !input.includes("text") ||
+        !input.every((mode: unknown) => mode === "text" || mode === "image") ||
+        new Set(input).size !== input.length
+      ) {
+        throw new InvalidClientCommand('input must be ["text"] or ["text", "image"]');
+      }
+      let levels: ModelThinkingLevel[] | undefined;
+      if (value.supportedThinkingLevels !== undefined) {
+        const given = value.supportedThinkingLevels;
+        if (!Array.isArray(given) || given.length === 0 || !given.every(isThinkingLevel)) {
+          throw new InvalidClientCommand("supportedThinkingLevels must list thinking levels");
+        }
+        levels = MODEL_THINKING_LEVELS.filter((level) => given.includes(level));
+      }
+      const cost = parseCost(value.cost);
+      return {
+        kind: "custom",
+        provider: providerId(value.provider),
+        id: modelId(value.id, "id"),
+        name: settingText(value.name, "name", 120),
+        ...(value.api === undefined ? {} : { api: providerApi(value.api) }),
+        contextWindow,
+        maxTokens,
+        reasoning: value.reasoning,
+        ...(levels === undefined ? {} : { supportedThinkingLevels: levels }),
+        input: input as ("text" | "image")[],
+        ...(cost === undefined ? {} : { cost }),
+      };
+    }
+    case "override": {
+      onlyKeys(
+        value,
+        ["kind", "provider", "modelId", "contextWindow", "maxTokens", "thinkingLevelMap"],
+        "A model override",
+      );
+      const contextWindow = optionalTokenCount(value.contextWindow, "contextWindow");
+      const maxTokens = optionalTokenCount(value.maxTokens, "maxTokens");
+      const thinkingLevelMap = parseThinkingLevelMap(value.thinkingLevelMap);
+      if (
+        contextWindow === undefined &&
+        maxTokens === undefined &&
+        thinkingLevelMap === undefined
+      ) {
+        throw new InvalidClientCommand(
+          "An override needs contextWindow, maxTokens or thinkingLevelMap",
+        );
+      }
+      return {
+        kind: "override",
+        provider: providerId(value.provider),
+        modelId: modelId(value.modelId, "modelId"),
+        ...(contextWindow === undefined ? {} : { contextWindow }),
+        ...(maxTokens === undefined ? {} : { maxTokens }),
+        ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
+      };
+    }
+    default:
+      throw new InvalidClientCommand('A model\'s kind must be "custom" or "override"');
+  }
+}
+
+/** The whole configuration, as an agent publishes it or a document an older build wrote holds it. */
+export function parseProviderConfig(value: unknown): ProviderConfig {
+  if (!isRecord(value) || !Array.isArray(value.providers) || !Array.isArray(value.models)) {
+    throw new InvalidClientCommand("The provider configuration is invalid");
+  }
+  return {
+    providers: value.providers.map(parseProviderSetting),
+    models: value.models.map(parseModelSetting),
+  };
+}
+
 function parseOptionalOverride<T>(
   value: unknown,
   parse: (value: unknown) => T,
@@ -858,7 +1239,7 @@ function parseModelChoices(value: unknown): ModelChoice[] {
       typeof item.provider !== "string" ||
       typeof item.api !== "string" ||
       typeof item.reasoning !== "boolean" ||
-      item.source !== "builtin" ||
+      (item.source !== "builtin" && item.source !== "custom") ||
       !Array.isArray(item.supportedThinkingLevels) ||
       !item.supportedThinkingLevels.every(isThinkingLevel) ||
       !Array.isArray(item.input) ||
@@ -900,6 +1281,12 @@ function parseModelOptions(value: Record<string, unknown>): ModelOptions {
     defaultModel: parseModelRef(value.defaultModel),
     defaultThinkingLevel: parseThinkingLevel(value.defaultThinkingLevel),
     compaction: { enabled, reserveTokens, keepRecentTokens, backgroundTokens },
+    ...(value.builtinProviders === undefined
+      ? {}
+      : { builtinProviders: parseChoices(value.builtinProviders, "options.builtinProviders") }),
+    ...(value.providerConfig === undefined
+      ? {}
+      : { providerConfig: parseProviderConfig(value.providerConfig) }),
     ...(typeof value.modelsError === "string" ? { modelsError: value.modelsError } : {}),
   };
 }
@@ -1017,6 +1404,10 @@ const commandTypes = new Set<ClientCommandType>([
   "prompt.submit",
   "options.list",
   "settings.update",
+  "provider.save",
+  "provider.delete",
+  "model.save",
+  "model.delete",
   "usage.read",
   "conversation.configure",
   "diag.subscribe",
@@ -1438,6 +1829,35 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(compaction === undefined ? {} : { compaction }),
       };
     }
+    case "provider.save":
+      // A key beside the setting is refused like one inside it, never dropped.
+      refuseSecretFields(value, "A command");
+      onlyKeys(value, ["type", "requestId", "provider"], "provider.save");
+      return { type: value.type, requestId, provider: parseProviderSetting(value.provider) };
+    case "provider.delete":
+      // A key beside the setting is refused like one inside it, never dropped.
+      refuseSecretFields(value, "A command");
+      onlyKeys(value, ["type", "requestId", "providerId"], "provider.delete");
+      return {
+        type: value.type,
+        requestId,
+        providerId: providerId(value.providerId, "providerId"),
+      };
+    case "model.save":
+      // A key beside the setting is refused like one inside it, never dropped.
+      refuseSecretFields(value, "A command");
+      onlyKeys(value, ["type", "requestId", "model"], "model.save");
+      return { type: value.type, requestId, model: parseModelSetting(value.model) };
+    case "model.delete":
+      // A key beside the setting is refused like one inside it, never dropped.
+      refuseSecretFields(value, "A command");
+      onlyKeys(value, ["type", "requestId", "provider", "modelId"], "model.delete");
+      return {
+        type: value.type,
+        requestId,
+        provider: providerId(value.provider),
+        modelId: modelId(value.modelId, "modelId"),
+      };
     case "conversation.configure": {
       const model =
         typeof value.model === "string"

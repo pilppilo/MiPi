@@ -138,6 +138,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** `.oxlintrc.json` sets `no-restricted-globals` on `src/client/session/**` for the host globals (scope-aware, so a parameter named `window` is fine). The core takes them from `Platform` instead (`src/client/session/platform.ts`).
 - **Remove when:** pi-ai's public types no longer pull in `@types/node` (or provider SDK types), so the no-DOM build alone rejects these globals. Then drop the lint override and check that `tsc -p tsconfig.session.json` fails on `setTimeout`.
 
+### L16 · Runtime providers copy pi-ai's provider objects
+
+- **Kind:** internals
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** pi-ai 1.6.1's `Provider` lists its models through `getModels()`, and a provider made by `createProvider` (every built-in one) is a plain object of closures. There is no API to add models to a built-in provider or change a catalog model's limits; `models.json` custom providers do this only in Node, from a file.
+- **MiPi:** `ProviderRuntime` (`src/agent/pi/models.ts`, COD-270) registers a built-in provider as a copy (`{ ...provider, getModels }`) whose list has the owner's custom models added and overrides applied, and relies on the copy streaming the same way. `test/contract.test.ts` checks that each built-in factory still builds, and that a custom provider made by `createProvider` dispatches each bundled API.
+- **Remove when:** pi-ai lets a `Models` collection add models to a registered provider or override a model's limits, or a provider stops being a plain object (then wrap it with delegating methods).
+
 ## Closed
 
 None yet.

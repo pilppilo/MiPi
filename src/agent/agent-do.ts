@@ -32,6 +32,18 @@ import {
   syncProfileTools,
 } from "./conversations.ts";
 import { ModelList } from "./model-list.ts";
+import {
+  type ConfigContext,
+  deleteModel,
+  deleteProvider,
+  EMPTY_PROVIDER_CONFIG,
+  ProviderConfigDoc,
+  saveModel,
+  saveProvider,
+  storedForm,
+  storedProviderConfig,
+} from "./provider-config.ts";
+import { builtinProviderChoices, ProviderRuntime } from "./pi/models.ts";
 import { clampThinkingLevel } from "./pi/models.ts";
 import { compactionDefaults, compactionSettings, conversationCompaction } from "./pi/compaction.ts";
 import type { ModelRef } from "./pi/shared.ts";
@@ -122,6 +134,7 @@ import {
   type DiagSnapshot,
   DEFAULT_DIAG_TAIL,
   type ModelOptions,
+  type ProviderConfig,
   type ServerEvent,
   type UsageReadout,
 } from "../protocol.ts";
@@ -393,6 +406,9 @@ export class MipiAgent extends DurableObject<Env> {
   #composition: AgentComposition | undefined;
   #modelList!: ModelList;
   #modelDefaults: Readonly<ModelDefaults> = {};
+  /** Applies the owner's provider settings to `#models` (COD-270). Made once per `#models`: it remembers the defaults. */
+  #providers: ProviderRuntime | undefined;
+  #providerConfig: ProviderConfig = EMPTY_PROVIDER_CONFIG;
   readonly #settingsUpdates = new KeyedSerialQueue<"defaults">();
   #state: AgentState = { kind: "refused", reason: "Starting" };
   #pendingAlarmLost: number | undefined;
@@ -1125,8 +1141,17 @@ export class MipiAgent extends DurableObject<Env> {
     const { options, profiles } = composition;
     this.#modelDefaults = {};
     this.#models = options.models as MutableModels;
+    // A reopen keeps the runtime: the models it changed are the same object, and their defaults are known only to it.
+    if (this.#providers?.target !== this.#models)
+      this.#providers = new ProviderRuntime(this.#models);
+    const providers = this.#providers;
     const read = (name: string) => this.#setting(name);
-    this.#modelList = new ModelList(composition.providers.modelSources(read), fetch, this.#diag);
+    this.#modelList = new ModelList(
+      composition.providers.modelSources(read),
+      fetch,
+      this.#diag,
+      providers,
+    );
     this.#providerUsage = new ProviderUsageCache(
       composition.providers.usageSources(read),
       fetch,
@@ -1180,7 +1205,16 @@ export class MipiAgent extends DurableObject<Env> {
         const settings = await tx.doc(AgentSettings);
         if (settings.timeZone !== timeZone) settings.timeZone = timeZone;
       }, BACKGROUND_CONTEXT);
-      this.#modelDefaults = (await harness.snapshot(AgentSettings, BACKGROUND_CONTEXT)) ?? {};
+      const agentSettings = await harness.snapshot(AgentSettings, BACKGROUND_CONTEXT);
+      this.#modelDefaults = agentSettings ?? {};
+      // The owner's providers and models, before any door lists or picks a model.
+      this.#applyProviderConfig(
+        storedProviderConfig(
+          await harness.snapshot(ProviderConfigDoc, BACKGROUND_CONTEXT),
+          agentSettings?.ownHosts ?? [],
+          (error) => reportError("A stored provider setting was left out", error),
+        ),
+      );
       // Pending approvals (COD-173), read off the task graph for the web list and owner notices.
       const approvals = new ApprovalWatch({
         harness,
@@ -2088,6 +2122,8 @@ export class MipiAgent extends DurableObject<Env> {
             await this.#modelList.require(defaultModel);
             this.#requireModel(defaultModel);
           }
+          // Back to the lane's model: it must still be there (a provider setting may have turned it off).
+          if (defaultModel === null) this.#requireModel(this.#composition!.fallbackModel);
           const committed = await this.#harness.commit(async (tx): Promise<ModelDefaults> => {
             const settings = await tx.doc(AgentSettings);
             if (defaultModel === null) delete settings.defaultModel;
@@ -2107,6 +2143,69 @@ export class MipiAgent extends DurableObject<Env> {
           }, BACKGROUND_CONTEXT);
           this.#modelDefaults = committed;
           const options = await this.#options(committed);
+          this.#broadcast({ type: "options.updated", options });
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: true,
+            options,
+          });
+        });
+        return;
+      }
+      case "provider.save":
+      case "provider.delete":
+      case "model.save":
+      case "model.delete": {
+        await this.#settingsUpdates.run("defaults", async () => {
+          const runtime = this.#providers!;
+          const fallback = this.#composition!.fallbackModel;
+          const committed = await this.#harness.commit(async (tx): Promise<ProviderConfig> => {
+            const settings = await tx.doc(AgentSettings);
+            const doc = await tx.doc(ProviderConfigDoc);
+            const ownHosts = settings.ownHosts ?? [];
+            const current = storedProviderConfig(doc, ownHosts, (error) =>
+              reportError("A stored provider setting was left out", error),
+            );
+            const context: ConfigContext = {
+              ownHosts,
+              protectedRefs:
+                settings.defaultModel === undefined
+                  ? [{ ref: fallback, name: "the lane's default model" }]
+                  : [{ ref: settings.defaultModel, name: "the agent's default model" }],
+              defaultOn: runtime.defaultOn(),
+            };
+            let next: ProviderConfig;
+            switch (command.type) {
+              case "provider.save":
+                next = saveProvider(current, command.provider, context);
+                break;
+              case "provider.delete":
+                next = deleteProvider(current, command.providerId, context);
+                break;
+              case "model.save":
+                next = saveModel(current, command.model);
+                break;
+              case "model.delete":
+                next = deleteModel(
+                  current,
+                  { provider: command.provider, modelId: command.modelId },
+                  context,
+                );
+                break;
+              default: {
+                const _: never = command;
+                throw new Error("Unknown provider command");
+              }
+            }
+            const stored = storedForm(next);
+            doc.providers = stored.providers;
+            doc.models = stored.models;
+            return next;
+          }, BACKGROUND_CONTEXT);
+          this.#applyProviderConfig(committed);
+          const options = await this.#options();
           this.#broadcast({ type: "options.updated", options });
           this.#send(socket, {
             type: "command.result",
@@ -2335,6 +2434,12 @@ export class MipiAgent extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
+  /** Applies provider settings to the agent's models (hot reload): conversations and compaction use them at once. */
+  #applyProviderConfig(config: ProviderConfig): void {
+    this.#providers!.apply(config);
+    this.#providerConfig = config;
+  }
+
   #requireModel({ provider, modelId }: ModelRef) {
     const model = this.#models.getModel(provider, modelId);
     if (model === undefined)
@@ -2347,7 +2452,13 @@ export class MipiAgent extends DurableObject<Env> {
     let models: ModelOptions["models"] = [];
     let modelsError: string | undefined;
     try {
-      models = await this.#modelList.models();
+      const listed = await this.#modelList.models();
+      models = listed.models;
+      // A provider whose live list can't be read is left out; the others stay pickable.
+      if (listed.failed.length > 0) {
+        reportError("Reading a model list failed", new Error(listed.failed.join("; ")));
+        modelsError = listed.failed.join("; ");
+      }
     } catch (error) {
       reportError("Reading the model list failed", error);
       modelsError = errorText(error);
@@ -2380,6 +2491,8 @@ export class MipiAgent extends DurableObject<Env> {
         compactionSettings(this.#models.getModels(), defaults.compaction),
         defaultModel,
       ),
+      builtinProviders: builtinProviderChoices(),
+      providerConfig: this.#providerConfig,
       ...(modelsError === undefined ? {} : { modelsError }),
     };
   }
