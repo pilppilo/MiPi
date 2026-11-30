@@ -1235,12 +1235,14 @@ export class MipiAgent extends DurableObject<Env> {
       providers,
       (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
     );
-    // The usage meter reads with the same Vault-first key as the model seam and the live model list.
+    // The usage meter reads with the same Vault-first key as the model seam and the live model list, and skips a
+    // provider the owner turned off, as the live model list does.
     this.#providerUsage = new ProviderUsageCache(
       composition.providers.usageSources(read),
       fetch,
       this.#diag,
       (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
+      (id) => providers.models(id) !== undefined,
     );
     const harness = await Harness.open(
       storage,

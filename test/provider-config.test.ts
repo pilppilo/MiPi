@@ -24,7 +24,11 @@ import {
   storedForm,
   storedProviderConfig,
 } from "../src/agent/provider-config.ts";
-import type { ModelListSource } from "../src/agent/providers.ts";
+import {
+  type ModelListSource,
+  ProviderUsageCache,
+  type UsageSource,
+} from "../src/agent/providers.ts";
 import {
   InvalidClientCommand,
   type ModelSetting,
@@ -36,6 +40,7 @@ import {
   type ProviderSetting,
 } from "../src/protocol.ts";
 import { goModelListSource } from "../src/extensions/optional/opencode-go/models.ts";
+import { goUsageSource } from "../src/extensions/optional/opencode-go/usage.ts";
 
 const gateway: Extract<ProviderSetting, { kind: "custom" }> = {
   kind: "custom",
@@ -76,6 +81,9 @@ const runtime = () => {
   const models = createGoModels(() => undefined);
   return { models, providers: new ProviderRuntime(models) };
 };
+
+/** Past the usage cache's five minutes. */
+const USAGE_LATER = 10 * 60_000;
 
 const goWith = (load: () => Promise<string[]>): ModelListSource => ({
   ...goModelListSource(() => undefined),
@@ -634,6 +642,90 @@ describe("provider settings: models by provider and id", () => {
       list.require({ provider: MODEL_PROVIDER, modelId: DEFAULT_MODEL_ID }),
     ).rejects.toThrow("is not available");
     expect(reads).toBe(0);
+  });
+
+  it("doesn't read or show a turned-off provider's usage, even with a key, and reads it again once back on", async () => {
+    const { providers } = runtime();
+    let reads = 0;
+    const source: UsageSource = {
+      provider: MODEL_PROVIDER,
+      label: "OpenCode Go",
+      read: async () => {
+        reads += 1;
+        return { provider: MODEL_PROVIDER, label: "OpenCode Go", status: "ok", windows: [] };
+      },
+    };
+    const usage = new ProviderUsageCache(
+      [source],
+      fetch,
+      undefined,
+      async () => "vault-key",
+      (id) => providers.models(id) !== undefined,
+    );
+    // On by default: read, and cached.
+    expect(await usage.read(0)).toHaveLength(1);
+    expect(usage.cached(0)).toHaveLength(1);
+    expect(reads).toBe(1);
+
+    providers.apply({
+      providers: [{ kind: "builtin", id: MODEL_PROVIDER, enabled: false }],
+      models: [],
+    });
+    // Off: the cached figures are hidden and nothing is read, through every way in.
+    expect(usage.cached(0)).toEqual([]);
+    expect(await usage.read(USAGE_LATER)).toEqual([]);
+    await expect(usage.readFresh(MODEL_PROVIDER, USAGE_LATER)).resolves.toBeUndefined();
+    expect(reads).toBe(1);
+
+    providers.apply(EMPTY_PROVIDER_CONFIG);
+    expect(await usage.read(USAGE_LATER)).toHaveLength(1);
+    expect(reads).toBe(2);
+  });
+
+  it("keeps an unconfigured OpenCode Go quiet beside another provider: no request, no failure, no usage", async () => {
+    const { providers } = runtime();
+    providers.apply({
+      providers: [{ kind: "builtin", id: "deepseek", enabled: true }],
+      models: [],
+    });
+    const requests: string[] = [];
+    const fetcher = async (url: string) => {
+      requests.push(url);
+      return new Response("", { status: 401 });
+    };
+    // No Vault key and no OPENCODE_API_KEY binding.
+    const noKey = async () => undefined;
+    const list = new ModelList(
+      [goModelListSource(() => undefined)],
+      fetcher,
+      undefined,
+      providers,
+      noKey,
+    );
+    const { models: listed, failed } = await list.models();
+    expect(failed).toEqual([]);
+    expect(new Set(listed.map(({ provider }) => provider))).toEqual(new Set(["deepseek"]));
+    // Go stays listed as a provider, so its settings can take a key.
+    expect(list.providers().map(({ id }) => id)).toEqual([MODEL_PROVIDER, "deepseek"]);
+    await expect(
+      list.require({ provider: MODEL_PROVIDER, modelId: DEFAULT_MODEL_ID }),
+    ).rejects.toThrow("is not available");
+
+    const diag: unknown[] = [];
+    const usage = new ProviderUsageCache(
+      [goUsageSource(() => undefined)],
+      fetcher,
+      { emit: (event) => diag.push(event) },
+      noKey,
+      (id) => providers.models(id) !== undefined,
+    );
+    expect(await usage.read(0)).toEqual([]);
+    expect(diag).toEqual([]);
+    expect(requests).toEqual([]);
+
+    // A blank binding counts as no key too.
+    await expect(goModelListSource(() => "  ").liveIds(fetcher, " ")).resolves.toEqual([]);
+    expect(requests).toEqual([]);
   });
 
   it("knows every built-in provider's catalog", () => {
