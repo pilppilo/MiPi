@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addableBuiltins,
+  addFormView,
   clampEffort,
   compactionPolicy,
   customModelForm,
@@ -18,6 +19,7 @@ import {
   overrideSetting,
   parseModelKey,
   providerRows,
+  removesProvider,
 } from "../src/client/models-settings.ts";
 import { providerKeyApi } from "../src/client/vault-api.ts";
 import type { ModelChoice, ModelOptions } from "../src/protocol.ts";
@@ -160,6 +162,98 @@ describe("provider rows", () => {
     ]);
     // The add form offers only built-in providers not listed.
     expect(addableBuiltins(options).map(({ id }) => id)).toEqual(["deepseek"]);
+  });
+
+  it("lists a built-in provider that is off but already has a key, instead of hiding it in the add form", () => {
+    const keyed: ModelOptions = {
+      ...options,
+      builtinProviders: [
+        ...options.builtinProviders!.filter(({ id }) => id !== "deepseek"),
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          authSource: "env",
+          baseUrl: "https://api.deepseek.com",
+        },
+        { id: "xai", name: "xAI", authSource: "vault" },
+        { id: "groq", name: "Groq", authSource: "none" },
+      ],
+    };
+    const rows = providerRows(keyed);
+    expect(rows.slice(-2).map(({ id, enabled, authSource }) => [id, enabled, authSource])).toEqual([
+      ["deepseek", false, "env"],
+      ["xai", false, "vault"],
+    ]);
+    expect(rows.find(({ id }) => id === "deepseek")?.baseUrl).toBe("https://api.deepseek.com");
+    expect(addableBuiltins(keyed).map(({ id }) => id)).toEqual(["groq"]);
+  });
+
+  it("gives every row its endpoint and model count, and tells Remove from Reset", () => {
+    const current: ModelOptions = {
+      ...options,
+      providers: [
+        {
+          id: "opencode-go",
+          name: "OpenCode Go",
+          authSource: "env",
+          baseUrl: "https://opencode.ai/zen/go/v1",
+          defaultOn: true,
+        },
+        { id: "gateway", name: "Gateway", authSource: "vault", baseUrl: gateway.baseUrl },
+        {
+          id: "anthropic",
+          name: "Anthropic",
+          authSource: "vault",
+          baseUrl: "https://api.anthropic.com",
+        },
+      ],
+    };
+    const rows = new Map(providerRows(current).map((row) => [row.id, row]));
+    expect(rows.get("opencode-go")).toMatchObject({
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      api: undefined,
+      modelCount: 2,
+      defaultOn: true,
+    });
+    expect(rows.get("gateway")).toMatchObject({
+      baseUrl: gateway.baseUrl,
+      api: "openai-completions",
+      modelCount: 1,
+      defaultOn: false,
+    });
+    expect(rows.get("anthropic")).toMatchObject({ modelCount: 0, defaultOn: false });
+    // An added built-in provider is removed like a custom one; only a default-on one resets.
+    expect(removesProvider(rows.get("anthropic")!)).toBe(true);
+    expect(removesProvider(rows.get("gateway")!)).toBe(true);
+    expect(removesProvider(rows.get("opencode-go")!)).toBe(false);
+    // An older agent doesn't say which are default-on: a built-in one resets, as before.
+    const older = new Map(providerRows(options).map((row) => [row.id, row]));
+    expect(older.get("anthropic")?.defaultOn).toBeUndefined();
+    expect(removesProvider(older.get("anthropic")!)).toBe(false);
+    expect(removesProvider(older.get("gateway")!)).toBe(true);
+  });
+
+  it("keeps showing the built-in provider being added after its key moves it out of the add list", () => {
+    const anthropic = { id: "anthropic", name: "Anthropic", authSource: "none" } as const;
+    const groq = { id: "groq", name: "Groq", authSource: "none" } as const;
+    // Before: Anthropic picked, a key needed.
+    expect(addFormView([anthropic, groq], "builtin", "anthropic", undefined)).toMatchObject({
+      kind: "builtin",
+      builtin: "anthropic",
+      needsKey: true,
+    });
+    // Its key is saved and the agent lists it: with Groq left, the form stays on Anthropic, as submitted ...
+    const busy = addFormView([groq], "builtin", "anthropic", anthropic);
+    expect(busy).toMatchObject({ kind: "builtin", builtin: "anthropic", needsKey: true });
+    expect(busy.builtins.map(({ id }) => id)).toEqual(["anthropic", "groq"]);
+    // ... and with none left, it doesn't turn into the custom form (and lose a refusal's reason).
+    expect(addFormView([], "builtin", "anthropic", anthropic)).toMatchObject({
+      kind: "builtin",
+      builtin: "anthropic",
+    });
+    // Nothing pending: as before, the next one, or the custom form when none is left.
+    expect(addFormView([groq], "builtin", "anthropic", undefined).builtin).toBe("groq");
+    expect(addFormView([], "builtin", "anthropic", undefined).kind).toBe("custom");
   });
 
   it("works with an agent that sends no provider config", () => {

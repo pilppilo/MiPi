@@ -124,27 +124,60 @@ export interface ProviderRow {
   readonly authSource: ProviderAuthSource | undefined;
   /** The owner's setting for it, if any: a built-in one without it is as pi-ai registers it. */
   readonly setting: ProviderSetting | undefined;
+  /** The endpoint it calls, when known (MIPI-91). */
+  readonly baseUrl: string | undefined;
+  /** A custom provider's API; undefined for a built-in one, which speaks its catalog's. */
+  readonly api: ProviderApi | undefined;
+  /** How many of its models the pickers offer. */
+  readonly modelCount: number;
+  /**
+   * On before any setting (OpenCode Go): deleting its setting is a reset. Undefined from an older agent that doesn't
+   * say, where a built-in one is taken as default-on, as Settings treated every built-in provider before MIPI-91.
+   */
+  readonly defaultOn: boolean | undefined;
 }
+
+/** A provider has a key MiPi can use: one set in the lane's environment or saved in the Vault. */
+export const hasKey = (source: ProviderAuthSource | undefined): boolean =>
+  source === "env" || source === "vault";
+
+/** Deleting the row's setting puts a default-on provider back as it ships; any other provider is removed. */
+export const removesProvider = (row: ProviderRow): boolean =>
+  row.kind === "custom" || row.defaultOn === false;
 
 /**
  * Every provider the owner can manage: those on (the pickers' list), then the owner's custom providers that are off,
- * then the built-in providers a setting turned off. Built-in providers never mentioned and off are offered by the add
- * form, not listed.
+ * then the built-in providers a setting turned off, then built-in providers that are off but already have a key (an
+ * env key in the lane, or one left in the Vault), so a connected provider is never hidden in the add form (MIPI-91).
+ * Built-in providers never mentioned, off and without a key are offered by the add form, not listed.
  */
 export function providerRows(options: ModelOptions): ProviderRow[] {
   const settings = new Map(
     (options.providerConfig?.providers ?? []).map((setting) => [setting.id, setting]),
   );
   const builtin = new Set((options.builtinProviders ?? []).map(({ id }) => id));
+  // An agent that sends endpoints (MIPI-91) also marks the default-on providers; an older one marks none.
+  const current = [...options.providers, ...(options.builtinProviders ?? [])].some(
+    ({ baseUrl, defaultOn }) => baseUrl !== undefined || defaultOn === true,
+  );
+  const counts = new Map<string, number>();
+  for (const { provider } of options.models) counts.set(provider, (counts.get(provider) ?? 0) + 1);
   const row = (choice: ModelProviderChoice, enabled: boolean): ProviderRow => {
     const setting = settings.get(choice.id);
+    const kind = setting?.kind ?? (builtin.has(choice.id) ? "builtin" : "custom");
+    const custom = setting?.kind === "custom" ? setting : undefined;
     return {
       id: choice.id,
       name: choice.name,
-      kind: setting?.kind ?? (builtin.has(choice.id) ? "builtin" : "custom"),
+      kind,
       enabled,
       authSource: choice.authSource,
       setting,
+      baseUrl: custom?.baseUrl ?? choice.baseUrl,
+      api: custom?.api,
+      modelCount: enabled ? (counts.get(choice.id) ?? 0) : 0,
+      defaultOn:
+        kind === "custom" ? false : choice.defaultOn === true ? true : current ? false : undefined,
     };
   };
   const rows = options.providers.map((choice) => row(choice, true));
@@ -161,6 +194,12 @@ export function providerRows(options: ModelOptions): ProviderRow[] {
       seen.add(choice.id);
     }
   }
+  for (const choice of options.builtinProviders ?? []) {
+    if (!seen.has(choice.id) && hasKey(choice.authSource)) {
+      rows.push(row(choice, false));
+      seen.add(choice.id);
+    }
+  }
   return rows;
 }
 
@@ -169,6 +208,50 @@ export const addableBuiltins = (options: ModelOptions): ModelProviderChoice[] =>
   const listed = new Set(providerRows(options).map(({ id }) => id));
   return (options.builtinProviders ?? []).filter(({ id }) => !listed.has(id));
 };
+
+/** What the add form shows: which kind of provider, which built-in one, and the built-in ones to pick from. */
+export interface AddFormView {
+  readonly kind: "builtin" | "custom";
+  readonly builtin: string;
+  readonly choice: ModelProviderChoice | undefined;
+  readonly builtins: readonly ModelProviderChoice[];
+  /** The chosen built-in provider has no key of its own, so the form needs one. */
+  readonly needsKey: boolean;
+}
+
+/**
+ * The add form's view (MIPI-91). `pending` is the built-in provider being added, as it was when the owner submitted:
+ * saving its key publishes new options at once, which list it with the providers and take it out of `addable`. Until
+ * the add settles (and after a refusal, so its reason stays on screen) the form keeps showing it, as it was, instead
+ * of moving to the next one or, with none left, to the custom form.
+ */
+export function addFormView(
+  addable: readonly ModelProviderChoice[],
+  chosenKind: "builtin" | "custom",
+  chosen: string,
+  pending: ModelProviderChoice | undefined,
+): AddFormView {
+  if (pending !== undefined) {
+    return {
+      kind: "builtin",
+      builtin: pending.id,
+      choice: pending,
+      builtins: addable.some(({ id }) => id === pending.id) ? addable : [pending, ...addable],
+      needsKey: !hasKey(pending.authSource),
+    };
+  }
+  // Read against the current list: another tab may have turned the chosen one on, or the last one, meanwhile.
+  const builtin = addable.some(({ id }) => id === chosen) ? chosen : (addable[0]?.id ?? "");
+  const choice = addable.find(({ id }) => id === builtin);
+  return {
+    kind: addable.length === 0 ? "custom" : chosenKind,
+    builtin,
+    choice,
+    builtins: addable,
+    // A built-in provider without a key of its own can't answer: the key comes with it, in the same step.
+    needsKey: choice !== undefined && !hasKey(choice.authSource),
+  };
+}
 
 /** The owner's override of a catalog model, if any. */
 export const overrideOf = (

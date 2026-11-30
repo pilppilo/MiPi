@@ -376,6 +376,13 @@ export type ProviderAuthSource = "vault" | "env" | "none";
 export interface ModelProviderChoice extends Choice {
   /** Absent when an older agent supplies the provider list. */
   readonly authSource?: ProviderAuthSource;
+  /** The endpoint it calls: a custom provider's base URL, or a built-in one's own (MIPI-91). Absent when unknown. */
+  readonly baseUrl?: string;
+  /**
+   * On before any setting (OpenCode Go): deleting its setting resets it rather than removing it (MIPI-91). Absent
+   * when false, and from an older agent.
+   */
+  readonly defaultOn?: true;
 }
 
 export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
@@ -908,11 +915,27 @@ const optionalChoiceId = (value: unknown, name: string): string | undefined => {
 function parseModelProviders(value: unknown, name = "options.providers"): ModelProviderChoice[] {
   const choices = parseChoices(value, name);
   return choices.map((choice, index) => {
-    const { authSource } = (value as { authSource?: unknown }[])[index]!;
-    if (authSource === undefined) return choice;
-    if (authSource !== "vault" && authSource !== "env" && authSource !== "none")
+    // Each field is optional: an older agent sends none of them.
+    const { authSource, baseUrl, defaultOn } = (
+      value as { authSource?: unknown; baseUrl?: unknown; defaultOn?: unknown }[]
+    )[index]!;
+    if (
+      authSource !== undefined &&
+      authSource !== "vault" &&
+      authSource !== "env" &&
+      authSource !== "none"
+    )
       throw new Error(name + " authSource is invalid");
-    return { ...choice, authSource };
+    if (baseUrl !== undefined && typeof baseUrl !== "string")
+      throw new Error(name + " baseUrl is invalid");
+    if (defaultOn !== undefined && defaultOn !== true)
+      throw new Error(name + " defaultOn is invalid");
+    return {
+      ...choice,
+      ...(authSource === undefined ? {} : { authSource }),
+      ...(baseUrl === undefined ? {} : { baseUrl }),
+      ...(defaultOn === undefined ? {} : { defaultOn }),
+    };
   });
 }
 
