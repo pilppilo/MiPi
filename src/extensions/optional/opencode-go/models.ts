@@ -15,6 +15,7 @@ export async function fetchLiveGoModelIds(
 ): Promise<string[]> {
   const response = await fetcher(GO_MODELS_URL, {
     headers: apiKey === undefined ? {} : { Authorization: `Bearer ${apiKey}` },
+    redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`OpenCode Go's model list answered ${response.status}`);
@@ -34,6 +35,6 @@ export function goModelListSource(readEnv: ReadEnv): ModelListSource {
     provider: MODEL_PROVIDER,
     label: "OpenCode Go",
     catalog: goModels,
-    liveIds: (fetcher) => fetchLiveGoModelIds(readEnv("OPENCODE_API_KEY"), fetcher),
+    liveIds: (fetcher, key) => fetchLiveGoModelIds(key ?? readEnv("OPENCODE_API_KEY"), fetcher),
   };
 }

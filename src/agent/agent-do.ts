@@ -43,7 +43,12 @@ import {
   storedForm,
   storedProviderConfig,
 } from "./provider-config.ts";
-import { builtinProviderChoices, ProviderRuntime } from "./pi/models.ts";
+import {
+  builtinHasBinding,
+  builtinProviderChoices,
+  ProviderRuntime,
+  testProviderConnection,
+} from "./pi/models.ts";
 import { clampThinkingLevel } from "./pi/models.ts";
 import { compactionDefaults, compactionSettings, conversationCompaction } from "./pi/compaction.ts";
 import type { ModelRef } from "./pi/shared.ts";
@@ -692,6 +697,80 @@ export class MipiAgent extends DurableObject<Env> {
     });
   }
 
+  #knownProvider(id: string): boolean {
+    return (
+      builtinProviderChoices().some((provider) => provider.id === id) ||
+      this.#providerConfig.providers.some((provider) => provider.id === id)
+    );
+  }
+
+  async vaultSaveProviderKey(id: string, value: string): Promise<VaultResult<null>> {
+    const saved = await this.#withVault<null>(async (vault) => {
+      if (!this.#knownProvider(id))
+        return { ok: false, kind: "missing", reason: "No such provider" };
+      const result = await vault.saveProviderKey(id, value);
+      if (result.ok) this.#forgetProviderReads(id);
+      return result;
+    });
+    if (saved.ok) await this.#publishProviderOptions();
+    return saved;
+  }
+
+  async vaultDeleteProviderKey(id: string): Promise<VaultResult<null>> {
+    const deleted = await this.#withVault(async (vault) => {
+      const result = vault.removeProviderKey(id);
+      if (result.ok) this.#forgetProviderReads(id);
+      return result;
+    });
+    if (deleted.ok) await this.#publishProviderOptions();
+    return deleted;
+  }
+
+  async #publishProviderOptions(): Promise<void> {
+    if (this.#connections().length === 0) return;
+    // The mutation is already committed. A failed picker refresh should not fail its HTTP response.
+    try {
+      const options = await this.#options();
+      this.#broadcast({ type: "options.updated", options });
+    } catch {
+      reportError("Couldn't refresh provider options", new Error("Options refresh failed"));
+    }
+  }
+
+  async vaultTestProvider(id: string): Promise<VaultResult<{ status: number }>> {
+    await this.#reopenIfStaleExport();
+    if (this.#state.kind !== "open") {
+      return { ok: false, kind: "unavailable", reason: "The agent is unavailable" };
+    }
+    if (this.#models.getProvider(id) === undefined) {
+      return { ok: false, kind: "missing", reason: "The provider is missing or disabled" };
+    }
+    const custom = this.#providerConfig.providers.find(
+      (setting) => setting.kind === "custom" && setting.id === id,
+    );
+    try {
+      const status = await testProviderConnection(
+        this.#models,
+        id,
+        custom?.kind === "custom" ? custom : undefined,
+      );
+      if (status === "missing-credential")
+        return { ok: false, kind: "invalid", reason: "The provider has no usable credential" };
+      if (status !== undefined && status >= 200 && status < 300)
+        return { ok: true, data: { status } };
+      return {
+        ok: false,
+        kind: "unavailable",
+        reason:
+          status === undefined
+            ? "The provider has no model-list endpoint"
+            : `The provider answered HTTP ${status}`,
+      };
+    } catch {
+      return { ok: false, kind: "unavailable", reason: "Could not reach the provider" };
+    }
+  }
+
   vaultListBotSecrets(): Promise<VaultResult<VaultList>> {
     return this.#withVault(async (vault) => {
       const lastUsed = vault.lastUsedBySecret();
@@ -1143,7 +1222,10 @@ export class MipiAgent extends DurableObject<Env> {
     this.#models = options.models as MutableModels;
     // A reopen keeps the runtime: the models it changed are the same object, and their defaults are known only to it.
     if (this.#providers?.target !== this.#models)
-      this.#providers = new ProviderRuntime(this.#models);
+      this.#providers = new ProviderRuntime(
+        this.#models,
+        (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
+      );
     const providers = this.#providers;
     const read = (name: string) => this.#setting(name);
     this.#modelList = new ModelList(
@@ -1151,11 +1233,14 @@ export class MipiAgent extends DurableObject<Env> {
       fetch,
       this.#diag,
       providers,
+      (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
     );
+    // The usage meter reads with the same Vault-first key as the model seam and the live model list.
     this.#providerUsage = new ProviderUsageCache(
       composition.providers.usageSources(read),
       fetch,
       this.#diag,
+      (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
     );
     const harness = await Harness.open(
       storage,
@@ -2161,50 +2246,85 @@ export class MipiAgent extends DurableObject<Env> {
         await this.#settingsUpdates.run("defaults", async () => {
           const runtime = this.#providers!;
           const fallback = this.#composition!.fallbackModel;
-          const committed = await this.#harness.commit(async (tx): Promise<ProviderConfig> => {
-            const settings = await tx.doc(AgentSettings);
-            const doc = await tx.doc(ProviderConfigDoc);
-            const ownHosts = settings.ownHosts ?? [];
-            const current = storedProviderConfig(doc, ownHosts, (error) =>
-              reportError("A stored provider setting was left out", error),
-            );
-            const context: ConfigContext = {
-              ownHosts,
-              protectedRefs:
-                settings.defaultModel === undefined
-                  ? [{ ref: fallback, name: "the lane's default model" }]
-                  : [{ ref: settings.defaultModel, name: "the agent's default model" }],
-              defaultOn: runtime.defaultOn(),
-            };
-            let next: ProviderConfig;
-            switch (command.type) {
-              case "provider.save":
-                next = saveProvider(current, command.provider, context);
-                break;
-              case "provider.delete":
-                next = deleteProvider(current, command.providerId, context);
-                break;
-              case "model.save":
-                next = saveModel(current, command.model);
-                break;
-              case "model.delete":
-                next = deleteModel(
-                  current,
-                  { provider: command.provider, modelId: command.modelId },
-                  context,
-                );
-                break;
-              default: {
-                const _: never = command;
-                throw new Error("Unknown provider command");
+          await this.#exclusive(async () => {
+            // Pure: the next config, and the custom provider whose Vault key must go with this change. It runs on a
+            // snapshot before the commit and again inside it, so it must not write anything (raw Vault SQL included).
+            const plan = (
+              settings: Readonly<ModelDefaults & { ownHosts?: readonly string[] }>,
+              stored: unknown,
+              report: (error: unknown) => void,
+            ): { readonly next: ProviderConfig; readonly removeKey?: string } => {
+              const ownHosts = settings.ownHosts ?? [];
+              const current = storedProviderConfig(stored, ownHosts, report);
+              const context: ConfigContext = {
+                ownHosts,
+                protectedRefs:
+                  settings.defaultModel === undefined
+                    ? [{ ref: fallback, name: "the lane's default model" }]
+                    : [{ ref: settings.defaultModel, name: "the agent's default model" }],
+                defaultOn: runtime.defaultOn(),
+              };
+              switch (command.type) {
+                case "provider.save": {
+                  const next = saveProvider(current, command.provider, context);
+                  if (command.provider.kind !== "custom") return { next };
+                  const prior = current.providers.find(({ id }) => id === command.provider.id);
+                  // A key saved for one endpoint never follows the same ID to another.
+                  return prior?.kind !== "custom" || prior.baseUrl !== command.provider.baseUrl
+                    ? { next, removeKey: command.provider.id }
+                    : { next };
+                }
+                case "provider.delete": {
+                  const next = deleteProvider(current, command.providerId, context);
+                  return current.providers.some(
+                    ({ id, kind }) => id === command.providerId && kind === "custom",
+                  )
+                    ? { next, removeKey: command.providerId }
+                    : { next };
+                }
+                case "model.save":
+                  return { next: saveModel(current, command.model) };
+                case "model.delete":
+                  return {
+                    next: deleteModel(
+                      current,
+                      { provider: command.provider, modelId: command.modelId },
+                      context,
+                    ),
+                  };
+                default: {
+                  const _: never = command;
+                  throw new Error("Unknown provider command");
+                }
               }
+            };
+            if (command.type === "provider.save") {
+              // A changed endpoint clears the old key before the commit: if the commit then fails, the owner
+              // re-enters a key, but the stored config can never point the old key at the new endpoint. The Vault
+              // write stays outside the Pi Durable commit, which can't roll it back. #exclusive keeps both reads
+              // and the commit in step with Vault key saves.
+              const before = plan(
+                (await this.#harness.snapshot(AgentSettings, BACKGROUND_CONTEXT)) ?? {},
+                await this.#harness.snapshot(ProviderConfigDoc, BACKGROUND_CONTEXT),
+                () => {},
+              );
+              if (before.removeKey !== undefined) this.#removeCustomProviderKey(before.removeKey);
             }
-            const stored = storedForm(next);
-            doc.providers = stored.providers;
-            doc.models = stored.models;
-            return next;
-          }, BACKGROUND_CONTEXT);
-          this.#applyProviderConfig(committed);
+            const { next: config, removeKey } = await this.#harness.commit(async (tx) => {
+              const settings = await tx.doc(AgentSettings);
+              const doc = await tx.doc(ProviderConfigDoc);
+              const planned = plan(settings, doc, (error) =>
+                reportError("A stored provider setting was left out", error),
+              );
+              const stored = storedForm(planned.next);
+              doc.providers = stored.providers;
+              doc.models = stored.models;
+              return planned;
+            }, BACKGROUND_CONTEXT);
+            // A deleted provider's key goes once the deletion is committed (for a save it is already gone).
+            if (removeKey !== undefined) this.#removeCustomProviderKey(removeKey);
+            this.#applyProviderConfig(config);
+          });
           const options = await this.#options();
           this.#broadcast({ type: "options.updated", options });
           this.#send(socket, {
@@ -2434,6 +2554,18 @@ export class MipiAgent extends DurableObject<Env> {
     }, BACKGROUND_CONTEXT);
   }
 
+  #removeCustomProviderKey(id: string): void {
+    const vault = this.#composition?.vault;
+    if (vault instanceof Vault) vault.removeProviderKey(id);
+    this.#forgetProviderReads(id);
+  }
+
+  /** After a provider's key changes: its live model list and usage figures are read again with the new key. */
+  #forgetProviderReads(id: string): void {
+    this.#modelList.invalidate(id);
+    this.#providerUsage.invalidate(id);
+  }
+
   /** Applies provider settings to the agent's models (hot reload): conversations and compaction use them at once. */
   #applyProviderConfig(config: ProviderConfig): void {
     this.#providers!.apply(config);
@@ -2480,10 +2612,45 @@ export class MipiAgent extends DurableObject<Env> {
     const defaultModel = defaults.defaultModel ?? composition.fallbackModel;
     const model = this.#models.getModel(defaultModel.provider, defaultModel.modelId);
     const effort = defaults.defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL;
+    const authChoice = async (choice: { id: string; name: string }) => {
+      const { id } = choice;
+      if (this.#models.getProvider(id) !== undefined) {
+        const source = (await this.#models.getAuth(id))?.source;
+        return {
+          ...choice,
+          authSource:
+            source === "vault"
+              ? ("vault" as const)
+              : source === undefined
+                ? ("none" as const)
+                : ("env" as const),
+        };
+      }
+      const key = await composition.vault?.providerKey(id);
+      const authSource =
+        key !== undefined
+          ? ("vault" as const)
+          : (await builtinHasBinding(id, (name) => this.#setting(name)))
+            ? ("env" as const)
+            : ("none" as const);
+      return { ...choice, authSource };
+    };
+    const providers = await Promise.all(this.#modelList.providers().map(authChoice));
+    const active = new Map(providers.map((provider) => [provider.id, provider]));
+    const builtinProviders = await Promise.all(
+      builtinProviderChoices().map((choice) => active.get(choice.id) ?? authChoice(choice)),
+    );
+    const disabledCustomProviders = await Promise.all(
+      this.#providerConfig.providers.flatMap((setting) =>
+        setting.kind === "custom" && !setting.enabled
+          ? [authChoice({ id: setting.id, name: setting.name })]
+          : [],
+      ),
+    );
     return {
       models,
       profiles,
-      providers: this.#modelList.providers(),
+      providers,
       tools,
       defaultModel,
       defaultThinkingLevel: model === undefined ? effort : clampThinkingLevel(model, effort),
@@ -2491,7 +2658,8 @@ export class MipiAgent extends DurableObject<Env> {
         compactionSettings(this.#models.getModels(), defaults.compaction),
         defaultModel,
       ),
-      builtinProviders: builtinProviderChoices(),
+      builtinProviders,
+      disabledCustomProviders,
       providerConfig: this.#providerConfig,
       ...(modelsError === undefined ? {} : { modelsError }),
     };

@@ -44,12 +44,12 @@ production backup restored to staging can't open production's bot secrets, which
 - The deploy always writes both names, an unset one as `off` (`--secrets-file` only adds, so a deleted secret would
   otherwise stay live in Cloudflare). `off` is never a key.
 - Before the backup and `wrangler deploy`, `node scripts/deploy.ts vault-check` reads the running agent's admin status
-  and refuses the deploy when the lane has bot secrets and this deploy's `MIPI_VAULT_KEY` is missing, isn't a 32-byte
-  base64 key, or matches neither the stored key's fingerprint nor `MIPI_VAULT_KEY_PREVIOUS`. A lane with no bot secrets
+  and refuses the deploy when the lane has bot secrets or provider keys and this deploy's `MIPI_VAULT_KEY` is missing, isn't a 32-byte
+  base64 key, or matches neither the stored key's fingerprint nor `MIPI_VAULT_KEY_PREVIOUS`. A lane with no bot secrets or provider keys
   deploys with or without a key.
 - If the running agent still has no key or the wrong one (set by hand in Cloudflare, say), the vault alone is locked:
   the admin status shows `vault.state: "locked"` with the reason, every secret call refuses with it, and chat, Telegram
-  and reminders keep working. With no bot secrets stored, a new key simply replaces the data key.
+  and reminders keep working. With no bot secrets or provider keys stored, a new key simply replaces the data key.
 
 The admin status's `vault` holds the lock state and reason, the stored key's fingerprint (a hash, never the key) and
 row counts per tier. It never holds a key, a value or a secret's name.
@@ -62,14 +62,14 @@ MiPi estimates what it spends from each conversation's recorded usage, at pi-ai'
 | ---------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `MIPI_DAILY_SPEND_CAP` | `wrangler.jsonc` (`1`), or an Environment variable | Dollars per Chicago day for work nobody asked for at that moment: reminders, the memory pass, model-written titles. At the cap they wait until midnight, a one-time Telegram reminder goes out as plain text, and one notice says so. Your own messages still go through. `off`: no cap. |
 | `MIPI_PAUSED`          | `wrangler.jsonc` (`0`), or an Environment variable | `1` holds every model call. The web and Telegram answer "MiPi is paused", the relay answers 503 `Paused`, and reminders are held as at the cap. Anything other than on or off pauses.                                                                                                    |
-| `OPENCODE_USAGE_KEY`   | Environment secret, optional                       | An OpenCode key with usage permission, when `OPENCODE_API_KEY` has none. Without either, the readout shows MiPi's estimate only.                                                                                                                                                         |
+| `OPENCODE_USAGE_KEY`   | Environment secret, optional                       | An OpenCode key with usage permission, when the model key has none. Without any key, the readout shows MiPi's estimate only.                                                                                                                                                             |
 | `OPENCODE_ORG_ID`      | Environment variable, optional                     | The OpenCode workspace id, if Go's usage endpoint asks for one.                                                                                                                                                                                                                          |
 
 To pause a lane: GitHub → **Settings → Environments →** the lane **→ Add variable** `MIPI_PAUSED` = `1`, then Actions → **deploy** for that lane. To resume, set it to `0` (or delete it) and deploy again. Setting a variable in the Cloudflare dashboard works too, but the next deploy replaces it. The run cap (`MIPI_DAILY_RUN_CAP`) still applies beside the spend cap. To turn the spend cap off for a lane, set its variable `MIPI_DAILY_SPEND_CAP` to `off`.
 
 ### OpenCode Go usage endpoint
 
-MiPi requests `GET https://opencode.ai/zen/go/v1/usage` with a five-second timeout and `Accept: application/json`. The bearer token comes from `OPENCODE_USAGE_KEY` when set and otherwise from `OPENCODE_API_KEY`. If `OPENCODE_ORG_ID` is set, MiPi sends it as `x-opencode-org-id`. Empty values and `off` count as unset. The implementation is in [the Go usage reader](../src/extensions/optional/opencode-go/usage.ts).
+MiPi requests `GET https://opencode.ai/zen/go/v1/usage` with a five-second timeout and `Accept: application/json`. The bearer token comes from `OPENCODE_USAGE_KEY` when set, otherwise from the OpenCode Go key saved in the Vault, and otherwise from `OPENCODE_API_KEY`: the same order inference uses. Saving or removing the Vault key makes the next readout read again. If `OPENCODE_ORG_ID` is set, MiPi sends it as `x-opencode-org-id`. Empty values and `off` count as unset. The implementation is in [the Go usage reader](../src/extensions/optional/opencode-go/usage.ts).
 
 The response has a `usage` object with `rolling`, `weekly`, and `monthly` windows. Each window has `status` (`ok` or `rate-limited`), numeric `percent`, and a date string in `resetsAt`. A 401 means the key lacks usage permission. A 403 means the key has no Go plan. Those responses, other HTTP failures, timeouts, and invalid responses make the provider readout unavailable. MiPi still shows its own spend estimate and chat continues. Admin status reads cached provider figures without making a provider call.
 

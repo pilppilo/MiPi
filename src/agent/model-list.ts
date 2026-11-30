@@ -12,7 +12,12 @@
 import type { FetchLike, ModelListSource } from "./providers.ts";
 import { type DiagSink, errorText, NOOP_DIAG } from "./diag.ts";
 import type { Choice, ModelChoice } from "../protocol.ts";
-import { getSupportedThinkingLevels, type Api, type Model } from "./pi/models.ts";
+import {
+  getSupportedThinkingLevels,
+  type Api,
+  type Model,
+  type ReadProviderKey,
+} from "./pi/models.ts";
 import type { ModelRef } from "./pi/shared.ts";
 
 const CACHE_MS = 10 * 60_000;
@@ -63,29 +68,43 @@ const modelChoice = (model: Model<Api>, custom: boolean): ModelChoice => ({
 export class ModelList {
   readonly #live = new Map<string, { readonly at: number; readonly ids: ReadonlySet<string> }>();
   readonly #sources: readonly ModelListSource[];
+  readonly #generations = new Map<string, number>();
   readonly #fetcher: FetchLike;
   readonly #diag: DiagSink;
   readonly #configured: ConfiguredModels | undefined;
+  readonly #readKey: ReadProviderKey | undefined;
 
   constructor(
     sources: readonly ModelListSource[],
     fetcher: FetchLike = fetch,
     diag: DiagSink = NOOP_DIAG,
     configured?: ConfiguredModels,
+    readKey?: ReadProviderKey,
   ) {
     this.#sources = sources;
     this.#fetcher = fetcher;
     this.#diag = diag;
     this.#configured = configured;
+    this.#readKey = readKey;
+  }
+
+  invalidate(provider: string): void {
+    this.#live.delete(provider);
+    this.#generations.set(provider, (this.#generations.get(provider) ?? 0) + 1);
   }
 
   async #liveIds(source: ModelListSource, now: number): Promise<ReadonlySet<string>> {
     const cached = this.#live.get(source.provider);
     if (cached !== undefined && now - cached.at < CACHE_MS) return cached.ids;
+    const generation = this.#generations.get(source.provider);
     let live: string[];
+    const key = await this.#readKey?.(source.provider);
     try {
-      live = await source.liveIds(this.#fetcher);
-    } catch (error) {
+      live = await source.liveIds(this.#fetcher, key);
+    } catch (failure) {
+      // A failure from a keyed request can contain upstream response data.
+      const error =
+        key === undefined ? failure : new Error(`${source.label}'s model list could not be read`);
       this.#diag.emit({
         level: "warn",
         source: "provider",
@@ -97,7 +116,8 @@ export class ModelList {
       throw error;
     }
     const ids = new Set(live);
-    this.#live.set(source.provider, { at: now, ids });
+    if (this.#generations.get(source.provider) === generation)
+      this.#live.set(source.provider, { at: now, ids });
     return ids;
   }
 

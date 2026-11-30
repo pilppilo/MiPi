@@ -366,15 +366,24 @@ interface LegacyOptions {
 
 export type Options = LegacyOptions | ModelOptions;
 
+export type ProviderAuthSource = "vault" | "env" | "none";
+
+export interface ModelProviderChoice extends Choice {
+  /** Absent when an older agent supplies the provider list. */
+  readonly authSource?: ProviderAuthSource;
+}
+
 export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
   readonly models: readonly ModelChoice[];
-  readonly providers: readonly Choice[];
+  readonly providers: readonly ModelProviderChoice[];
   readonly tools: readonly Choice[];
   readonly defaultModel: ModelRef;
   readonly defaultThinkingLevel: ModelThinkingLevel;
   readonly compaction: CompactionPolicy;
   /** pi-ai's providers that `provider.save` can turn on (COD-270). Absent from an older agent. */
-  readonly builtinProviders?: readonly Choice[];
+  readonly builtinProviders?: readonly ModelProviderChoice[];
+  /** Configured custom providers that are currently disabled. */
+  readonly disabledCustomProviders?: readonly ModelProviderChoice[];
   /** The owner's provider and model configuration (COD-270). Absent from an older agent. */
   readonly providerConfig?: ProviderConfig;
 }
@@ -888,6 +897,17 @@ const optionalChoiceId = (value: unknown, name: string): string | undefined => {
   return value;
 };
 
+function parseModelProviders(value: unknown, name = "options.providers"): ModelProviderChoice[] {
+  const choices = parseChoices(value, name);
+  return choices.map((choice, index) => {
+    const { authSource } = (value as { authSource?: unknown }[])[index]!;
+    if (authSource === undefined) return choice;
+    if (authSource !== "vault" && authSource !== "env" && authSource !== "none")
+      throw new Error(name + " authSource is invalid");
+    return { ...choice, authSource };
+  });
+}
+
 const parseChoices = (value: unknown, name: string): Choice[] => {
   if (!Array.isArray(value)) throw new Error(`${name} is invalid`);
   return value.map((item) => {
@@ -948,7 +968,7 @@ function parseCompaction(value: unknown): Partial<CompactionPolicy> {
 // ---- Provider and model settings (COD-270) ----
 
 /** A provider id: lowercase letters, digits and dashes, as pi-ai names its own. */
-const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** An HTTP header name (RFC 9110 token). */
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
 /**
@@ -1175,7 +1195,7 @@ export function parseModelSetting(value: unknown): ModelSetting {
         maxTokens,
         reasoning: value.reasoning,
         ...(levels === undefined ? {} : { supportedThinkingLevels: levels }),
-        input: input as ("text" | "image")[],
+        input: [...(input as ("text" | "image")[])],
         ...(cost === undefined ? {} : { cost }),
       };
     }
@@ -1276,14 +1296,24 @@ function parseModelOptions(value: Record<string, unknown>): ModelOptions {
   return {
     models: parseModelChoices(value.models),
     profiles: parseChoices(value.profiles, "options.profiles"),
-    providers: parseChoices(value.providers, "options.providers"),
+    providers: parseModelProviders(value.providers),
     tools: parseChoices(value.tools, "options.tools"),
     defaultModel: parseModelRef(value.defaultModel),
     defaultThinkingLevel: parseThinkingLevel(value.defaultThinkingLevel),
     compaction: { enabled, reserveTokens, keepRecentTokens, backgroundTokens },
     ...(value.builtinProviders === undefined
       ? {}
-      : { builtinProviders: parseChoices(value.builtinProviders, "options.builtinProviders") }),
+      : {
+          builtinProviders: parseModelProviders(value.builtinProviders, "options.builtinProviders"),
+        }),
+    ...(value.disabledCustomProviders === undefined
+      ? {}
+      : {
+          disabledCustomProviders: parseModelProviders(
+            value.disabledCustomProviders,
+            "options.disabledCustomProviders",
+          ),
+        }),
     ...(value.providerConfig === undefined
       ? {}
       : { providerConfig: parseProviderConfig(value.providerConfig) }),

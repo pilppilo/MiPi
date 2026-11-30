@@ -2,6 +2,7 @@ import type { MipiAgent } from "../agent/agent-do.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
 import {
   MAX_SECRET_AUDIT_ROWS,
+  PROVIDER_ID,
   SECRET_ID,
   type BotSecretPatch,
   type NewBotSecret,
@@ -21,6 +22,7 @@ import { readBounded } from "./body.ts";
 const ROOT = "/api/vault";
 const ITEMS = ROOT + "/items";
 const ITEM_PATH = /^\/api\/vault\/items\/([^/]+)(\/audit)?$/;
+const PROVIDER_PATH = /^\/api\/vault\/providers\/([^/]+)\/(key|test)$/;
 const PERSONAL = ROOT + "/personal";
 const PERSONAL_ITEMS = PERSONAL + "/items";
 const PERSONAL_ITEM_PATH = /^\/api\/vault\/personal\/items\/([^/]+)$/;
@@ -128,6 +130,7 @@ export async function handleVault(
   agent: () => DurableObjectStub<MipiAgent>,
 ): Promise<Response> {
   const method = request.method;
+  const provider = PROVIDER_PATH.exec(url.pathname);
   const hasBody = JSON_METHODS.has(method);
   if ((hasBody || method === "DELETE") && !isSameOriginBrowserRequest(request)) {
     logRefusedRequest("vault.csrf", request, 403, "Cross-origin vault mutation refused");
@@ -151,6 +154,25 @@ export async function handleVault(
       }
     }
     if (personal) return await handlePersonal(method, url.pathname, input, agent);
+    if (provider !== null) {
+      const [, id, action] = provider;
+      if (id === undefined || !PROVIDER_ID.test(id)) return error("Invalid provider ID", 400);
+      if (action === "test" && method !== "POST") return methodNotAllowed("POST");
+      if (action === "key" && method !== "PUT" && method !== "DELETE")
+        return methodNotAllowed("PUT, DELETE");
+      if (method === "DELETE") return result(await agent().vaultDeleteProviderKey(id), 204);
+      if (input === null || typeof input !== "object" || Array.isArray(input))
+        return error("Invalid provider request", 400);
+      const fields = Object.entries(input);
+      if (method === "PUT") {
+        const [name, value] = fields[0] ?? [];
+        if (fields.length !== 1 || name !== "apiKey" || typeof value !== "string")
+          return error("Expected an API key", 400);
+        return result(await agent().vaultSaveProviderKey(id, value), 204);
+      }
+      if (fields.length !== 0) return error("Expected an empty JSON object", 400);
+      return result(await agent().vaultTestProvider(id));
+    }
 
     const patch = secretPatch(input);
     if (hasBody && patch === undefined) return error("Invalid bot secret fields", 400);

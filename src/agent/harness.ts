@@ -177,7 +177,12 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const registry = createRegistry();
   // Every extension is installed, a replaced one too, so the tasks and documents it stored keep resolving.
   for (const extension of extensions.installed) registry.install(extension);
-  const models = config.models ?? createGoModels(config.readEnv ?? (() => undefined));
+  const models =
+    config.models ??
+    createGoModels(
+      config.readEnv ?? (() => undefined),
+      vault === undefined ? undefined : (id) => vault.providerKey(id),
+    );
   const currentModels = () => (typeof models === "function" ? models() : models);
   const fallbackModel = config.model ?? {
     provider: MODEL_PROVIDER,

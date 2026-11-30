@@ -40,6 +40,7 @@ import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { approvalsIn } from "../src/agent/approvals.ts";
 import { clampThinkingLevel, goModels, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
 import { GO_MODELS_URL } from "../src/extensions/optional/opencode-go/models.ts";
+import { GO_USAGE_URL } from "../src/extensions/optional/opencode-go/usage.ts";
 
 /**
  * Opens a socket on a session's object directly. The Worker routes only the owner's id (tested on its own), and each
@@ -537,7 +538,7 @@ describe("chat application", () => {
           catalog.find(({ id }) => id === initial.modelId)!,
           "low",
         ),
-        providers: [{ id: MODEL_PROVIDER, name: "OpenCode Go" }],
+        providers: [{ id: MODEL_PROVIDER, name: "OpenCode Go", authSource: "env" }],
         profiles: expect.arrayContaining([
           { id: "empty", label: "Just chat", name: expect.any(String) },
         ]),
@@ -781,11 +782,17 @@ describe("chat application", () => {
       const options = saved.options as ModelOptions;
       expect(options.providerConfig).toEqual({ providers: [gateway], models: [model] });
       expect(options.providers).toEqual([
-        { id: MODEL_PROVIDER, name: "OpenCode Go" },
-        { id: "gateway", name: "My gateway" },
+        { id: MODEL_PROVIDER, name: "OpenCode Go", authSource: "env" },
+        { id: "gateway", name: "My gateway", authSource: "none" },
       ]);
       expect(options.builtinProviders).toEqual(
-        expect.arrayContaining([{ id: "anthropic", name: expect.any(String) }]),
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "anthropic",
+            name: expect.any(String),
+            authSource: "none",
+          }),
+        ]),
       );
       expect(options.models).toEqual(
         expect.arrayContaining([
@@ -805,6 +812,57 @@ describe("chat application", () => {
           type === "options.updated" && options.providerConfig?.models.length === 1,
       );
       expect(broadcast.options).toEqual(options);
+
+      const providerKey = "provider-key-that-must-stay-off-the-socket";
+      const agent = env.AGENT.getByName(sessionId);
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toEqual({
+        ok: true,
+        data: null,
+      });
+      const withKey = (await first.run({ type: "options.list" })).options as ModelOptions;
+      expect(withKey.providers.find(({ id }) => id === "gateway")?.authSource).toBe("vault");
+      expect(JSON.stringify(withKey)).not.toContain(providerKey);
+      const keyUpdate = await second.messages.nextMatching<
+        Extract<ServerEvent, { type: "options.updated" }>
+      >(
+        (event) =>
+          event.type === "options.updated" &&
+          event.options.providers.some(
+            (provider) => provider.id === "gateway" && provider.authSource === "vault",
+          ),
+      );
+      expect(JSON.stringify(keyUpdate)).not.toContain(providerKey);
+      const disabled = (
+        await first.run({ type: "provider.save", provider: { ...gateway, enabled: false } })
+      ).options as ModelOptions;
+      expect(disabled.disabledCustomProviders).toEqual([
+        { id: "gateway", name: gateway.name, authSource: "vault" },
+      ]);
+      await first.run({ type: "provider.save", provider: gateway });
+      const authOf = (options: unknown) =>
+        (options as ModelOptions).providers.find(({ id }) => id === "gateway")?.authSource;
+      // A refused endpoint change commits nothing and keeps the key.
+      expect(
+        await first.refused({
+          type: "provider.save",
+          provider: { ...gateway, baseUrl: "https://example.com/v1" },
+        }),
+      ).toContain("own address");
+      expect(authOf((await first.run({ type: "options.list" })).options)).toBe("vault");
+      // A new endpoint clears the key saved for the old one, and moving back doesn't restore it.
+      const moved = await first.run({
+        type: "provider.save",
+        provider: { ...gateway, baseUrl: "https://moved.example.com/v1" },
+      });
+      expect(authOf(moved.options)).toBe("none");
+      expect(authOf((await first.run({ type: "provider.save", provider: gateway })).options)).toBe(
+        "none",
+      );
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toEqual({
+        ok: true,
+        data: null,
+      });
+      expect(await agent.vaultDeleteProviderKey("gateway")).toEqual({ ok: true, data: null });
 
       // A conversation runs on it, with its compaction reserve from the custom limits.
       await first.run({
@@ -842,13 +900,70 @@ describe("chat application", () => {
         expect.arrayContaining([expect.objectContaining({ provider: "gateway", id: "big-model" })]),
       );
       await restarted.run({ type: "settings.update", defaultModel: null });
+      expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toMatchObject({ ok: true });
       const removed = (await restarted.run({ type: "provider.delete", providerId: "gateway" }))
         .options as ModelOptions;
       expect(removed.providerConfig).toEqual({ providers: [], models: [] });
       expect(removed.models.some(({ provider }) => provider === "gateway")).toBe(false);
+      const recreated = (
+        await restarted.run({
+          type: "provider.save",
+          provider: { ...gateway, baseUrl: "https://replacement.example.com/v1" },
+        })
+      ).options as ModelOptions;
+      expect(recreated.providers.find(({ id }) => id === "gateway")?.authSource).toBe("none");
     } finally {
       for (const socket of sockets)
         if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reads OpenCode Go's usage with its Vault key first, and again after the key changes", async () => {
+    const sessionId = "provider-usage-vault-key";
+    const fetcher = globalThis.fetch;
+    const usageAuth: Array<string | null> = [];
+    const window = { status: "ok", percent: 10, resetsAt: "2026-12-01T00:00:00.000Z" };
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input === GO_USAGE_URL) {
+        usageAuth.push(new Headers(init?.headers).get("Authorization"));
+        return Promise.resolve(
+          Response.json({ usage: { rolling: window, weekly: window, monthly: window } }),
+        );
+      }
+      return fetcher(input, init);
+    });
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "usage"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    try {
+      await messages.nextMatching(({ type }: { type: string }) => type === "conversation.view");
+      const readUsage = async () => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ type: "usage.read", requestId }));
+        await messages.nextMatching(
+          (message: { type: string; requestId?: string }) =>
+            message.type === "command.result" && message.requestId === requestId,
+        );
+      };
+      const agent = env.AGENT.getByName(sessionId);
+      await readUsage();
+      expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, "vault-go-key")).toEqual({
+        ok: true,
+        data: null,
+      });
+      await readUsage();
+      expect(await agent.vaultDeleteProviderKey(MODEL_PROVIDER)).toEqual({ ok: true, data: null });
+      await readUsage();
+      // Each key change is read at once, not after the five-minute cache.
+      expect(usageAuth).toEqual([
+        "Bearer test-opencode-key",
+        "Bearer vault-go-key",
+        "Bearer test-opencode-key",
+      ]);
+    } finally {
+      if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
       vi.unstubAllGlobals();
     }
   });
