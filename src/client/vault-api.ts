@@ -12,6 +12,9 @@ import type {
   VaultList,
 } from "../protocol.ts";
 
+/** `PUT /api/vault/providers/:id/key`'s body: the provider's API key, over HTTPS only, never over the socket. */
+type ProviderKeyBody = { readonly apiKey: string };
+
 const ITEMS = "/api/vault/items";
 const itemPath = (id: string) => `${ITEMS}/${encodeURIComponent(id)}`;
 
@@ -23,7 +26,14 @@ async function request<T>(
     signal,
   }: {
     method?: string;
-    body?: BotSecretPatch | NewPersonalItem | PersonalItemWrite | PersonalKeyPatch | PersonalKeys;
+    body?:
+      | BotSecretPatch
+      | NewPersonalItem
+      | PersonalItemWrite
+      | PersonalKeyPatch
+      | PersonalKeys
+      | ProviderKeyBody
+      | Record<string, never>;
     signal?: AbortSignal | undefined;
   } = {},
 ): Promise<T> {
@@ -84,4 +94,21 @@ export const vaultApi = {
       `${itemPath(id)}/audit?limit=${limit}${before === undefined ? "" : `&before=${before}`}`,
       { signal },
     ),
+};
+
+const providerPath = (id: string, action: "key" | "test") =>
+  `/api/vault/providers/${encodeURIComponent(id)}/${action}`;
+
+/**
+ * A provider's API key in the Vault (COD-271). The key goes only in this HTTPS body: never over the WebSocket, never in
+ * a log or `localStorage`. Saving answers 409 with the reason while the Vault is locked. Removing sends no body and
+ * works while it is locked, so an unreadable key can still be cleared. The test reads the provider's model list with
+ * the key it would use, and answers with the HTTP status.
+ */
+export const providerKeyApi = {
+  save: (id: string, apiKey: string) =>
+    request<void>(providerPath(id, "key"), { method: "PUT", body: { apiKey } }),
+  remove: (id: string) => request<void>(providerPath(id, "key"), { method: "DELETE" }),
+  test: (id: string) =>
+    request<{ status: number }>(providerPath(id, "test"), { method: "POST", body: {} }),
 };

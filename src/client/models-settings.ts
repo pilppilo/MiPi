@@ -1,0 +1,446 @@
+/**
+ * What Settings → Models & Providers and a bot's details work out from `options.list` (COD-273): models grouped by
+ * provider, the efforts a model takes, the provider rows with their key and on/off state, and the custom-model form's
+ * check. Plain TypeScript, no React, so it is tested on its own. The agent checks everything again: these only keep a
+ * form from sending what it would refuse, and say why in the owner's words.
+ */
+import {
+  MODEL_THINKING_LEVELS,
+  PROVIDER_APIS,
+  PROVIDER_ID,
+  type CompactionPolicy,
+  type ModelChoice,
+  type ModelCostRates,
+  type ModelOptions,
+  type ModelProviderChoice,
+  type ModelRef,
+  type ModelSetting,
+  type ModelThinkingLevel,
+  type Options,
+  type ProviderApi,
+  type ProviderAuthSource,
+  type ProviderSetting,
+} from "../protocol.ts";
+
+/** The provider-aware options of a current agent; undefined for an older one that sends model ids alone. */
+export const modelOptions = (options: Options | undefined): ModelOptions | undefined =>
+  options === undefined || typeof options.defaultModel === "string"
+    ? undefined
+    : (options as ModelOptions);
+
+/** A model ref as one `<select>` value. JSON, since a model id can hold a slash. */
+export const modelKey = ({ provider, modelId }: ModelRef): string =>
+  JSON.stringify([provider, modelId]);
+
+export function parseModelKey(key: string): ModelRef | undefined {
+  try {
+    const value: unknown = JSON.parse(key);
+    return Array.isArray(value) &&
+      value.length === 2 &&
+      typeof value[0] === "string" &&
+      typeof value[1] === "string"
+      ? { provider: value[0], modelId: value[1] }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export const findModel = (
+  options: ModelOptions,
+  ref: ModelRef | undefined,
+): ModelChoice | undefined =>
+  ref === undefined
+    ? undefined
+    : options.models.find(({ provider, id }) => provider === ref.provider && id === ref.modelId);
+
+export interface ModelGroup {
+  readonly provider: string;
+  readonly name: string;
+  readonly models: readonly ModelChoice[];
+}
+
+/** The pickable models by provider, in the agent's provider order; a provider with no model is left out. */
+export function groupModels(options: ModelOptions): ModelGroup[] {
+  const names = new Map(options.providers.map(({ id, name }) => [id, name]));
+  const groups = new Map<string, ModelChoice[]>();
+  for (const provider of options.providers) groups.set(provider.id, []);
+  for (const model of options.models) {
+    const list = groups.get(model.provider) ?? [];
+    list.push(model);
+    groups.set(model.provider, list);
+  }
+  return [...groups].flatMap(([provider, models]) =>
+    models.length === 0 ? [] : [{ provider, name: names.get(provider) ?? provider, models }],
+  );
+}
+
+const EFFORT: Readonly<Record<ModelThinkingLevel, string>> = {
+  off: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+/** A thinking effort as the pickers name it. */
+export const effortName = (level: ModelThinkingLevel): string => EFFORT[level];
+
+/** The efforts a model takes, weakest first; `off` alone for one that doesn't reason. */
+export const effortLevels = (model: ModelChoice | undefined): readonly ModelThinkingLevel[] =>
+  model === undefined || model.supportedThinkingLevels.length === 0
+    ? ["off"]
+    : MODEL_THINKING_LEVELS.filter((level) => model.supportedThinkingLevels.includes(level));
+
+/** `level` if the model takes it, else the strongest it takes below it, else its weakest. As pi-ai clamps. */
+export function clampEffort(
+  model: ModelChoice | undefined,
+  level: ModelThinkingLevel,
+): ModelThinkingLevel {
+  const levels = effortLevels(model);
+  if (levels.includes(level)) return level;
+  const wanted = MODEL_THINKING_LEVELS.indexOf(level);
+  const below = levels.filter((candidate) => MODEL_THINKING_LEVELS.indexOf(candidate) < wanted);
+  return below.at(-1) ?? levels[0]!;
+}
+
+const AUTH: Readonly<Record<ProviderAuthSource, string>> = {
+  vault: "Vault key",
+  env: "Env key",
+  none: "Unconfigured",
+};
+
+export const authLabel = (source: ProviderAuthSource | undefined): string =>
+  source === undefined ? "Key unknown" : AUTH[source];
+
+/** One provider as Settings lists it. */
+export interface ProviderRow {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "builtin" | "custom";
+  readonly enabled: boolean;
+  readonly authSource: ProviderAuthSource | undefined;
+  /** The owner's setting for it, if any: a built-in one without it is as pi-ai registers it. */
+  readonly setting: ProviderSetting | undefined;
+}
+
+/**
+ * Every provider the owner can manage: those on (the pickers' list), then the owner's custom providers that are off,
+ * then the built-in providers a setting turned off. Built-in providers never mentioned and off are offered by the add
+ * form, not listed.
+ */
+export function providerRows(options: ModelOptions): ProviderRow[] {
+  const settings = new Map(
+    (options.providerConfig?.providers ?? []).map((setting) => [setting.id, setting]),
+  );
+  const builtin = new Set((options.builtinProviders ?? []).map(({ id }) => id));
+  const row = (choice: ModelProviderChoice, enabled: boolean): ProviderRow => {
+    const setting = settings.get(choice.id);
+    return {
+      id: choice.id,
+      name: choice.name,
+      kind: setting?.kind ?? (builtin.has(choice.id) ? "builtin" : "custom"),
+      enabled,
+      authSource: choice.authSource,
+      setting,
+    };
+  };
+  const rows = options.providers.map((choice) => row(choice, true));
+  const seen = new Set(rows.map(({ id }) => id));
+  for (const choice of options.disabledCustomProviders ?? []) {
+    if (seen.has(choice.id)) continue;
+    rows.push(row(choice, false));
+    seen.add(choice.id);
+  }
+  for (const choice of options.builtinProviders ?? []) {
+    const setting = settings.get(choice.id);
+    if (!seen.has(choice.id) && setting?.kind === "builtin" && !setting.enabled) {
+      rows.push(row(choice, false));
+      seen.add(choice.id);
+    }
+  }
+  return rows;
+}
+
+/** Built-in providers the add form can turn on: those not listed already. */
+export const addableBuiltins = (options: ModelOptions): ModelProviderChoice[] => {
+  const listed = new Set(providerRows(options).map(({ id }) => id));
+  return (options.builtinProviders ?? []).filter(({ id }) => !listed.has(id));
+};
+
+/** The owner's override of a catalog model, if any. */
+export const overrideOf = (
+  options: ModelOptions,
+  provider: string,
+  modelId: string,
+): Extract<ModelSetting, { kind: "override" }> | undefined =>
+  options.providerConfig?.models.find(
+    (setting): setting is Extract<ModelSetting, { kind: "override" }> =>
+      setting.kind === "override" && setting.provider === provider && setting.modelId === modelId,
+  );
+
+/** The owner's custom model, if it is one. */
+export const customOf = (
+  options: ModelOptions,
+  provider: string,
+  modelId: string,
+): Extract<ModelSetting, { kind: "custom" }> | undefined =>
+  options.providerConfig?.models.find(
+    (setting): setting is Extract<ModelSetting, { kind: "custom" }> =>
+      setting.kind === "custom" && setting.provider === provider && setting.id === modelId,
+  );
+
+// ---- Forms ----
+
+type Checked<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly reason: string };
+
+/** A whole number of tokens from a form field, or a reason. `optional` lets an empty field through as undefined. */
+export function tokenCount(
+  label: string,
+  text: string,
+  { optional = false, min = 1 }: { readonly optional?: boolean; readonly min?: number } = {},
+): Checked<number | undefined> {
+  const trimmed = text.trim().replaceAll(",", "").replaceAll("_", "");
+  if (trimmed === "") {
+    return optional ? { ok: true, value: undefined } : { ok: false, reason: `${label} is needed` };
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < min) {
+    return { ok: false, reason: `${label} must be a whole number of at least ${min}` };
+  }
+  return { ok: true, value };
+}
+
+export interface CustomProviderForm {
+  readonly id: string;
+  readonly name: string;
+  readonly baseUrl: string;
+  readonly api: string;
+}
+
+export function customProviderSetting(
+  form: CustomProviderForm,
+  enabled: boolean,
+  headers?: Readonly<Record<string, string>>,
+): Checked<Extract<ProviderSetting, { kind: "custom" }>> {
+  const id = form.id.trim();
+  const name = form.name.trim();
+  const baseUrl = form.baseUrl.trim();
+  if (!PROVIDER_ID.test(id)) {
+    return {
+      ok: false,
+      reason:
+        "The id takes lowercase letters, digits and dashes, and starts with a letter or digit",
+    };
+  }
+  if (name === "") return { ok: false, reason: "The provider needs a name" };
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return { ok: false, reason: "The base URL isn't a URL" };
+  }
+  if (url.protocol !== "https:") return { ok: false, reason: "The base URL must use https://" };
+  if (!(PROVIDER_APIS as readonly string[]).includes(form.api)) {
+    return { ok: false, reason: "Pick the API the endpoint speaks" };
+  }
+  return {
+    ok: true,
+    value: {
+      kind: "custom",
+      id,
+      name,
+      baseUrl,
+      api: form.api as ProviderApi,
+      ...(headers === undefined || Object.keys(headers).length === 0 ? {} : { headers }),
+      enabled,
+    },
+  };
+}
+
+export interface CustomModelForm {
+  readonly provider: string;
+  readonly id: string;
+  readonly name: string;
+  /** Empty: the provider's own API. */
+  readonly api: string;
+  readonly contextWindow: string;
+  readonly maxTokens: string;
+  readonly reasoning: boolean;
+  readonly levels: readonly ModelThinkingLevel[];
+  readonly vision: boolean;
+  /** Dollars per million tokens; all empty for none. */
+  readonly cost: Readonly<Record<keyof ModelCostRates, string>>;
+}
+
+const COST_LABELS: Readonly<Record<keyof ModelCostRates, string>> = {
+  input: "Input price",
+  output: "Output price",
+  cacheRead: "Cache read price",
+  cacheWrite: "Cache write price",
+};
+
+export function customModelSetting(form: CustomModelForm): Checked<ModelSetting> {
+  const id = form.id.trim();
+  const name = form.name.trim() || id;
+  if (form.provider === "") return { ok: false, reason: "Pick a provider" };
+  if (id === "") return { ok: false, reason: "The model needs its id, as the provider names it" };
+  if (form.api !== "" && !(PROVIDER_APIS as readonly string[]).includes(form.api)) {
+    return { ok: false, reason: "Pick the API the model speaks" };
+  }
+  const contextWindow = tokenCount("Context window", form.contextWindow);
+  if (!contextWindow.ok) return contextWindow;
+  const maxTokens = tokenCount("Max output tokens", form.maxTokens);
+  if (!maxTokens.ok) return maxTokens;
+  if (maxTokens.value! > contextWindow.value!) {
+    return { ok: false, reason: "Max output tokens can't be more than the context window" };
+  }
+  if (form.reasoning && form.levels.length === 0) {
+    return { ok: false, reason: "Pick the thinking efforts it takes" };
+  }
+  const prices = Object.entries(form.cost) as [keyof ModelCostRates, string][];
+  let cost: ModelCostRates | undefined;
+  if (prices.some(([, text]) => text.trim() !== "")) {
+    const rates: Partial<Record<keyof ModelCostRates, number>> = {};
+    for (const [field, text] of prices) {
+      const value = Number(text.trim() === "" ? "0" : text.trim());
+      if (!Number.isFinite(value) || value < 0) {
+        return {
+          ok: false,
+          reason: `${COST_LABELS[field]} must be a number of dollars, 0 or more`,
+        };
+      }
+      rates[field] = value;
+    }
+    cost = rates as ModelCostRates;
+  }
+  return {
+    ok: true,
+    value: {
+      kind: "custom",
+      provider: form.provider,
+      id,
+      name,
+      ...(form.api === "" ? {} : { api: form.api as ProviderApi }),
+      contextWindow: contextWindow.value!,
+      maxTokens: maxTokens.value!,
+      reasoning: form.reasoning,
+      ...(form.reasoning
+        ? { supportedThinkingLevels: MODEL_THINKING_LEVELS.filter((l) => form.levels.includes(l)) }
+        : {}),
+      input: form.vision ? ["text", "image"] : ["text"],
+      ...(cost === undefined ? {} : { cost }),
+    },
+  };
+}
+
+/** A custom model's setting as the form shows it, for editing. */
+export function customModelForm(
+  setting: Extract<ModelSetting, { kind: "custom" }>,
+): CustomModelForm {
+  const price = (value: number | undefined) => (value === undefined ? "" : String(value));
+  return {
+    provider: setting.provider,
+    id: setting.id,
+    name: setting.name,
+    api: setting.api ?? "",
+    contextWindow: String(setting.contextWindow),
+    maxTokens: String(setting.maxTokens),
+    reasoning: setting.reasoning,
+    levels:
+      setting.supportedThinkingLevels ??
+      (setting.reasoning ? ["off", "minimal", "low", "medium", "high"] : []),
+    vision: setting.input.includes("image"),
+    cost: {
+      input: price(setting.cost?.input),
+      output: price(setting.cost?.output),
+      cacheRead: price(setting.cost?.cacheRead),
+      cacheWrite: price(setting.cost?.cacheWrite),
+    },
+  };
+}
+
+export const EMPTY_MODEL_FORM: CustomModelForm = {
+  provider: "",
+  id: "",
+  name: "",
+  api: "",
+  contextWindow: "",
+  maxTokens: "",
+  reasoning: false,
+  levels: [],
+  vision: false,
+  cost: { input: "", output: "", cacheRead: "", cacheWrite: "" },
+};
+
+/** An override of a catalog model's limits; empty fields keep the catalog's. Undefined when nothing is overridden. */
+export function overrideSetting(
+  provider: string,
+  modelId: string,
+  contextWindowText: string,
+  maxTokensText: string,
+): Checked<Extract<ModelSetting, { kind: "override" }> | undefined> {
+  const contextWindow = tokenCount("Context window", contextWindowText, { optional: true });
+  if (!contextWindow.ok) return contextWindow;
+  const maxTokens = tokenCount("Max output tokens", maxTokensText, { optional: true });
+  if (!maxTokens.ok) return maxTokens;
+  if (contextWindow.value === undefined && maxTokens.value === undefined) {
+    return { ok: true, value: undefined };
+  }
+  return {
+    ok: true,
+    value: {
+      kind: "override",
+      provider,
+      modelId,
+      ...(contextWindow.value === undefined ? {} : { contextWindow: contextWindow.value }),
+      ...(maxTokens.value === undefined ? {} : { maxTokens: maxTokens.value }),
+    },
+  };
+}
+
+export interface CompactionForm {
+  readonly enabled: boolean;
+  readonly reserveTokens: string;
+  readonly keepRecentTokens: string;
+  readonly backgroundTokens: string;
+}
+
+export const compactionForm = (policy: CompactionPolicy): CompactionForm => ({
+  enabled: policy.enabled,
+  reserveTokens: String(policy.reserveTokens),
+  keepRecentTokens: String(policy.keepRecentTokens),
+  backgroundTokens: String(policy.backgroundTokens),
+});
+
+/** The compaction fields as a policy, checked against the context window when one is known. */
+export function compactionPolicy(
+  form: CompactionForm,
+  contextWindow: number | undefined,
+): Checked<CompactionPolicy> {
+  const reserve = tokenCount("Reserve tokens", form.reserveTokens);
+  if (!reserve.ok) return reserve;
+  const keep = tokenCount("Keep-recent tokens", form.keepRecentTokens);
+  if (!keep.ok) return keep;
+  const background = tokenCount("Background threshold", form.backgroundTokens, { min: 0 });
+  if (!background.ok) return background;
+  if (contextWindow !== undefined && reserve.value! >= contextWindow) {
+    return { ok: false, reason: "Reserve tokens must be less than the model's context window" };
+  }
+  return {
+    ok: true,
+    value: {
+      enabled: form.enabled,
+      reserveTokens: reserve.value!,
+      keepRecentTokens: keep.value!,
+      backgroundTokens: background.value!,
+    },
+  };
+}
+
+/** `200,000`, or `200K` when short. */
+export const tokens = (count: number): string => count.toLocaleString("en-US");

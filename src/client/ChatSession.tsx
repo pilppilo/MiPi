@@ -16,6 +16,7 @@ import {
   MAX_PROMPT_CHARACTERS,
   type ConversationSummary,
   mainConversationId,
+  type CompactionPolicy,
   type Options,
   ROOT_CONVERSATION_ID,
   type UsageReadout,
@@ -39,6 +40,23 @@ import {
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
+import {
+  CompactionFields,
+  EffortPicker,
+  ModelPicker,
+  readVaultLock,
+  useResetOn,
+} from "./SettingsModelsSection.tsx";
+import {
+  clampEffort,
+  compactionForm,
+  compactionPolicy,
+  findModel,
+  modelKey,
+  modelOptions,
+  parseModelKey,
+} from "./models-settings.ts";
+import type { ConversationChange, MutationResult } from "./session/session-client.ts";
 import { askMiPi } from "./diagnostics.ts";
 import { DRAWER_CLOSED, drawerReducer } from "./drawer.ts";
 import {
@@ -241,6 +259,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const hasApprovals = session.capabilities.has("approvals");
   const hasActivity = session.capabilities.has("activity");
   const hasDiagnostics = session.capabilities.has("diagnostics");
+  const hasModels = session.capabilities.has("models.configure");
+  const hasVault = session.capabilities.has("vault");
   const activityGraph = hasActivity ? session.activity : undefined;
   const usage = hasUsage ? session.usage : undefined;
   const listed = listedBots(session.conversations);
@@ -888,6 +908,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                         profile={activeSummary?.profile}
                         fixedProfile={activeSummary?.kind === "main"}
                         options={session.options}
+                        configurable={hasModels}
                         disabled={!isConnected || readOnly}
                         onConfigure={(change) =>
                           session.configureConversation(activeConversation.id, change)
@@ -1308,6 +1329,21 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                   }
                 : undefined
             }
+            models={
+              hasModels
+                ? {
+                    options: modelOptions(session.options),
+                    actions: {
+                      updateSettings: session.updateSettings,
+                      saveProvider: session.saveProvider,
+                      deleteProvider: session.deleteProvider,
+                      saveModel: session.saveModel,
+                      deleteModel: session.deleteModel,
+                    },
+                    ...(hasVault ? { readLock: readVaultLock } : {}),
+                  }
+                : undefined
+            }
           />
         ) : null}
       </div>
@@ -1493,7 +1529,7 @@ function NewBotForm({
                 onChange={() => setProfile(id)}
               />
               <span className="toolkit-choice-text">
-                <strong>{profileName(id)}</strong>
+                <strong>{profileName(id, options)}</strong>
                 {summary === undefined ? null : <span>{summary}</span>}
               </span>
             </label>
@@ -1513,6 +1549,7 @@ function ConversationDetails({
   conversation,
   profile,
   options,
+  configurable,
   disabled,
   onConfigure,
   fixedProfile,
@@ -1522,8 +1559,10 @@ function ConversationDetails({
   /** MiPi always runs on `main`, which no picker offers: shown as text, not a select that falls back to another. */
   readonly fixedProfile: boolean;
   readonly options: Options | undefined;
+  /** The agent has `models.configure`: effort and context can be set per bot (COD-273). */
+  readonly configurable: boolean;
   readonly disabled: boolean;
-  readonly onConfigure: (change: { readonly model?: string; readonly profile?: string }) => void;
+  readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
 }) {
   const agent = conversation.agent;
   const totals = usageTotals(conversation.usage);
@@ -1538,6 +1577,11 @@ function ConversationDetails({
     agent?.tools === undefined ? undefined : Array.isArray(agent.tools) ? agent.tools : undefined;
   const removed =
     agent?.tools !== undefined && !Array.isArray(agent.tools) ? agent.tools.remove : undefined;
+  // A current agent's models carry their provider: the picker groups by it and the bot can set its effort.
+  const providerAware = modelOptions(options);
+  const ref = agent?.model ?? providerAware?.defaultModel;
+  const model = providerAware === undefined ? undefined : findModel(providerAware, ref);
+  const effort = agent?.thinkingLevel ?? providerAware?.defaultThinkingLevel ?? "off";
 
   return (
     <section className="runtime-information" aria-label="Bot settings">
@@ -1553,6 +1597,32 @@ function ConversationDetails({
                 )}
               </span>
             </>
+          ) : providerAware !== undefined && ref !== undefined ? (
+            <>
+              <label className="detail-label" htmlFor="model-picker">
+                Model
+              </label>
+              <ModelPicker
+                id="model-picker"
+                options={providerAware}
+                value={modelKey(ref)}
+                disabled={disabled}
+                onChange={(key) => {
+                  const next = parseModelKey(key);
+                  if (next === undefined) return;
+                  // With effort settings, the effort goes with it, clamped to what the new model takes. An agent without
+                  // them (no `models.configure`) is sent the model alone.
+                  void onConfigure(
+                    configurable
+                      ? {
+                          model: next,
+                          thinkingLevel: clampEffort(findModel(providerAware, next), effort),
+                        }
+                      : { model: next },
+                  );
+                }}
+              />
+            </>
           ) : (
             <>
               <label className="detail-label" htmlFor="model-picker">
@@ -1562,7 +1632,7 @@ function ConversationDetails({
                 id="model-picker"
                 value={modelId}
                 disabled={disabled}
-                onChange={(event) => onConfigure({ model: event.currentTarget.value })}
+                onChange={(event) => void onConfigure({ model: event.currentTarget.value })}
               >
                 {modelId === undefined || options.models.some(({ id }) => id === modelId) ? null : (
                   <option value={modelId}>{modelName(modelId, options)}</option>
@@ -1576,6 +1646,20 @@ function ConversationDetails({
             </>
           )}
         </div>
+        {configurable && providerAware !== undefined ? (
+          <div className="detail-row">
+            <label className="detail-label" htmlFor="effort-picker">
+              Thinking
+            </label>
+            <EffortPicker
+              id="effort-picker"
+              model={model}
+              value={effort}
+              disabled={disabled}
+              onChange={(thinkingLevel) => void onConfigure({ thinkingLevel })}
+            />
+          </div>
+        ) : null}
         <div className="detail-row">
           <label className="detail-label" htmlFor="profile-picker">
             Toolkit
@@ -1586,7 +1670,7 @@ function ConversationDetails({
               className="detail-value"
               title="MiPi always has its own toolkit"
             >
-              {profileName(shownProfile)}
+              {profileName(shownProfile, options)}
             </output>
           ) : (
             <select
@@ -1598,11 +1682,11 @@ function ConversationDetails({
               {/* A profile no picker offers (the relay's old `pidu`) is shown as it is, never as another. */}
               {options === undefined ||
               options.profiles.some(({ id }) => id === shownProfile) ? null : (
-                <option value={shownProfile}>{profileName(shownProfile)}</option>
+                <option value={shownProfile}>{profileName(shownProfile, options)}</option>
               )}
               {(options?.profiles ?? [{ id: shownProfile, name: "" }]).map((choice) => (
                 <option key={choice.id} value={choice.id} title={choice.name}>
-                  {profileName(choice.id)}
+                  {profileName(choice.id, options)}
                 </option>
               ))}
             </select>
@@ -1611,21 +1695,34 @@ function ConversationDetails({
         {summary === undefined ? null : <p className="detail-note">{summary}</p>}
       </div>
 
+      {configurable && providerAware !== undefined ? (
+        <BotContextOptions
+          // Another bot starts over; this bot's own changes refill the form in place (`useResetOn`).
+          key={conversation.id}
+          own={agent?.compaction}
+          defaults={providerAware.compaction}
+          contextWindow={model?.contextWindow}
+          disabled={disabled}
+          onConfigure={onConfigure}
+          onReset={() => void onConfigure({ model: null, thinkingLevel: null })}
+        />
+      ) : null}
+
       <div className="detail-tools">
         <h3 className="section-label">It can use</h3>
         {tools === undefined ? (
           <p className="detail-note">
             {removed === undefined
               ? "The usual tools"
-              : `The usual tools, except ${removed.map(toolName).join(", ")}`}
+              : `The usual tools, except ${removed.map((id) => toolName(id, options)).join(", ")}`}
           </p>
         ) : tools.length === 0 ? (
           <p className="detail-note">Nothing but chat</p>
         ) : (
           <ul className="tool-chips">
             {tools.map((id) => (
-              <li key={id} title={toolSummary(id) ?? id}>
-                {toolName(id)}
+              <li key={id} title={toolSummary(id, options) ?? id}>
+                {toolName(id, options)}
               </li>
             ))}
           </ul>
@@ -1634,10 +1731,141 @@ function ConversationDetails({
 
       <p className="detail-stats">
         {totals.tokens.toLocaleString()} tokens · {formatCached(totals)} cached ·{" "}
-        {formatCost(totals.cost)} · Thinking: {thinkingName(agent?.thinkingLevel ?? "off")}
+        {formatCost(totals.cost)}
+        {configurable && providerAware !== undefined
+          ? null
+          : ` · Thinking: ${thinkingName(agent?.thinkingLevel ?? "off")}`}
       </p>
     </section>
   );
+}
+
+/**
+ * A bot's own compaction (COD-273), under Context options: the agent's defaults until it sets its own. Saving sends
+ * the whole policy; going back to the defaults clears it.
+ */
+function BotContextOptions({
+  own,
+  defaults,
+  contextWindow,
+  disabled,
+  onConfigure,
+  onReset,
+}: {
+  readonly own: Readonly<Partial<CompactionPolicy>> | undefined;
+  readonly defaults: CompactionPolicy;
+  readonly contextWindow: number | undefined;
+  readonly disabled: boolean;
+  readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
+  readonly onReset: () => void;
+}) {
+  const fields = ownCompaction(own);
+  const hasOwn = Object.keys(fields).length > 0;
+  const [custom, setCustom] = useState(hasOwn);
+  const [form, setForm] = useState(() => compactionForm({ ...defaults, ...fields }));
+  const [error, setError] = useState<string | undefined>();
+  const [notice, setNotice] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  // The bot's own values or the agent's defaults changed (here or in another tab): the form follows, staying open.
+  useResetOn(JSON.stringify([fields, defaults]), () => {
+    setForm(compactionForm({ ...defaults, ...fields }));
+    setCustom(hasOwn);
+  });
+  const send = async (change: ConversationChange, done: string) => {
+    setBusy(true);
+    setError(undefined);
+    setNotice(undefined);
+    const result = await onConfigure(change);
+    setBusy(false);
+    if (result !== undefined && !result.ok) setError(result.message);
+    else setNotice(done);
+  };
+  return (
+    <details className="bot-context">
+      <summary className="section-label">Context options</summary>
+      <fieldset className="vault-fields bot-context-fields" disabled={disabled || busy}>
+        <label className="vault-check">
+          <input
+            type="radio"
+            name="bot-context"
+            checked={!custom}
+            onChange={() => {
+              setCustom(false);
+              if (hasOwn) void send({ compaction: null }, "Back to the agent's defaults.");
+            }}
+          />
+          Use the agent's defaults
+        </label>
+        <label className="vault-check">
+          <input
+            type="radio"
+            name="bot-context"
+            checked={custom}
+            onChange={() => {
+              // Starting its own from what it runs on now: the agent's current defaults.
+              if (!hasOwn) setForm(compactionForm(defaults));
+              setCustom(true);
+            }}
+          />
+          Its own
+        </label>
+        {custom ? (
+          <form
+            className="vault-fields"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const policy = compactionPolicy(form, contextWindow);
+              if (!policy.ok) {
+                setError(policy.reason);
+                return;
+              }
+              void send({ compaction: policy.value }, "Saved.");
+            }}
+          >
+            <CompactionFields
+              idPrefix="bot-compaction"
+              form={form}
+              onChange={setForm}
+              contextWindow={contextWindow}
+            />
+            <div className="vault-actions">
+              <button type="submit">Save context options</button>
+            </div>
+          </form>
+        ) : null}
+        {error === undefined ? (
+          notice === undefined ? null : (
+            <p className="vault-muted" role="status">
+              {notice}
+            </p>
+          )
+        ) : (
+          <p className="vault-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="vault-actions">
+          <button type="button" className="text-button" onClick={onReset}>
+            Use the agent's model and effort
+          </button>
+        </div>
+      </fieldset>
+    </details>
+  );
+}
+
+/** The compaction fields a bot set itself, without its per-model overrides. */
+function ownCompaction(
+  own: Readonly<Partial<CompactionPolicy>> | undefined,
+): Partial<CompactionPolicy> {
+  if (own === undefined) return {};
+  const { enabled, reserveTokens, keepRecentTokens, backgroundTokens } = own;
+  return {
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(reserveTokens === undefined ? {} : { reserveTokens }),
+    ...(keepRecentTokens === undefined ? {} : { keepRecentTokens }),
+    ...(backgroundTokens === undefined ? {} : { backgroundTokens }),
+  };
 }
 
 interface UsageTotals {

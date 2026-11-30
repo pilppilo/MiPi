@@ -2870,3 +2870,114 @@ ul.diagnostics {
     min-block-size: var(--touch);
   }
 }
+
+/* ── Settings → Models & Providers (COD-273) ─────────────────────────────────────────────────────────── */
+
+.models-card h4 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.models-card h5 {
+  margin: 0;
+  font-size: 0.9375rem;
+}
+
+/* One column on a phone, side by side once there's room; fields line up when a label wraps. */
+.models-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: end;
+}
+
+/* Wide: a long section name (Models & Providers) wraps in the section column instead of being cut off. */
+@media (width >= 44rem) {
+  .settings-sections button {
+    white-space: normal;
+  }
+}
+
+.models-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.models-providers,
+.models-list {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.models-provider,
+.models-entry {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding-block-end: 0.75rem;
+  border-block-end: 1px solid var(--line);
+}
+
+.models-provider:last-child,
+.models-entry:last-child {
+  padding-block-end: 0;
+  border-block-end: 0;
+}
+
+.models-provider-head,
+.models-entry-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  min-inline-size: 0;
+}
+
+.models-provider-url {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.models-key,
+.models-add,
+.models-group {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.models-add {
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.models-settings .vault-card label:not(.vault-check) select {
+  max-inline-size: 100%;
+}
+
+/* A bot's own context options, under its details. */
+.bot-context summary {
+  cursor: pointer;
+}
+
+.bot-context-fields {
+  margin-block-start: 0.5rem;
+}
+
+.bot-context label:not(.vault-check) {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.bot-context input:not([type="checkbox"], [type="radio"]) {
+  display: block;
+  inline-size: 100%;
+  min-block-size: 2.5rem;
+  margin-block-start: 0.25rem;
+}
