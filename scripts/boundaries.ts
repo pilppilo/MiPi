@@ -179,3 +179,31 @@ export function standaloneProblems(
   }
   return problems;
 }
+
+/** Folders whose code runs in the Worker or the Durable Object (`src/lib/` too), where `fetch` refuses `redirect: "error"` (MIPI-92). */
+export const WORKER_SOURCE_DIRS = [
+  "src/agent/",
+  "src/doors/",
+  "src/extensions/",
+  "src/lib/",
+  "src/worker/",
+];
+
+/**
+ * Worker-side files that ask fetch for `redirect: "error"`: Cloudflare Workers reject it at runtime, so a keyed request
+ * must use `fetchNoRedirect` (`src/lib/fetch-no-redirect.ts`). `src/client/` runs in the browser, where it is valid.
+ */
+export function redirectErrorProblems(files: readonly SourceFile[]): BoundaryProblem[] {
+  const problems: BoundaryProblem[] = [];
+  for (const file of files) {
+    if (!WORKER_SOURCE_DIRS.some((dir) => file.path.startsWith(dir))) continue;
+    if (/redirect\s*:\s*["'`]error["'`]/.test(withoutComments(file.text))) {
+      problems.push({
+        file: file.path,
+        specifier: 'redirect: "error"',
+        reason: "Workers refuse it; use fetchNoRedirect from src/lib/fetch-no-redirect.ts",
+      });
+    }
+  }
+  return problems;
+}

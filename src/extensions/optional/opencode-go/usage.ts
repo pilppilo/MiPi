@@ -5,6 +5,7 @@
 import type { ProviderUsage, UsageWindow } from "../../../protocol.ts";
 import type { UsageSource } from "../../../agent/providers.ts";
 import { MODEL_PROVIDER, type ReadEnv } from "../../../agent/pi/models.ts";
+import { fetchNoRedirect, RedirectRefused } from "../../../lib/fetch-no-redirect.ts";
 
 const READ_TIMEOUT_MS = 5_000;
 
@@ -74,16 +75,25 @@ export function goUsageSource(readEnv: ReadEnv): UsageSource {
       const vaultKey = providerKey?.trim();
       const key = usageKey ?? (vaultKey === "" ? undefined : vaultKey) ?? bindingKey;
       if (key === undefined) return undefined;
-      const response = await fetcher(GO_USAGE_URL, {
-        headers: {
-          Authorization: `Bearer ${key}`,
-          Accept: "application/json",
-          ...(org === undefined ? {} : { "x-opencode-org-id": org }),
-        },
-        signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-        // The key goes to this host only, as the model list and the connection test send theirs.
-        redirect: "error",
-      });
+      // The key goes to this host only, as the model list and the connection test send theirs.
+      let response: Response;
+      try {
+        response = await fetchNoRedirect(
+          GO_USAGE_URL,
+          {
+            headers: {
+              Authorization: `Bearer ${key}`,
+              Accept: "application/json",
+              ...(org === undefined ? {} : { "x-opencode-org-id": org }),
+            },
+            signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+          },
+          fetcher,
+        );
+      } catch (error) {
+        if (error instanceof RedirectRefused) return unavailable("it answered with a redirect");
+        throw error;
+      }
       if (!response.ok) {
         // Unread, so the connection is let go.
         await response.body?.cancel().catch(() => undefined);

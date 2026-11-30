@@ -13,6 +13,8 @@
 import type { ProviderUsage } from "../protocol.ts";
 import type { Api, Model, ReadEnv, ReadProviderKey } from "./pi/models.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
+import { RedirectRefused } from "../lib/fetch-no-redirect.ts";
+import type { VaultResult } from "../lib/vault.ts";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -270,5 +272,47 @@ export class ProviderUsageCache {
     });
     this.#reading.set(source.provider, read);
     return read;
+  }
+}
+
+/** What a connection test came to: the status it read (or why it read none), or what it threw. */
+export type ProviderTestOutcome =
+  | { readonly kind: "answered"; readonly status: number | "missing-credential" | undefined }
+  | { readonly kind: "threw"; readonly error: unknown };
+
+/**
+ * The owner's answer for a connection test. A 2xx passes; anything else says why in MiPi's own words, never the
+ * provider's (a thrown error can quote a URL or a key). A refused redirect is named (MIPI-92).
+ */
+export function providerTestResult(outcome: ProviderTestOutcome): VaultResult<{ status: number }> {
+  switch (outcome.kind) {
+    case "threw":
+      return {
+        ok: false,
+        kind: "unavailable",
+        reason:
+          outcome.error instanceof RedirectRefused
+            ? "The provider answered with a redirect"
+            : "Could not reach the provider",
+      };
+    case "answered": {
+      const { status } = outcome;
+      if (status === "missing-credential")
+        return { ok: false, kind: "invalid", reason: "The provider has no usable credential" };
+      if (status !== undefined && status >= 200 && status < 300)
+        return { ok: true, data: { status } };
+      return {
+        ok: false,
+        kind: "unavailable",
+        reason:
+          status === undefined
+            ? "The provider has no model-list endpoint"
+            : `The provider answered HTTP ${status}`,
+      };
+    }
+    default: {
+      const _: never = outcome;
+      return _;
+    }
   }
 }

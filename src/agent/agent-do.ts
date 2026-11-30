@@ -164,6 +164,7 @@ import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/chan
 import { botApiSender } from "../doors/telegram/bot-api.ts";
 import { RelayRuntime, type RelayResult } from "../doors/relay/relay.ts";
 import { webRequest } from "../doors/web/index.ts";
+import { providerTestResult, type ProviderTestOutcome } from "./providers.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -751,27 +752,20 @@ export class MipiAgent extends DurableObject<Env> {
     const custom = this.#providerConfig.providers.find(
       (setting) => setting.kind === "custom" && setting.id === id,
     );
+    let outcome: ProviderTestOutcome;
     try {
-      const status = await testProviderConnection(
-        this.#models,
-        id,
-        custom?.kind === "custom" ? custom : undefined,
-      );
-      if (status === "missing-credential")
-        return { ok: false, kind: "invalid", reason: "The provider has no usable credential" };
-      if (status !== undefined && status >= 200 && status < 300)
-        return { ok: true, data: { status } };
-      return {
-        ok: false,
-        kind: "unavailable",
-        reason:
-          status === undefined
-            ? "The provider has no model-list endpoint"
-            : `The provider answered HTTP ${status}`,
+      outcome = {
+        kind: "answered",
+        status: await testProviderConnection(
+          this.#models,
+          id,
+          custom?.kind === "custom" ? custom : undefined,
+        ),
       };
-    } catch {
-      return { ok: false, kind: "unavailable", reason: "Could not reach the provider" };
+    } catch (error) {
+      outcome = { kind: "threw", error };
     }
+    return providerTestResult(outcome);
   }
 
   vaultListBotSecrets(): Promise<VaultResult<VaultList>> {

@@ -41,6 +41,8 @@ import {
 } from "../src/protocol.ts";
 import { goModelListSource } from "../src/extensions/optional/opencode-go/models.ts";
 import { goUsageSource } from "../src/extensions/optional/opencode-go/usage.ts";
+import { RedirectRefused } from "../src/lib/fetch-no-redirect.ts";
+import { providerTestResult } from "../src/agent/providers.ts";
 
 const gateway: Extract<ProviderSetting, { kind: "custom" }> = {
   kind: "custom",
@@ -390,11 +392,21 @@ describe("provider settings: hot reload into the model registry", () => {
       async (url, init) => {
         expect(String(url)).toBe("https://opencode.ai/inference/go/v1/models");
         expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${value}`);
-        expect(init?.redirect).toBe("error");
+        // Workers refuse "error" (MIPI-92); a redirect is refused by hand.
+        expect(init?.redirect).toBe("manual");
         return new Response(value, { status: 401, headers: { "X-Provider-Error": value } });
       },
     );
     expect(status).toBe(401);
+    await expect(
+      testProviderConnection(
+        models,
+        MODEL_PROVIDER,
+        undefined,
+        async () =>
+          new Response(null, { status: 302, headers: { Location: "https://evil.example/" } }),
+      ),
+    ).rejects.toThrow(RedirectRefused);
     key = undefined;
     expect(await models.getAuth(MODEL_PROVIDER)).toMatchObject({
       auth: { apiKey: "binding-credential" },
@@ -745,5 +757,35 @@ describe("provider settings: stored form", () => {
     const parsed = parseProviderSetting(storedForm(config).providers[0]);
     expect(parsed).toEqual(gateway);
     expect(parseModelSetting(storedForm(config).models[0])).toEqual(gatewayModel);
+  });
+});
+
+describe("provider settings: what a connection test tells the owner", () => {
+  it("passes a 2xx, names a refused redirect, and words every failure itself", () => {
+    expect(providerTestResult({ kind: "answered", status: 200 })).toEqual({
+      ok: true,
+      data: { status: 200 },
+    });
+    expect(providerTestResult({ kind: "answered", status: 401 })).toEqual({
+      ok: false,
+      kind: "unavailable",
+      reason: "The provider answered HTTP 401",
+    });
+    expect(providerTestResult({ kind: "answered", status: undefined })).toMatchObject({
+      reason: "The provider has no model-list endpoint",
+    });
+    expect(providerTestResult({ kind: "answered", status: "missing-credential" })).toEqual({
+      ok: false,
+      kind: "invalid",
+      reason: "The provider has no usable credential",
+    });
+    expect(providerTestResult({ kind: "threw", error: new RedirectRefused(302) })).toEqual({
+      ok: false,
+      kind: "unavailable",
+      reason: "The provider answered with a redirect",
+    });
+    expect(
+      providerTestResult({ kind: "threw", error: new Error("https://x.example/?key=secret") }),
+    ).toEqual({ ok: false, kind: "unavailable", reason: "Could not reach the provider" });
   });
 });

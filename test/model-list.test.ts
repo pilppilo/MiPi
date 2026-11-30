@@ -26,17 +26,31 @@ describe("model list", () => {
   });
 
   it("reads the live list with the key, and fails clearly on a bad answer", async () => {
-    const calls: Array<{ url: string; auth: string | null }> = [];
+    const calls: Array<{ url: string; auth: string | null; redirect?: string }> = [];
     const ids = await fetchLiveGoModelIds("key-1", async (url, init) => {
-      calls.push({ url, auth: new Headers(init?.headers).get("Authorization") });
+      calls.push({
+        url,
+        auth: new Headers(init?.headers).get("Authorization"),
+        redirect: init?.redirect,
+      });
       return Response.json({ data: [{ id: "a" }, { id: "b" }, { nope: 1 }] });
     });
     expect(ids).toEqual(["a", "b"]);
-    expect(calls).toEqual([{ url: GO_MODELS_URL, auth: "Bearer key-1" }]);
-
+    expect(calls).toEqual([{ url: GO_MODELS_URL, auth: "Bearer key-1", redirect: "manual" }]);
     await expect(
-      fetchLiveGoModelIds("k", async () => new Response("", { status: 401 })),
+      fetchLiveGoModelIds("k", async () => new Response(null, { status: 301 })),
+    ).rejects.toThrow("redirect");
+
+    let cancelled = false;
+    const unread = new ReadableStream({
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    await expect(
+      fetchLiveGoModelIds("k", async () => new Response(unread, { status: 401 })),
     ).rejects.toThrow("answered 401");
+    expect(cancelled).toBe(true);
     await expect(fetchLiveGoModelIds("k", async () => Response.json({}))).rejects.toThrow(
       "unexpected shape",
     );
