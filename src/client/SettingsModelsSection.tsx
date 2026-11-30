@@ -586,13 +586,25 @@ function ProviderEntry({
   const needsKeyToTurnOn =
     !row.enabled && row.kind === "builtin" && !locked && row.authSource === "none";
   const custom = row.setting?.kind === "custom" ? row.setting : undefined;
+  const builtinSetting = row.setting?.kind === "builtin" ? row.setting : undefined;
 
   const toggle = () =>
     run(
       () =>
         actions.saveProvider(
           custom === undefined
-            ? { kind: "builtin", id: row.id, enabled: !row.enabled }
+            ? // Turning off and on keeps the chosen models and endpoint override, so the key stays with them too.
+              {
+                ...(builtinSetting?.chosenModels === undefined
+                  ? {}
+                  : { chosenModels: builtinSetting.chosenModels }),
+                ...(builtinSetting?.baseUrl === undefined
+                  ? {}
+                  : { baseUrl: builtinSetting.baseUrl }),
+                kind: "builtin",
+                id: row.id,
+                enabled: !row.enabled,
+              }
             : { ...custom, enabled: !row.enabled },
         ),
       row.enabled ? "Turned off." : "Turned on.",
@@ -693,8 +705,8 @@ function ProviderEntry({
               {editing ? "Close" : "Edit"}
             </button>
           )}
-          {/* Remove provider for one the owner added (custom, or a built-in one off by default), which also takes its
-              Vault key; Reset only for a default-on provider (OpenCode Go), which stays on with its key. */}
+          {/* Remove provider takes its Vault key too. Reset only with an older agent (before MIPI-93), for a default-on
+              provider (OpenCode Go), which stays on with its key. */}
           {row.setting === undefined ? null : (
             <button
               type="button"

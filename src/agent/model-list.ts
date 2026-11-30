@@ -22,6 +22,15 @@ import type { ModelRef } from "./pi/shared.ts";
 
 const CACHE_MS = 10 * 60_000;
 
+/**
+ * Told of each live list read (MIPI-93), for the provider's connection status: `reason` is MiPi's own words. A read
+ * served from the cache isn't reported. A provider with no key shows as `no_key` whatever its read said.
+ */
+export type LiveReadReport = (
+  provider: string,
+  outcome: { readonly ok: true } | { readonly ok: false; readonly reason: string },
+) => void;
+
 /** The catalog narrowed to the models the provider serves right now, in catalog order. */
 export function pickableModels(source: ModelListSource, live: Iterable<string>): Model<Api>[] {
   const served = new Set(live);
@@ -31,6 +40,8 @@ export function pickableModels(source: ModelListSource, live: Iterable<string>):
 interface Listing {
   readonly models: readonly Model<Api>[];
   readonly failed: readonly { readonly provider: string; readonly error: unknown }[];
+  /** pi-ai providers left out for having no key (MIPI-93). */
+  readonly unkeyed: ReadonlySet<string>;
 }
 
 /**
@@ -44,6 +55,13 @@ export interface ConfiguredModels {
   isCustom(provider: string, id: string): boolean;
   /** Providers on because of a setting, in settings order. */
   configured(): readonly Choice[];
+  /**
+   * Whether the provider has a key to call with (MIPI-93). A pi-ai provider without one lists nothing: its catalog
+   * would fill the pickers with models that can't answer. Absent: every provider counts as keyed.
+   */
+  credentialed?(provider: string): Promise<boolean>;
+  /** The owner's endpoint override for a built-in provider (MIPI-93). Absent: none. */
+  endpoint?(provider: string): string | undefined;
 }
 
 const modelChoice = (model: Model<Api>, custom: boolean): ModelChoice => ({
@@ -73,6 +91,7 @@ export class ModelList {
   readonly #diag: DiagSink;
   readonly #configured: ConfiguredModels | undefined;
   readonly #readKey: ReadProviderKey | undefined;
+  readonly #onRead: LiveReadReport | undefined;
 
   constructor(
     sources: readonly ModelListSource[],
@@ -80,12 +99,14 @@ export class ModelList {
     diag: DiagSink = NOOP_DIAG,
     configured?: ConfiguredModels,
     readKey?: ReadProviderKey,
+    onRead?: LiveReadReport,
   ) {
     this.#sources = sources;
     this.#fetcher = fetcher;
     this.#diag = diag;
     this.#configured = configured;
     this.#readKey = readKey;
+    this.#onRead = onRead;
   }
 
   invalidate(provider: string): void {
@@ -100,11 +121,16 @@ export class ModelList {
     let live: string[];
     const key = await this.#readKey?.(source.provider);
     try {
-      live = await source.liveIds(this.#fetcher, key);
+      live = await source.liveIds(
+        this.#fetcher,
+        key,
+        this.#configured?.endpoint?.(source.provider),
+      );
     } catch (failure) {
       // A failure from a keyed request can contain upstream response data.
       const error =
         key === undefined ? failure : new Error(`${source.label}'s model list could not be read`);
+      this.#onRead?.(source.provider, { ok: false, reason: "Its model list could not be read" });
       this.#diag.emit({
         level: "warn",
         source: "provider",
@@ -116,6 +142,7 @@ export class ModelList {
       throw error;
     }
     const ids = new Set(live);
+    this.#onRead?.(source.provider, { ok: true });
     if (this.#generations.get(source.provider) === generation)
       this.#live.set(source.provider, { at: now, ids });
     return ids;
@@ -130,9 +157,22 @@ export class ModelList {
     const configured = this.#configured;
     const sourced = new Set(this.#sources.map(({ provider }) => provider));
     const failed: { readonly provider: string; readonly error: unknown }[] = [];
+    const unkeyed = new Set<string>();
+    if (configured?.credentialed !== undefined) {
+      const ids = [
+        ...this.#sources.map(({ provider }) => provider),
+        ...configured.configured().map(({ id }) => id),
+      ].filter((id) => only === undefined || id === only);
+      await Promise.all(
+        [...new Set(ids)].map(async (id) => {
+          if (!(await configured.credentialed!(id))) unkeyed.add(id);
+        }),
+      );
+    }
     const perSource = await Promise.all(
       this.#sources.map(async (source): Promise<readonly Model<Api>[]> => {
         if (only !== undefined && source.provider !== only) return [];
+        if (unkeyed.has(source.provider)) return [];
         const registered = configured?.models(source.provider);
         // Turned off by a setting: nothing to list, and no reason to ask the provider.
         if (configured !== undefined && registered === undefined) return [];
@@ -151,9 +191,11 @@ export class ModelList {
       }),
     );
     const extra = (configured?.configured() ?? []).flatMap(({ id }) =>
-      sourced.has(id) || (only !== undefined && id !== only) ? [] : (configured?.models(id) ?? []),
+      sourced.has(id) || unkeyed.has(id) || (only !== undefined && id !== only)
+        ? []
+        : (configured?.models(id) ?? []),
     );
-    return { models: [...perSource.flat(), ...extra], failed };
+    return { models: [...perSource.flat(), ...extra], failed, unkeyed };
   }
 
   /**
@@ -196,7 +238,7 @@ export class ModelList {
     }
     const id = typeof selection === "string" ? selection : selection.modelId;
     const provider = typeof selection === "string" ? undefined : selection.provider;
-    const { models: listed, failed } = await this.#listed(Date.now(), provider);
+    const { models: listed, failed, unkeyed } = await this.#listed(Date.now(), provider);
     const found = listed.find(
       (model) => model.id === id && (provider === undefined || model.provider === provider),
     );
@@ -206,6 +248,11 @@ export class ModelList {
         (failure) => provider === undefined || failure.provider === provider,
       );
       if (unread !== undefined) throw unread.error;
+      if (provider !== undefined && unkeyed.has(provider)) {
+        throw new Error(
+          `${provider} has no usable API key: save its key in Settings, or unlock the Vault`,
+        );
+      }
       const available = listed.filter(
         (model) => provider === undefined || model.provider === provider,
       );

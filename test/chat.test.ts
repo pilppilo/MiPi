@@ -794,8 +794,17 @@ describe("chat application", () => {
           authSource: "env",
           baseUrl: expect.stringMatching(/^https:\/\//),
           defaultOn: true,
+          // The live list was read with the binding's key (MIPI-93).
+          connection: { state: "connected", checkedAt: expect.any(Number) },
         },
-        { id: "gateway", name: "My gateway", authSource: "none", baseUrl: gateway.baseUrl },
+        {
+          id: "gateway",
+          name: "My gateway",
+          authSource: "none",
+          baseUrl: gateway.baseUrl,
+          // A custom endpoint may need no key: not "no_key", just not checked yet.
+          connection: { state: "unchecked" },
+        },
       ]);
       expect(options.builtinProviders).toEqual(
         expect.arrayContaining([
@@ -804,6 +813,7 @@ describe("chat application", () => {
             name: expect.any(String),
             authSource: "none",
             baseUrl: expect.stringMatching(/^https:\/\//),
+            connection: { state: "no_key" },
           }),
         ]),
       );
@@ -849,7 +859,13 @@ describe("chat application", () => {
         await first.run({ type: "provider.save", provider: { ...gateway, enabled: false } })
       ).options as ModelOptions;
       expect(disabled.disabledCustomProviders).toEqual([
-        { id: "gateway", name: gateway.name, authSource: "vault", baseUrl: gateway.baseUrl },
+        {
+          id: "gateway",
+          name: gateway.name,
+          authSource: "vault",
+          baseUrl: gateway.baseUrl,
+          connection: { state: "unchecked" },
+        },
       ]);
       await first.run({ type: "provider.save", provider: gateway });
       const authOf = (options: unknown) =>
@@ -963,7 +979,7 @@ describe("chat application", () => {
       expect(anthropicGone.builtinProviders?.find(({ id }) => id === "anthropic")?.authSource).toBe(
         "none",
       );
-      // ... while resetting a default-on provider keeps its key: it stays on and still needs it.
+      // MIPI-93: OpenCode Go, on by default, can be deleted too, but not while it holds the default model ...
       await restarted.run({
         type: "provider.save",
         provider: { kind: "builtin", id: MODEL_PROVIDER, enabled: true },
@@ -971,16 +987,194 @@ describe("chat application", () => {
       expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, providerKey)).toMatchObject({
         ok: true,
       });
-      const reset = (await restarted.run({ type: "provider.delete", providerId: MODEL_PROVIDER }))
-        .options as ModelOptions;
-      expect(reset.providers.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
-        authSource: "vault",
-        defaultOn: true,
+      expect(
+        await restarted.refused({ type: "provider.delete", providerId: MODEL_PROVIDER }),
+      ).toContain("pick another default model first");
+      await restarted.run({ type: "model.save", model });
+      await restarted.run({
+        type: "settings.update",
+        defaultModel: { provider: "gateway", modelId: "big-model" },
       });
-      expect(JSON.stringify(reset)).not.toContain(providerKey);
+      // ... and once it doesn't, deleting it turns it off, takes its key, and keeps it removed ...
+      const goGone = (await restarted.run({ type: "provider.delete", providerId: MODEL_PROVIDER }))
+        .options as ModelOptions;
+      expect(goGone.providerConfig?.providers).toContainEqual({
+        kind: "builtin",
+        id: MODEL_PROVIDER,
+        enabled: false,
+        removed: true,
+        chosenModels: [],
+      });
+      expect(goGone.providers.some(({ id }) => id === MODEL_PROVIDER)).toBe(false);
+      expect(goGone.models.some(({ provider }) => provider === MODEL_PROVIDER)).toBe(false);
+      expect(goGone.builtinProviders?.find(({ id }) => id === MODEL_PROVIDER)?.authSource).not.toBe(
+        "vault",
+      );
+      expect(JSON.stringify(goGone)).not.toContain(providerKey);
+      await runInDurableObject(env.AGENT.getByName(sessionId), async (instance) => {
+        await instance.exportBegin();
+        await instance.exportEnd();
+      });
+      const again = await open("provider-settings-go-removed");
+      const afterRestart = (await again.run({ type: "options.list" })).options as ModelOptions;
+      expect(afterRestart.providers.some(({ id }) => id === MODEL_PROVIDER)).toBe(false);
+      // ... until it is added again.
+      const back = (
+        await again.run({
+          type: "provider.save",
+          provider: { kind: "builtin", id: MODEL_PROVIDER, enabled: true },
+        })
+      ).options as ModelOptions;
+      expect(back.providers.some(({ id }) => id === MODEL_PROVIDER)).toBe(true);
     } finally {
       for (const socket of sockets)
         if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drops OpenCode Go's key on its first endpoint override, and calls a keyless check invalid (PR #80 review)", async () => {
+    const sessionId = "provider-go-first-override";
+    const fetcher = globalThis.fetch;
+    const sent: { url: string; auth: string | null }[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.startsWith("https://opencode.ai/") && !url.startsWith("https://proxy.example.com/"))
+        return fetcher(input, init);
+      sent.push({ url, auth: new Headers(init?.headers).get("Authorization") });
+      return Promise.resolve(Response.json({ data: [{ id: env.MIPI_MODEL! }] }));
+    });
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "go-override"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const run = async (command: Record<string, unknown>) => {
+      const requestId = crypto.randomUUID();
+      socket.send(JSON.stringify({ ...command, requestId }));
+      const frame = await messages.nextMatching<CommandResult>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+      if (!frame.ok) throw new Error("Command failed: " + JSON.stringify(frame));
+      return frame.options as ModelOptions;
+    };
+    const vaultKey = "opencode-key-for-opencode-ai-only";
+    const gateway = {
+      kind: "custom",
+      id: "gateway",
+      name: "My gateway",
+      baseUrl: "https://llm.example.com/v1",
+      api: "openai-completions",
+      enabled: true,
+    };
+    const bigModel = {
+      kind: "custom",
+      provider: "gateway",
+      id: "big-model",
+      name: "Big Model",
+      contextWindow: 400_000,
+      maxTokens: 20_000,
+      reasoning: false,
+      input: ["text"],
+    };
+    const agent = env.AGENT.getByName(sessionId);
+    try {
+      expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, vaultKey)).toMatchObject({
+        ok: true,
+      });
+      // A fresh install: Go is on with no setting, and its Vault key is for opencode.ai.
+      const before = await run({ type: "options.list" });
+      expect(before.providerConfig?.providers ?? []).toEqual([]);
+      expect(before.providers.find(({ id }) => id === MODEL_PROVIDER)?.authSource).toBe("vault");
+      const moved = await run({
+        type: "provider.save",
+        provider: {
+          kind: "builtin",
+          id: MODEL_PROVIDER,
+          enabled: true,
+          baseUrl: "https://proxy.example.com/go",
+        },
+      });
+      // The Vault key went with the move, and the lane's binding belongs to opencode.ai: no key at all.
+      expect(moved.providers.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
+        authSource: "none",
+        connection: { state: "no_key" },
+      });
+      expect(
+        await agent.vaultDiscoverProviders({ kind: "saved", provider: MODEL_PROVIDER }),
+      ).toEqual({ ok: false, kind: "invalid", reason: "The provider has no usable credential" });
+      expect(sent.filter(({ url }) => url.startsWith("https://proxy.example.com/"))).toEqual([]);
+
+      // Deleted, then added again on a moved endpoint with a key saved first (the add form's order): the key stays.
+      await run({ type: "provider.save", provider: gateway });
+      await run({ type: "model.save", model: bigModel });
+      await run({
+        type: "settings.update",
+        defaultModel: { provider: "gateway", modelId: "big-model" },
+      });
+      const removed = await run({ type: "provider.delete", providerId: MODEL_PROVIDER });
+      expect(removed.providerConfig?.providers).toContainEqual(
+        expect.objectContaining({ id: MODEL_PROVIDER, removed: true }),
+      );
+      const proxyKey = "proxy-key-saved-before-the-add";
+      expect(await agent.vaultSaveProviderKey(MODEL_PROVIDER, proxyKey)).toMatchObject({
+        ok: true,
+      });
+      const readded = await run({
+        type: "provider.save",
+        provider: {
+          kind: "builtin",
+          id: MODEL_PROVIDER,
+          enabled: true,
+          baseUrl: "https://proxy.example.com/go",
+        },
+      });
+      expect(readded.providers.find(({ id }) => id === MODEL_PROVIDER)?.authSource).toBe("vault");
+      await agent.vaultDiscoverProviders({ kind: "saved", provider: MODEL_PROVIDER });
+      expect(sent.at(-1)).toEqual({
+        url: "https://proxy.example.com/go/v1/models",
+        auth: `Bearer ${proxyKey}`,
+      });
+      expect(JSON.stringify(sent.filter(({ url }) => url.includes("proxy")))).not.toContain(
+        vaultKey,
+      );
+      // Turned off on its moved endpoint with no Vault key: the lane's binding doesn't count there either.
+      expect(await agent.vaultDeleteProviderKey(MODEL_PROVIDER)).toMatchObject({ ok: true });
+      const off = await run({
+        type: "provider.save",
+        provider: {
+          kind: "builtin",
+          id: MODEL_PROVIDER,
+          enabled: false,
+          baseUrl: "https://proxy.example.com/go",
+        },
+      });
+      expect(off.builtinProviders?.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
+        authSource: "none",
+        connection: { state: "no_key" },
+      });
+
+      // A built-in with no credential can't be checked: a 400-kind answer, not a failed connection.
+      await run({
+        type: "provider.save",
+        provider: { kind: "builtin", id: "anthropic", enabled: false },
+      });
+      expect(await agent.vaultSaveProviderKey("anthropic", vaultKey)).toMatchObject({ ok: true });
+      await run({
+        type: "provider.save",
+        provider: { kind: "builtin", id: "anthropic", enabled: true },
+      });
+      expect(await agent.vaultDeleteProviderKey("anthropic")).toMatchObject({ ok: true });
+      expect(await agent.vaultDiscoverProviders({ kind: "saved", provider: "anthropic" })).toEqual({
+        ok: false,
+        kind: "invalid",
+        reason: "The provider has no usable credential",
+      });
+      const after = await run({ type: "options.list" });
+      expect(after.providers.find(({ id }) => id === "anthropic")?.connection).toEqual({
+        state: "no_key",
+      });
+    } finally {
+      if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test complete");
       vi.unstubAllGlobals();
     }
   });

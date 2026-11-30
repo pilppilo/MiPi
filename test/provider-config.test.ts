@@ -79,9 +79,19 @@ const context = (overrides: Partial<ConfigContext> = {}): ConfigContext => ({
   ...overrides,
 });
 
-const runtime = () => {
-  const models = createGoModels(() => undefined);
+/** Every built-in provider has a key binding unless `readEnv` says otherwise: an unkeyed one lists nothing (MIPI-93). */
+const keyed: (name: string) => string | undefined = (name) =>
+  name.endsWith("_API_KEY") ? "test-binding" : undefined;
+const runtime = (readEnv: (name: string) => string | undefined = keyed) => {
+  const models = createGoModels(readEnv);
   return { models, providers: new ProviderRuntime(models) };
+};
+/** DeepSeek turned on with every catalog model chosen. */
+const deepseekAll = {
+  kind: "builtin" as const,
+  id: "deepseek",
+  enabled: true,
+  chosenModels: catalogModels("deepseek").map(({ id }) => id),
 };
 
 /** Past the usage cache's five minutes. */
@@ -420,7 +430,16 @@ describe("provider settings: hot reload into the model registry", () => {
       providers: [{ kind: "builtin", id: "anthropic", enabled: true }],
       models: [],
     });
-    expect(models.getModels("anthropic").length).toBe(catalogModels("anthropic").length);
+    // On, but nothing chosen yet (MIPI-93): no catalog flood.
+    expect(models.getModels("anthropic")).toEqual([]);
+    const two = catalogModels("anthropic")
+      .slice(0, 2)
+      .map(({ id }) => id);
+    providers.apply({
+      providers: [{ kind: "builtin", id: "anthropic", enabled: true, chosenModels: two }],
+      models: [],
+    });
+    expect(models.getModels("anthropic").map(({ id }) => id)).toEqual(two);
     expect(providers.configured()).toEqual([
       { id: "anthropic", name: models.getProvider("anthropic")!.name },
     ]);
@@ -595,7 +614,7 @@ describe("provider settings: models by provider and id", () => {
   it("keeps every other provider in the pickers when one live list can't be read", async () => {
     const { providers } = runtime();
     providers.apply({
-      providers: [gateway, { kind: "builtin", id: "deepseek", enabled: true }],
+      providers: [gateway, deepseekAll],
       models: [gatewayModel, { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-preview" }],
     });
     const list = new ModelList(
@@ -629,10 +648,7 @@ describe("provider settings: models by provider and id", () => {
     const { providers } = runtime();
     let reads = 0;
     providers.apply({
-      providers: [
-        { kind: "builtin", id: MODEL_PROVIDER, enabled: false },
-        { kind: "builtin", id: "deepseek", enabled: true },
-      ],
+      providers: [{ kind: "builtin", id: MODEL_PROVIDER, enabled: false }, deepseekAll],
       models: [],
     });
     const list = new ModelList(
@@ -695,9 +711,11 @@ describe("provider settings: models by provider and id", () => {
   });
 
   it("keeps an unconfigured OpenCode Go quiet beside another provider: no request, no failure, no usage", async () => {
-    const { providers } = runtime();
+    const { providers } = runtime((name) =>
+      name === "DEEPSEEK_API_KEY" ? "test-binding" : undefined,
+    );
     providers.apply({
-      providers: [{ kind: "builtin", id: "deepseek", enabled: true }],
+      providers: [deepseekAll],
       models: [],
     });
     const requests: string[] = [];
@@ -721,7 +739,7 @@ describe("provider settings: models by provider and id", () => {
     expect(list.providers().map(({ id }) => id)).toEqual([MODEL_PROVIDER, "deepseek"]);
     await expect(
       list.require({ provider: MODEL_PROVIDER, modelId: DEFAULT_MODEL_ID }),
-    ).rejects.toThrow("is not available");
+    ).rejects.toThrow("opencode-go has no usable API key");
 
     const diag: unknown[] = [];
     const usage = new ProviderUsageCache(

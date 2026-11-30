@@ -49,7 +49,9 @@ export function parseGoUsage(body: unknown): UsageWindow[] {
 /**
  * OpenCode Go's reader, with `OPENCODE_USAGE_KEY` when set (a key with usage permission), otherwise the model key: the
  * Vault's first, then the `OPENCODE_API_KEY` binding, the order the model seam uses. `OPENCODE_ORG_ID`, when set,
- * names the workspace, as OpenCode's own client does. No key: nothing is read.
+ * names the workspace, as OpenCode's own client does. No key: nothing is read. The usage endpoint is always
+ * opencode.ai's, so with the owner's endpoint override (MIPI-93) the Vault key, which belongs to the override, is
+ * never sent: only the lane's own opencode.ai keys are.
  */
 export function goUsageSource(readEnv: ReadEnv): UsageSource {
   // An empty secret counts as unset, and so does `off`: the deploy writes it when the Environment has no usage key,
@@ -71,8 +73,8 @@ export function goUsageSource(readEnv: ReadEnv): UsageSource {
   return {
     provider: MODEL_PROVIDER,
     label,
-    read: async (fetcher, providerKey) => {
-      const vaultKey = providerKey?.trim();
+    read: async (fetcher, providerKey, endpoint) => {
+      const vaultKey = endpoint === undefined ? providerKey?.trim() : undefined;
       const key = usageKey ?? (vaultKey === "" ? undefined : vaultKey) ?? bindingKey;
       if (key === undefined) return undefined;
       // The key goes to this host only, as the model list and the connection test send theirs.

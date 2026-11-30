@@ -188,6 +188,24 @@ describe("provider rows", () => {
     expect(addableBuiltins(keyed).map(({ id }) => id)).toEqual(["groq"]);
   });
 
+  it("hides a removed built-in provider, even with an env key, and offers it to add again", () => {
+    const removed: ModelOptions = {
+      ...options,
+      models: options.models.filter(({ provider }) => provider !== "opencode-go"),
+      providers: options.providers.filter(({ id }) => id !== "opencode-go"),
+      providerConfig: {
+        ...options.providerConfig!,
+        providers: [
+          ...options.providerConfig!.providers,
+          { kind: "builtin", id: "opencode-go", enabled: false, removed: true },
+        ],
+      },
+    };
+    const rows = providerRows(removed);
+    expect(rows.map(({ id }) => id)).not.toContain("opencode-go");
+    expect(addableBuiltins(removed).map(({ id }) => id)).toEqual(["opencode-go", "deepseek"]);
+  });
+
   it("gives every row its endpoint and model count, and tells Remove from Reset", () => {
     const current: ModelOptions = {
       ...options,
@@ -231,6 +249,16 @@ describe("provider rows", () => {
     expect(older.get("anthropic")?.defaultOn).toBeUndefined();
     expect(removesProvider(older.get("anthropic")!)).toBe(false);
     expect(removesProvider(older.get("gateway")!)).toBe(true);
+    // An agent that reports connections (MIPI-93) deletes any provider, OpenCode Go and its key included.
+    const deletesAny: ModelOptions = {
+      ...current,
+      providers: current.providers.map((choice) => ({
+        ...choice,
+        connection: { state: "unchecked" as const },
+      })),
+    };
+    const latest = new Map(providerRows(deletesAny).map((row) => [row.id, row]));
+    expect(removesProvider(latest.get("opencode-go")!)).toBe(true);
   });
 
   it("keeps showing the built-in provider being added after its key moves it out of the add list", () => {
