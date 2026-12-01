@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ProviderSetting } from "../src/protocol.ts";
+import type { ModelSetting, ProviderSetting } from "../src/protocol.ts";
 import {
   applyProviderSteps,
   planProviderApply,
+  providerModelChanges,
+  revisePendingModel,
   type ProviderApplyDraft,
 } from "../src/client/provider-apply.ts";
+
+import { builtinProviderDraft } from "../src/client/models-settings.ts";
 
 const prior = { kind: "builtin", id: "opencode-go", enabled: true } satisfies ProviderSetting;
 const moved = { ...prior, baseUrl: "https://proxy.example/v1" };
@@ -35,6 +39,99 @@ describe("provider editor Apply", () => {
     expect(() => planProviderApply(draft({ key: "" }))).toThrow("replacement Vault key");
   });
 
+  it("allows a move that leaves the provider disabled without a key, even while locked", () => {
+    const provider = { ...moved, enabled: false };
+    expect(planProviderApply(draft({ provider, key: "", locked: true }))).toEqual([
+      { kind: "provider", setting: provider },
+    ]);
+  });
+
+  it("requires replacement auth when moving back to the shipped endpoint", () => {
+    const changes = { provider: prior, prior: moved, key: "", hadVaultKey: true };
+    expect(() => planProviderApply(draft(changes))).toThrow("replacement Vault key");
+    expect(planProviderApply(draft({ ...changes, shippedEnvKey: true }))).toEqual([
+      { kind: "provider", setting: prior },
+    ]);
+    expect(() => planProviderApply(draft({ key: "", shippedEnvKey: true }))).toThrow(
+      "replacement Vault key",
+    );
+  });
+
+  it.each([false, true])(
+    "saves custom provider settings before the key (editing: %s)",
+    async (editing) => {
+      const provider = {
+        kind: "custom",
+        id: "gateway",
+        name: "Gateway",
+        api: "openai-completions",
+        enabled: true,
+        baseUrl: "https://gateway.example/v1",
+      } satisfies ProviderSetting;
+      const steps = planProviderApply(
+        draft({ provider, prior: editing ? { ...provider, name: "Old" } : undefined }),
+      );
+      const actions = fixture();
+      expect(await applyProviderSteps(actions, provider.id, steps, "a-test-key")).toEqual({
+        completed: 2,
+      });
+      expect(actions.saveProvider).toHaveBeenCalledWith(provider);
+      expect(actions.saveProvider.mock.invocationCallOrder[0]).toBeLessThan(
+        actions.saveKey.mock.invocationCallOrder[0]!,
+      );
+    },
+  );
+
+  it("keeps unedited OpenCode Go models implicit and cleans up existing overrides when deselected", async () => {
+    expect(builtinProviderDraft(prior.id, true, "", undefined)).not.toHaveProperty("chosenModels");
+    const provider = builtinProviderDraft(prior.id, true, "", ["kept"]);
+    const override = (modelId: string) => ({
+      kind: "override" as const,
+      provider: prior.id,
+      modelId,
+      maxTokens: 1,
+    });
+    const models = providerModelChanges(
+      [override("removed"), override("kept")],
+      new Map([["uncommitted", override("uncommitted")]]),
+      ["removed", "kept"],
+      provider.chosenModels,
+    );
+    const steps = planProviderApply(draft({ provider, key: "", models }));
+    const actions = fixture();
+    await applyProviderSteps(actions, prior.id, steps, "");
+    expect(actions.saveProvider).toHaveBeenCalledWith(provider);
+    expect(actions.deleteModel).toHaveBeenCalledExactlyOnceWith(prior.id, "removed");
+    expect(actions.saveModel).not.toHaveBeenCalled();
+  });
+
+  it("repairs or discards a refused model change without replaying the provider write", async () => {
+    const bad = {
+      kind: "override",
+      provider: prior.id,
+      modelId: "one",
+      maxTokens: 1,
+    } satisfies ModelSetting;
+    const good = { ...bad, maxTokens: 256 };
+    const provider = { ...prior, chosenModels: ["one"] };
+    const steps = planProviderApply(
+      draft({ provider, key: "", models: [{ kind: "save", model: bad }] }),
+    );
+    const saveModel = vi.fn(async (model: ModelSetting) =>
+      model === bad ? { ok: false as const, message: "Model refused" } : { ok: true as const },
+    );
+    const actions = { ...fixture(), saveModel };
+    const result = await applyProviderSteps(actions, prior.id, steps, "");
+    expect(result).toEqual({ completed: 1, error: "Model refused" });
+    const pending = steps.slice(result.completed);
+    expect(revisePendingModel(pending, "one", null)).toEqual([]);
+    expect(
+      await applyProviderSteps(actions, prior.id, revisePendingModel(pending, "one", good), ""),
+    ).toEqual({ completed: 1 });
+    expect(actions.saveProvider).toHaveBeenCalledExactlyOnceWith(provider);
+    expect(saveModel.mock.calls).toEqual([[bad], [good]]);
+  });
+
   it("disables the moved endpoint before saving its key and retries only unfinished steps", async () => {
     const actions = fixture();
     const steps = planProviderApply(draft());
@@ -46,9 +143,15 @@ describe("provider editor Apply", () => {
       actions.saveKey.mock.invocationCallOrder[0]!,
     );
 
-    expect(
-      await applyProviderSteps(actions, prior.id, steps.slice(failure.completed), "a-new-test-key"),
-    ).toEqual({ completed: 2 });
+    const pending = steps.slice(failure.completed);
+    expect(await applyProviderSteps(actions, prior.id, pending, "")).toEqual({
+      completed: 0,
+      error: "Re-enter the API key to continue.",
+    });
+    expect(actions.saveKey).toHaveBeenCalledTimes(1);
+    expect(await applyProviderSteps(actions, prior.id, pending, "a-new-test-key")).toEqual({
+      completed: 2,
+    });
     expect(actions.saveProvider.mock.calls[1]).toEqual([moved]);
     expect(actions.saveKey.mock.invocationCallOrder[1]).toBeLessThan(
       actions.saveProvider.mock.invocationCallOrder[1]!,
@@ -90,6 +193,7 @@ describe("provider editor Apply", () => {
     ).toEqual({
       completed: 0,
       error: "Provider refused",
+      rolledBackKey: true,
     });
     expect(actions.saveKey.mock.invocationCallOrder[0]).toBeLessThan(
       refused.mock.invocationCallOrder[0]!,

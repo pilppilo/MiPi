@@ -2930,14 +2930,18 @@ export class MipiAgent extends DurableObject<Env> {
     for (const setting of this.#providerConfig.providers)
       if (setting.baseUrl !== undefined) endpoints.set(setting.id, setting.baseUrl);
     const defaultOn = this.#providers?.defaultOn() ?? new Set<string>();
+    const builtinIds = new Set(builtins.map(({ id }) => id));
     const authChoice = async (choice: { id: string; name: string }) => {
       const { id } = choice;
       const baseUrl = endpoints.get(id);
+      const shippedEnvKey =
+        builtinIds.has(id) && (await builtinHasBinding(id, (name) => this.#setting(name)));
       const facts = {
         id,
         name: choice.name,
         ...(baseUrl === undefined ? {} : { baseUrl }),
         ...(defaultOn.has(id) ? { defaultOn: true as const } : {}),
+        ...(shippedEnvKey ? { shippedEnvKey: true as const } : {}),
       };
       if (this.#models.getProvider(id) !== undefined) {
         const source = (await this.#models.getAuth(id))?.source;
@@ -2958,7 +2962,7 @@ export class MipiAgent extends DurableObject<Env> {
       const authSource =
         key !== undefined
           ? ("vault" as const)
-          : !moved && (await builtinHasBinding(id, (name) => this.#setting(name)))
+          : !moved && shippedEnvKey
             ? ("env" as const)
             : ("none" as const);
       return { ...facts, authSource, connection: this.#connection(id, authSource) };

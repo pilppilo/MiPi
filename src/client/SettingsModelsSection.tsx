@@ -22,7 +22,6 @@ import {
   type ModelDefaultsPatch,
   type ModelOptions,
   type DiscoveredModel,
-  type ProviderDiscoverRequest,
   type ModelSetting,
   type ModelThinkingLevel,
   type ProviderSetting,
@@ -31,6 +30,7 @@ import {
 import {
   addableBuiltins,
   authLabel,
+  baseUrlError,
   clampEffort,
   compactionForm,
   compactionPolicy,
@@ -50,6 +50,9 @@ import {
   overrideSetting,
   parseModelKey,
   providerRows,
+  providerDiscoveryRequest,
+  providerKeyDraft,
+  builtinProviderDraft,
   tokens,
   type CompactionForm,
   type CustomModelForm,
@@ -59,7 +62,8 @@ import {
   applyProviderSteps,
   planProviderApply,
   providerStepLabel,
-  type ProviderApplyDraft,
+  providerModelChanges,
+  revisePendingModel,
   type ProviderApplyStep,
 } from "./provider-apply.ts";
 import type { MutationResult } from "./session/session-client.ts";
@@ -215,7 +219,6 @@ export function SettingsModelsSection({
 
 // ---- Pickers shared with a bot's details ----
 
-/** A model `<select>`, grouped by provider. A ref the list doesn't have is shown as it is, never as another. */
 const MODEL_TABS = ["Providers", "Defaults", "Compaction"] as const;
 
 function ModelsTabs({ panels }: { readonly panels: readonly ReactNode[] }) {
@@ -271,6 +274,7 @@ function ModelsTabs({ panels }: { readonly panels: readonly ReactNode[] }) {
   );
 }
 
+/** A model picker grouped by provider. A missing ref is shown as it is. */
 export function ModelPicker({
   id,
   options,
@@ -490,20 +494,33 @@ function AgentDefaults({
   );
 }
 
-function ModelFacts({ model }: { readonly model: ModelChoice }) {
-  const effort = model.reasoning
-    ? "Effort: " + effortLevels(model).map(effortName).join(", ")
-    : "No thinking";
+type ModelDetails = Pick<
+  DiscoveredModel,
+  "contextWindow" | "maxTokens" | "input" | "reasoning" | "supportedThinkingLevels"
+>;
+
+function ModelFacts({ model }: { readonly model: ModelDetails }) {
+  const levels = MODEL_THINKING_LEVELS.filter((level) =>
+    model.supportedThinkingLevels?.includes(level),
+  );
+  const effort =
+    levels.length > 0
+      ? "Effort: " + levels.map(effortName).join(", ")
+      : model.reasoning === true
+        ? "Thinking supported"
+        : model.reasoning === false
+          ? "No thinking"
+          : undefined;
+  const facts = [
+    model.contextWindow === undefined ? undefined : tokens(model.contextWindow) + " context",
+    model.maxTokens === undefined ? undefined : tokens(model.maxTokens) + " max output",
+    model.input?.includes("image") ? "Vision" : undefined,
+    effort,
+  ].filter(Boolean);
+  if (facts.length === 0) return null;
   return (
     <p className="vault-muted" aria-label="Model details">
-      {[
-        tokens(model.contextWindow) + " context",
-        tokens(model.maxTokens) + " max output",
-        model.input.includes("image") ? "Vision" : undefined,
-        effort,
-      ]
-        .filter(Boolean)
-        .join(" · ")}
+      {facts.join(" · ")}
     </p>
   );
 }
@@ -596,17 +613,23 @@ function Providers({
   readonly readLock: (() => Promise<VaultLock>) | undefined;
 }) {
   const rows = providerRows(options);
-  const [editor, setEditor] = useState<
-    { kind: "add" } | { kind: "edit" | "delete"; row: ProviderRow }
-  >();
-  const { busy, error, run } = useAction();
-  const close = () => setEditor(undefined);
+  const [editor, setEditor] = useState<{ kind: "add" } | { kind: "edit" | "delete"; id: string }>();
+  const { busy, error, run, fail } = useAction();
+  const close = () => {
+    fail(undefined);
+    setEditor(undefined);
+  };
   const locked = lock?.state === "locked";
-  const row = editor?.kind === "edit" ? editor.row : undefined;
+  const row =
+    editor?.kind === "edit" || editor?.kind === "delete"
+      ? rows.find(({ id }) => id === editor.id)
+      : undefined;
+  if (editor !== undefined && editor.kind !== "add" && row === undefined) close();
 
-  if (editor?.kind === "add" || editor?.kind === "edit") {
+  if (editor?.kind === "add" || (editor?.kind === "edit" && row !== undefined)) {
     return (
       <ProviderEditor
+        key={row?.id ?? "add"}
         options={options}
         row={row}
         actions={actions}
@@ -669,7 +692,9 @@ function Providers({
                 <span className="vault-muted">
                   {[
                     entry.baseUrl,
-                    String(entry.modelCount) + (entry.modelCount === 1 ? " model" : " models"),
+                    entry.enabled
+                      ? String(entry.modelCount) + (entry.modelCount === 1 ? " model" : " models")
+                      : undefined,
                     entry.authSource === "none" ? "No key" : authLabel(entry.authSource),
                   ]
                     .filter(Boolean)
@@ -685,7 +710,7 @@ function Providers({
                 <button
                   type="button"
                   disabled={disabled || busy}
-                  onClick={() => setEditor({ kind: "edit", row: entry })}
+                  onClick={() => setEditor({ kind: "edit", id: entry.id })}
                 >
                   Edit<span className="models-sr-only"> {entry.name}</span>
                 </button>
@@ -693,7 +718,10 @@ function Providers({
                   type="button"
                   className="vault-danger"
                   disabled={disabled || busy}
-                  onClick={() => setEditor({ kind: "delete", row: entry })}
+                  onClick={() => {
+                    fail(undefined);
+                    setEditor({ kind: "delete", id: entry.id });
+                  }}
                 >
                   Delete<span className="models-sr-only"> {entry.name}</span>
                 </button>
@@ -702,46 +730,77 @@ function Providers({
           );
         })}
       </ul>
-      {editor?.kind !== "delete" ? null : (
-        <section className="models-confirm" aria-labelledby="models-delete-title">
-          <h5 id="models-delete-title">Delete {editor.row.name}?</h5>
-          <p>
-            This removes the provider’s stored Vault key, chosen models, custom models and limit
-            overrides. Any Worker environment key stays configured.
-          </p>
-          <Status error={error} />
-          <div className="vault-actions">
-            <button
-              type="button"
-              className="vault-danger"
-              disabled={disabled || busy}
-              onClick={() => {
-                const id = editor.row.id;
-                void run(() => actions.deleteProvider(id)).then((ok) => {
-                  if (ok) {
-                    onKeyChange();
-                    close();
-                  }
-                });
-              }}
-            >
-              {busy ? "Deleting…" : "Delete provider"}
-            </button>
-            <button type="button" disabled={busy} onClick={close}>
-              Cancel
-            </button>
-          </div>
-        </section>
+      {editor?.kind !== "delete" || row === undefined ? null : (
+        <ProviderDeleteConfirmation
+          name={row.name}
+          disabled={disabled}
+          busy={busy}
+          error={error}
+          onCancel={close}
+          onDelete={() => {
+            void run(() => actions.deleteProvider(row.id)).then((ok) => {
+              if (ok) {
+                onKeyChange();
+                close();
+              }
+            });
+          }}
+        />
       )}
     </section>
   );
 }
 
+export function ProviderDeleteConfirmation({
+  name,
+  disabled,
+  busy,
+  error,
+  onCancel,
+  onDelete,
+}: {
+  readonly name: string;
+  readonly disabled: boolean;
+  readonly busy: boolean;
+  readonly error: string | undefined;
+  readonly onCancel: () => void;
+  readonly onDelete: () => void;
+}) {
+  return (
+    <section className="models-confirm" aria-labelledby="models-delete-title">
+      <h5 id="models-delete-title">Delete {name}?</h5>
+      <p>
+        This removes the provider’s stored Vault key, chosen models, custom models and limit
+        overrides. Any Worker environment key stays configured.
+      </p>
+      <Status error={error} />
+      <div className="vault-actions">
+        <button
+          type="button"
+          className="vault-danger"
+          disabled={disabled || busy}
+          onClick={onDelete}
+        >
+          {busy ? "Deleting…" : "Delete provider"}
+        </button>
+        <button type="button" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </section>
+  );
+}
+
+type ModelWithLimits = Pick<
+  ModelChoice,
+  "id" | "name" | "provider" | "contextWindow" | "maxTokens"
+>;
+
 type ModelDraftEditor =
   | { readonly kind: "custom"; readonly form: CustomModelForm; readonly editing: boolean }
-  | { readonly kind: "override"; readonly model: ModelChoice };
+  | { readonly kind: "override"; readonly model: ModelWithLimits };
 
-function ProviderEditor({
+export function ProviderEditor({
   options,
   row,
   actions,
@@ -768,24 +827,30 @@ function ProviderEditor({
       row?.setting ??
       (row?.kind === "builtin" ? { kind: "builtin", id: row.id, enabled: row.enabled } : undefined),
   );
-  const [choice, setChoice] = useState(row?.id ?? addable[0]?.id ?? "");
+  const [{ choice, key }, setCredentials] = useState(() =>
+    providerKeyDraft(row?.id ?? addable[0]?.id ?? ""),
+  );
+  const setKey = (key: string) => setCredentials((previous) => ({ ...previous, key }));
   const [custom, setCustom] = useState(
     row?.kind === "custom" || (row === undefined && choice === ""),
   );
   const [stale, setStale] = useState(false);
   const [attempted, setAttempted] = useState(false);
+  const [rolledBack, setRolledBack] = useState(false);
   const [identity, setIdentity] = useState(prior?.kind === "custom" ? prior.id : "");
   const [name, setName] = useState(prior?.kind === "custom" ? prior.name : "");
   const [baseUrl, setBaseUrl] = useState(prior?.baseUrl ?? "");
-  const [showAdvanced, setShowAdvanced] = useState(prior?.baseUrl !== undefined);
+  const [showAdvanced, setShowAdvanced] = useState(custom || prior?.baseUrl !== undefined);
   const [api, setApi] = useState(prior?.kind === "custom" ? prior.api : PROVIDER_APIS[0]);
   const [enabled, setEnabled] = useState(prior?.enabled ?? true);
-  const [key, setKey] = useState("");
   const [removeKey, setRemoveKey] = useState(false);
   const [chosen, setChosen] = useState<readonly string[]>();
   const [models, setModels] = useState<ReadonlyMap<string, ModelSetting | null>>(new Map());
   const [modelEditor, setModelEditor] = useState<ModelDraftEditor>();
   const [discovered, setDiscovered] = useState<readonly DiscoveredModel[]>();
+  const [discoveredCatalog, setDiscoveredCatalog] = useState<ReadonlyMap<string, DiscoveredModel>>(
+    new Map(),
+  );
   const [discoveryError, setDiscoveryError] = useState<string>();
   const [discovering, setDiscovering] = useState(false);
   const [query, setQuery] = useState("");
@@ -793,12 +858,20 @@ function ProviderEditor({
   const [completed, setCompleted] = useState<readonly string[]>([]);
   const { busy, error, run, fail } = useAction();
   const id = custom ? identity.trim() : choice;
+  const builtin = (options.builtinProviders ?? []).find((provider) => provider.id === id);
   const selectionMissing =
     row === undefined && !custom && !attempted && !canSubmitBuiltin(addable, choice);
-  if (selectionMissing && !stale) setStale(true);
-  const builtin = (options.builtinProviders ?? []).find((provider) => provider.id === id);
+  // The key write and its rollback use HTTPS. Their options snapshots can still be arriving over the socket.
+  const waitingForRollback =
+    rolledBack &&
+    selectionMissing &&
+    builtin?.authSource === "vault" &&
+    !options.providers.some((provider) => provider.id === id) &&
+    !options.providerConfig?.providers.some((provider) => provider.id === id);
+  if (selectionMissing && !waitingForRollback && !stale) setStale(true);
   const authSource = row?.authSource ?? builtin?.authSource;
-  const headers = prior?.kind === "custom" ? prior.headers : undefined;
+  const shippedEnvKey = builtin?.shippedEnvKey === true || authSource === "env";
+  const headers = row?.setting?.kind === "custom" ? row.setting.headers : undefined;
   const currentModels = options.models.filter((model) => model.provider === id);
   const currentCatalog = currentModels.filter((model) => model.source === "builtin");
   const initialChosen = prior?.kind === "builtin" ? prior.chosenModels : undefined;
@@ -806,9 +879,7 @@ function ProviderEditor({
   const modelSettings = (options.providerConfig?.models ?? []).filter(
     (model) => model.provider === id,
   );
-  const names = new Map(
-    [...currentCatalog, ...(discovered ?? [])].map((model) => [model.id, model.name]),
-  );
+  const catalog = new Map(currentCatalog.map((model) => [model.id, model]));
   const customModels = new Map<string, ModelSetting>();
   for (const model of modelSettings) if (model.kind === "custom") customModels.set(model.id, model);
   for (const [modelId, model] of models) {
@@ -826,34 +897,40 @@ function ProviderEditor({
 
   function selectProvider(value: string) {
     setCustom(value === "custom");
-    setChoice(value === "custom" ? "" : value);
+    setCredentials(providerKeyDraft(value === "custom" ? "" : value));
     setStale(false);
     setAttempted(false);
-    setKey("");
+    setRolledBack(false);
+    fail(undefined);
     setBaseUrl("");
-    setShowAdvanced(false);
+    setShowAdvanced(value === "custom");
     setRemoveKey(false);
     setChosen(undefined);
+    setDiscoveredCatalog(new Map());
     setModels(new Map());
     setModelEditor(undefined);
     resetDiscovery();
   }
 
   function setting(): ProviderSetting {
+    const url = baseUrl.trim();
+    const urlError = custom || url !== "" ? baseUrlError(url) : undefined;
+    if (urlError !== undefined) {
+      setShowAdvanced(true);
+      throw new Error(urlError);
+    }
     if (custom) {
       const checked = customProviderSetting({ id, name, baseUrl, api }, enabled, headers);
       if (!checked.ok) throw new Error(checked.reason);
       return checked.value;
     }
-    if (stale || selectionMissing || id === "")
-      throw new Error("Choose a provider again before continuing.");
-    return {
-      kind: "builtin",
+    return builtinProviderDraft(
       id,
       enabled,
-      ...(baseUrl.trim() === "" ? {} : { baseUrl: baseUrl.trim() }),
-      ...(chosen === undefined && initialChosen === undefined ? {} : { chosenModels: picked }),
-    };
+      url,
+      chosen ?? initialChosen,
+      !stale && !selectionMissing,
+    );
   }
 
   async function discover() {
@@ -862,43 +939,56 @@ function ProviderEditor({
     setDiscovering(true);
     try {
       const provider = setting();
-      const apiKey = key.trim();
-      const active = options.providers.some((item) => item.id === id);
       const saved = options.providerConfig?.providers.find((item) => item.id === id);
-      const changed =
-        provider.baseUrl !== saved?.baseUrl ||
-        (provider.kind === "custom" &&
-          (saved?.kind !== "custom" ||
-            provider.api !== saved.api ||
-            JSON.stringify(provider.headers) !== JSON.stringify(saved.headers)));
-      const request: ProviderDiscoverRequest =
-        !changed && active && row !== undefined && enabled && apiKey === "" && !removeKey
-          ? { kind: "saved", provider: id }
-          : provider.kind === "builtin"
-            ? {
-                kind: "builtin",
-                provider: id,
-                ...(provider.baseUrl === undefined ? {} : { baseUrl: provider.baseUrl }),
-                ...(apiKey === "" ? {} : { apiKey }),
-              }
-            : {
-                kind: "custom",
-                baseUrl: provider.baseUrl,
-                api: provider.api,
-                ...(headers === undefined ? {} : { headers }),
-                ...(apiKey === "" ? {} : { apiKey }),
-              };
-      setDiscovered((await keys.discover(request)).models);
+      const request = providerDiscoveryRequest(
+        provider,
+        saved,
+        row?.enabled === true,
+        key,
+        removeKey,
+      );
+      const { models: found } = await keys.discover(request);
+      setDiscovered(found);
+      setDiscoveredCatalog(
+        (previous) =>
+          new Map([
+            ...previous,
+            ...found.filter((model) => model.inCatalog).map((model) => [model.id, model] as const),
+          ]),
+      );
     } catch (failure) {
-      setDiscoveryError(failure instanceof Error ? failure.message : String(failure));
+      const reason = failure instanceof Error ? failure.message : String(failure);
+      if (/base\s*url/i.test(reason)) setShowAdvanced(true);
+      setDiscoveryError(reason);
     } finally {
       setDiscovering(false);
     }
   }
 
   function stageModel(modelId: string, model: ModelSetting | null) {
-    setModels((previous) => new Map(previous).set(modelId, model));
+    if (remaining === undefined) {
+      setModels((previous) => new Map(previous).set(modelId, model));
+      return;
+    }
+    setRemaining(revisePendingModel(remaining, modelId, model));
+    if (model === null) {
+      setModels((previous) => {
+        const next = new Map(previous);
+        next.delete(modelId);
+        return next;
+      });
+    } else {
+      setModels((previous) => new Map(previous).set(modelId, model));
+    }
   }
+
+  const canReviseModel = (modelId: string) =>
+    remaining?.some(
+      (step) =>
+        step.kind === "model" &&
+        step.change.kind === "save" &&
+        modelSettingId(step.change.model) === modelId,
+    ) ?? false;
 
   function selectCatalog(modelId: string, checked: boolean) {
     setChosen(
@@ -923,33 +1013,19 @@ function ProviderEditor({
         ) {
           throw new Error("Enter a key before turning this provider on.");
         }
-        const changes = new Map(models);
-        if (chosen !== undefined) {
-          const before = initialChosen ?? currentCatalog.map(({ id }) => id);
-          for (const modelId of before) {
-            if (picked.includes(modelId)) continue;
-            if (
-              modelSettings.some((model) => model.kind === "override" && model.modelId === modelId)
-            ) {
-              changes.set(modelId, null);
-            } else if (changes.get(modelId)?.kind === "override") {
-              changes.delete(modelId);
-            }
-          }
-        }
         steps = planProviderApply({
           provider,
           prior,
           hadVaultKey: authSource === "vault",
+          shippedEnvKey,
           locked,
           key: apiKey,
           removeKey,
-          models: [...changes].flatMap<ProviderApplyDraft["models"][number]>(([modelId, model]) =>
-            model !== null
-              ? [{ kind: "save" as const, model }]
-              : modelSettings.some((original) => modelSettingId(original) === modelId)
-                ? [{ kind: "delete" as const, id: modelId }]
-                : [],
+          models: providerModelChanges(
+            modelSettings,
+            models,
+            initialChosen ?? currentCatalog.map(({ id }) => id),
+            chosen,
           ),
         });
       }
@@ -958,11 +1034,11 @@ function ProviderEditor({
       if (apiKey === "" && steps.some((step) => step.kind === "key"))
         throw new Error("Re-enter the API key to continue.");
     } catch (failure) {
-      if (custom && baseUrl.trim() === "") setShowAdvanced(true);
       fail(failure instanceof Error ? failure.message : String(failure));
       return;
     }
     setAttempted(true);
+    setRolledBack(false);
     setKey("");
     const currentSteps = steps;
     const ok = await run(async () => {
@@ -989,9 +1065,14 @@ function ProviderEditor({
         ...currentSteps.slice(0, result.completed).map(providerStepLabel),
       ]);
       if (result.error !== undefined) {
+        if (currentSteps[result.completed]?.kind === "provider" && /base\s*url/i.test(result.error))
+          setShowAdvanced(true);
         if (remaining !== undefined || result.completed > 0)
           setRemaining(currentSteps.slice(result.completed));
-        else setAttempted(false);
+        else {
+          setRolledBack(result.rolledBackKey === true);
+          setAttempted(false);
+        }
         return { ok: false, message: result.error };
       }
     });
@@ -1042,6 +1123,11 @@ function ProviderEditor({
           The selected provider is no longer available. Choose a provider again.
         </p>
       ) : null}
+      {waitingForRollback ? (
+        <p className="vault-muted" role="status">
+          Refreshing provider availability…
+        </p>
+      ) : null}
       <fieldset className="vault-fields" disabled={editingDisabled}>
         {row === undefined ? (
           <label>
@@ -1058,7 +1144,9 @@ function ProviderEditor({
                   {item.name}
                 </option>
               ))}
-              {attempted && !custom && !addable.some((item) => item.id === choice) ? (
+              {(attempted || waitingForRollback) &&
+              !custom &&
+              !canSubmitBuiltin(addable, choice) ? (
                 <option value={choice}>{builtin?.name ?? choice}</option>
               ) : null}
               <option value="custom">Custom API</option>
@@ -1164,7 +1252,7 @@ function ProviderEditor({
           ? "The Vault is locked. You can still remove a stored key."
           : !custom && baseUrl.trim() !== ""
             ? "A custom base URL requires a Vault key."
-            : authSource === "env"
+            : authSource === "env" || (prior?.baseUrl !== undefined && shippedEnvKey)
               ? "Env key active. Paste a key to override it in the Vault."
               : authSource === "vault"
                 ? "Saved in Vault. Paste a key to replace it."
@@ -1191,14 +1279,14 @@ function ProviderEditor({
           <div className="vault-actions">
             <button
               type="button"
-              disabled={editingDisabled || stale || id === ""}
+              disabled={editingDisabled || stale || waitingForRollback || id === ""}
               onClick={() => void discover()}
             >
               {discovering ? "Fetching…" : "Fetch available models"}
             </button>
             <button
               type="button"
-              disabled={editingDisabled || stale || id === ""}
+              disabled={editingDisabled || stale || waitingForRollback || id === ""}
               onClick={() => addModel()}
             >
               + Add model
@@ -1237,7 +1325,9 @@ function ProviderEditor({
                           disabled={editingDisabled}
                           onChange={(event) => selectCatalog(model.id, event.currentTarget.checked)}
                         />{" "}
-                        {model.name}
+                        <span>
+                          {model.name} <span className="vault-muted">{model.id}</span>
+                        </span>
                       </label>
                     ) : (
                       <button
@@ -1245,9 +1335,10 @@ function ProviderEditor({
                         disabled={editingDisabled}
                         onClick={() => addModel(model)}
                       >
-                        {model.name}
+                        Add model · {model.name} <span className="vault-muted">{model.id}</span>
                       </button>
                     )}
+                    <ModelFacts model={catalog.get(model.id) ?? model} />
                   </li>
                 ))}
             </ul>
@@ -1255,27 +1346,46 @@ function ProviderEditor({
         )}
         <ul className="models-directory">
           {picked.map((modelId) => {
-            const live = currentCatalog.find((item) => item.id === modelId);
+            const live = catalog.get(modelId);
+            const found = discoveredCatalog.get(modelId);
             const staged = models.get(modelId);
+            const facts = live ?? found;
+            const override =
+              staged?.kind === "override" ? staged : overrideOf(options, id, modelId);
+            const contextWindow = override?.contextWindow ?? facts?.contextWindow;
+            const maxTokens = override?.maxTokens ?? facts?.maxTokens;
             const model =
-              live !== undefined && staged?.kind === "override"
-                ? {
-                    ...live,
-                    contextWindow: staged.contextWindow ?? live.contextWindow,
-                    maxTokens: staged.maxTokens ?? live.maxTokens,
-                  }
-                : live;
+              contextWindow === undefined || maxTokens === undefined
+                ? undefined
+                : {
+                    id: modelId,
+                    provider: id,
+                    name: facts?.name ?? modelId,
+                    contextWindow,
+                    maxTokens,
+                  };
             return (
               <li key={modelId} className="models-directory-row" data-model={id + "/" + modelId}>
                 <div className="models-directory-details">
-                  <strong>{names.get(modelId) ?? modelId}</strong>
-                  {model === undefined ? null : <ModelFacts model={model} />}
+                  <strong>{facts?.name ?? modelId}</strong>
+                  {facts?.name === undefined ? null : (
+                    <span className="vault-muted">{modelId}</span>
+                  )}
+                  <ModelFacts
+                    model={{
+                      ...facts,
+                      ...(contextWindow === undefined ? {} : { contextWindow }),
+                      ...(maxTokens === undefined ? {} : { maxTokens }),
+                    }}
+                  />
                 </div>
                 <div className="vault-actions">
                   {model === undefined ? null : (
                     <button
                       type="button"
-                      disabled={editingDisabled}
+                      disabled={
+                        controlsDisabled || (remaining !== undefined && !canReviseModel(modelId))
+                      }
                       onClick={() => setModelEditor({ kind: "override", model })}
                     >
                       Edit limits
@@ -1283,10 +1393,16 @@ function ProviderEditor({
                   )}
                   <button
                     type="button"
-                    disabled={editingDisabled}
-                    onClick={() => selectCatalog(modelId, false)}
+                    disabled={
+                      controlsDisabled || (remaining !== undefined && !canReviseModel(modelId))
+                    }
+                    onClick={() =>
+                      remaining === undefined
+                        ? selectCatalog(modelId, false)
+                        : stageModel(modelId, null)
+                    }
                   >
-                    Remove
+                    {remaining === undefined ? "Remove" : "Discard model change"}
                   </button>
                 </div>
               </li>
@@ -1297,14 +1413,17 @@ function ProviderEditor({
               <li key={model.id} className="models-directory-row" data-model={id + "/" + model.id}>
                 <div className="models-directory-details">
                   <strong>{model.name}</strong>
-                  <span className="vault-muted">
-                    {tokens(model.contextWindow)} context · {tokens(model.maxTokens)} max output
-                  </span>
+                  <span className="vault-muted">{model.id}</span>
+                  <ModelFacts
+                    model={{ ...model, supportedThinkingLevels: customModelForm(model).levels }}
+                  />
                 </div>
                 <div className="vault-actions">
                   <button
                     type="button"
-                    disabled={editingDisabled}
+                    disabled={
+                      controlsDisabled || (remaining !== undefined && !canReviseModel(model.id))
+                    }
                     onClick={() =>
                       setModelEditor({
                         kind: "custom",
@@ -1317,10 +1436,12 @@ function ProviderEditor({
                   </button>
                   <button
                     type="button"
-                    disabled={editingDisabled}
+                    disabled={
+                      controlsDisabled || (remaining !== undefined && !canReviseModel(model.id))
+                    }
                     onClick={() => stageModel(model.id, null)}
                   >
-                    Remove
+                    {remaining === undefined ? "Remove" : "Discard model change"}
                   </button>
                 </div>
               </li>
@@ -1332,7 +1453,7 @@ function ProviderEditor({
             key={modelEditor.form.id}
             initial={modelEditor.form}
             editing={modelEditor.editing}
-            disabled={editingDisabled}
+            disabled={controlsDisabled}
             onSave={saveDraftModel}
             onClose={() => setModelEditor(undefined)}
           />
@@ -1342,7 +1463,7 @@ function ProviderEditor({
             key={modelEditor.model.id}
             model={modelEditor.model}
             existing={overrideOf(options, id, modelEditor.model.id)}
-            disabled={editingDisabled}
+            disabled={controlsDisabled}
             onSave={saveDraftModel}
             onClose={() => setModelEditor(undefined)}
           />
@@ -1358,7 +1479,7 @@ function ProviderEditor({
         <button
           type="button"
           className="primary-button"
-          disabled={controlsDisabled || stale || modelEditor !== undefined}
+          disabled={controlsDisabled || stale || waitingForRollback || modelEditor !== undefined}
           onClick={() => void apply()}
         >
           {busy ? "Applying…" : remaining === undefined ? "Apply" : "Retry remaining changes"}
@@ -1571,7 +1692,7 @@ function OverrideModel({
   onSave,
   onClose,
 }: {
-  readonly model: ModelChoice;
+  readonly model: ModelWithLimits;
   /** The override in effect: a save replaces it whole, so its effort map is carried over. */
   readonly existing: Extract<ModelSetting, { kind: "override" }> | undefined;
   readonly disabled: boolean;

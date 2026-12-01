@@ -792,6 +792,7 @@ describe("chat application", () => {
           id: MODEL_PROVIDER,
           name: "OpenCode Go",
           authSource: "env",
+          shippedEnvKey: true,
           baseUrl: expect.stringMatching(/^https:\/\//),
           defaultOn: true,
           // The live list was read with the binding's key (MIPI-93).
@@ -1084,7 +1085,10 @@ describe("chat application", () => {
       // A fresh install: Go is on with no setting, and its Vault key is for opencode.ai.
       const before = await run({ type: "options.list" });
       expect(before.providerConfig?.providers ?? []).toEqual([]);
-      expect(before.providers.find(({ id }) => id === MODEL_PROVIDER)?.authSource).toBe("vault");
+      expect(before.providers.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
+        authSource: "vault",
+        shippedEnvKey: true,
+      });
       const moved = await run({
         type: "provider.save",
         provider: {
@@ -1097,6 +1101,7 @@ describe("chat application", () => {
       // The Vault key went with the move, and the lane's binding belongs to opencode.ai: no key at all.
       expect(moved.providers.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
         authSource: "none",
+        shippedEnvKey: true,
         connection: { state: "no_key" },
       });
       expect(
@@ -1150,6 +1155,7 @@ describe("chat application", () => {
       });
       expect(off.builtinProviders?.find(({ id }) => id === MODEL_PROVIDER)).toMatchObject({
         authSource: "none",
+        shippedEnvKey: true,
         connection: { state: "no_key" },
       });
 

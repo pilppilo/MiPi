@@ -3062,8 +3062,16 @@ ul.diagnostics {
   padding: 0;
 }
 
+.models-discovery li {
+  overflow-wrap: anywhere;
+}
+
+.models-discovery li > .vault-muted {
+  margin: 0.25rem 0 0;
+}
+
 .models-discovery li + li {
-  margin-top: 0.35rem;
+  margin-top: 0.65rem;
 }
 
 @media (max-width: 520px) {

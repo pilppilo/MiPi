@@ -11,6 +11,7 @@ export interface ProviderApplyDraft {
   /** The previously committed setting. An implicit default-on provider is normalized by the editor. */
   readonly prior: ProviderSetting | undefined;
   readonly hadVaultKey: boolean;
+  readonly shippedEnvKey?: boolean;
   readonly locked: boolean;
   readonly key: string;
   readonly removeKey: boolean;
@@ -63,9 +64,9 @@ export function planProviderApply(draft: ProviderApplyDraft): readonly ProviderA
   if (key !== "" && locked) throw new Error("The Vault is locked. Open it to save a key.");
   if (
     moving &&
-    (provider.enabled || prior?.enabled) &&
-    provider.baseUrl !== undefined &&
-    (key === "" || locked)
+    provider.enabled &&
+    key === "" &&
+    (provider.baseUrl !== undefined || !draft.shippedEnvKey)
   ) {
     throw new Error("Enter a replacement Vault key before moving an enabled provider.");
   }
@@ -84,6 +85,52 @@ export function planProviderApply(draft: ProviderApplyDraft): readonly ProviderA
   if (removeKey) steps.push({ kind: "remove-key" });
   for (const change of models) steps.push({ kind: "model", change });
   return steps;
+}
+
+export function providerModelChanges(
+  originals: readonly ModelSetting[],
+  staged: ReadonlyMap<string, ModelSetting | null>,
+  before: readonly string[],
+  chosen: readonly string[] | undefined,
+): ModelChange[] {
+  const changes = new Map(staged);
+  const originalIds = new Set(originals.map(modelSettingId));
+  const overrides = new Set(
+    originals.filter((model) => model.kind === "override").map(modelSettingId),
+  );
+  if (chosen !== undefined) {
+    const picked = new Set(chosen);
+    for (const [id, model] of changes) {
+      if (model?.kind === "override" && !picked.has(id)) changes.delete(id);
+    }
+    for (const id of before) {
+      if (!picked.has(id) && overrides.has(id)) changes.set(id, null);
+    }
+  }
+  return [...changes].flatMap<ModelChange>(([id, model]) =>
+    model !== null
+      ? [{ kind: "save", model }]
+      : originalIds.has(id)
+        ? [{ kind: "delete", id }]
+        : [],
+  );
+}
+
+/** Change a refused model write without replaying any of the completed steps. */
+export function revisePendingModel(
+  steps: readonly ProviderApplyStep[],
+  id: string,
+  model: ModelSetting | null,
+): readonly ProviderApplyStep[] {
+  return steps.flatMap<ProviderApplyStep>((step) => {
+    if (
+      step.kind !== "model" ||
+      step.change.kind !== "save" ||
+      modelSettingId(step.change.model) !== id
+    )
+      return [step];
+    return model === null ? [] : [{ kind: "model", change: { kind: "save", model } }];
+  });
 }
 
 export function providerStepLabel(step: ProviderApplyStep): string {
@@ -111,7 +158,7 @@ export async function applyProviderSteps(
   id: string,
   steps: readonly ProviderApplyStep[],
   key: string,
-): Promise<{ readonly completed: number; readonly error?: string }> {
+): Promise<{ readonly completed: number; readonly error?: string; readonly rolledBackKey?: true }> {
   let completed = 0;
   for (const step of steps) {
     try {
@@ -143,7 +190,7 @@ export async function applyProviderSteps(
         if (step.kind === "provider" && previous?.kind === "key" && previous.rollbackOnRefusal) {
           try {
             await actions.removeKey(id);
-            completed -= 1;
+            return { completed: completed - 1, error: result.message, rolledBackKey: true };
           } catch {
             return { completed, error: result.message + " The new key could not be removed." };
           }

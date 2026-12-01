@@ -7,7 +7,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsPanel } from "../src/client/SettingsPanel.tsx";
-import { type ModelsActions, SettingsModelsSection } from "../src/client/SettingsModelsSection.tsx";
+import {
+  type ModelsActions,
+  type ProviderKeys,
+  ProviderDeleteConfirmation,
+  ProviderEditor,
+  SettingsModelsSection,
+} from "../src/client/SettingsModelsSection.tsx";
+import { providerRows } from "../src/client/models-settings.ts";
 import type { ModelOptions } from "../src/protocol.ts";
 
 const actions: ModelsActions = {
@@ -99,6 +106,95 @@ const section = (props: Partial<Parameters<typeof SettingsModelsSection>[0]> = {
   renderToStaticMarkup(
     createElement(SettingsModelsSection, { options, disabled: false, actions, ...props }),
   );
+
+const keys: ProviderKeys = {
+  save: vi.fn(async () => undefined),
+  remove: vi.fn(async () => undefined),
+  discover: vi.fn(async () => ({ status: "ok" as const, checkedAt: 0, models: [] })),
+  test: vi.fn(async () => ({ status: 200 })),
+};
+
+function editor(id: string, props: Partial<Parameters<typeof ProviderEditor>[0]> = {}) {
+  return renderToStaticMarkup(
+    createElement(ProviderEditor, {
+      options,
+      row: providerRows(options).find((row) => row.id === id),
+      actions,
+      keys,
+      disabled: false,
+      locked: false,
+      readLock: undefined,
+      onKeyChange: () => {},
+      onClose: () => {},
+      ...props,
+    }),
+  );
+}
+
+describe("provider editor and deletion", () => {
+  it("masks key entry, shows the env hint and keeps default advanced fields collapsed", () => {
+    const html = editor("opencode-go");
+    expect(html).toMatch(
+      /id="provider-editor-key" type="password" autoComplete="off" spellCheck="false"/,
+    );
+    expect(html).toContain("Env key active. Paste a key to override it in the Vault.");
+    expect(html).toContain('<details class="vault-advanced">');
+    expect(html).not.toContain("Remove key on Apply");
+    expect(html).toContain("128,000 context");
+  });
+
+  it("shows existing headers read-only, chosen-model IDs and specs, and Vault recovery while locked", () => {
+    const original = providerRows(options).find((row) => row.id === "gateway")!;
+    if (original.setting?.kind !== "custom") throw new Error("Expected custom provider fixture");
+    const row = {
+      ...original,
+      setting: { ...original.setting, headers: { "X-Account": "owner" } },
+    };
+    const html = editor("gateway", { row });
+    expect(html).toContain("Saved in Vault. Paste a key to replace it.");
+    expect(html).toContain('<details class="vault-advanced" open="">');
+    expect(html).toContain("<dt>X-Account</dt><dd>owner</dd>");
+    expect(html).not.toContain("opencode-go/deepseek");
+    expect(html).toContain(">big/model</span>");
+    expect(html).toContain("200,000 context · 16,000 max output · Vision");
+    const locked = editor("gateway", { locked: true, row: { ...row, authSource: "none" } });
+    expect(locked).toMatch(/id="provider-editor-key"[^>]*disabled=""/);
+    expect(locked).toMatch(/<input type="checkbox"\/> Remove key on Apply/);
+  });
+
+  it("explains that an endpoint override needs Vault auth even with a shipped env key", () => {
+    const original = providerRows(options).find((row) => row.id === "opencode-go")!;
+    const row = {
+      ...original,
+      setting: {
+        kind: "builtin" as const,
+        id: original.id,
+        enabled: true,
+        baseUrl: "https://proxy.example",
+      },
+    };
+    const html = editor(original.id, { row });
+    expect(html).toContain("A custom base URL requires a Vault key.");
+    expect(html).not.toContain("Env key active.");
+  });
+
+  it("names the provider, credentials and model settings in Delete confirmation", () => {
+    const html = renderToStaticMarkup(
+      createElement(ProviderDeleteConfirmation, {
+        name: "Gateway",
+        disabled: false,
+        busy: false,
+        error: "Choose a different default model first.",
+        onCancel: () => {},
+        onDelete: () => {},
+      }),
+    );
+    expect(html).toContain("Delete Gateway?");
+    expect(html).toContain("stored Vault key, chosen models, custom models and limit overrides");
+    expect(html).toContain("Worker environment key stays configured.");
+    expect(html).toContain("Choose a different default model first.");
+  });
+});
 
 describe("Settings → Models & Providers", () => {
   it("appears in Settings only for an agent with models.configure", () => {

@@ -494,6 +494,8 @@ export interface ProviderDiscoverResult {
 export interface ModelProviderChoice extends Choice {
   /** Absent when an older agent supplies the provider list. */
   readonly authSource?: ProviderAuthSource;
+  /** A Worker key is available for the shipped endpoint, even if an override or Vault key masks it. */
+  readonly shippedEnvKey?: true;
   /** The endpoint it calls: a custom provider's base URL, or a built-in one's own (MIPI-91). Absent when unknown. */
   readonly baseUrl?: string;
   /**
@@ -1036,9 +1038,10 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
   const choices = parseChoices(value, name);
   return choices.map((choice, index) => {
     // Each field is optional: an older agent sends none of them.
-    const { authSource, baseUrl, defaultOn, connection } = (
+    const { authSource, shippedEnvKey, baseUrl, defaultOn, connection } = (
       value as {
         authSource?: unknown;
+        shippedEnvKey?: unknown;
         baseUrl?: unknown;
         defaultOn?: unknown;
         connection?: unknown;
@@ -1051,6 +1054,8 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
       authSource !== "none"
     )
       throw new Error(name + " authSource is invalid");
+    if (shippedEnvKey !== undefined && shippedEnvKey !== true)
+      throw new Error(name + " shippedEnvKey is invalid");
     if (baseUrl !== undefined && typeof baseUrl !== "string")
       throw new Error(name + " baseUrl is invalid");
     if (defaultOn !== undefined && defaultOn !== true)
@@ -1058,6 +1063,7 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
     return {
       ...choice,
       ...(authSource === undefined ? {} : { authSource }),
+      ...(shippedEnvKey === undefined ? {} : { shippedEnvKey }),
       ...(baseUrl === undefined ? {} : { baseUrl }),
       ...(defaultOn === undefined ? {} : { defaultOn }),
       ...(connection === undefined ? {} : { connection: parseConnection(connection, name) }),
