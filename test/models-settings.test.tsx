@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addableBuiltins,
-  addFormView,
+  canSubmitBuiltin,
   clampEffort,
   compactionPolicy,
   customModelForm,
@@ -261,27 +261,13 @@ describe("provider rows", () => {
     expect(removesProvider(latest.get("opencode-go")!)).toBe(true);
   });
 
-  it("keeps showing the built-in provider being added after its key moves it out of the add list", () => {
+  it("requires a new selection when a pre-submit update removes the chosen provider", () => {
     const anthropic = { id: "anthropic", name: "Anthropic", authSource: "none" } as const;
     const groq = { id: "groq", name: "Groq", authSource: "none" } as const;
-    // Before: Anthropic picked, a key needed.
-    expect(addFormView([anthropic, groq], "builtin", "anthropic", undefined)).toMatchObject({
-      kind: "builtin",
-      builtin: "anthropic",
-      needsKey: true,
-    });
-    // Its key is saved and the agent lists it: with Groq left, the form stays on Anthropic, as submitted ...
-    const busy = addFormView([groq], "builtin", "anthropic", anthropic);
-    expect(busy).toMatchObject({ kind: "builtin", builtin: "anthropic", needsKey: true });
-    expect(busy.builtins.map(({ id }) => id)).toEqual(["anthropic", "groq"]);
-    // ... and with none left, it doesn't turn into the custom form (and lose a refusal's reason).
-    expect(addFormView([], "builtin", "anthropic", anthropic)).toMatchObject({
-      kind: "builtin",
-      builtin: "anthropic",
-    });
-    // Nothing pending: as before, the next one, or the custom form when none is left.
-    expect(addFormView([groq], "builtin", "anthropic", undefined).builtin).toBe("groq");
-    expect(addFormView([], "builtin", "anthropic", undefined).kind).toBe("custom");
+    expect(canSubmitBuiltin([anthropic, groq], "anthropic")).toBe(true);
+    expect(canSubmitBuiltin([groq], "anthropic")).toBe(false);
+    expect(canSubmitBuiltin([], "anthropic")).toBe(false);
+    expect(canSubmitBuiltin([groq], "groq")).toBe(true);
   });
 
   it("works with an agent that sends no provider config", () => {

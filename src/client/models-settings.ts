@@ -224,49 +224,14 @@ export const addableBuiltins = (options: ModelOptions): ModelProviderChoice[] =>
   return (options.builtinProviders ?? []).filter(({ id }) => !listed.has(id));
 };
 
-/** What the add form shows: which kind of provider, which built-in one, and the built-in ones to pick from. */
-export interface AddFormView {
-  readonly kind: "builtin" | "custom";
-  readonly builtin: string;
-  readonly choice: ModelProviderChoice | undefined;
-  readonly builtins: readonly ModelProviderChoice[];
-  /** The chosen built-in provider has no key of its own, so the form needs one. */
-  readonly needsKey: boolean;
-}
-
-/**
- * The add form's view (MIPI-91). `pending` is the built-in provider being added, as it was when the owner submitted:
- * saving its key publishes new options at once, which list it with the providers and take it out of `addable`. Until
- * the add settles (and after a refusal, so its reason stays on screen) the form keeps showing it, as it was, instead
- * of moving to the next one or, with none left, to the custom form.
- */
-export function addFormView(
+/** A built-in Add draft stays bound to its explicit selection when the list changes. */
+export const canSubmitBuiltin = (
   addable: readonly ModelProviderChoice[],
-  chosenKind: "builtin" | "custom",
-  chosen: string,
-  pending: ModelProviderChoice | undefined,
-): AddFormView {
-  if (pending !== undefined) {
-    return {
-      kind: "builtin",
-      builtin: pending.id,
-      choice: pending,
-      builtins: addable.some(({ id }) => id === pending.id) ? addable : [pending, ...addable],
-      needsKey: !hasKey(pending.authSource),
-    };
-  }
-  // Read against the current list: another tab may have turned the chosen one on, or the last one, meanwhile.
-  const builtin = addable.some(({ id }) => id === chosen) ? chosen : (addable[0]?.id ?? "");
-  const choice = addable.find(({ id }) => id === builtin);
-  return {
-    kind: addable.length === 0 ? "custom" : chosenKind,
-    builtin,
-    choice,
-    builtins: addable,
-    // A built-in provider without a key of its own can't answer: the key comes with it, in the same step.
-    needsKey: choice !== undefined && !hasKey(choice.authSource),
-  };
-}
+  selected: string,
+): boolean => addable.some(({ id }) => id === selected);
+
+export const modelSettingId = (model: ModelSetting): string =>
+  model.kind === "custom" ? model.id : model.modelId;
 
 /** The owner's override of a catalog model, if any. */
 export const overrideOf = (

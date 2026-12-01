@@ -2906,66 +2906,6 @@ ul.diagnostics {
   }
 }
 
-.models-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.models-providers,
-.models-list {
-  display: grid;
-  gap: 0.75rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.models-provider,
-.models-entry {
-  display: grid;
-  gap: 0.5rem;
-  min-inline-size: 0;
-  padding-block-end: 0.75rem;
-  border-block-end: 1px solid var(--line);
-}
-
-.models-provider:last-child,
-.models-entry:last-child {
-  padding-block-end: 0;
-  border-block-end: 0;
-}
-
-.models-provider-head,
-.models-entry-text {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem 0.5rem;
-  min-inline-size: 0;
-}
-
-.models-provider-url {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.models-key,
-.models-add,
-.models-group {
-  display: grid;
-  gap: 0.5rem;
-  min-inline-size: 0;
-}
-
-.models-add {
-  padding-block-start: 0.75rem;
-  border-block-start: 1px solid var(--line);
-}
-
 .models-settings .vault-card label:not(.vault-check) select {
   max-inline-size: 100%;
 }
@@ -2990,4 +2930,150 @@ ul.diagnostics {
   inline-size: 100%;
   min-block-size: 2.5rem;
   margin-block-start: 0.25rem;
+}
+
+.models-tabs,
+.models-directory-head,
+.models-directory-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.models-tabs {
+  flex-wrap: wrap;
+  margin-block: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.models-tabs [role="tab"] {
+  padding: 0.55rem 0.8rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.models-tabs [aria-selected="true"] {
+  border-bottom-color: currentColor;
+  font-weight: 650;
+}
+
+.models-directory-head,
+.models-directory-row {
+  justify-content: space-between;
+}
+
+.models-directory {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.models-directory-row {
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.models-directory-row > .vault-actions {
+  flex: 0 0 auto;
+}
+
+.models-directory-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.models-directory-details > .vault-muted,
+.models-connection-error {
+  flex-basis: 100%;
+}
+
+.models-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+}
+
+.models-connection > span {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: #a97320;
+}
+
+.models-connection[data-state="connected"] > span {
+  background: #2e9c6c;
+}
+
+.models-connection[data-state="error"] > span {
+  background: #dd585f;
+}
+
+.models-connection[data-state="off"] > span {
+  background: #777;
+}
+
+.models-connection-error {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.models-connection-error:focus {
+  white-space: normal;
+}
+
+.models-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.models-confirm,
+.models-discovery {
+  margin-top: 1rem;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+}
+
+.models-editor,
+.models-editor-models,
+.models-discovery {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.models-discovery ul {
+  max-height: 16rem;
+  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.models-discovery li + li {
+  margin-top: 0.35rem;
+}
+
+@media (max-width: 520px) {
+  .models-directory-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .models-directory-head {
+    flex-wrap: wrap;
+  }
 }

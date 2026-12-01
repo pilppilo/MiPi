@@ -7,6 +7,8 @@ import type {
   PersonalKeyPatch,
   PersonalKeys,
   PersonalStatus,
+  ProviderDiscoverRequest,
+  ProviderDiscoverResult,
   VaultApprovalSubmission,
   VaultAudit,
   VaultItem,
@@ -35,6 +37,7 @@ async function request<T>(
       | PersonalKeyPatch
       | PersonalKeys
       | ProviderKeyBody
+      | ProviderDiscoverRequest
       | Record<string, never>;
     signal?: AbortSignal | undefined;
   } = {},
@@ -110,6 +113,8 @@ const providerPath = (id: string, action: "key" | "test") =>
  * the key it would use, and answers with the HTTP status.
  */
 export const providerKeyApi = {
+  discover: (body: ProviderDiscoverRequest) =>
+    request<ProviderDiscoverResult>(`/api/vault/providers/discover`, { method: "POST", body }),
   save: (id: string, apiKey: string) =>
     request<void>(providerPath(id, "key"), { method: "PUT", body: { apiKey } }),
   remove: (id: string) => request<void>(providerPath(id, "key"), { method: "DELETE" }),

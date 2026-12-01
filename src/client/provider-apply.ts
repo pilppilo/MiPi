@@ -1,0 +1,159 @@
+import type { ModelSetting, ProviderSetting } from "../protocol.ts";
+import { modelSettingId } from "./models-settings.ts";
+import type { MutationResult } from "./session/session-client.ts";
+
+type ModelChange =
+  | { readonly kind: "save"; readonly model: ModelSetting }
+  | { readonly kind: "delete"; readonly id: string };
+
+export interface ProviderApplyDraft {
+  readonly provider: ProviderSetting;
+  /** The previously committed setting. An implicit default-on provider is normalized by the editor. */
+  readonly prior: ProviderSetting | undefined;
+  readonly hadVaultKey: boolean;
+  readonly locked: boolean;
+  readonly key: string;
+  readonly removeKey: boolean;
+  readonly models: readonly ModelChange[];
+}
+
+interface ProviderApplyActions {
+  readonly saveProvider: (setting: ProviderSetting) => Promise<MutationResult>;
+  readonly saveKey: (id: string, key: string) => Promise<void>;
+  readonly removeKey: (id: string) => Promise<void>;
+  readonly saveModel: (model: ModelSetting) => Promise<MutationResult>;
+  readonly deleteModel: (provider: string, model: string) => Promise<MutationResult>;
+}
+
+export type ProviderApplyStep =
+  | { readonly kind: "provider"; readonly setting: ProviderSetting }
+  | { readonly kind: "key"; readonly rollbackOnRefusal: boolean }
+  | { readonly kind: "remove-key" }
+  | { readonly kind: "model"; readonly change: ModelChange };
+
+function sameProvider(left: ProviderSetting | undefined, right: ProviderSetting): boolean {
+  if (
+    left === undefined ||
+    left.kind !== right.kind ||
+    left.id !== right.id ||
+    left.enabled !== right.enabled ||
+    left.baseUrl !== right.baseUrl
+  )
+    return false;
+  if (left.kind === "builtin" && right.kind === "builtin") {
+    return JSON.stringify(left.chosenModels) === JSON.stringify(right.chosenModels);
+  }
+  return (
+    left.kind === "custom" &&
+    right.kind === "custom" &&
+    left.name === right.name &&
+    left.api === right.api &&
+    JSON.stringify(left.headers) === JSON.stringify(right.headers)
+  );
+}
+
+export function planProviderApply(draft: ProviderApplyDraft): readonly ProviderApplyStep[] {
+  const { provider, prior, key, locked, removeKey, models } = draft;
+  const steps: ProviderApplyStep[] = [];
+  const moving =
+    prior?.kind === "builtin" && provider.kind === "builtin" && prior.baseUrl !== provider.baseUrl;
+  const keyFirst =
+    provider.kind === "builtin" &&
+    (prior === undefined || (!moving && !prior.enabled && provider.enabled && !draft.hadVaultKey));
+  if (key !== "" && locked) throw new Error("The Vault is locked. Open it to save a key.");
+  if (
+    moving &&
+    (provider.enabled || prior?.enabled) &&
+    provider.baseUrl !== undefined &&
+    (key === "" || locked)
+  ) {
+    throw new Error("Enter a replacement Vault key before moving an enabled provider.");
+  }
+
+  const writeKey = { kind: "key", rollbackOnRefusal: keyFirst && !draft.hadVaultKey } as const;
+  if (keyFirst && key !== "") steps.push(writeKey);
+  if (moving && key !== "") {
+    steps.push({ kind: "provider", setting: { ...provider, enabled: false } }, writeKey);
+    if (provider.enabled) steps.push({ kind: "provider", setting: provider });
+  } else {
+    if (!sameProvider(prior, provider)) {
+      steps.push({ kind: "provider", setting: provider });
+    }
+    if (!keyFirst && key !== "") steps.push(writeKey);
+  }
+  if (removeKey) steps.push({ kind: "remove-key" });
+  for (const change of models) steps.push({ kind: "model", change });
+  return steps;
+}
+
+export function providerStepLabel(step: ProviderApplyStep): string {
+  switch (step.kind) {
+    case "provider":
+      return step.setting.enabled ? "save enabled provider" : "save disabled provider";
+    case "key":
+      return "save Vault key";
+    case "remove-key":
+      return "remove Vault key";
+    case "model":
+      return step.change.kind === "save"
+        ? "save " + modelSettingId(step.change.model)
+        : "remove " + step.change.id;
+    default: {
+      const exhaustive: never = step;
+      return exhaustive;
+    }
+  }
+}
+
+/** Only the current invocation holds the secret. Pending steps are safe to retain after a failure. */
+export async function applyProviderSteps(
+  actions: ProviderApplyActions,
+  id: string,
+  steps: readonly ProviderApplyStep[],
+  key: string,
+): Promise<{ readonly completed: number; readonly error?: string }> {
+  let completed = 0;
+  for (const step of steps) {
+    try {
+      let result: MutationResult | undefined;
+      switch (step.kind) {
+        case "provider":
+          result = await actions.saveProvider(step.setting);
+          break;
+        case "key":
+          if (key === "") throw new Error("Re-enter the API key to continue.");
+          await actions.saveKey(id, key);
+          break;
+        case "remove-key":
+          await actions.removeKey(id);
+          break;
+        case "model":
+          result =
+            step.change.kind === "save"
+              ? await actions.saveModel(step.change.model)
+              : await actions.deleteModel(id, step.change.id);
+          break;
+        default: {
+          const exhaustive: never = step;
+          return exhaustive;
+        }
+      }
+      if (result?.ok === false) {
+        const previous = steps[completed - 1];
+        if (step.kind === "provider" && previous?.kind === "key" && previous.rollbackOnRefusal) {
+          try {
+            await actions.removeKey(id);
+            completed -= 1;
+          } catch {
+            return { completed, error: result.message + " The new key could not be removed." };
+          }
+        }
+        return { completed, error: result.message };
+      }
+      completed += 1;
+    } catch (failure) {
+      return { completed, error: failure instanceof Error ? failure.message : String(failure) };
+    }
+  }
+  return { completed };
+}
