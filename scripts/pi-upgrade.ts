@@ -43,7 +43,7 @@ export function rewriteWorkspaceConfig(raw: string, target: string) {
   const preserved: string[] = [];
   let inReleaseAgeExclude = false;
   const lines = raw.split("\n").map((line) => {
-    if (/^minimumReleaseAgeExclude:[ \t]*(?:#.*)?\r?$/.test(line)) {
+    if (/^(["']?)minimumReleaseAgeExclude\1[ \t]*:[ \t]*(?:#.*)?\r?$/.test(line)) {
       inReleaseAgeExclude = true;
       return line;
     }

@@ -27,11 +27,11 @@ const manifest = (version: string) =>
     2,
   ) + "\n";
 
-const workspace = (version: string) =>
+const workspace = (version: string, key = "minimumReleaseAgeExclude") =>
   [
     "allowBuilds:",
     '  "@earendil-works/pi-durable@1.7.0": true',
-    "minimumReleaseAgeExclude: # exact exceptions",
+    key + ": # exact exceptions",
     '  # "@earendil-works/pi-ai@1.7.0"',
     '  - "@cloudflare/workers-types@5.20261031.1"',
     "  - '" + images + "@0.2.0' # independent pin",
@@ -57,13 +57,16 @@ describe("Pi Durable upgrade rewrites", () => {
     });
   });
 
-  it("updates only lockstep exceptions in minimumReleaseAgeExclude and preserves formatting", () => {
-    expect(rewriteWorkspaceConfig(workspace(current), target)).toEqual({
-      content: workspace(target),
-      updated: siblings,
-      preserved: [images + "@0.2.0", "@earendil-works/future@0.4.0"],
-    });
-  });
+  it.each(["minimumReleaseAgeExclude", "'minimumReleaseAgeExclude'", '"minimumReleaseAgeExclude"'])(
+    "updates only lockstep exceptions under %s and preserves formatting",
+    (key) => {
+      expect(rewriteWorkspaceConfig(workspace(current, key), target)).toEqual({
+        content: workspace(target, key),
+        updated: siblings,
+        preserved: [images + "@0.2.0", "@earendil-works/future@0.4.0"],
+      });
+    },
+  );
 
   it("keeps both files byte-for-byte identical during a same-version run", () => {
     expect(rewritePackageManifest(manifest(current), current).content).toBe(manifest(current));
