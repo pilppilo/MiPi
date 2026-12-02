@@ -873,13 +873,15 @@ export function ProviderEditor({
     builtin?.authSource === "vault" &&
     !options.providers.some((provider) => provider.id === id) &&
     !options.providerConfig?.providers.some((provider) => provider.id === id);
-  const observedRollback = useRef(false);
+  const blockedSelection = stale || selectionMissing;
+  const editConflict =
+    row !== undefined &&
+    (row.setting?.baseUrl !== prior?.baseUrl || row.enabled !== prior?.enabled);
   useEffect(() => {
-    if (waitingForRollback) observedRollback.current = true;
-    else if (rolledBack && observedRollback.current) setRolledBack(false);
-    if (!rolledBack) observedRollback.current = false;
-  }, [waitingForRollback, rolledBack]);
-  if (selectionMissing && !waitingForRollback && !stale) setStale(true);
+    if (waitingForRollback) return;
+    if (rolledBack) setRolledBack(false);
+    if (selectionMissing) setStale(true);
+  }, [waitingForRollback, rolledBack, selectionMissing]);
   const authSource = row?.authSource ?? builtin?.authSource;
   const shippedEnvKey = builtin?.shippedEnvKey === true || authSource === "env";
   const headers = row?.setting?.kind === "custom" ? row.setting.headers : undefined;
@@ -924,10 +926,6 @@ export function ProviderEditor({
   }
 
   function setting(): ProviderSetting {
-    if (row && (row.setting?.baseUrl !== prior?.baseUrl || row.enabled !== prior?.enabled)) {
-      setKey("");
-      throw new Error("Provider settings changed. Reopen the editor before applying changes.");
-    }
     const url = baseUrl.trim();
     const urlError = custom || url !== "" ? baseUrlError(url) : undefined;
     if (urlError !== undefined) {
@@ -939,13 +937,7 @@ export function ProviderEditor({
       if (!checked.ok) throw new Error(checked.reason);
       return checked.value;
     }
-    return builtinProviderDraft(
-      id,
-      enabled,
-      url,
-      chosen ?? initialChosen,
-      !stale && !selectionMissing,
-    );
+    return builtinProviderDraft(id, enabled, url, chosen ?? initialChosen, !blockedSelection);
   }
 
   async function discover() {
@@ -953,6 +945,8 @@ export function ProviderEditor({
     setDiscovered(undefined);
     setDiscovering(true);
     try {
+      if (editConflict)
+        throw new Error("Provider settings changed. Reopen the editor before fetching models.");
       const provider = setting();
       const saved = options.providerConfig?.providers.find((item) => item.id === id);
       const request = providerDiscoveryRequest(
@@ -1021,6 +1015,10 @@ export function ProviderEditor({
     let steps = remaining;
     try {
       if (steps === undefined) {
+        if (editConflict) {
+          setKey("");
+          throw new Error("Provider settings changed. Reopen the editor before applying changes.");
+        }
         const provider = setting();
         if (
           provider.kind === "builtin" &&
@@ -1298,14 +1296,14 @@ export function ProviderEditor({
           <div className="vault-actions">
             <button
               type="button"
-              disabled={editingDisabled || stale || waitingForRollback || id === ""}
+              disabled={editingDisabled || blockedSelection || id === ""}
               onClick={() => void discover()}
             >
               {discovering ? "Fetching…" : "Fetch available models"}
             </button>
             <button
               type="button"
-              disabled={editingDisabled || stale || waitingForRollback || id === ""}
+              disabled={editingDisabled || blockedSelection || id === ""}
               onClick={() => addModel()}
             >
               + Add model
@@ -1489,17 +1487,52 @@ export function ProviderEditor({
         ) : null}
       </section>
       <Status error={error} />
+      <ProviderApplyProgress
+        completed={completed}
+        remaining={remaining}
+        disabled={controlsDisabled}
+        onDiscard={(next) => {
+          if (next.length === 0) onClose();
+          else setRemaining(next);
+        }}
+      />
+      <div className="vault-actions">
+        <button
+          type="button"
+          className="primary-button"
+          disabled={controlsDisabled || blockedSelection || modelEditor !== undefined}
+          onClick={() => void apply()}
+        >
+          {busy ? "Applying…" : remaining === undefined ? "Apply" : "Retry remaining changes"}
+        </button>
+        <button type="button" disabled={busy || discovering} onClick={onClose}>
+          {remaining === undefined ? "Cancel" : "Close"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+export function ProviderApplyProgress({
+  completed,
+  remaining,
+  disabled,
+  onDiscard,
+}: {
+  readonly completed: readonly string[];
+  readonly remaining: readonly ProviderApplyStep[] | undefined;
+  readonly disabled: boolean;
+  readonly onDiscard: (steps: readonly ProviderApplyStep[]) => void;
+}) {
+  return (
+    <>
       {remaining?.map((step) =>
         step.kind === "model" && step.change.kind === "delete" ? (
           <button
             type="button"
             key={step.change.id}
-            disabled={controlsDisabled}
-            onClick={() => {
-              const next = remaining.filter((candidate) => candidate !== step);
-              if (!next.length) onClose();
-              else setRemaining(next);
-            }}
+            disabled={disabled}
+            onClick={() => onDiscard(remaining.filter((candidate) => candidate !== step))}
           >
             Discard removal of {step.change.id}
           </button>
@@ -1510,20 +1543,7 @@ export function ProviderEditor({
           Completed: {completed.join(", ")}.
         </p>
       )}
-      <div className="vault-actions">
-        <button
-          type="button"
-          className="primary-button"
-          disabled={controlsDisabled || stale || waitingForRollback || modelEditor !== undefined}
-          onClick={() => void apply()}
-        >
-          {busy ? "Applying…" : remaining === undefined ? "Apply" : "Retry remaining changes"}
-        </button>
-        <button type="button" disabled={busy || discovering} onClick={onClose}>
-          {remaining === undefined ? "Cancel" : "Close"}
-        </button>
-      </div>
-    </section>
+    </>
   );
 }
 

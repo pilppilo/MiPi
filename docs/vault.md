@@ -19,6 +19,9 @@ locked, MiPi can still use a provider key configured in the Worker's environment
 
 Use same-origin owner requests. Send `{"apiKey":"…"}` with `PUT /api/vault/providers/:id/key` to
 save or replace a key, and `{}` with `POST /api/vault/providers/:id/test` to test the enabled provider.
+The `PUT` body can include `expectedBaseUrl` with the saved custom endpoint or `null` when the
+provider has no configured Base URL. If the saved endpoint differs, the request returns `400`
+before writing the key. Omitting the field skips the endpoint check.
 `DELETE /api/vault/providers/:id/key` takes no body. It can remove an unreadable credential during
 locked Vault recovery. Saving or replacing a key requires an open Vault.
 

@@ -182,6 +182,11 @@ The owner saves or replaces a key with a JSON `PUT` and removes it with a bodyle
 locked Vault for recovery. A custom provider's key is cleared before a change to its endpoint is committed, and when
 the provider is deleted. The connection test uses the current credential and returns status only. Bot tools and the bot and Personal Vault item APIs have no access to provider items.
 
+`PUT /api/vault/providers/:id/key` accepts an optional `expectedBaseUrl`. A string must match the
+saved Base URL, and `null` requires that no Base URL is configured. The agent checks the endpoint
+under the same lock as the key write and rejects a mismatch before saving. Callers that omit the
+field skip the check.
+
 ## Storage, keys, backups and upgrades (COD-255)
 
 The vault lives in its own raw SQLite tables next to `app_meta` and `app_diag_events`, made when the agent opens (never

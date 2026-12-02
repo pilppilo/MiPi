@@ -10,6 +10,7 @@ import { SettingsPanel } from "../src/client/SettingsPanel.tsx";
 import {
   type ModelsActions,
   type ProviderKeys,
+  ProviderApplyProgress,
   ProviderDeleteConfirmation,
   ProviderEditor,
   SettingsModelsSection,
@@ -193,6 +194,19 @@ describe("provider editor and deletion", () => {
     expect(html).toContain("stored Vault key, chosen models, custom models and limit overrides");
     expect(html).toContain("Worker environment key stays configured.");
     expect(html).toContain("Choose a different default model first.");
+  });
+
+  it("offers to discard an outstanding model removal after partial Apply", () => {
+    const html = renderToStaticMarkup(
+      createElement(ProviderApplyProgress, {
+        completed: ["save enabled provider"],
+        remaining: [{ kind: "model", change: { kind: "delete", id: "big/model" } }],
+        disabled: false,
+        onDiscard: () => {},
+      }),
+    );
+    expect(html).toContain('<button type="button">Discard removal of big/model</button>');
+    expect(html).toContain('role="status" class="vault-muted">Completed: save enabled provider.');
   });
 });
 
