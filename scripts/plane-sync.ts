@@ -146,21 +146,39 @@ export async function syncPlane(event: Event) {
   }
   if (!issue) return;
   const eid = String(issue.number);
+  const fields = {
+    name: issue.title,
+    description_html:
+      "<p>" +
+      escape(issue.body ?? "").replaceAll("\n", "<br>") +
+      '</p><p><a href="' +
+      escape(issue.html_url) +
+      '">GitHub issue</a></p>',
+  };
   let item = (await items("/work-items/?external_source=github&external_id=" + eid)).find(
     (i) => i.external_source === "github" && String(i.external_id) === eid,
   );
-  if (event.action === "opened") {
-    item ??= await request(root + "/work-items/", headers, "POST", {
-      name: issue.title,
+  const opening = event.action === "opened";
+  if (item) {
+    // A retained event carries both issue fields even if another queued event was replaced.
+    const next =
+      event.action === "closed"
+        ? await state("Done", "completed")
+        : event.action === "reopened"
+          ? await state("Todo", "unstarted")
+          : undefined;
+    await request(root + "/work-items/" + item.id + "/", headers, "PATCH", {
+      ...fields,
+      ...(next === undefined ? {} : { state: next }),
+    });
+  } else if (opening) {
+    item = await request(root + "/work-items/", headers, "POST", {
+      ...fields,
       external_source: "github",
       external_id: eid,
-      description_html:
-        "<p>" +
-        escape(issue.body ?? "").replaceAll("\n", "<br>") +
-        '</p><p><a href="' +
-        escape(issue.html_url) +
-        '">GitHub issue</a></p>',
     });
+  }
+  if (opening) {
     if (!item?.sequence_id) throw Error("Missing Plane sequence ID");
     const body = "Tracked in Plane as " + prefix + "-" + item.sequence_id;
     const comments = "https://api.github.com/repos/" + repo + "/issues/" + eid + "/comments";
@@ -172,19 +190,7 @@ export async function syncPlane(event: Event) {
       if (batch.length < 100) break;
     }
     await request(comments, auth, "POST", { body });
-    return;
   }
-  if (!item) return;
-  const patch =
-    event.action === "edited"
-      ? { name: issue.title }
-      : {
-          state:
-            event.action === "closed"
-              ? await state("Done", "completed")
-              : await state("Todo", "unstarted"),
-        };
-  await request(root + "/work-items/" + item.id + "/", headers, "PATCH", patch);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await syncPlane(JSON.parse(await readFile(required("GITHUB_EVENT_PATH"), "utf8")));

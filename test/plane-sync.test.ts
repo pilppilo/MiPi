@@ -81,11 +81,24 @@ it("recovers the backlink for an existing item on a later page", async () => {
         next_page_results: false,
       }),
     )
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
     .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json({ id: 1 }, { status: 201 }));
   vi.stubGlobal("fetch", fetch);
   await syncPlane(opened);
   expect(fetch.mock.calls[1]?.[0]).toContain("cursor=second");
+  expect(fetch).toHaveBeenNthCalledWith(
+    3,
+    itemUrl,
+    expect.objectContaining({
+      method: "PATCH",
+      body: JSON.stringify({
+        name: "Example",
+        description_html:
+          '<p></p><p><a href="https://github.com/pilppilo/MiPi/issues/42">GitHub issue</a></p>',
+      }),
+    }),
+  );
   expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toMatchObject([
     [
       "https://api.github.com/repos/pilppilo/MiPi/issues/42/comments",
@@ -184,26 +197,41 @@ it("moves a merged pull request's item to Done and adds its comment once", async
 });
 
 it.each([
-  { action: "edited", patch: { name: "Updated issue" } },
-  { action: "closed", patch: { state: "done" } },
-  { action: "reopened", patch: { state: "todo" } },
-])("updates the existing Plane item when a GitHub issue is $action", async ({ action, patch }) => {
-  configure();
-  const fetch = vi.fn().mockResolvedValueOnce(Response.json([item]));
-  if (action !== "edited") fetch.mockResolvedValueOnce(Response.json(states));
-  fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
-  vi.stubGlobal("fetch", fetch);
+  { action: "edited", statePatch: {} },
+  { action: "closed", statePatch: { state: "done" } },
+  { action: "reopened", statePatch: { state: "todo" } },
+])(
+  "reconciles the title and body when a GitHub issue is $action",
+  async ({ action, statePatch }) => {
+    configure();
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json([item]));
+    if (action !== "edited") fetch.mockResolvedValueOnce(Response.json(states));
+    fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
 
-  await syncPlane({ action, issue: { ...opened.issue, title: "Updated issue" } });
+    await syncPlane({
+      action,
+      issue: {
+        ...opened.issue,
+        title: "Updated issue",
+        body: 'Edited <tag> & "quoted"\nSecond line',
+      },
+    });
 
-  expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(
-    action === "edited" ? ["GET", "PATCH"] : ["GET", "GET", "PATCH"],
-  );
-  expect(fetch).toHaveBeenLastCalledWith(
-    itemUrl,
-    expect.objectContaining({
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    }),
-  );
-});
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(
+      action === "edited" ? ["GET", "PATCH"] : ["GET", "GET", "PATCH"],
+    );
+    expect(fetch).toHaveBeenLastCalledWith(
+      itemUrl,
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({
+          name: "Updated issue",
+          description_html:
+            '<p>Edited &lt;tag&gt; &amp; &quot;quoted&quot;<br>Second line</p><p><a href="https://github.com/pilppilo/MiPi/issues/42">GitHub issue</a></p>',
+          ...statePatch,
+        }),
+      }),
+    );
+  },
+);
