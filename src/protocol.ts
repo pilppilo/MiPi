@@ -989,6 +989,12 @@ const requireRequestId = (value: unknown): string => {
       `requestId must be a non-empty string of at most ${MAX_REQUEST_ID_CHARACTERS} characters`,
     );
   }
+  // In Unicode mode a surrogate pair is one code point, outside this range.
+  if (value.includes("\0") || /[\uD800-\uDFFF]/u.test(value)) {
+    throw new InvalidClientCommand(
+      "requestId must be well-formed Unicode and contain no NUL characters",
+    );
+  }
   return value;
 };
 

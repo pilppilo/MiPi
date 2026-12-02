@@ -2115,6 +2115,75 @@ describe("chat application", () => {
     await expect(closed).resolves.toMatchObject({ code: 1002 });
   });
 
+  it.each([
+    {
+      type: "bot.create",
+      requestId: "bad\0id",
+      name: "Groceries",
+      purpose: "Keep the list.",
+      profile: "default",
+    },
+    { type: "cobot.create", requestId: "bad\uD800id", bot: 1, name: "Shopping" },
+    { type: "conversation.fork", requestId: "bad\uDC00id", conversationId: 1, entryId: 1 },
+  ])("rejects a malformed $type request ID before writing a receipt", async (command) => {
+    const sessionId = "invalid-request-id-" + command.type;
+    const response = await openSession("https://example.com/api/sessions/" + sessionId);
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    const closed = new Promise<CloseEvent>((resolve) =>
+      socket.addEventListener("close", resolve, { once: true }),
+    );
+
+    socket.send(JSON.stringify(command));
+
+    await expect(messages.next()).resolves.toEqual({
+      type: "error",
+      error: {
+        code: "invalid_command",
+        message: "requestId must be well-formed Unicode and contain no NUL characters",
+      },
+    });
+    await expect(closed).resolves.toMatchObject({ code: 1002 });
+    const receipts = await runInDurableObject(
+      env.AGENT.getByName(sessionId),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ count: number }>(
+            "SELECT count(*) AS count FROM documents WHERE json_extract(record, '$.kind') = ?",
+            "app.conversation-command-receipt",
+          )
+          .one().count,
+    );
+    expect(receipts).toBe(0);
+  });
+
+  it("reports a prompt request ID with no usable characters as a command failure", async () => {
+    const response = await openSession(
+      "https://example.com/api/sessions/prompt-unusable-request-id",
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const conversationId = await messages.skipConnectFrames();
+    const requestId = "\uD83D\uDE00";
+
+    socket.send(
+      JSON.stringify({ type: "prompt.submit", requestId, conversationId, content: "Hello" }),
+    );
+
+    await expect(messages.next()).resolves.toEqual({
+      type: "command.result",
+      command: "prompt.submit",
+      requestId,
+      ok: false,
+      error: { code: "command_failed", message: "The request id has no usable characters" },
+    });
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+    socket.close(1000, "test complete");
+  });
+
   it("rejects oversized command frames before parsing", async () => {
     const response = await openSession("https://example.com/api/sessions/oversized-frame");
     const socket = response.webSocket!;

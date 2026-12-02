@@ -700,6 +700,28 @@ describe("session state", () => {
     expect(state.conversations).toEqual([{ id: 1 }, { id: 7, owner: { conversationId: 1 } }]);
   });
 
+  it.each([
+    ["NUL", "a\0b"],
+    ["a lone high surrogate", "a\uD800b"],
+    ["a lone low surrogate", "a\uDC00b"],
+  ])("rejects request IDs containing %s in commands and results", (_label, requestId) => {
+    const message = "requestId must be well-formed Unicode and contain no NUL characters";
+
+    expect(() => parseClientCommand(JSON.stringify({ type: "usage.read", requestId }))).toThrow(
+      message,
+    );
+    expect(() =>
+      event({ type: "command.result", command: "usage.read", requestId, ok: true }),
+    ).toThrow(message);
+  });
+
+  it.each(["request-1", "\uD83D\uDE00"])("preserves valid request ID %s", (requestId) => {
+    const command = { type: "usage.read", requestId };
+    const result = { type: "command.result", command: "usage.read", requestId, ok: true };
+    expect(parseClientCommand(JSON.stringify(command))).toEqual(command);
+    expect(event(result)).toEqual(result);
+  });
+
   it("rejects command results without a valid command discriminator", () => {
     expect(() =>
       event({
