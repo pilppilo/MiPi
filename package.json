@@ -18,6 +18,7 @@
     "lint": "oxlint --deny-warnings",
     "upgrade:pi": "node scripts/upgrade-pi.ts",
     "ledger": "node scripts/ledger-cli.ts",
+    "arch:map": "node scripts/arch-map.ts",
     "bump": "changeset version && node scripts/stamp-version.ts",
     "fixture:capture": "node scripts/fixture-capture.ts"
   },

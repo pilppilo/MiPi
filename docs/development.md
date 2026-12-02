@@ -1,6 +1,6 @@
 # Development
 
-How to work on the MiPi code. Running and deploying MiPi is in [Deployment and operations](deployment.md). The rules every coding agent follows are in [`AGENTS.md`](../AGENTS.md).
+How to work on the MiPi code. Running and deploying MiPi is in [Deployment and operations](deployment.md). The rules every coding agent follows are in [`AGENTS.md`](../AGENTS.md). How a request travels through the code, and where to look when something breaks, is in [Architecture](architecture.md); `pnpm arch:map` draws the map of it from the source.
 
 > Pi Durable is experimental and breaks between minor versions. Every Pi import goes through `src/agent/pi/`, so an upgrade is fixed in one folder; `test/contract.test.ts` is the test that fails first and points at it.
 
