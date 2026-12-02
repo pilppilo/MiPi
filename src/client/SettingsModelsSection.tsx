@@ -624,7 +624,12 @@ function Providers({
     editor?.kind === "edit" || editor?.kind === "delete"
       ? rows.find(({ id }) => id === editor.id)
       : undefined;
-  if (editor !== undefined && editor.kind !== "add" && row === undefined) close();
+  useEffect(() => {
+    if (editor !== undefined && editor.kind !== "add" && row === undefined) {
+      fail(undefined);
+      setEditor(undefined);
+    }
+  }, [editor, row, fail]);
 
   if (editor?.kind === "add" || (editor?.kind === "edit" && row !== undefined)) {
     return (
@@ -868,6 +873,12 @@ export function ProviderEditor({
     builtin?.authSource === "vault" &&
     !options.providers.some((provider) => provider.id === id) &&
     !options.providerConfig?.providers.some((provider) => provider.id === id);
+  const observedRollback = useRef(false);
+  useEffect(() => {
+    if (waitingForRollback) observedRollback.current = true;
+    else if (rolledBack && observedRollback.current) setRolledBack(false);
+    if (!rolledBack) observedRollback.current = false;
+  }, [waitingForRollback, rolledBack]);
   if (selectionMissing && !waitingForRollback && !stale) setStale(true);
   const authSource = row?.authSource ?? builtin?.authSource;
   const shippedEnvKey = builtin?.shippedEnvKey === true || authSource === "env";
@@ -913,6 +924,10 @@ export function ProviderEditor({
   }
 
   function setting(): ProviderSetting {
+    if (row && (row.setting?.baseUrl !== prior?.baseUrl || row.enabled !== prior?.enabled)) {
+      setKey("");
+      throw new Error("Provider settings changed. Reopen the editor before applying changes.");
+    }
     const url = baseUrl.trim();
     const urlError = custom || url !== "" ? baseUrlError(url) : undefined;
     if (urlError !== undefined) {
@@ -970,7 +985,12 @@ export function ProviderEditor({
       setModels((previous) => new Map(previous).set(modelId, model));
       return;
     }
-    setRemaining(revisePendingModel(remaining, modelId, model));
+    const nextSteps = revisePendingModel(remaining, modelId, model);
+    if (!nextSteps.length) {
+      onClose();
+      return;
+    }
+    setRemaining(nextSteps);
     if (model === null) {
       setModels((previous) => {
         const next = new Map(previous);
@@ -1021,12 +1041,7 @@ export function ProviderEditor({
           locked,
           key: apiKey,
           removeKey,
-          models: providerModelChanges(
-            modelSettings,
-            models,
-            initialChosen ?? currentCatalog.map(({ id }) => id),
-            chosen,
-          ),
+          models: providerModelChanges(modelSettings, models, chosen),
         });
       }
       if (locked && steps.some((step) => step.kind === "key"))
@@ -1055,7 +1070,11 @@ export function ProviderEditor({
         }
       }
       const result = await applyProviderSteps(
-        { ...actions, saveKey: keys.save, removeKey: keys.remove },
+        {
+          ...actions,
+          saveKey: (provider, value) => keys.save(provider, value, baseUrl.trim() || null),
+          removeKey: keys.remove,
+        },
         id,
         currentSteps,
         apiKey,
@@ -1470,6 +1489,22 @@ export function ProviderEditor({
         ) : null}
       </section>
       <Status error={error} />
+      {remaining?.map((step) =>
+        step.kind === "model" && step.change.kind === "delete" ? (
+          <button
+            type="button"
+            key={step.change.id}
+            disabled={controlsDisabled}
+            onClick={() => {
+              const next = remaining.filter((candidate) => candidate !== step);
+              if (!next.length) onClose();
+              else setRemaining(next);
+            }}
+          >
+            Discard removal of {step.change.id}
+          </button>
+        ) : null,
+      )}
       {completed.length === 0 ? null : (
         <p role="status" className="vault-muted">
           Completed: {completed.join(", ")}.

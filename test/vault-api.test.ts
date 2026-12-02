@@ -269,6 +269,17 @@ describe("the owner Vault API", () => {
     expect(
       (await request(key, { method: "PUT", body: JSON.stringify({ apiKey: VALUE }) })).status,
     ).toBe(204);
+    expect(
+      (
+        await request(key, {
+          method: "PUT",
+          body: JSON.stringify({
+            apiKey: "stale-draft",
+            expectedBaseUrl: "https://previous.example",
+          }),
+        })
+      ).status,
+    ).toBe(400);
     const before = globalThis.fetch;
     let status = 200;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {

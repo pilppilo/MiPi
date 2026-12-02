@@ -58,12 +58,15 @@ export function planProviderApply(draft: ProviderApplyDraft): readonly ProviderA
   const steps: ProviderApplyStep[] = [];
   const moving =
     prior?.kind === "builtin" && provider.kind === "builtin" && prior.baseUrl !== provider.baseUrl;
+  const addingOverride =
+    prior === undefined && provider.kind === "builtin" && provider.baseUrl !== undefined;
   const keyFirst =
     provider.kind === "builtin" &&
+    !addingOverride &&
     (prior === undefined || (!moving && !prior.enabled && provider.enabled && !draft.hadVaultKey));
   if (key !== "" && locked) throw new Error("The Vault is locked. Open it to save a key.");
   if (
-    moving &&
+    (moving || addingOverride) &&
     provider.enabled &&
     key === "" &&
     (provider.baseUrl !== undefined || !draft.shippedEnvKey)
@@ -73,7 +76,7 @@ export function planProviderApply(draft: ProviderApplyDraft): readonly ProviderA
 
   const writeKey = { kind: "key", rollbackOnRefusal: keyFirst && !draft.hadVaultKey } as const;
   if (keyFirst && key !== "") steps.push(writeKey);
-  if (moving && key !== "") {
+  if ((moving || addingOverride) && key !== "") {
     steps.push({ kind: "provider", setting: { ...provider, enabled: false } }, writeKey);
     if (provider.enabled) steps.push({ kind: "provider", setting: provider });
   } else {
@@ -90,7 +93,6 @@ export function planProviderApply(draft: ProviderApplyDraft): readonly ProviderA
 export function providerModelChanges(
   originals: readonly ModelSetting[],
   staged: ReadonlyMap<string, ModelSetting | null>,
-  before: readonly string[],
   chosen: readonly string[] | undefined,
 ): ModelChange[] {
   const changes = new Map(staged);
@@ -103,8 +105,8 @@ export function providerModelChanges(
     for (const [id, model] of changes) {
       if (model?.kind === "override" && !picked.has(id)) changes.delete(id);
     }
-    for (const id of before) {
-      if (!picked.has(id) && overrides.has(id)) changes.set(id, null);
+    for (const id of overrides) {
+      if (!picked.has(id)) changes.set(id, null);
     }
   }
   return [...changes].flatMap<ModelChange>(([id, model]) =>

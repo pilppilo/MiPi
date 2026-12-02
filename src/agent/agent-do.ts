@@ -732,10 +732,22 @@ export class MipiAgent extends DurableObject<Env> {
     );
   }
 
-  async vaultSaveProviderKey(id: string, value: string): Promise<VaultResult<null>> {
+  async vaultSaveProviderKey(
+    id: string,
+    value: string,
+    expectedBaseUrl?: string | null,
+  ): Promise<VaultResult<null>> {
     const saved = await this.#withVault<null>(async (vault) => {
       if (!this.#knownProvider(id))
         return { ok: false, kind: "missing", reason: "No such provider" };
+      const currentUrl =
+        this.#providerConfig.providers.find((provider) => provider.id === id)?.baseUrl ?? null;
+      if (expectedBaseUrl !== undefined && expectedBaseUrl !== currentUrl)
+        return {
+          ok: false,
+          kind: "invalid",
+          reason: "Provider endpoint changed. Reopen the editor.",
+        };
       const result = await vault.saveProviderKey(id, value);
       if (result.ok) this.#forgetProviderReads(id);
       return result;

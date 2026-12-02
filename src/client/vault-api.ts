@@ -16,7 +16,10 @@ import type {
 } from "../protocol.ts";
 
 /** `PUT /api/vault/providers/:id/key`'s body: the provider's API key, over HTTPS only, never over the socket. */
-type ProviderKeyBody = { readonly apiKey: string };
+type ProviderKeyBody = {
+  readonly apiKey: string;
+  readonly expectedBaseUrl?: string | null | undefined;
+};
 
 const ITEMS = "/api/vault/items";
 const itemPath = (id: string) => `${ITEMS}/${encodeURIComponent(id)}`;
@@ -115,8 +118,8 @@ const providerPath = (id: string, action: "key" | "test") =>
 export const providerKeyApi = {
   discover: (body: ProviderDiscoverRequest) =>
     request<ProviderDiscoverResult>(`/api/vault/providers/discover`, { method: "POST", body }),
-  save: (id: string, apiKey: string) =>
-    request<void>(providerPath(id, "key"), { method: "PUT", body: { apiKey } }),
+  save: (id: string, apiKey: string, expectedBaseUrl?: string | null) =>
+    request<void>(providerPath(id, "key"), { method: "PUT", body: { apiKey, expectedBaseUrl } }),
   remove: (id: string) => request<void>(providerPath(id, "key"), { method: "DELETE" }),
   test: (id: string) =>
     request<{ status: number }>(providerPath(id, "test"), { method: "POST", body: {} }),

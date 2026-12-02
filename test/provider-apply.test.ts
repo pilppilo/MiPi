@@ -39,6 +39,17 @@ describe("provider editor Apply", () => {
     expect(() => planProviderApply(draft({ key: "" }))).toThrow("replacement Vault key");
   });
 
+  it("requires an override key on Add even when a shipped env binding exists", () => {
+    expect(() =>
+      planProviderApply(draft({ prior: undefined, key: "", shippedEnvKey: true })),
+    ).toThrow("replacement Vault key");
+    expect(planProviderApply(draft({ prior: undefined })).map((step) => step.kind)).toEqual([
+      "provider",
+      "key",
+      "provider",
+    ]);
+  });
+
   it("allows a move that leaves the provider disabled without a key, even while locked", () => {
     const provider = { ...moved, enabled: false };
     expect(planProviderApply(draft({ provider, key: "", locked: true }))).toEqual([
@@ -94,7 +105,6 @@ describe("provider editor Apply", () => {
     const models = providerModelChanges(
       [override("removed"), override("kept")],
       new Map([["uncommitted", override("uncommitted")]]),
-      ["removed", "kept"],
       provider.chosenModels,
     );
     const steps = planProviderApply(draft({ provider, key: "", models }));

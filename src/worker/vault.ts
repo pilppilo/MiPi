@@ -185,10 +185,16 @@ export async function handleVault(
         return error("Invalid provider request", 400);
       const fields = Object.entries(input);
       if (method === "PUT") {
-        const [name, value] = fields[0] ?? [];
-        if (fields.length !== 1 || name !== "apiKey" || typeof value !== "string")
+        const { apiKey: value, expectedBaseUrl } = Object.fromEntries(fields);
+        if (
+          fields.some(([name]) => name !== "apiKey" && name !== "expectedBaseUrl") ||
+          typeof value !== "string" ||
+          (expectedBaseUrl !== undefined &&
+            expectedBaseUrl !== null &&
+            typeof expectedBaseUrl !== "string")
+        )
           return error("Expected an API key", 400);
-        return result(await agent().vaultSaveProviderKey(id, value), 204);
+        return result(await agent().vaultSaveProviderKey(id, value, expectedBaseUrl), 204);
       }
       if (fields.length !== 0) return error("Expected an empty JSON object", 400);
       return result(await agent().vaultTestProvider(id));
