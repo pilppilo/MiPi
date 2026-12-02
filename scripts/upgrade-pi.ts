@@ -1,6 +1,6 @@
 /**
- * Moves MiPi to another Pi Durable release: bumps the pins of every `@earendil-works/*` package together (pi-durable
- * pins its siblings exactly, so a mismatch installs two copies), installs, prints Pi Durable's changelog for the
+ * Moves MiPi to another Pi Durable release: bumps the lockstep Pi packages together (pi-durable pins
+ * those siblings exactly, so a mismatch installs two copies), installs, prints Pi Durable's changelog for the
  * range, and re-stamps `src/version.ts`. Then fix `src/agent/pi/` until `pnpm check` and `pnpm test` pass.
  *
  *   node scripts/upgrade-pi.ts 1.7.0
@@ -8,8 +8,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { rewritePackageManifest, rewriteWorkspaceConfig } from "./pi-upgrade.ts";
+import { isPiVersion } from "./pi-version.ts";
 import { upstreamChanges } from "./release-notes.ts";
-import { isPiVersion, PI_DURABLE_PACKAGE } from "./pi-version.ts";
 
 const target = process.argv[2];
 if (target === undefined || !isPiVersion(target)) {
@@ -21,25 +22,20 @@ if (target === undefined || !isPiVersion(target)) {
 const run = (command: string, args: string[]) =>
   execFileSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
 
-const packageJson = JSON.parse(readFileSync("package.json", "utf8")) as {
-  dependencies: Record<string, string>;
-};
-const pinned = Object.keys(packageJson.dependencies).filter((name) =>
-  name.startsWith("@earendil-works/"),
-);
-const current = packageJson.dependencies[PI_DURABLE_PACKAGE];
-if (current === undefined) throw new Error("@earendil-works/pi-durable is not a dependency");
-console.log(`Pi Durable ${current} → ${target} (${pinned.join(", ")})`);
+const manifest = rewritePackageManifest(readFileSync("package.json", "utf8"), target);
+// New lockstep releases need exact exceptions to pnpm's minimum release age.
+const workspace = rewriteWorkspaceConfig(readFileSync("pnpm-workspace.yaml", "utf8"), target);
+const { current } = manifest;
+console.log(`Pi Durable ${current} → ${target} (${manifest.updated.join(", ")})`);
+if (manifest.preserved.length > 0) {
+  console.log("Preserved package.json pins: " + manifest.preserved.join(", "));
+}
+if (workspace.preserved.length > 0) {
+  console.log("Preserved pnpm release-age exceptions: " + workspace.preserved.join(", "));
+}
 
-for (const name of pinned) packageJson.dependencies[name] = target;
-writeFileSync("package.json", `${JSON.stringify(packageJson, null, 2)}\n`);
-
-// New releases are younger than pnpm's minimum release age: allow exactly these versions (siblings included).
-const workspace = readFileSync("pnpm-workspace.yaml", "utf8").replace(
-  /"(@earendil-works\/[\w-]+)@[^"]+"/g,
-  (_match, name: string) => `"${name}@${target}"`,
-);
-writeFileSync("pnpm-workspace.yaml", workspace);
+writeFileSync("package.json", manifest.content);
+writeFileSync("pnpm-workspace.yaml", workspace.content);
 
 // The manifest changed on purpose, including when the caller is running in CI.
 run("pnpm", ["install", "--no-frozen-lockfile"]);
