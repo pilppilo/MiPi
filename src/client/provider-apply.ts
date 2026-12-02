@@ -42,7 +42,10 @@ function sameProvider(left: ProviderSetting | undefined, right: ProviderSetting)
   )
     return false;
   if (left.kind === "builtin" && right.kind === "builtin") {
-    return JSON.stringify(left.chosenModels) === JSON.stringify(right.chosenModels);
+    return (
+      right.chosenModels === undefined ||
+      JSON.stringify(left.chosenModels) === JSON.stringify(right.chosenModels)
+    );
   }
   return (
     left.kind === "custom" &&

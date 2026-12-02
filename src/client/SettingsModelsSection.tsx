@@ -887,8 +887,8 @@ export function ProviderEditor({
   const headers = row?.setting?.kind === "custom" ? row.setting.headers : undefined;
   const currentModels = options.models.filter((model) => model.provider === id);
   const currentCatalog = currentModels.filter((model) => model.source === "builtin");
-  const initialChosen = prior?.kind === "builtin" ? prior.chosenModels : undefined;
-  const picked = chosen ?? initialChosen ?? currentCatalog.map((model) => model.id);
+  const savedChosen = row?.setting?.kind === "builtin" ? row.setting.chosenModels : undefined;
+  const picked = chosen ?? savedChosen ?? currentCatalog.map((model) => model.id);
   const modelSettings = (options.providerConfig?.models ?? []).filter(
     (model) => model.provider === id,
   );
@@ -937,7 +937,7 @@ export function ProviderEditor({
       if (!checked.ok) throw new Error(checked.reason);
       return checked.value;
     }
-    return builtinProviderDraft(id, enabled, url, chosen ?? initialChosen, !blockedSelection);
+    return builtinProviderDraft(id, enabled, url, chosen, !blockedSelection);
   }
 
   async function discover() {

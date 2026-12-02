@@ -115,6 +115,26 @@ describe("provider editor Apply", () => {
     expect(actions.saveModel).not.toHaveBeenCalled();
   });
 
+  it("leaves an existing model selection out of provider-only saves", async () => {
+    const original = { ...prior, chosenModels: ["before the other tab saved"] };
+    const unchanged = builtinProviderDraft(prior.id, true, "", undefined);
+    expect(planProviderApply(draft({ prior: original, provider: unchanged, key: "" }))).toEqual([]);
+
+    const disabled = builtinProviderDraft(prior.id, false, "", undefined);
+    const steps = planProviderApply(draft({ prior: original, provider: disabled, key: "" }));
+    const actions = fixture();
+    await applyProviderSteps(actions, prior.id, steps, "");
+    expect(actions.saveProvider).toHaveBeenCalledExactlyOnceWith({ ...prior, enabled: false });
+    expect(actions.saveProvider.mock.calls[0]?.[0]).not.toHaveProperty("chosenModels");
+  });
+
+  it("sends an explicit empty model selection when the owner clears the list", () => {
+    const provider = builtinProviderDraft(prior.id, true, "", []);
+    expect(
+      planProviderApply(draft({ prior: { ...prior, chosenModels: ["one"] }, provider, key: "" })),
+    ).toEqual([{ kind: "provider", setting: { ...prior, chosenModels: [] } }]);
+  });
+
   it("repairs or discards a refused model change without replaying the provider write", async () => {
     const bad = {
       kind: "override",
