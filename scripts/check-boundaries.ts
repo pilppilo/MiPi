@@ -17,7 +17,7 @@ import {
 } from "./boundaries.ts";
 
 /** Scripts a workflow runs with Node alone (`heartbeat.yml` has no `pnpm install` step). */
-const STANDALONE_SCRIPTS = ["scripts/heartbeat.ts"];
+const STANDALONE_SCRIPTS = ["scripts/heartbeat.ts", "scripts/plane-sync.ts"];
 
 function sourceFiles(directory: string): string[] {
   let entries;
