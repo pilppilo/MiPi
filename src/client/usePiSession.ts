@@ -67,7 +67,10 @@ export interface PiSession {
   ): Promise<MutationResult>;
   /** Settings → Models & Providers (COD-273), behind `models.configure`. Each resolves with the agent's answer. */
   updateSettings(patch: ModelDefaultsPatch): Promise<MutationResult>;
-  saveProvider(provider: ProviderSetting): Promise<MutationResult>;
+  saveProvider(
+    provider: ProviderSetting,
+    expectedProvider?: ProviderSetting | null,
+  ): Promise<MutationResult>;
   deleteProvider(providerId: string): Promise<MutationResult>;
   saveModel(model: ModelSetting): Promise<MutationResult>;
   deleteModel(provider: string, modelId: string): Promise<MutationResult>;

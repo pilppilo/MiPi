@@ -9,6 +9,7 @@ import type {
   PersonalStatus,
   ProviderDiscoverRequest,
   ProviderDiscoverResult,
+  ProviderSetting,
   VaultApprovalSubmission,
   VaultAudit,
   VaultItem,
@@ -19,6 +20,7 @@ import type {
 type ProviderKeyBody = {
   readonly apiKey: string;
   readonly expectedBaseUrl?: string | null | undefined;
+  readonly expectedProvider?: ProviderSetting | null | undefined;
 };
 
 const ITEMS = "/api/vault/items";
@@ -118,8 +120,16 @@ const providerPath = (id: string, action: "key" | "test") =>
 export const providerKeyApi = {
   discover: (body: ProviderDiscoverRequest) =>
     request<ProviderDiscoverResult>(`/api/vault/providers/discover`, { method: "POST", body }),
-  save: (id: string, apiKey: string, expectedBaseUrl?: string | null) =>
-    request<void>(providerPath(id, "key"), { method: "PUT", body: { apiKey, expectedBaseUrl } }),
+  save: (
+    id: string,
+    apiKey: string,
+    expectedBaseUrl?: string | null,
+    expectedProvider?: ProviderSetting | null,
+  ) =>
+    request<void>(providerPath(id, "key"), {
+      method: "PUT",
+      body: { apiKey, expectedBaseUrl, expectedProvider },
+    }),
   remove: (id: string) => request<void>(providerPath(id, "key"), { method: "DELETE" }),
   test: (id: string) =>
     request<{ status: number }>(providerPath(id, "test"), { method: "POST", body: {} }),

@@ -326,6 +326,33 @@ export type ProviderSetting =
       readonly enabled: boolean;
     };
 
+export const PROVIDER_SETTINGS_CHANGED = "Provider settings changed. Reopen the editor.";
+
+export function sameProviderSettings(
+  left: ProviderSetting | null,
+  right: ProviderSetting | null,
+  ignoreChosenModels = false,
+): boolean {
+  if (left === null || right === null) return left === right;
+  if (left.id !== right.id || left.enabled !== right.enabled || left.baseUrl !== right.baseUrl)
+    return false;
+  if (left.kind === "builtin" && right.kind === "builtin") {
+    return (
+      left.removed === right.removed &&
+      (ignoreChosenModels ||
+        JSON.stringify(left.chosenModels) === JSON.stringify(right.chosenModels))
+    );
+  }
+  if (left.kind !== "custom" || right.kind !== "custom") return false;
+  const headers = Object.entries(left.headers ?? {});
+  return (
+    left.name === right.name &&
+    left.api === right.api &&
+    headers.length === Object.keys(right.headers ?? {}).length &&
+    headers.every(([name, value]) => right.headers?.[name] === value)
+  );
+}
+
 /** Dollars per million tokens. */
 export type ModelCostRates = {
   readonly input: number;
@@ -822,6 +849,8 @@ export type ClientCommand =
       readonly type: "provider.save";
       readonly requestId: string;
       readonly provider: ProviderSetting;
+      /** Null requires that no provider setting has been saved. */
+      readonly expectedProvider?: ProviderSetting | null;
     }
   | {
       /** Removes a custom provider with its models, or a built-in provider's setting. */
@@ -2127,11 +2156,20 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(compaction === undefined ? {} : { compaction }),
       };
     }
-    case "provider.save":
+    case "provider.save": {
       // A key beside the setting is refused like one inside it, never dropped.
       refuseSecretFields(value, "A command");
-      onlyKeys(value, ["type", "requestId", "provider"], "provider.save");
-      return { type: value.type, requestId, provider: parseProviderSetting(value.provider) };
+      onlyKeys(value, ["type", "requestId", "provider", "expectedProvider"], "provider.save");
+      const expected = value.expectedProvider;
+      return {
+        type: value.type,
+        requestId,
+        provider: parseProviderSetting(value.provider),
+        ...(expected === undefined
+          ? {}
+          : { expectedProvider: expected === null ? null : parseProviderSetting(expected) }),
+      };
+    }
     case "provider.delete":
       // A key beside the setting is refused like one inside it, never dropped.
       refuseSecretFields(value, "A command");

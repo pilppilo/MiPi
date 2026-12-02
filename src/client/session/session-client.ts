@@ -54,7 +54,9 @@ export type DecisionResult =
   | { readonly ok: false; readonly message: string };
 
 /** How a settings change ended: the agent's own reason when it refused, shown beside the form that sent it. */
-export type MutationResult = DecisionResult;
+export type MutationResult =
+  | { readonly ok: true; readonly providerSetting?: ProviderSetting }
+  | Extract<DecisionResult, { readonly ok: false }>;
 
 /** A conversation's own settings (`conversation.configure`). Null goes back to the agent's default. */
 export type ConversationChange = {
@@ -169,7 +171,7 @@ export class SessionClient {
   readonly #pages = new Map<string, PendingPage>();
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
   // Settings and configure commands waiting for their results, by request id.
-  readonly #mutations = new Map<string, (result: MutationResult) => void>();
+  readonly #mutations = new Map<string, (result: MutationResult, options?: Options) => void>();
   // Whether Diagnostics wants the tail (asked again after a reconnect), and the newest event id held.
   #diagWanted = false;
   #diagLastId: number | undefined;
@@ -430,7 +432,10 @@ export class SessionClient {
     if (parsed.type === "command.result" && this.#mutations.has(parsed.requestId)) {
       const complete = this.#mutations.get(parsed.requestId)!;
       this.#mutations.delete(parsed.requestId);
-      complete(parsed.ok ? { ok: true } : { ok: false, message: parsed.error.message });
+      complete(
+        parsed.ok ? { ok: true } : { ok: false, message: parsed.error.message },
+        parsed.ok ? parsed.options : undefined,
+      );
       // A settings form shows its own refusal. A bot's configure keeps the session's error line too, as before.
       if (SETTINGS_COMMANDS.has(parsed.command)) return;
     }
@@ -637,8 +642,16 @@ export class SessionClient {
     this.#mutate({ type: "settings.update", requestId: this.#platform.randomId(), ...patch });
 
   /** Adds or replaces one provider's non-secret settings. Its API key goes through `providerKeyApi`, never here. */
-  readonly saveProvider = (provider: ProviderSetting): Promise<MutationResult> =>
-    this.#mutate({ type: "provider.save", requestId: this.#platform.randomId(), provider });
+  readonly saveProvider = (
+    provider: ProviderSetting,
+    expectedProvider?: ProviderSetting | null,
+  ): Promise<MutationResult> =>
+    this.#mutate({
+      type: "provider.save",
+      requestId: this.#platform.randomId(),
+      provider,
+      ...(expectedProvider === undefined ? {} : { expectedProvider }),
+    });
 
   readonly deleteProvider = (providerId: string): Promise<MutationResult> =>
     this.#mutate({ type: "provider.delete", requestId: this.#platform.randomId(), providerId });
@@ -674,7 +687,14 @@ export class SessionClient {
     }
     if (sessionError) this.#dispatch({ type: "clear-error" });
     return new Promise((resolve) => {
-      this.#mutations.set(command.requestId, resolve);
+      this.#mutations.set(command.requestId, (result, options) => {
+        // Legacy options on the wire do not carry provider settings.
+        const saved =
+          command.type === "provider.save" && options !== undefined && "providerConfig" in options
+            ? options.providerConfig?.providers.find(({ id }) => id === command.provider.id)
+            : undefined;
+        resolve(result.ok && saved !== undefined ? { ok: true, providerSetting: saved } : result);
+      });
       try {
         this.#sendOn(transport, command);
       } catch {

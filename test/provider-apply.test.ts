@@ -163,12 +163,23 @@ describe("provider editor Apply", () => {
   });
 
   it("disables the moved endpoint before saving its key and retries only unfinished steps", async () => {
-    const actions = fixture();
+    const disabledMove = { ...moved, enabled: false };
+    const actions = {
+      ...fixture(),
+      saveProvider: vi.fn(async (setting: ProviderSetting, _expected?: ProviderSetting | null) => ({
+        ok: true as const,
+        providerSetting: setting,
+      })),
+    };
     const steps = planProviderApply(draft());
     actions.saveKey.mockRejectedValueOnce(new Error("Key write failed"));
-    const failure = await applyProviderSteps(actions, prior.id, steps, "a-test-key");
-    expect(failure).toEqual({ completed: 1, error: "Key write failed" });
-    expect(actions.saveProvider.mock.calls).toEqual([[{ ...moved, enabled: false }]]);
+    const failure = await applyProviderSteps(actions, prior.id, steps, "a-test-key", prior);
+    expect(failure).toEqual({
+      completed: 1,
+      error: "Key write failed",
+      expectedProvider: disabledMove,
+    });
+    expect(actions.saveProvider.mock.calls).toEqual([[disabledMove, prior]]);
     expect(actions.saveProvider.mock.invocationCallOrder[0]).toBeLessThan(
       actions.saveKey.mock.invocationCallOrder[0]!,
     );
@@ -179,10 +190,20 @@ describe("provider editor Apply", () => {
       error: "Re-enter the API key to continue.",
     });
     expect(actions.saveKey).toHaveBeenCalledTimes(1);
-    expect(await applyProviderSteps(actions, prior.id, pending, "a-new-test-key")).toEqual({
+    expect(
+      await applyProviderSteps(
+        actions,
+        prior.id,
+        pending,
+        "a-new-test-key",
+        failure.expectedProvider,
+      ),
+    ).toEqual({
       completed: 2,
+      expectedProvider: moved,
     });
-    expect(actions.saveProvider.mock.calls[1]).toEqual([moved]);
+    expect(actions.saveKey).toHaveBeenLastCalledWith(prior.id, "a-new-test-key", disabledMove);
+    expect(actions.saveProvider.mock.calls[1]).toEqual([moved, disabledMove]);
     expect(actions.saveKey.mock.invocationCallOrder[1]).toBeLessThan(
       actions.saveProvider.mock.invocationCallOrder[1]!,
     );

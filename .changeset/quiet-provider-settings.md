@@ -8,6 +8,8 @@
 
 Applying provider settings preserves model selections saved in another tab when the selection is untouched.
 
+A retried Apply checks the saved provider settings before writing. If another tab changed them, reopen the editor to keep the newer settings and Vault key.
+
 **Pi Durable:** None.
 
 **Migration:** None.

@@ -1,4 +1,9 @@
-import type { ModelSetting, ProviderSetting } from "../protocol.ts";
+import {
+  PROVIDER_SETTINGS_CHANGED,
+  sameProviderSettings,
+  type ModelSetting,
+  type ProviderSetting,
+} from "../protocol.ts";
 import { modelSettingId } from "./models-settings.ts";
 import type { MutationResult } from "./session/session-client.ts";
 
@@ -19,8 +24,11 @@ export interface ProviderApplyDraft {
 }
 
 interface ProviderApplyActions {
-  readonly saveProvider: (setting: ProviderSetting) => Promise<MutationResult>;
-  readonly saveKey: (id: string, key: string) => Promise<void>;
+  readonly saveProvider: (
+    setting: ProviderSetting,
+    expected?: ProviderSetting | null,
+  ) => Promise<MutationResult>;
+  readonly saveKey: (id: string, key: string, expected?: ProviderSetting | null) => Promise<void>;
   readonly removeKey: (id: string) => Promise<void>;
   readonly saveModel: (model: ModelSetting) => Promise<MutationResult>;
   readonly deleteModel: (provider: string, model: string) => Promise<MutationResult>;
@@ -33,26 +41,10 @@ export type ProviderApplyStep =
   | { readonly kind: "model"; readonly change: ModelChange };
 
 function sameProvider(left: ProviderSetting | undefined, right: ProviderSetting): boolean {
-  if (
-    left === undefined ||
-    left.kind !== right.kind ||
-    left.id !== right.id ||
-    left.enabled !== right.enabled ||
-    left.baseUrl !== right.baseUrl
-  )
-    return false;
-  if (left.kind === "builtin" && right.kind === "builtin") {
-    return (
-      right.chosenModels === undefined ||
-      JSON.stringify(left.chosenModels) === JSON.stringify(right.chosenModels)
-    );
-  }
-  return (
-    left.kind === "custom" &&
-    right.kind === "custom" &&
-    left.name === right.name &&
-    left.api === right.api &&
-    JSON.stringify(left.headers) === JSON.stringify(right.headers)
+  return sameProviderSettings(
+    left ?? null,
+    right,
+    right.kind === "builtin" && right.chosenModels === undefined,
   );
 }
 
@@ -163,18 +155,30 @@ export async function applyProviderSteps(
   id: string,
   steps: readonly ProviderApplyStep[],
   key: string,
-): Promise<{ readonly completed: number; readonly error?: string; readonly rolledBackKey?: true }> {
+  expected?: ProviderSetting | null,
+): Promise<{
+  readonly completed: number;
+  readonly error?: string;
+  readonly rolledBackKey?: true;
+  readonly expectedProvider?: ProviderSetting | null;
+}> {
   let completed = 0;
+  const baseline = () => (expected === undefined ? {} : { expectedProvider: expected });
   for (const step of steps) {
     try {
       let result: MutationResult | undefined;
       switch (step.kind) {
         case "provider":
-          result = await actions.saveProvider(step.setting);
+          result =
+            expected === undefined
+              ? await actions.saveProvider(step.setting)
+              : await actions.saveProvider(step.setting, expected);
+          if (result.ok && result.providerSetting !== undefined) expected = result.providerSetting;
           break;
         case "key":
           if (key === "") throw new Error("Re-enter the API key to continue.");
-          await actions.saveKey(id, key);
+          if (expected === undefined) await actions.saveKey(id, key);
+          else await actions.saveKey(id, key, expected);
           break;
         case "remove-key":
           await actions.removeKey(id);
@@ -192,20 +196,38 @@ export async function applyProviderSteps(
       }
       if (result?.ok === false) {
         const previous = steps[completed - 1];
-        if (step.kind === "provider" && previous?.kind === "key" && previous.rollbackOnRefusal) {
+        if (
+          step.kind === "provider" &&
+          result.message !== PROVIDER_SETTINGS_CHANGED &&
+          previous?.kind === "key" &&
+          previous.rollbackOnRefusal
+        ) {
           try {
             await actions.removeKey(id);
-            return { completed: completed - 1, error: result.message, rolledBackKey: true };
+            return {
+              completed: completed - 1,
+              error: result.message,
+              rolledBackKey: true,
+              ...baseline(),
+            };
           } catch {
-            return { completed, error: result.message + " The new key could not be removed." };
+            return {
+              completed,
+              error: result.message + " The new key could not be removed.",
+              ...baseline(),
+            };
           }
         }
-        return { completed, error: result.message };
+        return { completed, error: result.message, ...baseline() };
       }
       completed += 1;
     } catch (failure) {
-      return { completed, error: failure instanceof Error ? failure.message : String(failure) };
+      return {
+        completed,
+        error: failure instanceof Error ? failure.message : String(failure),
+        ...baseline(),
+      };
     }
   }
-  return { completed };
+  return { completed, ...baseline() };
 }

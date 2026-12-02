@@ -745,7 +745,7 @@ describe("chat application", () => {
       baseUrl: "https://llm.example.com/v1",
       api: "openai-completions",
       enabled: true,
-    };
+    } as const;
     const model = {
       kind: "custom",
       provider: "gateway",
@@ -885,9 +885,34 @@ describe("chat application", () => {
         provider: { ...gateway, baseUrl: "https://moved.example.com/v1" },
       });
       expect(authOf(moved.options)).toBe("none");
-      expect(authOf((await first.run({ type: "provider.save", provider: gateway })).options)).toBe(
-        "none",
-      );
+
+      // Tab two saves a new endpoint and key while tab one still has its earlier Apply baseline.
+      const newer = { ...gateway, baseUrl: "https://newer.example.com/v1" };
+      await second.run({ type: "provider.save", provider: newer });
+      expect(
+        await agent.vaultSaveProviderKey("gateway", providerKey, newer.baseUrl, newer),
+      ).toMatchObject({
+        ok: true,
+      });
+      const stale = { ...gateway, baseUrl: "https://moved.example.com/v1" };
+      expect(
+        await first.refused({ type: "provider.save", provider: gateway, expectedProvider: stale }),
+      ).toBe("Provider settings changed. Reopen the editor.");
+      expect(
+        await agent.vaultSaveProviderKey("gateway", "old-draft-key", newer.baseUrl, stale),
+      ).toMatchObject({
+        ok: false,
+        reason: "Provider settings changed. Reopen the editor.",
+      });
+      const afterConflict = (await first.run({ type: "options.list" })).options as ModelOptions;
+      expect(afterConflict.providerConfig?.providers).toContainEqual(newer);
+      expect(authOf(afterConflict)).toBe("vault");
+      expect(
+        authOf(
+          (await first.run({ type: "provider.save", provider: gateway, expectedProvider: newer }))
+            .options,
+        ),
+      ).toBe("none");
       expect(await agent.vaultSaveProviderKey("gateway", providerKey)).toEqual({
         ok: true,
         data: null,

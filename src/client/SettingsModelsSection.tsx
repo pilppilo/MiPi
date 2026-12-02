@@ -18,6 +18,8 @@ import {
 import {
   MODEL_THINKING_LEVELS,
   PROVIDER_APIS,
+  PROVIDER_SETTINGS_CHANGED,
+  sameProviderSettings,
   type ModelChoice,
   type ModelDefaultsPatch,
   type ModelOptions,
@@ -72,7 +74,10 @@ import { providerKeyApi, vaultApi } from "./vault-api.ts";
 /** What the section changes on the agent (`usePiSession`). */
 export interface ModelsActions {
   readonly updateSettings: (patch: ModelDefaultsPatch) => Promise<MutationResult>;
-  readonly saveProvider: (provider: ProviderSetting) => Promise<MutationResult>;
+  readonly saveProvider: (
+    provider: ProviderSetting,
+    expected?: ProviderSetting | null,
+  ) => Promise<MutationResult>;
   readonly deleteProvider: (providerId: string) => Promise<MutationResult>;
   readonly saveModel: (model: ModelSetting) => Promise<MutationResult>;
   readonly deleteModel: (provider: string, modelId: string) => Promise<MutationResult>;
@@ -832,6 +837,7 @@ export function ProviderEditor({
       row?.setting ??
       (row?.kind === "builtin" ? { kind: "builtin", id: row.id, enabled: row.enabled } : undefined),
   );
+  const [originalSetting] = useState(row?.setting ?? null);
   const [{ choice, key }, setCredentials] = useState(() =>
     providerKeyDraft(row?.id ?? addable[0]?.id ?? ""),
   );
@@ -860,6 +866,7 @@ export function ProviderEditor({
   const [discovering, setDiscovering] = useState(false);
   const [query, setQuery] = useState("");
   const [remaining, setRemaining] = useState<readonly ProviderApplyStep[]>();
+  const [resumeExpected, setResumeExpected] = useState<ProviderSetting | null>();
   const [completed, setCompleted] = useState<readonly string[]>([]);
   const { busy, error, run, fail } = useAction();
   const id = custom ? identity.trim() : choice;
@@ -1013,6 +1020,7 @@ export function ProviderEditor({
   async function apply() {
     const apiKey = key.trim();
     let steps = remaining;
+    let expected = resumeExpected;
     try {
       if (steps === undefined) {
         if (editConflict) {
@@ -1020,6 +1028,21 @@ export function ProviderEditor({
           throw new Error("Provider settings changed. Reopen the editor before applying changes.");
         }
         const provider = setting();
+        const current = options.providerConfig?.providers.find((item) => item.id === id) ?? null;
+        const matchesOriginal = sameProviderSettings(
+          current,
+          originalSetting,
+          chosen === undefined,
+        );
+        if (
+          row === undefined
+            ? current !== null && !(current.kind === "builtin" && current.removed)
+            : !matchesOriginal
+        ) {
+          setKey("");
+          throw new Error(PROVIDER_SETTINGS_CHANGED);
+        }
+        expected = current;
         if (
           provider.kind === "builtin" &&
           provider.enabled &&
@@ -1070,12 +1093,14 @@ export function ProviderEditor({
       const result = await applyProviderSteps(
         {
           ...actions,
-          saveKey: (provider, value) => keys.save(provider, value, baseUrl.trim() || null),
+          saveKey: (provider, value, expected) =>
+            keys.save(provider, value, baseUrl.trim() || null, expected),
           removeKey: keys.remove,
         },
         id,
         currentSteps,
         apiKey,
+        expected,
       );
       setCompleted((previous) => [
         ...previous,
@@ -1084,9 +1109,10 @@ export function ProviderEditor({
       if (result.error !== undefined) {
         if (currentSteps[result.completed]?.kind === "provider" && /base\s*url/i.test(result.error))
           setShowAdvanced(true);
-        if (remaining !== undefined || result.completed > 0)
+        if (remaining !== undefined || result.completed > 0) {
+          setResumeExpected(result.expectedProvider);
           setRemaining(currentSteps.slice(result.completed));
-        else {
+        } else {
           setRolledBack(result.rolledBackKey === true);
           setAttempted(false);
         }
