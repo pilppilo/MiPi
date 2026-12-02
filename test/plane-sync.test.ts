@@ -67,3 +67,20 @@ it("surfaces a lookup error before attempting an issue create", async () => {
   await expect(syncPlane(opened)).rejects.toThrow("503");
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it("ignores edits to closed pull requests", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await syncPlane({
+    action: "edited",
+    pull_request: {
+      ...opened.issue,
+      title: "MIPI-94",
+      state: "closed",
+      merged: false,
+      draft: false,
+      head: { ref: "topic" },
+    },
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});

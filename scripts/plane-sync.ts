@@ -12,7 +12,12 @@ interface Issue {
 interface Event {
   action: string;
   issue?: Issue;
-  pull_request?: Issue & { merged: boolean; draft: boolean; head: { ref: string } };
+  pull_request?: Issue & {
+    merged: boolean;
+    state: "open" | "closed";
+    draft: boolean;
+    head: { ref: string };
+  };
 }
 interface Item {
   id: string;
@@ -58,7 +63,11 @@ export async function syncPlane(event: Event) {
   const prefix = process.env.PLANE_PROJECT_IDENTIFIER || "MIPI";
   const pr = event.pull_request;
   const ids = pr ? references(prefix, pr.title, pr.head.ref, pr.body ?? "") : [];
-  if (pr && (!ids.length || (event.action === "closed" ? !pr.merged : pr.draft))) return;
+  if (
+    pr &&
+    (!ids.length || (event.action === "closed" ? !pr.merged : pr.draft || pr.state !== "open"))
+  )
+    return;
   const issue = event.issue;
   if (!pr && !issue) return;
   const project = required("PLANE_PROJECT_ID");
