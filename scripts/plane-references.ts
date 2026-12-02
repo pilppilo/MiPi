@@ -9,7 +9,9 @@ export function references(prefix: string, title: string, branch: string, body: 
       ...matches(branch, token),
       ...matches(
         body,
-        "\\b(?:implements?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))\\s+" + token,
+        "\\b(?:implements?|fix(?:es|ed)?|clos(?:e|es|ed)|resolv(?:e|es|ed))(?:\\s*:\\s*|\\s+)" +
+          "(?:\\[|`)?" +
+          token,
       ),
     ]),
   ];
