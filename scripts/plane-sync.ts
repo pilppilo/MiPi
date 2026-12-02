@@ -100,12 +100,15 @@ export async function syncPlane(event: Event) {
     }
   }
   let loadedStates: Item[] | undefined;
+  async function states() {
+    return (loadedStates ??= await items("/states/"));
+  }
   async function state(name: string, group: string) {
-    loadedStates ??= await items("/states/");
+    const available = await states();
     const found =
-      loadedStates.find((s) => s.group === group && s.name?.toLowerCase() === name.toLowerCase()) ??
-      (group === "started" ? undefined : loadedStates.find((s) => s.group === group)) ??
-      (group === "unstarted" ? loadedStates.find((s) => s.group === "backlog") : undefined);
+      available.find((s) => s.group === group && s.name?.toLowerCase() === name.toLowerCase()) ??
+      (group === "started" ? undefined : available.find((s) => s.group === group)) ??
+      (group === "unstarted" ? available.find((s) => s.group === "backlog") : undefined);
     if (!found && group !== "started") throw Error("Missing Plane state " + name);
     return found?.id;
   }
@@ -113,8 +116,9 @@ export async function syncPlane(event: Event) {
   if (pr) {
     const next = pr.merged ? await state("Done", "completed") : await state("In Review", "started");
     if (!next) return;
+    const available = await states();
     for (const id of ids) {
-      const item = await request(
+      const item: Item | undefined = await request(
         workspace + "/work-items/" + id + "/",
         headers,
         "GET",
@@ -122,6 +126,12 @@ export async function syncPlane(event: Event) {
         true,
       );
       if (!item) continue;
+      if (
+        !pr.merged &&
+        (item.state === next ||
+          available.some((s) => s.id === item.state && s.group === "completed"))
+      )
+        continue;
       const path = "/work-items/" + item.id;
       await request(root + path + "/", headers, "PATCH", { state: next });
       if (pr.merged) {
@@ -162,20 +172,15 @@ export async function syncPlane(event: Event) {
   // The event action can belong to an edit that replaced a queued open, close,
   // or reopen. Apply the issue's own state, and create the item if none exists.
   // An open item that is already in progress keeps that state.
+  const current = item?.state;
   let next: string | undefined;
-  if (!item) {
-    next =
-      issue.state === "closed"
-        ? await state("Done", "completed")
-        : await state("Todo", "unstarted");
-  } else if (issue.state === "closed" || item.state !== undefined) {
-    const done = await state("Done", "completed");
-    next =
-      issue.state === "closed"
-        ? done
-        : item.state === done
-          ? await state("Todo", "unstarted")
-          : undefined;
+  if (issue.state === "closed") {
+    next = await state("Done", "completed");
+  } else if (!item || (current === undefined && event.action === "reopened")) {
+    next = await state("Todo", "unstarted");
+  } else if (current !== undefined) {
+    const group = (await states()).find((s) => s.id === current)?.group;
+    if (group === "completed" || group === "cancelled") next = await state("Todo", "unstarted");
   }
   const created = !item;
   if (item) {

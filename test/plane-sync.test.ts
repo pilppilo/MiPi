@@ -41,6 +41,8 @@ const states = [
   { id: "review", name: "In Review", group: "started" },
   { id: "other-completed", name: "Complete", group: "completed" },
   { id: "done", name: "Done", group: "completed" },
+  { id: "cancelled", name: "Cancelled", group: "cancelled" },
+  { id: "duplicate", name: "Duplicate", group: "cancelled" },
   { id: "other-unstarted", name: "Next", group: "unstarted" },
   { id: "todo", name: "Todo", group: "unstarted" },
 ];
@@ -145,6 +147,22 @@ it.each(["opened", "ready_for_review", "edited"])(
   },
 );
 
+it.each(["done", "other-completed", "review"])(
+  "leaves a Plane item in %s when an open pull request is edited",
+  async (state) => {
+    configure();
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(states))
+      .mockResolvedValueOnce(Response.json({ ...item, state }));
+    vi.stubGlobal("fetch", fetch);
+
+    await syncPlane({ action: "edited", pull_request: pullRequest });
+
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "GET"]);
+  },
+);
+
 it.each([
   { label: "opened as a draft", action: "opened", changes: { draft: true } },
   { label: "closed without merging", action: "closed", changes: { state: "closed" as const } },
@@ -242,20 +260,21 @@ it.each([
     planeState: undefined,
     statePatch: { state: "done" },
   },
-  {
-    action: "reopened",
+  ...["done", "other-completed", "cancelled", "duplicate", undefined].map((planeState) => ({
+    action: "reopened" as const,
     issueState: "open" as const,
-    planeState: "done",
+    planeState,
     statePatch: { state: "todo" },
-  },
+  })),
+  { action: "reopened", issueState: "open" as const, planeState: "progress", statePatch: {} },
 ])(
-  "reconciles the title and body when a GitHub issue is $action",
+  "reconciles the title and body when a GitHub issue is $action and the Plane state is $planeState",
   async ({ action, issueState, planeState, statePatch }) => {
     configure();
     const found = planeState === undefined ? item : { ...item, state: planeState };
     const fetch = vi.fn().mockResolvedValueOnce(Response.json([found]));
-    if (issueState === "closed" || planeState !== undefined)
-      fetch.mockResolvedValueOnce(Response.json(states));
+    const loadsStates = action !== "edited" || planeState !== undefined;
+    if (loadsStates) fetch.mockResolvedValueOnce(Response.json(states));
     fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetch);
 
@@ -270,9 +289,7 @@ it.each([
     });
 
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(
-      issueState === "closed" || planeState !== undefined
-        ? ["GET", "GET", "PATCH"]
-        : ["GET", "PATCH"],
+      loadsStates ? ["GET", "GET", "PATCH"] : ["GET", "PATCH"],
     );
     expect(fetch).toHaveBeenLastCalledWith(
       itemUrl,
