@@ -27,6 +27,7 @@ const opened = {
     number: 42,
     title: "Example",
     body: null,
+    state: "open" as const,
     html_url: "https://github.com/pilppilo/MiPi/issues/42",
   },
 };
@@ -114,7 +115,7 @@ it("surfaces a lookup error before attempting an issue create", async () => {
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it.each(["opened", "ready_for_review"])(
+it.each(["opened", "ready_for_review", "edited"])(
   "moves an open, non-draft pull request's item to In Review on %s",
   async (action) => {
     configure();
@@ -158,6 +159,43 @@ it.each([
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("moves a merged pull request to Done when an edit replaces the close", async () => {
+  configure();
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(states))
+    .mockResolvedValueOnce(Response.json(item))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(
+      Response.json(
+        {
+          external_source: "github",
+          external_id: "github-pr-75",
+          comment_html:
+            '<p>Merged in <a href="https://github.com/pilppilo/MiPi/pull/75">pilppilo/MiPi#75</a>.</p>',
+        },
+        { status: 201 },
+      ),
+    );
+  vi.stubGlobal("fetch", fetch);
+
+  await syncPlane({
+    action: "edited",
+    pull_request: { ...pullRequest, merged: true, state: "closed" },
+  });
+
+  expect(fetch).toHaveBeenNthCalledWith(
+    3,
+    itemUrl,
+    expect.objectContaining({
+      method: "PATCH",
+      body: JSON.stringify({ state: "done" }),
+    }),
+  );
+  expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+});
+
 it("moves a merged pull request's item to Done and adds its comment once", async () => {
   configure();
   const commentsUrl = itemUrl + "comments/";
@@ -197,15 +235,27 @@ it("moves a merged pull request's item to Done and adds its comment once", async
 });
 
 it.each([
-  { action: "edited", statePatch: {} },
-  { action: "closed", statePatch: { state: "done" } },
-  { action: "reopened", statePatch: { state: "todo" } },
+  { action: "edited", issueState: "open" as const, planeState: undefined, statePatch: {} },
+  {
+    action: "closed",
+    issueState: "closed" as const,
+    planeState: undefined,
+    statePatch: { state: "done" },
+  },
+  {
+    action: "reopened",
+    issueState: "open" as const,
+    planeState: "done",
+    statePatch: { state: "todo" },
+  },
 ])(
   "reconciles the title and body when a GitHub issue is $action",
-  async ({ action, statePatch }) => {
+  async ({ action, issueState, planeState, statePatch }) => {
     configure();
-    const fetch = vi.fn().mockResolvedValueOnce(Response.json([item]));
-    if (action !== "edited") fetch.mockResolvedValueOnce(Response.json(states));
+    const found = planeState === undefined ? item : { ...item, state: planeState };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json([found]));
+    if (issueState === "closed" || planeState !== undefined)
+      fetch.mockResolvedValueOnce(Response.json(states));
     fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetch);
 
@@ -213,13 +263,16 @@ it.each([
       action,
       issue: {
         ...opened.issue,
+        state: issueState,
         title: "Updated issue",
         body: 'Edited <tag> & "quoted"\nSecond line',
       },
     });
 
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(
-      action === "edited" ? ["GET", "PATCH"] : ["GET", "GET", "PATCH"],
+      issueState === "closed" || planeState !== undefined
+        ? ["GET", "GET", "PATCH"]
+        : ["GET", "PATCH"],
     );
     expect(fetch).toHaveBeenLastCalledWith(
       itemUrl,
@@ -235,3 +288,69 @@ it.each([
     );
   },
 );
+
+it("creates a Done item when an edit replaces a skipped open and close", async () => {
+  configure();
+  const created = { id: "created", sequence_id: 94 };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json(states))
+    .mockResolvedValueOnce(Response.json(created, { status: 201 }))
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ id: 1 }, { status: 201 }));
+  vi.stubGlobal("fetch", fetch);
+
+  await syncPlane({
+    action: "edited",
+    issue: { ...opened.issue, state: "closed" },
+  });
+
+  expect(fetch).toHaveBeenNthCalledWith(
+    3,
+    project + "/work-items/",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({
+        name: "Example",
+        description_html:
+          '<p></p><p><a href="https://github.com/pilppilo/MiPi/issues/42">GitHub issue</a></p>',
+        external_source: "github",
+        external_id: "42",
+        state: "done",
+      }),
+    }),
+  );
+  expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toMatchObject([
+    [project + "/work-items/", expect.objectContaining({ method: "POST" })],
+    [
+      "https://api.github.com/repos/pilppilo/MiPi/issues/42/comments",
+      { body: JSON.stringify({ body: "Tracked in Plane as MIPI-94" }) },
+    ],
+  ]);
+});
+
+it("moves a Done item back to Todo when an edit replaces a skipped reopen", async () => {
+  configure();
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json([{ ...item, state: "done" }]))
+    .mockResolvedValueOnce(Response.json(states))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetch);
+
+  await syncPlane({ action: "edited", issue: opened.issue });
+
+  expect(fetch).toHaveBeenLastCalledWith(
+    itemUrl,
+    expect.objectContaining({
+      method: "PATCH",
+      body: JSON.stringify({
+        name: "Example",
+        description_html:
+          '<p></p><p><a href="https://github.com/pilppilo/MiPi/issues/42">GitHub issue</a></p>',
+        state: "todo",
+      }),
+    }),
+  );
+});

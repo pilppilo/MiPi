@@ -8,6 +8,7 @@ interface Issue {
   title: string;
   body: string | null;
   html_url: string;
+  state: "open" | "closed";
 }
 interface Event {
   action: string;
@@ -22,6 +23,7 @@ interface Event {
 interface Item {
   id: string;
   sequence_id: number;
+  state?: string;
   external_id?: string;
   external_source?: string;
   name?: string;
@@ -63,11 +65,8 @@ export async function syncPlane(event: Event) {
   const prefix = process.env.PLANE_PROJECT_IDENTIFIER || "MIPI";
   const pr = event.pull_request;
   const ids = pr ? references(prefix, pr.title, pr.head.ref, pr.body ?? "") : [];
-  if (
-    pr &&
-    (!ids.length || (event.action === "closed" ? !pr.merged : pr.draft || pr.state !== "open"))
-  )
-    return;
+  // A newer edit can replace a queued open or close. Use the payload's state.
+  if (pr && (!ids.length || (!pr.merged && (pr.draft || pr.state !== "open")))) return;
   const issue = event.issue;
   if (!pr && !issue) return;
   const project = required("PLANE_PROJECT_ID");
@@ -100,12 +99,13 @@ export async function syncPlane(event: Event) {
       url.searchParams.set("cursor", page.next_cursor);
     }
   }
+  let loadedStates: Item[] | undefined;
   async function state(name: string, group: string) {
-    const states = await items("/states/");
+    loadedStates ??= await items("/states/");
     const found =
-      states.find((s) => s.group === group && s.name?.toLowerCase() === name.toLowerCase()) ??
-      (group === "started" ? undefined : states.find((s) => s.group === group)) ??
-      (group === "unstarted" ? states.find((s) => s.group === "backlog") : undefined);
+      loadedStates.find((s) => s.group === group && s.name?.toLowerCase() === name.toLowerCase()) ??
+      (group === "started" ? undefined : loadedStates.find((s) => s.group === group)) ??
+      (group === "unstarted" ? loadedStates.find((s) => s.group === "backlog") : undefined);
     if (!found && group !== "started") throw Error("Missing Plane state " + name);
     return found?.id;
   }
@@ -145,6 +145,7 @@ export async function syncPlane(event: Event) {
     return;
   }
   if (!issue) return;
+  if (issue.state !== "open" && issue.state !== "closed") throw Error("Missing GitHub issue state");
   const eid = String(issue.number);
   const fields = {
     name: issue.title,
@@ -158,27 +159,39 @@ export async function syncPlane(event: Event) {
   let item = (await items("/work-items/?external_source=github&external_id=" + eid)).find(
     (i) => i.external_source === "github" && String(i.external_id) === eid,
   );
-  const opening = event.action === "opened";
-  if (item) {
-    // A retained event carries both issue fields even if another queued event was replaced.
-    const next =
-      event.action === "closed"
+  // The event action can belong to an edit that replaced a queued open, close,
+  // or reopen. Apply the issue's own state, and create the item if none exists.
+  // An open item that is already in progress keeps that state.
+  let next: string | undefined;
+  if (!item) {
+    next =
+      issue.state === "closed"
         ? await state("Done", "completed")
-        : event.action === "reopened"
+        : await state("Todo", "unstarted");
+  } else if (issue.state === "closed" || item.state !== undefined) {
+    const done = await state("Done", "completed");
+    next =
+      issue.state === "closed"
+        ? done
+        : item.state === done
           ? await state("Todo", "unstarted")
           : undefined;
+  }
+  const created = !item;
+  if (item) {
     await request(root + "/work-items/" + item.id + "/", headers, "PATCH", {
       ...fields,
       ...(next === undefined ? {} : { state: next }),
     });
-  } else if (opening) {
+  } else {
     item = await request(root + "/work-items/", headers, "POST", {
       ...fields,
       external_source: "github",
       external_id: eid,
+      state: next ?? (await state("Todo", "unstarted")),
     });
   }
-  if (opening) {
+  if (created || event.action === "opened") {
     if (!item?.sequence_id) throw Error("Missing Plane sequence ID");
     const body = "Tracked in Plane as " + prefix + "-" + item.sequence_id;
     const comments = "https://api.github.com/repos/" + repo + "/issues/" + eid + "/comments";

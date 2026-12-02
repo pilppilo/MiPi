@@ -7,6 +7,8 @@ on:
   pull_request:
     types: [opened, edited, reopened, ready_for_review, closed]
 
+# Only one pending run is kept. The script applies the payload's current
+# open, closed, or merged state, so a replaced lifecycle event is not lost.
 concurrency:
   group: plane-sync-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number }}
   cancel-in-progress: false
