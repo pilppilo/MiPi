@@ -29,6 +29,7 @@ import { DIAG_TABLE } from "../src/agent/diag.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import worker from "../src/worker/index.ts";
 import { MIPI_VERSION, PI_DURABLE_VERSION } from "../src/version.ts";
+import type { Fixture } from "./fixture-capture.test.ts";
 import { withSpikeToken } from "./spike.ts";
 
 const ADMIN = "test-admin-token";
@@ -614,6 +615,58 @@ describe("export preconditions", () => {
   });
 });
 
+describe("Pi Durable SQLite migration", () => {
+  const [legacy] = Object.values(
+    import.meta.glob<Fixture>("./fixtures/db/0.1.0-beta.1.json", {
+      eager: true,
+      import: "default",
+    }),
+  );
+
+  it.each([
+    { table: "tasks", column: "kind", poison: "\uD800" },
+    { table: "submissions", column: "request_id", poison: "\u0000" },
+    { table: "documents", column: "key_value", poison: "\uD800" },
+  ])(
+    "refuses an invalid $column in $table without changing schema-2 rows",
+    async ({ table, column, poison }) => {
+      const { call, stub } = forOwner(`migration-invalid-${table}`);
+      await call("POST", "/api/admin/restore/begin", {
+        header: legacy.header,
+        confirm: legacy.header.meta.app_version,
+      });
+      await runInDurableObject(stub, async (_instance, state) => {
+        const sql = state.storage.sql;
+        restoreRows(sql, legacy.header.schema, legacy.rows);
+        const validReminder = () =>
+          sql.exec("SELECT kind FROM tasks WHERE kind = ?", JSON.stringify("app.reminder")).one();
+        const version = () => sql.exec("SELECT version FROM durable_schema").one();
+        const before = validReminder();
+        // Corrupt a row other than the known-good reminder so it can reveal a partial migration.
+        const { id } = sql
+          .exec<{ id: number }>(
+            `SELECT id FROM ${table} WHERE ${column} != ? ORDER BY id LIMIT 1`,
+            JSON.stringify("app.reminder"),
+          )
+          .one();
+        const encoded = JSON.stringify(poison);
+        const poisonedRow = () => sql.exec(`SELECT ${column} FROM ${table} WHERE id = ?`, id).one();
+        sql.exec(`UPDATE ${table} SET ${column} = ? WHERE id = ?`, encoded, id);
+        expect(version()).toEqual({ version: 2 });
+        expect(poisonedRow()).toEqual({ [column]: encoded });
+
+        await expect(openDurableObjectSqliteStorage(state.storage)).rejects.toThrow(
+          /an indexed string holds a lone surrogate or NUL/,
+        );
+
+        expect(version()).toEqual({ version: 2 });
+        expect(validReminder()).toEqual(before);
+        expect(poisonedRow()).toEqual({ [column]: encoded });
+      });
+    },
+  );
+});
+
 describe("startup guard", () => {
   const refusedAfter = async (owner: string, tamper: (sql: SqlStorage) => void) => {
     const { call, ownerEnv, stub } = forOwner(owner);
@@ -635,7 +688,7 @@ describe("startup guard", () => {
   };
 
   it("refuses a newer storage schema", async () => {
-    const { body } = await refusedAfter("guard-schema", (sql) =>
+    const { body, call } = await refusedAfter("guard-schema", (sql) =>
       sql.exec("UPDATE durable_schema SET version = version + 1 WHERE singleton = 1"),
     );
     expect(body.reason).toMatch(
@@ -644,6 +697,16 @@ describe("startup guard", () => {
       ),
     );
     expect(body.reason).toContain(`this build is ${MIPI_VERSION}`);
+    const exported = await exportAll(call);
+    expect(exported.consistent).toBe(true);
+    expect(exported.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: "durable_schema",
+          values: expect.objectContaining({ version: SUPPORTED_SCHEMA_VERSION + 1 }),
+        }),
+      ]),
+    );
   });
 
   it("refuses tasks written by a newer Pi Durable, and still allows an export", async () => {

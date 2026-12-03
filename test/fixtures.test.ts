@@ -90,6 +90,7 @@ describe("fixture databases", () => {
       const status = await restoreInto(owner);
       // The startup guard read it and Pi Durable opened it.
       expect(status.state).toEqual({ kind: "open" });
+      expect(status.meta.schema_version).toBe("3");
       // The vault opens on every fixture: one from before it gets its tables, one with it opens with the test key.
       expect(status.vault.state).toBe("open");
 
@@ -135,7 +136,10 @@ describe("fixture databases", () => {
       for (let attempt = 0; attempt < 200 && !woken(); attempt++) {
         reminder = await runInDurableObject(stub, (_instance, state) => {
           const [row] = state.storage.sql
-            .exec<{ record: string }>(`SELECT record FROM tasks WHERE kind = '"app.reminder"'`)
+            .exec<{ record: string }>(
+              "SELECT record FROM tasks WHERE kind = ?",
+              ScheduledReminder.definition.name,
+            )
             .toArray();
           const record = JSON.parse(row?.record ?? "{}") as {
             state?: { status?: string; checkpoint?: { skippedLate?: number; at?: number } };
@@ -155,6 +159,21 @@ describe("fixture databases", () => {
       // What each door stored reads back as this build's documents and tasks.
       await runInDurableObject(stub, async (_instance, state) => {
         await state.blockConcurrencyWhile(async () => {});
+        const sql = state.storage.sql;
+        // Read the indexed columns directly, including a family key and a singleton's empty key.
+        expect(
+          sql
+            .exec(
+              `SELECT
+                EXISTS(SELECT 1 FROM tasks WHERE kind = ?) AS taskKind,
+                EXISTS(SELECT 1 FROM submissions WHERE request_id = 'web:fixture-1') AS requestId,
+                EXISTS(SELECT 1 FROM documents WHERE family = 1 AND kind = 'app.channel-binding'
+                  AND key_value = 'web') AS documentAddress,
+                EXISTS(SELECT 1 FROM documents WHERE family = 0 AND key_value = '') AS singletonKey`,
+              ScheduledReminder.definition.name,
+            )
+            .one(),
+        ).toEqual({ taskKind: 1, requestId: 1, documentAddress: 1, singletonKey: 1 });
         // Every stored input's origin reads from its request id, as it was stored then (COD-209), through the prefixes
         // the doors and the reminders register (COD-210).
         const { originOf } = composeMipi().connectors.origins;
@@ -291,7 +310,10 @@ describe("fixture databases", () => {
       await runInDurableObject(stub, (instance: MipiAgent) => instance.exportBegin());
       await runInDurableObject(stub, async (_instance, state) => {
         const [row] = state.storage.sql
-          .exec<{ record: string }>(`SELECT record FROM tasks WHERE kind = '"app.reminder"'`)
+          .exec<{ record: string }>(
+            "SELECT record FROM tasks WHERE kind = ?",
+            ScheduledReminder.definition.name,
+          )
           .toArray();
         const record = JSON.parse(row!.record) as {
           input: { instruction: string; destination: { kind: string; chatId?: number } };
@@ -347,7 +369,10 @@ describe("fixture databases", () => {
       await runInDurableObject(stub, (instance: MipiAgent) => instance.exportBegin());
       await runInDurableObject(stub, async (_instance, state) => {
         const [row] = state.storage.sql
-          .exec<{ record: string }>(`SELECT record FROM tasks WHERE kind = '"app.reminder"'`)
+          .exec<{ record: string }>(
+            "SELECT record FROM tasks WHERE kind = ?",
+            ScheduledReminder.definition.name,
+          )
           .toArray();
         const record = JSON.parse(row!.record) as {
           input: { conversationId: ConversationId };

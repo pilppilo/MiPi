@@ -32,7 +32,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** internals
 - **Since:** 0.1.0-alpha.3
 - **Upstream:** Pi Durable refuses a newer storage schema when it opens, but a task written by a newer version only fails when it next runs. There is no API to read stored versions before opening.
-- **MiPi:** reads `durable_schema.version` and each task's `kind` and `version` from `tasks.record` with `json_extract` (the `kind` column is JSON-encoded in 1.6). `test/contract.test.ts` checks the names against a real harness.
+- **MiPi:** reads `durable_schema.version` and uses `json_extract` on `tasks.record` for each task's `kind` and `version`. The separate `tasks.kind` column is JSON-encoded in schemas 1–2 and plain text in schema 3 (Pi Durable 1.8.0, [#12682](https://github.com/earendil-works/pi/pull/12682)). Reading the record works across all three schemas before the harness opens. `test/contract.test.ts` checks the names against a real harness.
 - **Remove when:** Pi Durable exports a way to read stored schema and task versions before opening, or refuses newer tasks on open.
 
 ### L3 · No clock section; each message carries its time

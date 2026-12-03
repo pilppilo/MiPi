@@ -50,7 +50,7 @@ export function storedTaskVersions(sql: SqlStorage): Readonly<Record<string, num
   if (!tableExists(sql, TASKS_TABLE)) return {};
   const rows = sql
     .exec<{ kind: string; version: number | null }>(
-      // The `kind` column holds the kind JSON-encoded (1.6), so both fields are read from the record itself.
+      // `tasks.kind` is JSON-encoded in schemas 1–2 and plain text in schema 3. The record works across all three.
       `SELECT json_extract(record, '$.kind') AS kind,
               MAX(CAST(json_extract(record, '$.version') AS INTEGER)) AS version
        FROM ${TASKS_TABLE} GROUP BY 1`,
