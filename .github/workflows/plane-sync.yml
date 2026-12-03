@@ -1,0 +1,47 @@
+# Sync GitHub issues and pull requests to the self-hosted Plane project (MIPI).
+name: Plane sync
+
+on:
+  issues:
+    types: [opened, edited, closed, reopened]
+  pull_request:
+    types: [opened, edited, reopened, ready_for_review, closed]
+
+# Only one pending run is kept. The script applies the payload's current
+# open, closed, or merged state, so a replaced lifecycle event is not lost.
+concurrency:
+  group: plane-sync-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+# Always run the script from the default branch so a pull request cannot
+# replace it and read the Plane or Cloudflare secrets.
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Sync to Plane
+        if: github.event_name != 'pull_request' || hashFiles('scripts/plane-sync.ts') != ''
+        env:
+          PLANE_API_KEY: ${{ secrets.PLANE_API_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          PLANE_WORKSPACE_SLUG: ${{ vars.PLANE_WORKSPACE_SLUG }}
+          PLANE_PROJECT_IDENTIFIER: ${{ vars.PLANE_PROJECT_IDENTIFIER }}
+          PLANE_PROJECT_ID: ${{ vars.PLANE_PROJECT_ID }}
+          PLANE_BASE_URL: ${{ vars.PLANE_BASE_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/plane-sync.ts
