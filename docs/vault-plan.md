@@ -187,6 +187,11 @@ saved Base URL, and `null` requires that no Base URL is configured. The agent ch
 under the same lock as the key write and rejects a mismatch before saving. Callers that omit the
 field skip the check.
 
+It also accepts an optional `expectedProvider`: the full provider setting the caller expects, or `null` for no
+saved setting. The agent compares it with the saved setting under the same lock and refuses a mismatch with
+`PROVIDER_SETTINGS_CHANGED` before saving. The bodyless `DELETE` can't carry it, so the editor checks the saved
+setting itself before it retries a key removal.
+
 ## Storage, keys, backups and upgrades (COD-255)
 
 The vault lives in its own raw SQLite tables next to `app_meta` and `app_diag_events`, made when the agent opens (never

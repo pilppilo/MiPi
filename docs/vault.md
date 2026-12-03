@@ -22,6 +22,10 @@ save or replace a key, and `{}` with `POST /api/vault/providers/:id/test` to tes
 The `PUT` body can include `expectedBaseUrl` with the saved custom endpoint or `null` when the
 provider has no configured Base URL. If the saved endpoint differs, the request returns `400`
 before writing the key. Omitting the field skips the endpoint check.
+It can also include `expectedProvider` with the provider setting the caller last saw, or `null` when
+there is no saved setting. If the saved setting differs, the request returns `400` with
+`Provider settings changed. Reopen the editor.` before writing the key. The Models & Providers editor sends it so
+a stale tab can't replace a key another tab just saved.
 `DELETE /api/vault/providers/:id/key` takes no body. It can remove an unreadable credential during
 locked Vault recovery. Saving or replacing a key requires an open Vault.
 
