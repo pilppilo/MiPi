@@ -192,7 +192,7 @@ describe("architecture map", () => {
         ].join("\n\n"),
       },
     );
-    const blob = "https://github.com/o/r&#38;name/blob/topic%2Flinks/";
+    const blob = "https://github.com/o/r&#38;name/blob/topic/links/";
     expect(page).toContain(`<a href="${blob}src/agent/${encoded}">Open on GitHub</a>`);
     expect(page).toContain(`href="${blob}src/agent/${encoded}x#L12"`);
     expect(page).toContain(`<a href="${blob}docs/a%26b.md"><strong>Guide &#38; notes</strong></a>`);
@@ -202,6 +202,19 @@ describe("architecture map", () => {
       expect(page).toContain(`<p>${label}</p>`);
     }
   });
+
+  it.each(["", "topic/../main", "topic//links", "./main"])(
+    "omits repository links for the unsafe branch %j",
+    (branch) => {
+      const page = renderPage(model, {
+        repoUrl: "https://github.com/o/r",
+        branch,
+        architectureMarkdown: "[Development](development.md)",
+      });
+      expect(page).toContain("<p>Development</p>");
+      expect(page).not.toContain("Open on GitHub");
+    },
+  );
 
   it.each(["http://github.com/o/r", "not a URL"])("omits repository links for %s", (repoUrl) => {
     const page = renderPage(model, {

@@ -848,19 +848,14 @@ function mapSvg(model: ArchModel): string {
 export function renderPage(model: ArchModel, options: RenderOptions): string {
   const known = new Set(model.files.map((file) => file.path));
   const repo = options.repoUrl === undefined ? undefined : httpsUrl(options.repoUrl);
-  const branch = pathSegment(options.branch);
+  // A branch like `topic/links` keeps its slashes: GitHub resolves `blob/topic/links/<path>`, not `%2F`.
+  const branch = options.branch.split("/");
+  const unsafe = (segment: string) => segment === "" || segment === "." || segment === "..";
   const blob = (path: string, line?: number): string => {
     const segments = path.split("/");
-    if (
-      repo === undefined ||
-      branch === "" ||
-      branch === "." ||
-      branch === ".." ||
-      segments.some((segment) => segment === "" || segment === "." || segment === "..")
-    )
-      return "";
+    if (repo === undefined || branch.some(unsafe) || segments.some(unsafe)) return "";
     const base = repo.origin + repo.pathname.replace(/\/+$/, "");
-    return `${base}/blob/${branch}/${segments.map(pathSegment).join("/")}${line === undefined ? "" : `#L${line}`}`;
+    return `${base}/blob/${branch.map(pathSegment).join("/")}/${segments.map(pathSegment).join("/")}${line === undefined ? "" : `#L${line}`}`;
   };
   const docLink = (href: string): string => {
     if (!href.endsWith(".md") || /^[a-z][a-z\d+.-]*:/i.test(href) || href.includes("\\")) return "";
