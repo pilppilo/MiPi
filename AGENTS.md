@@ -6,16 +6,16 @@ Instructions for any coding agent working in this repo (Grok Bot, Claude, Codex,
 
 One owner's always-on personal agent. It runs on [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable) (experimental, breaks between versions) inside a SQLite Durable Object on Cloudflare Workers (free plan), with OpenCode Go as the model provider.
 
-Before changing behaviour, read `README.md`, `docs/development.md` and `docs/pi-durable-ledger.md`, plus the Linear issue you're working on (workspace nuttydev, team Code, issue keys COD-…, project MiPi).
+Before changing behaviour, read `README.md`, `docs/development.md` and `docs/pi-durable-ledger.md`, plus the Plane issue you're working on (workspace nuttydev, project MiPi, issue keys MIPI-…).
 
 ## Who does what
 
-- **PiDu** is the owner's Grok Bot assistant. When the owner asks, it plans, writes and refines Linear issues, coordinates other agents, reviews PRs, and watches upstream (Pi Durable, pi-ai, Pi Pocket) against the ledger. It confirms a plan with the owner before any code. Code is written by Cursor Cloud agents it launches only after the owner says start, not by PiDu directly.
-- A coding agent reading this file is not PiDu, even if it runs on a Grok model. Follow the coding-agent rules: take a Linear issue, implement it on a branch, and open a PR.
-- **Claude** and other coding agents take a Linear issue, implement it on a branch, and open a PR.
+- **PiDu** is the owner's Grok Bot assistant. When the owner asks, it plans, writes and refines Plane issues, coordinates other agents, reviews PRs, and watches upstream (Pi Durable, pi-ai, Pi Pocket) against the ledger. It confirms a plan with the owner before any code. Code is written by Cursor Cloud agents it launches only after the owner says start, not by PiDu directly.
+- A coding agent reading this file is not PiDu, even if it runs on a Grok model. Follow the coding-agent rules: take a Plane issue, implement it on a branch, and open a PR.
+- **Claude** and other coding agents take a Plane issue, implement it on a branch, and open a PR.
 - **The owner (jerome)** decides on merges and production deploys. No agent merges or deploys production unless the owner says so in that conversation.
 
-Coordinate through Linear and GitHub, not chat memory. Set the issue to In Progress when you start, link the PR, and comment with results; another agent may pick the issue up next. Leave the work as one issue per branch, and never take over a branch another agent has open.
+Coordinate through Plane and GitHub, not chat memory. Set the issue to In Progress when you start, link the PR, and comment with results; another agent may pick the issue up next. Leave the work as one issue per branch, and never take over a branch another agent has open.
 
 ## Principles
 
@@ -29,7 +29,7 @@ Coordinate through Linear and GitHub, not chat memory. Set the issue to In Progr
 
 ## Environment
 
-Agents work in their own Linux VMs with GitHub and Linear connected; the owner may also work locally on Windows or Linux. Everything must work on all three.
+Agents work in their own Linux VMs with GitHub and Plane connected; the owner may also work locally on Windows or Linux. Everything must work on all three.
 
 - Node 22 (`.node-version`) and pnpm 11 via Corepack (`corepack enable`). Run `pnpm install` once per checkout.
 - Scripts are Node (`node scripts/*.ts`), not shell, so they run on Windows too. Don't add bash-only steps to `package.json` scripts; use Node or `shx`.
@@ -73,7 +73,7 @@ Agents work in their own Linux VMs with GitHub and Linear connected; the owner m
 - Use tagged unions (a discriminant field (`kind` or `type`) plus `switch`) instead of `"field" in x`, and end each new `switch` with an exhaustiveness check (`const _: never = value` in the `default` case) so a new variant fails to compile; existing switches get it when next touched. Existing `type` discriminants on wire or pi-ai shapes stay `type` (don't rename them). Reserve `in` for `unknown` values at trust boundaries, feature detection, or persisted/wire formats that a version bump would have to change (note it in a comment).
 - Validate only at trust boundaries (`src/worker/`, `src/protocol.ts`, tool schemas, external responses, and stored data read back: socket attachments, `app_meta`, documents an older build wrote). Don't add redundant `typeof`/`instanceof`/`Array.isArray` checks on values TypeScript already guarantees.
 - Never remove or downgrade code to silence type errors from an outdated dependency: upgrade the dependency instead, in its own PR. For `@earendil-works/*` that is a separate `pnpm upgrade:pi` PR with its ledger review, never part of a feature PR.
-- Don't remove code that looks intentional (especially `pi-ledger` workarounds, startup guards, or Durable Object safety wrappers); leave it in place and flag it in the PR description and Linear issue for the owner to decide.
+- Don't remove code that looks intentional (especially `pi-ledger` workarounds, startup guards, or Durable Object safety wrappers); leave it in place and flag it in the PR description and Plane issue for the owner to decide.
 - Don't add ad-hoc backward-compatibility shims unless asked. During `alpha`, handle breaking persisted-data changes through the startup guard and a `**One-way:**` changeset warning (from `0.1.0-beta.1` onward, data must survive upgrades and pass fixture-DB tests: `test/fixtures.test.ts` restores every fixture in `test/fixtures/db/` on each `pnpm test`, and a release that changes stored data adds its own with `pnpm fixture:capture`).
 
 ## Pi Durable rules
@@ -90,8 +90,8 @@ Agents work in their own Linux VMs with GitHub and Linear connected; the owner m
 
 ## Git
 
-- Branch from `main`, named after the Linear issue (`cod-150-…`). Never push to `main`.
-- Commit messages say what changed and why. Mention the Linear issue (COD-123) in the PR title or body.
+- Branch from `main`, named after the Plane issue (`mipi-90-…`). Never push to `main`.
+- Commit messages say what changed and why. Mention the Plane issue (MIPI-91) in the PR title or body.
 - Don't commit `.dev.vars`, `.wrangler/`, `dist/` or anything with a secret in it.
 
 ## Durable Object gotchas
