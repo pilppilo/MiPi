@@ -11,4 +11,7 @@ minimumReleaseAgeExclude:
   - "@earendil-works/pi-durable@1.8.0"
   - "@earendil-works/pi-schema@1.8.0"
   - "@earendil-works/pi-telemetry@1.8.0"
+overrides:
+  # GHSA-37g9-w4hg-h9qr (ws < 8.23.0); remove once miniflare and @cloudflare/vite-plugin pin ws >= 8.23.0.
+  "ws@<8.23.0": ">=8.23.1 <9"
 saveExact: true
