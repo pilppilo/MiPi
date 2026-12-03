@@ -149,6 +149,18 @@ export function providerStepLabel(step: ProviderApplyStep): string {
   }
 }
 
+/**
+ * Whether a resumed Apply must stop because the provider changed since its completed steps ran. Key removal is
+ * bodyless (locked-Vault recovery) and model writes carry no provider guard, so the server can't refuse them for
+ * a stale editor. The editor checks before it retries. Uses the same strict comparison as the server.
+ */
+export function staleResume(
+  current: ProviderSetting | null,
+  expected: ProviderSetting | null | undefined,
+): boolean {
+  return expected !== undefined && !sameProviderSettings(current, expected);
+}
+
 /** Only the current invocation holds the secret. Pending steps are safe to retain after a failure. */
 export async function applyProviderSteps(
   actions: ProviderApplyActions,

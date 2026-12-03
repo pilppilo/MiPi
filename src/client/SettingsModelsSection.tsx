@@ -66,6 +66,7 @@ import {
   providerStepLabel,
   providerModelChanges,
   revisePendingModel,
+  staleResume,
   type ProviderApplyStep,
 } from "./provider-apply.ts";
 import type { MutationResult } from "./session/session-client.ts";
@@ -1064,6 +1065,14 @@ export function ProviderEditor({
           removeKey,
           models: providerModelChanges(modelSettings, models, chosen),
         });
+      } else if (
+        staleResume(
+          options.providerConfig?.providers.find((item) => item.id === id) ?? null,
+          expected,
+        )
+      ) {
+        setKey("");
+        throw new Error(PROVIDER_SETTINGS_CHANGED);
       }
       if (locked && steps.some((step) => step.kind === "key"))
         throw new Error("The Vault is locked. Open it to save a key.");
