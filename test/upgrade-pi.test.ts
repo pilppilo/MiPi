@@ -42,6 +42,8 @@ const workspace = (version: string, key = "minimumReleaseAgeExclude") =>
     '  - "' + durable + "@" + version + '"',
     '  - "@earendil-works/pi-schema@' + version + '"',
     '  - "@earendil-works/pi-telemetry@' + version + '"',
+    "overrides:",
+    '  ws: ">=8.23.1 <9"',
     "otherList:",
     '  - "@earendil-works/pi-schema@1.7.0"',
     "",

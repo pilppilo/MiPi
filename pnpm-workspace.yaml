@@ -11,4 +11,6 @@ minimumReleaseAgeExclude:
   - "@earendil-works/pi-durable@1.8.0"
   - "@earendil-works/pi-schema@1.8.0"
   - "@earendil-works/pi-telemetry@1.8.0"
+overrides:
+  ws: ">=8.23.1 <9"
 saveExact: true
