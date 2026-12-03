@@ -5,7 +5,7 @@ import { Vault } from "../src/agent/vault.ts";
 import { toBase64 } from "../src/lib/vault-key.ts";
 import { MAX_PERSONAL_CIPHERTEXT_BYTES } from "../src/lib/vault-personal.ts";
 import worker from "../src/worker/index.ts";
-import type { VaultItem, VaultList } from "../src/protocol.ts";
+import { PROVIDER_SETTINGS_CHANGED, type VaultItem, type VaultList } from "../src/protocol.ts";
 
 const PERSONAL = "/api/vault/personal";
 const PERSONAL_ITEMS = PERSONAL + "/items";
@@ -269,6 +269,17 @@ describe("the owner Vault API", () => {
     expect(
       (await request(key, { method: "PUT", body: JSON.stringify({ apiKey: VALUE }) })).status,
     ).toBe(204);
+    expect(
+      (
+        await request(key, {
+          method: "PUT",
+          body: JSON.stringify({
+            apiKey: "stale-draft",
+            expectedBaseUrl: "https://previous.example",
+          }),
+        })
+      ).status,
+    ).toBe(400);
     const before = globalThis.fetch;
     let status = 200;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -290,6 +301,48 @@ describe("the owner Vault API", () => {
           (await request(`/api/vault/providers/${id}/test`, { method: "POST", body: "{}" })).status,
         ).toBe(404);
       }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("checks expectedProvider before writing a provider key", async () => {
+    const request = api("vault-http-expected-provider");
+    const key = "/api/vault/providers/opencode-go/key";
+    const probe = "/api/vault/providers/opencode-go/test";
+    const put = (body: unknown) => request(key, { method: "PUT", body: JSON.stringify(body) });
+    // No saved setting yet: `null` matches.
+    expect((await put({ apiKey: VALUE, expectedProvider: null })).status).toBe(204);
+    // A stale editor's setting is refused before the key changes.
+    expect(
+      await metadata(
+        await put({
+          apiKey: "stale-draft",
+          expectedProvider: {
+            kind: "builtin",
+            id: "opencode-go",
+            enabled: true,
+            baseUrl: "https://previous.example/v1",
+          },
+        }),
+        400,
+      ),
+    ).toEqual({ error: PROVIDER_SETTINGS_CHANGED });
+    // A malformed setting is refused at the HTTP boundary.
+    expect((await put({ apiKey: "stale-draft", expectedProvider: { kind: "other" } })).status).toBe(
+      400,
+    );
+    const before = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) !== "https://opencode.ai/inference/go/v1/models")
+        return before(input, init);
+      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${VALUE}`);
+      return new Response("{}", { status: 200 });
+    });
+    try {
+      expect(await metadata(await request(probe, { method: "POST", body: "{}" }), 200)).toEqual({
+        status: 200,
+      });
     } finally {
       vi.unstubAllGlobals();
     }

@@ -19,6 +19,7 @@ import {
   type Options,
   type ProviderApi,
   type ProviderAuthSource,
+  type ProviderDiscoverRequest,
   type ProviderSetting,
 } from "../protocol.ts";
 
@@ -224,49 +225,78 @@ export const addableBuiltins = (options: ModelOptions): ModelProviderChoice[] =>
   return (options.builtinProviders ?? []).filter(({ id }) => !listed.has(id));
 };
 
-/** What the add form shows: which kind of provider, which built-in one, and the built-in ones to pick from. */
-export interface AddFormView {
-  readonly kind: "builtin" | "custom";
-  readonly builtin: string;
-  readonly choice: ModelProviderChoice | undefined;
-  readonly builtins: readonly ModelProviderChoice[];
-  /** The chosen built-in provider has no key of its own, so the form needs one. */
-  readonly needsKey: boolean;
-}
-
-/**
- * The add form's view (MIPI-91). `pending` is the built-in provider being added, as it was when the owner submitted:
- * saving its key publishes new options at once, which list it with the providers and take it out of `addable`. Until
- * the add settles (and after a refusal, so its reason stays on screen) the form keeps showing it, as it was, instead
- * of moving to the next one or, with none left, to the custom form.
- */
-export function addFormView(
+/** A built-in Add draft stays bound to its explicit selection when the list changes. */
+export const canSubmitBuiltin = (
   addable: readonly ModelProviderChoice[],
-  chosenKind: "builtin" | "custom",
-  chosen: string,
-  pending: ModelProviderChoice | undefined,
-): AddFormView {
-  if (pending !== undefined) {
-    return {
-      kind: "builtin",
-      builtin: pending.id,
-      choice: pending,
-      builtins: addable.some(({ id }) => id === pending.id) ? addable : [pending, ...addable],
-      needsKey: !hasKey(pending.authSource),
-    };
-  }
-  // Read against the current list: another tab may have turned the chosen one on, or the last one, meanwhile.
-  const builtin = addable.some(({ id }) => id === chosen) ? chosen : (addable[0]?.id ?? "");
-  const choice = addable.find(({ id }) => id === builtin);
+  selected: string,
+): boolean => addable.some(({ id }) => id === selected);
+
+/** A new selection always starts with an empty credential. */
+export const providerKeyDraft = (choice: string) => ({ choice, key: "" });
+
+/** An untouched implicit catalog stays implicit, including the fresh OpenCode Go catalog. */
+export function builtinProviderDraft(
+  id: string,
+  enabled: boolean,
+  baseUrl: string,
+  chosenModels: readonly string[] | undefined,
+  available = true,
+): Extract<ProviderSetting, { kind: "builtin" }> {
+  if (!available || id === "") throw new Error("Choose a provider again before continuing.");
   return {
-    kind: addable.length === 0 ? "custom" : chosenKind,
-    builtin,
-    choice,
-    builtins: addable,
-    // A built-in provider without a key of its own can't answer: the key comes with it, in the same step.
-    needsKey: choice !== undefined && !hasKey(choice.authSource),
+    kind: "builtin",
+    id,
+    enabled,
+    ...(baseUrl === "" ? {} : { baseUrl }),
+    ...(chosenModels === undefined ? {} : { chosenModels }),
   };
 }
+
+/** Saved discovery uses live auth only when the draft still describes the enabled provider. */
+export function providerDiscoveryRequest(
+  provider: ProviderSetting,
+  saved: ProviderSetting | undefined,
+  existingEnabled: boolean,
+  key: string,
+  removeKey: boolean,
+): ProviderDiscoverRequest {
+  const apiKey = key.trim();
+  const sameEndpoint = provider.baseUrl === saved?.baseUrl;
+  const sameApi =
+    provider.kind === "builtin" ||
+    (saved?.kind === "custom" &&
+      provider.api === saved.api &&
+      JSON.stringify(provider.headers) === JSON.stringify(saved.headers));
+  if (
+    existingEnabled &&
+    provider.enabled &&
+    sameEndpoint &&
+    sameApi &&
+    apiKey === "" &&
+    !removeKey
+  ) {
+    return { kind: "saved", provider: provider.id };
+  }
+  const credentials = apiKey === "" ? {} : { apiKey };
+  if (provider.kind === "builtin") {
+    return {
+      kind: "builtin",
+      provider: provider.id,
+      ...(provider.baseUrl === undefined ? {} : { baseUrl: provider.baseUrl }),
+      ...credentials,
+    };
+  }
+  return {
+    kind: "custom",
+    baseUrl: provider.baseUrl,
+    api: provider.api,
+    ...(provider.headers === undefined ? {} : { headers: provider.headers }),
+    ...credentials,
+  };
+}
+
+export const modelSettingId = (model: ModelSetting): string =>
+  model.kind === "custom" ? model.id : model.modelId;
 
 /** The owner's override of a catalog model, if any. */
 export const overrideOf = (
@@ -320,6 +350,18 @@ export interface CustomProviderForm {
   readonly api: string;
 }
 
+export function baseUrlError(baseUrl: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return baseUrl === "" ? "Enter a base URL" : "The base URL isn't a URL";
+  }
+  if (url.protocol !== "https:") return "The base URL must use https://";
+  if (url.search !== "" || url.hash !== "")
+    return "The base URL cannot include a query or fragment";
+}
+
 export function customProviderSetting(
   form: CustomProviderForm,
   enabled: boolean,
@@ -336,13 +378,8 @@ export function customProviderSetting(
     };
   }
   if (name === "") return { ok: false, reason: "The provider needs a name" };
-  let url: URL;
-  try {
-    url = new URL(baseUrl);
-  } catch {
-    return { ok: false, reason: "The base URL isn't a URL" };
-  }
-  if (url.protocol !== "https:") return { ok: false, reason: "The base URL must use https://" };
+  const urlError = baseUrlError(baseUrl);
+  if (urlError !== undefined) return { ok: false, reason: urlError };
   if (!(PROVIDER_APIS as readonly string[]).includes(form.api)) {
     return { ok: false, reason: "Pick the API the endpoint speaks" };
   }

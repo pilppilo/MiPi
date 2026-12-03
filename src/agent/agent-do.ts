@@ -159,6 +159,8 @@ import {
   type ProviderDiscoverResult,
   type ProviderConfig,
   type ProviderSetting,
+  PROVIDER_SETTINGS_CHANGED,
+  sameProviderSettings,
   type ServerEvent,
   type UsageReadout,
 } from "../protocol.ts";
@@ -732,10 +734,25 @@ export class MipiAgent extends DurableObject<Env> {
     );
   }
 
-  async vaultSaveProviderKey(id: string, value: string): Promise<VaultResult<null>> {
+  async vaultSaveProviderKey(
+    id: string,
+    value: string,
+    expectedBaseUrl?: string | null,
+    expectedProvider?: ProviderSetting | null,
+  ): Promise<VaultResult<null>> {
     const saved = await this.#withVault<null>(async (vault) => {
       if (!this.#knownProvider(id))
         return { ok: false, kind: "missing", reason: "No such provider" };
+      const current = this.#providerConfig.providers.find((provider) => provider.id === id) ?? null;
+      if (expectedProvider !== undefined && !sameProviderSettings(current, expectedProvider))
+        return { ok: false, kind: "invalid", reason: PROVIDER_SETTINGS_CHANGED };
+      const currentUrl = current?.baseUrl ?? null;
+      if (expectedBaseUrl !== undefined && expectedBaseUrl !== currentUrl)
+        return {
+          ok: false,
+          kind: "invalid",
+          reason: "Provider endpoint changed. Reopen the editor.",
+        };
       const result = await vault.saveProviderKey(id, value);
       if (result.ok) this.#forgetProviderReads(id);
       return result;
@@ -2525,8 +2542,17 @@ export class MipiAgent extends DurableObject<Env> {
               };
               switch (command.type) {
                 case "provider.save": {
-                  const next = saveProvider(current, command.provider, context);
                   const prior = current.providers.find(({ id }) => id === command.provider.id);
+                  if (
+                    command.expectedProvider !== undefined &&
+                    !sameProviderSettings(prior ?? null, command.expectedProvider)
+                  )
+                    throw new Error(PROVIDER_SETTINGS_CHANGED);
+                  const next = withChosenLists(
+                    saveProvider(current, command.provider, context),
+                    context.defaultOn,
+                    [settings.defaultModel ?? fallback],
+                  );
                   // A key saved for one endpoint never follows the same ID to another: a custom provider's, or a
                   // built-in one's override (MIPI-93). A default-on built-in with no setting yet (OpenCode Go on a
                   // fresh install) calls its shipped endpoint and may already hold a key for it.
@@ -2568,9 +2594,6 @@ export class MipiAgent extends DurableObject<Env> {
               }
             };
             if (command.type === "provider.save") {
-              // The prerequisite the add form and a row's Turn on enforce, enforced here too (MIPI-91).
-              const missing = await this.#missingProviderKey(command.provider, runtime.defaultOn());
-              if (missing !== undefined) throw new Error(missing);
               // A changed endpoint clears the old key before the commit: if the commit then fails, the owner
               // re-enters a key, but the stored config can never point the old key at the new endpoint. The Vault
               // write stays outside the Pi Durable commit, which can't roll it back. #exclusive keeps both reads
@@ -2580,6 +2603,8 @@ export class MipiAgent extends DurableObject<Env> {
                 await this.#harness.snapshot(ProviderConfigDoc, BACKGROUND_CONTEXT),
                 () => {},
               );
+              const missing = await this.#missingProviderKey(command.provider, runtime.defaultOn());
+              if (missing !== undefined) throw new Error(missing);
               if (before.removeKey !== undefined) this.#removeProviderKey(before.removeKey);
             }
             const { next: config, removeKey } = await this.#harness.commit(async (tx) => {
@@ -2930,14 +2955,18 @@ export class MipiAgent extends DurableObject<Env> {
     for (const setting of this.#providerConfig.providers)
       if (setting.baseUrl !== undefined) endpoints.set(setting.id, setting.baseUrl);
     const defaultOn = this.#providers?.defaultOn() ?? new Set<string>();
+    const builtinIds = new Set(builtins.map(({ id }) => id));
     const authChoice = async (choice: { id: string; name: string }) => {
       const { id } = choice;
       const baseUrl = endpoints.get(id);
+      const shippedEnvKey =
+        builtinIds.has(id) && (await builtinHasBinding(id, (name) => this.#setting(name)));
       const facts = {
         id,
         name: choice.name,
         ...(baseUrl === undefined ? {} : { baseUrl }),
         ...(defaultOn.has(id) ? { defaultOn: true as const } : {}),
+        ...(shippedEnvKey ? { shippedEnvKey: true as const } : {}),
       };
       if (this.#models.getProvider(id) !== undefined) {
         const source = (await this.#models.getAuth(id))?.source;
@@ -2958,7 +2987,7 @@ export class MipiAgent extends DurableObject<Env> {
       const authSource =
         key !== undefined
           ? ("vault" as const)
-          : !moved && (await builtinHasBinding(id, (name) => this.#setting(name)))
+          : !moved && shippedEnvKey
             ? ("env" as const)
             : ("none" as const);
       return { ...facts, authSource, connection: this.#connection(id, authSource) };

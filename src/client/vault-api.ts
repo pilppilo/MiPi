@@ -7,6 +7,9 @@ import type {
   PersonalKeyPatch,
   PersonalKeys,
   PersonalStatus,
+  ProviderDiscoverRequest,
+  ProviderDiscoverResult,
+  ProviderSetting,
   VaultApprovalSubmission,
   VaultAudit,
   VaultItem,
@@ -14,7 +17,11 @@ import type {
 } from "../protocol.ts";
 
 /** `PUT /api/vault/providers/:id/key`'s body: the provider's API key, over HTTPS only, never over the socket. */
-type ProviderKeyBody = { readonly apiKey: string };
+type ProviderKeyBody = {
+  readonly apiKey: string;
+  readonly expectedBaseUrl?: string | null | undefined;
+  readonly expectedProvider?: ProviderSetting | null | undefined;
+};
 
 const ITEMS = "/api/vault/items";
 const itemPath = (id: string) => `${ITEMS}/${encodeURIComponent(id)}`;
@@ -35,6 +42,7 @@ async function request<T>(
       | PersonalKeyPatch
       | PersonalKeys
       | ProviderKeyBody
+      | ProviderDiscoverRequest
       | Record<string, never>;
     signal?: AbortSignal | undefined;
   } = {},
@@ -110,8 +118,18 @@ const providerPath = (id: string, action: "key" | "test") =>
  * the key it would use, and answers with the HTTP status.
  */
 export const providerKeyApi = {
-  save: (id: string, apiKey: string) =>
-    request<void>(providerPath(id, "key"), { method: "PUT", body: { apiKey } }),
+  discover: (body: ProviderDiscoverRequest) =>
+    request<ProviderDiscoverResult>(`/api/vault/providers/discover`, { method: "POST", body }),
+  save: (
+    id: string,
+    apiKey: string,
+    expectedBaseUrl?: string | null,
+    expectedProvider?: ProviderSetting | null,
+  ) =>
+    request<void>(providerPath(id, "key"), {
+      method: "PUT",
+      body: { apiKey, expectedBaseUrl, expectedProvider },
+    }),
   remove: (id: string) => request<void>(providerPath(id, "key"), { method: "DELETE" }),
   test: (id: string) =>
     request<{ status: number }>(providerPath(id, "test"), { method: "POST", body: {} }),

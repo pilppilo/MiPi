@@ -5,7 +5,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addableBuiltins,
-  addFormView,
+  canSubmitBuiltin,
+  builtinProviderDraft,
+  providerKeyDraft,
   clampEffort,
   compactionPolicy,
   customModelForm,
@@ -19,10 +21,12 @@ import {
   overrideSetting,
   parseModelKey,
   providerRows,
+  providerDiscoveryRequest,
   removesProvider,
 } from "../src/client/models-settings.ts";
+import { applyProviderSteps, planProviderApply } from "../src/client/provider-apply.ts";
 import { providerKeyApi } from "../src/client/vault-api.ts";
-import type { ModelChoice, ModelOptions } from "../src/protocol.ts";
+import type { ModelChoice, ModelOptions, ProviderSetting } from "../src/protocol.ts";
 
 const model = (provider: string, id: string, extra: Partial<ModelChoice> = {}): ModelChoice => ({
   provider,
@@ -261,27 +265,52 @@ describe("provider rows", () => {
     expect(removesProvider(latest.get("opencode-go")!)).toBe(true);
   });
 
-  it("keeps showing the built-in provider being added after its key moves it out of the add list", () => {
-    const anthropic = { id: "anthropic", name: "Anthropic", authSource: "none" } as const;
-    const groq = { id: "groq", name: "Groq", authSource: "none" } as const;
-    // Before: Anthropic picked, a key needed.
-    expect(addFormView([anthropic, groq], "builtin", "anthropic", undefined)).toMatchObject({
+  it("blocks both writes for a stale selection and clears the key on explicit reselection", async () => {
+    const anthropic = { id: "anthropic", name: "Anthropic" };
+    const groq = { id: "groq", name: "Groq" };
+    const draft = { ...providerKeyDraft(anthropic.id), key: "anthropic-test-key" };
+    const actions = {
+      saveKey: vi.fn(async () => undefined),
+      removeKey: vi.fn(async () => undefined),
+      saveProvider: vi.fn(async () => ({ ok: true as const })),
+      saveModel: vi.fn(async () => ({ ok: true as const })),
+      deleteModel: vi.fn(async () => ({ ok: true as const })),
+    };
+    const submit = async (
+      draft: ReturnType<typeof providerKeyDraft>,
+      addable: (typeof anthropic)[],
+    ) => {
+      const provider = builtinProviderDraft(
+        draft.choice,
+        false,
+        "",
+        undefined,
+        canSubmitBuiltin(addable, draft.choice),
+      );
+      const steps = planProviderApply({
+        provider,
+        prior: undefined,
+        key: draft.key,
+        locked: false,
+        hadVaultKey: false,
+        removeKey: false,
+        models: [],
+      });
+      return applyProviderSteps(actions, draft.choice, steps, draft.key);
+    };
+    expect(canSubmitBuiltin([anthropic, groq], draft.choice)).toBe(true);
+    await expect(submit(draft, [groq])).rejects.toThrow("Choose a provider again");
+    expect(actions.saveKey).not.toHaveBeenCalled();
+    expect(actions.saveProvider).not.toHaveBeenCalled();
+    const selected = providerKeyDraft(groq.id);
+    expect(selected.key).toBe("");
+    await expect(submit(selected, [groq])).resolves.toEqual({ completed: 1 });
+    expect(actions.saveKey).not.toHaveBeenCalled();
+    expect(actions.saveProvider).toHaveBeenCalledExactlyOnceWith({
       kind: "builtin",
-      builtin: "anthropic",
-      needsKey: true,
+      id: groq.id,
+      enabled: false,
     });
-    // Its key is saved and the agent lists it: with Groq left, the form stays on Anthropic, as submitted ...
-    const busy = addFormView([groq], "builtin", "anthropic", anthropic);
-    expect(busy).toMatchObject({ kind: "builtin", builtin: "anthropic", needsKey: true });
-    expect(busy.builtins.map(({ id }) => id)).toEqual(["anthropic", "groq"]);
-    // ... and with none left, it doesn't turn into the custom form (and lose a refusal's reason).
-    expect(addFormView([], "builtin", "anthropic", anthropic)).toMatchObject({
-      kind: "builtin",
-      builtin: "anthropic",
-    });
-    // Nothing pending: as before, the next one, or the custom form when none is left.
-    expect(addFormView([groq], "builtin", "anthropic", undefined).builtin).toBe("groq");
-    expect(addFormView([], "builtin", "anthropic", undefined).kind).toBe("custom");
   });
 
   it("works with an agent that sends no provider config", () => {
@@ -412,6 +441,58 @@ describe("the forms' checks", () => {
   });
 });
 
+describe("provider discovery routing", () => {
+  const builtin = { kind: "builtin", id: "opencode-go", enabled: true } satisfies ProviderSetting;
+  const custom = { ...gateway, headers: { "X-Account": "test" } } satisfies ProviderSetting;
+
+  it("uses saved auth only for an enabled, unchanged provider with no staged key changes", () => {
+    expect(providerDiscoveryRequest(builtin, undefined, true, "", false)).toEqual({
+      kind: "saved",
+      provider: builtin.id,
+    });
+    expect(providerDiscoveryRequest(custom, custom, true, "", false)).toEqual({
+      kind: "saved",
+      provider: custom.id,
+    });
+    for (const provider of [builtin, { ...builtin, enabled: false }]) {
+      expect(providerDiscoveryRequest(provider, undefined, false, "", false)).toEqual({
+        kind: "builtin",
+        provider: builtin.id,
+      });
+    }
+    expect(
+      providerDiscoveryRequest({ ...builtin, enabled: false }, builtin, true, "", false).kind,
+    ).toBe("builtin");
+    expect(providerDiscoveryRequest(builtin, builtin, true, "", true)).toEqual({
+      kind: "builtin",
+      provider: builtin.id,
+    });
+    expect(providerDiscoveryRequest(builtin, builtin, true, "  test-key  ", false)).toEqual({
+      kind: "builtin",
+      provider: builtin.id,
+      apiKey: "test-key",
+    });
+    const moved = { ...builtin, baseUrl: "https://proxy.example/v1" };
+    expect(providerDiscoveryRequest(moved, builtin, true, "", false)).toEqual({
+      kind: "builtin",
+      provider: builtin.id,
+      baseUrl: moved.baseUrl,
+    });
+    for (const draft of [
+      { ...custom, api: "openai-responses" as const },
+      { ...custom, headers: { "X-Account": "new" } },
+      { ...custom, baseUrl: "https://other.example" },
+    ]) {
+      expect(providerDiscoveryRequest(draft, custom, true, "", false)).toEqual({
+        kind: "custom",
+        api: draft.api,
+        headers: draft.headers,
+        baseUrl: draft.baseUrl,
+      });
+    }
+  });
+});
+
 describe("provider keys over HTTPS", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -456,6 +537,29 @@ describe("provider keys over HTTPS", () => {
       url: "/api/vault/providers/gateway/test",
       init: { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } },
     });
+  });
+
+  it("posts discovery with JSON, same-origin credentials and no redirects or caching", async () => {
+    const result = { status: "ok", checkedAt: 123, models: [] };
+    const body = { kind: "builtin", provider: "opencode-go", apiKey: "test-key" } as const;
+    const calls = record(() => Response.json(result));
+    await expect(providerKeyApi.discover(body)).resolves.toEqual(result);
+    expect(calls).toHaveLength(1);
+    expect(calls).toMatchObject([
+      {
+        url: "/api/vault/providers/discover",
+        init: {
+          method: "POST",
+          credentials: "same-origin",
+          redirect: "error",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      },
+    ]);
+    record(() => Response.json({ error: "Provider unreachable" }, { status: 503 }));
+    await expect(providerKeyApi.discover(body)).rejects.toThrow("Provider unreachable");
   });
 
   it("says why when the Vault is locked or the provider can't be reached", async () => {

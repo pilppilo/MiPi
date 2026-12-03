@@ -5,6 +5,7 @@ import {
   isApprovalId,
   MAX_SECRET_AUDIT_ROWS,
   parseProviderDiscoverRequest,
+  parseProviderSetting,
   PROVIDER_ID,
   SECRET_ID,
   type BotSecretPatch,
@@ -185,10 +186,33 @@ export async function handleVault(
         return error("Invalid provider request", 400);
       const fields = Object.entries(input);
       if (method === "PUT") {
-        const [name, value] = fields[0] ?? [];
-        if (fields.length !== 1 || name !== "apiKey" || typeof value !== "string")
+        const { apiKey: value, expectedBaseUrl, expectedProvider } = Object.fromEntries(fields);
+        if (
+          fields.some(
+            ([name]) => !["apiKey", "expectedBaseUrl", "expectedProvider"].includes(name),
+          ) ||
+          typeof value !== "string" ||
+          (expectedBaseUrl !== undefined &&
+            expectedBaseUrl !== null &&
+            typeof expectedBaseUrl !== "string")
+        )
           return error("Expected an API key", 400);
-        return result(await agent().vaultSaveProviderKey(id, value), 204);
+        let expected: ReturnType<typeof parseProviderSetting> | null | undefined;
+        try {
+          expected =
+            expectedProvider === undefined || expectedProvider === null
+              ? expectedProvider
+              : parseProviderSetting(expectedProvider);
+        } catch (refused) {
+          return error(
+            refused instanceof InvalidClientCommand ? refused.message : "Invalid expected provider",
+            400,
+          );
+        }
+        return result(
+          await agent().vaultSaveProviderKey(id, value, expectedBaseUrl, expected),
+          204,
+        );
       }
       if (fields.length !== 0) return error("Expected an empty JSON object", 400);
       return result(await agent().vaultTestProvider(id));

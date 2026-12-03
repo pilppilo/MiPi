@@ -8,12 +8,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsPanel } from "../src/client/SettingsPanel.tsx";
 import {
-  AddProvider,
-  addBuiltinProvider,
-  addCustomProvider,
   type ModelsActions,
+  type ProviderKeys,
+  ProviderApplyProgress,
+  ProviderDeleteConfirmation,
+  ProviderEditor,
   SettingsModelsSection,
 } from "../src/client/SettingsModelsSection.tsx";
+import { providerRows } from "../src/client/models-settings.ts";
 import type { ModelOptions } from "../src/protocol.ts";
 
 const actions: ModelsActions = {
@@ -106,6 +108,108 @@ const section = (props: Partial<Parameters<typeof SettingsModelsSection>[0]> = {
     createElement(SettingsModelsSection, { options, disabled: false, actions, ...props }),
   );
 
+const keys: ProviderKeys = {
+  save: vi.fn(async () => undefined),
+  remove: vi.fn(async () => undefined),
+  discover: vi.fn(async () => ({ status: "ok" as const, checkedAt: 0, models: [] })),
+  test: vi.fn(async () => ({ status: 200 })),
+};
+
+function editor(id: string, props: Partial<Parameters<typeof ProviderEditor>[0]> = {}) {
+  return renderToStaticMarkup(
+    createElement(ProviderEditor, {
+      options,
+      row: providerRows(options).find((row) => row.id === id),
+      actions,
+      keys,
+      disabled: false,
+      locked: false,
+      readLock: undefined,
+      onKeyChange: () => {},
+      onClose: () => {},
+      ...props,
+    }),
+  );
+}
+
+describe("provider editor and deletion", () => {
+  it("masks key entry, shows the env hint and keeps default advanced fields collapsed", () => {
+    const html = editor("opencode-go");
+    expect(html).toMatch(
+      /id="provider-editor-key" type="password" autoComplete="off" spellCheck="false"/,
+    );
+    expect(html).toContain("Env key active. Paste a key to override it in the Vault.");
+    expect(html).toContain('<details class="vault-advanced">');
+    expect(html).not.toContain("Remove key on Apply");
+    expect(html).toContain("128,000 context");
+  });
+
+  it("shows existing headers read-only, chosen-model IDs and specs, and Vault recovery while locked", () => {
+    const original = providerRows(options).find((row) => row.id === "gateway")!;
+    if (original.setting?.kind !== "custom") throw new Error("Expected custom provider fixture");
+    const row = {
+      ...original,
+      setting: { ...original.setting, headers: { "X-Account": "owner" } },
+    };
+    const html = editor("gateway", { row });
+    expect(html).toContain("Saved in Vault. Paste a key to replace it.");
+    expect(html).toContain('<details class="vault-advanced" open="">');
+    expect(html).toContain("<dt>X-Account</dt><dd>owner</dd>");
+    expect(html).not.toContain("opencode-go/deepseek");
+    expect(html).toContain(">big/model</span>");
+    expect(html).toContain("200,000 context · 16,000 max output · Vision");
+    const locked = editor("gateway", { locked: true, row: { ...row, authSource: "none" } });
+    expect(locked).toMatch(/id="provider-editor-key"[^>]*disabled=""/);
+    expect(locked).toMatch(/<input type="checkbox"\/> Remove key on Apply/);
+  });
+
+  it("explains that an endpoint override needs Vault auth even with a shipped env key", () => {
+    const original = providerRows(options).find((row) => row.id === "opencode-go")!;
+    const row = {
+      ...original,
+      setting: {
+        kind: "builtin" as const,
+        id: original.id,
+        enabled: true,
+        baseUrl: "https://proxy.example",
+      },
+    };
+    const html = editor(original.id, { row });
+    expect(html).toContain("A custom base URL requires a Vault key.");
+    expect(html).not.toContain("Env key active.");
+  });
+
+  it("names the provider, credentials and model settings in Delete confirmation", () => {
+    const html = renderToStaticMarkup(
+      createElement(ProviderDeleteConfirmation, {
+        name: "Gateway",
+        disabled: false,
+        busy: false,
+        error: "Choose a different default model first.",
+        onCancel: () => {},
+        onDelete: () => {},
+      }),
+    );
+    expect(html).toContain("Delete Gateway?");
+    expect(html).toContain("stored Vault key, chosen models, custom models and limit overrides");
+    expect(html).toContain("Worker environment key stays configured.");
+    expect(html).toContain("Choose a different default model first.");
+  });
+
+  it("offers to discard an outstanding model removal after partial Apply", () => {
+    const html = renderToStaticMarkup(
+      createElement(ProviderApplyProgress, {
+        completed: ["save enabled provider"],
+        remaining: [{ kind: "model", change: { kind: "delete", id: "big/model" } }],
+        disabled: false,
+        onDiscard: () => {},
+      }),
+    );
+    expect(html).toContain('<button type="button">Discard removal of big/model</button>');
+    expect(html).toContain('role="status" class="vault-muted">Completed: save enabled provider.');
+  });
+});
+
 describe("Settings → Models & Providers", () => {
   it("appears in Settings only for an agent with models.configure", () => {
     const panel = (models?: Parameters<typeof SettingsPanel>[0]["models"]) =>
@@ -153,261 +257,37 @@ describe("Settings → Models & Providers", () => {
     );
   });
 
-  it("lists providers with where their key comes from, and a key field the browser doesn't fill", () => {
-    const html = section();
-    const go = entry(html, 'data-provider="opencode-go"');
-    const gw = entry(html, 'data-provider="gateway"');
-    expect(go).toContain("Env key");
-    expect(go).toContain(">Save key<");
-    // A built-in provider with no setting of the owner's has nothing to remove or edit.
-    expect(go).not.toContain("Remove key");
-    expect(go).not.toContain(">Reset<");
-    expect(gw).toContain("Vault key");
-    expect(gw).toContain("https://gateway.example/v1 · openai-completions · 1 model");
-    expect(gw).toContain(">Replace key<");
-    expect(gw).toContain(">Remove key<");
-    expect(gw).toContain(">Remove provider<");
-    const field = gw.match(/<input id="provider-key-gateway"[^>]*>/)?.[0];
-    expect(field).toContain('type="password"');
-    expect(field).toContain('autoComplete="off"');
-    expect(field).toContain('placeholder="Saved in the Vault"');
-    expect(field).toContain('value=""');
-  });
-
-  it("offers Remove key on every provider while the Vault is locked, since no key reads as stored then", () => {
-    // Locked: the agent reports Env key or Unconfigured even where a Vault key is stored.
-    const locked = {
+  it("shows compact rows with readable connection status and uniform actions", () => {
+    const current: ModelOptions = {
       ...options,
       providers: options.providers.map((provider) => ({
         ...provider,
-        authSource: "none" as const,
+        connection:
+          provider.id === "gateway"
+            ? { state: "error", reason: "Gateway answered 401", checkedAt: 10 }
+            : { state: "connected", checkedAt: 10 },
       })),
-    };
-    const html = section({
-      options: locked,
-      initialLock: { state: "locked", reason: "MIPI_VAULT_KEY doesn't match" },
-    });
-    expect(html).toContain("The Vault is locked: MIPI_VAULT_KEY doesn&#x27;t match.");
-    for (const id of ["opencode-go", "gateway"]) {
-      const row = entry(html, `data-provider="${id}"`);
-      expect(row).toContain(">Remove key<");
-      // Saving can't work until it opens.
-      expect(row).toMatch(
-        /<button type="submit" disabled="" title="The Vault is locked">Save key</,
-      );
-    }
-    // Open again: Remove key only where a Vault key is stored.
-    const open = section({ options: locked, initialLock: { state: "open" } });
-    expect(open).not.toContain("The Vault is locked");
-    expect(entry(open, 'data-provider="gateway"')).not.toContain(">Remove key<");
-  });
-
-  it("shows a built-in provider's endpoint and models, and removes an added one but resets a default-on one", () => {
-    const current: ModelOptions = {
-      ...options,
-      providers: [
-        {
-          id: "opencode-go",
-          name: "OpenCode Go",
-          authSource: "env",
-          baseUrl: "https://opencode.ai/zen/go/v1",
-          defaultOn: true,
-        },
-        {
-          id: "gateway",
-          name: "Gateway",
-          authSource: "vault",
-          baseUrl: "https://gateway.example/v1",
-        },
-        {
-          id: "anthropic",
-          name: "Anthropic",
-          authSource: "vault",
-          baseUrl: "https://api.anthropic.com",
-        },
-      ],
-      providerConfig: {
-        ...options.providerConfig!,
-        providers: [
-          ...options.providerConfig!.providers,
-          { kind: "builtin", id: "anthropic", enabled: true },
-          { kind: "builtin", id: "opencode-go", enabled: true },
-        ],
-      },
     };
     const html = section({ options: current });
     const go = entry(html, 'data-provider="opencode-go"');
-    expect(go).toContain("https://opencode.ai/zen/go/v1 · 1 model");
-    expect(go).toContain(">Reset<");
-    expect(go).not.toContain(">Remove provider<");
-    const anthropic = entry(html, 'data-provider="anthropic"');
-    expect(anthropic).toContain("https://api.anthropic.com · 0 models");
-    expect(anthropic).toContain(">Remove provider<");
-    expect(anthropic).not.toContain(">Reset<");
+    const gateway = entry(html, 'data-provider="gateway"');
+    expect(go).toContain("Connected");
+    expect(go).toContain("Env key");
+    expect(gateway).toContain("Gateway answered 401");
+    expect(gateway).toContain("Vault key");
+    for (const row of [go, gateway]) {
+      expect(row).toContain(">Edit<");
+      expect(row).toContain(">Delete<");
+      expect(row).not.toContain('type="password"');
+    }
   });
 
-  it("turns a built-in provider on from its row only once it has a key", () => {
-    const off: ModelOptions = {
-      ...options,
-      providerConfig: {
-        ...options.providerConfig!,
-        providers: [
-          ...options.providerConfig!.providers,
-          { kind: "builtin", id: "anthropic", enabled: false },
-          { kind: "builtin", id: "openai", enabled: false },
-        ],
-      },
-      builtinProviders: [
-        ...options.builtinProviders!,
-        { id: "anthropic", name: "Anthropic", authSource: "none" },
-        { id: "openai", name: "OpenAI", authSource: "vault" },
-      ],
-    };
-    const turnOn =
-      /<button type="button"( disabled="")?( title="Save its API key first")?>Turn on</;
-    const unkeyed = entry(section({ options: off }), 'data-provider="anthropic"').match(turnOn);
-    expect(unkeyed?.[1]).toBe(' disabled=""');
-    expect(unkeyed?.[2]).toBeDefined();
-    const keyed = entry(section({ options: off }), 'data-provider="openai"').match(turnOn);
-    expect(keyed?.[1]).toBeUndefined();
-    // Locked, no key reads as stored: turning on isn't held back.
-    const locked = section({ options: off, initialLock: { state: "locked", reason: "x" } });
-    expect(entry(locked, 'data-provider="anthropic"').match(turnOn)?.[1]).toBeUndefined();
-  });
-
-  it("asks for the API key in the add form, required for a built-in provider without one", () => {
-    const keys = { save: vi.fn(), remove: vi.fn(), test: vi.fn() };
-    const add = (props: { options: ModelOptions; locked?: boolean }) =>
-      renderToStaticMarkup(
-        createElement(AddProvider, {
-          disabled: false,
-          onSave: actions.saveProvider,
-          keys,
-          locked: false,
-          onKeyChange: () => {},
-          onClose: () => {},
-          ...props,
-        }),
-      );
-    const addable: ModelOptions = {
-      ...options,
-      builtinProviders: [
-        ...options.builtinProviders!,
-        {
-          id: "anthropic",
-          name: "Anthropic",
-          authSource: "none",
-          baseUrl: "https://api.anthropic.com",
-        },
-      ],
-    };
-    const html = add({ options: addable });
-    const field = html.match(/<input id="provider-add-key"[^>]*>/)?.[0];
-    expect(field).toContain('type="password"');
-    expect(field).toContain('autoComplete="off"');
-    expect(html).toContain("https://api.anthropic.com");
-    expect(html).toContain("It needs its API key to answer.");
-    // Empty key: Add provider waits for one.
-    expect(html).toMatch(/<button class="primary-button" type="submit" disabled="">Add provider</);
-    expect(add({ options: addable, locked: true })).toContain(
-      "The Vault is locked: a key can&#x27;t be saved until it opens.",
-    );
-    // No built-in left to add: the custom form, with its own optional key field.
-    const custom = add({ options: { ...options, builtinProviders: [] } });
-    expect(custom).toMatch(/<input id="custom-provider-new-key" type="password"/);
-    expect(custom).toContain("(optional)");
-  });
-
-  it("saves a built-in provider's key before turning it on, and takes it back if the turn-on is refused", async () => {
-    const calls: string[] = [];
-    const keys = {
-      save: vi.fn(async (id: string) => void calls.push("save " + id)),
-      remove: vi.fn(async (id: string) => void calls.push("remove " + id)),
-    };
-    const ok = vi.fn(async () => (calls.push("provider.save"), { ok: true as const }));
-    expect(await addBuiltinProvider(keys, ok, "anthropic", "sk-a", true)).toEqual({ ok: true });
-    expect(calls).toEqual(["save anthropic", "provider.save"]);
-    expect(ok).toHaveBeenCalledWith({ kind: "builtin", id: "anthropic", enabled: true });
-
-    calls.length = 0;
-    const refused = vi.fn(
-      async () => (
-        calls.push("provider.save"),
-        {
-          ok: false as const,
-          message: "no",
-        }
-      ),
-    );
-    expect(await addBuiltinProvider(keys, refused, "anthropic", "sk-a", true)).toMatchObject({
-      ok: false,
-    });
-    expect(calls).toEqual(["save anthropic", "provider.save", "remove anthropic"]);
-
-    // A key it didn't need replaced nothing it can restore: it stays.
-    calls.length = 0;
-    await addBuiltinProvider(keys, refused, "anthropic", "sk-a", false);
-    expect(calls).toEqual(["save anthropic", "provider.save"]);
-
-    // No key where one is needed: nothing is sent at all.
-    calls.length = 0;
-    expect(await addBuiltinProvider(keys, ok, "anthropic", "", true)).toMatchObject({ ok: false });
-    expect(calls).toEqual([]);
-
-    // A key the Vault refuses: the provider stays off.
-    calls.length = 0;
-    const lockedKeys = {
-      save: vi.fn(async () => {
-        throw new Error("The Vault is locked");
-      }),
-      remove: keys.remove,
-    };
-    await expect(addBuiltinProvider(lockedKeys, ok, "anthropic", "sk-a", true)).rejects.toThrow(
-      "The Vault is locked",
-    );
-    expect(calls).toEqual([]);
-  });
-
-  it("adds a custom provider before its key, and says so if only the key failed", async () => {
-    const gateway = {
-      kind: "custom",
-      id: "gw",
-      name: "Gw",
-      baseUrl: "https://gw.example/v1",
-      api: "openai-completions",
-      enabled: true,
-    } as const;
-    const calls: string[] = [];
-    const save = vi.fn(async () => (calls.push("provider.save"), { ok: true as const }));
-    const keys = { save: vi.fn(async (id: string) => void calls.push("save " + id)) };
-    expect(await addCustomProvider(keys, save, gateway, "sk-g")).toEqual({ ok: true });
-    expect(calls).toEqual(["provider.save", "save gw"]);
-    calls.length = 0;
-    await addCustomProvider(keys, save, gateway, "");
-    expect(calls).toEqual(["provider.save"]);
-    const failing = {
-      save: vi.fn(async () => {
-        throw new Error("The Vault is locked");
-      }),
-    };
-    await expect(addCustomProvider(failing, save, gateway, "sk-g")).rejects.toThrow(
-      "The provider is added, but its key wasn't saved: The Vault is locked",
-    );
-  });
-
-  it("lists models by provider with their limits, and lets the owner edit or remove their own", () => {
-    const html = section();
-    const mine = entry(html, 'data-model="gateway/big/model"');
-    expect(mine).toContain("200,000 context");
-    expect(mine).toContain("Vision");
-    expect(mine).toContain("No thinking");
-    expect(mine).toContain("Your model");
-    expect(mine).toContain(">Edit<");
-    expect(mine).toContain(">Remove<");
-    const catalog = entry(html, 'data-model="opencode-go/deepseek"');
-    expect(catalog).toContain(">Edit limits<");
-    expect(catalog).not.toContain("Reset limits");
-    expect(html).toContain(">Insert model<");
+  it("renders tabs and keeps the locked-Vault banner in the Providers panel", () => {
+    const html = section({ initialLock: { state: "locked", reason: "Key mismatch" } });
+    expect(html).toContain('role="tablist"');
+    expect(html.match(/role="tabpanel"/g)).toHaveLength(3);
+    expect(html).toMatch(/aria-selected="true"[^>]*>Providers</);
+    expect(html).toContain("You can still remove stored keys.");
   });
 
   it("says so while the settings haven't arrived, and shows a model list that can't be read", () => {
