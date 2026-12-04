@@ -5,6 +5,7 @@ import { makeLaneKey, VaultSpace } from "../src/client/VaultSpace.tsx";
 import { VaultSecretForm } from "../src/client/VaultSecretForm.tsx";
 import {
   defaultLoginPage,
+  siteLoginAddresses,
   hasAdvancedPolicy,
   inferSecretType,
   SECRET_PRESETS,
@@ -247,6 +248,27 @@ describe("Vault space", () => {
       "https://forum.example.com:8443/login",
     );
     expect(defaultLoginPage("forum.example.com", 443)).toBe("https://forum.example.com/login");
+    const host = "forum.example.com";
+    const addresses = (page: string, action: string, csrf = false) =>
+      siteLoginAddresses({ page, action, csrf, host, port: "" });
+    // Nothing given: the default page, POSTed to itself.
+    expect(addresses("", "")).toEqual({
+      page: "https://forum.example.com/login",
+      action: "https://forum.example.com/login",
+    });
+    // A form address and no page: POSTed directly, no page loaded first (and an edit keeps it that way).
+    expect(addresses("", "https://forum.example.com/api/login")).toEqual({
+      action: "https://forum.example.com/api/login",
+    });
+    // A CSRF token has to be read from a page, so the default one comes back.
+    expect(addresses("", "https://forum.example.com/api/login", true)).toEqual({
+      page: "https://forum.example.com/login",
+      action: "https://forum.example.com/api/login",
+    });
+    expect(addresses(" https://forum.example.com/signin ", "")).toEqual({
+      page: "https://forum.example.com/signin",
+      action: "https://forum.example.com/signin",
+    });
     expect(hasAdvancedPolicy(login)).toBe(false);
     expect(
       hasAdvancedPolicy({

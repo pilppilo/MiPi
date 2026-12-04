@@ -13,11 +13,12 @@ MIPI-106 (Vault 8): site logins. MiPi signs in to a website with a username and 
   - a CAPTCHA, a bot challenge (`cf-mitigated`) or a one-time-code field points to the browser route (Vault 9)
   - a status of 400 or more
   - a redirect back to the login page
+  - a redirect to another host (single sign-on, a challenge) when no session cookie is named
 
-  Only after those is it a sign-in, and only if the form itself set the session cookie (or any live cookie when none is named). A cookie from the login page doesn't count. Words about 2FA only explain a failure, and no refusal holds the password or a cookie value. `vault.login_failed` appears in Diagnostics.
+  Only after those is it a sign-in, and only if the form itself set the session cookie (or any live cookie when none is named). A cookie from the login page doesn't count. Hidden inputs are read by whole attribute (`data-name` is never `name`), and the login page's redirects are checked as written, as the vault's own requests are. Words about 2FA only explain a failure, and no refusal holds the password or a cookie value. `vault.login_failed` appears in Diagnostics.
 
 - **Scrubbing:** responses are cleaned of the password and of every cookie value the session has seen, including ones rotated or cleared during the call, longest first. `Set-Cookie` is never shown.
-- **The Vault space** has a **Site login** type. The card asks for the site, the username and the password. The form's details sit under Advanced, with defaults: `https://<site>/login` (at the custom port, if one is set), and fields `username` and `password`. A saved site login stays one, and a header secret can't turn into one. The vault itself enforces this on every policy write, not only the form.
+- **The Vault space** has a **Site login** type. The card asks for the site, the username and the password. The form's details sit under Advanced, with defaults: `https://<site>/login` (at the custom port, if one is set), and fields `username` and `password`. With a form address, no login page and no CSRF rule, the form is POSTed directly and no page is loaded first. A saved site login stays one, and a header secret can't turn into one. The vault itself enforces this on every policy write, not only the form.
 
 **Fixed**
 

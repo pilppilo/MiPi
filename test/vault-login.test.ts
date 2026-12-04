@@ -13,6 +13,7 @@ import {
   inputValue,
   mentionsSecondFactor,
   personNeeded,
+  signIn,
 } from "../src/agent/vault-login.ts";
 import {
   createVaultProviders,
@@ -284,6 +285,29 @@ describe("the login engine's parts", () => {
     expect(inputValue(html, "missing")).toBeUndefined();
   });
 
+  it("reads whole attributes: data-name and data-value are never name and value", () => {
+    expect(
+      inputValue('<input type="hidden" data-name="x" name="csrf_token" value="tok">', "csrf_token"),
+    ).toBe("tok");
+    expect(
+      inputValue('<input name="csrf_token" data-value="stale" value="real">', "csrf_token"),
+    ).toBe("real");
+    // A quoted value that holds `name=` is not an attribute, and a `>` inside quotes doesn't end the tag.
+    expect(
+      inputValue(`<input title="a > b name=csrf_token" name='real' value="v">`, "csrf_token"),
+    ).toBeUndefined();
+    expect(inputValue(`<input title="a > b" name="csrf_token" value="v">`, "csrf_token")).toBe("v");
+  });
+
+  it("keeps a cookie whose Max-Age is empty or not a number", () => {
+    const jar: CookieJar = new Map();
+    applySetCookies(jar, ["a=1; Max-Age=", "b=2; Max-Age=soon", "c=3; Max-Age=-1"], 1_000);
+    expect([...jar]).toEqual([
+      ["a", "1"],
+      ["b", "2"],
+    ]);
+  });
+
   it("recognizes a CAPTCHA, a bot challenge and a one-time-code field, and nothing looser", () => {
     const none = new Headers();
     expect(personNeeded('<div class="g-recaptcha">', 200, none)).toMatch(/CAPTCHA.*Vault 9/);
@@ -305,8 +329,77 @@ describe("the login engine's parts", () => {
       ),
     ).toBeUndefined();
     expect(personNeeded("<form>plain</form>", 200, none)).toBeUndefined();
+    // Only the field's own name counts.
+    expect(personNeeded('<input data-name="otp" name="search">', 200, none)).toBeUndefined();
+    expect(personNeeded('<input data-autocomplete="one-time-code">', 200, none)).toBeUndefined();
     expect(mentionsSecondFactor("color:#2fa4e7")).toBe(false);
     expect(mentionsSecondFactor("Enter your 2FA code")).toBe(true);
+  });
+});
+
+describe("signIn on its own", () => {
+  const options = (send: (request: Request) => Promise<Response>) => ({
+    send,
+    now: () => 1_000,
+    userAgent: "MiPi-test",
+    allowed: () => undefined,
+  });
+  const direct = {
+    username: "jerome",
+    action: `https://${HOST}/api/login`,
+    usernameField: "user",
+    passwordField: "pass",
+  };
+
+  it("POSTs a login with no login page straight to the form address", async () => {
+    const sent: string[] = [];
+    const result = await signIn(
+      direct,
+      PASSWORD,
+      options(async (request) => {
+        sent.push(`${request.method} ${new URL(request.url).pathname}`);
+        return new Response("{}", { headers: { "Set-Cookie": `sid=${SESSION}` } });
+      }),
+    );
+    expect(sent).toEqual(["POST /api/login"]);
+    expect(result.kind).toBe("session");
+  });
+
+  it("refuses a login page redirect to an address with control characters or dot segments", async () => {
+    for (const location of ["/a/.\t./login", "/a/../login"]) {
+      const result = await signIn(
+        { ...direct, page: `https://${HOST}/start` },
+        PASSWORD,
+        options(async () => new Response(null, { status: 302, headers: { Location: location } })),
+      );
+      expect(result).toMatchObject({
+        kind: "refused",
+        reason: expect.stringMatching(/redirects to a refused address/),
+      });
+    }
+  });
+
+  it("doesn't take a cookie set on the way to another host as a sign-in unless the session cookie is named", async () => {
+    const answer = () => {
+      const headers = new Headers({ Location: "https://sso.example.net/challenge" });
+      headers.append("Set-Cookie", "state=sso-state-1");
+      return new Response(null, { status: 302, headers });
+    };
+    const refused = await signIn(
+      direct,
+      PASSWORD,
+      options(async () => answer()),
+    );
+    expect(refused).toMatchObject({
+      kind: "refused",
+      reason: expect.stringMatching(/sso\.example\.net, another host/),
+    });
+    const named = await signIn(
+      { ...direct, sessionCookie: "state" },
+      PASSWORD,
+      options(async () => answer()),
+    );
+    expect(named.kind).toBe("session");
   });
 });
 

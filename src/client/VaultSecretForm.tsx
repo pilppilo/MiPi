@@ -24,6 +24,7 @@ import {
   SECRET_AUTH_TYPES,
   SECRET_AUTH_TYPES_LIST,
   SECRET_PRESETS,
+  siteLoginAddresses,
 } from "./vault-presets.ts";
 
 const DEFAULT_POLICY: SecretPolicy = {
@@ -133,10 +134,19 @@ export function VaultSecretForm({
   };
 
   const pathPrefixes = lines(paths);
+  const loginAddresses = siteLoginAddresses({
+    page: loginPage,
+    action: loginAction,
+    csrf: csrfFrom !== "none",
+    host: lines(hosts)[0] ?? "<site>",
+    port,
+  });
   const advancedSummary = [
     methods.length === 1 ? methods[0] + " only" : methods.join(", ") || "No methods",
     siteLogin
-      ? "Login " + (loginPage.trim() || defaultLoginPage(lines(hosts)[0] ?? "<site>", port))
+      ? loginAddresses.page === undefined
+        ? "Login form " + loginAddresses.action
+        : "Login " + loginAddresses.page
       : inject.header + ": " + inject.template,
     port === "" ? undefined : "Port " + port,
     pathPrefixes.length === 0 ? undefined : "Paths " + pathPrefixes.join(", "),
@@ -206,11 +216,16 @@ export function VaultSecretForm({
         setError("Name where the CSRF token comes from and where it goes.");
         return;
       }
-      const page = loginPage.trim() || defaultLoginPage(allowedHosts[0]!, port);
       siteLoginPolicy = {
         username: username.trim(),
-        page,
-        action: loginAction.trim() || page,
+        // A direct-POST login (a form address, no login page, no CSRF token) keeps no login page.
+        ...siteLoginAddresses({
+          page: loginPage,
+          action: loginAction,
+          csrf: csrfFrom !== "none",
+          host: allowedHosts[0]!,
+          port,
+        }),
         usernameField: usernameField.trim() || LOGIN_DEFAULTS.usernameField,
         passwordField: passwordField.trim() || LOGIN_DEFAULTS.passwordField,
         // No editor for fixed fields yet: a saved login keeps the ones it has.
@@ -486,7 +501,11 @@ export function VaultSecretForm({
                     <input
                       type="url"
                       value={loginPage}
-                      placeholder={defaultLoginPage(lines(hosts)[0] ?? "site", port)}
+                      placeholder={
+                        loginAddresses.page === undefined
+                          ? "None: the form is POSTed directly"
+                          : defaultLoginPage(lines(hosts)[0] ?? "site", port)
+                      }
                       onChange={(event) => setLoginPage(event.currentTarget.value)}
                     />
                   </label>

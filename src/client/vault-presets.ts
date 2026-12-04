@@ -31,6 +31,29 @@ export const LOGIN_DEFAULTS = { usernameField: "username", passwordField: "passw
 export const defaultLoginPage = (host: string, port?: number | string): string =>
   `https://${host}${port === undefined || port === "" || Number(port) === 443 ? "" : `:${port}`}/login`;
 
+/**
+ * A site login's addresses from the form. With a form address and no CSRF token to read, a blank login page means
+ * none: the form is POSTed directly. Otherwise a blank login page is the default one, and a blank form address is the
+ * login page.
+ */
+export function siteLoginAddresses(input: {
+  readonly page: string;
+  readonly action: string;
+  readonly csrf: boolean;
+  readonly host: string;
+  readonly port: string;
+}): { readonly page?: string; readonly action: string } {
+  const action = input.action.trim();
+  const given = input.page.trim();
+  const page =
+    given !== ""
+      ? given
+      : action === "" || input.csrf
+        ? defaultLoginPage(input.host, input.port)
+        : undefined;
+  return { ...(page === undefined ? {} : { page }), action: action || page! };
+}
+
 type SecretPreset =
   | { readonly id: "generic"; readonly label: string }
   | {

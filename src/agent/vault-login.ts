@@ -17,6 +17,7 @@ import type { SiteLogin } from "../lib/vault.ts";
 import { readCapped } from "../lib/read-capped.ts";
 import { MAX_REDIRECTS } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
+import { addressRefusal, rawPathOf, rawPathRefusal } from "./vault-policy.ts";
 
 /** The most of a login page or answer read. */
 const MAX_LOGIN_BYTES = 512 * 1024;
@@ -54,11 +55,11 @@ const CAPTCHA_SIGNALS = [
   "funcaptcha",
 ];
 /**
- * A form field that asks for a one-time code: certain enough to refuse even when the answer also set a cookie (a
+ * An input name that asks for a one-time code: certain enough to refuse even when the answer also set a cookie (a
  * half-signed-in session waiting for the code).
  */
-const CODE_FIELD =
-  /<input\b[^>]*(?:\bname\s*=\s*["']?(?:otp|totp|mfa_?code|two_?factor_?code|verification_?code)\b|\bautocomplete\s*=\s*["']?one-time-code\b)/i;
+const CODE_NAME = /^(?:otp|totp|mfa_?code|two_?factor_?code|verification_?code)\b/i;
+const CODE_AUTOCOMPLETE = /^one-time-code\b/i;
 /**
  * Words that point at a second factor. Too loose to refuse on alone (a dashboard may offer to turn 2FA on): they only
  * explain a sign-in that failed. `2fa` must be a whole word, never part of a colour or an id.
@@ -76,7 +77,8 @@ export function applySetCookies(jar: CookieJar, lines: readonly string[], now: n
     const value = pair.slice(at + 1).trim();
     const expired = attributes.some((attribute) => {
       const [key = "", raw = ""] = attribute.split("=", 2).map((part) => part.trim());
-      if (key.toLowerCase() === "max-age") return Number(raw) <= 0;
+      // RFC 6265: a Max-Age that isn't a whole number is ignored, so an empty one doesn't expire the cookie.
+      if (key.toLowerCase() === "max-age") return /^-?\d+$/.test(raw) && Number(raw) <= 0;
       if (key.toLowerCase() === "expires") {
         const when = Date.parse(raw);
         return Number.isFinite(when) && when <= now;
@@ -101,21 +103,38 @@ const decodeEntities = (text: string): string =>
     .replaceAll("&gt;", ">")
     .replaceAll("&amp;", "&");
 
+/**
+ * Every `<input>` tag in a page, as its attributes: names lowercased, values entity-decoded, the first of a repeated
+ * name kept (as browsers do). Attributes are read whole, so `data-name` is never `name` and a quoted value that holds
+ * `name=` is never an attribute.
+ */
+function inputs(html: string): Map<string, string>[] {
+  return [...html.matchAll(/<input\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)].map((match) => {
+    const attributes = new Map<string, string>();
+    for (const attribute of (match[1] ?? "").matchAll(
+      /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g,
+    )) {
+      const key = attribute[1]!.toLowerCase();
+      if (attributes.has(key)) continue;
+      attributes.set(key, decodeEntities(attribute[2] ?? attribute[3] ?? attribute[4] ?? ""));
+    }
+    return attributes;
+  });
+}
+
 /** The value of the first `<input>` named `name` in a page, if any. */
 export function inputValue(html: string, name: string): string | undefined {
-  for (const match of html.matchAll(/<input\b[^>]*>/gi)) {
-    const tag = match[0];
-    const attribute = (key: string) =>
-      new RegExp(`\\b${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(tag);
-    const named = attribute("name");
-    const tagName = named?.[1] ?? named?.[2] ?? named?.[3];
-    if (tagName === undefined || decodeEntities(tagName) !== name) continue;
-    const value = attribute("value");
-    const raw = value?.[1] ?? value?.[2] ?? value?.[3];
-    return raw === undefined ? undefined : decodeEntities(raw);
-  }
-  return undefined;
+  const input = inputs(html).find((attributes) => attributes.get("name") === name);
+  return input?.get("value");
 }
+
+/** Whether a page has a field for a one-time code. */
+const hasCodeField = (html: string): boolean =>
+  inputs(html).some(
+    (attributes) =>
+      CODE_NAME.test(attributes.get("name") ?? "") ||
+      CODE_AUTOCOMPLETE.test(attributes.get("autocomplete") ?? ""),
+  );
 
 /**
  * Why a page or answer can't be signed in through with requests, or undefined: a CAPTCHA, a bot challenge (Cloudflare
@@ -129,7 +148,7 @@ export function personNeeded(text: string, status: number, headers: Headers): st
   if (headers.get("cf-mitigated") !== null || (status === 403 && lower.includes("just a moment"))) {
     return `the site answered with a bot challenge; ${BROWSER_ROUTE}`;
   }
-  if (CODE_FIELD.test(text)) return `the site asks for a second factor (2FA); ${BROWSER_ROUTE}`;
+  if (hasCodeField(text)) return `the site asks for a second factor (2FA); ${BROWSER_ROUTE}`;
   return undefined;
 }
 
@@ -233,6 +252,14 @@ export async function signIn(
         await response.body?.cancel().catch(() => undefined);
         if (hop >= MAX_REDIRECTS)
           return refuse(`the login page redirects more than ${MAX_REDIRECTS} times`);
+        // As the vault's own requests do: `URL` drops tabs and newlines and resolves dot segments, so the address is
+        // checked as written first.
+        const unsafe =
+          addressRefusal(location) ??
+          rawPathRefusal(rawPathOf(location) ?? location.split(/[?#]/)[0]!);
+        if (unsafe !== undefined) {
+          return refuse(`the login page redirects to a refused address: ${unsafe}`);
+        }
         const next = URL.parse(location, url);
         if (next === null) return refuse("the login page redirects to an address that isn't a URL");
         if (normalHost(next.hostname) !== normalHost(url.hostname)) {
@@ -298,6 +325,22 @@ export async function signIn(
     return refuse(
       `the site sent the form back to the login page: the username or password may be wrong.${secondFactor}`,
     );
+  }
+  // Sent on to another host (single sign-on, a challenge) with no session cookie named: a cookie set on the way out is
+  // no proof of a sign-in, so it isn't taken as one.
+  const location = response.headers.get("Location");
+  if (
+    login.sessionCookie === undefined &&
+    response.status >= 300 &&
+    response.status < 400 &&
+    location !== null
+  ) {
+    const next = URL.parse(location, action);
+    if (next !== null && normalHost(next.hostname) !== normalHost(action.hostname)) {
+      return refuse(
+        `the site sent the sign-in on to ${normalHost(next.hostname)}, another host: name the session cookie if this is right, or ${BROWSER_ROUTE}.${secondFactor}`,
+      );
+    }
   }
   // What the form itself set, live: an emptied or expired cookie doesn't count.
   const setNow: CookieJar = new Map();
