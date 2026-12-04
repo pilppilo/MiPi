@@ -7,6 +7,7 @@
 import {
   applyImmutable,
   BACKGROUND_CONTEXT,
+  BOT_MARKS_CAPABILITY,
   ConversationTranscript,
   DEFAULT_DIAG_TAIL,
   MAX_ENTRY_PAGE,
@@ -15,6 +16,7 @@ import {
   parseServerEventEnvelope,
   type ApprovalDecision,
   type ApprovalSummary,
+  type BotLook,
   type ClientCommand,
   type CompactionPolicy,
   type ConversationSummary,
@@ -740,6 +742,15 @@ export class SessionClient {
   readonly archiveBot = (conversationId: number): void => {
     // Archiving is idempotent on the agent (an archived one archives nothing), so a plain send is enough.
     this.#send({ type: "bot.archive", requestId: this.#platform.randomId(), conversationId });
+  };
+
+  /**
+   * Sets a bot's look in the web door (MIPI-39), or with null puts the default back. A plain send: the agent's
+   * `bot.marks` brings every tab the result, and a refusal shows on the session's error line.
+   */
+  readonly setBotMark = (conversationId: number, look: BotLook | null): void => {
+    if (!this.#capabilities.has(BOT_MARKS_CAPABILITY)) return;
+    this.#send({ type: "bot.mark", requestId: this.#platform.randomId(), conversationId, look });
   };
 
   readonly restoreBot = (conversationId: number): void => {

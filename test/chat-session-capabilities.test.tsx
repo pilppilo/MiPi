@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatSession } from "../src/client/ChatSession.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
-import { CORE_CAPABILITIES } from "../src/protocol.ts";
+import { BOT_MARKS_CAPABILITY, CORE_CAPABILITIES } from "../src/protocol.ts";
 
 /**
  * COD-246: the web door shows an optional panel only when the agent advertises its capability. Chat itself (the bots
@@ -35,6 +35,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     PiSession,
     | "status"
     | "capabilities"
+    | "marks"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
@@ -44,6 +45,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "decideApproval"
   > => ({
     status: "connected",
+    marks: new Map(),
     capabilities: mocked.capabilities,
     conversations: [
       { id: 1, kind: "main", name: "MiPi" },
@@ -144,6 +146,23 @@ describe("capability-gated panels (COD-246)", () => {
       expect(html.includes("drawer-approval-dot")).toBe(off !== "approvals");
     });
   }
+
+  it("offers the bot panel's Look tab only when the agent keeps looks, opening on Details (MIPI-39)", () => {
+    const html = render([...CORE_CAPABILITIES, BOT_MARKS_CAPABILITY]);
+    expect(html).toMatch(/role="tablist" aria-label="Bot panel"/);
+    expect(html).toMatch(
+      /role="tab" aria-selected="true" aria-controls="bot-profile-details">Details</,
+    );
+    expect(html).toMatch(
+      /role="tab" aria-selected="false" aria-controls="bot-profile-look">.*Look<\/button>/,
+    );
+    expect(html).toMatch(/id="bot-profile-details" role="tabpanel"/);
+    expect(html).not.toContain('class="look-editor"');
+
+    const older = render(CORE_CAPABILITIES);
+    expect(older).not.toContain('role="tablist"');
+    expect(older).toMatch(/class="bot-profile-details" id="bot-profile-details">/);
+  });
 
   it("ignores a capability it has no panel for", () => {
     expect(panels(render(["future.thing"]))).toEqual({

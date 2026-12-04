@@ -7,6 +7,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type {
   ApprovalDecision,
   ApprovalSummary,
+  BotLook,
   ConnectionStatus,
   ConversationSummary,
   ModelDefaultsPatch,
@@ -37,6 +38,8 @@ export interface PiSession {
    */
   readonly capabilities: ReadonlySet<string>;
   readonly conversations: readonly ConversationSummary[];
+  /** Each bot's look in the web door (MIPI-39), by conversation id; a bot without one keeps the default. */
+  readonly marks: ReadonlyMap<number, BotLook>;
   readonly activeConversationId: number | undefined;
   readonly activeConversation: ConversationSnapshot | undefined;
   readonly activity: TaskGraph | undefined;
@@ -87,6 +90,8 @@ export interface PiSession {
   archiveBot(conversationId: number): void;
   /** Restores an archived bot (with its cobots), a cobot under a live bot, or a chat from before bots (COD-201). */
   restoreBot(conversationId: number): void;
+  /** Sets a bot's look (`bot.marks`), or with null puts the default back. */
+  setBotMark(conversationId: number, look: BotLook | null): void;
   forkConversation(conversationId: number, entryId: number): void;
   setTyping(conversationId: number, typing: boolean): void;
   submitPrompt(conversationId: number, content: string): Promise<boolean>;
@@ -129,6 +134,7 @@ export function usePiSession(
     status: session.status,
     capabilities: session.capabilities,
     conversations: session.conversations,
+    marks: session.marks,
     activeConversationId: session.activeConversationId,
     activeConversation:
       session.activeConversationId === undefined
@@ -155,6 +161,7 @@ export function usePiSession(
     renameBot: client.renameBot,
     archiveBot: client.archiveBot,
     restoreBot: client.restoreBot,
+    setBotMark: client.setBotMark,
     forkConversation: client.forkConversation,
     setTyping: client.setTyping,
     submitPrompt: client.submitPrompt,

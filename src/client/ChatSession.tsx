@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import {
+  BOT_MARKS_CAPABILITY,
   MAX_BOT_NAME_CHARACTERS,
   MAX_BOT_PURPOSE_CHARACTERS,
   MAX_PROMPT_CHARACTERS,
@@ -38,6 +39,7 @@ import {
   unreadIds,
 } from "./session/bots-list.ts";
 import { ApprovalCard } from "./ApprovalCard.tsx";
+import { LookEditor } from "./LookEditor.tsx";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
 import {
@@ -78,6 +80,7 @@ import {
 } from "./names.ts";
 import {
   BotMark,
+  BotMarksContext,
   MiPiLogo,
   botStatusLabel,
   ChevronIcon,
@@ -224,6 +227,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [renamingCobot, setRenamingCobot] = useState<number>();
   const [confirmingArchive, setConfirmingArchive] = useState<number>();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [lookFor, setLookFor] = useState<number>();
   const [collapsed, setCollapsed] = useState(() => new Set<number>());
   // The space shown (COD-249): Chat, or one the agent's capabilities back. `?space=` links straight into one.
   const [chosenSpace, setChosenSpace] = useState<SpaceId>(() =>
@@ -261,6 +265,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const hasDiagnostics = session.capabilities.has("diagnostics");
   const hasModels = session.capabilities.has("models.configure");
   const hasVault = session.capabilities.has("vault");
+  const hasMarks = session.capabilities.has(BOT_MARKS_CAPABILITY);
   const activityGraph = hasActivity ? session.activity : undefined;
   const usage = hasUsage ? session.usage : undefined;
   const listed = listedBots(session.conversations);
@@ -298,6 +303,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const readOnly = activeSummary?.archivedAt !== undefined;
   const restoreHint = restoreHintFor(activeSummary, session.conversations);
   const archiveQuestion = archivePrompt(activeSummary, session.conversations);
+  // The bot panel's Look tab (MIPI-39): a live main bot or purpose bot, when the agent keeps looks. It remembers which
+  // bot it was opened on, so another bot (or the panel closed) opens on Details again.
+  const canLook =
+    hasMarks && !readOnly && (activeSummary?.kind === "main" || activeSummary?.kind === "bot");
+  const showLook = canLook && lookFor === activeSummary?.id;
   const canSubmit =
     isConnected &&
     activeConversationId !== undefined &&
@@ -669,7 +679,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     .filter(Boolean)
     .join(" ");
 
-  return (
+  const view = (
     <div className={workspaceClass}>
       {/* The spaces drawer on narrow screens, the sidebar on wide ones (COD-244, D · Spaces). */}
       <aside
@@ -883,7 +893,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                   Vault
                 </h2>
               ) : (
-                <details className="bot-profile">
+                <details
+                  className="bot-profile"
+                  // Closed, it opens on Details again next time (MIPI-39).
+                  onToggle={(event) => {
+                    if (!event.currentTarget.open) setLookFor(undefined);
+                  }}
+                >
                   <summary aria-label="Bot details">
                     {activeSummary === undefined ? null : (
                       <BotMark
@@ -899,130 +915,179 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                     </h2>
                   </summary>
                   <div className="bot-profile-panel">
-                    {activeSummary?.kind !== "bot" || activeSummary.purpose === undefined ? null : (
-                      <p className="bot-purpose">{activeSummary.purpose}</p>
-                    )}
-                    {activeConversation === undefined ? null : (
-                      <ConversationDetails
-                        conversation={activeConversation}
-                        profile={activeSummary?.profile}
-                        fixedProfile={activeSummary?.kind === "main"}
-                        options={session.options}
-                        configurable={hasModels}
-                        disabled={!isConnected || readOnly}
-                        onConfigure={(change) =>
-                          session.configureConversation(activeConversation.id, change)
-                        }
-                      />
-                    )}
-                    <div className="bot-profile-links">
-                      {/* A side chat under this bot (COD-200): here, beside its other actions, not under every bot in the list. */}
-                      {activeSummary === undefined ||
-                      activeSummary.archivedAt !== undefined ||
-                      (activeSummary.kind !== "main" &&
-                        activeSummary.kind !== "bot") ? null : newCobotUnder ===
-                        activeSummary.id ? (
-                        <CobotNameForm
-                          key={`cobot-${activeSummary.id}`}
-                          label="New cobot"
-                          disabled={!isConnected}
-                          onSave={async (name) => {
-                            const bot = activeSummary.id;
-                            if (await session.createCobot(bot, name)) {
-                              setNewCobotUnder((current) =>
-                                current === bot ? undefined : current,
-                              );
-                              setSettingsOpen(false);
-                            }
-                          }}
-                          onCancel={() => setNewCobotUnder(undefined)}
-                        />
-                      ) : (
+                    {!canLook ? null : (
+                      <div className="bot-profile-tabs" role="tablist" aria-label="Bot panel">
                         <button
-                          className="text-button"
+                          id="bot-profile-details-tab"
                           type="button"
-                          aria-expanded={false}
-                          onClick={() => setNewCobotUnder(activeSummary.id)}
-                          disabled={!isConnected}
+                          role="tab"
+                          aria-selected={!showLook}
+                          aria-controls="bot-profile-details"
+                          onClick={() => setLookFor(undefined)}
                         >
-                          New cobot
+                          Details
                         </button>
-                      )}
-                      {activeSummary?.kind !== "cobot" ||
-                      activeSummary.archivedAt !== undefined ? null : renamingCobot ===
-                        activeSummary.id ? (
-                        <CobotNameForm
+                        <button
+                          id="bot-profile-look-tab"
+                          type="button"
+                          role="tab"
+                          aria-selected={showLook}
+                          aria-controls="bot-profile-look"
+                          onClick={() => setLookFor(activeSummary.id)}
+                        >
+                          <BotMark summary={activeSummary} activity="waiting" />
+                          Look
+                        </button>
+                      </div>
+                    )}
+                    {!showLook ? null : (
+                      <div
+                        id="bot-profile-look"
+                        role="tabpanel"
+                        aria-labelledby="bot-profile-look-tab"
+                      >
+                        <LookEditor
                           key={activeSummary.id}
-                          label="Rename cobot"
-                          name={activeSummary.name ?? ""}
+                          summary={activeSummary}
                           disabled={!isConnected}
-                          onSave={(name) => {
-                            session.renameBot(activeSummary.id, name);
-                            setRenamingCobot(undefined);
-                          }}
-                          onCancel={() => setRenamingCobot(undefined)}
+                          onSave={(look) => session.setBotMark(activeSummary.id, look)}
                         />
-                      ) : (
-                        <button
-                          className="text-button"
-                          type="button"
-                          disabled={!isConnected}
-                          onClick={() => setRenamingCobot(activeSummary.id)}
-                        >
-                          Rename cobot
-                        </button>
+                      </div>
+                    )}
+                    <div
+                      className="bot-profile-details"
+                      id="bot-profile-details"
+                      hidden={showLook}
+                      {...(canLook
+                        ? { role: "tabpanel", "aria-labelledby": "bot-profile-details-tab" }
+                        : {})}
+                    >
+                      {activeSummary?.kind !== "bot" ||
+                      activeSummary.purpose === undefined ? null : (
+                        <p className="bot-purpose">{activeSummary.purpose}</p>
                       )}
-                      {archiveQuestion === undefined ||
-                      activeSummary === undefined ? null : confirmingArchive ===
-                        activeSummary.id ? (
-                        <div className="archive-confirm" role="group" aria-label="Archive">
-                          <p>{archiveQuestion}</p>
+                      {activeConversation === undefined ? null : (
+                        <ConversationDetails
+                          conversation={activeConversation}
+                          profile={activeSummary?.profile}
+                          fixedProfile={activeSummary?.kind === "main"}
+                          options={session.options}
+                          configurable={hasModels}
+                          disabled={!isConnected || readOnly}
+                          onConfigure={(change) =>
+                            session.configureConversation(activeConversation.id, change)
+                          }
+                        />
+                      )}
+                      <div className="bot-profile-links">
+                        {/* A side chat under this bot (COD-200): here, beside its other actions, not under every bot in the list. */}
+                        {activeSummary === undefined ||
+                        activeSummary.archivedAt !== undefined ||
+                        (activeSummary.kind !== "main" &&
+                          activeSummary.kind !== "bot") ? null : newCobotUnder ===
+                          activeSummary.id ? (
+                          <CobotNameForm
+                            key={`cobot-${activeSummary.id}`}
+                            label="New cobot"
+                            disabled={!isConnected}
+                            onSave={async (name) => {
+                              const bot = activeSummary.id;
+                              if (await session.createCobot(bot, name)) {
+                                setNewCobotUnder((current) =>
+                                  current === bot ? undefined : current,
+                                );
+                                setSettingsOpen(false);
+                              }
+                            }}
+                            onCancel={() => setNewCobotUnder(undefined)}
+                          />
+                        ) : (
                           <button
+                            className="text-button"
+                            type="button"
+                            aria-expanded={false}
+                            onClick={() => setNewCobotUnder(activeSummary.id)}
+                            disabled={!isConnected}
+                          >
+                            New cobot
+                          </button>
+                        )}
+                        {activeSummary?.kind !== "cobot" ||
+                        activeSummary.archivedAt !== undefined ? null : renamingCobot ===
+                          activeSummary.id ? (
+                          <CobotNameForm
+                            key={activeSummary.id}
+                            label="Rename cobot"
+                            name={activeSummary.name ?? ""}
+                            disabled={!isConnected}
+                            onSave={(name) => {
+                              session.renameBot(activeSummary.id, name);
+                              setRenamingCobot(undefined);
+                            }}
+                            onCancel={() => setRenamingCobot(undefined)}
+                          />
+                        ) : (
+                          <button
+                            className="text-button"
                             type="button"
                             disabled={!isConnected}
-                            onClick={() => {
-                              session.archiveBot(activeSummary.id);
-                              setConfirmingArchive(undefined);
-                            }}
+                            onClick={() => setRenamingCobot(activeSummary.id)}
                           >
-                            Archive
+                            Rename cobot
                           </button>
-                          <button type="button" onClick={() => setConfirmingArchive(undefined)}>
-                            Cancel
+                        )}
+                        {archiveQuestion === undefined ||
+                        activeSummary === undefined ? null : confirmingArchive ===
+                          activeSummary.id ? (
+                          <div className="archive-confirm" role="group" aria-label="Archive">
+                            <p>{archiveQuestion}</p>
+                            <button
+                              type="button"
+                              disabled={!isConnected}
+                              onClick={() => {
+                                session.archiveBot(activeSummary.id);
+                                setConfirmingArchive(undefined);
+                              }}
+                            >
+                              Archive
+                            </button>
+                            <button type="button" onClick={() => setConfirmingArchive(undefined)}>
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            className="text-button"
+                            type="button"
+                            disabled={!isConnected}
+                            onClick={() => setConfirmingArchive(activeSummary.id)}
+                          >
+                            {activeSummary.kind === "cobot" ? "Archive cobot" : "Archive bot"}
                           </button>
-                        </div>
-                      ) : (
-                        <button
-                          className="text-button"
-                          type="button"
-                          disabled={!isConnected}
-                          onClick={() => setConfirmingArchive(activeSummary.id)}
-                        >
-                          {activeSummary.kind === "cobot" ? "Archive cobot" : "Archive bot"}
-                        </button>
-                      )}
-                    </div>
-                    <div className="bot-profile-actions">
-                      <label className="system-toggle">
-                        <input
-                          type="checkbox"
-                          checked={showSystem}
-                          onChange={(event) => setShowSystem(event.currentTarget.checked)}
-                        />{" "}
-                        Show system entries
-                      </label>
-                      {hasActivity ? (
-                        <button
-                          ref={activityToggleRef}
-                          className="pill-button activity-toggle"
-                          type="button"
-                          aria-controls="activity-panel"
-                          aria-expanded={activityOpen}
-                          onClick={toggleActivity}
-                        >
-                          Activity <span aria-hidden="true">{activityCount}</span>
-                        </button>
-                      ) : null}
+                        )}
+                      </div>
+                      <div className="bot-profile-actions">
+                        <label className="system-toggle">
+                          <input
+                            type="checkbox"
+                            checked={showSystem}
+                            onChange={(event) => setShowSystem(event.currentTarget.checked)}
+                          />{" "}
+                          Show system entries
+                        </label>
+                        {hasActivity ? (
+                          <button
+                            ref={activityToggleRef}
+                            className="pill-button activity-toggle"
+                            type="button"
+                            aria-controls="activity-panel"
+                            aria-expanded={activityOpen}
+                            onClick={toggleActivity}
+                          >
+                            Activity <span aria-hidden="true">{activityCount}</span>
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
                 </details>
@@ -1353,6 +1418,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       </div>
     </div>
   );
+  // Each bot's look in the web door (MIPI-39): every mark in the view draws it.
+  return <BotMarksContext value={session.marks}>{view}</BotMarksContext>;
 }
 
 /** A bot's dots for pending approvals, activity and unread messages. */

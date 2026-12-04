@@ -27,6 +27,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     PiSession,
     | "status"
     | "capabilities"
+    | "marks"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
@@ -34,6 +35,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "decideApproval"
   > => ({
     status: "connected",
+    marks: new Map(),
     capabilities: new Set(["activity", "approvals", "diagnostics", "usage"]),
     conversations: [
       { id: 4, kind: "main", name: "MiPi", latestEntryId: 2 },
@@ -111,7 +113,7 @@ describe("the spaces drawer on the page (COD-244)", () => {
     // The drawer holds the bots, each with its mark and what it is doing, and Settings and New bot at its foot.
     expect(html).toMatch(/<aside[^>]*id="spaces-drawer"[^>]*tabindex="-1"/);
     expect(html).toMatch(
-      /class="bot-mark bot-mark--small bot-mark--asleep"[^>]*style="--bot-hue:246;--bot-ink:#fff"[^>]*><svg class="mi-glyph"/,
+      /class="bot-mark bot-mark--small bot-mark--asleep"[^>]*style="--bot-hue:246;--bot-ink:#fff"[^>]*><span class="bot-mark-face bot-mark-face--squircle"><svg class="mi-glyph"/,
     );
     expect(html).toMatch(/>Groceries<.*class="bot-status">Asleep</);
     expect(html).toMatch(/class="drawer-footer">.*aria-label="Settings".*>New bot<\/button>/);

@@ -8,6 +8,7 @@ import {
   ToolResultEntry,
   type AgentState,
   type AssistantMessage,
+  type BotLook,
   type CompactionReason,
   type ConnectionStatus,
   type ConversationSummary,
@@ -129,6 +130,8 @@ export interface SessionState {
    * agent that sends none: every optional panel is then off.
    */
   readonly capabilities: ReadonlySet<string>;
+  /** Each bot's look in the web door (MIPI-39), by conversation id: none until the agent sends them, or for an older one. */
+  readonly marks: ReadonlyMap<number, BotLook>;
   readonly error?: string;
 }
 
@@ -142,12 +145,14 @@ export type SessionAction =
   | { readonly type: "clear-error" };
 
 const NO_CAPABILITIES: ReadonlySet<string> = new Set();
+const NO_MARKS: ReadonlyMap<number, BotLook> = new Map();
 
 export const initialSessionState: SessionState = {
   status: "connecting",
   conversations: [],
   snapshots: {},
   capabilities: NO_CAPABILITIES,
+  marks: NO_MARKS,
 };
 
 /** The capabilities a snapshot advertises; the same set object while they don't change, so nothing re-renders. */
@@ -238,6 +243,14 @@ function reduceServerEvent(state: SessionState, event: ReceivedServerEvent): Ses
       });
       return changed ? { ...state, conversations } : state;
     }
+    case "bot.marks":
+      return {
+        ...state,
+        marks:
+          event.marks.length === 0
+            ? NO_MARKS
+            : new Map(event.marks.map(({ conversationId, look }) => [conversationId, look])),
+      };
     case "options.updated":
     case "approvals.list":
       return state;

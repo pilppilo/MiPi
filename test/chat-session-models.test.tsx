@@ -21,6 +21,7 @@ const capabilities = vi.hoisted(() => ({ current: new Set<string>(["models.confi
 vi.mock("../src/client/usePiSession.ts", () => ({
   usePiSession: (): Partial<PiSession> => ({
     status: "connected",
+    marks: new Map(),
     capabilities: capabilities.current,
     conversations: [
       { id: 4, kind: "main", name: "MiPi" },

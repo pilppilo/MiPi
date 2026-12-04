@@ -541,6 +541,21 @@ describe("session state", () => {
     ).toThrow("Activity task key does not match its id");
   });
 
+  it("keeps the bots' looks the agent sent last, and none when it sends none (MIPI-39)", () => {
+    const look = { shape: "circle", hue: 28, text: { kind: "emoji", text: "🥕" } } as const;
+    expect(initialSessionState.marks.size).toBe(0);
+    const state = sessionReducer(initialSessionState, {
+      type: "event",
+      event: event({ type: "bot.marks", marks: [{ conversationId: 6, look }] }),
+    });
+    expect(state.marks.get(6)).toEqual(look);
+    const cleared = sessionReducer(state, {
+      type: "event",
+      event: event({ type: "bot.marks", marks: [] }),
+    });
+    expect(cleared.marks.size).toBe(0);
+  });
+
   it("keeps conversation owners in the session snapshot", () => {
     const state = sessionReducer(initialSessionState, {
       type: "event",
