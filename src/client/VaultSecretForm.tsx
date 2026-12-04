@@ -1,4 +1,4 @@
-import { type SubmitEvent, useState } from "react";
+import { type SubmitEvent, useEffect, useState } from "react";
 import {
   BOT_ACCESS,
   HTTP_METHODS,
@@ -135,6 +135,10 @@ export function VaultSecretForm({
   const [valueLength, setValueLength] = useState(0);
   const replacing = item === undefined || (replace && !locked);
   const builtIn = provider === "mipi";
+  // The value field unmounts whenever no new value is taken (replace off, or the vault locked): forget its length.
+  useEffect(() => {
+    if (!replacing) setValueLength(0);
+  }, [replacing]);
   const minValue = minValueLength(builtIn, siteLogin);
   const shortPassword = warnsShortPassword({ replacing, siteLogin, builtIn, valueLength });
   const eligible = conversations.filter(
@@ -190,7 +194,7 @@ export function VaultSecretForm({
       setError(
         !builtIn
           ? "Enter a provider reference."
-          : siteLogin
+          : minValue === 1
             ? "Enter the password."
             : `Enter at least ${minValue} characters.`,
       );

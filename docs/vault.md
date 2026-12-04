@@ -32,7 +32,7 @@ locked Vault recovery. Saving or replacing a key requires an open Vault.
 ## Add or change a bot secret
 
 1. Choose **Add secret**. Pick a service preset for GitHub, Linear or Cloudflare, or use **Generic** and set the type and allowed hosts yourself.
-2. Give the secret a name and enter its value. MiPi values must have at least eight characters. **Bearer token** uses the Authorization header with the Bearer prefix. **API key header** sends the value in the header you name.
+2. Give the secret a name and enter its value. MiPi values must have at least eight characters (a site login's password can be shorter). **Bearer token** uses the Authorization header with the Bearer prefix. **API key header** sends the value in the header you name.
 3. Choose **No bot access**, **Ask for approval** or **Allow eligible reads**, and select the bots that may use the secret. Archived grants stay visible so you can revoke them. An empty list grants access to no bots.
 4. Open **Advanced** to allow other HTTP methods, limit requests by path, set a port, add a hint or set an expiry. By default, the policy allows GET on port 443. A path prefix such as `/projects` matches complete path segments. **Custom header** opens Advanced so you can enter a header name and a template with one `{}` placeholder.
 

@@ -87,6 +87,8 @@ function forum(
     forbidden?: boolean;
     /** The password the site accepts, and echoes on `/me`. */
     password?: string;
+    /** `/me` also sets a short cookie (`theme=dark`) and appends this text to its answer. */
+    extra?: string;
   } = {},
 ) {
   const seen: Seen[] = [];
@@ -153,6 +155,7 @@ function forum(
       }
       const headers = new Headers({ "Content-Type": "text/plain" });
       headers.append("Set-Cookie", `seen=1-renewed-value; Path=/`);
+      if (options.extra !== undefined) headers.append("Set-Cookie", "theme=dark; Path=/");
       if (options.rotate === true) {
         const next = `${sid}-rotated-${issued}`;
         issued += 1;
@@ -163,7 +166,7 @@ function forum(
         return new Response(`rotated from ${sid} to ${next}`, { headers });
       }
       return new Response(
-        `hello jerome, session ${sid}, password ${options.password ?? PASSWORD}`,
+        `hello jerome, session ${sid}, password ${options.password ?? PASSWORD}${options.extra ?? ""}`,
         { headers },
       );
     },
@@ -833,6 +836,20 @@ describe("a short site-login password (MIPI-109)", () => {
       const text = JSON.stringify(result);
       expect(text).toContain(`password [REDACTED:${saved.id}]`);
       expect(text).not.toContain(SHORT);
+    });
+  });
+
+  it("keeps a short cookie and the password inside a longer word unredacted", async () => {
+    await withSql("login-short-cookie", async (sql) => {
+      const site = forum({ password: SHORT, extra: ` theme dark, word x${SHORT}y` });
+      const { vault, id } = await seeded(sql, site);
+      expect(await vault.updateBotSecret(id, { value: SHORT })).toMatchObject({ ok: true });
+      // The first call signs in and sets the cookie; the second sends it back and echoes it again.
+      await vault.fetchWithSecret(get(id), caller());
+      const text = JSON.stringify(await vault.fetchWithSecret(get(id), caller()));
+      expect(text).toContain(`password [REDACTED:${id}]`);
+      expect(text).toContain("theme dark");
+      expect(text).toContain(`word x${SHORT}y`);
     });
   });
 
