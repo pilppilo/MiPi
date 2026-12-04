@@ -103,13 +103,16 @@ export const telegramBinding = (chatId: number): string => `tg:${chatId}`;
 export const ARCHIVED_WINDOW_REPLY =
   "That bot was archived before your messages went out, so they weren't sent. Send them again to reach MiPi.";
 
+/** `/usage`'s answer: usage is read in the web app's settings (MIPI-81). */
+export const USAGE_REPLY = "Usage is in Settings → Usage in the web app.";
+
 export const HELP_TEXT =
   "Hi, I'm MiPi. Send me a message and I'll answer here.\n\n" +
   "/bot lists the bots; /bot <name> switches this chat to one\n" +
   "/new [name] starts a cobot under this chat’s bot\n" +
   "/profile shows or sets the tool profile\n" +
   "/model shows or sets the model\n" +
-  "/usage shows today's spend and usage\n" +
+  "/usage points to Settings → Usage in the web app\n" +
   "/version shows the version";
 
 /** A purpose as `/bot` lists it: its first line, cut at 80 characters. */
@@ -201,8 +204,6 @@ export interface TelegramChannelOptions {
   readonly armAlarm: () => Promise<void>;
   /** The channel's `wake()` may have changed. */
   readonly onWakeChange: () => void;
-  /** The usage readout as text, for `/usage` (M9). Unset: the command says it isn't available. */
-  readonly usage?: () => Promise<string>;
   /** A text message was submitted: the door-independent follow-ups (titles, snapshots). */
   readonly onSubmitted?: (conversationId: ConversationId, text: string) => Promise<void>;
   readonly report: (message: string, error: unknown, details?: Record<string, unknown>) => void;
@@ -736,18 +737,10 @@ export class TelegramChannelRuntime {
       case "version":
         await this.#reply(updateId, chatId, () => `MiPi ${this.#options.version}`);
         return;
-      case "usage": {
-        // Read before the commit: a provider's usage is an outside lookup, short and cached.
-        let text: string;
-        try {
-          text = (await this.#options.usage?.()) ?? "Usage isn't available here.";
-        } catch (error) {
-          this.#options.report("Reading the usage failed", error);
-          text = "I couldn't read the usage just now; try again in a moment.";
-        }
-        await this.#reply(updateId, chatId, () => text);
+      case "usage":
+        // Usage lives in the web app now (MIPI-81): no lookup, so the reply is the same every time.
+        await this.#reply(updateId, chatId, () => USAGE_REPLY);
         return;
-      }
       case "new":
         await this.#switchChat(updateId, chatId, async (tx) => {
           const name = argument || "New cobot";

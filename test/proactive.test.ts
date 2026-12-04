@@ -474,7 +474,6 @@ describe("proactive runs", () => {
             });
           },
         ],
-        undefined,
         true,
       );
       try {
@@ -509,7 +508,7 @@ describe("proactive runs", () => {
     inObject(async (storage) => {
       clock.now = NOON;
       const resetAt = NOON + 60 * 60_000;
-      const agent = await openAgent(storage, [planError()], undefined, false, resetAt);
+      const agent = await openAgent(storage, [planError()], false, resetAt);
       try {
         await remind(agent.harness, "reminder:repeat-limit", "Drink water", telegram, {
           minutes: 10,
@@ -552,7 +551,7 @@ describe("proactive runs", () => {
           });
           await agent.advance(60_000);
           expect(sentTexts(agent)).toEqual([
-            "OpenCode Go's usage limit is reached; /usage shows its windows.",
+            "OpenCode Go's usage limit is reached; Settings → Usage shows its windows.",
           ]);
         } finally {
           await agent.close();
@@ -568,7 +567,7 @@ describe("proactive runs", () => {
         await remind(agent.harness, "reminder:once-limit", "Take pills", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          "Reminder: Take pills (sent without MiPi: OpenCode Go's usage limit is reached; /usage shows its windows).",
+          "Reminder: Take pills (sent without MiPi: OpenCode Go's usage limit is reached; Settings → Usage shows its windows).",
         ]);
         expect((await proactive(agent.harness))?.lastRun?.outcome).toBe("failed");
       } finally {
@@ -607,7 +606,7 @@ describe("proactive runs", () => {
         await advancing;
         expect(calls).toBe(1);
         expect(sentTexts(agent)).toEqual([
-          "Other provider's usage limit is reached; /usage shows its windows.",
+          "Other provider's usage limit is reached; Settings → Usage shows its windows.",
         ]);
         expect((await agent.harness.snapshot(ProviderLimits, ctx))?.entries.other?.told).toBe(true);
       } finally {

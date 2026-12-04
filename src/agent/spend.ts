@@ -16,7 +16,7 @@
  * pi-ledger L7. Spend is measured where work is decided (a reminder's admission, each tool round of a reminder run,
  * the memory pass, a title, the readout), never in a hook before a request: `beforeRequest` can't write or stop.
  */
-import { type Cursor, defineDoc, type Tx, UsageDoc } from "./pi/durable.ts";
+import { type Cursor, defineDoc, type Tx, UsageDoc, type UsageState } from "./pi/durable.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
 
@@ -80,11 +80,11 @@ export function parsePaused(value: string | undefined): { paused: boolean; inval
 /** Dollars as the readout shows them. */
 export const dollars = (amount: number): string => `$${amount.toFixed(2)}`;
 
+/** One conversation's `pi.usage`, as stored. */
+export type ConversationUsage = Readonly<UsageState>;
+
 /** Every model and tool bucket of one conversation's usage, in dollars. */
-function usageCost(usage: {
-  readonly models: Readonly<Record<string, { readonly cost: { readonly total: number } }>>;
-  readonly tools: Readonly<Record<string, { readonly cost: { readonly total: number } }>>;
-}): number {
+export function usageCost(usage: ConversationUsage): number {
   let total = 0;
   for (const bucket of [usage.models, usage.tools]) {
     for (const entry of Object.values(bucket)) {
@@ -96,15 +96,25 @@ function usageCost(usage: {
   return total;
 }
 
-/** Every conversation's spend together, task-owned ones (subagents) and forks included. */
-export async function totalCost(tx: Tx): Promise<number> {
-  let total = 0;
+/**
+ * Visits every conversation's `pi.usage` once, task-owned ones (subagents), forks and archived bots included. The
+ * readout reads its breakdown and the spend total in this one pass (`usage.ts`).
+ */
+export async function scanUsage(tx: Tx, visit: (usage: ConversationUsage) => void): Promise<void> {
   let cursor: Cursor | undefined;
   do {
     const page = await tx.scanConversations({}, 100, cursor);
-    for (const record of page.items) total += usageCost(await tx.doc(UsageDoc, record.id));
+    for (const record of page.items) visit(await tx.doc(UsageDoc, record.id));
     cursor = page.next;
   } while (cursor !== undefined);
+}
+
+/** Every conversation's spend together, task-owned ones (subagents) and forks included. */
+export async function totalCost(tx: Tx): Promise<number> {
+  let total = 0;
+  await scanUsage(tx, (usage) => {
+    total += usageCost(usage);
+  });
   return total;
 }
 
@@ -121,11 +131,16 @@ export function holdOf(state: Readonly<SpendState>, now: number): Hold | undefin
 
 /**
  * Brings today's count up to date: adds what every conversation spent since the last measure. Writes only what
- * changed. Call it before a decision, in a commit that admits nothing (or after the admit): it reads every
- * conversation's usage.
+ * changed. Call it before a decision, in a commit that admits nothing (or after the admit): unless the caller passes
+ * the total it scanned in this commit, it reads every conversation's usage.
  */
-export async function measureSpend(tx: Tx, now: number): Promise<SpendState> {
-  const total = await totalCost(tx);
+export async function measureSpend(
+  tx: Tx,
+  now: number,
+  /** Every conversation's cost, when the caller already summed it in the same commit (`scanUsage`). */
+  scanned?: number,
+): Promise<SpendState> {
+  const total = scanned ?? (await totalCost(tx));
   const state = await tx.doc(Spend);
   const day = chicagoDay(now);
   const grown = state.lastTotal === undefined ? 0 : Math.max(0, total - state.lastTotal);
