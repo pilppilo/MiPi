@@ -79,6 +79,16 @@ import {
   valueRefusal,
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
+import {
+  applySetCookies,
+  cookieHeader,
+  type LoginSession,
+  LoginSessions,
+  remember,
+  setCookieValues,
+  signedOut,
+  signIn,
+} from "./vault-login.ts";
 import { fromBase64, parseVaultKey, toBase64, vaultKeyFingerprint } from "../lib/vault-key.ts";
 import { isPersonalCategory, newPersonalKeys } from "../lib/vault-personal.ts";
 import { MIPI_VERSION } from "../version.ts";
@@ -352,6 +362,8 @@ export class Vault implements AgentVault {
   readonly #timeoutMs: number;
   #lock: VaultLock = { state: "locked", reason: "the vault hasn't opened yet" };
   #dataKey: { readonly key: CryptoKey; readonly version: number } | undefined;
+  /** Site logins' sessions (MIPI-106): in memory only, lost on restart. */
+  readonly #sessions = new LoginSessions();
   /** Audit appends, one at a time, so each reads the hash the one before it wrote. */
   #auditTail: Promise<unknown> = Promise.resolve();
 
@@ -742,6 +754,8 @@ export class Vault implements AgentVault {
     if (patch.policy !== undefined) {
       const checked = checkPolicy(patch.policy);
       if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
+      const kindChange = loginKindChange(row, checked.policy);
+      if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
       policy = JSON.stringify(checked.policy);
     } else if (botInfo(row).kind === "bad") {
       return { ok: false, kind: "invalid", reason: "Replace the invalid policy before saving" };
@@ -784,6 +798,7 @@ export class Vault implements AgentVault {
       id,
     ).rowsWritten;
     if (changed === 0) return { ok: false, kind: "missing", reason: "No such bot secret" };
+    this.#sessions.drop(id);
     const item = this.botSecret(id);
     if (item === undefined)
       return { ok: false, kind: "invalid", reason: "The secret metadata is invalid" };
@@ -800,8 +815,9 @@ export class Vault implements AgentVault {
     };
   }
 
-  /** Deletes only bot secrets. Their audit rows stay. */
+  /** Deletes only bot secrets. Their audit rows stay, and a site login's session goes. */
   removeBotSecret(id: string): boolean {
+    this.#sessions.drop(id);
     if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return false;
     return (
       this.#sql.exec(`DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'bot'`, id)
@@ -816,6 +832,11 @@ export class Vault implements AgentVault {
   ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
     const checked = checkPolicy(policy);
     if (!checked.ok) return { ok: false, reason: checked.reason };
+    const row = this.#row(id);
+    if (row?.tier !== "bot") return { ok: false, reason: "no such bot secret" };
+    const kindChange = loginKindChange(row, checked.policy);
+    if (kindChange !== undefined) return { ok: false, reason: kindChange };
+    this.#sessions.drop(id);
     const changed = this.#sql.exec(
       `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
       JSON.stringify(checked.policy),
@@ -825,8 +846,9 @@ export class Vault implements AgentVault {
     return changed > 0 ? { ok: true } : { ok: false, reason: "no such bot secret" };
   }
 
-  /** Deletes a bot secret or a personal item. Its audit rows stay. */
+  /** Deletes a bot secret or a personal item. Its audit rows stay, and a site login's session goes. */
   remove(id: string): boolean {
+    this.#sessions.drop(id);
     return (
       this.#sql.exec(
         `DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier IN ('bot', 'personal')`,
@@ -1183,13 +1205,130 @@ export class Vault implements AgentVault {
         );
       }
     }
-    if (provider !== undefined && valueRefusal(value) !== undefined) {
-      return refuse(`${provider.label} returned a value MiPi can't scrub safely`);
+    if (provider !== undefined) {
+      const unsafe = valueRefusal(value);
+      // The rule it broke, never the value.
+      if (unsafe !== undefined) {
+        return refuse(`${provider.label} returned a value MiPi can't scrub safely: ${unsafe}`);
+      }
     }
     const pattern = scrubPattern(value);
-    const result = await this.#send(call, method, checked.url, policy, ownHosts, value, (text) =>
-      scrub(text, pattern, row.id),
+    if (policy.login === undefined) {
+      const result = await this.#send(call, method, checked.url, policy, ownHosts, value, (text) =>
+        scrub(text, pattern, row.id),
+      );
+      // Only a login's session can be signed out; a header secret never gets here.
+      return this.#settle(
+        result.kind === "signed-out" ? { kind: "failed", reason: "signed out" } : result,
+        allowed,
+        audit,
+      );
+    }
+
+    // A site login: the value is the password. Send the session, signing in when there is none or it ended.
+    const { login } = policy;
+    // What the session was made from: the login settings and the password as resolved now (a provider's too, so a
+    // password rotated in Bitwarden signs in again). Held in memory only, as a hash.
+    const fingerprint = hex(
+      new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(`${JSON.stringify(login)}\0${value}`),
+        ),
+      ),
     );
+    const forLogin = { ...policy, paths: undefined };
+    const userAgent = `mipi/${MIPI_VERSION}`;
+    let session: LoginSession = { cookies: new Map(), seen: new Set() };
+    // The password, and every cookie value the session has seen: a value the site rotated or cleared during this call
+    // is hidden too, should the site echo it.
+    // Longest first, so a value that starts with another (a rotated session id) is replaced whole.
+    const clean = (text: string): string =>
+      [...new Set([value, ...session.seen, ...session.cookies.values()])]
+        .filter((secret) => secret === value || valueRefusal(secret) === undefined)
+        .sort((a, b) => b.length - a.length)
+        .reduce(
+          (cleaned, secret) =>
+            scrub(cleaned, secret === value ? pattern : scrubPattern(secret), row.id),
+          text,
+        );
+    const loginFailed = (): void =>
+      this.#diag.emit({
+        level: "warn",
+        source: "vault",
+        kind: "vault.login_failed",
+        outcome: "refused",
+        summary: `Signing in for ${info.name} failed`,
+        detail: { secretId: row.id },
+      });
+    for (let attempt = 0; ; attempt++) {
+      const kept = attempt === 0 ? this.#sessions.get(row.id, fingerprint) : undefined;
+      if (kept === undefined) {
+        let signed: Awaited<ReturnType<typeof signIn>>;
+        // The sign-in gets the same deadline as a request: a site that doesn't answer refuses.
+        const deadline = new AbortController();
+        const timer = setTimeout(() => deadline.abort(new Error("timeout")), this.#timeoutMs);
+        try {
+          signed = await signIn(login, value, {
+            send: (request) => this.#fetch(new Request(request, { signal: deadline.signal })),
+            now: this.#now,
+            userAgent,
+            allowed: (url) => {
+              const checkedUrl = urlRefusal(url.toString(), forLogin, ownHosts);
+              return checkedUrl.kind === "refused" ? checkedUrl.reason : undefined;
+            },
+          });
+        } catch (error) {
+          const said = deadline.signal.aborted
+            ? `no answer within ${Math.round(this.#timeoutMs / 1000)} seconds`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          loginFailed();
+          // Scrubbed before it is cut, so a value across the cut can't slip through.
+          return refuse(`couldn't sign in to ${info.name}: ${clipText(clean(said), 200)}`);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (signed.kind === "refused") {
+          loginFailed();
+          return refuse(`couldn't sign in to ${info.name}: ${clean(signed.reason)}`);
+        }
+        const seen = new Set(session.seen);
+        remember(seen, signed.seen);
+        session = { cookies: signed.cookies, seen };
+        this.#sessions.set(row.id, fingerprint, session);
+      } else {
+        session = kept;
+      }
+      const result = await this.#send(call, method, checked.url, policy, ownHosts, value, clean, {
+        login,
+        session,
+        // A 401 (or a read's 403) on a kept session may mean it ended; after a fresh sign-in, on a cold start or a
+        // retry, it is the site's answer, and is returned as it is (a change is never sent twice for it).
+        statusMeansSignedOut: kept !== undefined,
+      });
+      if (result.kind !== "signed-out") return this.#settle(result, allowed, audit);
+      this.#sessions.drop(row.id);
+      // Sent back to the login page by a session just made: signing in again would only repeat it.
+      if (kept === undefined) {
+        return this.#settle(
+          {
+            kind: "failed",
+            reason: `${info.name}'s site signed MiPi out right after it signed in`,
+          },
+          allowed,
+          audit,
+        );
+      }
+    }
+  }
+
+  async #settle(
+    result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
+    allowed: AuditDecision,
+    audit: (decision: AuditDecision, status: number | null, reason: string | null) => Promise<void>,
+  ): Promise<SecretFetchResult> {
     switch (result.kind) {
       case "response":
         await audit(allowed, result.status, null);
@@ -1255,7 +1394,14 @@ export class Vault implements AgentVault {
     ownHosts: readonly string[],
     value: string,
     clean: (text: string) => string,
-  ): Promise<Extract<SecretFetchResult, { kind: "response" | "failed" }>> {
+    session?: {
+      readonly login: NonNullable<SecretPolicy["login"]>;
+      readonly session: LoginSession;
+      readonly statusMeansSignedOut: boolean;
+    },
+  ): Promise<
+    Extract<SecretFetchResult, { kind: "response" | "failed" }> | { readonly kind: "signed-out" }
+  > {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error("timeout")), this.#timeoutMs);
     const failed = (reason: string) => ({ kind: "failed" as const, reason: clean(reason) });
@@ -1265,10 +1411,15 @@ export class Vault implements AgentVault {
         const headers = new Headers(call.headers ?? {});
         if (!headers.has("User-Agent")) headers.set("User-Agent", `mipi/${MIPI_VERSION}`);
         // A function, so `$&`, `$$` and the like in a value are never read as replacement patterns.
-        headers.set(
-          policy.inject.header,
-          policy.inject.template.replace("{}", () => value),
-        );
+        if (session === undefined) {
+          headers.set(
+            policy.inject.header,
+            policy.inject.template.replace("{}", () => value),
+          );
+        } else {
+          // A login sends its session as it stands now: the site may have renewed a cookie on the hop before.
+          headers.set(policy.inject.header, cookieHeader(session.session.cookies));
+        }
         const response = await this.#fetch(
           new Request(url, {
             method,
@@ -1278,6 +1429,17 @@ export class Vault implements AgentVault {
             ...(call.body === undefined || hop > 0 ? {} : { body: call.body }),
           }),
         );
+        if (session !== undefined) {
+          const lines = response.headers.getSetCookie();
+          // Remembered before the jar changes: a rotated or cleared value is still scrubbed.
+          remember(session.session.seen, setCookieValues(lines));
+          applySetCookies(session.session.cookies, lines, this.#now());
+          const out = signedOut(response, url, session.login, method);
+          if (out === "redirect" || (out === "status" && session.statusMeansSignedOut)) {
+            await response.body?.cancel().catch(() => undefined);
+            return { kind: "signed-out" };
+          }
+        }
         const location = response.headers.get("Location");
         const redirect = response.status >= 300 && response.status < 400 && location !== null;
         // Only reads follow a redirect: a change is answered with the redirect itself.
@@ -1448,6 +1610,28 @@ export class Vault implements AgentVault {
       if (page.length < 500) return { ok: true, rows: expected - 1 };
     }
   }
+}
+
+/**
+ * Why a new policy can't replace a row's: a site login stays one, and a header secret never becomes one. A header
+ * secret's value isn't a password, and a password must never go out as a header value.
+ */
+function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
+  let stored: unknown;
+  try {
+    stored = row.policy === null ? undefined : JSON.parse(row.policy);
+  } catch {
+    return undefined;
+  }
+  // `login` is read from stored JSON an older or broken build may have written: checked as data.
+  const wasLogin =
+    typeof stored === "object" &&
+    stored !== null &&
+    "login" in stored &&
+    stored.login !== undefined;
+  if (wasLogin && next.login === undefined) return "a site login can't become a header secret";
+  if (!wasLogin && next.login !== undefined) return "a header secret can't become a site login";
+  return undefined;
 }
 
 function secretMetadataRefusal({ category, name, hint }: BotSecretPatch): string | undefined {

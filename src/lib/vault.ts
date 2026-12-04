@@ -40,6 +40,46 @@ export type SecretPolicy = {
   readonly inject: SecretInjection;
   /** Refused from this time (ms since the epoch). */
   readonly expiresAt?: number;
+  /**
+   * A site login (MIPI-106): the value is the password, and MiPi signs in through this form and sends the session's
+   * cookies instead (`inject` is then `Cookie: [site login session]`, with no `{}` so older builds refuse it). Absent:
+   * the value goes in the header as it is.
+   */
+  readonly login?: SiteLogin;
+};
+
+/** Where a login's CSRF token comes from, and where it goes back. */
+export type LoginCsrf = {
+  /** A cookie the site sets, or a hidden `<input>` on the login page. */
+  readonly from: "cookie" | "input";
+  /** The cookie's or the input's name. */
+  readonly name: string;
+  /** Sent back as a form field or a request header. */
+  readonly to: "field" | "header";
+  /** The field's or header's name. */
+  readonly as: string;
+};
+
+/**
+ * How MiPi signs in to a site with a form, generically: no site is named in code. Every URL is on the policy's hosts.
+ */
+export type SiteLogin = {
+  /** The account name, not a secret: shown to the owner, never to the model. */
+  readonly username: string;
+  /** A page to load first, for its cookies and CSRF token. */
+  readonly page?: string;
+  /** Where the form is POSTed. */
+  readonly action: string;
+  readonly usernameField: string;
+  readonly passwordField: string;
+  /** Other fixed fields the form sends. */
+  readonly fields?: Readonly<Record<string, string>>;
+  readonly csrf?: LoginCsrf;
+  /**
+   * The success check: the cookie the site sets once signed in. Absent: the form answered without an error and set a
+   * cookie (a weaker check; a wrong guess shows as the site signing MiPi out on the first request).
+   */
+  readonly sessionCookie?: string;
 };
 
 /** A bot secret as the vault lists it: metadata only. */

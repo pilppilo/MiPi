@@ -12,7 +12,9 @@ import {
   PERSONAL_ONLY_CATEGORIES,
   type BotAccess,
   type HttpMethod,
+  type LoginCsrf,
   type SecretPolicy,
+  type SiteLogin,
 } from "../lib/vault.ts";
 export {
   BOT_ACCESS,
@@ -164,7 +166,8 @@ export function checkPolicy(
       if (!paths.includes(trimmed)) paths.push(trimmed);
     }
   }
-  const inject = value.inject;
+  // A login sets its own injection (the session in Cookie): whatever was given is replaced.
+  const inject = value.login === undefined ? value.inject : LOGIN_INJECT;
   if (typeof inject !== "object" || inject === null)
     return refuse("inject names a header and a template");
   const { header, template } = inject as Record<string, unknown>;
@@ -172,13 +175,24 @@ export function checkPolicy(
     return refuse("inject.header must be a header name");
   }
   if (UNINJECTABLE.has(header.toLowerCase())) return refuse(`the value can't go in ${header}`);
-  if (typeof template !== "string" || template.split("{}").length !== 2) {
+  if (
+    typeof template !== "string" ||
+    (value.login === undefined && template.split("{}").length !== 2)
+  ) {
     return refuse("inject.template holds {} exactly once, where the value goes");
   }
   if (/[\r\n\0]/.test(template)) return refuse("inject.template can't contain line breaks");
   const expiresAt = value.expiresAt;
   if (expiresAt !== undefined && !Number.isSafeInteger(expiresAt)) {
     return refuse("expiresAt must be a time in milliseconds");
+  }
+  let login: SiteLogin | undefined;
+  if (value.login !== undefined) {
+    // The session's cookies go to every listed host, as the jar keeps no Domain or Path: one site per login.
+    if (hosts.length !== 1) return refuse("login: a site login is for exactly one host");
+    const checkedLogin = checkLogin(value.login, hosts, port as number | undefined);
+    if (!checkedLogin.ok) return refuse(`login: ${checkedLogin.reason}`);
+    login = checkedLogin.login;
   }
   return {
     ok: true,
@@ -189,8 +203,155 @@ export function checkPolicy(
       ...(port === undefined || port === 443 ? {} : { port: port as number }),
       methods,
       ...(paths === undefined ? {} : { paths }),
+      // A login's value is the password: what goes out is the session, in the Cookie header.
       inject: { header, template },
       ...(expiresAt === undefined ? {} : { expiresAt: expiresAt as number }),
+      ...(login === undefined ? {} : { login }),
+    },
+  };
+}
+
+/**
+ * Where a site login's session goes: the Cookie header, which the model can never set. The template holds no `{}` on
+ * purpose: the session is sent as it stands, never put through a template, and a build from before site logins reads
+ * a login's stored policy as invalid and refuses it, where `{}` would have it send the password as a cookie.
+ */
+export const LOGIN_INJECT = { header: "Cookie", template: "[site login session]" } as const;
+
+const MAX_FIELD = 128;
+const MAX_FIELDS = 16;
+
+/** Why a form field name is refused, or undefined. */
+function fieldRefusal(name: unknown, what: string): string | undefined {
+  if (typeof name !== "string" || name.length === 0 || name.length > MAX_FIELD) {
+    return `${what} is 1–${MAX_FIELD} characters`;
+  }
+  for (let index = 0; index < name.length; index += 1) {
+    const code = name.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return `${what} can't contain control characters`;
+  }
+  return undefined;
+}
+
+/**
+ * A site login as given, checked: its addresses are https URLs on the policy's hosts and port (any path: the login
+ * page may sit outside the paths bots may use), its names are form field, header and cookie names.
+ */
+export function checkLogin(
+  input: unknown,
+  hosts: readonly string[],
+  port: number | undefined,
+):
+  | { readonly ok: true; readonly login: SiteLogin }
+  | { readonly ok: false; readonly reason: string } {
+  const refuse = (reason: string) => ({ ok: false as const, reason });
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return refuse("it isn't an object");
+  }
+  const value = input as Record<string, unknown>;
+  const { username, page, action, usernameField, passwordField, fields, csrf, sessionCookie } =
+    value;
+  if (typeof username !== "string" || username.trim() === "" || username.length > 256) {
+    return refuse("username is 1–256 characters");
+  }
+  if (/[\r\n\0]/.test(username)) return refuse("username can't contain line breaks");
+  const hostsOnly: SecretPolicy = {
+    botAccess: "none",
+    bots: [],
+    hosts,
+    ...(port === undefined || port === 443 ? {} : { port }),
+    methods: ["GET"],
+    inject: LOGIN_INJECT,
+  };
+  const address = (raw: unknown, what: string): string | { readonly refused: string } => {
+    if (typeof raw !== "string") return { refused: `${what} is a full https URL` };
+    const checked = urlRefusal(raw, hostsOnly, []);
+    return checked.kind === "ok"
+      ? checked.url.toString()
+      : { refused: `${what}: ${checked.reason}` };
+  };
+  let pageUrl: string | undefined;
+  if (page !== undefined) {
+    const checked = address(page, "page");
+    if (typeof checked !== "string") return refuse(checked.refused);
+    pageUrl = checked;
+  }
+  const actionUrl = address(action, "action");
+  if (typeof actionUrl !== "string") return refuse(actionUrl.refused);
+  const fieldsRefused =
+    fieldRefusal(usernameField, "usernameField") ?? fieldRefusal(passwordField, "passwordField");
+  if (fieldsRefused !== undefined) return refuse(fieldsRefused);
+  if (usernameField === passwordField) return refuse("usernameField and passwordField differ");
+  let fixed: Record<string, string> | undefined;
+  if (fields !== undefined) {
+    if (typeof fields !== "object" || fields === null || Array.isArray(fields)) {
+      return refuse("fields maps field names to values");
+    }
+    const entries = Object.entries(fields as Record<string, unknown>);
+    if (entries.length > MAX_FIELDS) return refuse(`at most ${MAX_FIELDS} fixed fields`);
+    fixed = {};
+    for (const [name, fieldValue] of entries) {
+      const refused = fieldRefusal(name, `field "${name}"`);
+      if (refused !== undefined) return refuse(refused);
+      if (name === usernameField || name === passwordField) {
+        return refuse(`field "${name}" is the username or password field`);
+      }
+      if (typeof fieldValue !== "string" || fieldValue.length > 1024) {
+        return refuse(`field "${name}" has a value of at most 1024 characters`);
+      }
+      fixed[name] = fieldValue;
+    }
+  }
+  let checkedCsrf: LoginCsrf | undefined;
+  if (csrf !== undefined) {
+    // Only the login page can hand MiPi a token, as a cookie or an input.
+    if (pageUrl === undefined) return refuse("csrf needs a login page to read the token from");
+    if (typeof csrf !== "object" || csrf === null || Array.isArray(csrf)) {
+      return refuse("csrf names where the token comes from and where it goes");
+    }
+    const { from, name, to, as } = csrf as Record<string, unknown>;
+    if (from !== "cookie" && from !== "input") return refuse("csrf.from is cookie or input");
+    if (to !== "field" && to !== "header") return refuse("csrf.to is field or header");
+    const nameRefused =
+      from === "cookie"
+        ? typeof name === "string" && HEADER_NAME.test(name)
+          ? undefined
+          : "csrf.name must be a cookie name"
+        : fieldRefusal(name, "csrf.name");
+    if (nameRefused !== undefined) return refuse(nameRefused);
+    if (to === "header") {
+      if (typeof as !== "string" || !HEADER_NAME.test(as))
+        return refuse("csrf.as must be a header name");
+      const lower = as.toLowerCase();
+      if ((FORBIDDEN_HEADERS as readonly string[]).includes(lower)) {
+        return refuse(`the CSRF token can't go in ${as}`);
+      }
+    } else {
+      const refused = fieldRefusal(as, "csrf.as");
+      if (refused !== undefined) return refuse(refused);
+      if (as === usernameField || as === passwordField) {
+        return refuse("csrf.as is the username or password field");
+      }
+    }
+    checkedCsrf = { from, name: name as string, to, as: as as string };
+  }
+  if (
+    sessionCookie !== undefined &&
+    (typeof sessionCookie !== "string" || !HEADER_NAME.test(sessionCookie))
+  ) {
+    return refuse("sessionCookie must be a cookie name");
+  }
+  return {
+    ok: true,
+    login: {
+      username: username.trim(),
+      ...(pageUrl === undefined ? {} : { page: pageUrl }),
+      action: actionUrl,
+      usernameField: usernameField as string,
+      passwordField: passwordField as string,
+      ...(fixed === undefined ? {} : { fields: fixed }),
+      ...(checkedCsrf === undefined ? {} : { csrf: checkedCsrf }),
+      ...(sessionCookie === undefined ? {} : { sessionCookie: sessionCookie as string }),
     },
   };
 }

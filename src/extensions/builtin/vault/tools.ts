@@ -38,7 +38,7 @@ function toolText(text: string, isError = false): ToolExecutionResult {
 export const vaultListTool: ToolRegistration = {
   name: "vault_list",
   description:
-    "List the vault secrets available to this bot, including their IDs, names and allowed hosts.",
+    "List the vault secrets available to this bot, including their IDs, names and allowed hosts. A secret in category site-login is a website login: MiPi signs in to that site for you.",
   parameters: obj({}),
   replay: "safe",
   execute: async (_args, api, context) => {
@@ -251,7 +251,7 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
 export const secretGetTool: ToolRegistration = {
   name: "secret_get",
   description:
-    "Use a vault secret to send a GET or HEAD request to an allowed site. MiPi attaches the secret and returns the response. The owner may need to approve.",
+    "Use a vault secret to send a GET or HEAD request to an allowed site. MiPi attaches the secret (for a site login, it signs in and sends the session) and returns the response. The owner may need to approve.",
   parameters: obj({ ...requestParameters, method: opt(oneOf(["GET", "HEAD"])) }),
   replay: "safe",
   approval: { kind: "self", describe: describeRequest, hideArguments: true },

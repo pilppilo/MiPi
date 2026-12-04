@@ -171,6 +171,40 @@ leaves that function only in the outgoing request's header.
 - **Responses are untrusted.** Both request tools are declared in `untrustedTools` and fence their responses.
   A request checks other untrusted calls in its turn. `vault_list` returns owner-written metadata.
 
+## Site logins (MIPI-106, Vault 8)
+
+A bot secret can be a **site login**: its value is a password, and its policy carries a `login` (`SiteLogin` in
+`src/lib/vault.ts`) that describes the site's login form generically. No site is named in code: no recipes, no APIs.
+
+- **The login:** an optional page to load first (for cookies and a CSRF token), the form's address, the username and
+  password field names, optional fixed fields, an optional CSRF rule (`from` a cookie or a hidden input on the login
+  page, so it needs one; `to` a field or a header), and an optional session cookie as the success check. A login is
+  for exactly one host, since the session's cookies keep no Domain or Path. Every address is an https URL on that host
+  and port, at any path (`checkLogin` in `vault-policy.ts`); the paths rule still applies to the bot's own requests.
+  Its category is `site-login`: `login` stays personal only.
+- **Stored so older builds refuse it:** a login's `inject` is `Cookie: [site login session]`, with no `{}`. The
+  session goes in `Cookie` as it stands, never through the template, and a build from before site logins reads the
+  policy as invalid instead of sending the password as a cookie. A saved login stays a login and a header secret never
+  becomes one, checked by the vault on every policy write, not only in the form.
+- **Signing in** (`src/agent/vault-login.ts`): only after every policy check and any approval, inside
+  `fetchWithSecret`, like decrypting a header secret's value, within the request deadline. Every hop of the login page
+  is checked by the same URL rules; a redirect to another host refuses. The form's answer is judged in this order: a
+  CAPTCHA, a bot challenge (`cf-mitigated`, or a 403 "just a moment"), or a one-time-code field refuses and points to
+  Vault 9; a status of 400 or more refuses; a redirect back to the login page refuses. Only then is it a sign-in: the
+  form itself set the named session cookie, live, or with none named, set at least one live cookie. Words about 2FA
+  only explain a failed sign-in. No refusal holds the password or a cookie value.
+- **The session:** cookies in memory only, per secret (`LoginSessions`), lost on restart, and dropped when the secret
+  is edited or deleted. It is kept with a hash of the login settings and the password as resolved for the call (a
+  password rotated in Bitwarden signs in again). `Set-Cookie` on every response updates it, and each hop sends it as it
+  stands. A redirect to the login page, a 401, or a read's 403 ends it: MiPi signs in once more and retries. A change
+  answered 403 is returned as it is and never resent. After a fresh sign-in (a cold start or the retry), a 401 or 403 is the
+  site's answer and is returned as it is, and a redirect to the login page fails at once with a clear reason.
+- **Scrubbing:** the response is cleaned of the password and of every cookie value the session has seen, rotated or
+  cleared ones included (the last 256, 8 characters or more as for any secret); `Set-Cookie` is never shown.
+- **Not covered:** sites that need JavaScript, a CAPTCHA or 2FA (the browser route, Vault 9); a login's own POST is
+  part of the one approved or allowed use, not a separate approval; no editor for fixed fields yet (a saved login
+  keeps its own); the "secret needed" card can't ask for a site login yet.
+
 ## Model provider keys (COD-271)
 
 The `provider` tier stores one key per model provider under the lane data key. AES-256-GCM binds the ciphertext to
@@ -287,15 +321,16 @@ value: the policy, approvals and audit stay in MiPi, so removing a provider chan
 Seven issues, one branch and PR each, under COD-254. 1 to 3 make bot secrets usable, 4 adds personal items, and 5 to 7
 build on them. Each PR carries a changeset and its docs, and updates this file.
 
-| #           | Issue                               | Scope                                                                                                                                                                                                                                          | Needs         | Status  |
-| ----------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------- |
-| 1 · COD-255 | Vault core                          | Tables, envelope keys and AAD, `MIPI_VAULT_KEY` and `_PREVIOUS` in `deploy.yml`, the deploy's vault check, vault status in admin status. `fetchWithSecret` with bot scoping, URL, header and redirect rules, the ask decision, scrubber, audit | —             | Done    |
-| 2 · COD-256 | Vault routes and space              | `/api/vault/*` behind the owner check, same-origin checks on changes, JSON only on POST, PUT and PATCH, `no-store`. The Vault space: bot secrets and their policy, the bots checklist, the audit view, **Make a lane key**                     | 1             | Done    |
-| 3 · COD-257 | Vault extension                     | `vault_list`, `secret_get`, `secret_request`, approval cards that name the secret, offered in `main` and `default`                                                                                                                             | 1             | Done    |
-| 4 · COD-258 | Personal items                      | `src/lib/vault-crypto.ts`, encrypted names and hints, unlock, recovery key, idle lock, CSP on `index.html`                                                                                                                                     | 2             | Done    |
-| 5 · COD-259 | Assistant asks for a missing secret | A masked input card with the policy pre-filled: Save & continue, Save locked, Deny                                                                                                                                                             | 2, 3          | Done    |
-| 6 · COD-260 | Bitwarden spike, then extension     | HTTP API with Web Crypto (MIPI-77); `optional/bitwarden/`                                                                                                                                                                                      | 1             | Done    |
-| 7 · COD-261 | Sandbox egress (COD-191)            | Outbound Worker handler using the same policy; only pre-approved grants or clean `auto` reads pass                                                                                                                                             | 1, containers | Planned |
+| #            | Issue                               | Scope                                                                                                                                                                                                                                          | Needs         | Status  |
+| ------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------- |
+| 1 · COD-255  | Vault core                          | Tables, envelope keys and AAD, `MIPI_VAULT_KEY` and `_PREVIOUS` in `deploy.yml`, the deploy's vault check, vault status in admin status. `fetchWithSecret` with bot scoping, URL, header and redirect rules, the ask decision, scrubber, audit | —             | Done    |
+| 2 · COD-256  | Vault routes and space              | `/api/vault/*` behind the owner check, same-origin checks on changes, JSON only on POST, PUT and PATCH, `no-store`. The Vault space: bot secrets and their policy, the bots checklist, the audit view, **Make a lane key**                     | 1             | Done    |
+| 3 · COD-257  | Vault extension                     | `vault_list`, `secret_get`, `secret_request`, approval cards that name the secret, offered in `main` and `default`                                                                                                                             | 1             | Done    |
+| 4 · COD-258  | Personal items                      | `src/lib/vault-crypto.ts`, encrypted names and hints, unlock, recovery key, idle lock, CSP on `index.html`                                                                                                                                     | 2             | Done    |
+| 5 · COD-259  | Assistant asks for a missing secret | A masked input card with the policy pre-filled: Save & continue, Save locked, Deny                                                                                                                                                             | 2, 3          | Done    |
+| 6 · COD-260  | Bitwarden spike, then extension     | HTTP API with Web Crypto (MIPI-77); `optional/bitwarden/`                                                                                                                                                                                      | 1             | Done    |
+| 7 · COD-261  | Sandbox egress (COD-191)            | Outbound Worker handler using the same policy; only pre-approved grants or clean `auto` reads pass                                                                                                                                             | 1, containers | Planned |
+| 8 · MIPI-106 | Site logins                         | A generic form login: MiPi signs in with a username and password, keeps the session in memory, signs in again when signed out                                                                                                                  | 1, 2, 3       | Done    |
 
 **Owner setup:** in Vault, choose **Make a lane key** and copy a different key for each lane,
 then GitHub → the MiPi repo → **Settings** → **Environments** → **staging** → **Add environment secret**, name
