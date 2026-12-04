@@ -116,18 +116,21 @@ export async function replaceRetiredModels(sweep: RetiredModelSweep): Promise<Re
         ? ""
         : ` ${chats} chat${chats === 1 ? " was" : "s were"} moved to ${target.name}.`;
     const defaultLine = defaultRetired ? ` The default model is back to ${target.name}.` : "";
-    await delivery.tellOwner(
-      tx,
-      {
-        id: `models-retired:${catalog}`,
-        text:
-          `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer available after an update.` +
-          chatLine +
-          defaultLine +
-          " Pick another model in a chat's Bot settings, or with /model in Telegram.",
-      },
-      now,
-    );
+    // Only subagents' conversations moved: nothing of the owner's changed, so no notice (Diagnostics still has it).
+    if (chats > 0 || defaultRetired) {
+      await delivery.tellOwner(
+        tx,
+        {
+          id: `models-retired:${catalog}`,
+          text:
+            `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer available after an update.` +
+            chatLine +
+            defaultLine +
+            " Pick another model in a chat's Bot settings, or with /model in Telegram.",
+        },
+        now,
+      );
+    }
     return {
       ...(defaultRetired ? { defaultReplaced: storedDefault } : {}),
       moved,

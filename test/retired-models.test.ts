@@ -13,6 +13,7 @@ import type { DiagInput } from "../src/agent/diag.ts";
 import { builtinCatalogIds, isRetiredModel } from "../src/agent/pi/models.ts";
 import { catalogFingerprint, replaceRetiredModels } from "../src/agent/retired-models.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
+import { DeliverScheduledInstruction } from "../src/extensions/builtin/reminders/schedule-task.ts";
 import type { ModelThinkingLevel } from "../src/agent/pi/shared.ts";
 import CATALOG from "./fixtures/model-catalog.json";
 
@@ -87,12 +88,31 @@ async function agent() {
     await harness.commit((tx) => configure(tx, id, { model, thinkingLevel }), ctx);
     return id;
   };
+  /** A subagent's conversation: owned by a task, not the owner's chat. */
+  const createOwned = async (model: { provider: string; modelId: string }) => {
+    const root = await harness.root(ctx);
+    const id = await harness.commit(async (tx) => {
+      const task = await tx.createTask(
+        DeliverScheduledInstruction,
+        {
+          id: "schedule:subagent",
+          conversationId: root.id,
+          instruction: "Later",
+          runAt: Date.now() + 3_600_000,
+        },
+        { ownership: { kind: "conversation" }, conversationId: root.id, background: true },
+      );
+      return (await tx.createConversation({ ownership: { kind: "task", taskId: task } })).id;
+    }, ctx);
+    await harness.commit((tx) => configure(tx, id, { model, thinkingLevel: "low" }), ctx);
+    return id;
+  };
   const modelOf = (id: Awaited<ReturnType<typeof create>>) =>
     harness.commit(async (tx) => {
       const doc = await tx.doc(AgentDoc, id);
       return { model: doc.model && { ...doc.model }, thinkingLevel: doc.thinkingLevel };
     }, ctx);
-  return { harness, fallback, told, diag, sweep, create, modelOf };
+  return { harness, fallback, told, diag, sweep, create, createOwned, modelOf };
 }
 
 describe("replaceRetiredModels", () => {
@@ -189,6 +209,20 @@ describe("replaceRetiredModels", () => {
     const stale = await create(GONE, "high");
     await sweep();
     expect(await modelOf(stale)).toEqual({ model: fallback, thinkingLevel: "off" });
+    await harness.close(ctx);
+  });
+
+  it("moves a subagent's conversation without telling the owner when none of theirs changed", async () => {
+    const { harness, fallback, told, diag, sweep, createOwned, modelOf } = await agent();
+    const child = await createOwned(GONE);
+    const report = await sweep();
+    expect([...report.moved.values()]).toEqual([[child]]);
+    expect(await modelOf(child)).toMatchObject({ model: fallback });
+    expect(told).toEqual([]);
+    // Still in Diagnostics, which counts every conversation moved.
+    expect(diag.filter((event) => event.kind === "model.retired")).toEqual([
+      expect.objectContaining({ detail: expect.objectContaining({ conversations: 1 }) }),
+    ]);
     await harness.close(ctx);
   });
 
