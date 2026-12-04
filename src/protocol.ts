@@ -822,15 +822,28 @@ export interface BotMark {
 export const MAX_BOT_MARK_TEXT_CHARACTERS = 32;
 
 const markGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-/** An emoji: a pictograph (ZWJ sequences, skin tones and keycaps stay one character) or a flag. */
-const EMOJI_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+/** A character that tries to be an emoji: a pictograph, a flag letter, a keycap or a tag. */
+const EMOJI_LIKE =
+  /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u{20E3}|[\u{E0020}-\u{E007F}]/u;
+/** One emoji element: a pictograph with its presentation and skin tone, a flag, or a keycap. */
+const EMOJI_ELEMENT = String.raw`(?:\p{Extended_Pictographic}[\u{FE0E}\u{FE0F}]?\p{Emoji_Modifier}?|\p{Regional_Indicator}{2}|[0-9#*]\u{FE0F}?\u{20E3})`;
+/**
+ * A whole emoji and nothing else: elements joined by ZWJ (never one left trailing), or a subdivision flag (🏴 and its
+ * tags). Anything more in the character (a ZWNJ, a stray tag, extra marks) is invisible text riding on it.
+ */
+const EMOJI_GRAPHEME = new RegExp(
+  String.raw`^(?:\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}|${EMOJI_ELEMENT}(?:\u{200D}${EMOJI_ELEMENT})*)$`,
+  "u",
+);
 /** A letter, digit, punctuation or symbol, with any marks on it: never a control, a format character or a space. */
 const LETTER_GRAPHEME = /^[\p{L}\p{N}\p{P}\p{S}]\p{M}*$/u;
+const INVISIBLE = "A mark's letters can't be spaces or invisible characters.";
 
 /**
- * The text a mark carries, from what the owner typed: one emoji is `emoji`, one or two other characters are
- * `letters`. A string is why it can't be: empty, too long, invisible or control characters, or emoji mixed with letters.
- * Both the editor and the agent judge it here, so they never disagree.
+ * The text a mark carries, from what the owner typed: one emoji is `emoji` (ZWJ sequences, skin tones, flags and
+ * keycaps are one character), one or two other characters are `letters`. A string is why it can't be: empty, too
+ * long, invisible or control characters (inside an emoji too), or emoji mixed with letters. Both the editor and the
+ * agent judge it here, so they never disagree.
  */
 export function botMarkText(raw: string): BotMarkText | string {
   if (raw.length > MAX_BOT_MARK_TEXT_CHARACTERS)
@@ -838,14 +851,13 @@ export function botMarkText(raw: string): BotMarkText | string {
   const text = raw.trim();
   if (text.length === 0) return "A mark needs a letter or an emoji.";
   const characters = [...markGraphemes.segment(text)].map(({ segment }) => segment);
-  const emoji = characters.filter((character) => EMOJI_GRAPHEME.test(character));
+  const emoji = characters.filter((character) => EMOJI_LIKE.test(character));
   if (emoji.length > 0) {
-    return characters.length === 1 ? { kind: "emoji", text } : "A mark holds one emoji, alone.";
+    if (characters.length > 1) return "A mark holds one emoji, alone.";
+    return EMOJI_GRAPHEME.test(text) ? { kind: "emoji", text } : INVISIBLE;
   }
   if (characters.length > 2) return "A mark holds at most two letters.";
-  if (!characters.every((character) => LETTER_GRAPHEME.test(character))) {
-    return "A mark's letters can't be spaces or invisible characters.";
-  }
+  if (!characters.every((character) => LETTER_GRAPHEME.test(character))) return INVISIBLE;
   return { kind: "letters", text };
 }
 

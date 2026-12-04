@@ -39,11 +39,22 @@ describe("the Look editor (MIPI-39)", () => {
     expect(html).toMatch(/<button class="text-button" type="button">Reset<\/button>/);
   });
 
+  it("offers no initials chip for a name whose initials couldn't be a mark (PR #97 review)", () => {
+    const html = render({ id: 9, kind: "bot", name: "🦊 Cook" });
+    expect(html).not.toContain("🦊C");
+    expect(html).toMatch(/>First letter<\/button><button type="button" aria-pressed="false">🦊</);
+  });
+
   it("finds two letters for a name", () => {
     expect(nameInitials("Work Log")).toBe("WL");
     expect(nameInitials("MiPi")).toBe("MP");
     expect(nameInitials("groceries")).toBe("Gr");
     expect(nameInitials("X")).toBeUndefined();
+    // Never initials the agent would refuse (PR #97 review): an emoji, a letter that grows, an invisible character.
+    expect(nameInitials("🦊 Cook")).toBeUndefined();
+    expect(nameInitials("🦊fox")).toBeUndefined();
+    expect(nameInitials("ßeta")).toBeUndefined();
+    expect(nameInitials("\u200bAlpha Beta")).toBeUndefined();
   });
 });
 

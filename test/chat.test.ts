@@ -1563,6 +1563,15 @@ describe("chat application", () => {
     expect(
       await againMessages.nextMatching<Result>((message) => message.requestId === requestId),
     ).toMatchObject({ ok: true });
+    // Resetting a bot with no look is fine, and changes nothing anyone needs telling.
+    const again2 = crypto.randomUUID();
+    againSocket.send(
+      JSON.stringify({ type: "bot.mark", requestId: again2, conversationId: main, look: null }),
+    );
+    const noop = await againMessages.nextMatching<Result & Marks>(
+      (message) => message.requestId === again2 || message.type === "bot.marks",
+    );
+    expect(noop).toMatchObject({ type: "command.result", ok: true });
     againSocket.close(1000, "test complete");
   });
 

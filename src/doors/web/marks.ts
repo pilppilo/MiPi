@@ -36,17 +36,25 @@ export async function readBotMarks(harness: Harness): Promise<readonly BotMark[]
 
 /**
  * Sets a bot's look, or with null drops it back to the default. Only a live main bot or purpose bot: a cobot, a chat
- * from before bots, a subagent or an archived bot is refused with why.
+ * from before bots, a subagent or an archived bot is refused with why. False when nothing changed (a reset of a bot
+ * with no look), so nothing is written and no tab needs telling.
  */
-export async function setBotMark(tx: Tx, id: ConversationId, look: BotLook | null): Promise<void> {
+export async function setBotMark(
+  tx: Tx,
+  id: ConversationId,
+  look: BotLook | null,
+): Promise<boolean> {
   const meta = await tx.doc(ConversationMeta, id);
   if (meta.kind !== "main" && meta.kind !== "bot") throw new Error(NOT_A_BOT_MARK);
   const archived = await archivedRefusal(tx, id);
   if (archived !== undefined) throw new Error(archived);
   const state = await tx.doc(WebMarks);
+  // Read, not assigned: a draft left alone writes nothing.
+  if (look === null && state.marks[String(id)] === undefined) return false;
   const { [String(id)]: _dropped, ...kept } = state.marks;
   // Assigned, not changed in place: a value assigned to a draft is copied.
   state.marks = look === null ? kept : { ...kept, [String(id)]: storedLook(look) };
+  return true;
 }
 
 const storedLook = ({ shape, hue, text }: BotLook): StoredLook => ({

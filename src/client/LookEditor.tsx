@@ -4,7 +4,7 @@
  * Enter or leaving the field, so a drag or typing never sends a command per step. Reset drops the bot's look, so it
  * goes back to the default (MiPi's logo too).
  */
-import { type CSSProperties, type KeyboardEvent, useContext, useId, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, useContext, useId, useRef, useState } from "react";
 import {
   BOT_MARK_SHAPES,
   type BotLook,
@@ -14,6 +14,7 @@ import {
   type ConversationSummary,
 } from "../protocol.ts";
 import { BotMark, BotMarksContext, botStatusLabel, defaultLook, MAIN_HUE } from "./marks.tsx";
+import { LookSync, sameLook, sameText } from "./look-sync.ts";
 import type { BotActivity } from "./session/bots-list.ts";
 
 const SHAPE_NAMES: Readonly<Record<BotMarkShape, string>> = {
@@ -35,8 +36,21 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const firstOf = (text: string): string =>
   graphemes.segment(text)[Symbol.iterator]().next().value?.segment ?? "";
 
-/** Two letters for a name: the first of its first two words, its two capitals ("MiPi" → "MP"), or its first two. */
+/**
+ * Two letters for a name: the first of its first two words, its two capitals ("MiPi" → "MP"), or its first two. Only
+ * what `botMarkText` takes as letters: a name that starts with an emoji or an invisible character, or whose letter
+ * grows when capitalised ("ß" → "SS"), offers no initials chip rather than one the agent would refuse.
+ */
 export function nameInitials(name: string): string | undefined {
+  const candidate = initialsOf(name);
+  if (candidate === undefined) return undefined;
+  const text = botMarkText(candidate);
+  return typeof text !== "string" && text.kind === "letters" && text.text === candidate
+    ? candidate
+    : undefined;
+}
+
+function initialsOf(name: string): string | undefined {
   const words = name
     .trim()
     .split(/\s+/u)
@@ -48,24 +62,6 @@ export function nameInitials(name: string): string | undefined {
   if (characters.length < 2) return undefined;
   return characters[0]!.toLocaleUpperCase() + characters[1]!;
 }
-
-function sameText(left: BotMarkText, right: BotMarkText): boolean {
-  switch (left.kind) {
-    case "initial":
-    case "none":
-      return right.kind === left.kind;
-    case "letters":
-    case "emoji":
-      return right.kind === left.kind && right.text === left.text;
-    default: {
-      const _: never = left;
-      return false;
-    }
-  }
-}
-
-const sameLook = (left: BotLook, right: BotLook): boolean =>
-  left.shape === right.shape && left.hue === right.hue && sameText(left.text, right.text);
 
 export function LookEditor({
   summary,
@@ -89,21 +85,33 @@ export function LookEditor({
   const hueId = useId();
   const hintId = useId();
 
-  // What another tab saved shows here too. Every `bot.marks` brings new objects, so only a different look counts.
+  // What was sent and not echoed yet: judged against that, not against `saved`, which lags a round trip behind.
+  const sync = useRef<LookSync | null>(null);
+  sync.current ??= new LookSync(saved);
+  // Each `bot.marks` brings the bot's look again. An echo of this editor's own save changes nothing (a drag goes on);
+  // what another tab saved shows here too.
   const [seen, setSeen] = useState(saved);
-  if (saved !== seen && !(saved !== undefined && seen !== undefined && sameLook(saved, seen))) {
+  if (saved !== seen) {
     setSeen(saved);
-    const next = saved ?? fallback;
-    if (!sameLook(next, draft)) {
+    if (sync.current.heard(saved) === "theirs") {
+      const next = saved ?? fallback;
       setDraft(next);
       setTyped(textField(next.text));
+      setRefusal(undefined);
     }
   }
+
+  /** Sends the look unless the agent already has it (or will): a look that is the default stays no look at all. */
+  const send = (look: BotLook | null): void => {
+    const target =
+      look !== null && sync.current!.held === null && sameLook(look, fallback) ? null : look;
+    if (sync.current!.send(target)) onSave(target);
+  };
 
   const save = (look: BotLook): void => {
     setDraft(look);
     setRefusal(undefined);
-    if (!sameLook(look, saved ?? fallback)) onSave(look);
+    send(look);
   };
 
   const pickText = (text: BotMarkText): void => {
@@ -132,10 +140,8 @@ export function LookEditor({
     commitTyped();
   };
 
-  /** The slider's last value saved once, when it is let go (or moved with keys). */
-  const commitHue = (): void => {
-    if (saved === undefined ? draft.hue !== fallback.hue : draft.hue !== saved.hue) save(draft);
-  };
+  /** The slider's value, saved once it is let go, moved with keys, cancelled mid-touch or left: never twice. */
+  const commitHue = (): void => send(draft);
 
   const shuffle = (): void => {
     const shape = BOT_MARK_SHAPES[Math.floor(random() * BOT_MARK_SHAPES.length)]!;
@@ -146,7 +152,7 @@ export function LookEditor({
     setDraft(fallback);
     setTyped("");
     setRefusal(undefined);
-    if (saved !== undefined) onSave(null);
+    send(null);
   };
 
   const initials = nameInitials(summary.name ?? summary.title ?? "");
@@ -178,7 +184,7 @@ export function LookEditor({
             className="text-button"
             type="button"
             onClick={reset}
-            disabled={disabled || (saved === undefined && sameLook(draft, fallback))}
+            disabled={disabled || (sync.current.held === null && sameLook(draft, fallback))}
           >
             Reset
           </button>
@@ -279,6 +285,7 @@ export function LookEditor({
           style={{ "--bot-hue": draft.hue } as CSSProperties}
           onChange={(event) => setDraft({ ...draft, hue: Number(event.currentTarget.value) })}
           onPointerUp={commitHue}
+          onPointerCancel={commitHue}
           onKeyUp={commitHue}
           onBlur={commitHue}
           disabled={disabled}

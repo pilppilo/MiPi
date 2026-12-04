@@ -2339,6 +2339,14 @@ ul.diagnostics {
   font-size: 0.625rem;
 }
 
+.bot-profile-tabs .bot-mark-face--pair {
+  font-size: 0.5rem;
+}
+
+.bot-profile-tabs .bot-mark-face--emoji {
+  font-size: 0.75rem;
+}
+
 .bot-profile-details:not([hidden]) {
   display: grid;
   gap: 0.75rem;

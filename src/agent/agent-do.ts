@@ -2407,12 +2407,14 @@ export class MipiAgent extends DurableObject<Env> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        await this.#harness.commit(
+        const changed = await this.#harness.commit(
           (tx) => setBotMark(tx, conversation.id, command.look),
           BACKGROUND_CONTEXT,
         );
-        // Every tab, so the owner's other devices redraw the mark at once.
-        this.#broadcast({ type: "bot.marks", marks: await readBotMarks(this.#harness) });
+        // Every tab, so the owner's other devices redraw the mark at once; a reset of no look tells nobody.
+        if (changed) {
+          this.#broadcast({ type: "bot.marks", marks: await readBotMarks(this.#harness) });
+        }
         this.#send(socket, {
           type: "command.result",
           command: command.type,

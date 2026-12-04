@@ -32,6 +32,21 @@ describe("a bot's look on the wire (MIPI-39)", () => {
     expect(botMarkText("x".repeat(40))).toBe("A mark holds at most two letters or one emoji.");
   });
 
+  it("takes keycaps and tag flags as one emoji, and refuses invisible characters riding on an emoji (PR #97 review)", () => {
+    expect(botMarkText("1️⃣")).toEqual({ kind: "emoji", text: "1️⃣" });
+    expect(botMarkText("#️⃣")).toEqual({ kind: "emoji", text: "#️⃣" });
+    expect(botMarkText("1️⃣2️⃣")).toBe("A mark holds one emoji, alone.");
+    expect(botMarkText("🏴󠁧󠁢󠁳󠁣󠁴󠁿")).toEqual({ kind: "emoji", text: "🏴󠁧󠁢󠁳󠁣󠁴󠁿" });
+    expect(botMarkText("🧑🏽‍🚀")).toEqual({ kind: "emoji", text: "🧑🏽‍🚀" });
+    expect(botMarkText("❤️‍🔥")).toEqual({ kind: "emoji", text: "❤️‍🔥" });
+    const invisible = "A mark's letters can't be spaces or invisible characters.";
+    // ZWNJ, a trailing ZWJ, a stray tag and extra marks stay one character with the emoji, and are refused.
+    expect(botMarkText("🦊\u200C")).toBe(invisible);
+    expect(botMarkText("🦊\u200D")).toBe(invisible);
+    expect(botMarkText("🦊\u{E0041}")).toBe(invisible);
+    expect(botMarkText("🦊\u0301\u0301")).toBe(invisible);
+  });
+
   it("parses a look and refuses a bad shape, hue or text", () => {
     const look = { shape: "hexagon", hue: 311, text: { kind: "letters", text: "WL" } };
     expect(parseBotLook(look)).toEqual(look);
