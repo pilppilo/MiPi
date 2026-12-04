@@ -58,49 +58,46 @@ export async function replaceRetiredModels(sweep: RetiredModelSweep): Promise<Re
   );
   if (checked) return { moved: new Map() };
 
-  return harness.commit(async (tx): Promise<RetiredModelReport> => {
+  type Outcome = RetiredModelReport & { readonly gone: readonly string[]; readonly chats: number };
+  const outcome = await harness.commit(async (tx): Promise<Outcome> => {
     const settings = await tx.doc(AgentSettings);
-    let defaultReplaced: ModelRef | undefined;
-    if (settings.defaultModel !== undefined && isRetired(settings.defaultModel)) {
-      defaultReplaced = { ...settings.defaultModel };
-      delete settings.defaultModel;
-    }
     // Copied: the stored document can't be read once the commit settles.
-    const to: ModelRef = { ...(settings.defaultModel ?? fallback) };
-    const target: Model<Api> | undefined = models.getModel(to.provider, to.modelId);
+    const storedDefault =
+      settings.defaultModel === undefined ? undefined : { ...settings.defaultModel };
+    const defaultRetired = storedDefault !== undefined && isRetired(storedDefault);
 
-    const stale: { id: ConversationId; from: ModelRef }[] = [];
+    const stale: { id: ConversationId; from: ModelRef; owned: boolean }[] = [];
     let cursor: Cursor | undefined;
     do {
       const page = await tx.scanConversations({}, PAGE, cursor);
       for (const record of page.items) {
         const model = (await tx.doc(AgentDoc, record.id)).model;
-        if (model !== undefined && isRetired(model))
-          stale.push({ id: record.id, from: { ...model } });
+        if (model === undefined || !isRetired(model)) continue;
+        // A subagent's conversation is moved too (a resumed one would fail), but isn't counted as a chat of the owner's.
+        stale.push({ id: record.id, from: { ...model }, owned: record.owner === undefined });
       }
       cursor = page.next;
     } while (cursor !== undefined);
 
+    // Nothing retired: this catalog is checked, whatever the default's state.
+    if (stale.length === 0 && !defaultRetired) {
+      settings.modelCatalog = catalog;
+      return { moved: new Map(), gone: [], chats: 0 };
+    }
+
+    const to: ModelRef = defaultRetired ? { ...fallback } : (storedDefault ?? { ...fallback });
+    const target: Model<Api> | undefined = models.getModel(to.provider, to.modelId);
+    // Nothing to move them to: change nothing, and look again next open.
     if (target === undefined) {
-      // Nothing to move them to: say so, keep the default's change, and look again next open.
-      const blocked = `the default model ${refText(to)} isn't available either`;
-      if (stale.length > 0 || defaultReplaced !== undefined) {
-        diag.emit({
-          level: "error",
-          source: "models",
-          kind: "model.retired_blocked",
-          outcome: "fault",
-          summary: `Chats on a retired model couldn't be moved: ${blocked}`,
-          detail: { conversations: stale.length },
-        });
-      }
       return {
-        ...(defaultReplaced === undefined ? {} : { defaultReplaced }),
         moved: new Map(),
-        blocked,
+        blocked: `the default model ${refText(to)} isn't available either`,
+        gone: [],
+        chats: stale.filter(({ owned }) => owned).length,
       };
     }
 
+    if (defaultRetired) delete settings.defaultModel;
     const moved = new Map<string, ConversationId[]>();
     for (const { id, from } of stale) {
       // The thinking level stays, clamped to what the new model takes; a compaction reserve follows the model.
@@ -110,42 +107,63 @@ export async function replaceRetiredModels(sweep: RetiredModelSweep): Promise<Re
     }
     settings.modelCatalog = catalog;
 
-    if (moved.size > 0 || defaultReplaced !== undefined) {
-      const gone = [
-        ...new Set([...moved.keys(), ...(defaultReplaced ? [refText(defaultReplaced)] : [])]),
-      ];
-      const count = stale.length;
-      for (const from of gone) {
-        diag.emit({
-          level: "warn",
-          source: "models",
-          kind: "model.retired",
-          outcome: "ok",
-          summary: `${from} is no longer available; moved to ${refText(to)}`,
-          detail: { from, to: refText(to), conversations: moved.get(from)?.length ?? 0 },
-        });
-      }
-      const chats =
-        count === 0
-          ? ""
-          : ` ${count} chat${count === 1 ? " was" : "s were"} moved to ${target.name}.`;
-      const defaultLine =
-        defaultReplaced === undefined ? "" : ` The default model is back to ${target.name}.`;
-      await delivery.tellOwner(
-        tx,
-        {
-          id: `models-retired:${catalog}`,
-          text:
-            `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer available after an update.` +
-            chats +
-            defaultLine +
-            " Pick another model in a chat's Bot settings, or with /model in Telegram.",
-        },
-        now,
-      );
-    }
-    return { ...(defaultReplaced === undefined ? {} : { defaultReplaced }), moved, to };
+    const gone = [
+      ...new Set([...moved.keys(), ...(defaultRetired ? [refText(storedDefault)] : [])]),
+    ];
+    const chats = stale.filter(({ owned }) => owned).length;
+    const chatLine =
+      chats === 0
+        ? ""
+        : ` ${chats} chat${chats === 1 ? " was" : "s were"} moved to ${target.name}.`;
+    const defaultLine = defaultRetired ? ` The default model is back to ${target.name}.` : "";
+    await delivery.tellOwner(
+      tx,
+      {
+        id: `models-retired:${catalog}`,
+        text:
+          `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer available after an update.` +
+          chatLine +
+          defaultLine +
+          " Pick another model in a chat's Bot settings, or with /model in Telegram.",
+      },
+      now,
+    );
+    return {
+      ...(defaultRetired ? { defaultReplaced: storedDefault } : {}),
+      moved,
+      to,
+      gone,
+      chats,
+    };
   }, context);
+
+  // Diagnostics after the commit, so a commit that fails or retries leaves none behind.
+  if (outcome.blocked !== undefined) {
+    diag.emit({
+      level: "error",
+      source: "models",
+      kind: "model.retired_blocked",
+      outcome: "fault",
+      summary: `Chats on a retired model couldn't be moved: ${outcome.blocked}`,
+      detail: { conversations: outcome.chats },
+    });
+  }
+  for (const from of outcome.gone) {
+    diag.emit({
+      level: "warn",
+      source: "models",
+      kind: "model.retired",
+      outcome: "ok",
+      summary: `${from} is no longer available; moved to ${refText(outcome.to!)}`,
+      detail: {
+        from,
+        to: refText(outcome.to!),
+        conversations: outcome.moved.get(from)?.length ?? 0,
+      },
+    });
+  }
+  const { gone: _gone, chats: _chats, ...report } = outcome;
+  return report;
 }
 
 /** A short, stable fingerprint of the catalog ids (FNV-1a), stored to skip the sweep while nothing changed. */

@@ -1695,7 +1695,10 @@ export class MipiAgent extends DurableObject<Env> {
         now: Date.now(),
         context: BACKGROUND_CONTEXT,
       });
-      if (retired.moved.size > 0 || retired.defaultReplaced !== undefined) {
+      if (
+        retired.blocked === undefined &&
+        (retired.moved.size > 0 || retired.defaultReplaced !== undefined)
+      ) {
         const settings = await harness.snapshot(AgentSettings, BACKGROUND_CONTEXT);
         this.#modelDefaults = settings ?? {};
         console.log(

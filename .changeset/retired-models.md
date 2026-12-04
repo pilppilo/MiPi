@@ -7,6 +7,7 @@ MIPI-105: chats on a model an update removed move to the default instead of fail
 **Fixed**
 
 - After the Pi Durable 1.8.0 upgrade, chats set to OpenCode Go's `hy4-flash-free` failed every run ("No model is available"): pi-ai 1.8.0 dropped that model. When the agent opens, every conversation whose model a built-in provider's catalog no longer has (and the owner didn't add) now moves to the agent's default model, keeping its thinking level where the new model allows it. A retired default model goes back to the lane's model. The owner gets one notice naming the models and where to pick another; Diagnostics logs `model.retired` (or `model.retired_blocked` when the default isn't available either, and nothing moves). A model that is only off (provider turned off, no key, not chosen) is never touched. The scan runs again only when the catalog changes.
+- A built-in provider whose stored chosen list names a model pi-ai removed is no longer dropped whole (with its custom models) when settings are read back: the removed ids leave the list, reported. Saving such a list is still refused.
 
 **Added**
 

@@ -62,12 +62,12 @@ async function agent() {
   const harness = await Harness.open(new MemoryStorage(), composition.options, ctx);
   const told: { id: string; text: string }[] = [];
   const diag: DiagInput[] = [];
-  const sweep = (catalog = "c1") =>
+  const sweep = (catalog = "c1", lane = fallback) =>
     replaceRetiredModels({
       harness,
       models,
       isRetired: (ref) => ref.provider === GONE.provider && ref.modelId === GONE.modelId,
-      fallback,
+      fallback: lane,
       catalog,
       delivery: {
         tellOwner: async (_tx, notice) => {
@@ -150,6 +150,45 @@ describe("replaceRetiredModels", () => {
     expect(await modelOf(stale)).toMatchObject({ model: GONE });
     expect(diag.some((event) => event.kind === "model.retired_blocked")).toBe(true);
     expect((await harness.snapshot(AgentSettings, ctx))?.modelCatalog).toBeUndefined();
+    await harness.close(ctx);
+  });
+
+  it("keeps a retired default when the lane's model isn't available either", async () => {
+    const { harness, told, diag, sweep, create, modelOf } = await agent();
+    await harness.commit(async (tx) => {
+      (await tx.doc(AgentSettings)).defaultModel = { ...GONE };
+    }, ctx);
+    const stale = await create(GONE);
+    const report = await sweep("c1", { provider: "faux", modelId: "missing-too" });
+    expect(report.blocked).toMatch(/faux\/missing-too isn't available either/);
+    expect(report.defaultReplaced).toBeUndefined();
+    const settings = await harness.snapshot(AgentSettings, ctx);
+    expect(settings?.defaultModel).toEqual(GONE);
+    expect(settings?.modelCatalog).toBeUndefined();
+    expect(await modelOf(stale)).toMatchObject({ model: GONE });
+    expect(told).toEqual([]);
+    expect(diag.map((event) => event.kind)).toEqual(["model.retired_blocked"]);
+    await harness.close(ctx);
+  });
+
+  it("records the catalog as checked when nothing is retired, even with no model to move to", async () => {
+    const { harness, diag, sweep, create } = await agent();
+    await harness.commit(async (tx) => {
+      (await tx.doc(AgentSettings)).defaultModel = { provider: "faux", modelId: "missing-too" };
+    }, ctx);
+    await create({ provider: "faux", modelId: "faux-1" });
+    expect(await sweep()).toEqual({ moved: new Map() });
+    expect((await harness.snapshot(AgentSettings, ctx))?.modelCatalog).toBe("c1");
+    expect(diag).toEqual([]);
+    await harness.close(ctx);
+  });
+
+  it("clamps a moved chat's thinking level to what the new model takes", async () => {
+    const { harness, fallback, sweep, create, modelOf } = await agent();
+    // faux-1 doesn't reason, so "high" becomes "off".
+    const stale = await create(GONE, "high");
+    await sweep();
+    expect(await modelOf(stale)).toEqual({ model: fallback, thinkingLevel: "off" });
     await harness.close(ctx);
   });
 
