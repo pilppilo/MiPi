@@ -12,10 +12,12 @@
  *   POST /api/admin/restore/rows    { rows }
  *   POST /api/admin/restore/end     { rows: counts }  → status (reopens the agent if the guard allows)
  *   POST /api/admin/restore-bookmark { bookmark, confirm }
+ *   POST /api/admin/probe/edx-login                  → LoginProbeReport (MIPI-106, temporary; writes nothing)
  */
 import type { ExportCursor, ExportHeader, ExportRow } from "../agent/maintenance.ts";
 import type { DiagQuery } from "../agent/diag.ts";
 import { DIAG_LEVELS, type DiagLevel, MAX_DIAG_EVENTS } from "../protocol.ts";
+import { probeEdxLogin } from "./login-probe.ts";
 
 /** `GET /api/admin/events` answers this many events when no `limit` is given. */
 export const ADMIN_EVENTS_DEFAULT_LIMIT = 100;
@@ -137,6 +139,9 @@ export async function handleAdmin(request: Request, env: Env, path: string): Pro
         }
         return json({ ok: true }, 200);
       }
+      case "POST /api/admin/probe/edx-login":
+        // From the Worker itself, not the agent: the question is what edX answers a Worker's requests.
+        return json(await probeEdxLogin((outbound) => fetch(outbound)), 200);
       default:
         return json({ error: "Not found" }, 404);
     }
