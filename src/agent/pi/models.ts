@@ -654,6 +654,27 @@ export function catalogModels(provider: string): readonly Model<Api>[] {
   return shippedProvider(provider)?.getModels() ?? [];
 }
 
+/** Every built-in provider's catalog model, as `provider/id`, sorted: what a pi-ai upgrade can add to or remove from. */
+export function builtinCatalogIds(): string[] {
+  return Object.keys(BUILTIN_PROVIDERS)
+    .flatMap((provider) => catalogModels(provider).map(({ id }) => `${provider}/${id}`))
+    .sort();
+}
+
+/**
+ * Whether `ref` names a model a built-in provider's catalog doesn't have and the owner didn't add (`isCustom`): gone,
+ * such as a model pi-ai dropped in an upgrade (MIPI-105). A provider that isn't built in, or a model that is only off
+ * (its provider turned off, no key, not on the chosen list), is never retired.
+ */
+export function isRetiredModel(
+  ref: { readonly provider: string; readonly modelId: string },
+  isCustom: (provider: string, id: string) => boolean,
+): boolean {
+  if (!Object.hasOwn(BUILTIN_PROVIDERS, ref.provider)) return false;
+  if (catalogModels(ref.provider).some(({ id }) => id === ref.modelId)) return false;
+  return !isCustom(ref.provider, ref.modelId);
+}
+
 /**
  * The chat APIs a built-in provider streams, in catalog order: exactly the APIs of its catalog models (pi-ai 1.6.1 wires
  * one API for most, two for OpenRouter, four for OpenCode Go). A custom model on it must use one of these, so its

@@ -48,11 +48,15 @@ console.log(
     ? `\n===== Pi Durable changes ${current} → ${target} =====\n\n${changes}\n`
     : `\nNo Pi Durable changelog entries between ${current} and ${target}.\n`,
 );
+console.log(`\n===== Built-in model catalog (pi-ai) against the pin =====\n`);
+run("node", ["scripts/model-catalog.ts"]);
 console.log(`\n===== Pi Durable ledger: recheck each open entry against the changes above =====\n`);
 run("node", ["scripts/ledger-cli.ts"]);
 console.log(`\nNext:
   1. Fix src/agent/pi/ until \`pnpm check\` and \`pnpm test\` pass (test/contract.test.ts names what moved).
-  2. Update docs/pi-durable-ledger.md: close entries this release fixed (and delete their code), add new ones.
-  3. \`pnpm changeset\`: a **Pi Durable** note (naming ledger entries added or closed), and a **Migration** note. If storage or task versions changed,
+  2. If the catalog changed: name removed models in the changeset (chats on them move to the default, ledger L17),
+     then \`node scripts/model-catalog.ts --write\`.
+  3. Update docs/pi-durable-ledger.md: close entries this release fixed (and delete their code), add new ones.
+  4. \`pnpm changeset\`: a **Pi Durable** note (naming ledger entries added or closed), and a **Migration** note. If storage or task versions changed,
      add a "> [!WARNING]" line with **One-way:** so rollbacks past it are refused.
-  4. Merge: it deploys to staging. Use it there for a day, then run the deploy workflow for production.`);
+  5. Merge: it deploys to staging. Use it there for a day, then run the deploy workflow for production.`);

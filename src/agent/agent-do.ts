@@ -49,7 +49,9 @@ import {
 import {
   BUILTIN_PROVIDERS,
   builtinBindingKey,
+  builtinCatalogIds,
   builtinHasBinding,
+  isRetiredModel,
   builtinProviderChoices,
   builtinTarget,
   discoverModels,
@@ -60,6 +62,7 @@ import {
   testProviderConnection,
 } from "./pi/models.ts";
 import { clampThinkingLevel } from "./pi/models.ts";
+import { catalogFingerprint, replaceRetiredModels } from "./retired-models.ts";
 import { compactionDefaults, compactionSettings, conversationCompaction } from "./pi/compaction.ts";
 import type { ModelRef } from "./pi/shared.ts";
 import {
@@ -1677,6 +1680,29 @@ export class MipiAgent extends DurableObject<Env> {
           JSON.stringify({
             message: "Gave conversations their profile's tools",
             conversations: synced,
+          }),
+        );
+      }
+      // Before anything runs: chats on a model an update removed move to the default (MIPI-105).
+      const retired = await replaceRetiredModels({
+        harness,
+        models: this.#models,
+        isRetired: (ref) => isRetiredModel(ref, (provider, id) => providers.isCustom(provider, id)),
+        fallback: composition.fallbackModel,
+        catalog: catalogFingerprint(builtinCatalogIds()),
+        delivery: composition.connectors.delivery,
+        diag: this.#diag,
+        now: Date.now(),
+        context: BACKGROUND_CONTEXT,
+      });
+      if (retired.moved.size > 0 || retired.defaultReplaced !== undefined) {
+        const settings = await harness.snapshot(AgentSettings, BACKGROUND_CONTEXT);
+        this.#modelDefaults = settings ?? {};
+        console.log(
+          JSON.stringify({
+            message: "Moved chats off retired models",
+            moved: Object.fromEntries(retired.moved),
+            ...(retired.to === undefined ? {} : { to: retired.to }),
           }),
         );
       }
