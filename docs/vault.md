@@ -49,6 +49,31 @@ from Bitwarden for that one request, then forgets it. Rotate the value in Bitwar
 Bitwarden can't answer, the request refuses with the reason (for example, the secret is missing or the token was
 revoked) and never falls back to anything else.
 
+## Add a site login
+
+A site login lets a bot use a website you sign in to, without you copying cookies out of a browser. Choose **Add
+secret**, set **Type** to **Site login**, and enter the site (one host name, such as `forum.example.com`), the
+username and the password. The password can also live in Bitwarden: pick it as the **Provider**, as for any bot secret.
+
+When a bot uses the site, MiPi signs in itself through the site's login form, keeps the session in memory, and sends
+it with the bot's requests. If the site signs MiPi out (a 401 or 403, or a redirect to the login page), MiPi signs in
+again once and retries. After a restart it signs in again on first use. Neither the bot nor you ever see the password
+or a session cookie: responses are scrubbed of both. Access, approvals and the audit work as for any bot secret, and
+a saved site login stays a site login.
+
+By default MiPi loads `https://<site>/login`, posts the form back to the same address with the fields `username` and
+`password`, and counts the sign-in as working when the site answers without an error and sets a cookie. Open
+**Advanced** when a site differs:
+
+- **Login page** and **Form address**: where the form is, and where it is posted.
+- **Username field** and **Password field**: the form's field names.
+- **CSRF token from**: a hidden input on the login page, or a cookie, and whether it goes back as a form field or a
+  header.
+- **Session cookie**: the cookie the site sets once you're signed in. Naming it makes the check exact.
+
+Some sites can't be signed in to this way. When the login asks for a CAPTCHA, a second factor (2FA) or a bot check,
+MiPi refuses with that reason instead of trying to get past it. Those sites need the browser route (Vault 9).
+
 ## Use a bot secret
 
 MiPi can attach an API key or token to an HTTPS request within the policy you set. A bot's side chats inherit its grants. The assistant can list the names, categories and hosts of the active secrets granted to its bot.

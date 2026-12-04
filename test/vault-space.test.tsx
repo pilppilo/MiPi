@@ -216,6 +216,50 @@ describe("Vault space", () => {
     ).toBe("custom");
   });
 
+  it("shows a site login as a short card: site, username and password, with the form in Advanced", () => {
+    const login: BotSecretInfo = {
+      ...secret,
+      name: "Forum",
+      category: "site-login",
+      policy: {
+        botAccess: "auto",
+        bots: [1],
+        hosts: ["forum.example.com"],
+        methods: ["GET"],
+        inject: { header: "Cookie", template: "[site login session]" },
+        login: {
+          username: "jerome",
+          page: "https://forum.example.com/login",
+          action: "https://forum.example.com/login",
+          usernameField: "username",
+          passwordField: "password",
+        },
+      },
+    };
+    expect(inferSecretType(login)).toBe("site-login");
+    expect(hasAdvancedPolicy(login)).toBe(false);
+    expect(
+      hasAdvancedPolicy({
+        ...login,
+        policy: { ...login.policy, login: { ...login.policy.login!, sessionCookie: "sid" } },
+      }),
+    ).toBe(true);
+
+    const html = renderToStaticMarkup(<VaultSecretForm {...form} item={login} locked={false} />);
+    expect(html).toContain('<details class="vault-advanced">');
+    expect(html).toContain("GET only · Login https://forum.example.com/login");
+    expect(html).toContain("Username");
+    expect(html).toContain('value="jerome"');
+    expect(html).toContain("Site <span");
+    expect(html).not.toContain('name="header"');
+    expect(html).not.toContain('name="template"');
+    // A saved login stays a login, and a header secret can't become one.
+    expect(html).toContain('<option value="site-login" selected="">Site login</option>');
+    expect(html).not.toContain('value="bearer"');
+    const header = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked={false} />);
+    expect(header).not.toContain('value="site-login"');
+  });
+
   it("starts Advanced open when editing a custom secret with a legacy category", () => {
     const item = {
       ...secret,

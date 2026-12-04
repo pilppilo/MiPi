@@ -79,6 +79,14 @@ import {
   valueRefusal,
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
+import {
+  applySetCookies,
+  type CookieJar,
+  cookieHeader,
+  LoginSessions,
+  signedOut,
+  signIn,
+} from "./vault-login.ts";
 import { fromBase64, parseVaultKey, toBase64, vaultKeyFingerprint } from "../lib/vault-key.ts";
 import { isPersonalCategory, newPersonalKeys } from "../lib/vault-personal.ts";
 import { MIPI_VERSION } from "../version.ts";
@@ -352,6 +360,8 @@ export class Vault implements AgentVault {
   readonly #timeoutMs: number;
   #lock: VaultLock = { state: "locked", reason: "the vault hasn't opened yet" };
   #dataKey: { readonly key: CryptoKey; readonly version: number } | undefined;
+  /** Site logins' sessions (MIPI-106): in memory only, lost on restart. */
+  readonly #sessions = new LoginSessions();
   /** Audit appends, one at a time, so each reads the hash the one before it wrote. */
   #auditTail: Promise<unknown> = Promise.resolve();
 
@@ -1183,13 +1193,108 @@ export class Vault implements AgentVault {
         );
       }
     }
-    if (provider !== undefined && valueRefusal(value) !== undefined) {
-      return refuse(`${provider.label} returned a value MiPi can't scrub safely`);
+    if (provider !== undefined) {
+      const unsafe = valueRefusal(value);
+      // The rule it broke, never the value.
+      if (unsafe !== undefined) {
+        return refuse(`${provider.label} returned a value MiPi can't scrub safely: ${unsafe}`);
+      }
     }
     const pattern = scrubPattern(value);
-    const result = await this.#send(call, method, checked.url, policy, ownHosts, value, (text) =>
-      scrub(text, pattern, row.id),
-    );
+    if (policy.login === undefined) {
+      const result = await this.#send(call, method, checked.url, policy, ownHosts, value, (text) =>
+        scrub(text, pattern, row.id),
+      );
+      // Only a login's session can be signed out; a header secret never gets here.
+      return this.#settle(
+        result.kind === "signed-out" ? { kind: "failed", reason: "signed out" } : result,
+        allowed,
+        audit,
+      );
+    }
+
+    // A site login: the value is the password. Send the session, signing in when there is none or it ended.
+    const { login } = policy;
+    const fingerprint = `${toBase64(new Uint8Array(row.iv))}:${JSON.stringify(login)}`;
+    const forLogin = { ...policy, paths: undefined };
+    const userAgent = `mipi/${MIPI_VERSION}`;
+    let jar: CookieJar = new Map();
+    // The password and every cookie value of the session, as the session stands when the text is cleaned.
+    const clean = (text: string): string => {
+      let cleaned = scrub(text, pattern, row.id);
+      for (const cookie of jar.values()) {
+        if (valueRefusal(cookie) === undefined)
+          cleaned = scrub(cleaned, scrubPattern(cookie), row.id);
+      }
+      return cleaned;
+    };
+    for (let attempt = 0; ; attempt++) {
+      const kept = attempt === 0 ? this.#sessions.get(row.id, fingerprint) : undefined;
+      if (kept === undefined) {
+        let signed: Awaited<ReturnType<typeof signIn>>;
+        // The sign-in gets the same deadline as a request: a site that doesn't answer refuses.
+        const deadline = new AbortController();
+        const timer = setTimeout(() => deadline.abort(new Error("timeout")), this.#timeoutMs);
+        try {
+          signed = await signIn(login, value, {
+            send: (request) => this.#fetch(new Request(request, { signal: deadline.signal })),
+            now: this.#now,
+            userAgent,
+            allowed: (url) => {
+              const checkedUrl = urlRefusal(url.toString(), forLogin, ownHosts);
+              return checkedUrl.kind === "refused" ? checkedUrl.reason : undefined;
+            },
+          });
+        } catch (error) {
+          const said = deadline.signal.aborted
+            ? `no answer within ${Math.round(this.#timeoutMs / 1000)} seconds`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          return refuse(`couldn't sign in to ${info.name}: ${clean(clipText(said, 200))}`);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (signed.kind === "refused") {
+          this.#diag.emit({
+            level: "warn",
+            source: "vault",
+            kind: "vault.login_failed",
+            outcome: "refused",
+            summary: `Signing in for ${info.name} failed`,
+            detail: { secretId: row.id },
+          });
+          return refuse(`couldn't sign in to ${info.name}: ${clean(signed.reason)}`);
+        }
+        jar = signed.cookies;
+        this.#sessions.set(row.id, fingerprint, jar);
+      } else {
+        jar = kept;
+      }
+      const result = await this.#send(call, method, checked.url, policy, ownHosts, value, clean, {
+        login,
+        jar,
+      });
+      if (result.kind !== "signed-out") return this.#settle(result, allowed, audit);
+      this.#sessions.drop(row.id);
+      if (attempt >= 1) {
+        return this.#settle(
+          {
+            kind: "failed",
+            reason: `${info.name}'s site signed MiPi out right after it signed in`,
+          },
+          allowed,
+          audit,
+        );
+      }
+    }
+  }
+
+  async #settle(
+    result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
+    allowed: AuditDecision,
+    audit: (decision: AuditDecision, status: number | null, reason: string | null) => Promise<void>,
+  ): Promise<SecretFetchResult> {
     switch (result.kind) {
       case "response":
         await audit(allowed, result.status, null);
@@ -1255,7 +1360,10 @@ export class Vault implements AgentVault {
     ownHosts: readonly string[],
     value: string,
     clean: (text: string) => string,
-  ): Promise<Extract<SecretFetchResult, { kind: "response" | "failed" }>> {
+    session?: { readonly login: NonNullable<SecretPolicy["login"]>; readonly jar: CookieJar },
+  ): Promise<
+    Extract<SecretFetchResult, { kind: "response" | "failed" }> | { readonly kind: "signed-out" }
+  > {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error("timeout")), this.#timeoutMs);
     const failed = (reason: string) => ({ kind: "failed" as const, reason: clean(reason) });
@@ -1265,10 +1373,15 @@ export class Vault implements AgentVault {
         const headers = new Headers(call.headers ?? {});
         if (!headers.has("User-Agent")) headers.set("User-Agent", `mipi/${MIPI_VERSION}`);
         // A function, so `$&`, `$$` and the like in a value are never read as replacement patterns.
-        headers.set(
-          policy.inject.header,
-          policy.inject.template.replace("{}", () => value),
-        );
+        if (session === undefined) {
+          headers.set(
+            policy.inject.header,
+            policy.inject.template.replace("{}", () => value),
+          );
+        } else {
+          // A login sends its session as it stands now: the site may have renewed a cookie on the hop before.
+          headers.set(policy.inject.header, cookieHeader(session.jar));
+        }
         const response = await this.#fetch(
           new Request(url, {
             method,
@@ -1278,6 +1391,13 @@ export class Vault implements AgentVault {
             ...(call.body === undefined || hop > 0 ? {} : { body: call.body }),
           }),
         );
+        if (session !== undefined) {
+          applySetCookies(session.jar, response.headers.getSetCookie(), this.#now());
+          if (signedOut(response, url, session.login)) {
+            await response.body?.cancel().catch(() => undefined);
+            return { kind: "signed-out" };
+          }
+        }
         const location = response.headers.get("Location");
         const redirect = response.status >= 300 && response.status < 400 && location !== null;
         // Only reads follow a redirect: a change is answered with the redirect itself.

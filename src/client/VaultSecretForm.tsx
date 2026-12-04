@@ -9,13 +9,17 @@ import {
   type BotSecretPatch,
   type ConversationSummary,
   type HttpMethod,
+  type LoginCsrf,
   type NewBotSecret,
   type SecretPolicy,
+  type SiteLogin,
   type VaultProviderInfo,
 } from "../protocol.ts";
 import {
+  defaultLoginPage,
   hasAdvancedPolicy,
   HEADER_NAME,
+  LOGIN_DEFAULTS,
   inferSecretType,
   SECRET_AUTH_TYPES,
   SECRET_AUTH_TYPES_LIST,
@@ -87,6 +91,22 @@ export function VaultSecretForm({
   const [advancedOpen, setAdvancedOpen] = useState(item !== undefined && hasAdvancedPolicy(item));
   const [replace, setReplace] = useState(false);
   const [provider, setProvider] = useState(item?.provider ?? providers[0]?.id ?? "mipi");
+  const login = policy.login;
+  const [username, setUsername] = useState(login?.username ?? "");
+  const [loginPage, setLoginPage] = useState(login?.page ?? "");
+  const [loginAction, setLoginAction] = useState(login?.action ?? "");
+  const [usernameField, setUsernameField] = useState(
+    login?.usernameField ?? LOGIN_DEFAULTS.usernameField,
+  );
+  const [passwordField, setPasswordField] = useState(
+    login?.passwordField ?? LOGIN_DEFAULTS.passwordField,
+  );
+  const [csrfFrom, setCsrfFrom] = useState<"none" | LoginCsrf["from"]>(login?.csrf?.from ?? "none");
+  const [csrfName, setCsrfName] = useState(login?.csrf?.name ?? "");
+  const [csrfTo, setCsrfTo] = useState<LoginCsrf["to"]>(login?.csrf?.to ?? "field");
+  const [csrfAs, setCsrfAs] = useState(login?.csrf?.as ?? "");
+  const [sessionCookie, setSessionCookie] = useState(login?.sessionCookie ?? "");
+  const siteLogin = type === "site-login";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const replacing = item === undefined || (replace && !locked);
@@ -115,7 +135,9 @@ export function VaultSecretForm({
   const pathPrefixes = lines(paths);
   const advancedSummary = [
     methods.length === 1 ? methods[0] + " only" : methods.join(", ") || "No methods",
-    inject.header + ": " + inject.template,
+    siteLogin
+      ? "Login " + (loginPage.trim() || defaultLoginPage(lines(hosts)[0] ?? "<site>"))
+      : inject.header + ": " + inject.template,
     port === "" ? undefined : "Port " + port,
     pathPrefixes.length === 0 ? undefined : "Paths " + pathPrefixes.join(", "),
     expiry === "" ? undefined : "Expires " + expiry.replace("T", " "),
@@ -143,12 +165,12 @@ export function VaultSecretForm({
       return;
     }
     const header = inject.header.trim();
-    if (!HEADER_NAME.test(header)) {
+    if (!siteLogin && !HEADER_NAME.test(header)) {
       if (type !== "api-key") setAdvancedOpen(true);
       setError("Enter a valid header name.");
       return;
     }
-    if (inject.template.split("{}").length !== 2) {
+    if (!siteLogin && inject.template.split("{}").length !== 2) {
       setAdvancedOpen(true);
       setError("Use {} exactly once in the header template.");
       return;
@@ -169,6 +191,36 @@ export function VaultSecretForm({
       setError("Enter a valid expiry.");
       return;
     }
+    let siteLoginPolicy: SiteLogin | undefined;
+    if (siteLogin) {
+      if (allowedHosts.length !== 1) {
+        setError("A site login is for one site: enter one host.");
+        return;
+      }
+      if (username.trim() === "") {
+        setError("Enter the username.");
+        return;
+      }
+      if (csrfFrom !== "none" && (csrfName.trim() === "" || csrfAs.trim() === "")) {
+        setAdvancedOpen(true);
+        setError("Name where the CSRF token comes from and where it goes.");
+        return;
+      }
+      const page = loginPage.trim() || defaultLoginPage(allowedHosts[0]!);
+      siteLoginPolicy = {
+        username: username.trim(),
+        page,
+        action: loginAction.trim() || page,
+        usernameField: usernameField.trim() || LOGIN_DEFAULTS.usernameField,
+        passwordField: passwordField.trim() || LOGIN_DEFAULTS.passwordField,
+        ...(csrfFrom === "none"
+          ? {}
+          : {
+              csrf: { from: csrfFrom, name: csrfName.trim(), to: csrfTo, as: csrfAs.trim() },
+            }),
+        ...(sessionCookie.trim() === "" ? {} : { sessionCookie: sessionCookie.trim() }),
+      };
+    }
     const change = {
       category,
       name: field("name").trim(),
@@ -178,7 +230,10 @@ export function VaultSecretForm({
         bots: form.getAll("bots").map(Number),
         hosts: allowedHosts,
         methods,
-        inject: { header, template: inject.template },
+        inject: siteLogin
+          ? SECRET_AUTH_TYPES["site-login"].inject
+          : { header, template: inject.template },
+        ...(siteLoginPolicy === undefined ? {} : { login: siteLoginPolicy }),
         ...(port === "" ? {} : { port: Number(port) }),
         ...(pathPrefixes.length === 0 ? {} : { paths: pathPrefixes }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
@@ -205,11 +260,12 @@ export function VaultSecretForm({
     >
       <h3>{item === undefined ? "Add bot secret" : `Edit ${item.name}`}</h3>
       <p className="vault-muted">
-        Bot secrets are API keys and tokens attached to HTTPS request headers. Store website logins
-        and cards in Personal.
+        {siteLogin
+          ? "MiPi signs in to the site with this username and password and keeps the session in memory. Bots never see the password or the session."
+          : "Bot secrets are API keys and tokens attached to HTTPS request headers. A site login lets a bot use a website you sign in to. Store your own logins and cards in Personal."}
       </p>
       <fieldset className="vault-fields" disabled={busy}>
-        {item === undefined ? (
+        {item === undefined && !siteLogin ? (
           <label>
             Preset
             <select
@@ -250,9 +306,13 @@ export function VaultSecretForm({
               );
               if (selected === "custom") setAdvancedOpen(true);
               else setInject(SECRET_AUTH_TYPES[selected].inject);
+              if (selected === "site-login") setPreset("generic");
             }}
           >
-            {SECRET_AUTH_TYPES_LIST.map((key) => (
+            {SECRET_AUTH_TYPES_LIST.filter(
+              // A saved secret keeps its kind: a header secret's value isn't a password, and the reverse.
+              (key) => item === undefined || (key === "site-login") === (login !== undefined),
+            ).map((key) => (
               <option key={key} value={key}>
                 {SECRET_AUTH_TYPES[key].label}
               </option>
@@ -273,6 +333,19 @@ export function VaultSecretForm({
           Name
           <input name="name" defaultValue={item?.name} maxLength={80} required />
         </label>
+        {siteLogin ? (
+          <label>
+            Username
+            <input
+              value={username}
+              onChange={(event) => setUsername(event.currentTarget.value)}
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={256}
+              required
+            />
+          </label>
+        ) : null}
         {item === undefined ? null : (
           <label className="vault-check">
             <input
@@ -310,7 +383,7 @@ export function VaultSecretForm({
               </label>
             )}
             <label>
-              {builtIn ? "Secret value" : "Provider reference"}
+              {builtIn ? (siteLogin ? "Password" : "Secret value") : "Provider reference"}
               <input
                 key={provider}
                 name="value"
@@ -325,7 +398,15 @@ export function VaultSecretForm({
           </>
         ) : null}
         <label>
-          Allowed hosts <span className="vault-muted">(comma or line separated)</span>
+          {siteLogin ? (
+            <>
+              Site <span className="vault-muted">(host name, such as forum.example.com)</span>
+            </>
+          ) : (
+            <>
+              Allowed hosts <span className="vault-muted">(comma or line separated)</span>
+            </>
+          )}
           <textarea
             name="hosts"
             rows={2}
@@ -395,30 +476,131 @@ export function VaultSecretForm({
                 </label>
               ))}
             </fieldset>
-            <div className="vault-field-grid">
-              <label>
-                Header
-                <input
-                  name="header"
-                  value={inject.header}
-                  onChange={(event) =>
-                    editRawHeader({ ...inject, header: event.currentTarget.value })
-                  }
-                  required
-                />
-              </label>
-              <label>
-                Header template
-                <input
-                  name="template"
-                  value={inject.template}
-                  onChange={(event) =>
-                    editRawHeader({ ...inject, template: event.currentTarget.value })
-                  }
-                  required
-                />
-              </label>
-            </div>
+            {siteLogin ? (
+              <>
+                <div className="vault-field-grid">
+                  <label>
+                    Login page <span className="vault-muted">(loaded first)</span>
+                    <input
+                      type="url"
+                      value={loginPage}
+                      placeholder={defaultLoginPage(lines(hosts)[0] ?? "site")}
+                      onChange={(event) => setLoginPage(event.currentTarget.value)}
+                    />
+                  </label>
+                  <label>
+                    Form address <span className="vault-muted">(POSTed to)</span>
+                    <input
+                      type="url"
+                      value={loginAction}
+                      placeholder="Same as the login page"
+                      onChange={(event) => setLoginAction(event.currentTarget.value)}
+                    />
+                  </label>
+                </div>
+                <div className="vault-field-grid">
+                  <label>
+                    Username field
+                    <input
+                      value={usernameField}
+                      onChange={(event) => setUsernameField(event.currentTarget.value)}
+                    />
+                  </label>
+                  <label>
+                    Password field
+                    <input
+                      value={passwordField}
+                      onChange={(event) => setPasswordField(event.currentTarget.value)}
+                    />
+                  </label>
+                </div>
+                <div className="vault-field-grid">
+                  <label>
+                    CSRF token from
+                    <select
+                      value={csrfFrom}
+                      onChange={(event) => {
+                        const next = event.currentTarget.value;
+                        setCsrfFrom(next === "cookie" || next === "input" ? next : "none");
+                      }}
+                    >
+                      <option value="none">None</option>
+                      <option value="input">A hidden input on the login page</option>
+                      <option value="cookie">A cookie</option>
+                    </select>
+                  </label>
+                  {csrfFrom === "none" ? null : (
+                    <label>
+                      Its name
+                      <input
+                        value={csrfName}
+                        onChange={(event) => setCsrfName(event.currentTarget.value)}
+                        required
+                      />
+                    </label>
+                  )}
+                </div>
+                {csrfFrom === "none" ? null : (
+                  <div className="vault-field-grid">
+                    <label>
+                      Sent back as
+                      <select
+                        value={csrfTo}
+                        onChange={(event) =>
+                          setCsrfTo(event.currentTarget.value === "header" ? "header" : "field")
+                        }
+                      >
+                        <option value="field">A form field</option>
+                        <option value="header">A header</option>
+                      </select>
+                    </label>
+                    <label>
+                      Named
+                      <input
+                        value={csrfAs}
+                        onChange={(event) => setCsrfAs(event.currentTarget.value)}
+                        required
+                      />
+                    </label>
+                  </div>
+                )}
+                <label>
+                  Session cookie{" "}
+                  <span className="vault-muted">
+                    (optional: the cookie that shows the sign-in worked)
+                  </span>
+                  <input
+                    value={sessionCookie}
+                    onChange={(event) => setSessionCookie(event.currentTarget.value)}
+                  />
+                </label>
+              </>
+            ) : (
+              <div className="vault-field-grid">
+                <label>
+                  Header
+                  <input
+                    name="header"
+                    value={inject.header}
+                    onChange={(event) =>
+                      editRawHeader({ ...inject, header: event.currentTarget.value })
+                    }
+                    required
+                  />
+                </label>
+                <label>
+                  Header template
+                  <input
+                    name="template"
+                    value={inject.template}
+                    onChange={(event) =>
+                      editRawHeader({ ...inject, template: event.currentTarget.value })
+                    }
+                    required
+                  />
+                </label>
+              </div>
+            )}
             <label>
               Path prefixes <span className="vault-muted">(optional, comma or line separated)</span>
               <textarea
