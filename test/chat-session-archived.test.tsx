@@ -21,13 +21,15 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     PiSession,
     | "status"
     | "capabilities"
+    | "marks"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
     | "options"
   > => ({
     status: "connected",
-    capabilities: new Set(["activity", "diagnostics", "usage"]),
+    marks: new Map(),
+    capabilities: new Set(["activity", "bot.marks", "diagnostics", "usage"]),
     conversations,
     activeConversationId: open.id,
     options: {
@@ -66,6 +68,21 @@ it("opens an archived cobot read-only, with Restore off until its bot is back (C
     expect(html).not.toContain("Rename cobot");
     expect(html).not.toContain('class="bot-name">Garden');
   } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers no Look tab on an archived bot or a cobot: their looks can't change (MIPI-39)", () => {
+  vi.stubGlobal("window", { location: { search: "" } });
+  try {
+    for (const id of [20, 21]) {
+      open.id = id;
+      const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
+      expect(html).toContain('id="bot-profile-details"');
+      expect(html).not.toContain('role="tablist"');
+    }
+  } finally {
+    open.id = 21;
     vi.unstubAllGlobals();
   }
 });

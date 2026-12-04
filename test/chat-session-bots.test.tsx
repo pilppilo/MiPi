@@ -13,6 +13,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     PiSession,
     | "status"
     | "capabilities"
+    | "marks"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
@@ -21,6 +22,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "decideApproval"
   > => ({
     status: "connected",
+    marks: new Map(),
     capabilities: new Set(["activity", "approvals", "diagnostics", "usage"]),
     conversations: [
       { id: 1, archivedAt: 5, title: "Old chat" },
@@ -130,7 +132,7 @@ it.each([
     // A purpose bot's details say what it's for (COD-244).
     if (id === 6) {
       expect(html).toMatch(
-        /class="bot-profile-panel"><p class="bot-purpose">Keep the shopping list.<\/p>/,
+        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose">Keep the shopping list.<\/p>/,
       );
     }
   } finally {
@@ -179,10 +181,10 @@ it("marks MiPi with its logo and any other bot with its initial, in an ink that 
 
   const bot = (id: number, name: string | undefined) =>
     renderToStaticMarkup(<BotMark summary={{ id, kind: "bot", name }} activity={undefined} />);
-  expect(bot(6, "groceries")).toMatch(/>G<\/span>$/);
-  expect(bot(6, " Ünder")).toMatch(/>Ü<\/span>$/);
+  expect(bot(6, "groceries")).toMatch(/>G<\/span><\/span>$/);
+  expect(bot(6, " Ünder")).toMatch(/>Ü<\/span><\/span>$/);
   expect(bot(6, "👩‍🍳 Cook")).toContain(">👩‍🍳<");
-  expect(bot(6, undefined)).toMatch(/"><\/span>$/);
+  expect(bot(6, undefined)).toMatch(/"><\/span><\/span>$/);
   // Hue 63 (yellow) takes a dark ink of its own hue; hue 201 (blue) keeps white.
   expect(bot(19, "yolk")).toContain("--bot-ink:hsl(63 90% 18%)");
   expect(bot(13, "sky")).toContain("--bot-ink:#fff");

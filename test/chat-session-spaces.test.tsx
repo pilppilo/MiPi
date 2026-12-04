@@ -12,12 +12,14 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     PiSession,
     | "status"
     | "capabilities"
+    | "marks"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
     | "activity"
   > => ({
     status: "connected",
+    marks: new Map(),
     capabilities: mocked.capabilities,
     conversations: [
       { id: 4, kind: "main", name: "MiPi", latestEntryId: 12 },

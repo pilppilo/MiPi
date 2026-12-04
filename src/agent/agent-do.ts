@@ -193,6 +193,7 @@ import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/chan
 import { botApiSender } from "../doors/telegram/bot-api.ts";
 import { RelayRuntime, type RelayResult } from "../doors/relay/relay.ts";
 import { webRequest } from "../doors/web/index.ts";
+import { readBotMarks, setBotMark, WEB_DOOR_CAPABILITIES } from "../doors/web/marks.ts";
 import { providerTestResult, type ProviderTestOutcome } from "./providers.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -2193,6 +2194,7 @@ export class MipiAgent extends DurableObject<Env> {
       type: "approvals.list",
       approvals: (this.#approvals?.list ?? []).map(approvalSummary),
     });
+    this.#send(server, { type: "bot.marks", marks: await readBotMarks(this.#harness) });
     await this.#watchConversation(server, bound);
   }
 
@@ -2392,6 +2394,25 @@ export class MipiAgent extends DurableObject<Env> {
           this.#alarm.schedule({ ...this.#harness.wake(), active: true }),
         );
         await this.#broadcastSessionSnapshot();
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+        });
+        return;
+      }
+      case "bot.mark": {
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        await this.#harness.commit(
+          (tx) => setBotMark(tx, conversation.id, command.look),
+          BACKGROUND_CONTEXT,
+        );
+        // Every tab, so the owner's other devices redraw the mark at once.
+        this.#broadcast({ type: "bot.marks", marks: await readBotMarks(this.#harness) });
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2889,12 +2910,13 @@ export class MipiAgent extends DurableObject<Env> {
   }
 
   /**
-   * What the agent advertises beyond chat (COD-246): core's capabilities and the active extensions'. Every snapshot
-   * carries the whole set, so a door decides which panels to show from one frame.
+   * What the agent advertises beyond chat (COD-246): core's capabilities, the web door's (MIPI-39) and the active
+   * extensions'. Every snapshot carries the whole set, so a door decides which panels to show from one frame.
    */
   #capabilities(): readonly string[] {
     return capabilityList([
       ...CORE_CAPABILITIES,
+      ...WEB_DOOR_CAPABILITIES,
       ...(this.#composition?.extensions.capabilities ?? []),
     ]);
   }

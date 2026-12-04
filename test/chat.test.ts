@@ -146,12 +146,12 @@ const jsonMessages = (socket: WebSocket) => {
       }
     },
     /**
-     * Session snapshot, the pending approvals, the bound bot's view (MiPi's at first), and typing presence: the bot's
-     * id.
+     * Session snapshot, the pending approvals, the bots' looks, the bound bot's view (MiPi's at first), and typing
+     * presence: the bot's id.
      */
     skipConnectFrames: async (): Promise<number> => {
       let opened: number | undefined;
-      for (let index = 0; index < 4; index++) {
+      for (let index = 0; index < 5; index++) {
         const frame = await next<{ type?: string; conversationId?: number }>();
         if (frame.type === "conversation.view") opened = frame.conversationId;
       }
@@ -1337,7 +1337,7 @@ describe("chat application", () => {
         profile: "default",
       },
     ]);
-    for (let index = 0; index < 2; index++) await reopenedMessages.next();
+    for (let index = 0; index < 3; index++) await reopenedMessages.next();
 
     reopenedSocket.send(command);
     const retried = await reopenedMessages.nextMatching<CreateEvent>(
@@ -1455,6 +1455,114 @@ describe("chat application", () => {
       name: "Shopping",
       purpose: "Keep the shopping list.",
     });
+    againSocket.close(1000, "test complete");
+  });
+
+  it("keeps each bot's look for every tab and across a restart, and refuses one for a cobot or an archived bot (MIPI-39)", async () => {
+    const sessionId = "marks-over-websocket";
+    const main = await configureOfflineModel(sessionId);
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "marks-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    expect(await messages.skipConnectFrames()).toBe(main);
+    type Result = { type: string; requestId?: string; ok?: boolean; error?: { message: string } };
+    type Marks = {
+      type: string;
+      marks?: Array<{ conversationId: number; look: Record<string, unknown> }>;
+    };
+    const run = async (command: Record<string, unknown>): Promise<Result> => {
+      const requestId = crypto.randomUUID();
+      socket.send(JSON.stringify({ ...command, requestId }));
+      return messages.nextMatching<Result>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+    };
+    const created = (await run({
+      type: "bot.create",
+      name: "Groceries",
+      purpose: "Keep the shopping list.",
+      profile: "default",
+    })) as Result & { conversationId: number };
+    const groceries = created.conversationId;
+    const carrot = { shape: "circle", hue: 28, text: { kind: "emoji", text: "🥕" } };
+    const hexagon = { shape: "hexagon", hue: 120, text: { kind: "letters", text: "Mi" } };
+
+    // A second tab hears every change at once, so the owner's other devices redraw the mark.
+    const other = await openSession(sessionSocketUrl(sessionId, "Alice", "marks-client-other"));
+    const otherSocket = other.webSocket!;
+    const otherMessages = jsonMessages(otherSocket);
+    otherSocket.accept();
+    await otherMessages.skipConnectFrames();
+    const heard = otherMessages.nextMatching<Marks>(
+      (message) => message.type === "bot.marks" && message.marks?.length === 1,
+    );
+    expect(await run({ type: "bot.mark", conversationId: groceries, look: carrot })).toMatchObject({
+      ok: true,
+    });
+    expect((await heard).marks).toEqual([{ conversationId: groceries, look: carrot }]);
+    otherSocket.close(1000, "test complete");
+    // MiPi's look can change too, logo and all.
+    expect(await run({ type: "bot.mark", conversationId: main, look: hexagon })).toMatchObject({
+      ok: true,
+    });
+
+    // A cobot and a chat from before bots have no look of their own.
+    const cobot = (await run({ type: "cobot.create", bot: groceries, name: "Deals" })) as Result & {
+      conversationId: number;
+    };
+    expect(
+      await run({ type: "bot.mark", conversationId: cobot.conversationId, look: carrot }),
+    ).toMatchObject({
+      ok: false,
+      error: { message: "Only a bot has a look of its own: a cobot or a chat has none." },
+    });
+    const older = await configureOfflineModel(sessionId, "root");
+    expect(await run({ type: "bot.mark", conversationId: older, look: carrot })).toMatchObject({
+      ok: false,
+    });
+    expect(await run({ type: "bot.mark", conversationId: 9999, look: carrot })).toMatchObject({
+      ok: false,
+      error: { message: "Conversation 9999 does not exist" },
+    });
+
+    // Archived, a bot keeps its look (its read-only view shows it) but can't change it until restored.
+    expect(await run({ type: "bot.archive", conversationId: groceries })).toMatchObject({
+      ok: true,
+    });
+    expect(await run({ type: "bot.mark", conversationId: groceries, look: hexagon })).toMatchObject(
+      {
+        ok: false,
+        error: { message: "This bot is archived. Restore it to talk to it again." },
+      },
+    );
+    expect(await run({ type: "bot.restore", conversationId: groceries })).toMatchObject({
+      ok: true,
+    });
+    socket.close(1000, "test complete");
+
+    // After a restart the looks are still there; null puts a bot back to the default.
+    await evictDurableObject(env.AGENT.getByName(sessionId));
+    const again = await openSession(sessionSocketUrl(sessionId, "Alice", "marks-client-2"));
+    const againSocket = again.webSocket!;
+    const againMessages = jsonMessages(againSocket);
+    againSocket.accept();
+    const kept = await againMessages.nextMatching<Marks>((message) => message.type === "bot.marks");
+    expect(kept.marks).toEqual([
+      { conversationId: main, look: hexagon },
+      { conversationId: groceries, look: carrot },
+    ]);
+    const requestId = crypto.randomUUID();
+    againSocket.send(
+      JSON.stringify({ type: "bot.mark", requestId, conversationId: main, look: null }),
+    );
+    const reset = await againMessages.nextMatching<Marks>(
+      (message) => message.type === "bot.marks",
+    );
+    expect(reset.marks).toEqual([{ conversationId: groceries, look: carrot }]);
+    expect(
+      await againMessages.nextMatching<Result>((message) => message.requestId === requestId),
+    ).toMatchObject({ ok: true });
     againSocket.close(1000, "test complete");
   });
 
@@ -1982,6 +2090,7 @@ describe("chat application", () => {
         capabilities: [
           "activity",
           "approvals",
+          "bot.marks",
           "diagnostics",
           "models.configure",
           "usage",
@@ -1992,6 +2101,8 @@ describe("chat application", () => {
     const main = session.session.conversations[0]!.id;
     // Nothing waits for the owner's approval (COD-173).
     await expect(messages.next()).resolves.toEqual({ type: "approvals.list", approvals: [] });
+    // No bot has a look of its own yet (MIPI-39).
+    await expect(messages.next()).resolves.toEqual({ type: "bot.marks", marks: [] });
 
     await expect(messages.next()).resolves.toMatchObject({
       type: "conversation.view",

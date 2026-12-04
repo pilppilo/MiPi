@@ -340,6 +340,7 @@ textarea {
 /* The logo beside the wordmark: MiPi's own mark, at rest. */
 .mipi-logo {
   display: block;
+  color: #fff;
   inline-size: 1.875rem;
   block-size: 1.875rem;
   border-radius: 0.625rem;
@@ -544,6 +545,10 @@ textarea {
   font-weight: 500;
 }
 
+/*
+ * A bot's mark (MIPI-39): the outer box takes the bot's state (the glow follows the shape, so it is a drop shadow
+ * here), the face its look: a gradient in its hue, cut to its shape by a mask, with its letters, emoji or logo.
+ */
 .bot-mark {
   --bot-hue: 246;
 
@@ -551,27 +556,87 @@ textarea {
   display: block;
   inline-size: 1.875rem;
   block-size: 1.875rem;
-  border-radius: 0.625rem;
+}
+
+.bot-mark-face {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: hidden;
   background: linear-gradient(
     135deg,
     hsl(var(--bot-hue) 82% 60%),
     hsl(calc(var(--bot-hue) + 22) 92% 72%)
   );
-}
-
-/* A bot's initial on its mark (COD-274). */
-.bot-mark:not(:empty) {
-  display: grid;
-  place-items: center;
   color: var(--bot-ink, #fff);
   font-family: var(--font-names);
   font-size: 0.875rem;
   font-weight: 750;
   line-height: 1;
+  mask: var(--mark-shape) center / 100% 100% no-repeat;
 }
 
-.bot-mark--large:not(:empty) {
+.bot-mark-face--squircle {
+  --mark-shape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 0C88 0 100 12 100 50S88 100 50 100 0 88 0 50 12 0 50 0Z'/%3E%3C/svg%3E");
+}
+
+.bot-mark-face--circle {
+  --mark-shape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='50'/%3E%3C/svg%3E");
+}
+
+.bot-mark-face--rounded {
+  --mark-shape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20'/%3E%3C/svg%3E");
+}
+
+.bot-mark-face--hexagon {
+  --mark-shape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M43.07 4Q50 0 56.93 4L86.37 21Q93.3 25 93.3 33L93.3 67Q93.3 75 86.37 79L56.93 96Q50 100 43.07 96L13.63 79Q6.7 75 6.7 67L6.7 33Q6.7 25 13.63 21Z'/%3E%3C/svg%3E");
+}
+
+/* Two letters step down a size; an emoji keeps its own weight and colour. */
+.bot-mark-face--pair {
+  font-size: 0.6875rem;
+  letter-spacing: -0.02em;
+}
+
+.bot-mark-face--emoji {
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.bot-mark--large {
+  inline-size: 3rem;
+  block-size: 3rem;
+}
+
+.bot-mark--large .bot-mark-face {
   font-size: 1.375rem;
+}
+
+.bot-mark--large .bot-mark-face--pair {
+  font-size: 1.0625rem;
+}
+
+.bot-mark--large .bot-mark-face--emoji {
+  font-size: 1.625rem;
+}
+
+/* The Look editor's preview (MIPI-39). */
+.bot-mark--preview {
+  inline-size: 5.5rem;
+  block-size: 5.5rem;
+}
+
+.bot-mark--preview .bot-mark-face {
+  font-size: 2.5rem;
+}
+
+.bot-mark--preview .bot-mark-face--pair {
+  font-size: 1.875rem;
+}
+
+.bot-mark--preview .bot-mark-face--emoji {
+  font-size: 3rem;
 }
 
 /* The logo's "Mi", on MiPi's own mark and beside the wordmark. */
@@ -579,12 +644,6 @@ textarea {
   display: block;
   inline-size: 100%;
   block-size: 100%;
-}
-
-.bot-mark--large {
-  inline-size: 3rem;
-  block-size: 3rem;
-  border-radius: 1.0625rem;
 }
 
 .bot-mark--asleep {
@@ -596,16 +655,16 @@ textarea {
 }
 
 .bot-mark--waiting {
-  box-shadow: 0 0 0 2px hsl(var(--bot-hue) 86% 67% / 45%);
+  filter: drop-shadow(0 0 0.125rem hsl(var(--bot-hue) 86% 62% / 85%));
 }
 
 @keyframes bot-breathe {
   0%,
   100% {
-    box-shadow: 0 0 0 0 hsl(var(--bot-hue) 86% 60% / 40%);
+    filter: drop-shadow(0 0 0 hsl(var(--bot-hue) 86% 60% / 0%));
   }
   50% {
-    box-shadow: 0 0 0 0.5rem hsl(var(--bot-hue) 86% 60% / 0%);
+    filter: drop-shadow(0 0 0.375rem hsl(var(--bot-hue) 86% 60% / 75%));
   }
 }
 
@@ -2240,6 +2299,263 @@ ul.diagnostics {
 
 .bot-profile-links > form {
   flex-basis: 100%;
+}
+
+/* The bot panel's tabs (MIPI-39): Details, as before, and Look. */
+.bot-profile-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 1rem;
+  background: var(--soft);
+}
+
+.bot-profile-tabs [role="tab"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-block-size: 2.25rem;
+  border-radius: 0.75rem;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.bot-profile-tabs [role="tab"][aria-selected="true"] {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow-button);
+}
+
+.bot-profile-tabs .bot-mark {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  filter: none;
+}
+
+.bot-profile-tabs .bot-mark-face {
+  font-size: 0.625rem;
+}
+
+.bot-profile-details:not([hidden]) {
+  display: grid;
+  gap: 0.75rem;
+}
+
+/* The Look editor (MIPI-39): a stage with the mark in its three states, then shape, letters and hue. */
+.look-editor {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.look-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.look-header .section-label {
+  padding: 0;
+}
+
+.look-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.look-shuffle {
+  display: grid;
+  place-items: center;
+  inline-size: 2.25rem;
+  padding: 0;
+}
+
+.look-body {
+  display: grid;
+  grid-template-columns: minmax(10rem, 12rem) minmax(0, 1fr);
+  gap: 1rem;
+}
+
+@media (width < 36rem) {
+  .look-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.look-stage {
+  --bot-hue: 246;
+
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 1.125rem;
+  padding: 1.25rem 0.75rem 1rem;
+  border-radius: 1.125rem;
+  background:
+    radial-gradient(circle at 50% 38%, hsl(var(--bot-hue) 90% 65% / 18%), transparent 70%),
+    var(--soft);
+}
+
+.look-states {
+  display: flex;
+  gap: 0.875rem;
+}
+
+.look-state {
+  display: grid;
+  justify-items: center;
+  gap: 0.3rem;
+  color: var(--muted);
+  font-size: 0.6875rem;
+}
+
+.look-controls {
+  display: grid;
+  align-content: start;
+  gap: 0.875rem;
+}
+
+.look-shapes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+.look-shapes button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.25rem;
+  min-block-size: 4rem;
+  padding: 0.25rem;
+  color: var(--muted);
+  font-size: 0.6875rem;
+}
+
+.look-shapes button[aria-pressed="true"] {
+  background: var(--soft-strong);
+  color: var(--ink);
+}
+
+.look-shapes .bot-mark {
+  inline-size: 1.625rem;
+  block-size: 1.625rem;
+  filter: none;
+}
+
+.look-shapes button[aria-pressed="false"] .bot-mark {
+  opacity: 0.55;
+}
+
+.look-text {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.look-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.look-chips button {
+  min-block-size: 2rem;
+  padding: 0 0.75rem;
+  border-radius: 1rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.look-chips button[aria-pressed="true"] {
+  background: var(--pill);
+  color: var(--pill-ink);
+}
+
+.look-text input {
+  min-block-size: 2.5rem;
+  font-family: var(--font-names);
+  font-weight: 600;
+}
+
+.look-text input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.look-refusal {
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.8125rem;
+}
+
+.look-hue {
+  display: grid;
+  gap: 0.625rem;
+}
+
+.look-hue-slider {
+  --bot-hue: 246;
+
+  inline-size: 100%;
+  block-size: 0.875rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  appearance: none;
+  background: linear-gradient(90deg in hsl longer hue, hsl(0 82% 60%), hsl(359 82% 60%));
+}
+
+.look-hue-slider::-webkit-slider-thumb {
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  appearance: none;
+  background: hsl(var(--bot-hue) 82% 60%);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
+}
+
+.look-hue-slider::-moz-range-thumb {
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: hsl(var(--bot-hue) 82% 60%);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
+}
+
+.look-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.375rem;
+}
+
+.look-swatches button {
+  inline-size: 1.875rem;
+  block-size: 1.875rem;
+  min-block-size: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: linear-gradient(
+    135deg,
+    hsl(var(--bot-hue) 82% 60%),
+    hsl(calc(var(--bot-hue) + 22) 92% 72%)
+  );
+}
+
+.look-swatches button[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 2px var(--card),
+    0 0 0 4px var(--ink);
+}
+
+.look-note {
+  padding: 0;
 }
 
 /* Activity and Settings, together: no box of their own, so each keeps its place in the workspace grid. */

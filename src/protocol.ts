@@ -787,6 +787,121 @@ export const isCapabilityId = (value: string): boolean =>
 export const capabilityList = (ids: Iterable<string>): readonly string[] =>
   [...new Set(ids)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
+// ---- Bot marks (MIPI-39) ----
+
+/**
+ * The web door's look for a bot's mark: how the web draws it, not part of the bot. The web door keeps it (its own
+ * document, `src/doors/web/`), so every device shows the same look; a bot with none keeps the default (its hue from its
+ * id, its first letter, a squircle). Only a main bot or a purpose bot has one; a cobot never shows a mark of its own.
+ */
+export const BOT_MARKS_CAPABILITY = "bot.marks";
+
+export const BOT_MARK_SHAPES = ["squircle", "circle", "rounded", "hexagon"] as const;
+export type BotMarkShape = (typeof BOT_MARK_SHAPES)[number];
+
+/** What a mark carries: the bot's first letter ("Mi" for MiPi), up to two letters of the owner's, one emoji, or nothing. */
+export type BotMarkText =
+  | { readonly kind: "initial" }
+  | { readonly kind: "letters"; readonly text: string }
+  | { readonly kind: "emoji"; readonly text: string }
+  | { readonly kind: "none" };
+
+export interface BotLook {
+  readonly shape: BotMarkShape;
+  /** 0 to 359: saturation, lightness and the ink follow from it, so a mark reads in light and dark. */
+  readonly hue: number;
+  readonly text: BotMarkText;
+}
+
+export interface BotMark {
+  readonly conversationId: number;
+  readonly look: BotLook;
+}
+
+/** The most UTF-16 units a mark's text may be, before it is split into characters. */
+export const MAX_BOT_MARK_TEXT_CHARACTERS = 32;
+
+const markGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** An emoji: a pictograph (ZWJ sequences, skin tones and keycaps stay one character) or a flag. */
+const EMOJI_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+/** A letter, digit, punctuation or symbol, with any marks on it: never a control, a format character or a space. */
+const LETTER_GRAPHEME = /^[\p{L}\p{N}\p{P}\p{S}]\p{M}*$/u;
+
+/**
+ * The text a mark carries, from what the owner typed: one emoji is `emoji`, one or two other characters are
+ * `letters`. A string is why it can't be: empty, too long, invisible or control characters, or emoji mixed with letters.
+ * Both the editor and the agent judge it here, so they never disagree.
+ */
+export function botMarkText(raw: string): BotMarkText | string {
+  if (raw.length > MAX_BOT_MARK_TEXT_CHARACTERS)
+    return "A mark holds at most two letters or one emoji.";
+  const text = raw.trim();
+  if (text.length === 0) return "A mark needs a letter or an emoji.";
+  const characters = [...markGraphemes.segment(text)].map(({ segment }) => segment);
+  const emoji = characters.filter((character) => EMOJI_GRAPHEME.test(character));
+  if (emoji.length > 0) {
+    return characters.length === 1 ? { kind: "emoji", text } : "A mark holds one emoji, alone.";
+  }
+  if (characters.length > 2) return "A mark holds at most two letters.";
+  if (!characters.every((character) => LETTER_GRAPHEME.test(character))) {
+    return "A mark's letters can't be spaces or invisible characters.";
+  }
+  return { kind: "letters", text };
+}
+
+/** A look as the wire or the web door's document carries it; throws `Error` when it isn't one. */
+export function parseBotLook(value: unknown): BotLook {
+  if (!isRecord(value) || !isRecord(value.text)) throw new Error("A mark's look is invalid");
+  const shape = value.shape;
+  if (typeof shape !== "string" || !(BOT_MARK_SHAPES as readonly string[]).includes(shape)) {
+    throw new Error(`A mark's shape is one of ${BOT_MARK_SHAPES.join(", ")}`);
+  }
+  const hue = value.hue;
+  if (typeof hue !== "number" || !Number.isInteger(hue) || hue < 0 || hue > 359) {
+    throw new Error("A mark's hue is a whole number from 0 to 359");
+  }
+  return { shape: shape as BotMarkShape, hue, text: parseBotMarkText(value.text) };
+}
+
+function parseBotMarkText(value: Record<string, unknown>): BotMarkText {
+  // `kind` is checked as a string first: the wire and stored documents are untrusted.
+  switch (value.kind) {
+    case "initial":
+    case "none":
+      return { kind: value.kind };
+    case "letters":
+    case "emoji": {
+      if (typeof value.text !== "string") throw new Error("A mark's text is invalid");
+      const text = botMarkText(value.text);
+      if (typeof text === "string") throw new Error(text);
+      if (text.kind !== value.kind || text.text !== value.text) {
+        throw new Error(`A mark's ${value.kind} don't match its text`);
+      }
+      return text;
+    }
+    default:
+      throw new Error("A mark's text is invalid");
+  }
+}
+
+/** The marks the agent sends: one per bot that has a look, any that this client can't read left out (a newer agent's). */
+function parseBotMarks(value: unknown): readonly BotMark[] {
+  if (!Array.isArray(value)) throw new Error("Bot marks are invalid");
+  return value.flatMap((mark: unknown) => {
+    if (!isRecord(mark)) return [];
+    try {
+      return [
+        {
+          conversationId: requireId(mark.conversationId, "conversationId"),
+          look: parseBotLook(mark.look),
+        },
+      ];
+    } catch {
+      return [];
+    }
+  });
+}
+
 /** One tool call waiting for the owner's approval (COD-173), as the web shows it. */
 export interface ApprovalSummary {
   /** What `approval.decide` names. */
@@ -951,6 +1066,13 @@ export type ClientCommand =
       readonly requestId: string;
     }
   | {
+      /** Sets a bot's look in the web door (MIPI-39), or clears it back to the default with null. */
+      readonly type: "bot.mark";
+      readonly requestId: string;
+      readonly conversationId: number;
+      readonly look: BotLook | null;
+    }
+  | {
       /** The owner's answer to a pending approval (COD-173): the call runs, or the model is told it was denied. */
       readonly type: "approval.decide";
       readonly requestId: string;
@@ -1039,6 +1161,11 @@ export type ServerEvent =
       /** One new diagnostic event, sent only to sockets that subscribed (`diag.subscribe`). */
       readonly type: "diag.event";
       readonly event: DiagEvent;
+    }
+  | {
+      /** Every bot's look in the web door (MIPI-39), with `bot.marks`: on connect, then to every socket on each change. */
+      readonly type: "bot.marks";
+      readonly marks: readonly BotMark[];
     }
   | {
       /** Every tool call waiting for the owner's approval, in every bot (COD-173): on connect, then on each change. */
@@ -1804,6 +1931,7 @@ const commandTypes = new Set<ClientCommandType>([
   "bot.rename",
   "bot.archive",
   "bot.restore",
+  "bot.mark",
   "conversation.fork",
   "prompt.submit",
   "options.list",
@@ -2217,6 +2345,24 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
       };
+    case "bot.mark": {
+      let look: BotLook | null = null;
+      if (value.look !== null) {
+        try {
+          look = parseBotLook(value.look);
+        } catch (error) {
+          throw new InvalidClientCommand(
+            error instanceof Error ? error.message : "look is invalid",
+          );
+        }
+      }
+      return {
+        type: value.type,
+        requestId,
+        conversationId: requireId(value.conversationId, "conversationId"),
+        look,
+      };
+    }
     case "conversation.fork":
       return {
         type: value.type,
@@ -2455,6 +2601,8 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
       };
     case "session.activity":
       return { type: value.type, activity: parseTaskGraph(value.activity) };
+    case "bot.marks":
+      return { type: value.type, marks: parseBotMarks(value.marks) };
     case "conversation.view": {
       const conversationId = requireId(value.conversationId, "conversationId");
       if (
