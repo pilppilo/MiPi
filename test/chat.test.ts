@@ -17,6 +17,7 @@ import {
   Harness,
   type HarnessOptions,
   type InboxState,
+  UsageDoc,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it, vi } from "vitest";
@@ -24,6 +25,8 @@ import { withSpikeToken } from "./spike.ts";
 import { Bots, ConversationMeta } from "../src/agent/conversations.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
+import { Spend } from "../src/agent/spend.ts";
+import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MEMORY_IDLE_MS } from "../src/extensions/builtin/memory/memory-pass.ts";
 import worker from "../src/worker/index.ts";
 import {
@@ -2858,4 +2861,91 @@ describe("chat application", () => {
     ]);
     socket.close(1000, "test complete");
   });
+});
+
+describe("the holds on session snapshots (MIPI-81)", () => {
+  it("sends them on connect, and a snapshot again only when they change", async () => {
+    const sessionId = "holds-broadcast";
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      input === GO_USAGE_URL
+        ? Promise.resolve(new Response("down", { status: 503 }))
+        : fetcher(input, init),
+    );
+    const day = chicagoDay(Date.now());
+    /** Every conversation's cost as `cost`, with today's count started at nothing under a $1 cap. */
+    const seedCost = (cost: number) =>
+      seedSession(sessionId, createHarnessOptions(), async (harness) => {
+        const root = await harness.root(BACKGROUND_CONTEXT);
+        await harness.commit(async (tx) => {
+          (await tx.doc(UsageDoc, root.id)).models["faux/faux-1"] = {
+            input: 1,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
+          };
+          const spend = await tx.doc(Spend);
+          if (spend.lastTotal === undefined) {
+            Object.assign(spend, { day, spent: 0, lastTotal: 0, limit: 1 });
+          }
+        }, BACKGROUND_CONTEXT);
+      });
+    const connect = async () => {
+      const response = await openSession(sessionSocketUrl(sessionId, "Alice", "holds"));
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const snapshot = await messages.nextMatching<ServerEvent>(
+        ({ type }) => type === "session.snapshot",
+      );
+      /** Reads the usage (which measures spend), returning every frame up to its result. */
+      const readUsage = async () => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ type: "usage.read", requestId }));
+        const frames: ServerEvent[] = [];
+        for (;;) {
+          const frame = await messages.next<
+            ServerEvent & { requestId?: string; usage?: { spent: number } }
+          >();
+          if (frame.type === "command.result" && frame.requestId === requestId) {
+            return { frames, spent: frame.usage?.spent };
+          }
+          frames.push(frame);
+        }
+      };
+      return { socket, messages, snapshot, readUsage };
+    };
+    const holdsOf = (event: ServerEvent) =>
+      event.type === "session.snapshot" ? event.session.holds : undefined;
+    try {
+      await seedCost(0.4);
+      let session = await connect();
+      expect(holdsOf(session.snapshot)).toBeUndefined();
+      // Spend grows to $0.40: a spend commit, but under the cap nothing a door shows changes.
+      const measured = await session.readUsage();
+      expect(measured.spent).toBeCloseTo(0.4, 10);
+      // A second read waits out any snapshot the first one's commit could have queued.
+      const settled = await session.readUsage();
+      expect(
+        [...measured.frames, ...settled.frames].filter(({ type }) => type === "session.snapshot"),
+      ).toEqual([]);
+      session.socket.close(1000, "test complete");
+
+      await seedCost(1.5);
+      session = await connect();
+      expect(holdsOf(session.snapshot)).toBeUndefined();
+      // Spend grows to $1.50, over the $1 cap: every socket hears the hold.
+      const { frames, spent } = await session.readUsage();
+      expect(spent).toBeCloseTo(1.5, 10);
+      const held =
+        frames.find((frame) => holdsOf(frame) !== undefined) ??
+        (await session.messages.nextMatching<ServerEvent>((frame) => holdsOf(frame) !== undefined));
+      expect(holdsOf(held)).toEqual({ held: "spend-cap" });
+      session.socket.close(1000, "test complete");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 30_000);
 });

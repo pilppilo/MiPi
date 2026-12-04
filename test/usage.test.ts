@@ -1,19 +1,21 @@
 import type { DiagInput } from "../src/agent/diag.ts";
 /**
- * The usage readout (M9, COD-193): each provider's own figures where MiPi can read them (OpenCode Go first), MiPi's
- * own estimate always, and the same readout on every door (Telegram `/usage` here; the web and admin status use the
- * same `readUsage`).
+ * The usage readout (M9, COD-193; MIPI-81): each provider's own figures where MiPi can read them (OpenCode Go first),
+ * MiPi's own estimate always, all-time usage by model and tool from one scan, and the holds every session snapshot
+ * carries. Telegram's `/usage` only points to the web app's Settings → Usage.
  */
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { Harness, UsageDoc } from "@earendil-works/pi-durable";
+import { Harness, type Tx, UsageDoc } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
 import { composeMipi, createHarnessOptions } from "../src/agent/composition.ts";
 import { Proactive } from "../src/agent/proactive.ts";
+import { ProviderLimits } from "../src/agent/limits.ts";
 import { measureSpend, Spend } from "../src/agent/spend.ts";
-import { readUsage, usageText } from "../src/agent/usage.ts";
+import { readHolds, readUsage, splitModelKey } from "../src/agent/usage.ts";
+import { USAGE_REPLY } from "../src/doors/telegram/channel.ts";
 import type { ReadEnv } from "../src/agent/pi/models.ts";
 import { ProviderUsageCache, USAGE_CACHE_MS, type UsageSource } from "../src/agent/providers.ts";
 import {
@@ -24,7 +26,7 @@ import {
 
 /** The usage readers the composed agent registers (OpenCode Go's, from its optional extension). */
 const usageSources = (readEnv: ReadEnv) => composeMipi().providers.usageSources(readEnv);
-import { parseUsageReadout, type UsageReadout } from "../src/protocol.ts";
+import { parseServerEventEnvelope, parseUsageReadout } from "../src/protocol.ts";
 import { CHAT, clock, inObject, openAgent } from "./reminder-agent.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -363,6 +365,50 @@ describe("the provider cache", () => {
   });
 });
 
+/** pi-ai's `Usage` as `pi.usage` stores it. */
+const stored = (
+  counts: {
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    cacheWrite1h?: number;
+    reasoning?: number;
+    totalTokens?: number;
+  },
+  cost: number,
+) => ({
+  input: counts.input ?? 0,
+  output: counts.output ?? 0,
+  cacheRead: counts.cacheRead ?? 0,
+  cacheWrite: counts.cacheWrite ?? 0,
+  ...(counts.cacheWrite1h === undefined ? {} : { cacheWrite1h: counts.cacheWrite1h }),
+  ...(counts.reasoning === undefined ? {} : { reasoning: counts.reasoning }),
+  totalTokens: counts.totalTokens ?? 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
+});
+
+/** Counts the conversation scans each commit makes, to show the readout reads `pi.usage` once. */
+function countScans(harness: Harness): { scans: number } {
+  const counter = { scans: 0 };
+  const commit = harness.commit.bind(harness);
+  harness.commit = ((work: (tx: Tx) => unknown, context: typeof ctx) =>
+    commit(
+      (tx: Tx) =>
+        work(
+          new Proxy(tx, {
+            get(target, key) {
+              if (key === "scanConversations") counter.scans += 1;
+              const value: unknown = Reflect.get(target, key);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          }),
+        ),
+      context,
+    )) as Harness["commit"];
+  return counter;
+}
+
 describe("the readout", () => {
   const openHarness = () => {
     const faux = fauxProvider();
@@ -382,14 +428,7 @@ describe("the readout", () => {
       await harness.commit((tx) => measureSpend(tx, NOON), ctx);
       await harness.commit(async (tx) => {
         const ledger = await tx.doc(UsageDoc, root.id);
-        ledger.models["faux/faux-1"] = {
-          input: 1,
-          output: 1,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 2,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.123 },
-        };
+        ledger.models["faux/faux-1"] = stored({ input: 1, output: 1, totalTokens: 2 }, 0.123);
         (await tx.doc(Spend)).limit = 1;
         Object.assign(await tx.doc(Proactive), {
           limit: 50,
@@ -407,107 +446,264 @@ describe("the readout", () => {
         cap: 1,
         runs: { used: 3, cap: 50 },
         providers: [{ label: "OpenCode Go", status: "ok" }],
+        models: [{ provider: "faux", modelId: "faux-1", input: 1, output: 1, totalTokens: 2 }],
       });
       expect(readout.spent).toBeCloseTo(0.123, 10);
       expect(readout.held).toBeUndefined();
+      expect(readout.tools).toBeUndefined();
       expect(parseUsageReadout(JSON.parse(JSON.stringify(readout)))).toEqual(readout);
 
-      // The admin status's readout writes nothing and asks no provider: more spend shows only after a measure.
+      // The admin status's readout writes nothing and asks no provider: more spend shows only after a measure. The
+      // all-time breakdown is read as stored, so it already counts it.
       await harness.commit(async (tx) => {
         const ledger = await tx.doc(UsageDoc, root.id);
         ledger.models["faux/faux-1"]!.cost.total += 1;
       }, ctx);
       const before = await harness.snapshot(Spend, ctx);
-      const stored = await readUsage(harness, providers, NOON, { fresh: false });
-      expect(stored.spent).toBeCloseTo(0.123, 10);
-      expect(stored.providers).toEqual(readout.providers);
+      const asStored = await readUsage(harness, providers, NOON, { fresh: false });
+      expect(asStored.spent).toBeCloseTo(0.123, 10);
+      expect(asStored.providers).toEqual(readout.providers);
+      expect(asStored.models[0]!.cost).toBeCloseTo(1.123, 10);
       expect(await harness.snapshot(Spend, ctx)).toEqual(before);
-
-      const text = usageText(readout, "America/Chicago").split("\n");
-      expect(text[0]).toBe(
-        "Today: about $0.12 of the $1.00 daily cap (MiPi's estimate at list prices).",
-      );
-      expect(text[1]).toBe("Scheduled runs: 3 of 50 rounds.");
-      expect(text[2]).toMatch(
-        /^OpenCode Go: rolling 12%, limit reached \(resets .+\); weekly 34% \(resets .+\); monthly 100% \(resets .+\)\.$/,
-      );
     } finally {
       await harness.close(ctx);
     }
   });
 
-  it("stands alone without a provider reader, and says when work is held", () => {
-    const base: UsageReadout = {
-      day: "2026-11-23",
-      spent: 2,
-      runs: { used: 0, cap: 50 },
-      providers: [],
-    };
-    expect(usageText(base, undefined).split("\n")).toEqual([
-      "Today: about $2.00 (MiPi's estimate at list prices; no daily cap).",
-      "Scheduled runs: 0 of 50 rounds.",
-    ]);
-    expect(
-      usageText(
+  it("rolls up every conversation's usage by model and tool in one scan", async () => {
+    const harness = await openHarness();
+    try {
+      const root = await harness.root(ctx);
+      const other = await harness.createConversation({ ownership: { kind: "ownerless" } }, ctx);
+      await harness.commit((tx) => measureSpend(tx, NOON), ctx);
+      await harness.commit(async (tx) => {
+        const first = await tx.doc(UsageDoc, root.id);
+        first.models["faux/faux-1"] = stored(
+          { input: 10, output: 5, cacheRead: 100, cacheWrite: 20, totalTokens: 135 },
+          0.5,
+        );
+        // A model id with slashes of its own keeps them.
+        first.models["openrouter/anthropic/claude-sonnet-4"] = stored(
+          { input: 4, output: 6, cacheWrite: 8, cacheWrite1h: 4, reasoning: 3, totalTokens: 18 },
+          2,
+        );
+        // A key from no provider keeps its whole name as the model.
+        first.models["legacy"] = stored({ input: 1, totalTokens: 1 }, 0.01);
+        first.tools["web_fetch"] = stored({ input: 2, output: 2, totalTokens: 4 }, 0.05);
+        const second = await tx.doc(UsageDoc, other.id);
+        second.models["faux/faux-1"] = stored({ input: 1, output: 1, totalTokens: 2 }, 0.25);
+        // A provider deleted since keeps what it spent.
+        second.models["gone/old-model"] = stored({ input: 3, totalTokens: 3 }, 0.2);
+        // A tool that reported nothing is left out.
+        second.tools["noop"] = stored({}, 0);
+      }, ctx);
+      const scans = countScans(harness);
+      const readout = await readUsage(harness, new ProviderUsageCache([]), NOON);
+      // One pass: the spend measure and the breakdown share it.
+      expect(scans.scans).toBe(1);
+      expect(readout.spent).toBeCloseTo(3.01, 10);
+      expect(readout.models.map(({ provider, modelId }) => `${provider}|${modelId}`)).toEqual([
+        "|legacy",
+        "faux|faux-1",
+        "gone|old-model",
+        "openrouter|anthropic/claude-sonnet-4",
+      ]);
+      expect(readout.models[1]).toEqual({
+        provider: "faux",
+        modelId: "faux-1",
+        input: 11,
+        output: 6,
+        cacheRead: 100,
+        cacheWrite: 20,
+        totalTokens: 137,
+        cost: 0.75,
+      });
+      expect(readout.models[3]).toEqual({
+        provider: "openrouter",
+        modelId: "anthropic/claude-sonnet-4",
+        input: 4,
+        output: 6,
+        cacheRead: 0,
+        cacheWrite: 8,
+        cacheWrite1h: 4,
+        reasoning: 3,
+        totalTokens: 18,
+        cost: 2,
+      });
+      expect(readout.tools).toEqual([
         {
-          ...base,
-          held: "provider-limit",
-          limits: [
-            {
-              provider: "opencode-go",
-              label: "OpenCode Go",
-              resetAt: NOON,
-              text: "Provider limit",
-            },
-          ],
+          tool: "web_fetch",
+          input: 2,
+          output: 2,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 4,
+          cost: 0.05,
         },
-        "America/Chicago",
-      ),
-    ).toMatch(/^OpenCode Go: limit reached, resets .*12:00 CST\.$/m);
-    expect(usageText({ ...base, cap: 1, held: "spend-cap" }, undefined)).toContain(
-      "Over the spend cap: scheduled runs and background work wait until tomorrow.",
-    );
-    expect(
-      usageText(
-        {
-          ...base,
-          held: "paused",
-          providers: [
-            {
-              provider: "opencode-go",
-              label: "OpenCode Go",
-              status: "unavailable",
-              reason: "down",
-            },
-          ],
-        },
-        undefined,
-      ).split("\n"),
-    ).toEqual([
-      "Today: about $2.00 (MiPi's estimate at list prices; no daily cap).",
-      "Scheduled runs: 0 of 50 rounds.",
-      "MiPi is paused (MIPI_PAUSED).",
-      "OpenCode Go: usage unavailable (down).",
-    ]);
+      ]);
+      expect(parseUsageReadout(JSON.parse(JSON.stringify(readout)))).toEqual(readout);
+
+      // The admin status's read scans once too, and measures nothing.
+      scans.scans = 0;
+      await readUsage(harness, new ProviderUsageCache([]), NOON, { fresh: false });
+      expect(scans.scans).toBe(1);
+    } finally {
+      await harness.close(ctx);
+    }
   });
 
-  it("answers /usage on Telegram, and says so when a door has no readout", () =>
+  it("sorts each provider's models by cost, then tokens, then id", async () => {
+    const harness = await openHarness();
+    try {
+      const root = await harness.root(ctx);
+      await harness.commit(async (tx) => {
+        const ledger = await tx.doc(UsageDoc, root.id);
+        ledger.models["p/b"] = stored({ totalTokens: 5 }, 1);
+        ledger.models["p/a"] = stored({ totalTokens: 5 }, 1);
+        ledger.models["p/c"] = stored({ totalTokens: 9 }, 1);
+        ledger.models["p/d"] = stored({ totalTokens: 1 }, 3);
+      }, ctx);
+      const readout = await readUsage(harness, new ProviderUsageCache([]), NOON, {
+        fresh: false,
+      });
+      expect(readout.models.map(({ modelId }) => modelId)).toEqual(["d", "c", "a", "b"]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("splits a model key at its first slash", () => {
+    expect(splitModelKey("opencode-go/kimi-k2")).toEqual({
+      provider: "opencode-go",
+      modelId: "kimi-k2",
+    });
+    expect(splitModelKey("custom/a/b/c")).toEqual({ provider: "custom", modelId: "a/b/c" });
+    expect(splitModelKey("bare")).toEqual({ provider: "", modelId: "bare" });
+  });
+});
+
+describe("the holds a session snapshot carries", () => {
+  const openHarness = () =>
+    Harness.open(new MemoryStorage(), createHarnessOptions(), BACKGROUND_CONTEXT);
+
+  it("are absent when nothing holds MiPi, and read no usage", async () => {
+    const harness = await openHarness();
+    try {
+      const scans = countScans(harness);
+      expect(await harness.commit((tx) => readHolds(tx, NOON), ctx)).toBeUndefined();
+      expect(scans.scans).toBe(0);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("say paused, the spend cap, or a provider's limit, with its line", async () => {
+    const harness = await openHarness();
+    try {
+      await harness.commit(async (tx) => {
+        Object.assign(await tx.doc(Spend), { day: "2026-11-23", spent: 2, limit: 1 });
+      }, ctx);
+      expect(await harness.commit((tx) => readHolds(tx, NOON), ctx)).toEqual({
+        held: "spend-cap",
+      });
+      await harness.commit(async (tx) => {
+        (await tx.doc(Spend)).paused = true;
+      }, ctx);
+      expect(await harness.commit((tx) => readHolds(tx, NOON), ctx)).toEqual({ held: "paused" });
+      await harness.commit(async (tx) => {
+        Object.assign(await tx.doc(Spend), { paused: false, spent: 0 });
+        (await tx.doc(ProviderLimits)).entries["opencode-go"] = { label: "OpenCode Go", at: NOON };
+      }, ctx);
+      const scans = countScans(harness);
+      expect(await harness.commit((tx) => readHolds(tx, NOON), ctx)).toEqual({
+        held: "provider-limit",
+        limits: [
+          {
+            provider: "opencode-go",
+            label: "OpenCode Go",
+            text: "OpenCode Go's usage limit is reached; Settings → Usage shows its windows.",
+          },
+        ],
+      });
+      expect(scans.scans).toBe(0);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+});
+
+describe("the wire", () => {
+  const base = { day: "2026-11-23", spent: 0, runs: { used: 0, cap: 50 }, providers: [] };
+  const row = {
+    provider: "p",
+    modelId: "m",
+    input: 1,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 2,
+    cost: 0.1,
+  };
+
+  it("reads an older agent's readout as an empty breakdown", () => {
+    const readout = parseUsageReadout(base);
+    expect(readout.models).toEqual([]);
+    expect(readout.tools).toBeUndefined();
+  });
+
+  it("refuses a breakdown row that is not counts", () => {
+    expect(parseUsageReadout({ ...base, models: [row] }).models).toEqual([row]);
+    expect(() => parseUsageReadout({ ...base, models: [{ ...row, input: -1 }] })).toThrow(
+      "model usage input",
+    );
+    expect(() => parseUsageReadout({ ...base, models: [{ ...row, cost: "1" }] })).toThrow(
+      "model usage cost",
+    );
+    expect(() => parseUsageReadout({ ...base, models: [{ ...row, modelId: "" }] })).toThrow(
+      "Model usage is invalid",
+    );
+    expect(() => parseUsageReadout({ ...base, models: {} })).toThrow("Usage readout is invalid");
+    expect(() =>
+      parseUsageReadout({ ...base, tools: [{ ...row, tool: "t", reasoning: Infinity }] }),
+    ).toThrow("tool usage reasoning");
+    expect(() => parseUsageReadout({ ...base, held: "tired" })).toThrow("Hold reason is invalid");
+  });
+
+  it("carries a snapshot's holds, and none from an older agent", () => {
+    const snapshot = (session: Record<string, unknown>) =>
+      parseServerEventEnvelope(
+        JSON.stringify({ type: "session.snapshot", session: { conversations: [], ...session } }),
+      );
+    expect(snapshot({})).toMatchObject({ session: { conversations: [] } });
+    expect(JSON.stringify(snapshot({}))).not.toContain("holds");
+    const holds = {
+      held: "provider-limit",
+      limits: [{ provider: "p", label: "P", resetAt: NOON, text: "P's limit." }],
+    };
+    expect(snapshot({ holds })).toMatchObject({ session: { holds } });
+    expect(() => snapshot({ holds: { held: "nap" } })).toThrow("Hold reason is invalid");
+    expect(() => snapshot({ holds: { limits: [{ provider: "p" }] } })).toThrow(
+      "Provider limit is invalid",
+    );
+  });
+});
+
+describe("Telegram's /usage", () => {
+  it("points to Settings → Usage in the web app", () =>
     inObject(async (storage) => {
       clock.now = NOON;
-      const command = (updateId: number) =>
-        ({ kind: "command", updateId, chatId: CHAT, command: "usage", argument: "" }) as const;
-      let agent = await openAgent(storage, [], async () => "Today: about $0.00.");
+      const agent = await openAgent(storage);
       try {
-        await agent.channel.admit(command(1));
+        await agent.channel.admit({
+          kind: "command",
+          updateId: 1,
+          chatId: CHAT,
+          command: "usage",
+          argument: "",
+        });
         await agent.settle();
-        expect(agent.sent.map(({ text }) => text)).toEqual(["Today: about $0.00."]);
-        agent = await agent.restart();
-        // The same agent, without the door's readout this time.
-        await agent.close();
-        agent = await openAgent(storage);
-        await agent.channel.admit(command(2));
-        await agent.settle();
-        expect(agent.sent.map(({ text }) => text)).toEqual(["Usage isn't available here."]);
+        expect(agent.sent.map(({ text }) => text)).toEqual([USAGE_REPLY]);
+        expect(USAGE_REPLY).toBe("Usage is in Settings → Usage in the web app.");
       } finally {
         await agent.close();
       }

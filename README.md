@@ -36,7 +36,7 @@ All three lead to the same assistant, with the same memory and reminders.
 | `/new [name]` | Start a side chat (cobot) under the current bot      |
 | `/model`      | Show or change the model this chat's bot uses        |
 | `/profile`    | Show or change which tools this chat's bot may use   |
-| `/usage`      | Show today's spend and usage                         |
+| `/usage`      | Point to Settings → Usage in the web app             |
 | `/version`    | Show which version of MiPi is running                |
 
 ## Your data and privacy

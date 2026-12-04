@@ -76,8 +76,6 @@ export interface Agent {
 export async function openAgent(
   storage: () => Promise<Storage>,
   responses: readonly FauxResponseStep[] = [],
-  /** The Telegram door's `/usage` readout (M9); unset, as in a door without one. */
-  usage?: () => Promise<string>,
   disableRetry = false,
   planResetAt?: number,
 ): Promise<Agent> {
@@ -158,7 +156,6 @@ export async function openAgent(
     delivery: composition.connectors.delivery,
     armAlarm: async () => {},
     onWakeChange: () => {},
-    ...(usage === undefined ? {} : { usage }),
     report,
     now: () => clock.now,
   });
@@ -221,7 +218,7 @@ export async function openAgent(
     },
     restart: async (next = []) => {
       await agent.close();
-      return openAgent(storage, next, usage, disableRetry, planResetAt);
+      return openAgent(storage, next, disableRetry, planResetAt);
     },
     close: async () => {
       sources.close();

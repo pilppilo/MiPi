@@ -584,7 +584,60 @@ export type ProviderUsage =
       readonly reason: string;
     };
 
-/** The usage readout (M9): MiPi's own spend estimate for today, its caps, and each provider's own figures. */
+/** A provider whose usage limit holds MiPi now, with the line that says so. */
+export interface ProviderLimitNotice {
+  readonly provider: string;
+  readonly label: string;
+  /** Milliseconds since the Unix epoch; absent when the provider gave no reset time. */
+  readonly resetAt?: number;
+  readonly text: string;
+}
+
+/** Why background work is held now: paused (`MIPI_PAUSED`), the spend cap reached, or a provider's usage limit. */
+export type HoldReason = "paused" | "spend-cap" | "provider-limit";
+
+/**
+ * What holds MiPi now, carried on every `session.snapshot` so a door can show it without reading usage (MIPI-81).
+ * Absent when nothing holds it.
+ */
+export interface SessionHolds {
+  readonly held?: HoldReason;
+  readonly limits?: readonly ProviderLimitNotice[];
+}
+
+/** Token and cost counters summed from Pi Durable's `pi.usage`, all time, at pi-ai list prices. */
+export interface UsageCounters {
+  readonly input: number;
+  readonly output: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  /** Part of `cacheWrite` kept for an hour; only when some provider reported the split. */
+  readonly cacheWrite1h?: number;
+  /** Part of `output` spent reasoning; only when some provider reported it. */
+  readonly reasoning?: number;
+  readonly totalTokens: number;
+  /** Dollars, MiPi's estimate. */
+  readonly cost: number;
+}
+
+/**
+ * One model's all-time usage in this lane, every conversation together. `provider` is the provider id as recorded,
+ * kept even when that provider is turned off or deleted; empty when the record named none.
+ */
+export interface ModelUsageRow extends UsageCounters {
+  readonly provider: string;
+  readonly modelId: string;
+}
+
+/** One tool's all-time usage in this lane: what a tool result reported (a side call it made, say). */
+export interface ToolUsageRow extends UsageCounters {
+  readonly tool: string;
+}
+
+/**
+ * The usage readout (M9): MiPi's own spend estimate for today, its caps, each provider's own figures, and all-time
+ * usage by model and tool (MIPI-81).
+ */
 export interface UsageReadout {
   /** The Chicago day the figures count, `YYYY-MM-DD`. */
   readonly day: string;
@@ -592,17 +645,16 @@ export interface UsageReadout {
   readonly spent: number;
   /** `MIPI_DAILY_SPEND_CAP`, dollars; unset: no cap. */
   readonly cap?: number;
-  /** Why background work is held now: paused (`MIPI_PAUSED`) or the spend cap reached. */
-  readonly held?: "paused" | "spend-cap" | "provider-limit";
-  readonly limits?: readonly {
-    readonly provider: string;
-    readonly label: string;
-    readonly resetAt?: number;
-    readonly text: string;
-  }[];
+  /** Why background work is held now. */
+  readonly held?: HoldReason;
+  readonly limits?: readonly ProviderLimitNotice[];
   /** Model rounds scheduled runs took today, of the run cap (`MIPI_DAILY_RUN_CAP`). */
   readonly runs: { readonly used: number; readonly cap: number };
   readonly providers: readonly ProviderUsage[];
+  /** All time, by provider then cost; empty from an older agent. */
+  readonly models: readonly ModelUsageRow[];
+  /** All time, by tool; absent when no tool reported usage (and from an older agent). */
+  readonly tools?: readonly ToolUsageRow[];
 }
 
 /** How bad a diagnostic event is (COD-216). */
@@ -934,16 +986,21 @@ export type CommandResult =
       };
     };
 
+/** The whole session as one frame: the conversation list, what runs, what the agent offers, and what holds it. */
+export interface SessionSnapshot {
+  readonly conversations: readonly ConversationSummary[];
+  readonly activity?: TaskGraph;
+  /** What the agent can do beyond chat (`CORE_CAPABILITIES` and extensions'); absent from an older agent. */
+  readonly capabilities?: readonly string[];
+  /** What holds MiPi now; absent when nothing does, and from an older agent. */
+  readonly holds?: SessionHolds;
+}
+
 export type ServerEvent =
   | { readonly type: "options.updated"; readonly options: ModelOptions }
   | {
       readonly type: "session.snapshot";
-      readonly session: {
-        readonly conversations: readonly ConversationSummary[];
-        readonly activity?: TaskGraph;
-        /** What the agent can do beyond chat (`CORE_CAPABILITIES` and extensions'); absent from an older agent. */
-        readonly capabilities?: readonly string[];
-      };
+      readonly session: SessionSnapshot;
     }
   | {
       readonly type: "conversation.created";
@@ -1625,17 +1682,97 @@ const parseProviderUsage = (value: unknown): ProviderUsage => {
   throw new Error("Provider usage is invalid");
 };
 
+const HOLD_REASONS: ReadonlySet<unknown> = new Set<HoldReason>([
+  "paused",
+  "spend-cap",
+  "provider-limit",
+]);
+
+const parseHoldReason = (value: unknown): HoldReason => {
+  if (!HOLD_REASONS.has(value)) throw new Error("Hold reason is invalid");
+  return value as HoldReason;
+};
+
+const parseProviderLimitNotice = (value: unknown): ProviderLimitNotice => {
+  if (
+    !isRecord(value) ||
+    typeof value.provider !== "string" ||
+    typeof value.label !== "string" ||
+    typeof value.text !== "string"
+  ) {
+    throw new Error("Provider limit is invalid");
+  }
+  return {
+    provider: value.provider,
+    label: value.label,
+    text: value.text,
+    ...(value.resetAt === undefined
+      ? {}
+      : { resetAt: finite(value.resetAt, "provider limit resetAt") }),
+  };
+};
+
+const parseLimitNotices = (value: unknown): readonly ProviderLimitNotice[] => {
+  if (!Array.isArray(value)) throw new Error("Provider limits are invalid");
+  return value.map(parseProviderLimitNotice);
+};
+
+export const parseSessionHolds = (value: unknown): SessionHolds => {
+  if (!isRecord(value)) throw new Error("Session holds are invalid");
+  return {
+    ...(value.held === undefined ? {} : { held: parseHoldReason(value.held) }),
+    ...(value.limits === undefined ? {} : { limits: parseLimitNotices(value.limits) }),
+  };
+};
+
+/** A count: a finite number, 0 or more. */
+const count = (value: unknown, name: string): number => {
+  const number = finite(value, name);
+  if (number < 0) throw new Error(`${name} is invalid`);
+  return number;
+};
+
+const parseUsageCounters = (value: Record<string, unknown>, name: string): UsageCounters => ({
+  input: count(value.input, `${name} input`),
+  output: count(value.output, `${name} output`),
+  cacheRead: count(value.cacheRead, `${name} cacheRead`),
+  cacheWrite: count(value.cacheWrite, `${name} cacheWrite`),
+  ...(value.cacheWrite1h === undefined
+    ? {}
+    : { cacheWrite1h: count(value.cacheWrite1h, `${name} cacheWrite1h`) }),
+  ...(value.reasoning === undefined
+    ? {}
+    : { reasoning: count(value.reasoning, `${name} reasoning`) }),
+  totalTokens: count(value.totalTokens, `${name} totalTokens`),
+  cost: count(value.cost, `${name} cost`),
+});
+
+const nonEmpty = (value: unknown): value is string => typeof value === "string" && value !== "";
+
+const parseModelUsageRow = (value: unknown): ModelUsageRow => {
+  if (!isRecord(value) || typeof value.provider !== "string" || !nonEmpty(value.modelId)) {
+    throw new Error("Model usage is invalid");
+  }
+  return {
+    provider: value.provider,
+    modelId: value.modelId,
+    ...parseUsageCounters(value, "model usage"),
+  };
+};
+
+const parseToolUsageRow = (value: unknown): ToolUsageRow => {
+  if (!isRecord(value) || !nonEmpty(value.tool)) throw new Error("Tool usage is invalid");
+  return { tool: value.tool, ...parseUsageCounters(value, "tool usage") };
+};
+
 export const parseUsageReadout = (value: unknown): UsageReadout => {
   if (
     !isRecord(value) ||
     typeof value.day !== "string" ||
     !isRecord(value.runs) ||
     !Array.isArray(value.providers) ||
-    (value.limits !== undefined && !Array.isArray(value.limits)) ||
-    (value.held !== undefined &&
-      value.held !== "paused" &&
-      value.held !== "spend-cap" &&
-      value.held !== "provider-limit")
+    (value.models !== undefined && !Array.isArray(value.models)) ||
+    (value.tools !== undefined && !Array.isArray(value.tools))
   ) {
     throw new Error("Usage readout is invalid");
   }
@@ -1643,34 +1780,16 @@ export const parseUsageReadout = (value: unknown): UsageReadout => {
     day: value.day,
     spent: finite(value.spent, "usage spent"),
     ...(value.cap === undefined ? {} : { cap: finite(value.cap, "usage cap") }),
-    ...(value.held === undefined ? {} : { held: value.held }),
+    ...(value.held === undefined ? {} : { held: parseHoldReason(value.held) }),
     runs: {
       used: finite(value.runs.used, "usage runs used"),
       cap: finite(value.runs.cap, "usage runs cap"),
     },
     providers: value.providers.map(parseProviderUsage),
-    ...(value.limits === undefined
-      ? {}
-      : {
-          limits: value.limits.map((limit: unknown) => {
-            if (
-              !isRecord(limit) ||
-              typeof limit.provider !== "string" ||
-              typeof limit.label !== "string" ||
-              typeof limit.text !== "string"
-            ) {
-              throw new Error("Provider limit is invalid");
-            }
-            return {
-              provider: limit.provider,
-              label: limit.label,
-              text: limit.text,
-              ...(limit.resetAt === undefined
-                ? {}
-                : { resetAt: finite(limit.resetAt, "provider limit resetAt") }),
-            };
-          }),
-        }),
+    ...(value.limits === undefined ? {} : { limits: parseLimitNotices(value.limits) }),
+    // An older agent sends no breakdown: an empty table, not a failed read.
+    models: value.models === undefined ? [] : value.models.map(parseModelUsageRow),
+    ...(value.tools === undefined ? {} : { tools: value.tools.map(parseToolUsageRow) }),
   };
 };
 
@@ -2317,6 +2436,10 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
           ...(capabilities === undefined
             ? {}
             : { capabilities: capabilityList(capabilities as string[]) }),
+          // An older agent sends none: the door shows no hold, as before.
+          ...(value.session.holds === undefined
+            ? {}
+            : { holds: parseSessionHolds(value.session.holds) }),
         },
       };
     }

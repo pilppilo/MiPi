@@ -126,6 +126,7 @@ export type {
   ToolPark,
   ToolTaskInput,
   Tx,
+  UsageState,
   Wake,
   WakeReason,
   WatchHandle,

@@ -108,11 +108,18 @@ import type {
 import { readVaultRows, resolveBotId, Vault, type VaultStatus } from "./vault.ts";
 import { checkPolicy, READ_METHODS } from "./vault-policy.ts";
 import { parseDailyRunCap, Proactive } from "./proactive.ts";
-import { measureSpend, PAUSED_REPLY, parsePaused, parseSpendCap, Spend } from "./spend.ts";
-import { bindLimitRecorder } from "./limits.ts";
+import {
+  measureSpend,
+  PAUSED_REPLY,
+  parsePaused,
+  parseSpendCap,
+  Spend,
+  SPEND_DOC_KIND,
+} from "./spend.ts";
+import { bindLimitRecorder, PROVIDER_LIMIT_DOC_KIND } from "./limits.ts";
 import { isPausedNow } from "./gates.ts";
 import { AnswerSettlement } from "./answers.ts";
-import { readUsage, usageText } from "./usage.ts";
+import { readHolds, readUsage } from "./usage.ts";
 import { ProviderUsageCache } from "./providers.ts";
 import {
   type ExportCursor,
@@ -162,6 +169,7 @@ import {
   PROVIDER_SETTINGS_CHANGED,
   sameProviderSettings,
   type ServerEvent,
+  type SessionSnapshot,
   type UsageReadout,
 } from "../protocol.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
@@ -475,6 +483,8 @@ export class MipiAgent extends DurableObject<Env> {
   readonly #alarm = new AlarmScheduler(this.ctx.storage, () => this.#wakeSources.wake());
   /** The Telegram door's admissions, replies and outbox; present while the harness is open. */
   #telegram: TelegramChannelRuntime | undefined;
+  /** The holds the last broadcast snapshot carried, as JSON: a spend or limit commit broadcasts only on a change. */
+  #broadcastHolds: string | undefined;
   /** The PiDu relay's admissions and results (M7); present while the harness is open. */
   #relay: RelayRuntime | undefined;
   /** Each provider's own usage figures for the readout (M9), cached in memory only. */
@@ -1632,14 +1642,29 @@ export class MipiAgent extends DurableObject<Env> {
           for (const [conversationId, latestEntryId] of heads) {
             this.#broadcast({ type: "conversation.head", conversationId, latestEntryId });
           }
-          if (
-            this.#connections().length > 0 &&
-            publication.changes.some(
-              (change) =>
-                (change.type === "document" && change.record?.kind === BOT_LIST_CHANGE) ||
-                (change.type === "conversation" && change.value.owner === undefined),
-            )
-          ) {
+          const botsChanged = publication.changes.some(
+            (change) =>
+              (change.type === "document" && change.record?.kind === BOT_LIST_CHANGE) ||
+              (change.type === "conversation" && change.value.owner === undefined),
+          );
+          // Spend and provider limits decide the holds a snapshot carries (MIPI-81). Most spend commits change
+          // nothing a door shows, so these broadcast only when the holds themselves change.
+          const holdsMayChange = publication.changes.some(
+            (change) =>
+              change.type === "document" &&
+              (change.record?.kind === SPEND_DOC_KIND ||
+                change.record?.kind === PROVIDER_LIMIT_DOC_KIND),
+          );
+          if (this.#connections().length > 0 && holdsMayChange && !botsChanged) {
+            this.ctx.waitUntil(
+              this.#broadcastHoldsChange(harness).catch((error) => {
+                if (this.#harness === harness && this.#state.kind === "open") {
+                  reportError("Refreshing the web holds failed", error);
+                }
+              }),
+            );
+          }
+          if (this.#connections().length > 0 && botsChanged) {
             this.ctx.waitUntil(
               Promise.resolve()
                 .then(async () => {
@@ -1699,7 +1724,6 @@ export class MipiAgent extends DurableObject<Env> {
             .schedule(harness.wake())
             .catch(() => this.ctx.abort("Alarm write failed")),
         onSubmitted: (conversationId, text) => this.#nameConversation(conversationId, text),
-        usage: async () => usageText(await this.#readUsage(), this.env.MIPI_TIMEZONE),
         report: reportError,
         diag: this.#diag,
       });
@@ -2795,25 +2819,37 @@ export class MipiAgent extends DurableObject<Env> {
   }
 
   async #sendSessionSnapshot(socket: WebSocket): Promise<void> {
-    this.#send(socket, {
-      type: "session.snapshot",
-      session: {
-        conversations: await this.#sessionSnapshot(),
-        activity: this.#activity.value,
-        capabilities: this.#capabilities(),
-      },
-    });
+    const session = await this.#sessionFrame();
+    // The first socket since this object started (or woke): what it was sent is what sockets hold now.
+    this.#broadcastHolds ??= JSON.stringify(session.holds ?? null);
+    this.#send(socket, { type: "session.snapshot", session });
   }
 
   async #broadcastSessionSnapshot(): Promise<void> {
-    this.#broadcast({
-      type: "session.snapshot",
-      session: {
-        conversations: await this.#sessionSnapshot(),
-        activity: this.#activity.value,
-        capabilities: this.#capabilities(),
-      },
-    });
+    const session = await this.#sessionFrame();
+    this.#broadcastHolds = JSON.stringify(session.holds ?? null);
+    this.#broadcast({ type: "session.snapshot", session });
+  }
+
+  /** After a spend or limit commit: a snapshot for every socket only when what holds MiPi changed. */
+  async #broadcastHoldsChange(harness: Harness): Promise<void> {
+    if (this.#harness !== harness || this.#state.kind !== "open") return;
+    const holds = await harness.commit((tx) => readHolds(tx, Date.now()), BACKGROUND_CONTEXT);
+    if (this.#harness !== harness || this.#state.kind !== "open") return;
+    if (JSON.stringify(holds ?? null) === this.#broadcastHolds) return;
+    await this.#broadcastSessionSnapshot();
+  }
+
+  /** The whole session for a snapshot, holds included: those read no usage and ask no provider. */
+  async #sessionFrame(): Promise<SessionSnapshot> {
+    const conversations = await this.#sessionSnapshot();
+    const holds = await this.#harness.commit((tx) => readHolds(tx, Date.now()), BACKGROUND_CONTEXT);
+    return {
+      conversations,
+      activity: this.#activity.value,
+      capabilities: this.#capabilities(),
+      ...(holds === undefined ? {} : { holds }),
+    };
   }
 
   /**

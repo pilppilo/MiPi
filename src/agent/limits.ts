@@ -118,7 +118,7 @@ export function limitText(
     return `${limit.label} is rate limiting MiPi or temporarily unavailable. Try again in a minute.`;
   const reset = entry?.resetAt;
   return reset === undefined
-    ? `${limit.label}'s usage limit is reached; /usage shows its windows.`
+    ? `${limit.label}'s usage limit is reached; Settings → Usage shows its windows.`
     : `${limit.label}'s usage limit is reached; it resets at ${localTime(reset, zone)}.`;
 }
 

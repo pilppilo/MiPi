@@ -56,7 +56,7 @@ row counts per tier. It never holds a key, a value or a secret's name.
 
 ## Spend cap, pause and usage
 
-MiPi estimates what it spends from each conversation's recorded usage, at pi-ai's list prices, whatever the provider bills. Telegram `/usage`, a line in the web header, and the admin status (`usage`) show today's estimate beside each provider's own figures where MiPi can read them.
+MiPi estimates what it spends from each conversation's recorded usage, at pi-ai's list prices, whatever the provider bills. The web app and the admin status (`usage`) show today's estimate beside each provider's own figures where MiPi can read them, with all-time usage by model and tool for the lane; Telegram `/usage` points to the web app's Settings → Usage.
 
 | Setting                | Where                                              | What it does                                                                                                                                                                                                                                                                             |
 | ---------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
