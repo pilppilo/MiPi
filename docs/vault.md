@@ -38,6 +38,17 @@ locked Vault recovery. Saving or replacing a key requires an open Vault.
 
 Use **Edit → Replace value** to rotate a stored token. The input opens blank. The secret keeps its ID and audit trail. **Delete** removes the secret and keeps its audit on the server.
 
+## Keep a bot secret in Bitwarden
+
+When the lane has a Bitwarden token ([setup](deployment.md#bitwarden-optional)), **Add secret** shows a **Provider**
+choice. Pick **Bitwarden** and enter the secret's UUID as the **Provider reference** (in Bitwarden, the secret's **⋮ →
+Copy secret UUID**). The machine account must be able to read the project that holds it.
+
+MiPi stores only the UUID. Each time a bot uses the secret, after the policy and any approval, MiPi reads the value
+from Bitwarden for that one request, then forgets it. Rotate the value in Bitwarden; nothing changes in MiPi. If
+Bitwarden can't answer, the request refuses with the reason (for example, the secret is missing or the token was
+revoked) and never falls back to anything else.
+
 ## Use a bot secret
 
 MiPi can attach an API key or token to an HTTPS request within the policy you set. A bot's side chats inherit its grants. The assistant can list the names, categories and hosts of the active secrets granted to its bot.

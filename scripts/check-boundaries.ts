@@ -1,8 +1,8 @@
 /**
  * Fails when one extension imports another, when the web session core (`src/client/session/`) imports React,
  * PartySocket or the rest of the client, or when a script a workflow runs without `pnpm install` loads anything
- * outside `scripts/`, or when Worker-side code asks fetch for `redirect: "error"` (`scripts/boundaries.ts`). Part of
- * `pnpm check`.
+ * outside `scripts/`, when Worker-side code asks fetch for `redirect: "error"`, or when core outside the model seam
+ * names an optional extension (`scripts/boundaries.ts`). Part of `pnpm check`.
  *
  *   node scripts/check-boundaries.ts
  */
@@ -10,6 +10,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import {
   boundaryProblems,
+  coreProviderProblems,
   redirectErrorProblems,
   sessionCoreProblems,
   type SourceFile,
@@ -94,3 +95,16 @@ if (redirectProblems.length > 0) {
   process.exit(1);
 }
 console.log(`No Worker code asks fetch for redirect "error" (${workerFiles.length} files).`);
+
+const optional = readdirSync(join("src", "extensions", "optional"), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
+const providerProblems = coreProviderProblems(workerFiles, optional);
+for (const { file, specifier, reason } of providerProblems) {
+  console.error(`${file}: "${specifier}": ${reason}`);
+}
+if (providerProblems.length > 0) {
+  console.error(`${providerProblems.length} core provider problem(s).`);
+  process.exit(1);
+}
+console.log(`Core names no optional extension outside the model seam (${optional.join(", ")}).`);
