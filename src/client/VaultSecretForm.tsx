@@ -136,7 +136,7 @@ export function VaultSecretForm({
   const advancedSummary = [
     methods.length === 1 ? methods[0] + " only" : methods.join(", ") || "No methods",
     siteLogin
-      ? "Login " + (loginPage.trim() || defaultLoginPage(lines(hosts)[0] ?? "<site>"))
+      ? "Login " + (loginPage.trim() || defaultLoginPage(lines(hosts)[0] ?? "<site>", port))
       : inject.header + ": " + inject.template,
     port === "" ? undefined : "Port " + port,
     pathPrefixes.length === 0 ? undefined : "Paths " + pathPrefixes.join(", "),
@@ -206,13 +206,15 @@ export function VaultSecretForm({
         setError("Name where the CSRF token comes from and where it goes.");
         return;
       }
-      const page = loginPage.trim() || defaultLoginPage(allowedHosts[0]!);
+      const page = loginPage.trim() || defaultLoginPage(allowedHosts[0]!, port);
       siteLoginPolicy = {
         username: username.trim(),
         page,
         action: loginAction.trim() || page,
         usernameField: usernameField.trim() || LOGIN_DEFAULTS.usernameField,
         passwordField: passwordField.trim() || LOGIN_DEFAULTS.passwordField,
+        // No editor for fixed fields yet: a saved login keeps the ones it has.
+        ...(login?.fields === undefined ? {} : { fields: login.fields }),
         ...(csrfFrom === "none"
           ? {}
           : {
@@ -484,7 +486,7 @@ export function VaultSecretForm({
                     <input
                       type="url"
                       value={loginPage}
-                      placeholder={defaultLoginPage(lines(hosts)[0] ?? "site")}
+                      placeholder={defaultLoginPage(lines(hosts)[0] ?? "site", port)}
                       onChange={(event) => setLoginPage(event.currentTarget.value)}
                     />
                   </label>

@@ -177,23 +177,33 @@ A bot secret can be a **site login**: its value is a password, and its policy ca
 `src/lib/vault.ts`) that describes the site's login form generically. No site is named in code: no recipes, no APIs.
 
 - **The login:** an optional page to load first (for cookies and a CSRF token), the form's address, the username and
-  password field names, optional fixed fields, an optional CSRF rule (`from` a cookie or a hidden input, `to` a field
-  or a header), and an optional session cookie as the success check. Without one, an answer below 400 that set a
-  cookie counts. Every address is an https URL on the policy's host and port, at any path (`checkLogin` in
-  `vault-policy.ts`); the paths rule still applies to the bot's own requests. A login's `inject` is always
-  `Cookie: {}`, a header the model can never set. Its category is `site-login`: `login` stays personal only.
+  password field names, optional fixed fields, an optional CSRF rule (`from` a cookie or a hidden input on the login
+  page, so it needs one; `to` a field or a header), and an optional session cookie as the success check. A login is
+  for exactly one host, since the session's cookies keep no Domain or Path. Every address is an https URL on that host
+  and port, at any path (`checkLogin` in `vault-policy.ts`); the paths rule still applies to the bot's own requests.
+  Its category is `site-login`: `login` stays personal only.
+- **Stored so older builds refuse it:** a login's `inject` is `Cookie: [site login session]`, with no `{}`. The
+  session goes in `Cookie` as it stands, never through the template, and a build from before site logins reads the
+  policy as invalid instead of sending the password as a cookie. A saved login stays a login and a header secret never
+  becomes one, checked by the vault on every policy write, not only in the form.
 - **Signing in** (`src/agent/vault-login.ts`): only after every policy check and any approval, inside
-  `fetchWithSecret`, like decrypting a header secret's value. Every hop of the login page is checked by the same URL
-  rules; a redirect to another host refuses. A CAPTCHA, bot challenge or second factor on the page or in the answer
-  refuses with that reason and points to Vault 9. A refusal never holds the password or a cookie value.
-- **The session:** cookies in memory only, per secret (`LoginSessions`), lost on restart. The session is kept with a
-  fingerprint of the login settings and the stored ciphertext's IV, so changing either signs in again. `Set-Cookie`
-  on every response updates it, and each hop sends it as it stands. A 401, a 403 or a redirect to the login page drops
-  it: MiPi signs in once more and retries, and refuses if the site signs it out again at once.
-- **Scrubbing:** the response is cleaned of the password and of every cookie value of the session (8 characters or
-  more, as for any secret); `Set-Cookie` is never shown.
+  `fetchWithSecret`, like decrypting a header secret's value, within the request deadline. Every hop of the login page
+  is checked by the same URL rules; a redirect to another host refuses. The form's answer is judged in this order: a
+  CAPTCHA, a bot challenge (`cf-mitigated`, or a 403 "just a moment"), or a one-time-code field refuses and points to
+  Vault 9; a status of 400 or more refuses; a redirect back to the login page refuses. Only then is it a sign-in: the
+  form itself set the named session cookie, live, or with none named, set at least one live cookie. Words about 2FA
+  only explain a failed sign-in. No refusal holds the password or a cookie value.
+- **The session:** cookies in memory only, per secret (`LoginSessions`), lost on restart, and dropped when the secret
+  is edited or deleted. It is kept with a hash of the login settings and the password as resolved for the call (a
+  password rotated in Bitwarden signs in again). `Set-Cookie` on every response updates it, and each hop sends it as it
+  stands. A redirect to the login page, a 401, or a read's 403 ends it: MiPi signs in once more and retries. A change
+  answered 403 is returned as it is and never resent; after a fresh sign-in, a 401 or 403 is the site's answer and is
+  returned as it is, while a second redirect to the login page fails with a clear reason.
+- **Scrubbing:** the response is cleaned of the password and of every cookie value the session has seen, rotated or
+  cleared ones included (the last 256, 8 characters or more as for any secret); `Set-Cookie` is never shown.
 - **Not covered:** sites that need JavaScript, a CAPTCHA or 2FA (the browser route, Vault 9); a login's own POST is
-  part of the one approved or allowed use, not a separate approval.
+  part of the one approved or allowed use, not a separate approval; no editor for fixed fields yet (a saved login
+  keeps its own); the "secret needed" card can't ask for a site login yet.
 
 ## Model provider keys (COD-271)
 

@@ -6,11 +6,18 @@ MIPI-106 (Vault 8): site logins. MiPi signs in to a website with a username and 
 
 **Added**
 
-- **Site login**, a new kind of bot secret (category `site-login`). Its value is the password, which can be stored in MiPi or in Bitwarden. Its policy carries a generic description of the login form: an optional login page, the form's address, the field names, an optional CSRF rule (from a cookie or a hidden input, sent back as a field or a header) and an optional session cookie as the success check. No site is named in code.
-- When a bot uses it, `fetchWithSecret` signs in after every policy check and any approval. It keeps the session's cookies in memory only, updates them from `Set-Cookie`, and sends them as `Cookie`. On a 401, a 403 or a redirect to the login page it signs in once more and retries.
-- A login that asks for a CAPTCHA, a bot challenge or a second factor refuses with that reason and points to the browser route (Vault 9). A wrong password or a missing CSRF token refuses with a clear reason. No refusal holds the password or a cookie value. `vault.login_failed` appears in Diagnostics.
-- Responses are scrubbed of the password and every session cookie value. `Set-Cookie` is never shown.
-- The Vault space has a **Site login** type. The card asks for the site, the username and the password. The form's details sit under Advanced, with defaults: `https://<site>/login`, fields `username` and `password`. A saved site login stays one, and a header secret can't turn into one.
+- **Site login**, a new kind of bot secret (category `site-login`). Its value is the password, which can be stored in MiPi or in Bitwarden. Its policy carries a generic description of the login form: an optional login page, the form's address, the field names, an optional CSRF rule (from a cookie or a hidden input on the login page, sent back as a field or a header) and an optional session cookie as the success check. A login is for exactly one host. No site is named in code.
+- When a bot uses it, `fetchWithSecret` signs in after every policy check and any approval, within the request deadline. It keeps the session's cookies in memory only, updates them from `Set-Cookie`, and sends them as `Cookie`. The session ends when the secret is edited or deleted, or when the login settings or the resolved password change (a password rotated in Bitwarden too).
+- **When the site signs MiPi out:** a redirect to the login page, a 401, or a 403 on a read makes MiPi sign in once more and retry. A change answered 403 is returned as it is and never sent twice. After a fresh sign-in, a 401 or 403 is the site's real answer.
+- **When a sign-in fails:** the form's answer is judged in order, and MiPi refuses with the reason:
+  - a CAPTCHA, a bot challenge (`cf-mitigated`) or a one-time-code field points to the browser route (Vault 9)
+  - a status of 400 or more
+  - a redirect back to the login page
+
+  Only after those is it a sign-in, and only if the form itself set the session cookie (or any live cookie when none is named). A cookie from the login page doesn't count. Words about 2FA only explain a failure, and no refusal holds the password or a cookie value. `vault.login_failed` appears in Diagnostics.
+
+- **Scrubbing:** responses are cleaned of the password and of every cookie value the session has seen, including ones rotated or cleared during the call, longest first. `Set-Cookie` is never shown.
+- **The Vault space** has a **Site login** type. The card asks for the site, the username and the password. The form's details sit under Advanced, with defaults: `https://<site>/login` (at the custom port, if one is set), and fields `username` and `password`. A saved site login stays one, and a header secret can't turn into one. The vault itself enforces this on every policy write, not only the form.
 
 **Fixed**
 

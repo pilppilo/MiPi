@@ -28,7 +28,12 @@ export const BROWSER_ROUTE = "this site needs the browser route (Vault 9)";
 export type CookieJar = Map<string, string>;
 
 export type SignInResult =
-  | { readonly kind: "session"; readonly cookies: CookieJar }
+  | {
+      readonly kind: "session";
+      readonly cookies: CookieJar;
+      /** Every cookie value the sign-in saw, kept or not: the scrubber hides all of them. */
+      readonly seen: ReadonlySet<string>;
+    }
   | { readonly kind: "refused"; readonly reason: string };
 
 /** Sends one request with no redirect followed; the vault's own fetch, within its deadline. */
@@ -48,16 +53,18 @@ const CAPTCHA_SIGNALS = [
   "arkoselabs",
   "funcaptcha",
 ];
-const SECOND_FACTOR_SIGNALS = [
-  "two-factor",
-  "two factor",
-  "2fa",
-  "one-time code",
-  "verification code",
-  'name="otp"',
-  'name="totp"',
-  "authenticator app",
-];
+/**
+ * A form field that asks for a one-time code: certain enough to refuse even when the answer also set a cookie (a
+ * half-signed-in session waiting for the code).
+ */
+const CODE_FIELD =
+  /<input\b[^>]*(?:\bname\s*=\s*["']?(?:otp|totp|mfa_?code|two_?factor_?code|verification_?code)\b|\bautocomplete\s*=\s*["']?one-time-code\b)/i;
+/**
+ * Words that point at a second factor. Too loose to refuse on alone (a dashboard may offer to turn 2FA on): they only
+ * explain a sign-in that failed. `2fa` must be a whole word, never part of a colour or an id.
+ */
+const SECOND_FACTOR_WORDS =
+  /two-factor|two factor|\b2fa\b|one-time code|verification code|authenticator app/i;
 
 /** Applies `Set-Cookie` lines to a jar: a cookie set empty, or expired, is removed. Attributes are otherwise ignored. */
 export function applySetCookies(jar: CookieJar, lines: readonly string[], now: number): void {
@@ -110,19 +117,33 @@ export function inputValue(html: string, name: string): string | undefined {
   return undefined;
 }
 
-/** Why a page or answer can't be signed in through with requests, or undefined. */
-export function personNeeded(text: string, status: number): string | undefined {
+/**
+ * Why a page or answer can't be signed in through with requests, or undefined: a CAPTCHA, a bot challenge (Cloudflare
+ * marks one with `cf-mitigated`, whatever the body says), or a field for a one-time code.
+ */
+export function personNeeded(text: string, status: number, headers: Headers): string | undefined {
   const lower = text.toLowerCase();
   if (CAPTCHA_SIGNALS.some((signal) => lower.includes(signal))) {
     return `the site asks for a CAPTCHA; ${BROWSER_ROUTE}`;
   }
-  if (status === 403 && lower.includes("just a moment")) {
+  if (headers.get("cf-mitigated") !== null || (status === 403 && lower.includes("just a moment"))) {
     return `the site answered with a bot challenge; ${BROWSER_ROUTE}`;
   }
-  if (SECOND_FACTOR_SIGNALS.some((signal) => lower.includes(signal))) {
-    return `the site asks for a second factor (2FA); ${BROWSER_ROUTE}`;
-  }
+  if (CODE_FIELD.test(text)) return `the site asks for a second factor (2FA); ${BROWSER_ROUTE}`;
   return undefined;
+}
+
+/** Whether a failed sign-in's answer talks about a second factor. */
+export const mentionsSecondFactor = (text: string): boolean => SECOND_FACTOR_WORDS.test(text);
+
+/** Every value the `Set-Cookie` lines carry, emptied or expired ones included: what the scrubber must know. */
+export function setCookieValues(lines: readonly string[]): string[] {
+  return lines.flatMap((line) => {
+    const pair = line.split(";", 1)[0] ?? "";
+    const at = pair.indexOf("=");
+    const value = at <= 0 ? "" : pair.slice(at + 1).trim();
+    return value === "" ? [] : [value];
+  });
 }
 
 /** Whether a URL is the login page or the form's address: a redirect there means the session ended. */
@@ -138,13 +159,24 @@ export function isLoginAddress(url: URL, login: SiteLogin): boolean {
   });
 }
 
-/** Whether a response means the session is gone: 401, 403, or a redirect to the login page. */
-export function signedOut(response: Response, url: URL, login: SiteLogin): boolean {
-  if (response.status === 401 || response.status === 403) return true;
+/**
+ * Whether a response means the session is gone. A redirect to the login page always does. A 401 does. A 403 does only
+ * for a read: a change refused with 403 may be a real "forbidden", and resending it would send the change twice.
+ */
+export function signedOut(
+  response: Response,
+  url: URL,
+  login: SiteLogin,
+  method: string,
+): "redirect" | "status" | undefined {
   const location = response.headers.get("Location");
-  if (response.status < 300 || response.status >= 400 || location === null) return false;
-  const next = URL.parse(location, url);
-  return next !== null && isLoginAddress(next, login);
+  if (response.status >= 300 && response.status < 400 && location !== null) {
+    const next = URL.parse(location, url);
+    return next !== null && isLoginAddress(next, login) ? "redirect" : undefined;
+  }
+  if (response.status === 401) return "status";
+  if (response.status === 403 && (method === "GET" || method === "HEAD")) return "status";
+  return undefined;
 }
 
 interface SignInOptions {
@@ -167,6 +199,11 @@ export async function signIn(
   const refuse = (reason: string): SignInResult => ({ kind: "refused", reason });
   const { send, now, userAgent, allowed } = options;
   const jar: CookieJar = new Map();
+  const seen = new Set<string>();
+  const take = (lines: readonly string[]): void => {
+    for (const value of setCookieValues(lines)) seen.add(value);
+    applySetCookies(jar, lines, now());
+  };
   let html = "";
 
   const action = URL.parse(login.action);
@@ -190,7 +227,7 @@ export async function signIn(
           redirect: "manual",
         }),
       );
-      applySetCookies(jar, response.headers.getSetCookie(), now());
+      take(response.headers.getSetCookie());
       const location = response.headers.get("Location");
       if (response.status >= 300 && response.status < 400 && location !== null) {
         await response.body?.cancel().catch(() => undefined);
@@ -205,7 +242,7 @@ export async function signIn(
         continue;
       }
       html = new TextDecoder().decode((await readCapped(response, MAX_LOGIN_BYTES)).bytes);
-      const person = personNeeded(html, response.status);
+      const person = personNeeded(html, response.status, response.headers);
       if (person !== undefined) return refuse(person);
       if (response.status >= 400) {
         return refuse(`the login page answered ${response.status}`);
@@ -244,53 +281,81 @@ export async function signIn(
     new Request(action, { method: "POST", headers, body: form.toString(), redirect: "manual" }),
   );
   const setByForm = response.headers.getSetCookie();
-  applySetCookies(jar, setByForm, now());
+  take(setByForm);
   const answer = new TextDecoder().decode((await readCapped(response, MAX_LOGIN_BYTES)).bytes);
-  if (login.sessionCookie !== undefined && jar.has(login.sessionCookie)) {
-    return { kind: "session", cookies: jar };
-  }
-  const person = personNeeded(answer, response.status);
+  // A person is needed: refuse first, whatever cookies came with it.
+  const person = personNeeded(answer, response.status, response.headers);
   if (person !== undefined) return refuse(person);
-  // No session cookie named: the form answered without an error and set a cookie.
-  if (login.sessionCookie === undefined && response.status < 400 && setByForm.length > 0) {
-    return { kind: "session", cookies: jar };
-  }
-  if (response.status === 400 || response.status === 401 || response.status === 403) {
+  const secondFactor = mentionsSecondFactor(answer)
+    ? ` It mentions a second factor (2FA): ${BROWSER_ROUTE}.`
+    : "";
+  if (response.status >= 400) {
     return refuse(
-      `the site refused the sign-in (status ${response.status}): check the username and password, or the form's field names`,
+      `the site refused the sign-in (status ${response.status}): check the username and password, or the form's field names.${secondFactor}`,
     );
   }
+  if (signedOut(response, action, login, "POST") !== undefined) {
+    return refuse(
+      `the site sent the form back to the login page: the username or password may be wrong.${secondFactor}`,
+    );
+  }
+  // What the form itself set, live: an emptied or expired cookie doesn't count.
+  const setNow: CookieJar = new Map();
+  applySetCookies(setNow, setByForm, now());
+  const signedIn =
+    login.sessionCookie === undefined
+      ? setNow.size > 0 && jar.size > 0
+      : setNow.has(login.sessionCookie);
+  if (signedIn) return { kind: "session", cookies: jar, seen };
   const missing =
     login.sessionCookie === undefined
-      ? "no cookie came back"
-      : `no "${login.sessionCookie}" cookie came back`;
+      ? "the form set no cookie"
+      : `the form didn't set the "${login.sessionCookie}" cookie`;
   return refuse(
-    `${missing} (status ${response.status}): the username or password may be wrong, or the site may need JavaScript (${BROWSER_ROUTE})`,
+    `${missing} (status ${response.status}): the username or password may be wrong, or the site may need JavaScript (${BROWSER_ROUTE}).${secondFactor}`,
   );
+}
+
+/** A session as kept: its cookies now, and every cookie value it has seen, for the scrubber. */
+export interface LoginSession {
+  readonly cookies: CookieJar;
+  readonly seen: Set<string>;
+}
+
+/** At most this many past cookie values are remembered per session for scrubbing; the oldest go first. */
+const MAX_SEEN = 256;
+
+/** Remembers a value for the scrubber, keeping the set bounded. */
+export function remember(seen: Set<string>, values: Iterable<string>): void {
+  for (const value of values) {
+    seen.delete(value);
+    seen.add(value);
+  }
+  for (const oldest of seen) {
+    if (seen.size <= MAX_SEEN) break;
+    seen.delete(oldest);
+  }
 }
 
 /**
  * The sessions, in memory only, per secret. A session is kept with a fingerprint of what it was made from (the login
- * settings and the stored password's ciphertext), so changing either makes the next use sign in again.
+ * settings and the password), so changing either makes the next use sign in again.
  */
 export class LoginSessions {
-  readonly #sessions = new Map<
-    string,
-    { readonly fingerprint: string; readonly cookies: CookieJar }
-  >();
+  readonly #sessions = new Map<string, { readonly fingerprint: string } & LoginSession>();
 
-  get(secretId: string, fingerprint: string): CookieJar | undefined {
+  get(secretId: string, fingerprint: string): LoginSession | undefined {
     const session = this.#sessions.get(secretId);
     if (session === undefined) return undefined;
     if (session.fingerprint !== fingerprint) {
       this.#sessions.delete(secretId);
       return undefined;
     }
-    return session.cookies;
+    return session;
   }
 
-  set(secretId: string, fingerprint: string, cookies: CookieJar): void {
-    this.#sessions.set(secretId, { fingerprint, cookies });
+  set(secretId: string, fingerprint: string, session: LoginSession): void {
+    this.#sessions.set(secretId, { fingerprint, ...session });
   }
 
   drop(secretId: string): void {

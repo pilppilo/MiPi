@@ -81,9 +81,11 @@ import {
 import { scrub, scrubPattern } from "./vault-scrub.ts";
 import {
   applySetCookies,
-  type CookieJar,
   cookieHeader,
+  type LoginSession,
   LoginSessions,
+  remember,
+  setCookieValues,
   signedOut,
   signIn,
 } from "./vault-login.ts";
@@ -752,6 +754,8 @@ export class Vault implements AgentVault {
     if (patch.policy !== undefined) {
       const checked = checkPolicy(patch.policy);
       if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
+      const kindChange = loginKindChange(row, checked.policy);
+      if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
       policy = JSON.stringify(checked.policy);
     } else if (botInfo(row).kind === "bad") {
       return { ok: false, kind: "invalid", reason: "Replace the invalid policy before saving" };
@@ -794,6 +798,7 @@ export class Vault implements AgentVault {
       id,
     ).rowsWritten;
     if (changed === 0) return { ok: false, kind: "missing", reason: "No such bot secret" };
+    this.#sessions.drop(id);
     const item = this.botSecret(id);
     if (item === undefined)
       return { ok: false, kind: "invalid", reason: "The secret metadata is invalid" };
@@ -810,8 +815,9 @@ export class Vault implements AgentVault {
     };
   }
 
-  /** Deletes only bot secrets. Their audit rows stay. */
+  /** Deletes only bot secrets. Their audit rows stay, and a site login's session goes. */
   removeBotSecret(id: string): boolean {
+    this.#sessions.drop(id);
     if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return false;
     return (
       this.#sql.exec(`DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'bot'`, id)
@@ -826,6 +832,11 @@ export class Vault implements AgentVault {
   ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
     const checked = checkPolicy(policy);
     if (!checked.ok) return { ok: false, reason: checked.reason };
+    const row = this.#row(id);
+    if (row?.tier !== "bot") return { ok: false, reason: "no such bot secret" };
+    const kindChange = loginKindChange(row, checked.policy);
+    if (kindChange !== undefined) return { ok: false, reason: kindChange };
+    this.#sessions.drop(id);
     const changed = this.#sql.exec(
       `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
       JSON.stringify(checked.policy),
@@ -835,8 +846,9 @@ export class Vault implements AgentVault {
     return changed > 0 ? { ok: true } : { ok: false, reason: "no such bot secret" };
   }
 
-  /** Deletes a bot secret or a personal item. Its audit rows stay. */
+  /** Deletes a bot secret or a personal item. Its audit rows stay, and a site login's session goes. */
   remove(id: string): boolean {
+    this.#sessions.drop(id);
     return (
       this.#sql.exec(
         `DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier IN ('bot', 'personal')`,
@@ -1215,19 +1227,40 @@ export class Vault implements AgentVault {
 
     // A site login: the value is the password. Send the session, signing in when there is none or it ended.
     const { login } = policy;
-    const fingerprint = `${toBase64(new Uint8Array(row.iv))}:${JSON.stringify(login)}`;
+    // What the session was made from: the login settings and the password as resolved now (a provider's too, so a
+    // password rotated in Bitwarden signs in again). Held in memory only, as a hash.
+    const fingerprint = hex(
+      new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(`${JSON.stringify(login)}\0${value}`),
+        ),
+      ),
+    );
     const forLogin = { ...policy, paths: undefined };
     const userAgent = `mipi/${MIPI_VERSION}`;
-    let jar: CookieJar = new Map();
-    // The password and every cookie value of the session, as the session stands when the text is cleaned.
-    const clean = (text: string): string => {
-      let cleaned = scrub(text, pattern, row.id);
-      for (const cookie of jar.values()) {
-        if (valueRefusal(cookie) === undefined)
-          cleaned = scrub(cleaned, scrubPattern(cookie), row.id);
-      }
-      return cleaned;
-    };
+    let session: LoginSession = { cookies: new Map(), seen: new Set() };
+    // The password, and every cookie value the session has seen: a value the site rotated or cleared during this call
+    // is hidden too, should the site echo it.
+    // Longest first, so a value that starts with another (a rotated session id) is replaced whole.
+    const clean = (text: string): string =>
+      [...new Set([value, ...session.seen, ...session.cookies.values()])]
+        .filter((secret) => secret === value || valueRefusal(secret) === undefined)
+        .sort((a, b) => b.length - a.length)
+        .reduce(
+          (cleaned, secret) =>
+            scrub(cleaned, secret === value ? pattern : scrubPattern(secret), row.id),
+          text,
+        );
+    const loginFailed = (): void =>
+      this.#diag.emit({
+        level: "warn",
+        source: "vault",
+        kind: "vault.login_failed",
+        outcome: "refused",
+        summary: `Signing in for ${info.name} failed`,
+        detail: { secretId: row.id },
+      });
     for (let attempt = 0; ; attempt++) {
       const kept = attempt === 0 ? this.#sessions.get(row.id, fingerprint) : undefined;
       if (kept === undefined) {
@@ -1251,29 +1284,29 @@ export class Vault implements AgentVault {
             : error instanceof Error
               ? error.message
               : String(error);
-          return refuse(`couldn't sign in to ${info.name}: ${clean(clipText(said, 200))}`);
+          loginFailed();
+          // Scrubbed before it is cut, so a value across the cut can't slip through.
+          return refuse(`couldn't sign in to ${info.name}: ${clipText(clean(said), 200)}`);
         } finally {
           clearTimeout(timer);
         }
         if (signed.kind === "refused") {
-          this.#diag.emit({
-            level: "warn",
-            source: "vault",
-            kind: "vault.login_failed",
-            outcome: "refused",
-            summary: `Signing in for ${info.name} failed`,
-            detail: { secretId: row.id },
-          });
+          loginFailed();
           return refuse(`couldn't sign in to ${info.name}: ${clean(signed.reason)}`);
         }
-        jar = signed.cookies;
-        this.#sessions.set(row.id, fingerprint, jar);
+        const seen = new Set(session.seen);
+        remember(seen, signed.seen);
+        session = { cookies: signed.cookies, seen };
+        this.#sessions.set(row.id, fingerprint, session);
       } else {
-        jar = kept;
+        session = kept;
       }
       const result = await this.#send(call, method, checked.url, policy, ownHosts, value, clean, {
         login,
-        jar,
+        session,
+        // A 401 (or a read's 403) on the first try may mean the session ended; after a fresh sign-in it is the
+        // site's answer, and is returned as it is.
+        statusMeansSignedOut: attempt === 0,
       });
       if (result.kind !== "signed-out") return this.#settle(result, allowed, audit);
       this.#sessions.drop(row.id);
@@ -1360,7 +1393,11 @@ export class Vault implements AgentVault {
     ownHosts: readonly string[],
     value: string,
     clean: (text: string) => string,
-    session?: { readonly login: NonNullable<SecretPolicy["login"]>; readonly jar: CookieJar },
+    session?: {
+      readonly login: NonNullable<SecretPolicy["login"]>;
+      readonly session: LoginSession;
+      readonly statusMeansSignedOut: boolean;
+    },
   ): Promise<
     Extract<SecretFetchResult, { kind: "response" | "failed" }> | { readonly kind: "signed-out" }
   > {
@@ -1380,7 +1417,7 @@ export class Vault implements AgentVault {
           );
         } else {
           // A login sends its session as it stands now: the site may have renewed a cookie on the hop before.
-          headers.set(policy.inject.header, cookieHeader(session.jar));
+          headers.set(policy.inject.header, cookieHeader(session.session.cookies));
         }
         const response = await this.#fetch(
           new Request(url, {
@@ -1392,8 +1429,12 @@ export class Vault implements AgentVault {
           }),
         );
         if (session !== undefined) {
-          applySetCookies(session.jar, response.headers.getSetCookie(), this.#now());
-          if (signedOut(response, url, session.login)) {
+          const lines = response.headers.getSetCookie();
+          // Remembered before the jar changes: a rotated or cleared value is still scrubbed.
+          remember(session.session.seen, setCookieValues(lines));
+          applySetCookies(session.session.cookies, lines, this.#now());
+          const out = signedOut(response, url, session.login, method);
+          if (out === "redirect" || (out === "status" && session.statusMeansSignedOut)) {
             await response.body?.cancel().catch(() => undefined);
             return { kind: "signed-out" };
           }
@@ -1568,6 +1609,28 @@ export class Vault implements AgentVault {
       if (page.length < 500) return { ok: true, rows: expected - 1 };
     }
   }
+}
+
+/**
+ * Why a new policy can't replace a row's: a site login stays one, and a header secret never becomes one. A header
+ * secret's value isn't a password, and a password must never go out as a header value.
+ */
+function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
+  let stored: unknown;
+  try {
+    stored = row.policy === null ? undefined : JSON.parse(row.policy);
+  } catch {
+    return undefined;
+  }
+  // `login` is read from stored JSON an older or broken build may have written: checked as data.
+  const wasLogin =
+    typeof stored === "object" &&
+    stored !== null &&
+    "login" in stored &&
+    stored.login !== undefined;
+  if (wasLogin && next.login === undefined) return "a site login can't become a header secret";
+  if (!wasLogin && next.login !== undefined) return "a header secret can't become a site login";
+  return undefined;
 }
 
 function secretMetadataRefusal({ category, name, hint }: BotSecretPatch): string | undefined {

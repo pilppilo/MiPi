@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { BotSecretInfo, ConversationSummary } from "../src/protocol.ts";
 import { makeLaneKey, VaultSpace } from "../src/client/VaultSpace.tsx";
 import { VaultSecretForm } from "../src/client/VaultSecretForm.tsx";
-import { hasAdvancedPolicy, inferSecretType, SECRET_PRESETS } from "../src/client/vault-presets.ts";
+import {
+  defaultLoginPage,
+  hasAdvancedPolicy,
+  inferSecretType,
+  SECRET_PRESETS,
+} from "../src/client/vault-presets.ts";
 import {
   PassphraseForm,
   PersonalRecoveryKey,
@@ -237,6 +242,11 @@ describe("Vault space", () => {
       },
     };
     expect(inferSecretType(login)).toBe("site-login");
+    expect(defaultLoginPage("forum.example.com")).toBe("https://forum.example.com/login");
+    expect(defaultLoginPage("forum.example.com", "8443")).toBe(
+      "https://forum.example.com:8443/login",
+    );
+    expect(defaultLoginPage("forum.example.com", 443)).toBe("https://forum.example.com/login");
     expect(hasAdvancedPolicy(login)).toBe(false);
     expect(
       hasAdvancedPolicy({

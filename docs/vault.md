@@ -52,14 +52,14 @@ revoked) and never falls back to anything else.
 ## Add a site login
 
 A site login lets a bot use a website you sign in to, without you copying cookies out of a browser. Choose **Add
-secret**, set **Type** to **Site login**, and enter the site (one host name, such as `forum.example.com`), the
-username and the password. The password can also live in Bitwarden: pick it as the **Provider**, as for any bot secret.
+secret**, set **Type** to **Site login**, and enter the site (exactly one host name, such as `forum.example.com`),
+the username and the password. The password can also live in Bitwarden: pick it as the **Provider**, as for any bot secret.
 
 When a bot uses the site, MiPi signs in itself through the site's login form, keeps the session in memory, and sends
-it with the bot's requests. If the site signs MiPi out (a 401 or 403, or a redirect to the login page), MiPi signs in
-again once and retries. After a restart it signs in again on first use. Neither the bot nor you ever see the password
-or a session cookie: responses are scrubbed of both. Access, approvals and the audit work as for any bot secret, and
-a saved site login stays a site login.
+it with the bot's requests. If the site signs MiPi out (a redirect to the login page, a 401, or a 403 on a read), MiPi
+signs in again once and retries. A change the site answers with 403 is shown to the bot as it is, and never sent twice. After a restart it signs in again on first use. Neither the bot nor you ever see the password
+or a session cookie: responses are scrubbed of both. Access, approvals and the audit work as for any bot secret. A
+saved site login stays a site login, and editing or deleting it ends its session.
 
 By default MiPi loads `https://<site>/login`, posts the form back to the same address with the fields `username` and
 `password`, and counts the sign-in as working when the site answers without an error and sets a cookie. Open

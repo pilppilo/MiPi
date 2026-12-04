@@ -11,6 +11,7 @@ import {
   applySetCookies,
   type CookieJar,
   inputValue,
+  mentionsSecondFactor,
   personNeeded,
 } from "../src/agent/vault-login.ts";
 import {
@@ -46,7 +47,7 @@ const POLICY = {
   bots: [BOT],
   hosts: [HOST],
   methods: ["GET", "POST"],
-  paths: ["/me", "/posts"],
+  paths: ["/me", "/posts", "/private"],
   login: LOGIN,
 };
 
@@ -70,7 +71,21 @@ type Seen = { method: string; path: string; cookie: string | null; body: string 
  * username, password and token and sets `sid`. `/me` needs `sid` and echoes the session and password back (so the
  * scrubber has something to do). `page` replaces the login page's HTML.
  */
-function forum(options: { page?: string; answer?: string; sessions?: string[] } = {}) {
+function forum(
+  options: {
+    page?: string;
+    answer?: string;
+    sessions?: string[];
+    /** The login page also sets an anonymous `sid`, as many frameworks do. */
+    anonymousSid?: boolean;
+    /** A wrong password is sent back to the login page (302) with a flash cookie, not a 401. */
+    failByRedirect?: boolean;
+    /** `/me` rotates the session and echoes the old id. */
+    rotate?: boolean;
+    /** What `POST /posts` and `GET /private` answer. */
+    forbidden?: boolean;
+  } = {},
+) {
   const seen: Seen[] = [];
   const valid = new Set<string>();
   let issued = 0;
@@ -94,6 +109,7 @@ function forum(options: { page?: string; answer?: string; sessions?: string[] } 
       if (url.pathname === "/login" && request.method === "GET") {
         const headers = new Headers({ "Content-Type": "text/html" });
         headers.append("Set-Cookie", "pre=pre-session-cookie-1; Path=/; HttpOnly");
+        if (options.anonymousSid === true) headers.append("Set-Cookie", "sid=anonymous-visitor-1");
         return new Response(
           options.page ??
             `<form><input type="hidden" name="csrf_token" value="${CSRF}"><input name="user"></form>`,
@@ -108,6 +124,11 @@ function forum(options: { page?: string; answer?: string; sessions?: string[] } 
           form.get("csrf_token") !== CSRF ||
           cookies.get("pre") !== "pre-session-cookie-1"
         ) {
+          if (options.failByRedirect === true) {
+            const headers = new Headers({ Location: `https://${HOST}/login` });
+            headers.append("Set-Cookie", "flash=wrong-password-flash");
+            return new Response(null, { status: 302, headers });
+          }
           return new Response(options.answer ?? "Wrong username or password", { status: 401 });
         }
         const sid = options.sessions?.[issued] ?? `${SESSION}-${issued}`;
@@ -121,8 +142,23 @@ function forum(options: { page?: string; answer?: string; sessions?: string[] } 
       if (sid === undefined || !valid.has(sid)) {
         return new Response(null, { status: 302, headers: { Location: `https://${HOST}/login` } });
       }
+      if (
+        options.forbidden === true &&
+        (url.pathname === "/posts" || url.pathname === "/private")
+      ) {
+        return new Response("Forbidden: not your post", { status: 403 });
+      }
       const headers = new Headers({ "Content-Type": "text/plain" });
       headers.append("Set-Cookie", `seen=1-renewed-value; Path=/`);
+      if (options.rotate === true) {
+        const next = `${sid}-rotated-${issued}`;
+        issued += 1;
+        valid.delete(sid);
+        valid.add(next);
+        headers.append("Set-Cookie", `sid=${next}; Path=/`);
+        headers.append("X-Old-Session", sid);
+        return new Response(`rotated from ${sid} to ${next}`, { headers });
+      }
       return new Response(`hello jerome, session ${sid}, password ${PASSWORD}`, { headers });
     },
   };
@@ -214,6 +250,20 @@ describe("a site login's policy", () => {
     expect(checked({ sessionCookie: "has space" })).toMatchObject({ ok: false });
     expect(checked({ username: "a\nb" })).toMatchObject({ ok: false });
   });
+
+  it("is for exactly one host, and a CSRF rule needs the login page", () => {
+    expect(checked({}, { hosts: [HOST, "cdn.example.com"] })).toMatchObject({
+      ok: false,
+      reason: "login: a site login is for exactly one host",
+    });
+    const { page: _, ...noPage } = LOGIN;
+    expect(checkPolicy({ ...POLICY, login: noPage })).toMatchObject({
+      ok: false,
+      reason: "login: csrf needs a login page to read the token from",
+    });
+    const { csrf: __, ...noCsrf } = noPage;
+    expect(checkPolicy({ ...POLICY, login: noCsrf }).ok).toBe(true);
+  });
 });
 
 describe("the login engine's parts", () => {
@@ -234,11 +284,29 @@ describe("the login engine's parts", () => {
     expect(inputValue(html, "missing")).toBeUndefined();
   });
 
-  it("recognizes a CAPTCHA, a bot challenge and a second factor", () => {
-    expect(personNeeded('<div class="g-recaptcha">', 200)).toMatch(/CAPTCHA.*Vault 9/);
-    expect(personNeeded("<title>Just a moment...</title>", 403)).toMatch(/bot challenge/);
-    expect(personNeeded('<input name="otp">', 200)).toMatch(/second factor/);
-    expect(personNeeded("<form>plain</form>", 200)).toBeUndefined();
+  it("recognizes a CAPTCHA, a bot challenge and a one-time-code field, and nothing looser", () => {
+    const none = new Headers();
+    expect(personNeeded('<div class="g-recaptcha">', 200, none)).toMatch(/CAPTCHA.*Vault 9/);
+    expect(personNeeded("<title>Just a moment...</title>", 403, none)).toMatch(/bot challenge/);
+    // Cloudflare's header alone says it, whatever the body.
+    expect(personNeeded("<p>ok</p>", 200, new Headers({ "cf-mitigated": "challenge" }))).toMatch(
+      /bot challenge/,
+    );
+    expect(personNeeded('<input name="otp">', 200, none)).toMatch(/second factor/);
+    expect(personNeeded('<input autocomplete="one-time-code" name="c">', 200, none)).toMatch(
+      /second factor/,
+    );
+    // "2fa" inside a colour or an id, and a page that only offers 2FA, aren't a prompt.
+    expect(
+      personNeeded(
+        '<style>a{color:#2fa4e7}</style><a id="x2fa9">Turn on two-factor</a>',
+        200,
+        none,
+      ),
+    ).toBeUndefined();
+    expect(personNeeded("<form>plain</form>", 200, none)).toBeUndefined();
+    expect(mentionsSecondFactor("color:#2fa4e7")).toBe(false);
+    expect(mentionsSecondFactor("Enter your 2FA code")).toBe(true);
   });
 });
 
@@ -302,6 +370,144 @@ describe("fetchWithSecret with a site login", () => {
     });
   });
 
+  it("scrubs a session value the site rotated during the call", async () => {
+    await withSql("login-rotated", async (sql) => {
+      const { vault, id } = await seeded(sql, forum({ rotate: true }));
+      const result = await vault.fetchWithSecret(get(id), caller());
+      expect(result).toMatchObject({ kind: "response", status: 200 });
+      if (result.kind !== "response") return;
+      expect(result.body).toBe(`rotated from [REDACTED:${id}] to [REDACTED:${id}]`);
+      expect(JSON.stringify(result)).not.toContain(SESSION);
+    });
+  });
+
+  it("doesn't take a cookie from the login page, a failed answer, or a redirect back to the form as a sign-in", async () => {
+    await withSql("login-false-success", async (sql) => {
+      // The page set an anonymous `sid`; the form refused: still not signed in.
+      const anonymous = await seeded(sql, forum({ anonymousSid: true }));
+      await anonymous.vault.updateBotSecret(anonymous.id, { value: "not-the-password" });
+      expect(await anonymous.vault.fetchWithSecret(get(anonymous.id), caller())).toMatchObject({
+        kind: "refused",
+        reason: expect.stringMatching(/status 401/),
+      });
+      // The form succeeds, and sets `sid` itself: signed in.
+      const real = await seeded(sql, forum({ anonymousSid: true }));
+      expect(await real.vault.fetchWithSecret(get(real.id), caller())).toMatchObject({
+        kind: "response",
+        status: 200,
+      });
+
+      // No session cookie named: a 302 back to the login page with a flash cookie is a failure.
+      const { sessionCookie: _, ...withoutCookie } = LOGIN;
+      const bounced = await seeded(sql, forum({ failByRedirect: true }), { login: withoutCookie });
+      await bounced.vault.updateBotSecret(bounced.id, { value: "not-the-password" });
+      expect(await bounced.vault.fetchWithSecret(get(bounced.id), caller())).toEqual({
+        kind: "refused",
+        reason:
+          "couldn't sign in to Forum: the site sent the form back to the login page: the username or password may be wrong.",
+      });
+    });
+  });
+
+  it("returns a change's 403 as it is and never sends it twice; a read's 403 signs in once more", async () => {
+    await withSql("login-forbidden", async (sql) => {
+      const site = forum({ forbidden: true });
+      const { vault, id } = await seeded(sql, site);
+      const post: SecretCall = {
+        secretId: id,
+        intent: "change",
+        method: "POST",
+        url: `https://${HOST}/posts`,
+        body: "hi",
+      };
+      const changed = await vault.fetchWithSecret(post, caller("secret_request"), {
+        approved: true,
+      });
+      expect(changed).toMatchObject({ kind: "response", status: 403 });
+      expect(site.seen.filter(({ path }) => path === "/posts")).toHaveLength(1);
+      expect(site.logins()).toBe(1);
+
+      const read = await vault.fetchWithSecret(get(id, "/private"), caller());
+      expect(read).toMatchObject({ kind: "response", status: 403 });
+      expect(site.seen.filter(({ path }) => path === "/private")).toHaveLength(2);
+      expect(site.logins()).toBe(2);
+    });
+  });
+
+  it("ends a site login's session when it is edited, and keeps its kind", async () => {
+    await withSql("login-edit", async (sql) => {
+      const site = forum();
+      const { vault, id } = await seeded(sql, site);
+      await vault.fetchWithSecret(get(id), caller());
+      const stored = vault.botSecret(id)!;
+      expect(vault.updatePolicy(id, stored.policy)).toEqual({ ok: true });
+      await vault.fetchWithSecret(get(id), caller());
+      expect(site.logins()).toBe(2);
+
+      const { login: _, ...asHeader } = stored.policy;
+      expect(
+        vault.updatePolicy(id, {
+          ...asHeader,
+          inject: { header: "Authorization", template: "{}" },
+        }),
+      ).toEqual({ ok: false, reason: "a site login can't become a header secret" });
+
+      const header = await vault.saveBotSecret({
+        category: "token",
+        name: "Token",
+        value: "header-token-value",
+        policy: {
+          botAccess: "auto",
+          bots: [BOT],
+          hosts: [HOST],
+          methods: ["GET"],
+          inject: { header: "Authorization", template: "Bearer {}" },
+        },
+      });
+      if (!header.ok) throw new Error(header.reason);
+      expect(await vault.updateBotSecret(header.id, { policy: POLICY })).toMatchObject({
+        ok: false,
+        reason: "a header secret can't become a site login",
+      });
+    });
+  });
+
+  it("signs in again when the password a provider resolves changes", async () => {
+    await withSql("login-provider-rotate", async (sql) => {
+      const site = forum();
+      let password = PASSWORD;
+      const store: VaultProvider = {
+        provider: "store",
+        label: "Store",
+        resolve: async () => password,
+      };
+      const vault = new Vault(sql, {
+        fetch: site.fetch,
+        providers: createVaultProviders([
+          {
+            owner: "store",
+            registration: { provider: "store", label: "Store", create: () => store },
+          },
+        ]),
+      });
+      await vault.open({ current: KEY, previous: undefined });
+      const saved = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Forum",
+        policy: POLICY,
+        value: "ref-uuid",
+        provider: "store",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      await vault.fetchWithSecret(get(saved.id), caller());
+      await vault.fetchWithSecret(get(saved.id), caller());
+      expect(site.logins()).toBe(1);
+      password = "rotated-in-the-store";
+      await vault.fetchWithSecret(get(saved.id), caller());
+      expect(site.logins()).toBe(2);
+    });
+  });
+
   it("signs in again after the password changes", async () => {
     await withSql("login-rotate", async (sql) => {
       const site = forum();
@@ -323,7 +529,7 @@ describe("fetchWithSecret with a site login", () => {
       expect(await vault.fetchWithSecret(get(id), caller())).toEqual({
         kind: "refused",
         reason:
-          "couldn't sign in to Forum: the site refused the sign-in (status 401): check the username and password, or the form's field names",
+          "couldn't sign in to Forum: the site refused the sign-in (status 401): check the username and password, or the form's field names.",
       });
       expect(diag.some((event) => event.kind === "vault.login_failed")).toBe(true);
       expect(JSON.stringify(diag)).not.toContain("not-the-password");

@@ -27,8 +27,9 @@ export const SECRET_AUTH_TYPES = {
 /** A site login's form fields when the owner leaves them blank. */
 export const LOGIN_DEFAULTS = { usernameField: "username", passwordField: "password" } as const;
 
-/** The login page MiPi loads first when none is given: `/login` on the site. */
-export const defaultLoginPage = (host: string): string => `https://${host}/login`;
+/** The login page MiPi loads first when none is given: `/login` on the site, at its port when not 443. */
+export const defaultLoginPage = (host: string, port?: number | string): string =>
+  `https://${host}${port === undefined || port === "" || Number(port) === 443 ? "" : `:${port}`}/login`;
 
 type SecretPreset =
   | { readonly id: "generic"; readonly label: string }
@@ -87,7 +88,7 @@ export function hasAdvancedPolicy(item: BotSecretInfo): boolean {
       item.hint !== undefined ||
       methods.length !== 1 ||
       methods[0] !== "GET" ||
-      page !== defaultLoginPage(host) ||
+      page !== defaultLoginPage(host, port) ||
       login.action !== page ||
       login.usernameField !== LOGIN_DEFAULTS.usernameField ||
       login.passwordField !== LOGIN_DEFAULTS.passwordField ||

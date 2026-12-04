@@ -188,6 +188,8 @@ export function checkPolicy(
   }
   let login: SiteLogin | undefined;
   if (value.login !== undefined) {
+    // The session's cookies go to every listed host, as the jar keeps no Domain or Path: one site per login.
+    if (hosts.length !== 1) return refuse("login: a site login is for exactly one host");
     const checkedLogin = checkLogin(value.login, hosts, port as number | undefined);
     if (!checkedLogin.ok) return refuse(`login: ${checkedLogin.reason}`);
     login = checkedLogin.login;
@@ -302,6 +304,8 @@ export function checkLogin(
   }
   let checkedCsrf: LoginCsrf | undefined;
   if (csrf !== undefined) {
+    // Only the login page can hand MiPi a token, as a cookie or an input.
+    if (pageUrl === undefined) return refuse("csrf needs a login page to read the token from");
     if (typeof csrf !== "object" || csrf === null || Array.isArray(csrf)) {
       return refuse("csrf names where the token comes from and where it goes");
     }

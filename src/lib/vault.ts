@@ -42,7 +42,8 @@ export type SecretPolicy = {
   readonly expiresAt?: number;
   /**
    * A site login (MIPI-106): the value is the password, and MiPi signs in through this form and sends the session's
-   * cookies instead (`inject` is then `Cookie: {}`). Absent: the value goes in the header as it is.
+   * cookies instead (`inject` is then `Cookie: [site login session]`, with no `{}` so older builds refuse it). Absent:
+   * the value goes in the header as it is.
    */
   readonly login?: SiteLogin;
 };
