@@ -141,7 +141,7 @@ function describeMissingSecret(args: CallArguments, context?: ApprovalDescribeCo
 export const vaultRequestSecretTool: ToolRegistration = {
   name: "vault_request_secret",
   description:
-    "Ask the owner to supply a missing API key or token in the web Vault. Give its purpose, host and methods. Never ask for the value in chat.",
+    "Ask the owner to supply a missing API key or token in the web Vault. Give its purpose, host and methods. Never ask for the value in chat. For a website the owner signs in to with a username and password, don't use this tool and don't ask for cookies: tell the owner to add a site login in the web Vault (Vault → Add secret → Type: Site login), and MiPi signs in with it.",
   parameters: missingSecretParameters,
   replay: "safe",
   approval: { kind: "self", describe: describeMissingSecret, hideArguments: true },
@@ -251,7 +251,7 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
 export const secretGetTool: ToolRegistration = {
   name: "secret_get",
   description:
-    "Use a vault secret to send a GET or HEAD request to an allowed site. MiPi attaches the secret (for a site login, it signs in and sends the session) and returns the response. The owner may need to approve.",
+    "Use a vault secret to send a GET or HEAD request to an allowed site. MiPi attaches the secret (for a site login, it signs in with the stored username and password through the site's login form and sends the session) and returns the response. The owner may need to approve. If the vault refuses, report its reason as given.",
   parameters: obj({ ...requestParameters, method: opt(oneOf(["GET", "HEAD"])) }),
   replay: "safe",
   approval: { kind: "self", describe: describeRequest, hideArguments: true },
@@ -269,7 +269,7 @@ export const secretGetTool: ToolRegistration = {
 export const secretRequestTool: ToolRegistration = {
   name: "secret_request",
   description:
-    "Use a vault secret to send a POST, PUT, PATCH or DELETE request to an allowed site. The owner must approve each request.",
+    "Use a vault secret to send a POST, PUT, PATCH or DELETE request to an allowed site. MiPi attaches the secret (for a site login, it signs in with the stored username and password and sends the session). The owner must approve each request. To reach a website as the owner, use a site login, never a cookie the owner copies.",
   parameters: obj({
     ...requestParameters,
     method: oneOf(CHANGE_METHODS),

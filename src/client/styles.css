@@ -3096,6 +3096,14 @@ ul.diagnostics {
   color: var(--danger);
 }
 
+.vault-warning {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-inline-start: 4px solid #c98a00;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--card) 88%, #c98a00);
+}
+
 .vault-fields {
   margin: 0;
   padding: 0;

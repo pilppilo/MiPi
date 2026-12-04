@@ -2,7 +2,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { BotSecretInfo, ConversationSummary } from "../src/protocol.ts";
 import { makeLaneKey, VaultSpace } from "../src/client/VaultSpace.tsx";
-import { VaultSecretForm } from "../src/client/VaultSecretForm.tsx";
+import {
+  minValueLength,
+  VaultSecretForm,
+  warnsShortPassword,
+} from "../src/client/VaultSecretForm.tsx";
 import {
   defaultLoginPage,
   siteLoginAddresses,
@@ -290,6 +294,34 @@ describe("Vault space", () => {
     expect(html).not.toContain('value="bearer"');
     const header = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked={false} />);
     expect(header).not.toContain('value="site-login"');
+  });
+
+  it("takes a short password only for a built-in site login, and warns about it (MIPI-109)", () => {
+    // Built-in site login: any non-empty password. Header types and Bitwarden references keep their rules.
+    expect(minValueLength(true, true)).toBe(1);
+    expect(minValueLength(true, false)).toBe(8);
+    expect(minValueLength(false, true)).toBe(1);
+    expect(minValueLength(false, false)).toBe(1);
+    const warns = (overrides: Partial<Parameters<typeof warnsShortPassword>[0]>) =>
+      warnsShortPassword({
+        replacing: true,
+        siteLogin: true,
+        builtIn: true,
+        valueLength: 4,
+        ...overrides,
+      });
+    expect(warns({})).toBe(true);
+    // Nothing typed yet, or long enough: no warning.
+    expect(warns({ valueLength: 0 })).toBe(false);
+    expect(warns({ valueLength: 8 })).toBe(false);
+    // Not a site login, a Bitwarden reference, or no new value: no warning.
+    expect(warns({ siteLogin: false })).toBe(false);
+    expect(warns({ builtIn: false })).toBe(false);
+    expect(warns({ replacing: false })).toBe(false);
+    // A new header secret still asks for 8 characters in the field itself.
+    const fresh = renderToStaticMarkup(<VaultSecretForm {...form} locked={false} />);
+    expect(fresh).toContain('minLength="8"');
+    expect(fresh).not.toContain("vault-warning");
   });
 
   it("starts Advanced open when editing a custom secret with a legacy category", () => {

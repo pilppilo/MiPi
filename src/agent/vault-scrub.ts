@@ -5,8 +5,14 @@
  * not. An API asked to transform the value some other way can beat it, so it is never the only guard: the value never
  * goes anywhere the model can choose but the listed hosts.
  *
+ * A form shorter than `MIN_SECRET_LENGTH` (only a site login's password can have one, MIPI-109) is replaced only where
+ * it stands alone: no letter, digit or underscore right before or after it. Inside a longer word it is left, so a short
+ * password doesn't blank ordinary text. Lookarounds, not `\b`, so a form that starts or ends with punctuation still
+ * matches on its own.
+ *
  * Core code.
  */
+import { MIN_SECRET_LENGTH } from "../lib/vault.ts";
 import { toBase64 } from "../lib/vault-key.ts";
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -56,13 +62,21 @@ export function secretForms(value: string): SecretForms {
   };
 }
 
+/** A short form only where it stands alone: no word character on either side. */
+const standalone = (source: string): string => `(?<![A-Za-z0-9_])(?:${source})(?![A-Za-z0-9_])`;
+
 /** Every form of `value` the scrubber looks for, as one pattern, longest first so a longer form wins. */
 export function scrubPattern(value: string): RegExp {
   const { exact, folded } = secretForms(value);
   const patterns = [
     ...exact.map((literal) => ({ length: literal.length, source: escapeRegExp(literal) })),
     ...folded.map((encoded) => ({ length: encoded.length, source: percentPattern(encoded) })),
-  ].sort((a, b) => b.length - a.length);
+  ]
+    .map(({ length, source }) => ({
+      length,
+      source: length < MIN_SECRET_LENGTH ? standalone(source) : source,
+    }))
+    .sort((a, b) => b.length - a.length);
   return new RegExp(patterns.map(({ source }) => source).join("|"), "g");
 }
 

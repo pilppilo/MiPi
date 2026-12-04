@@ -131,7 +131,9 @@ leaves that function only in the outgoing request's header.
   can't set that header, nor `Authorization`, `Cookie`, `Host`, `Proxy-Authorization` or the connection's own headers.
 - `expiresAt`: optional. An expired secret is refused.
 - Saving refuses a value shorter than 8 characters, so scrubbing it can never mangle ordinary text, and a category
-  that is personal only.
+  that is personal only. A site login's password is the exception (MIPI-109): any non-empty value. The scrubber
+  replaces a form shorter than 8 characters only where no letter, digit or underscore touches it. The refusal names
+  the rule (empty, or shorter than 8 characters), never the value or its length.
 
 **fetchWithSecret, step by step** (`Vault.fetchWithSecret` in `src/agent/vault.ts`)
 

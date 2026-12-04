@@ -8,6 +8,7 @@ import {
   BOT_ACCESS,
   HTTP_METHODS,
   MAX_SECRET_LENGTH,
+  MIN_LOGIN_PASSWORD_LENGTH,
   MIN_SECRET_LENGTH,
   PERSONAL_ONLY_CATEGORIES,
   type BotAccess,
@@ -20,6 +21,7 @@ export {
   BOT_ACCESS,
   HTTP_METHODS,
   MAX_SECRET_LENGTH,
+  MIN_LOGIN_PASSWORD_LENGTH,
   MIN_SECRET_LENGTH,
   PERSONAL_ONLY_CATEGORIES,
   type BotAccess,
@@ -76,11 +78,18 @@ export function categoryRefusal(category: string): string | undefined {
   return undefined;
 }
 
-/** Why a value can't be saved, or undefined. */
-export function valueRefusal(value: string): string | undefined {
-  if (value.length < MIN_SECRET_LENGTH) {
-    return `a secret is at least ${MIN_SECRET_LENGTH} characters, so scrubbing it never changes ordinary text`;
-  }
+/**
+ * Why a value can't be saved or used, or undefined. A site login's password (`login: true`) may be as short as
+ * `MIN_LOGIN_PASSWORD_LENGTH`; every other value is at least `MIN_SECRET_LENGTH`. The reason names the rule broken,
+ * never the value or its length: it goes to the audit and to the model.
+ */
+export function valueRefusal(
+  value: string,
+  options: { readonly login?: boolean } = {},
+): string | undefined {
+  if (value.length === 0) return "the value is empty";
+  const min = options.login === true ? MIN_LOGIN_PASSWORD_LENGTH : MIN_SECRET_LENGTH;
+  if (value.length < min) return `the value is shorter than ${min} characters`;
   if (value.length > MAX_SECRET_LENGTH)
     return `a secret is at most ${MAX_SECRET_LENGTH} characters`;
   if (/[\r\n\0]/.test(value)) return "a secret can't contain line breaks or NUL";

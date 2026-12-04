@@ -326,8 +326,13 @@ describe("vault keys", () => {
 
 describe("saving bot secrets", () => {
   it("refuses short values, personal-only categories and invalid policies", async () => {
-    expect(valueRefusal("short")).toMatch(/at least 8/);
+    expect(valueRefusal("short")).toBe("the value is shorter than 8 characters");
+    expect(valueRefusal("")).toBe("the value is empty");
     expect(valueRefusal("12345678")).toBeUndefined();
+    // A site login's password may be short (MIPI-109), never empty or multi-line.
+    expect(valueRefusal("pw", { login: true })).toBeUndefined();
+    expect(valueRefusal("", { login: true })).toBe("the value is empty");
+    expect(valueRefusal("p\nw", { login: true })).toMatch(/line breaks/);
     for (const category of ["payment", "login", "contact"])
       expect(categoryRefusal(category)).toMatch(/personal only/);
     expect(categoryRefusal("token")).toBeUndefined();
@@ -532,6 +537,34 @@ describe("the scrubber", () => {
       expect(scrubbed, form).toBe("before [REDACTED:sec_1] after");
     }
     expect(scrub("nothing here", pattern, "sec_1")).toBe("nothing here");
+  });
+
+  it("replaces a short form only where no letter, digit or underscore touches it (MIPI-109)", () => {
+    const pattern = scrubPattern("abc12");
+    const id = "sec_1";
+    for (const [text, expected] of [
+      ["password abc12.", `password [REDACTED:${id}].`],
+      ['{"p":"abc12"}', `{"p":"[REDACTED:${id}]"}`],
+      ["pass=abc12&x=1", `pass=[REDACTED:${id}]&x=1`],
+      ["abc12", `[REDACTED:${id}]`],
+      ["xabc12", "xabc12"],
+      ["abc123", "abc123"],
+      ["abc12_x", "abc12_x"],
+      // Its base64 is 8 characters padded: matched anywhere, like any long form.
+      ["zYWJjMTI=", `z[REDACTED:${id}]`],
+      // Unpadded it is 7: only alone.
+      ["zYWJjMTIz", "zYWJjMTIz"],
+    ]) {
+      expect(scrub(text, pattern, id), text).toBe(expected);
+    }
+    // Punctuation at its ends still matches alone, where `\b` would not.
+    const punctuated = scrubPattern("!ab1?");
+    expect(scrub("say !ab1? now", punctuated, id)).toBe(`say [REDACTED:${id}] now`);
+    expect(scrub("(!ab1?)", punctuated, id)).toBe(`([REDACTED:${id}])`);
+    expect(scrub("x!ab1?y", punctuated, id)).toBe("x!ab1?y");
+    // A value of 8 or more is still replaced inside longer words.
+    const long = scrubPattern("abcd1234");
+    expect(scrub("xabcd1234y", long, id)).toBe(`x[REDACTED:${id}]y`);
   });
 
   it("measures how much of a text's end could start a form of the value", () => {
