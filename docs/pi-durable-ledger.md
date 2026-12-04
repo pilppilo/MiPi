@@ -146,6 +146,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** `ProviderRuntime` (`src/agent/pi/models.ts`, COD-270) registers a built-in provider as a copy (`{ ...provider, getModels }`) whose list has the owner's custom models added and overrides applied, and relies on the copy streaming the same way. COD-271 also copies the provider object to add Vault-first auth and guard its streaming closures. MIPI-93 narrows a built-in provider's copied catalog to the owner's chosen models (OpenCode Go with no list keeps its whole catalog), and moves its catalog models (and the owner's custom models on it) to an owner's endpoint override by replacing the endpoint they share (`endpointRebase`), so each API keeps its own path; the copy's own `baseUrl` is set to the override too, which pi-ai passes to a provider's model refresh. `test/contract.test.ts` checks that each built-in factory still builds, and that a custom provider made by `createProvider` dispatches each bundled API.
 - **Remove when:** pi-ai lets a `Models` collection add models to a registered provider or override a model's limits, or a provider stops being a plain object (then wrap it with delegating methods).
 
+### L17 · Conversations on a retired model move to the default
+
+- **Kind:** workaround
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.8.0 fails every run of a conversation whose stored model `Models` no longer has (`no_model`, "Model … is not available"), and offers no fallback model. pi-ai drops catalog models between versions: 1.8.0 dropped OpenCode Go's `hy4-flash-free`, which 1.7.0 had, so chats set to it stopped answering after MIPI-104.
+- **MiPi:** when the agent opens, `replaceRetiredModels` (`src/agent/retired-models.ts`, MIPI-105) moves every conversation whose model a built-in provider's catalog no longer has, and the owner didn't add, to the agent's default (a retired default goes back to the lane's model), and tells the owner once. A model that is only off is left alone. It runs again only when the catalog fingerprint changes. `test/retired-models.test.ts` pins the built-in catalog, so an upgrade that removes models names them.
+- **Remove when:** Pi Durable lets a host choose a model for a conversation whose stored one is gone, or pi-ai keeps retired ids as aliases.
+
 ## Closed
 
 None yet.

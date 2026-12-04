@@ -455,6 +455,24 @@ export function storedProviderConfig(
     report(error);
     return EMPTY_PROVIDER_CONFIG;
   }
+  // A chosen model pi-ai has since dropped (an upgrade, MIPI-105) leaves the list, reported; the provider and its custom
+  // models stay. Saving stays strict (`refusedProvider`): only what was stored before the upgrade is pruned here.
+  let pruned = false;
+  const providers = config.providers.map((setting) => {
+    if (setting.kind !== "builtin" || setting.chosenModels === undefined) return setting;
+    if (BUILTIN_PROVIDERS[setting.id] === undefined) return setting;
+    const catalog = new Set(catalogModels(setting.id).map(({ id }) => id));
+    const gone = setting.chosenModels.filter((id) => !catalog.has(id));
+    if (gone.length === 0) return setting;
+    pruned = true;
+    report(
+      new Error(
+        `Chosen models no longer in pi-ai's catalog are left out: ${gone.map((id) => `${setting.id}/${id}`).join(", ")}`,
+      ),
+    );
+    return { ...setting, chosenModels: setting.chosenModels.filter((id) => catalog.has(id)) };
+  });
+  if (pruned) config = { ...config, providers };
   // A provider refused now (an own host recorded since, say) is left out with its models, and reported.
   const refused = new Set<string>();
   for (const setting of config.providers) {

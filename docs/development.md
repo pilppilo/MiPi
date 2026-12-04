@@ -88,7 +88,7 @@ pnpm test    # Pi Durable runs for real on Durable Object SQLite; the model is f
 
 - **Agents:** [`AGENTS.md`](../AGENTS.md) holds the rules for every coding agent (Grok Bot, Claude, others); `CLAUDE.md` imports it.
 - **Pi Durable ledger:** [`pi-durable-ledger.md`](pi-durable-ledger.md) records every workaround, use of Pi Durable internals, and deliberate difference from Pi Durable, plus the upstream work MiPi is waiting on. Code that belongs to an entry carries a `pi-ledger L<n>` comment; `pnpm check` keeps the two in step, and `pnpm ledger` prints the open entries.
-- **Upgrading Pi Durable:** `pnpm upgrade:pi <version>`, fix `src/agent/pi/` until `pnpm check` and `pnpm test` pass, add a changeset. If the release changes stored data so older builds can't read it, put a `> [!WARNING]` line with `**One-way:**` in the changeset. Merge, use it on staging for a day, then deploy production.
+- **Upgrading Pi Durable:** `pnpm upgrade:pi <version>`, fix `src/agent/pi/` until `pnpm check` and `pnpm test` pass, add a changeset. The script also compares pi-ai's built-in model catalog with `test/fixtures/model-catalog.json`: name any removed models in the changeset (chats still on one move to the default model when the agent next opens, ledger L17), then re-pin with `node scripts/model-catalog.ts --write`. If the release changes stored data so older builds can't read it, put a `> [!WARNING]` line with `**One-way:**` in the changeset. Merge, use it on staging for a day, then deploy production.
 
 ## Versions and changes
 

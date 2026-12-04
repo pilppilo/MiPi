@@ -236,6 +236,34 @@ describe("provider settings: validation", () => {
     expect(storedProviderConfig(undefined, [], report)).toEqual(EMPTY_PROVIDER_CONFIG);
     expect(reports).toHaveLength(3);
   });
+
+  it("drops a chosen model pi-ai removed on read-back, keeping the provider and its custom models (MIPI-105)", () => {
+    const reports: unknown[] = [];
+    const go = {
+      kind: "builtin" as const,
+      id: MODEL_PROVIDER,
+      enabled: true,
+      chosenModels: [DEFAULT_MODEL_ID, "hy4-flash-free"],
+    };
+    const own = {
+      ...gatewayModel,
+      provider: MODEL_PROVIDER,
+      id: "my-own",
+      api: "openai-completions",
+    };
+    const read = storedProviderConfig(
+      storedForm({ providers: [go], models: [own as ModelSetting] }),
+      [],
+      (error) => reports.push(error),
+    );
+    expect(read).toEqual({
+      providers: [{ ...go, chosenModels: [DEFAULT_MODEL_ID] }],
+      models: [own],
+    });
+    expect(String(reports)).toContain(`${MODEL_PROVIDER}/hy4-flash-free`);
+    // Saving one stays refused.
+    expect(refusedProvider(go, [])).toContain("not in pi-ai's catalog");
+  });
 });
 
 describe("provider settings: changes and the default model", () => {

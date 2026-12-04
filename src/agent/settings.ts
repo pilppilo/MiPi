@@ -22,6 +22,8 @@ export const AgentSettings = defineDoc<
     timeZone?: string;
     /** The profiles' tool lists when every conversation was last given its profile's tools (`syncProfileTools`). */
     profileTools?: string;
+    /** The model catalog when conversations were last moved off retired models (`replaceRetiredModels`, MIPI-105). */
+    modelCatalog?: string;
     /**
      * The hostnames this agent was reached on (web, Telegram, relay), newest last: `web_fetch` refuses them, so a page
      * can't make MiPi fetch itself (its Access login, its open routes). Recorded by the Durable Object as requests arrive.
