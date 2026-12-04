@@ -3,6 +3,7 @@ import {
   BOT_ACCESS,
   HTTP_METHODS,
   MAX_SECRET_LENGTH,
+  MIN_LOGIN_PASSWORD_LENGTH,
   MIN_SECRET_LENGTH,
   type BotAccess,
   type BotSecretInfo,
@@ -60,6 +61,26 @@ function localDateTime(at: number | undefined): string {
     : "";
 }
 
+/**
+ * The shortest value the form takes: a provider reference is any non-empty text, a site login's password may be short
+ * (MIPI-109), and every other built-in value is at least `MIN_SECRET_LENGTH`. The vault checks the same again.
+ */
+export function minValueLength(builtIn: boolean, siteLogin: boolean): number {
+  if (!builtIn) return 1;
+  return siteLogin ? MIN_LOGIN_PASSWORD_LENGTH : MIN_SECRET_LENGTH;
+}
+
+/** Whether to warn about a short password: a built-in site login's new password, typed and under the usual floor. */
+export function warnsShortPassword(input: {
+  readonly replacing: boolean;
+  readonly siteLogin: boolean;
+  readonly builtIn: boolean;
+  readonly valueLength: number;
+}): boolean {
+  const { replacing, siteLogin, builtIn, valueLength } = input;
+  return replacing && siteLogin && builtIn && valueLength > 0 && valueLength < MIN_SECRET_LENGTH;
+}
+
 export function VaultSecretForm({
   item,
   providers,
@@ -110,8 +131,12 @@ export function VaultSecretForm({
   const siteLogin = type === "site-login";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  // Only the length of what is typed, for the short-password warning: the value itself never enters React state.
+  const [valueLength, setValueLength] = useState(0);
   const replacing = item === undefined || (replace && !locked);
   const builtIn = provider === "mipi";
+  const minValue = minValueLength(builtIn, siteLogin);
+  const shortPassword = warnsShortPassword({ replacing, siteLogin, builtIn, valueLength });
   const eligible = conversations.filter(
     ({ kind, archivedAt, id }) =>
       (kind === "main" || kind === "bot") && (archivedAt === undefined || policy.bots.includes(id)),
@@ -161,9 +186,13 @@ export function VaultSecretForm({
     const form = new FormData(event.currentTarget);
     const field = (name: string): string => String(form.get(name) ?? "");
     const value = field("value");
-    if (replacing && value.length < (builtIn ? MIN_SECRET_LENGTH : 1)) {
+    if (replacing && value.length < minValue) {
       setError(
-        builtIn ? `Enter at least ${MIN_SECRET_LENGTH} characters.` : "Enter a provider reference.",
+        !builtIn
+          ? "Enter a provider reference."
+          : siteLogin
+            ? "Enter the password."
+            : `Enter at least ${minValue} characters.`,
       );
       return;
     }
@@ -371,6 +400,7 @@ export function VaultSecretForm({
               disabled={locked}
               onChange={(event) => {
                 setReplace(event.currentTarget.checked);
+                setValueLength(0);
                 if (!event.currentTarget.checked) setProvider(item.provider);
               }}
             />
@@ -384,7 +414,10 @@ export function VaultSecretForm({
                 Provider
                 <select
                   value={provider}
-                  onChange={(event) => setProvider(event.currentTarget.value)}
+                  onChange={(event) => {
+                    setProvider(event.currentTarget.value);
+                    setValueLength(0);
+                  }}
                 >
                   {providers.some(({ id }) => id === provider) ? null : (
                     <option value={provider} disabled>
@@ -407,11 +440,18 @@ export function VaultSecretForm({
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
-                minLength={builtIn ? MIN_SECRET_LENGTH : 1}
+                minLength={minValue}
                 maxLength={MAX_SECRET_LENGTH}
+                onChange={(event) => setValueLength(event.currentTarget.value.length)}
                 required
               />
             </label>
+            {shortPassword ? (
+              <p className="vault-warning" role="status">
+                This password is shorter than {MIN_SECRET_LENGTH} characters. It is easier to guess,
+                and MiPi can only hide it where it stands alone in a page, not inside a longer word.
+              </p>
+            ) : null}
           </>
         ) : null}
         <label>

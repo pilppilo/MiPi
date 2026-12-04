@@ -7,6 +7,11 @@ export type HttpMethod = (typeof HTTP_METHODS)[number];
 
 /** Saving refuses a shorter value, so scrubbing it can never mangle ordinary text. */
 export const MIN_SECRET_LENGTH = 8;
+/**
+ * A site login's password may be shorter (MIPI-109): sites choose their own rules. It goes out only in the sign-in
+ * form, and a form of it shorter than `MIN_SECRET_LENGTH` is scrubbed only where it stands alone (`vault-scrub.ts`).
+ */
+export const MIN_LOGIN_PASSWORD_LENGTH = 1;
 /** A value longer than this isn't a key or a token. */
 export const MAX_SECRET_LENGTH = 8192;
 

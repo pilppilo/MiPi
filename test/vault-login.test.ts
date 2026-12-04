@@ -85,6 +85,8 @@ function forum(
     rotate?: boolean;
     /** What `POST /posts` and `GET /private` answer. */
     forbidden?: boolean;
+    /** The password the site accepts, and echoes on `/me`. */
+    password?: string;
   } = {},
 ) {
   const seen: Seen[] = [];
@@ -121,7 +123,7 @@ function forum(
         const form = new URLSearchParams(body);
         if (
           form.get("user") !== "jerome" ||
-          form.get("pass") !== PASSWORD ||
+          form.get("pass") !== (options.password ?? PASSWORD) ||
           form.get("csrf_token") !== CSRF ||
           cookies.get("pre") !== "pre-session-cookie-1"
         ) {
@@ -160,7 +162,10 @@ function forum(
         headers.append("X-Old-Session", sid);
         return new Response(`rotated from ${sid} to ${next}`, { headers });
       }
-      return new Response(`hello jerome, session ${sid}, password ${PASSWORD}`, { headers });
+      return new Response(
+        `hello jerome, session ${sid}, password ${options.password ?? PASSWORD}`,
+        { headers },
+      );
     },
   };
   return site;
@@ -775,10 +780,155 @@ describe("a provider's value MiPi can't scrub", () => {
       const result = await vault.fetchWithSecret(get(saved.id), caller());
       expect(result).toEqual({
         kind: "refused",
-        reason:
-          "Store returned a value MiPi can't scrub safely: a secret can't contain line breaks or NUL",
+        reason: "Store returned a value MiPi can't use: a secret can't contain line breaks or NUL",
       });
       expect(JSON.stringify(result)).not.toContain("line-one");
+    });
+  });
+});
+
+describe("a short site-login password (MIPI-109)", () => {
+  const SHORT = "pw4!";
+  const HEADER_POLICY = {
+    botAccess: "auto",
+    bots: [BOT],
+    hosts: [HOST],
+    methods: ["GET"],
+    inject: { header: "Authorization", template: "Bearer {}" },
+  };
+
+  /** A provider that answers whatever `value` holds now. */
+  function storeVault(sql: SqlStorage, site: ReturnType<typeof forum>, value: { now: string }) {
+    const store: VaultProvider = {
+      provider: "store",
+      label: "Store",
+      resolve: async () => value.now,
+    };
+    return new Vault(sql, {
+      providers: createVaultProviders([
+        {
+          owner: "store",
+          registration: { provider: "store", label: "Store", create: () => store },
+        },
+      ]),
+      fetch: site.fetch,
+    });
+  }
+
+  it("saves, signs in, and scrubs it where it stands alone", async () => {
+    await withSql("login-short-builtin", async (sql) => {
+      const site = forum({ password: SHORT });
+      const vault = new Vault(sql, { fetch: site.fetch });
+      await vault.open({ current: KEY, previous: undefined });
+      const saved = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Forum",
+        policy: POLICY,
+        value: SHORT,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      const result = await vault.fetchWithSecret(get(saved.id), caller());
+      expect(result.kind).toBe("response");
+      expect(site.logins()).toBe(1);
+      const text = JSON.stringify(result);
+      expect(text).toContain(`password [REDACTED:${saved.id}]`);
+      expect(text).not.toContain(SHORT);
+    });
+  });
+
+  it("is refused for a header secret, and an empty value is refused for both, naming the rule only", async () => {
+    await withSql("login-short-refusals", async (sql) => {
+      const vault = new Vault(sql, { fetch: forum().fetch });
+      await vault.open({ current: KEY, previous: undefined });
+      const save = (policy: Record<string, unknown>, value: string) =>
+        vault.saveBotSecret({ category: "token", name: "X", policy, value });
+      const short = await save(HEADER_POLICY, SHORT);
+      expect(short).toEqual({
+        ok: false,
+        kind: "invalid",
+        reason: "the value is shorter than 8 characters",
+      });
+      for (const policy of [HEADER_POLICY, POLICY]) {
+        expect(await save(policy, "")).toEqual({
+          ok: false,
+          kind: "invalid",
+          reason: "the value is empty",
+        });
+        expect(await save(policy, "password\nnext")).toMatchObject({
+          ok: false,
+          reason: "a secret can't contain line breaks or NUL",
+        });
+      }
+      expect(JSON.stringify(short)).not.toContain(SHORT);
+      expect(JSON.stringify(short)).not.toContain(String(SHORT.length));
+    });
+  });
+
+  it("is used when a provider resolves it for a site login, refused for a header secret", async () => {
+    await withSql("login-short-provider", async (sql) => {
+      const site = forum({ password: SHORT });
+      const value = { now: SHORT };
+      const vault = storeVault(sql, site, value);
+      await vault.open({ current: KEY, previous: undefined });
+      const login = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Forum",
+        policy: POLICY,
+        value: "ref",
+        provider: "store",
+      });
+      const header = await vault.saveBotSecret({
+        category: "token",
+        name: "Token",
+        policy: HEADER_POLICY,
+        value: "ref",
+        provider: "store",
+      });
+      if (!login.ok || !header.ok) throw new Error("not saved");
+      expect((await vault.fetchWithSecret(get(login.id), caller())).kind).toBe("response");
+      expect(site.logins()).toBe(1);
+      const refused = await vault.fetchWithSecret(get(header.id), caller());
+      expect(refused).toEqual({
+        kind: "refused",
+        reason: "Store returned a value MiPi can't use: the value is shorter than 8 characters",
+      });
+      expect(JSON.stringify(refused)).not.toContain(SHORT);
+      value.now = "";
+      expect(await vault.fetchWithSecret(get(login.id), caller())).toEqual({
+        kind: "refused",
+        reason: "Store returned a value MiPi can't use: the value is empty",
+      });
+    });
+  });
+
+  it("can be rotated in alone on a site login, never on a header secret, and the kind stays locked", async () => {
+    await withSql("login-short-rotate", async (sql) => {
+      const site = forum({ password: SHORT });
+      const { vault, id } = await seeded(sql, site);
+      expect(await vault.updateBotSecret(id, { value: SHORT })).toMatchObject({ ok: true });
+      expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("response");
+      // A new policy and a short value together, still a login.
+      expect(
+        await vault.updateBotSecret(id, { policy: { ...POLICY, paths: ["/me"] }, value: "pw5" }),
+      ).toMatchObject({ ok: true });
+      const header = await vault.saveBotSecret({
+        category: "token",
+        name: "Token",
+        policy: HEADER_POLICY,
+        value: "long-enough-token",
+      });
+      if (!header.ok) throw new Error(header.reason);
+      expect(await vault.updateBotSecret(header.id, { value: SHORT })).toEqual({
+        ok: false,
+        kind: "invalid",
+        reason: "the value is shorter than 8 characters",
+      });
+      // Becoming a login to get a short value in is refused as before.
+      expect(await vault.updateBotSecret(header.id, { policy: POLICY, value: SHORT })).toEqual({
+        ok: false,
+        kind: "invalid",
+        reason: "a header secret can't become a site login",
+      });
     });
   });
 });

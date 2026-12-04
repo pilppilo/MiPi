@@ -675,11 +675,19 @@ export class Vault implements AgentVault {
     | { readonly ok: true; readonly id: string }
     | { readonly ok: false; readonly kind: "invalid" | "locked"; readonly reason: string }
   > {
-    const refused = this.#botSecretRefusal(input);
-    if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
+    const refusedMetadata = secretMetadataRefusal(input);
+    if (refusedMetadata !== undefined)
+      return { ok: false, kind: "invalid", reason: refusedMetadata };
+    // The policy first: whether it is a site login decides how short the value may be.
     const checked = checkPolicy(input.policy);
     if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
     const provider = input.provider ?? MIPI_PROVIDER;
+    const refusedValue = this.#secretValueRefusal(
+      provider,
+      input.value,
+      checked.policy.login !== undefined,
+    );
+    if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
     const id = newSecretId();
     const encrypted = await this.#encryptValue(id, "bot", provider, input.value);
     if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
@@ -716,15 +724,9 @@ export class Vault implements AgentVault {
     return { ciphertext, iv, version };
   }
 
-  #botSecretRefusal(input: NewBotSecret): string | undefined {
-    return (
-      secretMetadataRefusal(input) ??
-      this.#secretValueRefusal(input.provider ?? MIPI_PROVIDER, input.value)
-    );
-  }
-
-  #secretValueRefusal(provider: string, value: string): string | undefined {
-    if (provider === MIPI_PROVIDER) return valueRefusal(value);
+  /** Why a value can't be stored for `provider`: MiPi's own is checked as a value, a provider's as a reference. */
+  #secretValueRefusal(provider: string, value: string, login: boolean): string | undefined {
+    if (provider === MIPI_PROVIDER) return valueRefusal(value, { login });
     if (!this.#providers.has(provider)) return `the provider "${provider}" isn't installed`;
     return value.length === 0 ? "a provider reference can't be empty" : undefined;
   }
@@ -751,14 +753,21 @@ export class Vault implements AgentVault {
     if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
 
     let policy: string | null = null;
+    // Whether the secret is a site login after this edit: `loginKindChange` keeps it the same as stored.
+    let login: boolean;
     if (patch.policy !== undefined) {
       const checked = checkPolicy(patch.policy);
       if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
       const kindChange = loginKindChange(row, checked.policy);
       if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
       policy = JSON.stringify(checked.policy);
-    } else if (botInfo(row).kind === "bad") {
-      return { ok: false, kind: "invalid", reason: "Replace the invalid policy before saving" };
+      login = checked.policy.login !== undefined;
+    } else {
+      const stored = botInfo(row);
+      if (stored.kind === "bad") {
+        return { ok: false, kind: "invalid", reason: "Replace the invalid policy before saving" };
+      }
+      login = stored.info.policy.login !== undefined;
     }
 
     let encrypted:
@@ -770,7 +779,7 @@ export class Vault implements AgentVault {
       }
     } else {
       const provider = patch.provider ?? row.provider;
-      const refusedValue = this.#secretValueRefusal(provider, patch.value);
+      const refusedValue = this.#secretValueRefusal(provider, patch.value, login);
       if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
       const value = await this.#encryptValue(id, "bot", provider, patch.value);
       if (value === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
@@ -1206,10 +1215,10 @@ export class Vault implements AgentVault {
       }
     }
     if (provider !== undefined) {
-      const unsafe = valueRefusal(value);
-      // The rule it broke, never the value.
+      const unsafe = valueRefusal(value, { login: policy.login !== undefined });
+      // The rule it broke, never the value or its length.
       if (unsafe !== undefined) {
-        return refuse(`${provider.label} returned a value MiPi can't scrub safely: ${unsafe}`);
+        return refuse(`${provider.label} returned a value MiPi can't use: ${unsafe}`);
       }
     }
     const pattern = scrubPattern(value);
@@ -1245,6 +1254,7 @@ export class Vault implements AgentVault {
     // Longest first, so a value that starts with another (a rotated session id) is replaced whole.
     const clean = (text: string): string =>
       [...new Set([value, ...session.seen, ...session.cookies.values()])]
+        // Cookies keep the full floor, so a short one (`theme=dark`) never blanks ordinary text.
         .filter((secret) => secret === value || valueRefusal(secret) === undefined)
         .sort((a, b) => b.length - a.length)
         .reduce(

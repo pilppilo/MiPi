@@ -55,6 +55,10 @@ A site login lets a bot use a website you sign in to, without you copying cookie
 secret**, set **Type** to **Site login**, and enter the site (exactly one host name, such as `forum.example.com`),
 the username and the password. The password can also live in Bitwarden: pick it as the **Provider**, as for any bot secret.
 
+A site login's password can be any length the site allows (MIPI-109). Every other bot secret must be at least 8
+characters. A password shorter than 8 characters is easier to guess, and the form warns you about it. MiPi hides a
+short password in responses only where it stands alone: not where it is part of a longer word.
+
 When a bot uses the site, MiPi signs in itself through the site's login form, keeps the session in memory, and sends
 it with the bot's requests. If the site signs MiPi out (a redirect to the login page, a 401, or a 403 on a read), MiPi
 signs in again once and retries. A change the site answers with 403 is shown to the bot as it is, and never sent twice. After a restart it signs in again on first use. Neither the bot nor you ever see the password
