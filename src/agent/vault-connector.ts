@@ -9,6 +9,7 @@
 import type { VaultLock } from "../lib/vault.ts";
 export type { VaultLock } from "../lib/vault.ts";
 import type { Extension, RegistrySnapshot } from "./pi/durable.ts";
+import type { ReadEnv } from "./pi/models.ts";
 import type { FetchLike } from "./providers.ts";
 import { CORE_EXTENSION_NAME } from "./untrusted.ts";
 
@@ -16,11 +17,21 @@ import { CORE_EXTENSION_NAME } from "./untrusted.ts";
 export const MIPI_PROVIDER = "mipi";
 
 /**
- * Another store for bot secrets' values, as an extension registers it (`MipiExtension.vaultProviders`). It only
- * resolves a value: the policy, the ask and the audit stay in MiPi, so removing a provider changes nothing about
- * security. Values are never cached in storage.
+ * A provider's refusal whose message is safe to show the owner and the model: the provider's own words, never a
+ * token, a reference, a response body or a value. Any other error a provider throws is reported without its text.
  */
-export interface VaultProviderRegistration {
+export class VaultProviderError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VaultProviderError";
+  }
+}
+
+/**
+ * A running store for bot secrets' values. It only resolves a value: the policy, the ask and the audit stay in MiPi,
+ * so removing a provider changes nothing about security. Values are never cached in storage.
+ */
+export interface VaultProvider {
   /** The id a row names in `provider`; never `mipi`. */
   readonly provider: string;
   /** How a refusal names it. */
@@ -29,16 +40,33 @@ export interface VaultProviderRegistration {
   resolve(reference: string, fetcher: FetchLike): Promise<string>;
 }
 
-export type VaultProviders = ReadonlyMap<string, VaultProviderRegistration>;
+/**
+ * Another store for bot secrets' values, as an extension registers it (`MipiExtension.vaultProviders`). The id and
+ * label are checked when the agent composes, whatever the bindings say; `create` reads the lane's bindings (a Worker
+ * has no `process.env`, ledger L1) and returns `undefined` when the store isn't configured, so it is off: not listed,
+ * and rows that name it refuse. `create` must not throw: a bad setting is a provider whose `resolve` refuses.
+ */
+export interface VaultProviderRegistration {
+  readonly provider: string;
+  readonly label: string;
+  create(readEnv: ReadEnv): VaultProvider | undefined;
+}
 
-/** The registered vault providers. One registered twice, or one named `mipi`, is a wiring mistake and throws. */
+/** The running vault providers, by id. */
+export type VaultProviders = ReadonlyMap<string, VaultProvider>;
+
+/**
+ * The registered vault providers that are configured. One registered twice, one named `mipi`, an invalid id, or a
+ * created provider that names another id is a wiring mistake and throws, configured or not.
+ */
 export function createVaultProviders(
   registrations: readonly {
     readonly owner: string;
     readonly registration: VaultProviderRegistration;
   }[],
+  readEnv: ReadEnv = () => undefined,
 ): VaultProviders {
-  const providers = new Map<string, VaultProviderRegistration>();
+  const providers = new Map<string, VaultProvider>();
   const owners = new Map<string, string>();
   for (const { owner, registration } of registrations) {
     if (registration.provider === MIPI_PROVIDER) {
@@ -58,7 +86,16 @@ export function createVaultProviders(
       );
     }
     owners.set(registration.provider, owner);
-    providers.set(registration.provider, registration);
+  }
+  for (const { owner, registration } of registrations) {
+    const provider = registration.create(readEnv);
+    if (provider === undefined) continue;
+    if (provider.provider !== registration.provider) {
+      throw new Error(
+        `"${owner}" registers vault provider "${registration.provider}" but creates "${provider.provider}"`,
+      );
+    }
+    providers.set(provider.provider, provider);
   }
   return providers;
 }

@@ -32,3 +32,9 @@ RELAY_TOKEN_PREVIOUS=
 MIPI_VAULT_KEY=
 # Only while rotating MIPI_VAULT_KEY: the old key, so the agent can rewrap the data key with the new one.
 MIPI_VAULT_KEY_PREVIOUS=
+# Bitwarden Secrets Manager (MIPI-77), optional: a machine account's access token, so a bot secret can live in
+# Bitwarden (the row holds the secret's UUID). Empty or "off": the Bitwarden provider is off.
+BITWARDEN_ACCESS_TOKEN=
+# Only for Bitwarden's EU cloud (https://identity.bitwarden.eu, https://api.bitwarden.eu) or a self-hosted server.
+BITWARDEN_IDENTITY_URL=
+BITWARDEN_API_URL=

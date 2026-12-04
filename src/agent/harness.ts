@@ -161,6 +161,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
       (extension.providers ?? []).map((registration) => ({ owner: extension.name, registration })),
     ),
   );
+  // A vault provider reads the lane's bindings when it's created; unconfigured, it is off (`createVaultProviders`).
   const vaultProviders = createVaultProviders(
     extensions.active.flatMap((extension) =>
       (extension.vaultProviders ?? []).map((registration) => ({
@@ -168,6 +169,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
         registration,
       })),
     ),
+    config.readEnv ?? (() => undefined),
   );
   const vault = config.vault?.(vaultProviders);
   if (vault !== undefined) bindVault(core[0]!, vault);

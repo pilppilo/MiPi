@@ -15,7 +15,7 @@
  *
  * Every use or refusal is an audit row, hash-chained to the one before it, kept for good.
  *
- * Another store can hold a bot secret's value (`VaultProviderRegistration`, registered by an extension): the row's
+ * Another store can hold a bot secret's value (`VaultProvider`, registered by an extension): the row's
  * ciphertext then holds only the provider's reference, and the policy, approvals and audit stay here.
  *
  * Tools reach the agent's vault from their registry snapshot (`vaultOf(api.registry)`), bound on the agent's own core
@@ -50,7 +50,8 @@ import {
   MIPI_PROVIDER,
   type VaultKeys,
   type VaultLock,
-  type VaultProviderRegistration,
+  type VaultProvider,
+  VaultProviderError,
   type VaultProviders,
   type VaultStatus,
 } from "./vault-connector.ts";
@@ -114,6 +115,8 @@ export {
   MIPI_PROVIDER,
   type VaultKeys,
   type VaultLock,
+  type VaultProvider,
+  VaultProviderError,
   type VaultProviderRegistration,
   type VaultProviders,
   type VaultStatus,
@@ -1143,7 +1146,7 @@ export class Vault implements AgentVault {
     const allowed: AuditDecision = decision === "ask" ? "approved" : "allowed";
 
     // Every check passed: only now is the value decrypted.
-    let value: string;
+    let stored: string;
     try {
       const plain = await crypto.subtle.decrypt(
         {
@@ -1154,15 +1157,31 @@ export class Vault implements AgentVault {
         this.#dataKey.key,
         row.ciphertext,
       );
-      const stored = new TextDecoder().decode(plain);
-      value = provider === undefined ? stored : await this.#resolve(provider, stored);
+      stored = new TextDecoder().decode(plain);
     } catch {
-      // Never the error text of a provider: it could hold what it resolved.
-      return refuse(
-        provider === undefined
-          ? "the stored secret doesn't decrypt"
-          : `${provider.label} couldn't resolve ${info.name}`,
-      );
+      return refuse("the stored secret doesn't decrypt");
+    }
+    let value = stored;
+    if (provider !== undefined) {
+      try {
+        value = await this.#resolve(provider, stored);
+      } catch (error) {
+        // Only a provider's own safe reason (`VaultProviderError`), never other error text: it could hold what it
+        // resolved, or the reference.
+        const reason =
+          error instanceof VaultProviderError ? clipText(error.message, 200) : undefined;
+        this.#diag.emit({
+          level: "warn",
+          source: "vault",
+          kind: "vault.provider_failed",
+          outcome: "refused",
+          summary: `${provider.label} couldn't resolve a bot secret${reason === undefined ? "" : `: ${reason}`}`,
+          detail: { provider: provider.provider, secretId: row.id },
+        });
+        return refuse(
+          `${provider.label} couldn't resolve ${info.name}${reason === undefined ? "" : `: ${reason}`}`,
+        );
+      }
     }
     if (provider !== undefined && valueRefusal(value) !== undefined) {
       return refuse(`${provider.label} returned a value MiPi can't scrub safely`);
@@ -1186,7 +1205,7 @@ export class Vault implements AgentVault {
   }
 
   /** A provider's value for one call, within the request deadline: a provider that hangs refuses. */
-  async #resolve(provider: VaultProviderRegistration, reference: string): Promise<string> {
+  async #resolve(provider: VaultProvider, reference: string): Promise<string> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

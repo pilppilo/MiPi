@@ -35,10 +35,14 @@ import {
   type SecretCall,
   type SecretCaller,
   Vault,
+  type VaultProvider,
+  VaultProviderError,
+  type VaultProviderRegistration,
   VAULT_TABLES,
   vaultOf,
 } from "../src/agent/vault.ts";
 import { parseVaultKey, toBase64, vaultKeyFingerprint } from "../src/lib/vault-key.ts";
+import type { DiagInput } from "../src/agent/diag.ts";
 import { vaultDeployCheck } from "../scripts/vault-check.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { createBot, createCobot } from "../src/agent/bots.ts";
@@ -51,6 +55,12 @@ import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import worker from "../src/worker/index.ts";
 
 const ctx = BACKGROUND_CONTEXT;
+/** A registration whose provider is always configured. */
+const running = (provider: VaultProvider): VaultProviderRegistration => ({
+  provider: provider.provider,
+  label: provider.label,
+  create: () => provider,
+});
 const KEY_A = toBase64(new Uint8Array(32).fill(7));
 const KEY_B = toBase64(new Uint8Array(32).fill(9));
 const SECRET = "ghp_TestSecretValue1234567890abcdef";
@@ -810,14 +820,14 @@ describe("fetchWithSecret", () => {
       const providers = createVaultProviders([
         {
           owner: "test-store",
-          registration: {
+          registration: running({
             provider: "test-store",
             label: "Test store",
             resolve: async (reference) => {
               resolved.push(reference);
               return SECRET;
             },
-          },
+          }),
         },
       ]);
       const sent: Headers[] = [];
@@ -855,11 +865,11 @@ describe("fetchWithSecret", () => {
       const providers = createVaultProviders([
         {
           owner: "slow",
-          registration: {
+          registration: running({
             provider: "slow",
             label: "Slow store",
             resolve: () => new Promise(() => {}),
-          },
+          }),
         },
       ]);
       const sent: string[] = [];
@@ -890,17 +900,151 @@ describe("fetchWithSecret", () => {
     });
   });
 
-  it("refuses a provider registered twice, or one named mipi", () => {
-    const registration = { provider: "x", label: "X", resolve: async () => "" };
+  it("refuses a provider registered twice, named mipi, or creating another id, configured or not", () => {
+    const off: VaultProviderRegistration = { provider: "x", label: "X", create: () => undefined };
     expect(() =>
       createVaultProviders([
-        { owner: "a", registration },
-        { owner: "b", registration },
+        { owner: "a", registration: off },
+        { owner: "b", registration: off },
       ]),
     ).toThrow(/registered by both/);
     expect(() =>
-      createVaultProviders([{ owner: "a", registration: { ...registration, provider: "mipi" } }]),
+      createVaultProviders([{ owner: "a", registration: { ...off, provider: "mipi" } }]),
     ).toThrow(/built in/);
+    expect(() =>
+      createVaultProviders([{ owner: "a", registration: { ...off, provider: "Bad Id" } }]),
+    ).toThrow(/invalid id/);
+    const liar = running({ provider: "y", label: "Y", resolve: async () => "" });
+    expect(() =>
+      createVaultProviders([{ owner: "a", registration: { ...liar, provider: "x" } }]),
+    ).toThrow(/creates "y"/);
+  });
+
+  it("creates a provider from the lane's bindings, and leaves it off when they don't configure it", async () => {
+    const seen: string[] = [];
+    const registration: VaultProviderRegistration = {
+      provider: "env-store",
+      label: "Env store",
+      create: (readEnv) => {
+        seen.push(readEnv("ENV_STORE_TOKEN") ?? "(unset)");
+        return readEnv("ENV_STORE_TOKEN") === undefined
+          ? undefined
+          : { provider: "env-store", label: "Env store", resolve: async () => SECRET };
+      },
+    };
+    const off = createVaultProviders([{ owner: "env", registration }]);
+    const on = createVaultProviders([{ owner: "env", registration }], (name) =>
+      name === "ENV_STORE_TOKEN" ? "t" : undefined,
+    );
+    expect(seen).toEqual(["(unset)", "t"]);
+    expect([...off.keys()]).toEqual([]);
+    expect([...on.keys()]).toEqual(["env-store"]);
+
+    await withSql("vault-provider-off", async (sql) => {
+      const vault = new Vault(sql, { providers: off });
+      await vault.open({ current: KEY_A, previous: undefined });
+      expect(vault.installedProviders()).toEqual([{ id: "mipi", label: "MiPi" }]);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Elsewhere",
+        policy: POLICY,
+        value: "ref",
+        provider: "env-store",
+      });
+      expect(saved).toMatchObject({ ok: false });
+    });
+  });
+
+  it("reports a provider's failure in diagnostics without its error text", async () => {
+    await withSql("vault-provider-failed", async (sql) => {
+      const events: DiagInput[] = [];
+      const providers = createVaultProviders([
+        {
+          owner: "broken",
+          registration: running({
+            provider: "broken",
+            label: "Broken store",
+            resolve: async () => {
+              throw new Error(`leaked ${SECRET}`);
+            },
+          }),
+        },
+      ]);
+      const vault = new Vault(sql, {
+        providers,
+        diag: { emit: (event) => void events.push(event) },
+        fetch: async () => new Response("never"),
+      });
+      await vault.open({ current: KEY_A, previous: undefined });
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Broken",
+        policy: POLICY,
+        value: "ref-secret-id",
+        provider: "broken",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      expect(
+        await vault.fetchWithSecret(
+          get(saved.id, "https://api.github.com/repos/pilppilo/x"),
+          caller(),
+        ),
+      ).toEqual({ kind: "refused", reason: "Broken store couldn't resolve Broken" });
+      const failed = events.filter((event) => event.kind === "vault.provider_failed");
+      expect(failed).toEqual([
+        expect.objectContaining({
+          level: "warn",
+          source: "vault",
+          outcome: "refused",
+          detail: { provider: "broken", secretId: saved.id },
+        }),
+      ]);
+      expect(JSON.stringify(events)).not.toContain(SECRET);
+      expect(JSON.stringify(events)).not.toContain("ref-secret-id");
+    });
+  });
+
+  it("passes on a provider's own safe reason, and only that", async () => {
+    await withSql("vault-provider-reason", async (sql) => {
+      const events: DiagInput[] = [];
+      const providers = createVaultProviders([
+        {
+          owner: "picky",
+          registration: running({
+            provider: "picky",
+            label: "Picky store",
+            resolve: async () => {
+              throw new VaultProviderError("the access token is malformed");
+            },
+          }),
+        },
+      ]);
+      const vault = new Vault(sql, {
+        providers,
+        diag: { emit: (event) => void events.push(event) },
+      });
+      await vault.open({ current: KEY_A, previous: undefined });
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Picky",
+        policy: POLICY,
+        value: "ref",
+        provider: "picky",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      expect(
+        await vault.fetchWithSecret(
+          get(saved.id, "https://api.github.com/repos/pilppilo/x"),
+          caller(),
+        ),
+      ).toEqual({
+        kind: "refused",
+        reason: "Picky store couldn't resolve Picky: the access token is malformed",
+      });
+      expect(events.find((event) => event.kind === "vault.provider_failed")?.summary).toBe(
+        "Picky store couldn't resolve a bot secret: the access token is malformed",
+      );
+    });
   });
 });
 

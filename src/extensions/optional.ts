@@ -3,6 +3,10 @@
  * the extensions, so `scripts/check-boundaries.ts` doesn't read it as one.
  */
 import type { MipiExtension } from "../agent/extensions.ts";
+import { bitwardenExtension } from "./optional/bitwarden/index.ts";
 import { opencodeGoExtension } from "./optional/opencode-go/index.ts";
 
-export const OPTIONAL_EXTENSIONS: readonly MipiExtension[] = [opencodeGoExtension];
+export const OPTIONAL_EXTENSIONS: readonly MipiExtension[] = [
+  opencodeGoExtension,
+  bitwardenExtension,
+];

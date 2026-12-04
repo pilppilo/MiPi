@@ -247,8 +247,11 @@ value: the policy, approvals and audit stay in MiPi, so removing a provider chan
 
 **The provider seam** (follows `providers.ts`; `src/agent/vault-connector.ts`)
 
-- Core defines `VaultProviderRegistration`: a provider id, a label, and `resolve(reference, fetcher)`, which returns
-  the value for one request or throws a short reason. It names no provider.
+- Core defines `VaultProviderRegistration`: a provider id, a label, and `create(readEnv)`, which reads the lane's
+  bindings and returns the running `VaultProvider` (`resolve(reference, fetcher)`, the value for one request) or
+  `undefined` when the store isn't configured, so it is off. It names no provider (MIPI-77).
+- A provider may throw `VaultProviderError` with a reason in its own words, never a token or a value; the refusal and
+  the `vault.provider_failed` diagnostic carry it. Any other error is reported without its text.
 - A provider registers through `vaultProviders` on `MipiExtension`. One registered twice, or named `mipi`, refuses to
   compose.
 - A bot row's `provider` is `mipi` (built in) or a registered id; its ciphertext then holds only the provider's
@@ -261,8 +264,13 @@ value: the policy, approvals and audit stay in MiPi, so removing a provider chan
 - Bitwarden Secrets Manager with a machine-account access token limited to one Bitwarden project. The token is one more
   lane secret (`BITWARDEN_ACCESS_TOKEN`); the extension is off when it's missing.
 - The free Secrets Manager plan covers 2 users, 3 projects and 3 machine accounts, enough for MiPi.
-- **Spike first:** its HTTP API with Web Crypto decryption. The Rust SDK only if the API falls short, checking its
-  bundle size in a Worker and whether its licence fits an MIT project.
+- **Spike (done, 4 Dec 2026):** the HTTP API with Web Crypto works, so there is no Rust SDK (its licence is GPL-3.0 or
+  Bitwarden's own; MiPi's code is written from the protocol). The access token's seed derives a 64-byte key with one
+  HKDF-SHA-256 (salt `bitwarden-accesstoken`, info `sm-access-token`); the login answer and each secret's value are
+  AES-256-CBC with HMAC-SHA-256 (EncString type 2). A free organization's key is 64 bytes; a newer COSE key refuses
+  with a clear reason.
+- The login is cached in memory until a minute before it expires; values are read fresh each call. Optional
+  `BITWARDEN_IDENTITY_URL` / `BITWARDEN_API_URL` cover the EU cloud and self-hosted servers.
 - Personal items are not synced with Bitwarden's password manager: its vault API exists only through `bw serve`, a
   local server that can't run in a Worker.
 
@@ -286,7 +294,7 @@ build on them. Each PR carries a changeset and its docs, and updates this file.
 | 3 · COD-257 | Vault extension                     | `vault_list`, `secret_get`, `secret_request`, approval cards that name the secret, offered in `main` and `default`                                                                                                                             | 1             | Done    |
 | 4 · COD-258 | Personal items                      | `src/lib/vault-crypto.ts`, encrypted names and hints, unlock, recovery key, idle lock, CSP on `index.html`                                                                                                                                     | 2             | Done    |
 | 5 · COD-259 | Assistant asks for a missing secret | A masked input card with the policy pre-filled: Save & continue, Save locked, Deny                                                                                                                                                             | 2, 3          | Done    |
-| 6 · COD-260 | Bitwarden spike, then extension     | HTTP API with Web Crypto first; the Rust SDK only if needed. Then `optional/bitwarden/`                                                                                                                                                        | 1             | Planned |
+| 6 · COD-260 | Bitwarden spike, then extension     | HTTP API with Web Crypto (MIPI-77); `optional/bitwarden/`                                                                                                                                                                                      | 1             | Done    |
 | 7 · COD-261 | Sandbox egress (COD-191)            | Outbound Worker handler using the same policy; only pre-approved grants or clean `auto` reads pass                                                                                                                                             | 1, containers | Planned |
 
 **Owner setup:** in Vault, choose **Make a lane key** and copy a different key for each lane,
