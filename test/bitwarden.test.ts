@@ -239,6 +239,20 @@ describe("the Bitwarden client", () => {
     });
   });
 
+  it("zeroes the access token's seed once its key is derived", async () => {
+    const parsed = parseAccessToken(TOKEN);
+    if (parsed.kind !== "ok") throw new Error(parsed.reason);
+    const c = new BitwardenClient({
+      token: parsed.token,
+      identityUrl: "https://identity.bitwarden.com",
+      apiUrl: "https://api.bitwarden.com",
+    });
+    expect(await c.resolve(SECRET_ID, fakeBitwarden().fetcher)).toBe(VALUE);
+    expect([...parsed.token.seed].every((byte) => byte === 0)).toBe(true);
+    // The derived key is kept, so a later login still works.
+    expect(await c.resolve(SECRET_ID, fakeBitwarden().fetcher)).toBe(VALUE);
+  });
+
   it("shares one login between concurrent calls", async () => {
     const bw = fakeBitwarden();
     const c = client();
@@ -329,12 +343,14 @@ describe("the Bitwarden client", () => {
       ),
     ).toBe(VALUE);
     expect(baseUrlRefusal("https://api.bitwarden.eu")).toBeUndefined();
-    expect(baseUrlRefusal("http://api.bitwarden.eu")).toMatch(/https/);
+    expect(baseUrlRefusal("http://api.bitwarden.eu")).toBe("the URL must use https");
     expect(baseUrlRefusal("https://10.0.0.1")).toMatch(/IP/);
     expect(baseUrlRefusal("https://localhost")).toBeDefined();
     expect(baseUrlRefusal("https://user:pw@api.bitwarden.eu")).toMatch(/username/);
-    expect(baseUrlRefusal("https://api.bitwarden.eu/?x=1")).toMatch(/query/);
-    expect(baseUrlRefusal("not a url")).toMatch(/isn't a URL/);
+    expect(baseUrlRefusal("https://api.bitwarden.eu/?x=1")).toBe(
+      "the URL can't have a query or fragment",
+    );
+    expect(baseUrlRefusal("not a url")).toBe("the value isn't a URL");
   });
 });
 
@@ -368,7 +384,19 @@ describe("the Bitwarden provider's settings", () => {
       readEnv({ BITWARDEN_ACCESS_TOKEN: TOKEN, BITWARDEN_API_URL: "http://api.bitwarden.eu" }),
     );
     await expect(badUrl!.resolve(SECRET_ID, fetcher)).rejects.toThrow(
-      /BITWARDEN_API_URL is unusable: it must be https/,
+      "BITWARDEN_API_URL is unusable: the URL must use https",
+    );
+  });
+
+  it("words a refused base URL as a whole sentence", async () => {
+    const fetcher = async () => {
+      throw new Error("no request expected");
+    };
+    const ip = createBitwardenProvider(
+      readEnv({ BITWARDEN_ACCESS_TOKEN: TOKEN, BITWARDEN_IDENTITY_URL: "https://10.0.0.1" }),
+    );
+    await expect(ip!.resolve(SECRET_ID, fetcher)).rejects.toThrow(
+      "BITWARDEN_IDENTITY_URL is unusable: IP addresses are refused; use a host name",
     );
   });
 

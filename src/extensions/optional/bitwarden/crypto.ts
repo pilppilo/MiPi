@@ -62,14 +62,18 @@ export function parseAccessToken(raw: string): ParsedToken {
   return { kind: "ok", token: { id: id.toLowerCase(), secret, seed } };
 }
 
-/** Imports a 64-byte `enc ‖ mac` key and zeroes the bytes. */
+/** Imports a 64-byte `enc ‖ mac` key and zeroes the bytes (views, not copies, so the one fill wipes them all). */
 async function importKeys(raw: Uint8Array<ArrayBuffer>): Promise<EncKeys> {
   try {
     const [enc, mac] = await Promise.all([
-      crypto.subtle.importKey("raw", raw.slice(0, 32), "AES-CBC", false, ["decrypt"]),
-      crypto.subtle.importKey("raw", raw.slice(32, 64), { name: "HMAC", hash: "SHA-256" }, false, [
-        "verify",
-      ]),
+      crypto.subtle.importKey("raw", raw.subarray(0, 32), "AES-CBC", false, ["decrypt"]),
+      crypto.subtle.importKey(
+        "raw",
+        raw.subarray(32, 64),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["verify"],
+      ),
     ]);
     return { enc, mac };
   } finally {

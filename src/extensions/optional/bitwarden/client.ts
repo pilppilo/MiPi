@@ -30,16 +30,19 @@ export const MAX_BODY = 256 * 1024;
 /** A login is reused until this long before Bitwarden says it expires. */
 export const EXPIRY_MARGIN_MS = 60_000;
 
-/** Why a base URL override can't be used, or undefined. https only, public host, no query, fragment or credentials. */
+/**
+ * Why a base URL override can't be used, as a whole sentence (like `refusedUrl`'s), or undefined. https only, public
+ * host, no query, fragment or credentials.
+ */
 export function baseUrlRefusal(text: string): string | undefined {
   let url: URL;
   try {
     url = new URL(text);
   } catch {
-    return "isn't a URL";
+    return "the value isn't a URL";
   }
-  if (url.protocol !== "https:") return "must be https";
-  if (url.search !== "" || url.hash !== "") return "can't have a query or fragment";
+  if (url.protocol !== "https:") return "the URL must use https";
+  if (url.search !== "" || url.hash !== "") return "the URL can't have a query or fragment";
   return refusedUrl(url);
 }
 
@@ -145,7 +148,17 @@ export class BitwardenClient {
   }
 
   async #logIn(fetcher: FetchLike): Promise<Session> {
-    this.#tokenKey ??= deriveAccessTokenKey(this.#token.seed);
+    // Derived once; the seed is zeroed after that. A failed derivation isn't pinned, so the next call tries again.
+    this.#tokenKey ??= deriveAccessTokenKey(this.#token.seed).then(
+      (key) => {
+        this.#token.seed.fill(0);
+        return key;
+      },
+      (error: unknown) => {
+        this.#tokenKey = undefined;
+        throw error;
+      },
+    );
     const tokenKey = await this.#tokenKey;
     const response = await send(
       fetcher,

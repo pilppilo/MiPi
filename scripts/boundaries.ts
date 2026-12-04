@@ -207,3 +207,33 @@ export function redirectErrorProblems(files: readonly SourceFile[]): BoundaryPro
   }
   return problems;
 }
+
+const CORE = "src/agent/";
+/** The model seam: the one place in core that wires a provider into Pi (`src/agent/pi/models.ts`). */
+const MODEL_SEAM = "src/agent/pi/";
+
+/**
+ * Providers live at the edge (MIPI-77): core code outside the model seam never names an optional extension, so a
+ * provider's URLs, setting names and response shapes stay in its own folder. `optional` is the folder names under
+ * `src/extensions/optional/`; the match ignores case (`bitwarden` catches `BITWARDEN_ACCESS_TOKEN` and
+ * `api.bitwarden.com`) and comments, where naming one as an example is fine.
+ */
+export function coreProviderProblems(
+  files: readonly SourceFile[],
+  optional: readonly string[],
+): BoundaryProblem[] {
+  const problems: BoundaryProblem[] = [];
+  for (const file of files) {
+    if (!file.path.startsWith(CORE) || file.path.startsWith(MODEL_SEAM)) continue;
+    const code = withoutComments(file.text).toLowerCase();
+    for (const name of optional) {
+      if (!code.includes(name.toLowerCase())) continue;
+      problems.push({
+        file: file.path,
+        specifier: name,
+        reason: `core names the optional extension "${name}": its URLs, settings and shapes belong in src/extensions/optional/${name}/`,
+      });
+    }
+  }
+  return problems;
+}

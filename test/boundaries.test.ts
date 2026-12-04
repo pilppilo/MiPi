@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   boundaryProblems,
+  coreProviderProblems,
   extensionOf,
   importSpecifiers,
   redirectErrorProblems,
@@ -166,6 +167,35 @@ describe("Worker fetch redirects (MIPI-92)", () => {
       "src/extensions/optional/x/b.ts",
       "src/worker/c.ts",
       "src/lib/e.ts",
+    ]);
+  });
+});
+
+describe("providers at the edge (MIPI-77)", () => {
+  it("refuses core code naming an optional extension, outside comments and the model seam", () => {
+    const files = [
+      { path: "src/agent/a.ts", text: 'const url = "https://api.bitwarden.com";' },
+      { path: "src/agent/b.ts", text: 'readEnv("BITWARDEN_ACCESS_TOKEN");' },
+      { path: "src/agent/c.ts", text: "// such as Bitwarden\n/* or bitwarden */ const x = 1;" },
+      {
+        path: "src/agent/pi/models.ts",
+        text: 'import "@earendil-works/pi-ai/providers/opencode-go";',
+      },
+      { path: "src/agent/d.ts", text: 'const provider = "opencode-go";' },
+      {
+        path: "src/extensions/optional/bitwarden/client.ts",
+        text: 'const u = "https://api.bitwarden.com";',
+      },
+    ];
+    expect(
+      coreProviderProblems(files, ["bitwarden", "opencode-go"]).map(({ file, specifier }) => [
+        file,
+        specifier,
+      ]),
+    ).toEqual([
+      ["src/agent/a.ts", "bitwarden"],
+      ["src/agent/b.ts", "bitwarden"],
+      ["src/agent/d.ts", "opencode-go"],
     ]);
   });
 });

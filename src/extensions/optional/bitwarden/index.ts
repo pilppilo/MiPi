@@ -56,7 +56,7 @@ export function createBitwardenProvider(
     ["BITWARDEN_API_URL", apiUrl],
   ] as const) {
     const refused = baseUrlRefusal(url);
-    if (refused !== undefined) return refusing(`${name} is unusable: it ${refused}`);
+    if (refused !== undefined) return refusing(`${name} is unusable: ${refused}`);
   }
   const client = new BitwardenClient({
     token: parsed.token,

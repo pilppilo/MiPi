@@ -1044,6 +1044,28 @@ describe("fetchWithSecret", () => {
       expect(events.find((event) => event.kind === "vault.provider_failed")?.summary).toBe(
         "Picky store couldn't resolve a bot secret: the access token is malformed",
       );
+
+      const blank = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "picky",
+            registration: running({
+              provider: "picky",
+              label: "Picky store",
+              resolve: async () => {
+                throw new VaultProviderError("  ");
+              },
+            }),
+          },
+        ]),
+      });
+      await blank.open({ current: KEY_A, previous: undefined });
+      expect(
+        await blank.fetchWithSecret(
+          get(saved.id, "https://api.github.com/repos/pilppilo/x"),
+          caller(),
+        ),
+      ).toEqual({ kind: "refused", reason: "Picky store couldn't resolve Picky" });
     });
   });
 });

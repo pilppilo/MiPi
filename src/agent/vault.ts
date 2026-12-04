@@ -1168,8 +1168,8 @@ export class Vault implements AgentVault {
       } catch (error) {
         // Only a provider's own safe reason (`VaultProviderError`), never other error text: it could hold what it
         // resolved, or the reference.
-        const reason =
-          error instanceof VaultProviderError ? clipText(error.message, 200) : undefined;
+        const said = error instanceof VaultProviderError ? error.message.trim() : "";
+        const reason = said === "" ? undefined : clipText(said, 200);
         this.#diag.emit({
           level: "warn",
           source: "vault",
