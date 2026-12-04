@@ -1304,13 +1304,14 @@ export class Vault implements AgentVault {
       const result = await this.#send(call, method, checked.url, policy, ownHosts, value, clean, {
         login,
         session,
-        // A 401 (or a read's 403) on the first try may mean the session ended; after a fresh sign-in it is the
-        // site's answer, and is returned as it is.
-        statusMeansSignedOut: attempt === 0,
+        // A 401 (or a read's 403) on a kept session may mean it ended; after a fresh sign-in, on a cold start or a
+        // retry, it is the site's answer, and is returned as it is (a change is never sent twice for it).
+        statusMeansSignedOut: kept !== undefined,
       });
       if (result.kind !== "signed-out") return this.#settle(result, allowed, audit);
       this.#sessions.drop(row.id);
-      if (attempt >= 1) {
+      // Sent back to the login page by a session just made: signing in again would only repeat it.
+      if (kept === undefined) {
         return this.#settle(
           {
             kind: "failed",

@@ -197,8 +197,8 @@ A bot secret can be a **site login**: its value is a password, and its policy ca
   is edited or deleted. It is kept with a hash of the login settings and the password as resolved for the call (a
   password rotated in Bitwarden signs in again). `Set-Cookie` on every response updates it, and each hop sends it as it
   stands. A redirect to the login page, a 401, or a read's 403 ends it: MiPi signs in once more and retries. A change
-  answered 403 is returned as it is and never resent; after a fresh sign-in, a 401 or 403 is the site's answer and is
-  returned as it is, while a second redirect to the login page fails with a clear reason.
+  answered 403 is returned as it is and never resent. After a fresh sign-in (a cold start or the retry), a 401 or 403 is the
+  site's answer and is returned as it is, and a redirect to the login page fails at once with a clear reason.
 - **Scrubbing:** the response is cleaned of the password and of every cookie value the session has seen, rotated or
   cleared ones included (the last 256, 8 characters or more as for any secret); `Set-Cookie` is never shown.
 - **Not covered:** sites that need JavaScript, a CAPTCHA or 2FA (the browser route, Vault 9); a login's own POST is

@@ -434,6 +434,33 @@ describe("fetchWithSecret with a site login", () => {
     });
   });
 
+  it("returns a 401 right after a fresh sign-in as the site's answer: no second sign-in, no second send", async () => {
+    await withSql("login-cold-401", async (sql) => {
+      const site = forum();
+      const { id } = await seeded(sql, site);
+      const unauthorized = new Vault(sql, {
+        fetch: async (request) =>
+          new URL(request.url).pathname === "/posts"
+            ? (site.seen.push({ method: request.method, path: "/posts", cookie: null, body: "" }),
+              new Response("no", { status: 401 }))
+            : site.fetch(request),
+      });
+      await unauthorized.open({ current: KEY, previous: undefined });
+      const post: SecretCall = {
+        secretId: id,
+        intent: "change",
+        method: "POST",
+        url: `https://${HOST}/posts`,
+        body: "hi",
+      };
+      expect(
+        await unauthorized.fetchWithSecret(post, caller("secret_request"), { approved: true }),
+      ).toMatchObject({ kind: "response", status: 401 });
+      expect(site.logins()).toBe(1);
+      expect(site.seen.filter(({ path }) => path === "/posts")).toHaveLength(1);
+    });
+  });
+
   it("ends a site login's session when it is edited, and keeps its kind", async () => {
     await withSql("login-edit", async (sql) => {
       const site = forum();
@@ -595,7 +622,8 @@ describe("fetchWithSecret with a site login", () => {
         kind: "failed",
         reason: "Forum's site signed MiPi out right after it signed in",
       });
-      expect(site.logins()).toBe(2);
+      // A cold start signed in once, and the redirect right after it isn't retried.
+      expect(site.logins()).toBe(1);
       void vault;
     });
   });
