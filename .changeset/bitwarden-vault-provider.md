@@ -12,6 +12,7 @@ MIPI-77: Bitwarden Secrets Manager as an optional vault provider.
 - Unset, blank or `off`, the provider is off and rows that name it refuse. A malformed token or URL never stops the agent composing: Bitwarden secrets refuse with that reason.
 - `vault.provider_failed` in Diagnostics (warn) when a provider can't resolve a secret, with the provider and secret id only.
 - The deploy writes `BITWARDEN_ACCESS_TOKEN` (an unset one as `off`), and passes the URL variables only when set.
+- `pnpm check` refuses core code (outside the model seam, comments aside) that names an optional extension, so a provider's URLs and settings stay in its folder.
 
 **Changed**
 
