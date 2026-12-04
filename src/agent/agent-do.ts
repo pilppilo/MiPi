@@ -119,7 +119,7 @@ import {
 import { bindLimitRecorder, PROVIDER_LIMIT_DOC_KIND } from "./limits.ts";
 import { isPausedNow } from "./gates.ts";
 import { AnswerSettlement } from "./answers.ts";
-import { readHolds, readUsage } from "./usage.ts";
+import { readHolds, readUsage, SessionHoldsTracker } from "./usage.ts";
 import { ProviderUsageCache } from "./providers.ts";
 import {
   type ExportCursor,
@@ -483,8 +483,8 @@ export class MipiAgent extends DurableObject<Env> {
   readonly #alarm = new AlarmScheduler(this.ctx.storage, () => this.#wakeSources.wake());
   /** The Telegram door's admissions, replies and outbox; present while the harness is open. */
   #telegram: TelegramChannelRuntime | undefined;
-  /** The holds the last broadcast snapshot carried, as JSON: a spend or limit commit broadcasts only on a change. */
-  #broadcastHolds: string | undefined;
+  /** What holds the open sockets were last sent: a spend or limit commit broadcasts only on a change. */
+  readonly #sentHolds = new SessionHoldsTracker();
   /** The PiDu relay's admissions and results (M7); present while the harness is open. */
   #relay: RelayRuntime | undefined;
   /** Each provider's own usage figures for the readout (M9), cached in memory only. */
@@ -644,6 +644,8 @@ export class MipiAgent extends DurableObject<Env> {
       await this.#stopView(socket);
     }
     this.#typingConnections.clear();
+    // Every socket is closed: the next open starts from what its first socket is sent.
+    this.#sentHolds.reset();
     // Closes the Telegram door and the memory pass, and empties the list for the next open.
     this.#wakeSources.close();
     this.#telegram = undefined;
@@ -2818,16 +2820,21 @@ export class MipiAgent extends DurableObject<Env> {
     return conversation;
   }
 
+  /**
+   * A new socket's snapshot. When the holds changed since the other open sockets were sent theirs (time passed a
+   * reset, say), every socket gets it, so what they were sent stays one thing (`SessionHoldsTracker`).
+   */
   async #sendSessionSnapshot(socket: WebSocket): Promise<void> {
     const session = await this.#sessionFrame();
-    // The first socket since this object started (or woke): what it was sent is what sockets hold now.
-    this.#broadcastHolds ??= JSON.stringify(session.holds ?? null);
-    this.#send(socket, { type: "session.snapshot", session });
+    const alone = this.#connections().every((open) => open === socket);
+    const event: ServerEvent = { type: "session.snapshot", session };
+    if (this.#sentHolds.connected(session.holds, alone) === "all") this.#broadcast(event);
+    else this.#send(socket, event);
   }
 
   async #broadcastSessionSnapshot(): Promise<void> {
     const session = await this.#sessionFrame();
-    this.#broadcastHolds = JSON.stringify(session.holds ?? null);
+    this.#sentHolds.sent(session.holds);
     this.#broadcast({ type: "session.snapshot", session });
   }
 
@@ -2836,7 +2843,7 @@ export class MipiAgent extends DurableObject<Env> {
     if (this.#harness !== harness || this.#state.kind !== "open") return;
     const holds = await harness.commit((tx) => readHolds(tx, Date.now()), BACKGROUND_CONTEXT);
     if (this.#harness !== harness || this.#state.kind !== "open") return;
-    if (JSON.stringify(holds ?? null) === this.#broadcastHolds) return;
+    if (!this.#sentHolds.changed(holds)) return;
     await this.#broadcastSessionSnapshot();
   }
 

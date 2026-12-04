@@ -25,6 +25,7 @@ import { withSpikeToken } from "./spike.ts";
 import { Bots, ConversationMeta } from "../src/agent/conversations.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
+import { ProviderLimits } from "../src/agent/limits.ts";
 import { Spend } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MEMORY_IDLE_MS } from "../src/extensions/builtin/memory/memory-pass.ts";
@@ -2946,6 +2947,50 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       session.socket.close(1000, "test complete");
     } finally {
       vi.unstubAllGlobals();
+    }
+  }, 30_000);
+
+  it("brings an open tab up to date when a later tab finds a hold expired", async () => {
+    const sessionId = "holds-expired-second-tab";
+    const resetAt = Date.now() + 4_000;
+    await seedSession(sessionId, createHarnessOptions(), async (harness) => {
+      await harness.commit(async (tx) => {
+        (await tx.doc(ProviderLimits)).entries["opencode-go"] = {
+          label: "OpenCode Go",
+          at: Date.now(),
+          resetAt,
+        };
+      }, BACKGROUND_CONTEXT);
+    });
+    const connect = async (clientId: string) => {
+      const response = await openSession(sessionSocketUrl(sessionId, "Alice", clientId));
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const snapshot = await messages.nextMatching<ServerEvent>(
+        ({ type }) => type === "session.snapshot",
+      );
+      return { socket, messages, snapshot };
+    };
+    const holdsOf = (event: ServerEvent) =>
+      event.type === "session.snapshot" ? event.session.holds : undefined;
+    const first = await connect("tab-a");
+    expect(holdsOf(first.snapshot)).toMatchObject({
+      held: "provider-limit",
+      limits: [{ provider: "opencode-go", resetAt }],
+    });
+    // The limit resets with no commit to say so; nothing is sent until a tab connects.
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, resetAt - Date.now() + 100)));
+    const second = await connect("tab-b");
+    try {
+      expect(holdsOf(second.snapshot)).toBeUndefined();
+      const refreshed = await first.messages.nextMatching<ServerEvent>(
+        ({ type }) => type === "session.snapshot",
+      );
+      expect(holdsOf(refreshed)).toBeUndefined();
+    } finally {
+      first.socket.close(1000, "test complete");
+      second.socket.close(1000, "test complete");
     }
   }, 30_000);
 });

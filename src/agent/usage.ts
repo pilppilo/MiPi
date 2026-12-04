@@ -58,6 +58,41 @@ export async function readHolds(tx: Tx, now: number): Promise<SessionHolds | und
   return { ...(held === undefined ? {} : { held }), ...(limits.length === 0 ? {} : { limits }) };
 }
 
+/**
+ * What holds the open sockets were last sent, so a spend or limit commit sends a snapshot only when the holds change
+ * (MIPI-81). It must stay true for every open socket: a stale value would drop the next change to the same holds.
+ */
+export class SessionHoldsTracker {
+  /** JSON of the holds every open socket was last sent; unknown until a socket is sent any. */
+  #sent: string | undefined;
+
+  /**
+   * A socket connected and is sent `holds`. The only open socket sets what was sent outright. With others open, holds
+   * that changed since they were sent (time passed a reset, say) go to every socket: `"all"`.
+   */
+  connected(holds: SessionHolds | undefined, alone: boolean): "socket" | "all" {
+    const json = JSON.stringify(holds ?? null);
+    const target = alone || json === this.#sent ? "socket" : "all";
+    this.#sent = json;
+    return target;
+  }
+
+  /** Whether a commit's holds differ from what the open sockets hold, so every socket needs a snapshot. */
+  changed(holds: SessionHolds | undefined): boolean {
+    return JSON.stringify(holds ?? null) !== this.#sent;
+  }
+
+  /** Every open socket was just sent `holds`. */
+  sent(holds: SessionHolds | undefined): void {
+    this.#sent = JSON.stringify(holds ?? null);
+  }
+
+  /** Every socket closed (maintenance): the next open starts from its first socket. */
+  reset(): void {
+    this.#sent = undefined;
+  }
+}
+
 type Counters = { -readonly [K in keyof UsageCounters]: UsageCounters[K] };
 
 /** One stored `pi.usage` bucket entry: pi-ai's `Usage` as JSON. */
@@ -94,11 +129,12 @@ function addCounters(sum: Counters, entry: StoredUsage): void {
 
 /**
  * A `pi.usage` model key, `provider/modelId`, split at the first `/`: a model id may hold more (OpenRouter's
- * `anthropic/claude-sonnet-4`, say). A key with none names no provider.
+ * `anthropic/claude-sonnet-4`, say). A key with none, or with nothing after it, names no provider: the model keeps
+ * the whole key, so the wire never carries an empty model id.
  */
 export function splitModelKey(key: string): { provider: string; modelId: string } {
   const slash = key.indexOf("/");
-  return slash === -1
+  return slash === -1 || slash === key.length - 1
     ? { provider: "", modelId: key }
     : { provider: key.slice(0, slash), modelId: key.slice(slash + 1) };
 }
@@ -131,9 +167,12 @@ export class UsageRollup {
   add(usage: ConversationUsage): void {
     this.#total += usageCost(usage);
     for (const [key, entry] of Object.entries(usage.models)) {
-      this.#bucket(this.#models, key, entry);
+      // Stored data: an empty key names no model, and the wire refuses an empty model id. Its cost still counts.
+      if (key !== "") this.#bucket(this.#models, key, entry);
     }
-    for (const [key, entry] of Object.entries(usage.tools)) this.#bucket(this.#tools, key, entry);
+    for (const [key, entry] of Object.entries(usage.tools)) {
+      if (key !== "") this.#bucket(this.#tools, key, entry);
+    }
   }
 
   /**

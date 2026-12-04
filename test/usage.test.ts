@@ -14,7 +14,7 @@ import { composeMipi, createHarnessOptions } from "../src/agent/composition.ts";
 import { Proactive } from "../src/agent/proactive.ts";
 import { ProviderLimits } from "../src/agent/limits.ts";
 import { measureSpend, Spend } from "../src/agent/spend.ts";
-import { readHolds, readUsage, splitModelKey } from "../src/agent/usage.ts";
+import { readHolds, readUsage, SessionHoldsTracker, splitModelKey } from "../src/agent/usage.ts";
 import { USAGE_REPLY } from "../src/doors/telegram/channel.ts";
 import type { ReadEnv } from "../src/agent/pi/models.ts";
 import { ProviderUsageCache, USAGE_CACHE_MS, type UsageSource } from "../src/agent/providers.ts";
@@ -579,6 +579,71 @@ describe("the readout", () => {
     });
     expect(splitModelKey("custom/a/b/c")).toEqual({ provider: "custom", modelId: "a/b/c" });
     expect(splitModelKey("bare")).toEqual({ provider: "", modelId: "bare" });
+    // Nothing after the slash: the key stays whole, so the wire never carries an empty model id.
+    expect(splitModelKey("foo/")).toEqual({ provider: "", modelId: "foo/" });
+  });
+
+  it("keeps an odd stored key from breaking the readout", async () => {
+    const harness = await openHarness();
+    try {
+      const root = await harness.root(ctx);
+      await harness.commit(async (tx) => {
+        const ledger = await tx.doc(UsageDoc, root.id);
+        ledger.models["foo/"] = stored({ totalTokens: 1 }, 0.1);
+        ledger.models[""] = stored({ totalTokens: 1 }, 0.2);
+        ledger.tools[""] = stored({ totalTokens: 1 }, 0.3);
+      }, ctx);
+      const readout = await readUsage(harness, new ProviderUsageCache([]), NOON, {
+        fresh: false,
+      });
+      expect(readout.models.map(({ provider, modelId }) => [provider, modelId])).toEqual([
+        ["", "foo/"],
+      ]);
+      expect(readout.tools).toBeUndefined();
+      expect(parseUsageReadout(JSON.parse(JSON.stringify(readout)))).toEqual(readout);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+});
+
+describe("what the open sockets were sent", () => {
+  const capped = { held: "spend-cap" } as const;
+
+  it("broadcasts only a change", () => {
+    const tracker = new SessionHoldsTracker();
+    expect(tracker.connected(undefined, true)).toBe("socket");
+    expect(tracker.changed(undefined)).toBe(false);
+    expect(tracker.changed(capped)).toBe(true);
+    tracker.sent(capped);
+    expect(tracker.changed({ held: "spend-cap" })).toBe(false);
+  });
+
+  it("takes the only socket's holds, even after a hold cleared with no socket open", () => {
+    const tracker = new SessionHoldsTracker();
+    // Tab A connects while capped, then closes; the cap clears while nobody is connected.
+    tracker.connected(capped, true);
+    // Tab B connects alone and is sent no holds.
+    expect(tracker.connected(undefined, true)).toBe("socket");
+    // The cap comes back: Tab B must hear it.
+    expect(tracker.changed(capped)).toBe(true);
+  });
+
+  it("sends a second tab's newer holds to every tab", () => {
+    const tracker = new SessionHoldsTracker();
+    // Tab A was sent the cap; the day turned, and Tab B connects to no holds.
+    tracker.connected(capped, true);
+    expect(tracker.connected(undefined, false)).toBe("all");
+    expect(tracker.changed(capped)).toBe(true);
+    // Unchanged holds go to the new socket only.
+    expect(tracker.connected(undefined, false)).toBe("socket");
+  });
+
+  it("forgets what was sent when every socket closes for maintenance", () => {
+    const tracker = new SessionHoldsTracker();
+    tracker.connected(capped, true);
+    tracker.reset();
+    expect(tracker.changed(capped)).toBe(true);
   });
 });
 
