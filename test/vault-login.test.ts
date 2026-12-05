@@ -798,7 +798,8 @@ describe("a provider's value MiPi can't scrub", () => {
       const result = await vault.fetchWithSecret(get(saved.id), caller());
       expect(result).toEqual({
         kind: "refused",
-        reason: "Store returned a value MiPi can't use: a secret can't contain line breaks or NUL",
+        reason:
+          "Store returned a value MiPi can't use for Multi: a secret can't contain line breaks or NUL",
       });
       expect(JSON.stringify(result)).not.toContain("line-one");
     });
@@ -923,13 +924,14 @@ describe("a short site-login password (MIPI-109)", () => {
       const refused = await vault.fetchWithSecret(get(header.id), caller());
       expect(refused).toEqual({
         kind: "refused",
-        reason: "Store returned a value MiPi can't use: the value is shorter than 8 characters",
+        reason:
+          "Store returned a value MiPi can't use for Token: the value is shorter than 8 characters. Token sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can edit Token in Vault and set its type to Site login",
       });
       expect(JSON.stringify(refused)).not.toContain(SHORT);
       value.now = "";
       expect(await vault.fetchWithSecret(get(login.id), caller())).toEqual({
         kind: "refused",
-        reason: "Store returned a value MiPi can't use: the value is empty",
+        reason: "Store returned a value MiPi can't use for Forum: the value is empty",
       });
     });
   });
@@ -1149,7 +1151,8 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
       value.now = SHORT;
       expect(await vault.fetchWithSecret(get(saved.id), caller())).toEqual({
         kind: "refused",
-        reason: "Store returned a value MiPi can't use: the value is shorter than 8 characters",
+        reason:
+          "Store returned a value MiPi can't use for Forum: the value is shorter than 8 characters. Forum sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can edit Forum in Vault and set its type to Site login",
       });
     });
   });
