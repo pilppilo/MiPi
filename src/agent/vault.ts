@@ -32,6 +32,7 @@ import {
   type NewPersonalItem,
   type PersonalItemWrite,
   MAX_SECRET_AUDIT_ROWS,
+  MIN_SECRET_LENGTH,
   type AuditDecision,
   type AuditRow,
   type BotSecretInfo,
@@ -1302,7 +1303,15 @@ export class Vault implements AgentVault {
       const unsafe = valueRefusal(value, { login: policy.login !== undefined });
       // The rule it broke, never the value or its length.
       if (unsafe !== undefined) {
-        return refuse(`${provider.label} returned a value MiPi can't use: ${unsafe}`);
+        // A header secret's value is a whole token or cookie. A short one is most likely a password kept under a header
+        // secret: say how to fix it, so the assistant doesn't invent a workaround (a sign-in needs a site login).
+        const hint =
+          policy.login === undefined && value.length > 0 && value.length < MIN_SECRET_LENGTH
+            ? `. ${info.name} sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can edit ${info.name} in Vault and set its type to Site login`
+            : "";
+        return refuse(
+          `${provider.label} returned a value MiPi can't use for ${info.name}: ${unsafe}${hint}`,
+        );
       }
     }
     // A login provider's username goes into the site's form: one line, at most 256 characters (MIPI-112).
