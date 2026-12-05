@@ -6,6 +6,7 @@ import {
   crossesKind,
   minValueLength,
   savedTypeState,
+  accessAfterType,
   offeredProviders,
   secretTypeOptions,
   valueEntry,
@@ -453,6 +454,24 @@ describe("Vault space", () => {
     // Locked, so no new value: every header type for a header secret, only site login for a site login.
     expect(secretTypeOptions(secret, false)).toEqual(["bearer", "api-key", "custom"]);
     expect(secretTypeOptions(login, false)).toEqual(["site-login"]);
+    // Bot access across a kind change (MIPI-114 review): a saved auto becomes approve, and comes back with the kind.
+    const autoHeader = { ...secret, policy: { ...secret.policy, botAccess: "auto" as const } };
+    expect(accessAfterType(autoHeader, "site-login", "auto", false)).toEqual({
+      botAccess: "approve",
+      reset: true,
+    });
+    expect(accessAfterType(autoHeader, "bearer", "approve", true)).toEqual({
+      botAccess: "auto",
+      reset: false,
+    });
+    expect(accessAfterType(autoHeader, "site-login", "none", false)).toEqual({
+      botAccess: "none",
+      reset: false,
+    });
+    expect(accessAfterType(undefined, "site-login", "auto", false)).toEqual({
+      botAccess: "auto",
+      reset: false,
+    });
     // MIPI-114: editing a header secret in an open vault offers Site login without ticking Replace value first.
     const editing = renderToStaticMarkup(
       <VaultSecretForm {...form} item={secret} locked={false} />,

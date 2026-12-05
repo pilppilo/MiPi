@@ -405,6 +405,21 @@ describe("the Bitwarden Password Manager client", () => {
     expect(JSON.stringify(form)).not.toContain(toBase64(USER_KEY));
   });
 
+  it("zeroes its user key when disposed, and fails a later call rather than use it (MIPI-114 review)", async () => {
+    const parsed = parseLoginToken(token());
+    if (parsed.kind !== "ok") throw new Error(parsed.reason);
+    const bitwarden = new BitwardenLoginClient({
+      token: parsed.token,
+      identityUrl: "https://identity.bitwarden.com",
+      apiUrl: "https://api.bitwarden.com",
+    });
+    const bw = fakeBitwarden();
+    await bitwarden.resolveLogin(OWN_ITEM, bw.fetcher);
+    bitwarden.dispose();
+    expect(parsed.token.userKey.every((byte) => byte === 0)).toBe(true);
+    await expect(bitwarden.resolveLogin(OWN_ITEM, bw.fetcher)).rejects.toThrow();
+  });
+
   it("keeps the same device identifier across logins", async () => {
     const first = fakeBitwarden();
     const second = fakeBitwarden();
@@ -947,6 +962,9 @@ describe("a login provider's item must be for the site", () => {
     expect(loginSiteMatches("example.com", [sub("com")])).toBe(false);
     expect(loginSiteMatches("example.com", [sub("www.com")])).toBe(false);
     expect(loginSiteMatches("example.com", [])).toBe(false);
+    // Siblings don't match without a public suffix list (MIPI-114 review): old.reddit.com isn't for www.reddit.com.
+    expect(loginSiteMatches("www.reddit.com", [sub("old.reddit.com")])).toBe(false);
+    expect(loginSiteMatches("www.example.co.uk", [sub("old.example.co.uk")])).toBe(false);
   });
 
   it("refuses to sign in when the item isn't for the site, and never sends the password", async () => {

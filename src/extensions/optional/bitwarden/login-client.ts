@@ -153,6 +153,18 @@ export class BitwardenLoginClient {
     throw new VaultProviderError("Bitwarden refused the login (401)");
   }
 
+  /**
+   * Forgets this client: the login and its keys, and the raw user key bytes it was made with, zeroed (MIPI-114
+   * review). The credential string it came from can't be zeroed (strings are immutable); it goes with the provider's
+   * reference to it. A call still in flight fails rather than using a forgotten key.
+   */
+  dispose(): void {
+    this.#session = undefined;
+    this.#login = undefined;
+    this.#userKeys = undefined;
+    this.#token.userKey.fill(0);
+  }
+
   #drop(session: Session): void {
     if (this.#session === session) this.#session = undefined;
   }

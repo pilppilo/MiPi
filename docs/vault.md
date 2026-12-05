@@ -85,7 +85,10 @@ or has no username or password, the sign-in refuses with that reason.
 
 MiPi signs in only to a site the item is for: one of the item's **Website** entries must be the site login's host, or a
 parent of it (an item for `reddit.com` also covers `www.reddit.com` and `old.reddit.com`, unless its match detection
-is set to **Host**, **Exact** or **Starts with**, which count that host alone). Entries set to **Regular expression**
+is set to **Host**, **Exact** or **Starts with**, which count that host alone). An item for a sibling subdomain alone doesn't count either: one saved with only `old.reddit.com` isn't for
+`www.reddit.com`. Bitwarden itself would match it, using a list of public suffixes MiPi doesn't carry, and guessing
+without that list could match a whole country domain such as `co.uk`. Add the site's own address, or the bare domain,
+to the item's **Website** entries. Entries set to **Regular expression**
 or **Never** don't count. Otherwise the sign-in refuses and says which address to add, so a wrong item reference never
 sends one site's password to another. An item with **Master password re-prompt** on refuses too, since MiPi can't
 answer that prompt. **Bitwarden logins** holds site logins only, so

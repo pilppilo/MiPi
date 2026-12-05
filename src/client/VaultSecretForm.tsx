@@ -109,6 +109,25 @@ export function secretTypeOptions(
 }
 
 /**
+ * Bot access after picking a type (MIPI-114 review): crossing between a header secret and a site login turns a saved
+ * "auto" into "approve" (the vault does the same), and coming back to the saved kind restores what was saved.
+ */
+export function accessAfterType(
+  item: BotSecretInfo | undefined,
+  selected: SecretAuthType,
+  current: BotAccess,
+  reset: boolean,
+): { readonly botAccess: BotAccess; readonly reset: boolean } {
+  if (item === undefined) return { botAccess: current, reset: false };
+  if (crossesKind(item, selected)) {
+    return current === "auto"
+      ? { botAccess: "approve", reset: true }
+      : { botAccess: current, reset };
+  }
+  return reset ? { botAccess: item.policy.botAccess, reset: false } : { botAccess: current, reset };
+}
+
+/**
  * The providers a secret can name: a login provider backs site logins only, and a provider the owner connects is
  * offered only once turned on in Settings (MIPI-114).
  */
@@ -211,6 +230,9 @@ export function VaultSecretForm({
   const [expiry, setExpiry] = useState(localDateTime(policy.expiresAt));
   const [advancedOpen, setAdvancedOpen] = useState(item !== undefined && hasAdvancedPolicy(item));
   const [replace, setReplace] = useState(false);
+  const [botAccess, setBotAccess] = useState<BotAccess>(policy.botAccess);
+  // Whether a kind change just reset "auto" to "approve", to say so beside Bot access.
+  const [accessReset, setAccessReset] = useState(false);
   const [provider, setProvider] = useState(item?.provider ?? providers[0]?.id ?? "mipi");
   const login = policy.login;
   const [username, setUsername] = useState(login?.username ?? "");
@@ -294,6 +316,10 @@ export function VaultSecretForm({
     if (item === undefined) return;
     setProvider(item.provider);
     if (!crossesKind(item, type)) return;
+    if (accessReset) {
+      setBotAccess(item.policy.botAccess);
+      setAccessReset(false);
+    }
     const saved = savedTypeState(item);
     setType(saved.type);
     setCategory(saved.category);
@@ -528,6 +554,10 @@ export function VaultSecretForm({
                 setReplace(true);
                 setValueLength(0);
               }
+              // "Allow eligible reads" doesn't carry across kinds: the vault resets it too (MIPI-114 review).
+              const access = accessAfterType(item, selected, botAccess, accessReset);
+              setBotAccess(access.botAccess);
+              setAccessReset(access.reset);
               setType(next.type);
               setCategory(next.category);
               setInject(next.inject);
@@ -711,14 +741,37 @@ export function VaultSecretForm({
         </label>
         <label>
           Bot access
-          <select name="botAccess" defaultValue={policy.botAccess}>
+          <select
+            name="botAccess"
+            value={botAccess}
+            onChange={(event) => {
+              const next = BOT_ACCESS.find((access) => access === event.currentTarget.value);
+              if (next === undefined) return;
+              setBotAccess(next);
+              setAccessReset(false);
+            }}
+          >
             {BOT_ACCESS.map((access) => (
-              <option key={access} value={access}>
+              <option
+                key={access}
+                value={access}
+                // The vault won't carry a saved "auto" across kinds in one edit: allow it again after saving.
+                disabled={
+                  access === "auto" && item?.policy.botAccess === "auto" && crossesKind(item, type)
+                }
+              >
                 {accessLabel[access]}
               </option>
             ))}
           </select>
         </label>
+        {accessReset ? (
+          <p className="vault-muted" role="status">
+            Bot access went back to {accessLabel.approve} because the type changed: allowing reads
+            of a header secret doesn't allow signing in to a site, or the reverse. You can allow it
+            again after saving.
+          </p>
+        ) : null}
         <fieldset className="vault-choices">
           <legend>Granted bots</legend>
           {eligible.length === 0 && missingBots.length === 0 ? (

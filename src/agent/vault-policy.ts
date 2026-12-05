@@ -252,6 +252,11 @@ export function usernameRefusal(username: unknown): string | undefined {
  * host itself, or a parent of it that counts subdomains. A leading `www.` on a parent counts as the bare domain, so an
  * item saved from www.reddit.com is for old.reddit.com too, as Bitwarden's default match treats it. Nothing else
  * matches: a wrong item reference never sends one site's password to another.
+ *
+ * Deliberately stricter than Bitwarden's base-domain match for siblings: an item for only old.reddit.com is not for
+ * www.reddit.com. Bitwarden finds the base domain with the Public Suffix List; without it, stripping a label from
+ * old.example.co.uk would reach co.uk and match every site under it. MiPi carries no suffix list, and the refusal
+ * names the address to add, so the owner fixes it once in the item (MIPI-114 review).
  */
 export function loginSiteMatches(host: string, sites: readonly LoginSite[]): boolean {
   const target = normalHost(host);

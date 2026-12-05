@@ -15,6 +15,10 @@ MIPI-114: Bitwarden logins is optional, you pick a login by name, and editing a 
 
 - Editing a saved secret: **Type** now lists every type while the vault is open. Picking the other kind (header secret ↔ site login) ticks **Replace value** for you. Before, Site login only appeared after ticking a checkbox placed below it.
 - The edit form scrolls into view when opened, since it opens above the list.
+- Review of main (`f230fc8`):
+  - **Bot access across a kind change.** Changing a secret between a header secret and a site login turns a carried-over "Allow eligible reads" (`auto`) into "Ask for approval", in the form (with a note) and in `updateBotSecret`. A header token's reads aren't a form sign-in, and the reverse. "None" stays "None". The owner can allow it again in a later edit, and choosing `auto` from a saved `approve` in the same edit still counts.
+  - **Bitwarden forgets its key.** Disconnecting, turning it off, or replacing the connection now zeroes the client's raw user key and drops its keys (`BitwardenLoginClient.dispose`), rather than only dropping the reference.
+  - **Sibling subdomains stay strict, now documented.** An item saved with only `old.reddit.com` isn't for `www.reddit.com`. Bitwarden's base-domain match uses the Public Suffix List, which MiPi doesn't carry, and guessing without it could reach `co.uk`. The refusal names the address to add. The reasoning is in `loginSiteMatches` and `docs/vault.md`.
 
 **Pi Durable**
 

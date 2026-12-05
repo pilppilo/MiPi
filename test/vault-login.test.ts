@@ -1025,13 +1025,20 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
       expect(after.policy.login?.username).toBe("jerome");
       expect(after.policy.bots).toEqual([BOT]);
       expect(auditIds(vault, saved.id)).toEqual(before);
+      // "Allow eligible reads" doesn't carry across kinds (MIPI-114 review): asked until allowed again.
+      expect(after.policy.botAccess).toBe("approve");
+      expect((await vault.fetchWithSecret(get(saved.id), caller())).kind).toBe("ask");
+      expect(site.logins()).toBe(0);
+      expect(await vault.updateBotSecret(saved.id, { policy: POLICY })).toMatchObject({ ok: true });
+      expect(vault.botSecret(saved.id)?.policy.botAccess).toBe("auto");
+      const askedRows = auditIds(vault, saved.id).length;
 
       const used = await vault.fetchWithSecret(get(saved.id), caller());
       expect(used.kind).toBe("response");
       expect(site.logins()).toBe(1);
       expect(JSON.stringify(used)).not.toContain(SHORT);
-      expect(auditIds(vault, saved.id)).toHaveLength(2);
-      expect(await vault.verifyAudit()).toEqual({ ok: true, rows: 2 });
+      expect(auditIds(vault, saved.id)).toHaveLength(askedRows + 1);
+      expect(await vault.verifyAudit()).toEqual({ ok: true, rows: askedRows + 1 });
     });
   });
 
@@ -1057,6 +1064,8 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
         }),
       ).toMatchObject({ ok: true });
       expect(vault.botSecret(saved.id)).toMatchObject({ provider: "store" });
+      // Auto doesn't carry across kinds (MIPI-114 review): allowed again in a later edit.
+      await vault.updateBotSecret(saved.id, { policy: POLICY });
       value.now = SHORT;
       expect((await vault.fetchWithSecret(get(saved.id), caller())).kind).toBe("response");
       expect(site.logins()).toBe(1);
@@ -1085,6 +1094,9 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
       expect(after.policy.inject).toEqual(HEADER_POLICY.inject);
       expect(after.policy.bots).toEqual([BOT]);
       expect(auditIds(vault, id)).toEqual(before);
+      // Auto doesn't carry across kinds (MIPI-114 review): allowed again in a later edit.
+      expect(after.policy.botAccess).toBe("approve");
+      await vault.updateBotSecret(id, { policy: HEADER_POLICY });
 
       // As a header secret it sends no session cookie and never signs in.
       await vault.fetchWithSecret(get(id), caller());
@@ -1104,6 +1116,7 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
           value: PASSWORD,
         }),
       ).toMatchObject({ ok: true });
+      await vault.updateBotSecret(id, { policy: POLICY });
       expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("response");
       expect(site.logins()).toBe(2);
     });
@@ -1131,6 +1144,7 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
       ).toMatchObject({ ok: true });
       expect(vault.botSecret(saved.id)).toMatchObject({ provider: "store" });
       expect(vault.botSecret(saved.id)?.policy.login).toBeUndefined();
+      await vault.updateBotSecret(saved.id, { policy: HEADER_POLICY });
       // The provider's value is held to the header floor now.
       value.now = SHORT;
       expect(await vault.fetchWithSecret(get(saved.id), caller())).toEqual({
@@ -1177,6 +1191,55 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
       ).toMatchObject({ ok: false, kind: "locked" });
       expect(vault.botSecret(header.id)?.policy.login).toBeUndefined();
       expect(vault.botSecret(login)?.policy.login).toBeDefined();
+    });
+  });
+});
+
+describe("bot access across a kind change (MIPI-114 review)", () => {
+  const HEADER = {
+    bots: [BOT],
+    hosts: [HOST],
+    methods: ["GET"],
+    paths: ["/me"],
+    inject: { header: "Authorization", template: "Bearer {}" },
+  };
+
+  it("turns a carried-over auto into approve, keeps none and approve, and leaves an edit within one kind alone", async () => {
+    await withSql("kind-change-access", async (sql) => {
+      const vault = new Vault(sql, { fetch: forum({ password: "secret-pw" }).fetch });
+      await vault.open({ current: KEY, previous: undefined });
+      const save = async (botAccess: string) => {
+        const saved = await vault.saveBotSecret({
+          category: "token",
+          name: `Token ${botAccess}`,
+          policy: { ...HEADER, botAccess },
+          value: "header-token-value",
+        });
+        if (!saved.ok) throw new Error(saved.reason);
+        return saved.id;
+      };
+      const cross = async (id: string, botAccess: string) => {
+        const changed = await vault.updateBotSecret(id, {
+          category: "site-login",
+          policy: { ...POLICY, botAccess },
+          value: "secret-pw",
+        });
+        if (!changed.ok) throw new Error(changed.reason);
+        return vault.botSecret(id)?.policy.botAccess;
+      };
+      expect(await cross(await save("auto"), "auto")).toBe("approve");
+      expect(await cross(await save("none"), "none")).toBe("none");
+      expect(await cross(await save("approve"), "approve")).toBe("approve");
+      // Choosing auto for the new kind in the same edit, from a saved approve, is the owner's explicit choice.
+      expect(await cross(await save("approve"), "auto")).toBe("auto");
+      // Within one kind, auto stays auto.
+      const same = await save("auto");
+      expect(
+        await vault.updateBotSecret(same, {
+          policy: { ...HEADER, botAccess: "auto", paths: ["/me", "/x"] },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(vault.botSecret(same)?.policy.botAccess).toBe("auto");
     });
   });
 });

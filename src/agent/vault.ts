@@ -823,9 +823,21 @@ export class Vault implements AgentVault {
       const kindChange =
         patch.value === undefined ? loginKindChange(row, checked.policy) : undefined;
       if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
-      policy = JSON.stringify(checked.policy);
-      login = checked.policy.login !== undefined;
-      finalPolicy = checked.policy;
+      // Crossing between a header secret and a site login changes what "Allow eligible reads" lets a bot do (an API
+      // read, or a form sign-in with a session): "auto" carried over from the old kind becomes "approve", so the new
+      // kind is asked about until the owner allows it again in a later edit. "none" stays "none".
+      const before = botInfo(row);
+      const crossed =
+        before.kind === "ok" &&
+        (before.info.policy.login !== undefined) !== (checked.policy.login !== undefined);
+      const carriedAuto =
+        crossed && before.info.policy.botAccess === "auto" && checked.policy.botAccess === "auto";
+      const next: SecretPolicy = carriedAuto
+        ? { ...checked.policy, botAccess: "approve" }
+        : checked.policy;
+      policy = JSON.stringify(next);
+      login = next.login !== undefined;
+      finalPolicy = next;
     } else {
       const stored = botInfo(row);
       if (stored.kind === "bad") {

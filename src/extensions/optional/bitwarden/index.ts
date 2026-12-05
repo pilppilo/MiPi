@@ -132,8 +132,15 @@ export function createBitwardenLoginProvider(
   if (urls.kind === "bad") return refusingLogin(urls.reason);
   const { identityUrl, apiUrl } = urls;
   let current: { readonly credential: string; readonly client: BitwardenLoginClient } | undefined;
+  /** Drops the client, zeroing its user key and keys first (MIPI-114 review). */
+  const forgetClient = (): void => {
+    current?.client.dispose();
+    current = undefined;
+  };
   const clientFor = (credential: string): BitwardenLoginClient => {
     if (current?.credential === credential) return current.client;
+    // A new connection replaces the old one: its key goes too.
+    forgetClient();
     const parsed = parseLoginToken(credential);
     if (parsed.kind === "bad") {
       throw new VaultProviderError(
@@ -160,16 +167,14 @@ export function createBitwardenLoginProvider(
       finish: (fields, derivedKey, fetcher) =>
         finishSetup(fields, derivedKey, identityUrl, fetcher),
       // Disconnecting drops the client, with its bearer token and keys, from memory (MIPI-112 review).
-      forget: () => {
-        current = undefined;
-      },
+      forget: forgetClient,
       // The Add secret form's picker (MIPI-114): the logins the connected account can read, by name.
       choices: (fetcher, credential) => clientFor(credential).listLogins(fetcher),
     },
     resolveLogin: async (reference, fetcher, credential) => {
       if (credential === undefined) {
         // Nothing stored any more (disconnected elsewhere, or restored from a backup without it): keep nothing either.
-        current = undefined;
+        forgetClient();
         throw new VaultProviderError(
           "it isn't connected yet: in Vault → Bot secrets, connect Bitwarden logins",
         );
