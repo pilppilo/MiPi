@@ -1069,12 +1069,12 @@ export class Vault implements AgentVault {
     return row?.name ?? undefined;
   }
 
-  /** The bot secrets, metadata only. A row that doesn't read back is left out (and refused when used). */
   /** A site login's username, for approval cards; undefined for a header secret or no such secret (MIPI-111). */
   secretAccount(id: string): string | undefined {
     return this.botSecret(id)?.policy.login?.username;
   }
 
+  /** The bot secrets, metadata only. A row that doesn't read back is left out (and refused when used). */
   listBotSecrets(): BotSecretInfo[] {
     if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return [];
     return this.#sql
