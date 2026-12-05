@@ -1,5 +1,6 @@
 import type {
   BotSecretPatch,
+  PassphraseKdf,
   NewBotSecret,
   NewPersonalItem,
   PersonalItem,
@@ -23,6 +24,15 @@ type ProviderKeyBody = {
   readonly expectedProvider?: ProviderSetting | null | undefined;
 };
 
+/** `POST /api/vault/stores/:id/setup`'s body (MIPI-112). */
+type StoreSetupBody =
+  | { readonly step: "begin"; readonly fields: Readonly<Record<string, string>> }
+  | {
+      readonly step: "finish";
+      readonly fields: Readonly<Record<string, string>>;
+      readonly key: string;
+    };
+
 const ITEMS = "/api/vault/items";
 const itemPath = (id: string) => `${ITEMS}/${encodeURIComponent(id)}`;
 
@@ -43,6 +53,7 @@ async function request<T>(
       | PersonalKeys
       | ProviderKeyBody
       | ProviderDiscoverRequest
+      | StoreSetupBody
       | Record<string, never>;
     signal?: AbortSignal | undefined;
   } = {},
@@ -133,4 +144,22 @@ export const providerKeyApi = {
   remove: (id: string) => request<void>(providerPath(id, "key"), { method: "DELETE" }),
   test: (id: string) =>
     request<{ status: number }>(providerPath(id, "test"), { method: "POST", body: {} }),
+};
+
+const storeSetupPath = (id: string) => `/api/vault/stores/${encodeURIComponent(id)}/setup`;
+
+/**
+ * Connecting a vault provider from the Vault (MIPI-112). `begin` sends the non-local fields and answers how to derive
+ * the key; `finish` sends them again with the derived key (base64), never the passphrase it came from. `disconnect`
+ * forgets the stored credential.
+ */
+export const storeSetupApi = {
+  begin: (id: string, fields: Readonly<Record<string, string>>) =>
+    request<{ kdf: PassphraseKdf }>(storeSetupPath(id), {
+      method: "POST",
+      body: { step: "begin", fields },
+    }),
+  finish: (id: string, fields: Readonly<Record<string, string>>, key: string) =>
+    request<void>(storeSetupPath(id), { method: "POST", body: { step: "finish", fields, key } }),
+  disconnect: (id: string) => request<void>(storeSetupPath(id), { method: "DELETE" }),
 };

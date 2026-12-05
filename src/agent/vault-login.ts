@@ -211,7 +211,8 @@ interface SignInOptions {
  * session's cookies, or a refusal whose reason never holds the password or a cookie value.
  */
 export async function signIn(
-  login: SiteLogin,
+  // The username to sign in with: the stored one, or a login provider's, resolved for this sign-in (MIPI-112).
+  login: SiteLogin & { readonly username: string },
   password: string,
   options: SignInOptions,
 ): Promise<SignInResult> {

@@ -854,6 +854,7 @@ describe("fetchWithSecret", () => {
         {
           owner: "test-store",
           registration: running({
+            kind: "secret",
             provider: "test-store",
             label: "Test store",
             resolve: async (reference) => {
@@ -899,6 +900,7 @@ describe("fetchWithSecret", () => {
         {
           owner: "slow",
           registration: running({
+            kind: "secret",
             provider: "slow",
             label: "Slow store",
             resolve: () => new Promise(() => {}),
@@ -947,7 +949,7 @@ describe("fetchWithSecret", () => {
     expect(() =>
       createVaultProviders([{ owner: "a", registration: { ...off, provider: "Bad Id" } }]),
     ).toThrow(/invalid id/);
-    const liar = running({ provider: "y", label: "Y", resolve: async () => "" });
+    const liar = running({ kind: "secret", provider: "y", label: "Y", resolve: async () => "" });
     expect(() =>
       createVaultProviders([{ owner: "a", registration: { ...liar, provider: "x" } }]),
     ).toThrow(/creates "y"/);
@@ -962,7 +964,12 @@ describe("fetchWithSecret", () => {
         seen.push(readEnv("ENV_STORE_TOKEN") ?? "(unset)");
         return readEnv("ENV_STORE_TOKEN") === undefined
           ? undefined
-          : { provider: "env-store", label: "Env store", resolve: async () => SECRET };
+          : {
+              kind: "secret",
+              provider: "env-store",
+              label: "Env store",
+              resolve: async () => SECRET,
+            };
       },
     };
     const off = createVaultProviders([{ owner: "env", registration }]);
@@ -976,7 +983,7 @@ describe("fetchWithSecret", () => {
     await withSql("vault-provider-off", async (sql) => {
       const vault = new Vault(sql, { providers: off });
       await vault.open({ current: KEY_A, previous: undefined });
-      expect(vault.installedProviders()).toEqual([{ id: "mipi", label: "MiPi" }]);
+      expect(vault.installedProviders()).toEqual([{ id: "mipi", label: "MiPi", kind: "secret" }]);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Elsewhere",
@@ -995,6 +1002,7 @@ describe("fetchWithSecret", () => {
         {
           owner: "broken",
           registration: running({
+            kind: "secret",
             provider: "broken",
             label: "Broken store",
             resolve: async () => {
@@ -1044,6 +1052,7 @@ describe("fetchWithSecret", () => {
         {
           owner: "picky",
           registration: running({
+            kind: "secret",
             provider: "picky",
             label: "Picky store",
             resolve: async () => {
@@ -1083,6 +1092,7 @@ describe("fetchWithSecret", () => {
           {
             owner: "picky",
             registration: running({
+              kind: "secret",
               provider: "picky",
               label: "Picky store",
               resolve: async () => {

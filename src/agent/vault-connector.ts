@@ -6,7 +6,7 @@
  *
  * Core code: it names no door, extension or provider.
  */
-import type { VaultLock } from "../lib/vault.ts";
+import type { PassphraseKdf, VaultLock, VaultSetupField } from "../lib/vault.ts";
 export type { VaultLock } from "../lib/vault.ts";
 import type { Extension, RegistrySnapshot } from "./pi/durable.ts";
 import type { ReadEnv } from "./pi/models.ts";
@@ -27,17 +27,82 @@ export class VaultProviderError extends Error {
   }
 }
 
+/** A site login's account as a login provider resolves it (MIPI-112). The password is a secret; the username isn't. */
+export interface ProviderLogin {
+  readonly username: string;
+  readonly password: string;
+  /**
+   * The websites the account is for, as the provider's item names them. MiPi signs in only when the site login's host
+   * is one of them, so a wrong item reference can't send one site's password to another site.
+   */
+  readonly sites: readonly LoginSite[];
+}
+
+/**
+ * A website a login provider's item is for: a host name, and whether its subdomains count too (a reddit.com item for
+ * www.reddit.com). A provider leaves out what it can't express as a host (a pattern, or "never match").
+ */
+export interface LoginSite {
+  readonly host: string;
+  readonly subdomains: boolean;
+}
+
 /**
  * A running store for bot secrets' values. It only resolves a value: the policy, the ask and the audit stay in MiPi,
  * so removing a provider changes nothing about security. Values are never cached in storage.
+ *
+ * - A `secret` provider resolves one string: a header secret's value, or a site login's password.
+ * - A `login` provider resolves a whole site login, username and password (MIPI-112). It backs site logins only, and
+ *   a site login it backs needs no stored username: the one it resolves is used, fresh, on each sign-in.
  */
-export interface VaultProvider {
+export type VaultProvider = SecretVaultProvider | LoginVaultProvider;
+
+interface VaultProviderBase {
   /** The id a row names in `provider`; never `mipi`. */
   readonly provider: string;
   /** How a refusal names it. */
   readonly label: string;
-  /** The value for one request, from the reference the row holds. Throws with a short reason. */
-  resolve(reference: string, fetcher: FetchLike): Promise<string>;
+  /**
+   * A provider the owner connects in the web Vault instead of through a binding (MIPI-112). Its credential is kept in
+   * MiPi's vault, encrypted under the lane key like a model provider's key, and handed to each resolve.
+   */
+  readonly setup?: VaultProviderSetup;
+}
+
+/**
+ * Connecting a provider from the web Vault, in two steps, so a passphrase never leaves the browser (MIPI-112):
+ * `begin` says how to derive a key from the `local` field, the browser derives it, and `finish` turns that key and the
+ * other fields into the credential MiPi stores, checking first that it works. Both throw `VaultProviderError` with a
+ * safe reason. `fields` holds only the non-local fields, already checked to be the ones `fields` names. `forget`, when
+ * set, drops whatever the provider keeps in memory for a credential (a login, keys) once the owner disconnects it.
+ */
+export interface VaultProviderSetup {
+  readonly fields: readonly VaultSetupField[];
+  begin(fields: Readonly<Record<string, string>>, fetcher: FetchLike): Promise<PassphraseKdf>;
+  finish(
+    fields: Readonly<Record<string, string>>,
+    derivedKey: Uint8Array<ArrayBuffer>,
+    fetcher: FetchLike,
+  ): Promise<string>;
+  forget?(): void;
+}
+
+export interface SecretVaultProvider extends VaultProviderBase {
+  readonly kind: "secret";
+  /**
+   * The value for one request, from the reference the row holds, and the stored credential when the provider has a
+   * `setup` (undefined until it is connected). Throws with a short reason.
+   */
+  resolve(reference: string, fetcher: FetchLike, credential?: string): Promise<string>;
+}
+
+export interface LoginVaultProvider extends VaultProviderBase {
+  readonly kind: "login";
+  /**
+   * The username, password and websites for one sign-in, as `resolve` reads a value. Throws with a short reason. The
+   * vault refuses the sign-in unless the site login's host is among the websites.
+   */
+  resolveLogin(reference: string, fetcher: FetchLike, credential?: string): Promise<ProviderLogin>;
 }
 
 /**

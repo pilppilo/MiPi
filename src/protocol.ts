@@ -758,6 +758,8 @@ export type {
   VaultList,
   VaultLock,
   VaultProviderInfo,
+  PassphraseKdf,
+  VaultSetupField,
 } from "./lib/vault.ts";
 
 /**

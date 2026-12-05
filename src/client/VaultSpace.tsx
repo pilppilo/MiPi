@@ -11,6 +11,7 @@ import { toolName } from "./names.ts";
 import { vaultApi } from "./vault-api.ts";
 import { accessLabel, VaultSecretForm } from "./VaultSecretForm.tsx";
 import { PersonalVault } from "./PersonalVault.tsx";
+import { VaultProviderConnect } from "./VaultProviderConnect.tsx";
 
 const AUDIT_PAGE_SIZE = 25;
 const dateText = (at: number) => new Date(at).toLocaleString();
@@ -417,6 +418,18 @@ function BotSecrets(names: BotNames) {
           ) : null}
           {laneKey === undefined ? null : (
             <LaneKey value={laneKey} close={() => setLaneKey(undefined)} />
+          )}
+          {vault.providers.flatMap((provider) =>
+            provider.setup === undefined
+              ? []
+              : [
+                  <VaultProviderConnect
+                    key={provider.id}
+                    provider={{ ...provider, setup: provider.setup }}
+                    locked={locked}
+                    changed={refresh}
+                  />,
+                ],
           )}
           {editor?.kind === "add" || edited !== undefined ? (
             <VaultSecretForm

@@ -82,6 +82,57 @@ off and nothing else changes.
 - MiPi keeps the login (a one-hour bearer token and the organization key) in memory only, and reads each secret fresh
   on every call. A revoked token refuses on the next login.
 
+### Bitwarden Password Manager logins (optional)
+
+A site login can also take its username and password from a Bitwarden **Password Manager** login item (MIPI-112,
+[using it](vault.md#keep-a-site-login-in-bitwarden-password-manager)). MiPi stores only the item's UUID and reads the
+item fresh at each sign-in. You connect it in the web app, not in GitHub: no secret, no script, no redeploy. Until it is
+connected, nothing else changes.
+
+Password Manager has no machine accounts: a personal API key reads the **whole** account it belongs to. So MiPi uses a
+**dedicated Bitwarden account** that can see only one shared collection, never your own account.
+
+**Set it up** (once per lane):
+
+1. Make a new Bitwarden account for MiPi only (an email alias works). Verify its email.
+2. In your own account, open the **Admin Console** of an organization you own (a free organization is enough) →
+   **Collections** → **New collection**, for example `MiPi`.
+3. **Members** → **Invite member**: the MiPi account, role **User**, access to the `MiPi` collection only, permission
+   **Can view** (not "Can view, except passwords", which hides the passwords MiPi needs). Accept the invite as the MiPi
+   account, then back in **Members**, **Confirm** it.
+4. Move or copy only the logins MiPi should use into the `MiPi` collection. Each needs the site's address in its
+   **Website** field (MiPi signs in only to a site the item names), and **Master password re-prompt** off.
+5. As the MiPi account: **Settings** → **Security** → **Keys** → **View API key**. Keep the `client_id` and
+   `client_secret` at hand.
+6. In MiPi's web app: **Vault** → the **Bitwarden logins** card → **Connect**. Enter the MiPi account's email, master
+   password, `client_id` and `client_secret`, then **Connect**.
+
+Your browser turns the master password into the account's master key itself (PBKDF2, or Argon2id in a few seconds), so
+the password never leaves the tab. MiPi checks the key and API key against Bitwarden, then keeps the resulting
+credential encrypted under the lane's vault key, like a provider API key. A wrong password or API key is refused on the
+spot and nothing is stored.
+
+The EU cloud or a self-hosted server uses the same `BITWARDEN_IDENTITY_URL` and `BITWARDEN_API_URL` variables as
+Secrets Manager.
+
+**How it fails:**
+
+- Before you connect, or after **Disconnect**, every site login that names it refuses with "isn't connected yet".
+- An unusable URL setting never stops the agent: Connect and every Bitwarden login refuse with that reason, and the
+  vault logs `vault.provider_failed` in Diagnostics.
+- Rotating the MiPi account's API key, or changing its master password with **Rotate account encryption key** ticked,
+  makes the stored credential stop working: **Reconnect** in the Vault. A plain master password change keeps it.
+- MiPi keeps the login (a one-hour bearer token and the account's keys) in memory only. Usernames and passwords are
+  never cached; each sign-in reads the item again, so a password changed in Bitwarden is used on the next sign-in.
+- The stored credential can read everything the MiPi account can. Keep that account's access to the one collection.
+  An export carries it encrypted, like the vault's other rows.
+- **Disconnect** deletes the stored credential and drops the login from memory, but it doesn't revoke anything at
+  Bitwarden, and the backups taken before each deploy still hold the credential, encrypted under the lane key. The
+  credential is the account's API key and user key, which a plain master password change keeps. To cut MiPi off for
+  good, also rotate the MiPi account's API key in Bitwarden (**Settings → Security → Keys → Rotate API key**), and if
+  you think a backup and its lane key have leaked, change its master password with **Rotate account encryption key**
+  ticked.
+
 ## Spend cap, pause and usage
 
 MiPi estimates what it spends from each conversation's recorded usage, at pi-ai's list prices, whatever the provider bills. The web app and the admin status (`usage`) show today's estimate beside each provider's own figures where MiPi can read them, with all-time usage by model and tool for the lane; Telegram `/usage` points to the web app's Settings → Usage.

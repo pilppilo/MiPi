@@ -206,6 +206,18 @@ export function VaultSecretForm({
   const [valueLength, setValueLength] = useState(0);
   const replacing = item === undefined || (replace && !locked);
   const builtIn = provider === "mipi";
+  // A login provider (MIPI-112) resolves a site login's username and password together: it backs site logins only,
+  // and their username is then an optional label.
+  const loginProvider = providers.find(({ id }) => id === provider)?.kind === "login";
+  // A saved site login with no username keeps working for metadata edits even while its provider is off (MIPI-112):
+  // only a new value under a provider that can't supply one needs a username.
+  const usernameOptional =
+    loginProvider || (!replacing && login !== undefined && login.username === undefined);
+  const offered = providers.filter(({ kind }) => siteLogin || kind === "secret");
+  // A header secret can't use a login provider: switching the type away from site login falls back to MiPi's own.
+  useEffect(() => {
+    if (!siteLogin && loginProvider && replacing) setProvider("mipi");
+  }, [siteLogin, loginProvider, replacing]);
   // Dropping the new value (Replace value unticked, or the vault locked) forgets its length and provider, and puts back
   // a kind that only a new value could change (MIPI-110), so the list never holds a hidden type. Replace value stays
   // off, so it doesn't tick itself again when the vault unlocks.
@@ -325,7 +337,7 @@ export function VaultSecretForm({
         setError("A site login is for one site: enter one host.");
         return;
       }
-      if (username.trim() === "") {
+      if (username.trim() === "" && !usernameOptional) {
         setError("Enter the username.");
         return;
       }
@@ -335,7 +347,8 @@ export function VaultSecretForm({
         return;
       }
       siteLoginPolicy = {
-        username: username.trim(),
+        // With a login provider the username is only a label, and may be left out (MIPI-112).
+        ...(username.trim() === "" ? {} : { username: username.trim() }),
         // A direct-POST login (a form address, no login page, no CSRF token) keeps no login page.
         ...siteLoginAddresses({
           page: loginPage,
@@ -395,9 +408,11 @@ export function VaultSecretForm({
     >
       <h3>{item === undefined ? "Add bot secret" : `Edit ${item.name}`}</h3>
       <p className="vault-muted">
-        {siteLogin
-          ? "MiPi signs in to the site with this username and password and keeps the session in memory. Bots never see the password or the session."
-          : "Bot secrets are API keys and tokens attached to HTTPS request headers. A site login lets a bot use a website you sign in to. Store your own logins and cards in Personal."}
+        {siteLogin && loginProvider
+          ? "MiPi reads the login item's username and password from the provider each time it signs in, and keeps the session in memory. Bots never see the password or the session."
+          : siteLogin
+            ? "MiPi signs in to the site with this username and password and keeps the session in memory. Bots never see the password or the session."
+            : "Bot secrets are API keys and tokens attached to HTTPS request headers. A site login lets a bot use a website you sign in to. Store your own logins and cards in Personal."}
       </p>
       <fieldset className="vault-fields" disabled={busy}>
         {item === undefined && !siteLogin ? (
@@ -464,14 +479,23 @@ export function VaultSecretForm({
         </label>
         {siteLogin ? (
           <label>
-            Username
+            {usernameOptional ? (
+              <>
+                Account label{" "}
+                <span className="vault-muted">
+                  (optional: the provider supplies the username; this tells accounts apart)
+                </span>
+              </>
+            ) : (
+              "Username"
+            )}
             <input
               value={username}
               onChange={(event) => setUsername(event.currentTarget.value)}
               autoComplete="off"
               spellCheck={false}
               maxLength={256}
-              required
+              required={!usernameOptional}
             />
           </label>
         ) : null}
@@ -495,7 +519,7 @@ export function VaultSecretForm({
         )}
         {replacing ? (
           <>
-            {providers.length < 2 && builtIn ? null : (
+            {offered.length < 2 && builtIn ? null : (
               <label>
                 Provider
                 <select
@@ -505,12 +529,12 @@ export function VaultSecretForm({
                     setValueLength(0);
                   }}
                 >
-                  {providers.some(({ id }) => id === provider) ? null : (
+                  {offered.some(({ id }) => id === provider) ? null : (
                     <option value={provider} disabled>
                       {provider} (unavailable)
                     </option>
                   )}
-                  {providers.map(({ id, label }) => (
+                  {offered.map(({ id, label }) => (
                     <option key={id} value={id}>
                       {label}
                     </option>
@@ -519,7 +543,13 @@ export function VaultSecretForm({
               </label>
             )}
             <label>
-              {builtIn ? (siteLogin ? "Password" : "Secret value") : "Provider reference"}
+              {builtIn
+                ? siteLogin
+                  ? "Password"
+                  : "Secret value"
+                : loginProvider
+                  ? "Login item reference"
+                  : "Provider reference"}
               <input
                 key={provider}
                 name="value"
