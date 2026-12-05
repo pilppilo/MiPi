@@ -220,7 +220,23 @@ export type PassphraseKdf =
 /** A vault provider's setup as the web Vault shows it: the Connect form's fields and whether it is connected. */
 export interface VaultProviderSetupInfo {
   readonly fields: readonly VaultSetupField[];
+  readonly help?: readonly string[];
+  /** Turned on by the owner in Settings (MIPI-114). Off, it isn't offered and its rows refuse. */
+  readonly enabled: boolean;
   readonly connected: boolean;
+  /** Whether the Add secret form can list the provider's entries to pick from, so no reference is typed. */
+  readonly choices: boolean;
+}
+
+/** One entry a connected provider offers to pick from (MIPI-114): its reference, and how the owner knows it. */
+export interface VaultChoice {
+  readonly reference: string;
+  /** The entry's name in the provider, such as "Reddit". */
+  readonly label: string;
+  /** A login's username, which isn't a secret, to tell two accounts apart. */
+  readonly detail?: string;
+  /** The first website the entry is for, as a host, to fill in the site. */
+  readonly site?: string;
 }
 
 export interface VaultProviderInfo {

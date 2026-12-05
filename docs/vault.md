@@ -63,10 +63,17 @@ revoked) and never falls back to anything else.
 
 ## Keep a site login in Bitwarden Password Manager
 
-Once **Bitwarden logins** is connected in the Vault ([setup](deployment.md#bitwarden-password-manager-logins-optional)),
-a site login can take both its username and its password from a login item in Bitwarden **Password Manager** (MIPI-112). In
-**Add secret**, set **Type** to **Site login**, pick **Bitwarden logins** as the **Provider**, and enter the item's UUID
-as the **Login item reference**. The item must be in the collection the MiPi Bitwarden account can see.
+This is optional. For a plain username and password you don't need Bitwarden: see [Add a site login](#add-a-site-login).
+
+Once **Bitwarden logins** is turned on in **Settings → Vault** and connected in the Vault
+([setup](deployment.md#bitwarden-password-manager-logins-optional)), a site login can take both its username and its
+password from a login in Bitwarden **Password Manager** (MIPI-112). In **Add secret**, set **Type** to **Site login**,
+pick **Bitwarden logins** as the **Provider**, and choose the login from the **Login** list (MIPI-114). The list shows
+each login the MiPi Bitwarden account can see by its name and username, never a password. Picking one fills in the
+name and the site when they are empty. There is no ID to copy.
+
+To move an existing secret over, press **Edit** on its card. **Type** lists every type: choosing **Site login** for a
+header secret ticks **Replace value**, since the other kind needs a new value (MIPI-110).
 
 You don't need to type the username. The **Account label** is optional: when you have several accounts on one site,
 give each a label (or a name such as "Reddit (alice)") so the assistant can ask which one to use and the approval card

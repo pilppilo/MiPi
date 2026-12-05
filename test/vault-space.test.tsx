@@ -6,7 +6,9 @@ import {
   crossesKind,
   minValueLength,
   savedTypeState,
+  offeredProviders,
   secretTypeOptions,
+  valueEntry,
   selectSecretType,
   VaultSecretForm,
   warnsShortPassword,
@@ -26,6 +28,7 @@ import {
 } from "../src/client/PersonalVault.tsx";
 import { UnlockedPersonalVault } from "../src/client/PersonalVaultItems.tsx";
 import { VaultProviderConnect } from "../src/client/VaultProviderConnect.tsx";
+import { SettingsPanel } from "../src/client/SettingsPanel.tsx";
 import { derivePassphraseKey } from "../src/client/passphrase-kdf.ts";
 
 const conversations: readonly ConversationSummary[] = [
@@ -295,11 +298,11 @@ describe("Vault space", () => {
     expect(html).toContain("Site <span");
     expect(html).not.toContain('name="header"');
     expect(html).not.toContain('name="template"');
-    // Without a new value, a saved login stays a login, and a header secret can't become one.
+    // In an open vault every type is offered: picking a header type takes a new value (MIPI-114).
     expect(html).toContain('<option value="site-login" selected="">Site login</option>');
-    expect(html).not.toContain('value="bearer"');
+    expect(html).toContain('value="bearer"');
     const header = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked={false} />);
-    expect(header).not.toContain('value="site-login"');
+    expect(header).toContain('value="site-login"');
   });
 
   it("makes the username an optional label for a login provider's site login, and offers it only there (MIPI-112)", () => {
@@ -342,6 +345,56 @@ describe("Vault space", () => {
       <VaultSecretForm {...form} providers={providers} locked={false} />,
     );
     expect(header).not.toContain("bitwarden-login");
+  });
+
+  it("picks a connected provider's login by name, asks to connect first, and hides a provider that is off (MIPI-114)", () => {
+    const login = (enabled: boolean, connected: boolean) =>
+      [
+        { id: "mipi", label: "MiPi", kind: "secret" },
+        {
+          id: "bitwarden-login",
+          label: "Bitwarden logins",
+          kind: "login",
+          setup: { fields: [], enabled, connected, choices: true },
+        },
+      ] as const;
+    const newSiteLogin = (providers: ReturnType<typeof login>) =>
+      renderToStaticMarkup(
+        <VaultSecretForm
+          {...form}
+          providers={providers}
+          item={{
+            ...secret,
+            category: "site-login",
+            provider: "bitwarden-login",
+            policy: {
+              botAccess: "auto",
+              bots: [1],
+              hosts: ["www.reddit.com"],
+              methods: ["GET"],
+              inject: { header: "Cookie", template: "[site login session]" },
+              login: {
+                action: "https://www.reddit.com/login",
+                usernameField: "username",
+                passwordField: "password",
+              },
+            },
+          }}
+          locked={false}
+        />,
+      );
+    expect(valueEntry(login(true, true)[1])).toBe("pick");
+    expect(valueEntry(login(true, false)[1])).toBe("connect-first");
+    expect(valueEntry(login(true, true)[0])).toBe("typed");
+    expect(valueEntry(undefined)).toBe("typed");
+    expect(offeredProviders(login(true, true), true).map(({ id }) => id)).toEqual([
+      "mipi",
+      "bitwarden-login",
+    ]);
+    expect(offeredProviders(login(false, true), true).map(({ id }) => id)).toEqual(["mipi"]);
+    expect(offeredProviders(login(true, true), false).map(({ id }) => id)).toEqual(["mipi"]);
+    // Editing a row whose provider is connected: no item ID field anywhere.
+    expect(newSiteLogin(login(true, true))).not.toContain("Login item reference");
   });
 
   it("takes a short password only for a built-in site login, and warns about it (MIPI-109)", () => {
@@ -393,13 +446,20 @@ describe("Vault space", () => {
       },
     };
     const all = ["bearer", "api-key", "custom", "site-login"];
-    // New secret, or a new value: every type.
+    // New secret, or one that can take a new value: every type (picking the other kind ticks Replace value).
     expect(secretTypeOptions(undefined, true)).toEqual(all);
     expect(secretTypeOptions(secret, true)).toEqual(all);
     expect(secretTypeOptions(login, true)).toEqual(all);
-    // No new value: every header type for a header secret, only site login for a site login.
+    // Locked, so no new value: every header type for a header secret, only site login for a site login.
     expect(secretTypeOptions(secret, false)).toEqual(["bearer", "api-key", "custom"]);
     expect(secretTypeOptions(login, false)).toEqual(["site-login"]);
+    // MIPI-114: editing a header secret in an open vault offers Site login without ticking Replace value first.
+    const editing = renderToStaticMarkup(
+      <VaultSecretForm {...form} item={secret} locked={false} />,
+    );
+    expect(editing).toContain('value="site-login"');
+    const lockedEdit = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked />);
+    expect(lockedEdit).not.toContain('value="site-login"');
     const header = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked={false} />);
     expect(header).toContain('value="api-key"');
     expect(header).toContain('value="custom"');
@@ -515,7 +575,10 @@ describe("connecting a vault provider (MIPI-112)", () => {
     label: "Bitwarden logins",
     kind: "login" as const,
     setup: {
+      enabled: true,
       connected,
+      choices: true,
+      help: ["Use a separate account for MiPi."],
       fields: [
         { name: "email", label: "Account email", secret: false, local: false },
         { name: "password", label: "Master password", secret: true, local: true },
@@ -582,4 +645,24 @@ describe("connecting a vault provider (MIPI-112)", () => {
       derivePassphraseKey("password", { kind: "pbkdf2-sha256", salt: "%%%", iterations: 5000 }),
     ).rejects.toThrow(/malformed salt/);
   }, 30_000);
+});
+
+describe("Settings → Vault (MIPI-114)", () => {
+  it("shows the Vault section only for an agent with a vault, loading its optional providers", () => {
+    const props = {
+      conversations: [],
+      disabled: false,
+      onOpen: () => {},
+      onRestore: () => {},
+      onClose: () => {},
+      initialSection: "vault" as const,
+    };
+    const html = renderToStaticMarkup(<SettingsPanel {...props} vault />);
+    expect(html).toContain('id="vault-settings-heading"');
+    expect(html).toContain("Each is off until you turn it on");
+    expect(html).toContain("Loading…");
+    const without = renderToStaticMarkup(<SettingsPanel {...props} />);
+    expect(without).not.toContain("vault-settings-heading");
+    expect(without).toContain("Archived");
+  });
 });

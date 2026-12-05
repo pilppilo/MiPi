@@ -27,7 +27,7 @@ import {
 } from "./client.ts";
 import { parseAccessToken, parseLoginToken } from "./crypto.ts";
 import { BitwardenLoginClient } from "./login-client.ts";
-import { beginSetup, finishSetup, SETUP_FIELDS } from "./setup.ts";
+import { beginSetup, finishSetup, SETUP_FIELDS, SETUP_HELP } from "./setup.ts";
 
 export const BITWARDEN_PROVIDER = "bitwarden";
 const LABEL = "Bitwarden";
@@ -109,7 +109,13 @@ const refusingLogin = (reason: string): LoginVaultProvider => {
     kind: "login",
     provider: BITWARDEN_LOGIN_PROVIDER,
     label: LOGIN_LABEL,
-    setup: { fields: SETUP_FIELDS, begin: refuse, finish: refuse },
+    setup: {
+      fields: SETUP_FIELDS,
+      help: SETUP_HELP,
+      begin: refuse,
+      finish: refuse,
+      choices: refuse,
+    },
     resolveLogin: refuse,
   };
 };
@@ -149,6 +155,7 @@ export function createBitwardenLoginProvider(
     label: LOGIN_LABEL,
     setup: {
       fields: SETUP_FIELDS,
+      help: SETUP_HELP,
       begin: (fields, fetcher) => beginSetup(fields, identityUrl, fetcher),
       finish: (fields, derivedKey, fetcher) =>
         finishSetup(fields, derivedKey, identityUrl, fetcher),
@@ -156,6 +163,8 @@ export function createBitwardenLoginProvider(
       forget: () => {
         current = undefined;
       },
+      // The Add secret form's picker (MIPI-114): the logins the connected account can read, by name.
+      choices: (fetcher, credential) => clientFor(credential).listLogins(fetcher),
     },
     resolveLogin: async (reference, fetcher, credential) => {
       if (credential === undefined) {

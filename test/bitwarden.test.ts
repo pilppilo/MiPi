@@ -474,7 +474,7 @@ describe("Bitwarden in the vault", () => {
           id: BITWARDEN_LOGIN_PROVIDER,
           label: "Bitwarden logins",
           kind: "login",
-          setup: { fields: expect.any(Array), connected: false },
+          setup: expect.objectContaining({ enabled: false, connected: false, choices: true }),
         },
       ]);
       const saved = await vault.saveBotSecret({

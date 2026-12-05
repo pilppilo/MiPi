@@ -1,4 +1,4 @@
-import { type SubmitEvent, useEffect, useState } from "react";
+import { type SubmitEvent, useEffect, useRef, useState } from "react";
 import {
   BOT_ACCESS,
   HTTP_METHODS,
@@ -14,6 +14,7 @@ import {
   type NewBotSecret,
   type SecretPolicy,
   type SiteLogin,
+  type VaultChoice,
   type VaultProviderInfo,
 } from "../protocol.ts";
 import {
@@ -28,6 +29,7 @@ import {
   type SecretAuthType,
   siteLoginAddresses,
 } from "./vault-presets.ts";
+import { storeSetupApi } from "./vault-api.ts";
 
 const DEFAULT_POLICY: SecretPolicy = {
   botAccess: "none",
@@ -93,17 +95,43 @@ export type SecretTypeState = {
 const CUSTOM_INJECT: SecretPolicy["inject"] = { header: "", template: "{}" };
 
 /**
- * The types the Type list offers. A new secret, or a saved one taking a new value, can be any type: the kind may change
- * only with a new value (MIPI-110). Otherwise a saved secret keeps its kind: a header secret's value isn't a password,
- * and the reverse.
+ * The types the Type list offers. A new secret, or a saved one that can take a new value, can be any type: the kind
+ * may change only with a new value (MIPI-110), so picking the other kind ticks Replace value (MIPI-114). While the
+ * vault is locked a saved secret keeps its kind: a header secret's value isn't a password, and the reverse.
  */
 export function secretTypeOptions(
   item: BotSecretInfo | undefined,
-  replacing: boolean,
+  canReplace: boolean,
 ): readonly SecretAuthType[] {
-  if (item === undefined || replacing) return SECRET_AUTH_TYPES_LIST;
+  if (item === undefined || canReplace) return SECRET_AUTH_TYPES_LIST;
   const savedLogin = item.policy.login !== undefined;
   return SECRET_AUTH_TYPES_LIST.filter((key) => (key === "site-login") === savedLogin);
+}
+
+/**
+ * The providers a secret can name: a login provider backs site logins only, and a provider the owner connects is
+ * offered only once turned on in Settings (MIPI-114).
+ */
+export function offeredProviders(
+  providers: readonly VaultProviderInfo[],
+  siteLogin: boolean,
+): readonly VaultProviderInfo[] {
+  return providers.filter(
+    ({ kind, setup }) => (siteLogin || kind === "secret") && (setup === undefined || setup.enabled),
+  );
+}
+
+/**
+ * How the form takes a new value from `provider` (MIPI-114): picked by name from what a connected provider lists, a
+ * prompt to connect it first, or typed (MiPi's own value, or another provider's reference).
+ */
+export function valueEntry(
+  provider: VaultProviderInfo | undefined,
+): "pick" | "connect-first" | "typed" {
+  const setup = provider?.setup;
+  if (setup === undefined) return "typed";
+  if (!setup.connected) return "connect-first";
+  return setup.choices ? "pick" : "typed";
 }
 
 /** The type, category and header a saved secret starts from, and goes back to when its new value is dropped. */
@@ -213,7 +241,46 @@ export function VaultSecretForm({
   // only a new value under a provider that can't supply one needs a username.
   const usernameOptional =
     loginProvider || (!replacing && login !== undefined && login.username === undefined);
-  const offered = providers.filter(({ kind }) => siteLogin || kind === "secret");
+  const offered = offeredProviders(providers, siteLogin);
+  const providerInfo = providers.find(({ id }) => id === provider);
+  const entry = valueEntry(providerInfo);
+  // A connected provider that lists its entries: the owner picks one by name, never typing a reference (MIPI-114).
+  const picker = entry === "pick" ? providerInfo : undefined;
+  const [choices, setChoices] = useState<
+    | { readonly kind: "loading" }
+    | { readonly kind: "ready"; readonly choices: readonly VaultChoice[] }
+    | { readonly kind: "failed"; readonly reason: string }
+  >({ kind: "loading" });
+  const nameRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!replacing || picker === undefined) return;
+    const controller = new AbortController();
+    setChoices({ kind: "loading" });
+    storeSetupApi.choices(picker.id, controller.signal).then(
+      ({ choices: listed }) => setChoices({ kind: "ready", choices: listed }),
+      (failure: unknown) => {
+        if (controller.signal.aborted) return;
+        setChoices({
+          kind: "failed",
+          reason: failure instanceof Error ? failure.message : "Couldn't list the logins.",
+        });
+      },
+    );
+    return () => controller.abort();
+  }, [replacing, picker?.id]);
+  /** Picking an entry fills the name and the site when they are still empty. */
+  const picked = (reference: string): void => {
+    if (choices.kind !== "ready") return;
+    const choice = choices.choices.find((entry) => entry.reference === reference);
+    if (choice === undefined) return;
+    const name = nameRef.current;
+    if (name !== null && name.value.trim() === "") {
+      name.value = (
+        choice.detail === undefined ? choice.label : `${choice.label} (${choice.detail})`
+      ).slice(0, 80);
+    }
+    if (hosts.trim() === "" && choice.site !== undefined) setHosts(choice.site);
+  };
   // A header secret can't use a login provider: switching the type away from site login falls back to MiPi's own.
   useEffect(() => {
     if (!siteLogin && loginProvider && replacing) setProvider("mipi");
@@ -400,8 +467,15 @@ export function VaultSecretForm({
     }
   };
 
+  // The form opens above the list, often off screen when Edit is pressed on a card below: bring it into view.
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    formRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, []);
+
   return (
     <form
+      ref={formRef}
       className="vault-card vault-form"
       aria-label={item === undefined ? "Add secret" : `Edit ${item.name}`}
       onSubmit={save}
@@ -449,6 +523,11 @@ export function VaultSecretForm({
               );
               if (selected === undefined) return;
               const next = selectSecretType(selected, { type, category, inject }, item);
+              // The other kind needs a new value (MIPI-110): take one rather than hide the type (MIPI-114).
+              if (item !== undefined && !replace && crossesKind(item, selected)) {
+                setReplace(true);
+                setValueLength(0);
+              }
               setType(next.type);
               setCategory(next.category);
               setInject(next.inject);
@@ -456,7 +535,7 @@ export function VaultSecretForm({
               if (selected === "site-login") setPreset("generic");
             }}
           >
-            {secretTypeOptions(item, replacing).map((key) => (
+            {secretTypeOptions(item, !locked).map((key) => (
               <option key={key} value={key}>
                 {SECRET_AUTH_TYPES[key].label}
               </option>
@@ -475,7 +554,7 @@ export function VaultSecretForm({
         ) : null}
         <label>
           Name
-          <input name="name" defaultValue={item?.name} maxLength={80} required />
+          <input ref={nameRef} name="name" defaultValue={item?.name} maxLength={80} required />
         </label>
         {siteLogin ? (
           <label>
@@ -542,26 +621,68 @@ export function VaultSecretForm({
                 </select>
               </label>
             )}
-            <label>
-              {builtIn
-                ? siteLogin
-                  ? "Password"
-                  : "Secret value"
-                : loginProvider
-                  ? "Login item reference"
-                  : "Provider reference"}
-              <input
-                key={provider}
-                name="value"
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                minLength={minValue}
-                maxLength={MAX_SECRET_LENGTH}
-                onChange={(event) => setValueLength(event.currentTarget.value.length)}
-                required
-              />
-            </label>
+            {picker !== undefined ? (
+              <label>
+                Login
+                {choices.kind === "loading" ? (
+                  <span className="vault-muted"> Loading your {picker.label}…</span>
+                ) : null}
+                {choices.kind === "failed" ? (
+                  <span className="vault-error" role="alert">
+                    {" "}
+                    {choices.reason}
+                  </span>
+                ) : null}
+                <select
+                  key={provider}
+                  name="value"
+                  defaultValue=""
+                  required
+                  disabled={choices.kind !== "ready"}
+                  onChange={(event) => picked(event.currentTarget.value)}
+                >
+                  <option value="" disabled>
+                    {choices.kind === "ready" && choices.choices.length === 0
+                      ? "No logins found in the account"
+                      : "Choose a login"}
+                  </option>
+                  {choices.kind === "ready"
+                    ? choices.choices.map((choice) => (
+                        <option key={choice.reference} value={choice.reference}>
+                          {choice.detail === undefined
+                            ? choice.label
+                            : `${choice.label} · ${choice.detail}`}
+                        </option>
+                      ))
+                    : null}
+                </select>
+              </label>
+            ) : entry === "connect-first" && providerInfo !== undefined ? (
+              <p className="vault-warning" role="status">
+                Connect {providerInfo.label} above first, then pick the login here.
+              </p>
+            ) : (
+              <label>
+                {builtIn
+                  ? siteLogin
+                    ? "Password"
+                    : "Secret value"
+                  : loginProvider
+                    ? "Login item reference"
+                    : "Provider reference"}
+                <input
+                  key={provider}
+                  name="value"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  minLength={minValue}
+                  maxLength={MAX_SECRET_LENGTH}
+                  onChange={(event) => setValueLength(event.currentTarget.value.length)}
+                  required
+                />
+              </label>
+            )}
             {shortPassword ? (
               <p className="vault-warning" role="status">
                 This password is shorter than {MIN_SECRET_LENGTH} characters. It is easier to guess,

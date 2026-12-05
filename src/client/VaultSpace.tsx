@@ -420,7 +420,8 @@ function BotSecrets(names: BotNames) {
             <LaneKey value={laneKey} close={() => setLaneKey(undefined)} />
           )}
           {vault.providers.flatMap((provider) =>
-            provider.setup === undefined
+            // Shown only once the owner turned it on in Settings → Vault (MIPI-114).
+            provider.setup === undefined || !provider.setup.enabled
               ? []
               : [
                   <VaultProviderConnect

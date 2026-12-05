@@ -24,6 +24,7 @@ import {
   type ProviderLogin,
   VaultProviderError,
 } from "../../../agent/vault-connector.ts";
+import type { VaultChoice } from "../../../lib/vault.ts";
 import { EXPIRY_MARGIN_MS, isRecord, readJson, send, under } from "./client.ts";
 import {
   decryptText,
@@ -313,6 +314,114 @@ export class BitwardenLoginClient {
     return { kind: "keys", keys };
   }
 
+  /** The keys an item's fields are under: its organization's or the user's, then its own key when it has one. */
+  async #itemKeys(
+    body: Record<string, unknown>,
+    session: Session,
+    fetcher: FetchLike,
+  ): Promise<{ readonly kind: "keys"; readonly keys: EncKeys } | Unauthorized> {
+    const orgId = field(body, "OrganizationId");
+    let keys = session.userKeys;
+    if (typeof orgId === "string" && orgId !== "") {
+      const org = await this.#orgKey(orgId.toLowerCase(), session, fetcher);
+      if (org.kind === "unauthorized") return org;
+      keys = org.keys;
+    }
+    const itemKey = field(body, "Key");
+    if (typeof itemKey === "string" && itemKey !== "") keys = await openWrappedKey(itemKey, keys);
+    return { kind: "keys", keys };
+  }
+
+  /**
+   * The login items the account can read, by name and username, for the owner to pick one (MIPI-114). One request
+   * (`GET {api}/ciphers`, capped like every answer), so the account should see only MiPi's collection. Passwords are
+   * never decrypted here. An item MiPi can't open (another organization's key format) is left out, not fatal.
+   */
+  async listLogins(fetcher: FetchLike): Promise<VaultChoice[]> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const session = await this.#sessionFor(fetcher);
+      const listed = await this.#listOnce(session, fetcher);
+      if (listed.kind === "choices") {
+        return listed.choices.toSorted((a, b) => a.label.localeCompare(b.label));
+      }
+      // The bearer was revoked or expired early: log in once more.
+      this.#drop(session);
+    }
+    throw new VaultProviderError("Bitwarden refused the login (401)");
+  }
+
+  async #listOnce(
+    session: Session,
+    fetcher: FetchLike,
+  ): Promise<{ readonly kind: "choices"; readonly choices: VaultChoice[] } | Unauthorized> {
+    const response = await send(
+      fetcher,
+      under(this.#apiUrl, "ciphers"),
+      { headers: { authorization: `Bearer ${session.bearer}`, accept: "application/json" } },
+      "item list",
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 401) return UNAUTHORIZED;
+      throw new VaultProviderError(`Bitwarden's item list failed (${response.status})`);
+    }
+    const body = await readJson(response, "item list");
+    const data = field(body, "Data");
+    if (!Array.isArray(data)) throw new VaultProviderError("Bitwarden's item list has no items");
+    const choices: VaultChoice[] = [];
+    for (const item of data) {
+      if (!isRecord(item) || field(item, "Type") !== LOGIN_TYPE) continue;
+      const deleted = field(item, "DeletedDate");
+      if (deleted !== null && deleted !== undefined) continue;
+      const id = field(item, "Id");
+      if (typeof id !== "string" || !isUuid(id.toLowerCase())) continue;
+      const choice = await this.#choiceOf(id.toLowerCase(), item, session, fetcher);
+      if (choice.kind === "unauthorized") return choice;
+      if (choice.kind === "choice") choices.push(choice.choice);
+    }
+    return { kind: "choices", choices };
+  }
+
+  async #choiceOf(
+    id: string,
+    item: Record<string, unknown>,
+    session: Session,
+    fetcher: FetchLike,
+  ): Promise<
+    | { readonly kind: "choice"; readonly choice: VaultChoice }
+    | { readonly kind: "skipped" }
+    | Unauthorized
+  > {
+    try {
+      const opened = await this.#itemKeys(item, session, fetcher);
+      if (opened.kind === "unauthorized") return opened;
+      const { keys } = opened;
+      const name = field(item, "Name");
+      const label =
+        typeof name === "string" && name !== "" ? (await decryptText(name, keys)).trim() : "";
+      const login = field(item, "Login");
+      const username = isRecord(login) ? field(login, "Username") : undefined;
+      const detail =
+        typeof username === "string" && username !== ""
+          ? (await decryptText(username, keys)).trim()
+          : "";
+      const sites = isRecord(login) ? await loginSites(field(login, "Uris"), keys) : [];
+      return {
+        kind: "choice",
+        choice: {
+          reference: id,
+          label: label === "" ? "(no name)" : label.slice(0, 120),
+          ...(detail === "" ? {} : { detail: detail.slice(0, 120) }),
+          ...(sites[0] === undefined ? {} : { site: sites[0].host }),
+        },
+      };
+    } catch (error) {
+      // One item MiPi can't open doesn't hide the others.
+      if (error instanceof VaultProviderError) return { kind: "skipped" };
+      throw error;
+    }
+  }
+
   async #openItem(
     id: string,
     body: Record<string, unknown>,
@@ -336,15 +445,9 @@ export class BitwardenLoginClient {
         "the Bitwarden item asks for the master password again (master password re-prompt): turn that off for items MiPi uses",
       );
     }
-    const orgId = field(body, "OrganizationId");
-    let keys = session.userKeys;
-    if (typeof orgId === "string" && orgId !== "") {
-      const org = await this.#orgKey(orgId.toLowerCase(), session, fetcher);
-      if (org.kind === "unauthorized") return org;
-      keys = org.keys;
-    }
-    const itemKey = field(body, "Key");
-    if (typeof itemKey === "string" && itemKey !== "") keys = await openWrappedKey(itemKey, keys);
+    const opened = await this.#itemKeys(body, session, fetcher);
+    if (opened.kind === "unauthorized") return opened;
+    const { keys } = opened;
     const login = field(body, "Login");
     if (!isRecord(login)) throw new VaultProviderError("the Bitwarden item has no login fields");
     const username = field(login, "Username");

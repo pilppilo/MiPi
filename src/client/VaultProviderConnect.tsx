@@ -105,6 +105,13 @@ export function VaultProviderConnect({
       </p>
       {open ? (
         <form className="vault-form" aria-label={`Connect ${provider.label}`} onSubmit={connect}>
+          {setup.help === undefined ? null : (
+            <ul className="vault-muted">
+              {setup.help.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
           <fieldset className="vault-fields" disabled={busy}>
             {setup.fields.map((field) => (
               <label key={field.name}>

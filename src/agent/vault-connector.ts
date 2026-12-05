@@ -6,7 +6,7 @@
  *
  * Core code: it names no door, extension or provider.
  */
-import type { PassphraseKdf, VaultLock, VaultSetupField } from "../lib/vault.ts";
+import type { PassphraseKdf, VaultChoice, VaultLock, VaultSetupField } from "../lib/vault.ts";
 export type { VaultLock } from "../lib/vault.ts";
 import type { Extension, RegistrySnapshot } from "./pi/durable.ts";
 import type { ReadEnv } from "./pi/models.ts";
@@ -78,6 +78,8 @@ interface VaultProviderBase {
  */
 export interface VaultProviderSetup {
   readonly fields: readonly VaultSetupField[];
+  /** Plain-language steps the Connect form shows above its fields: what account to use, where to find each value. */
+  readonly help?: readonly string[];
   begin(fields: Readonly<Record<string, string>>, fetcher: FetchLike): Promise<PassphraseKdf>;
   finish(
     fields: Readonly<Record<string, string>>,
@@ -85,6 +87,11 @@ export interface VaultProviderSetup {
     fetcher: FetchLike,
   ): Promise<string>;
   forget?(): void;
+  /**
+   * The entries the connected credential can read, for the owner to pick one by name instead of typing a reference
+   * (MIPI-114). Names and usernames only, never a password. Throws `VaultProviderError` with a safe reason.
+   */
+  choices?(fetcher: FetchLike, credential: string): Promise<readonly VaultChoice[]>;
 }
 
 export interface SecretVaultProvider extends VaultProviderBase {

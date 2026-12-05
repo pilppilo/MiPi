@@ -467,7 +467,7 @@ describe("the owner Vault API", () => {
         id: "bitwarden-login",
         label: "Bitwarden logins",
         kind: "login",
-        setup: { fields: expect.any(Array), connected: false },
+        setup: expect.objectContaining({ enabled: false, connected: false, choices: true }),
       },
     ]);
     expect(list.items).toEqual([{ ...item, lastUsedAt: expect.any(Number) }]);
@@ -749,6 +749,43 @@ describe("the owner Vault API", () => {
     }
     const short = await post({ step: "finish", fields, key: toBase64(new Uint8Array(16)) });
     expect(await short.json()).toEqual({ error: "The derived key must be 32 bytes, base64" });
+    // Off until turned on in Settings (MIPI-114).
+    const off = await post({ step: "begin", fields });
+    expect(off.status).toBe(400);
+    expect(await off.json()).toEqual({
+      error: "Turn Bitwarden logins on in Settings → Vault first",
+    });
+    const enabled = "/api/vault/stores/bitwarden-login/enabled";
+    const choices = "/api/vault/stores/bitwarden-login/choices";
+    expect((await request(choices)).status).toBe(400);
+    expect((await request(choices, { method: "POST", body: "{}" })).status).toBe(405);
+    expect((await request(enabled, { method: "POST", body: "{}" })).status).toBe(405);
+    for (const body of [{}, { enabled: "yes" }, { enabled: true, extra: 1 }, []]) {
+      expect(
+        (await request(enabled, { method: "PUT", body: JSON.stringify(body) })).status,
+        JSON.stringify(body),
+      ).toBe(400);
+    }
+    expect(
+      (
+        await request("/api/vault/stores/opencode-go/enabled", {
+          method: "PUT",
+          body: JSON.stringify({ enabled: true }),
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (await request(enabled, { method: "PUT", body: JSON.stringify({ enabled: true }) })).status,
+    ).toBe(204);
+    const listed = await metadata<VaultList>(await request(ITEMS), 200);
+    expect(listed.providers.find(({ id }) => id === "bitwarden-login")?.setup).toMatchObject({
+      enabled: true,
+      connected: false,
+    });
+    // On but not connected: nothing to list yet.
+    expect(await (await request(choices)).json()).toEqual({
+      error: "Connect Bitwarden logins in Vault first",
+    });
     // The provider refuses before any request to Bitwarden, and the reason quotes no field.
     const begun = await post({ step: "begin", fields: { ...fields, email: "not-an-email" } });
     expect(begun.status).toBe(400);

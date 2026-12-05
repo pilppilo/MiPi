@@ -33,6 +33,10 @@ const PROVIDER_PATH = /^\/api\/vault\/providers\/([^/]+)\/(key|test)$/;
 const DISCOVER_PATH = ROOT + "/providers/discover";
 /** Connecting a vault provider from the web Vault (MIPI-112): `POST` begin or finish, `DELETE` to disconnect. */
 const STORE_SETUP_PATH = /^\/api\/vault\/stores\/([^/]+)\/setup$/;
+/** Turning such a provider on or off from Settings (MIPI-114): `PUT { enabled }`. */
+const STORE_ENABLED_PATH = /^\/api\/vault\/stores\/([^/]+)\/enabled$/;
+/** What a connected provider offers to pick from in the Add secret form (MIPI-114): `GET`. */
+const STORE_CHOICES_PATH = /^\/api\/vault\/stores\/([^/]+)\/choices$/;
 const SETUP_FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9]{0,31}$/;
 const PERSONAL = ROOT + "/personal";
 const PERSONAL_ITEMS = PERSONAL + "/items";
@@ -210,6 +214,27 @@ export async function handleVault(
     if (personal) return await handlePersonal(method, url.pathname, input, agent);
     const storeSetup = STORE_SETUP_PATH.exec(url.pathname);
     if (storeSetup !== null) return await handleStoreSetup(method, storeSetup[1]!, input, agent);
+    const storeEnabled = STORE_ENABLED_PATH.exec(url.pathname);
+    if (storeEnabled !== null) {
+      const id = storeEnabled[1]!;
+      if (!PROVIDER_ID.test(id)) return error("Invalid provider ID", 400);
+      if (method !== "PUT") return methodNotAllowed("PUT");
+      if (input === null || typeof input !== "object" || Array.isArray(input)) {
+        return error("Invalid request", 400);
+      }
+      const { enabled, ...rest } = input as Record<string, unknown>;
+      if (typeof enabled !== "boolean" || Object.keys(rest).length > 0) {
+        return error("Expected { enabled: true | false }", 400);
+      }
+      return result(await agent().vaultSetProviderEnabled(id, enabled), 204);
+    }
+    const storeChoices = STORE_CHOICES_PATH.exec(url.pathname);
+    if (storeChoices !== null) {
+      const id = storeChoices[1]!;
+      if (!PROVIDER_ID.test(id)) return error("Invalid provider ID", 400);
+      if (method !== "GET") return methodNotAllowed("GET");
+      return result(await agent().vaultProviderChoices(id));
+    }
     if (url.pathname === DISCOVER_PATH) {
       if (method !== "POST") return methodNotAllowed("POST");
       let discover;
