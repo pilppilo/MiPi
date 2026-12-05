@@ -26,6 +26,13 @@ import {
 import type { DiagInput } from "../src/agent/diag.ts";
 import { toBase64 } from "../src/lib/vault-key.ts";
 
+/** Turns on every installed provider, as the owner does in Settings → Vault (MIPI-116: all providers start off). */
+function enableProviders(vault: Vault): void {
+  for (const { id } of vault.installedProviders()) {
+    if (id !== "mipi") vault.setProviderEnabled(id, true);
+  }
+}
+
 const KEY = toBase64(new Uint8Array(32).fill(5));
 const BOT = 7;
 const HOST = "forum.example.com";
@@ -591,7 +598,7 @@ describe("fetchWithSecret with a site login", () => {
           ...asHeader,
           inject: { header: "Authorization", template: "{}" },
         }),
-      ).toEqual({ ok: false, reason: "a site login can't become a header secret" });
+      ).toEqual({ ok: false, reason: "a login can't become a secret: add a new secret instead" });
 
       const header = await vault.saveBotSecret({
         category: "token",
@@ -608,7 +615,7 @@ describe("fetchWithSecret with a site login", () => {
       if (!header.ok) throw new Error(header.reason);
       expect(await vault.updateBotSecret(header.id, { policy: POLICY })).toMatchObject({
         ok: false,
-        reason: "a header secret can't become a site login",
+        reason: "a secret can't become a login: add a new login instead",
       });
     });
   });
@@ -633,6 +640,7 @@ describe("fetchWithSecret with a site login", () => {
         ]),
       });
       await vault.open({ current: KEY, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "site-login",
         name: "Forum",
@@ -781,6 +789,7 @@ describe("a provider's value MiPi can't scrub", () => {
         fetch: async () => new Response("ok"),
       });
       await vault.open({ current: KEY, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Multi",
@@ -904,6 +913,7 @@ describe("a short site-login password (MIPI-109)", () => {
       const value = { now: SHORT };
       const vault = storeVault(sql, site, value);
       await vault.open({ current: KEY, previous: undefined });
+      enableProviders(vault);
       const login = await vault.saveBotSecret({
         category: "site-login",
         name: "Forum",
@@ -925,7 +935,7 @@ describe("a short site-login password (MIPI-109)", () => {
       expect(refused).toEqual({
         kind: "refused",
         reason:
-          "Store returned a value MiPi can't use for Token: the value is shorter than 8 characters. Token sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can edit Token in Vault and set its type to Site login",
+          "Store returned a value MiPi can't use for Token: the value is shorter than 8 characters. Token sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can add it in Vault as a Login instead",
       });
       expect(JSON.stringify(refused)).not.toContain(SHORT);
       value.now = "";
@@ -962,8 +972,7 @@ describe("a short site-login password (MIPI-109)", () => {
   });
 });
 
-describe("changing a secret's kind with a new value (MIPI-110)", () => {
-  const SHORT = "pw4!";
+describe("a Login stays a Login and a Secret a Secret (MIPI-116)", () => {
   const HEADER_POLICY = {
     botAccess: "auto",
     bots: [BOT],
@@ -974,191 +983,8 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
   };
   const TOKEN = "header-token-value";
 
-  /** A vault with a built-in provider and a `store` provider that answers whatever `value` holds now. */
-  async function opened(sql: SqlStorage, site: ReturnType<typeof forum>, value = { now: "" }) {
-    const store: VaultProvider = {
-      kind: "secret",
-      provider: "store",
-      label: "Store",
-      resolve: async () => value.now,
-    };
-    const vault = new Vault(sql, {
-      providers: createVaultProviders([
-        {
-          owner: "store",
-          registration: { provider: "store", label: "Store", create: () => store },
-        },
-      ]),
-      fetch: site.fetch,
-    });
-    await vault.open({ current: KEY, previous: undefined });
-    return vault;
-  }
-
-  /** The audit row ids for a secret, oldest first. */
-  const auditIds = (vault: Vault, id: string) =>
-    (vault.readSecretAudit(id) ?? []).map(({ id: row }) => row).sort((a, b) => a - b);
-
-  it("turns a header secret into a site login with a short built-in password, keeping id, grants and audit", async () => {
-    await withSql("kind-header-to-login", async (sql) => {
-      const site = forum({ password: SHORT });
-      const vault = await opened(sql, site);
-      const saved = await vault.saveBotSecret({
-        category: "token",
-        name: "Reddit",
-        policy: HEADER_POLICY,
-        value: TOKEN,
-      });
-      if (!saved.ok) throw new Error(saved.reason);
-      // One use as a header secret, so there is audit history to keep. The forum sends a header-only request to its
-      // login page, outside the allowed paths, so the use fails; it is audited all the same.
-      await vault.fetchWithSecret(get(saved.id), caller());
-      const before = auditIds(vault, saved.id);
-      expect(before).toHaveLength(1);
-
-      const changed = await vault.updateBotSecret(saved.id, {
-        category: "site-login",
-        policy: POLICY,
-        value: SHORT,
-      });
-      expect(changed).toMatchObject({ ok: true, data: { item: { id: saved.id } } });
-      const after = vault.botSecret(saved.id)!;
-      expect(after.category).toBe("site-login");
-      expect(after.policy.login?.username).toBe("jerome");
-      expect(after.policy.bots).toEqual([BOT]);
-      expect(auditIds(vault, saved.id)).toEqual(before);
-      // "Allow eligible reads" doesn't carry across kinds (MIPI-114 review): asked until allowed again.
-      expect(after.policy.botAccess).toBe("approve");
-      expect((await vault.fetchWithSecret(get(saved.id), caller())).kind).toBe("ask");
-      expect(site.logins()).toBe(0);
-      expect(await vault.updateBotSecret(saved.id, { policy: POLICY })).toMatchObject({ ok: true });
-      expect(vault.botSecret(saved.id)?.policy.botAccess).toBe("auto");
-      const askedRows = auditIds(vault, saved.id).length;
-
-      const used = await vault.fetchWithSecret(get(saved.id), caller());
-      expect(used.kind).toBe("response");
-      expect(site.logins()).toBe(1);
-      expect(JSON.stringify(used)).not.toContain(SHORT);
-      expect(auditIds(vault, saved.id)).toHaveLength(askedRows + 1);
-      expect(await vault.verifyAudit()).toEqual({ ok: true, rows: askedRows + 1 });
-    });
-  });
-
-  it("turns a header secret into a site login with a provider reference", async () => {
-    await withSql("kind-header-to-login-provider", async (sql) => {
-      const site = forum({ password: SHORT });
-      const value = { now: TOKEN };
-      const vault = await opened(sql, site, value);
-      const saved = await vault.saveBotSecret({
-        category: "token",
-        name: "Reddit",
-        policy: HEADER_POLICY,
-        value: "token-ref",
-        provider: "store",
-      });
-      if (!saved.ok) throw new Error(saved.reason);
-      expect(
-        await vault.updateBotSecret(saved.id, {
-          category: "site-login",
-          policy: POLICY,
-          value: "password-ref",
-          provider: "store",
-        }),
-      ).toMatchObject({ ok: true });
-      expect(vault.botSecret(saved.id)).toMatchObject({ provider: "store" });
-      // Auto doesn't carry across kinds (MIPI-114 review): allowed again in a later edit.
-      await vault.updateBotSecret(saved.id, { policy: POLICY });
-      value.now = SHORT;
-      expect((await vault.fetchWithSecret(get(saved.id), caller())).kind).toBe("response");
-      expect(site.logins()).toBe(1);
-    });
-  });
-
-  it("turns a site login into a header secret, holding the 8-character floor and ending the session", async () => {
-    await withSql("kind-login-to-header", async (sql) => {
-      const site = forum();
-      const { vault, id } = await seeded(sql, site);
-      expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("response");
-      expect(site.logins()).toBe(1);
-      const before = auditIds(vault, id);
-
-      // The site login's short-password exemption doesn't carry over to a header value.
-      expect(
-        await vault.updateBotSecret(id, { category: "token", policy: HEADER_POLICY, value: SHORT }),
-      ).toEqual({ ok: false, kind: "invalid", reason: "the value is shorter than 8 characters" });
-      expect(vault.botSecret(id)?.policy.login).toBeDefined();
-
-      expect(
-        await vault.updateBotSecret(id, { category: "token", policy: HEADER_POLICY, value: TOKEN }),
-      ).toMatchObject({ ok: true, data: { item: { id } } });
-      const after = vault.botSecret(id)!;
-      expect(after.policy.login).toBeUndefined();
-      expect(after.policy.inject).toEqual(HEADER_POLICY.inject);
-      expect(after.policy.bots).toEqual([BOT]);
-      expect(auditIds(vault, id)).toEqual(before);
-      // Auto doesn't carry across kinds (MIPI-114 review): allowed again in a later edit.
-      expect(after.policy.botAccess).toBe("approve");
-      await vault.updateBotSecret(id, { policy: HEADER_POLICY });
-
-      // As a header secret it sends no session cookie and never signs in.
-      await vault.fetchWithSecret(get(id), caller());
-      expect(site.logins()).toBe(1);
-      expect(site.seen.at(-1)).toMatchObject({
-        method: "GET",
-        path: "/me",
-        cookie: null,
-        authorization: `Bearer ${TOKEN}`,
-      });
-
-      // Back to a site login: the old session is gone, so it signs in again.
-      expect(
-        await vault.updateBotSecret(id, {
-          category: "site-login",
-          policy: POLICY,
-          value: PASSWORD,
-        }),
-      ).toMatchObject({ ok: true });
-      await vault.updateBotSecret(id, { policy: POLICY });
-      expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("response");
-      expect(site.logins()).toBe(2);
-    });
-  });
-
-  it("turns a site login into a header secret with a provider reference", async () => {
-    await withSql("kind-login-to-header-provider", async (sql) => {
-      const site = forum();
-      const value = { now: TOKEN };
-      const vault = await opened(sql, site, value);
-      const saved = await vault.saveBotSecret({
-        category: "site-login",
-        name: "Forum",
-        policy: POLICY,
-        value: PASSWORD,
-      });
-      if (!saved.ok) throw new Error(saved.reason);
-      expect(
-        await vault.updateBotSecret(saved.id, {
-          category: "token",
-          policy: HEADER_POLICY,
-          value: "token-ref",
-          provider: "store",
-        }),
-      ).toMatchObject({ ok: true });
-      expect(vault.botSecret(saved.id)).toMatchObject({ provider: "store" });
-      expect(vault.botSecret(saved.id)?.policy.login).toBeUndefined();
-      await vault.updateBotSecret(saved.id, { policy: HEADER_POLICY });
-      // The provider's value is held to the header floor now.
-      value.now = SHORT;
-      expect(await vault.fetchWithSecret(get(saved.id), caller())).toEqual({
-        kind: "refused",
-        reason:
-          "Store returned a value MiPi can't use for Forum: the value is shorter than 8 characters. Forum sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can edit Forum in Vault and set its type to Site login",
-      });
-    });
-  });
-
-  it("still refuses a kind change without a new value, in updatePolicy, and while locked", async () => {
-    await withSql("kind-refusals", async (sql) => {
+  it("refuses a kind change with or without a new value, in updatePolicy, and keeps both rows as they were", async () => {
+    await withSql("kind-locked", async (sql) => {
       const site = forum();
       const { vault, id: login } = await seeded(sql, site);
       const header = await vault.saveBotSecret({
@@ -1168,81 +994,119 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
         value: TOKEN,
       });
       if (!header.ok) throw new Error(header.reason);
+      const toSecret = "a login can't become a secret: add a new secret instead";
+      const toLogin = "a secret can't become a login: add a new login instead";
 
       expect(await vault.updateBotSecret(login, { policy: HEADER_POLICY })).toEqual({
         ok: false,
         kind: "invalid",
-        reason: "a site login can't become a header secret",
+        reason: toSecret,
       });
+      expect(
+        await vault.updateBotSecret(login, {
+          category: "token",
+          policy: HEADER_POLICY,
+          value: TOKEN,
+        }),
+      ).toEqual({ ok: false, kind: "invalid", reason: toSecret });
       expect(await vault.updateBotSecret(header.id, { policy: POLICY })).toEqual({
         ok: false,
         kind: "invalid",
-        reason: "a header secret can't become a site login",
+        reason: toLogin,
       });
-      expect(vault.updatePolicy(login, HEADER_POLICY)).toEqual({
-        ok: false,
-        reason: "a site login can't become a header secret",
-      });
-      expect(vault.updatePolicy(header.id, POLICY)).toEqual({
-        ok: false,
-        reason: "a header secret can't become a site login",
-      });
-
-      await vault.open({ current: undefined, previous: undefined });
       expect(
-        await vault.updateBotSecret(header.id, { policy: POLICY, value: PASSWORD }),
-      ).toMatchObject({ ok: false, kind: "locked" });
+        await vault.updateBotSecret(header.id, {
+          category: "site-login",
+          policy: POLICY,
+          value: PASSWORD,
+        }),
+      ).toEqual({ ok: false, kind: "invalid", reason: toLogin });
+      expect(vault.updatePolicy(login, HEADER_POLICY)).toEqual({ ok: false, reason: toSecret });
+      expect(vault.updatePolicy(header.id, POLICY)).toEqual({ ok: false, reason: toLogin });
+
       expect(vault.botSecret(header.id)?.policy.login).toBeUndefined();
       expect(vault.botSecret(login)?.policy.login).toBeDefined();
+      // The login still signs in with its password; nothing crossed.
+      expect((await vault.fetchWithSecret(get(login), caller())).kind).toBe("response");
+      expect(site.logins()).toBe(1);
     });
   });
 });
 
-describe("bot access across a kind change (MIPI-114 review)", () => {
-  const HEADER = {
-    bots: [BOT],
-    hosts: [HOST],
-    methods: ["GET"],
-    paths: ["/me"],
-    inject: { header: "Authorization", template: "Bearer {}" },
-  };
+describe("ask on first use (MIPI-116)", () => {
+  const untrusted = (): SecretCaller => ({
+    ...caller(),
+    facts: { untrustedRun: true, nonOwnerInput: false, automated: false },
+  });
 
-  it("turns a carried-over auto into approve, keeps none and approve, and leaves an edit within one kind alone", async () => {
-    await withSql("kind-change-access", async (sql) => {
-      const vault = new Vault(sql, { fetch: forum({ password: "secret-pw" }).fetch });
-      await vault.open({ current: KEY, previous: undefined });
-      const save = async (botAccess: string) => {
-        const saved = await vault.saveBotSecret({
-          category: "token",
-          name: `Token ${botAccess}`,
-          policy: { ...HEADER, botAccess },
-          value: "header-token-value",
-        });
-        if (!saved.ok) throw new Error(saved.reason);
-        return saved.id;
-      };
-      const cross = async (id: string, botAccess: string) => {
-        const changed = await vault.updateBotSecret(id, {
-          category: "site-login",
-          policy: { ...POLICY, botAccess },
-          value: "secret-pw",
-        });
-        if (!changed.ok) throw new Error(changed.reason);
-        return vault.botSecret(id)?.policy.botAccess;
-      };
-      expect(await cross(await save("auto"), "auto")).toBe("approve");
-      expect(await cross(await save("none"), "none")).toBe("none");
-      expect(await cross(await save("approve"), "approve")).toBe("approve");
-      // Choosing auto for the new kind in the same edit, from a saved approve, is the owner's explicit choice.
-      expect(await cross(await save("approve"), "auto")).toBe("auto");
-      // Within one kind, auto stays auto.
-      const same = await save("auto");
+  it("asks before the first read on the login's site, remembers the approval, and still asks for changes and untrusted runs", async () => {
+    await withSql("first-use-login", async (sql) => {
+      const site = forum();
+      const { vault, id } = await seeded(sql, site, { botAccess: "first-use" });
+      expect(await vault.fetchWithSecret(get(id), caller())).toMatchObject({
+        kind: "ask",
+        host: HOST,
+      });
+      expect(site.logins()).toBe(0);
+      expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+
+      expect((await vault.fetchWithSecret(get(id), caller(), { approved: true })).kind).toBe(
+        "response",
+      );
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual([HOST]);
+      // Approved: a clean owner read goes without asking.
+      expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("response");
+      // An untrusted run, and every change, still ask.
+      expect((await vault.fetchWithSecret(get(id), untrusted())).kind).toBe("ask");
       expect(
-        await vault.updateBotSecret(same, {
-          policy: { ...HEADER, botAccess: "auto", paths: ["/me", "/x"] },
+        (
+          await vault.fetchWithSecret(
+            { ...get(id, "/posts"), intent: "change", method: "POST", body: "x" },
+            caller("secret_request"),
+          )
+        ).kind,
+      ).toBe("ask");
+      const decisions = (vault.readSecretAudit(id) ?? []).map(({ decision }) => decision);
+      expect(decisions.sort()).toEqual(["allowed", "approved"]);
+    });
+  });
+
+  it("never takes approvals from an edit: a saved or edited policy may only drop them", async () => {
+    await withSql("first-use-edit", async (sql) => {
+      const site = forum();
+      const { vault, id } = await seeded(sql, site, {
+        botAccess: "first-use",
+        approvedHosts: [HOST],
+      });
+      // Saving can't approve a host by itself.
+      expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+      expect(
+        await vault.updateBotSecret(id, {
+          policy: { ...POLICY, botAccess: "first-use", approvedHosts: [HOST] },
         }),
       ).toMatchObject({ ok: true });
-      expect(vault.botSecret(same)?.policy.botAccess).toBe("auto");
+      expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+
+      await vault.fetchWithSecret(get(id), caller(), { approved: true });
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual([HOST]);
+      // An edit that doesn't mention approvals keeps them; one that leaves the host out forgets it.
+      await vault.updateBotSecret(id, { policy: { ...POLICY, botAccess: "first-use" } });
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual([HOST]);
+      await vault.updateBotSecret(id, {
+        policy: { ...POLICY, botAccess: "first-use", approvedHosts: [] },
+      });
+      expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+      expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("ask");
+    });
+  });
+
+  it("keeps Ask every time asking after an approval, and records nothing", async () => {
+    await withSql("first-use-every-time", async (sql) => {
+      const site = forum();
+      const { vault, id } = await seeded(sql, site, { botAccess: "approve" });
+      await vault.fetchWithSecret(get(id), caller(), { approved: true });
+      expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+      expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("ask");
     });
   });
 });

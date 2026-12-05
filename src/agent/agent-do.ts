@@ -1124,6 +1124,8 @@ export class MipiAgent extends DurableObject<Env> {
         );
         if (result.kind !== "resolved") return ended;
         delivered = true;
+        // Saving the value the bot asked for is the owner's first-use approval of that host (MIPI-116).
+        if (!locked) vault.approveHost(created.id, request.host);
         approvals.answered(id);
         return { ok: true, data: { item } };
       } finally {
@@ -1657,6 +1659,7 @@ export class MipiAgent extends DurableObject<Env> {
           return {
             secretName: (id) => composition.vault?.secretName(id),
             secretAccount: (id) => composition.vault?.secretAccount(id),
+            secretAccess: (id) => composition.vault?.secretAccess(id),
             ...(botId === undefined ? {} : { botId }),
           };
         },

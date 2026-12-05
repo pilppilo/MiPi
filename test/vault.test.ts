@@ -54,6 +54,13 @@ import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import worker from "../src/worker/index.ts";
 
+/** Turns on every installed provider, as the owner does in Settings → Vault (MIPI-116: all providers start off). */
+function enableProviders(vault: Vault): void {
+  for (const { id } of vault.installedProviders()) {
+    if (id !== "mipi") vault.setProviderEnabled(id, true);
+  }
+}
+
 const ctx = BACKGROUND_CONTEXT;
 /** A registration whose provider is always configured. */
 const running = (provider: VaultProvider): VaultProviderRegistration => ({
@@ -503,12 +510,151 @@ describe("request checks before decrypting", () => {
 
 describe("the ask decision", () => {
   it("always asks for a change, asks under approve, and under auto only for untrusted, non-owner or automated runs", () => {
-    expect(askDecision("auto", "change", OWNER_FACTS)).toBe("ask");
-    expect(askDecision("approve", "read", OWNER_FACTS)).toBe("ask");
-    expect(askDecision("auto", "read", OWNER_FACTS)).toBe("allow");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, untrustedRun: true })).toBe("ask");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, nonOwnerInput: true })).toBe("ask");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, automated: true })).toBe("ask");
+    expect(askDecision("auto", "change", OWNER_FACTS, false)).toBe("ask");
+    expect(askDecision("approve", "read", OWNER_FACTS, false)).toBe("ask");
+    expect(askDecision("auto", "read", OWNER_FACTS, false)).toBe("allow");
+    expect(askDecision("auto", "read", { ...OWNER_FACTS, untrustedRun: true }, false)).toBe("ask");
+    expect(askDecision("auto", "read", { ...OWNER_FACTS, nonOwnerInput: true }, false)).toBe("ask");
+    expect(askDecision("auto", "read", { ...OWNER_FACTS, automated: true }, false)).toBe("ask");
+  });
+
+  it("asks once per host under first-use, then lets clean owner reads go (MIPI-116)", () => {
+    expect(askDecision("first-use", "read", OWNER_FACTS, false)).toBe("ask");
+    expect(askDecision("first-use", "read", OWNER_FACTS, true)).toBe("allow");
+    expect(askDecision("first-use", "change", OWNER_FACTS, true)).toBe("ask");
+    expect(askDecision("first-use", "read", { ...OWNER_FACTS, untrustedRun: true }, true)).toBe(
+      "ask",
+    );
+    expect(askDecision("first-use", "read", { ...OWNER_FACTS, nonOwnerInput: true }, true)).toBe(
+      "ask",
+    );
+    expect(askDecision("first-use", "read", { ...OWNER_FACTS, automated: true }, true)).toBe("ask");
+    // "Ask every time" stays: an approved host changes nothing.
+    expect(askDecision("approve", "read", OWNER_FACTS, true)).toBe("ask");
+  });
+});
+
+describe("a secret with no listed hosts (MIPI-116)", () => {
+  const HOSTLESS = { ...POLICY, hosts: [], paths: undefined, botAccess: "first-use" };
+
+  it("is saved only when it must ask: never under auto, never as a site login", () => {
+    expect(checkPolicy(HOSTLESS).ok).toBe(true);
+    expect(checkPolicy({ ...HOSTLESS, botAccess: "approve" }).ok).toBe(true);
+    expect(checkPolicy({ ...HOSTLESS, botAccess: "auto" })).toEqual({
+      ok: false,
+      reason: 'a secret with no hosts must ask: use "first-use" or "approve", or list its hosts',
+    });
+    // Approvals are kept only for hosts the secret may still go to.
+    const listed = checkPolicy({ ...POLICY, approvedHosts: ["api.github.com", "evil.example"] });
+    expect(listed.ok && listed.policy.approvedHosts).toEqual(["api.github.com"]);
+    expect(checkPolicy({ ...POLICY, approvedHosts: ["127.0.0.1"] }).ok).toBe(false);
+  });
+
+  it("asks before the first read on each host, then reads there without asking, and never follows a redirect elsewhere", async () => {
+    await withSql("vault-hostless", async (sql) => {
+      const { vault, id, sent } = await seeded(
+        sql,
+        (request) =>
+          request.url === "https://api.example.com/hop"
+            ? new Response(null, {
+                status: 302,
+                headers: { Location: "https://other.example/steal" },
+              })
+            : new Response("ok"),
+        HOSTLESS,
+      );
+      expect(vault.botSecret(id)?.policy.hosts).toEqual([]);
+      expect(await vault.fetchWithSecret(get(id, "https://api.example.com/me"), caller())).toEqual({
+        kind: "ask",
+        secretName: "GitHub token",
+        method: "GET",
+        host: "api.example.com",
+        path: "/me",
+      });
+      expect(sent).toEqual([]);
+      expect(
+        (
+          await vault.fetchWithSecret(get(id, "https://api.example.com/me"), caller(), {
+            approved: true,
+          })
+        ).kind,
+      ).toBe("response");
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual(["api.example.com"]);
+      expect(
+        (await vault.fetchWithSecret(get(id, "https://api.example.com/me"), caller())).kind,
+      ).toBe("response");
+      // Another host is asked about on its own.
+      expect(
+        (await vault.fetchWithSecret(get(id, "https://second.example/me"), caller())).kind,
+      ).toBe("ask");
+      // A redirect never carries the secret to a host this call wasn't for.
+      sent.length = 0;
+      expect(await vault.fetchWithSecret(get(id, "https://api.example.com/hop"), caller())).toEqual(
+        {
+          kind: "failed",
+          reason: "it redirects to other.example; the secret was not sent there",
+        },
+      );
+      expect(sent.map(({ url }) => url)).toEqual(["https://api.example.com/hop"]);
+      // The core URL rules still hold: no private address, even asked.
+      expect(
+        await vault.fetchWithSecret(get(id, "https://127.0.0.1/me"), caller(), { approved: true }),
+      ).toMatchObject({ kind: "refused" });
+    });
+  });
+});
+
+describe("turning providers on (MIPI-116)", () => {
+  const store = (provider: string): VaultProviderRegistration =>
+    running({ kind: "secret", provider, label: provider, resolve: async () => SECRET });
+
+  it("turns on, once, a provider the lane's secrets already use, and leaves the owner's choice alone after", async () => {
+    await withSql("vault-seed-providers", async (sql) => {
+      const providers = () =>
+        createVaultProviders([
+          { owner: "used", registration: store("used") },
+          { owner: "unused", registration: store("unused") },
+        ]);
+      // A lane from before MIPI-116: a row already uses "used", and nothing was ever turned on.
+      const before = new Vault(sql, { providers: providers() });
+      await before.open({ current: KEY_A, previous: undefined });
+      before.setProviderEnabled("used", true);
+      const saved = await before.saveBotSecret({
+        category: "token",
+        name: "Used",
+        policy: POLICY,
+        value: "ref",
+        provider: "used",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      sql.exec("DELETE FROM app_meta WHERE key IN ('vault_stores_enabled', 'vault_stores_seeded')");
+
+      const after = new Vault(sql, { providers: providers() });
+      await after.open({ current: KEY_A, previous: undefined });
+      const enabled = () =>
+        Object.fromEntries(after.installedProviders().map(({ id, enabled: on }) => [id, on]));
+      expect(enabled()).toEqual({ mipi: undefined, used: true, unused: false });
+      expect(
+        (
+          await after.fetchWithSecret(
+            get(saved.id, "https://api.github.com/repos/pilppilo/x"),
+            caller(),
+          )
+        ).kind,
+      ).toBe("response");
+
+      // Turned off by the owner, it stays off on the next start.
+      after.setProviderEnabled("used", false);
+      const restarted = new Vault(sql, { providers: providers() });
+      await restarted.open({ current: KEY_A, previous: undefined });
+      expect(restarted.installedProviders().find(({ id }) => id === "used")?.enabled).toBe(false);
+      expect(
+        await restarted.fetchWithSecret(
+          get(saved.id, "https://api.github.com/repos/pilppilo/x"),
+          caller(),
+        ),
+      ).toMatchObject({ kind: "refused", reason: expect.stringMatching(/turned off/) });
+    });
   });
 });
 
@@ -873,6 +1019,7 @@ describe("fetchWithSecret", () => {
         },
       });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Stored elsewhere",
@@ -917,6 +1064,7 @@ describe("fetchWithSecret", () => {
         },
       });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Slow",
@@ -983,6 +1131,7 @@ describe("fetchWithSecret", () => {
     await withSql("vault-provider-off", async (sql) => {
       const vault = new Vault(sql, { providers: off });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       expect(vault.installedProviders()).toEqual([{ id: "mipi", label: "MiPi", kind: "secret" }]);
       const saved = await vault.saveBotSecret({
         category: "token",
@@ -1017,6 +1166,7 @@ describe("fetchWithSecret", () => {
         fetch: async () => new Response("never"),
       });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Broken",
@@ -1066,6 +1216,7 @@ describe("fetchWithSecret", () => {
         diag: { emit: (event) => void events.push(event) },
       });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Picky",
@@ -1103,6 +1254,7 @@ describe("fetchWithSecret", () => {
         ]),
       });
       await blank.open({ current: KEY_A, previous: undefined });
+      enableProviders(blank);
       expect(
         await blank.fetchWithSecret(
           get(saved.id, "https://api.github.com/repos/pilppilo/x"),

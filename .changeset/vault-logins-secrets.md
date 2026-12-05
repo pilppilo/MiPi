@@ -1,0 +1,37 @@
+---
+"mipi": minor
+---
+
+MIPI-116: Vault rebuild 1. Settings → Vault is now two plain lists, Logins and Secrets, with safer defaults, and Bitwarden is an optional source that stays off until you turn it on.
+
+> [!WARNING]
+> **One-way:** items can now use "Ask on first use" (`first-use`), store `approvedHosts`, and a secret can list no hosts. An older build refuses those rows (they fail closed), and it treats every optional source as on whenever it has its setup. Rolling back past this release leaves new items unusable until you upgrade again.
+
+**Added**
+
+- **Logins and Secrets lists in Settings → Vault.** A login is a site, username, password and an optional name (it defaults to the site). A secret is a name, a description and a value, sent as `Authorization: Bearer {}` unless you change the header. Form-login settings, header, hosts, methods, paths, port, expiry, bots and "Ask every time" sit under **Advanced**.
+- **Ask on first use** (`first-use`), the default for new items, which are also MiPi only by default. MiPi asks the first time it uses an item on a site. Approving that read remembers the site under **Approved sites**, and later clean `GET`/`HEAD` reads there go ahead. The approval card says so. Writes, and untrusted, non-owner or automated turns, always ask. An edit can only remove approved sites, never add them.
+- **Secrets with no hosts.** A secret may list no sites. It then asks on first use for each site (it can't be set to "Allow reads") and is bound to that call's site, so a redirect elsewhere drops it.
+- **Optional sources** switches in Settings → Vault for Bitwarden Secrets Manager and Bitwarden logins, independent of their setup.
+
+**Changed**
+
+- Values are write-only: you change one with **Replace**, never see it.
+- A login can't become a secret and a secret can't become a login, in the UI or in core. Add a new item instead.
+- Every optional vault source is off by default. A lane whose secrets already use Bitwarden Secrets Manager turns it on once by itself (`vault_stores_seeded`), so they keep working.
+- The Vault space keeps only Personal items; logins and secrets moved to Settings → Vault.
+- A missing-secret save now uses "Ask on first use", and Save & continue approves the site it was asked for.
+- The lane key help mentions `.dev.vars` for local runs.
+
+**Fixed**
+
+- Settings no longer overflows sideways on a phone (from #104).
+- The short-value hint now says to add a password as a Login.
+
+**Pi Durable**
+
+- None. No ledger changes.
+
+**Migration**
+
+- None needed: the new policy fields are optional, and old rows read as before. Existing "Ask every time" items stay as they are.

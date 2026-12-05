@@ -10,6 +10,7 @@ import {
 import type { DecisionResult } from "./session/session-client.ts";
 import { vaultApi } from "./vault-api.ts";
 import { HEADER_NAME, SECRET_AUTH_TYPES, SECRET_PRESETS } from "./vault-presets.ts";
+import { accessLabel } from "./vault-forms.ts";
 
 export function MissingSecretCard({
   approval,
@@ -43,7 +44,8 @@ export function MissingSecretCard({
         : SECRET_AUTH_TYPES.bearer.inject),
   );
   const [methods, setMethods] = useState(request.methods);
-  const [access, setAccess] = useState<"approve" | "auto">("approve");
+  // Ask on first use by default (MIPI-116): saving here approves this site, later reads on it go unasked.
+  const [access, setAccess] = useState<"first-use" | "approve" | "auto">("first-use");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const canAuto =
@@ -55,7 +57,9 @@ export function MissingSecretCard({
         candidate === method ? selected : methods.includes(candidate),
       ),
     );
-    if (selected && method !== "GET" && method !== "HEAD") setAccess("approve");
+    if (selected && method !== "GET" && method !== "HEAD" && access === "auto") {
+      setAccess("first-use");
+    }
   }
 
   async function save(event: SubmitEvent<HTMLFormElement>) {
@@ -103,7 +107,7 @@ export function MissingSecretCard({
             bots: [request.botId],
             hosts: [host.trim()],
             methods,
-            botAccess: canAuto ? access : "approve",
+            botAccess: canAuto || access !== "auto" ? access : "first-use",
             inject: { header, template: inject.template },
             ...(port === "" ? {} : { port: Number(port) }),
             ...(paths.length === 0 ? {} : { paths }),
@@ -237,13 +241,15 @@ export function MissingSecretCard({
             <label>
               Bot access
               <select
-                value={canAuto ? access : "approve"}
-                onChange={(event) =>
-                  setAccess(event.currentTarget.value === "auto" ? "auto" : "approve")
-                }
+                value={canAuto || access !== "auto" ? access : "first-use"}
+                onChange={(event) => {
+                  const next = event.currentTarget.value;
+                  setAccess(next === "auto" || next === "approve" ? next : "first-use");
+                }}
               >
-                <option value="approve">Ask for approval</option>
-                {canAuto ? <option value="auto">Allow eligible reads</option> : null}
+                <option value="first-use">{accessLabel["first-use"]}</option>
+                <option value="approve">{accessLabel.approve}</option>
+                {canAuto ? <option value="auto">{accessLabel.auto}</option> : null}
               </select>
             </label>
           </div>

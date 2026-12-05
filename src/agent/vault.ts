@@ -34,6 +34,7 @@ import {
   MAX_SECRET_AUDIT_ROWS,
   MIN_SECRET_LENGTH,
   type AuditDecision,
+  type BotAccess,
   type AuditRow,
   type BotSecretInfo,
   type BotSecretPatch,
@@ -73,6 +74,7 @@ import {
   askDecision,
   categoryRefusal,
   checkPolicy,
+  keptApprovals,
   headerRefusal,
   methodRefusal,
   rawPathOf,
@@ -85,6 +87,7 @@ import {
   urlRefusal,
   usernameRefusal,
   valueRefusal,
+  withApprovedHost,
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
 import type { FetchLike } from "./providers.ts";
@@ -487,6 +490,7 @@ export class Vault implements AgentVault {
 
   async #open(keys: VaultKeys): Promise<void> {
     this.#ensureTables();
+    this.#seedEnabledStores();
     const current = parseVaultKey(keys.current, "MIPI_VAULT_KEY");
     const previous = parseVaultKey(keys.previous, "MIPI_VAULT_KEY_PREVIOUS");
     if (current.kind === "invalid") return this.#locked(current.reason);
@@ -697,8 +701,13 @@ export class Vault implements AgentVault {
     if (refusedMetadata !== undefined)
       return { ok: false, kind: "invalid", reason: refusedMetadata };
     // The policy first: whether it is a site login decides how short the value may be.
-    const checked = checkPolicy(input.policy);
-    if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
+    const checkedInput = checkPolicy(input.policy);
+    if (!checkedInput.ok) return { ok: false, kind: "invalid", reason: checkedInput.reason };
+    // A new secret has no approved hosts, whatever was sent (MIPI-116).
+    const checked = {
+      ok: true as const,
+      policy: keptApprovals(undefined, checkedInput.policy, input.policy),
+    };
     const provider = input.provider ?? MIPI_PROVIDER;
     const refusedValue = this.#secretValueRefusal(
       provider,
@@ -783,13 +792,13 @@ export class Vault implements AgentVault {
         id: provider,
         label,
         kind,
+        enabled: this.#enabledStores().has(provider),
         ...(setup === undefined
           ? {}
           : {
               setup: {
                 fields: setup.fields,
                 ...(setup.help === undefined ? {} : { help: setup.help }),
-                enabled: this.#enabledStores().has(provider),
                 connected: this.#row(`provider:${storeKeyId(provider)}`)?.tier === "provider",
                 choices: setup.choices !== undefined,
               },
@@ -813,29 +822,22 @@ export class Vault implements AgentVault {
     if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
 
     let policy: string | null = null;
-    // Whether the secret is a site login after this edit. The kind may change only with a new value (MIPI-110), so
-    // the value below is checked against the new kind and nothing stored crosses between header and login form.
+    // Whether the secret is a site login after this edit. A Login stays a Login and a Secret a Secret (MIPI-116), so
+    // nothing stored crosses between a header and a login form.
     let login: boolean;
     // The policy after this edit, to check it against the provider after this edit (MIPI-112).
     let finalPolicy: SecretPolicy;
     if (patch.policy !== undefined) {
       const checked = checkPolicy(patch.policy);
       if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
-      const kindChange =
-        patch.value === undefined ? loginKindChange(row, checked.policy) : undefined;
+      const kindChange = loginKindChange(row, checked.policy);
       if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
-      // Crossing between a header secret and a site login changes what "Allow eligible reads" lets a bot do (an API
-      // read, or a form sign-in with a session): "auto" carried over from the old kind becomes "approve", so the new
-      // kind is asked about until the owner allows it again in a later edit. "none" stays "none".
       const before = botInfo(row);
-      const crossed =
-        before.kind === "ok" &&
-        (before.info.policy.login !== undefined) !== (checked.policy.login !== undefined);
-      const carriedAuto =
-        crossed && before.info.policy.botAccess === "auto" && checked.policy.botAccess === "auto";
-      const next: SecretPolicy = carriedAuto
-        ? { ...checked.policy, botAccess: "approve" }
-        : checked.policy;
+      const next = keptApprovals(
+        before.kind === "ok" ? before.info.policy : undefined,
+        checked.policy,
+        patch.policy,
+      );
       policy = JSON.stringify(next);
       login = next.login !== undefined;
       finalPolicy = next;
@@ -929,10 +931,16 @@ export class Vault implements AgentVault {
     if (kindChange !== undefined) return { ok: false, reason: kindChange };
     const refusedFit = this.#providerFitRefusal(row.provider, checked.policy);
     if (refusedFit !== undefined) return { ok: false, reason: refusedFit };
+    const before = botInfo(row);
+    const next = keptApprovals(
+      before.kind === "ok" ? before.info.policy : undefined,
+      checked.policy,
+      policy,
+    );
     this.#sessions.drop(id);
     const changed = this.#sql.exec(
       `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
-      JSON.stringify(checked.policy),
+      JSON.stringify(next),
       this.#now(),
       id,
     ).rowsWritten;
@@ -1158,6 +1166,10 @@ export class Vault implements AgentVault {
     return this.botSecret(id)?.policy.login?.username;
   }
 
+  secretAccess(id: string): BotAccess | undefined {
+    return this.botSecret(id)?.policy.botAccess;
+  }
+
   /** The bot secrets, metadata only. A row that doesn't read back is left out (and refused when used). */
   listBotSecrets(): BotSecretInfo[] {
     if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return [];
@@ -1253,20 +1265,31 @@ export class Vault implements AgentVault {
     const ownHosts = caller.ownHosts ?? [];
     const checked = urlRefusal(call.url, policy, ownHosts);
     if (checked.kind === "refused") return refuse(checked.reason);
-    const headerRefused = headerRefusal(call.headers ?? {}, policy);
+    const target = normalHost(checked.url.hostname);
+    // A secret with no listed hosts (MIPI-116) is bound to this call's host from here: every redirect hop and sign-in
+    // address is checked against it, so a redirect can never carry the secret to a host nobody approved.
+    const bound: SecretPolicy = policy.hosts.length === 0 ? { ...policy, hosts: [target] } : policy;
+    const headerRefused = headerRefusal(call.headers ?? {}, bound);
     if (headerRefused !== undefined) return refuse(headerRefused);
 
-    const decision = askDecision(policy.botAccess, call.intent, caller.facts);
+    const decision = askDecision(
+      policy.botAccess,
+      call.intent,
+      caller.facts,
+      policy.approvedHosts?.includes(target) === true,
+    );
     if (decision === "ask" && options.approved !== true) {
       return {
         kind: "ask",
         secretName: info.name,
         method,
-        host: normalHost(checked.url.hostname),
+        host: target,
         path: checked.url.pathname,
       };
     }
     const allowed: AuditDecision = decision === "ask" ? "approved" : "allowed";
+    // The owner approved a read under "first-use": later clean reads on this host go without asking (MIPI-116).
+    if (allowed === "approved" && call.intent === "read") this.approveHost(row.id, target);
 
     // Every check passed: only now is the value decrypted.
     let stored: string;
@@ -1327,7 +1350,7 @@ export class Vault implements AgentVault {
         // secret: say how to fix it, so the assistant doesn't invent a workaround (a sign-in needs a site login).
         const hint =
           policy.login === undefined && value.length > 0 && value.length < MIN_SECRET_LENGTH
-            ? `. ${info.name} sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can edit ${info.name} in Vault and set its type to Site login`
+            ? `. ${info.name} sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can add it in Vault as a Login instead`
             : "";
         return refuse(
           `${provider.label} returned a value MiPi can't use for ${info.name}: ${unsafe}${hint}`,
@@ -1344,7 +1367,7 @@ export class Vault implements AgentVault {
     }
     const pattern = scrubPattern(value);
     if (policy.login === undefined) {
-      const result = await this.#send(call, method, checked.url, policy, ownHosts, value, (text) =>
+      const result = await this.#send(call, method, checked.url, bound, ownHosts, value, (text) =>
         scrub(text, pattern, row.id),
       );
       // Only a login's session can be signed out; a header secret never gets here.
@@ -1433,7 +1456,7 @@ export class Vault implements AgentVault {
       } else {
         session = kept;
       }
-      const result = await this.#send(call, method, checked.url, policy, ownHosts, value, clean, {
+      const result = await this.#send(call, method, checked.url, bound, ownHosts, value, clean, {
         login,
         session,
         // A 401 (or a read's 403) on a kept session may mean it ended; after a fresh sign-in, on a cold start or a
@@ -1454,6 +1477,36 @@ export class Vault implements AgentVault {
         );
       }
     }
+  }
+
+  /**
+   * Records the owner's approval of `host` for a `first-use` secret (MIPI-116), on the policy as stored: an approved
+   * read, or the owner saving a secret a bot asked for on that host. Nothing for any other access, or a host the secret
+   * can't go to.
+   */
+  approveHost(id: string, host: string): void {
+    const row = this.#row(id);
+    if (row?.tier !== "bot") return;
+    const read = botInfo(row);
+    if (read.kind === "bad") return;
+    const { policy } = read.info;
+    if (policy.botAccess !== "first-use") return;
+    if (policy.hosts.length > 0 && !policy.hosts.includes(host)) return;
+    const next = withApprovedHost(policy, host);
+    if (next === policy) return;
+    this.#sql.exec(
+      `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ? WHERE id = ? AND tier = 'bot'`,
+      JSON.stringify(next),
+      id,
+    );
+    this.#diag.emit({
+      level: "info",
+      source: "vault",
+      kind: "vault.host_approved",
+      outcome: "ok",
+      summary: `The owner approved ${host} for a bot secret`,
+      detail: { secretId: id, host },
+    });
   }
 
   async #settle(
@@ -1483,10 +1536,11 @@ export class Vault implements AgentVault {
     | { readonly kind: "secret"; readonly password: string }
     | ({ readonly kind: "login" } & ProviderLogin)
   > {
-    // A provider connected in the web Vault gets its stored credential (MIPI-112); undefined until it is connected.
-    if (provider.setup !== undefined && !this.#enabledStores().has(provider.provider)) {
+    // Every provider is optional: off in Settings, its rows refuse (MIPI-114, MIPI-116).
+    if (!this.#enabledStores().has(provider.provider)) {
       throw new VaultProviderError(`it's turned off: the owner can turn it on in Settings → Vault`);
     }
+    // A provider connected in the web Vault gets its stored credential (MIPI-112); undefined until it is connected.
     const credential =
       provider.setup === undefined
         ? undefined
@@ -1570,7 +1624,30 @@ export class Vault implements AgentVault {
     return { ok: true, provider, setup };
   }
 
-  /** The providers with a setup the owner turned on in Settings (MIPI-114), read back from `app_meta`. */
+  /**
+   * Once per lane (MIPI-116): a provider without a setup, such as Bitwarden Secrets Manager, used to be on whenever it
+   * was installed. Now every provider is off until the owner turns it on, so a lane whose bot secrets already use one
+   * gets it turned on, and nothing that worked stops. Runs once, behind `vault_stores_seeded`, so turning it off later
+   * sticks. A provider with a setup was already off until turned on (MIPI-114), and is left as the owner set it.
+   */
+  #seedEnabledStores(): void {
+    if (readMeta(this.#sql).vault_stores_seeded !== undefined) return;
+    const used = this.#sql
+      .exec<{ provider: string }>(
+        `SELECT DISTINCT provider FROM ${VAULT_ITEMS_TABLE} WHERE tier = 'bot' AND provider != ?`,
+        MIPI_PROVIDER,
+      )
+      .toArray()
+      .map(({ provider }) => provider)
+      .filter((id) => this.#providers.get(id)?.setup === undefined);
+    const next = new Set([...this.#enabledStores(), ...used]);
+    writeMeta(this.#sql, {
+      ...(used.length === 0 ? {} : { vault_stores_enabled: JSON.stringify([...next].sort()) }),
+      vault_stores_seeded: "1",
+    });
+  }
+
+  /** The providers the owner turned on in Settings (MIPI-114, MIPI-116), read back from `app_meta`. */
   #enabledStores(): ReadonlySet<string> {
     const stored = readMeta(this.#sql).vault_stores_enabled;
     if (stored === undefined) return new Set();
@@ -1587,12 +1664,13 @@ export class Vault implements AgentVault {
   }
 
   /**
-   * Turns a provider with a setup on or off (MIPI-114). Off, it isn't offered, can't be connected, and its rows refuse;
-   * a stored credential is kept, so turning it back on needs no new Connect. Works while locked.
+   * Turns an installed provider on or off (MIPI-114; any provider, with a setup or not, since MIPI-116). Off, it isn't
+   * offered, can't be connected, and its rows refuse; a stored credential is kept, so turning it back on needs no new
+   * Connect. Works while locked.
    */
   setProviderEnabled(id: string, enabled: boolean): VaultResult<null> {
     const provider = this.#providers.get(id);
-    if (provider?.setup === undefined) {
+    if (provider === undefined) {
       return { ok: false, kind: "missing", reason: "No such provider to turn on" };
     }
     const next = new Set(this.#enabledStores());
@@ -1600,7 +1678,7 @@ export class Vault implements AgentVault {
     else {
       next.delete(id);
       // Off means MiPi holds no login for it in memory either.
-      provider.setup.forget?.();
+      provider.setup?.forget?.();
     }
     writeMeta(this.#sql, { vault_stores_enabled: JSON.stringify([...next].sort()) });
     this.#diag.emit({
@@ -2014,9 +2092,9 @@ export class Vault implements AgentVault {
 }
 
 /**
- * Why a new policy can't replace a row's while its stored value is kept: a site login stays one, and a header secret
- * never becomes one. A header secret's value isn't a password, and a password must never go out as a header value.
- * `updateBotSecret` skips this when the same edit gives a new value (MIPI-110); `updatePolicy` never does.
+ * Why a new policy can't replace a row's: a Login stays a Login, and a Secret never becomes one (MIPI-116), not even
+ * with a new value. A Secret's value isn't a password, and a password must never go out as a header value. To change
+ * kind, the owner adds a new item.
  */
 function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
   let stored: unknown;
@@ -2031,8 +2109,12 @@ function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
     stored !== null &&
     "login" in stored &&
     stored.login !== undefined;
-  if (wasLogin && next.login === undefined) return "a site login can't become a header secret";
-  if (!wasLogin && next.login !== undefined) return "a header secret can't become a site login";
+  if (wasLogin && next.login === undefined) {
+    return "a login can't become a secret: add a new secret instead";
+  }
+  if (!wasLogin && next.login !== undefined) {
+    return "a secret can't become a login: add a new login instead";
+  }
   return undefined;
 }
 

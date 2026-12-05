@@ -1,7 +1,4 @@
-import type { BotSecretInfo, SecretPolicy } from "../protocol.ts";
-
-export const SECRET_AUTH_TYPES_LIST = ["bearer", "api-key", "custom", "site-login"] as const;
-export type SecretAuthType = (typeof SECRET_AUTH_TYPES_LIST)[number];
+import type { SecretPolicy } from "../protocol.ts";
 
 export const SECRET_AUTH_TYPES = {
   bearer: {
@@ -90,43 +87,3 @@ export const SECRET_PRESETS: readonly SecretPreset[] = [
 ];
 
 export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-
-export function inferSecretType(item: BotSecretInfo): SecretAuthType {
-  if (item.policy.login !== undefined) return "site-login";
-  const { header, template } = item.policy.inject;
-  if (header.toLowerCase() === "authorization" && template === "Bearer {}") return "bearer";
-  if (template === "{}" && HEADER_NAME.test(header)) return "api-key";
-  return "custom";
-}
-
-export function hasAdvancedPolicy(item: BotSecretInfo): boolean {
-  const { port, paths, expiresAt, methods, login } = item.policy;
-  if (login !== undefined) {
-    const host = item.policy.hosts[0] ?? "";
-    const page = login.page ?? "";
-    return (
-      port !== undefined ||
-      Boolean(paths?.length) ||
-      expiresAt !== undefined ||
-      item.hint !== undefined ||
-      methods.length !== 1 ||
-      methods[0] !== "GET" ||
-      page !== defaultLoginPage(host, port) ||
-      login.action !== page ||
-      login.usernameField !== LOGIN_DEFAULTS.usernameField ||
-      login.passwordField !== LOGIN_DEFAULTS.passwordField ||
-      login.csrf !== undefined ||
-      login.sessionCookie !== undefined ||
-      login.fields !== undefined
-    );
-  }
-  return (
-    port !== undefined ||
-    Boolean(paths?.length) ||
-    expiresAt !== undefined ||
-    item.hint !== undefined ||
-    methods.length !== 1 ||
-    methods[0] !== "GET" ||
-    inferSecretType(item) === "custom"
-  );
-}

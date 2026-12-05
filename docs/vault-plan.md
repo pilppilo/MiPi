@@ -117,11 +117,17 @@ leaves that function only in the outgoing request's header.
 
 **Each secret's policy** (plaintext metadata, owner-edited in the Vault space; `src/agent/vault-policy.ts`)
 
-- `botAccess`: `none` | `approve` | `auto`. `auto` covers reads (`secret_get`) only; `secret_request` always asks.
+- `botAccess`: `none` | `first-use` | `approve` | `auto`. `first-use` (MIPI-116, the default for new items) asks the
+  first time on each host; approving that read stores the host in `approvedHosts`, and later clean `GET`/`HEAD` reads
+  there go ahead. `approve` asks every time. `auto` covers reads (`secret_get`) only; `secret_request` always asks.
+- `approvedHosts`: hosts the owner approved under `first-use`, kept apart from `hosts`. Only an approved first-use read
+  or a missing-secret Save & continue adds one; an owner edit can only remove entries (`keptApprovals`).
 - `bots`: the conversation ids of the bots that may use it (MiPi, purpose bots), default `[]`. Ids, never names, so
   renaming or archiving a bot never breaks or hands over a grant. A cobot uses its bot's id (`meta.bot`); a plain chat
   from before bots, a fork and a subagent match none (`resolveBotId`).
-- `hosts`: exact hostnames, normalized like `normalHost`. `https` only, on port 443 unless the policy names one other
+- `hosts`: exact hostnames, normalized like `normalHost`. A secret may list none (MIPI-116): it then works on any
+  allowed host but must use `first-use` or `approve`, never `auto`, and a login must name its site. Each call binds
+  the value to that call's host, so a redirect to another host drops it. `https` only, on port 443 unless the policy names one other
   `port`. IP literals, local names and MiPi's own hosts are refused by `refusedUrl`, which moved from `web_fetch` into
   core (`src/agent/outbound.ts`) so both share it.
 - `methods`: such as `GET` only, or `GET, POST`.
@@ -145,7 +151,8 @@ leaves that function only in the outgoing request's header.
    case), as written and after parsing; check host, port, method (and that
    it fits the tool: reads for `secret_get`, changes for `secret_request`) and path; refuse any header the model may
    not set, and a body on a read.
-3. Decide whether to ask (`askDecision`). A change always asks. A read asks under `approve`, and under `auto` too when
+3. Decide whether to ask (`askDecision`). A change always asks. A read asks under `approve`, under `first-use` on a host
+   not in `approvedHosts`, and under `auto` or `first-use` too when
    the run touched an untrusted tool, any input of the turn has authority other than `owner` (the relay, a bot hop), or
    any input is automated (a reminder). `askFacts` reads these in the tool's commit.
 4. The tool parks on an ask and runs the same policy checks again after approval. The card shows the secret's name,
@@ -281,6 +288,11 @@ while maintenance runs). They are included in every export as ciphertext. No Pi 
 MiPi's own vault is always there and is the default. Another store, such as Bitwarden, can only hold a bot secret's
 value: the policy, approvals and audit stay in MiPi, so removing a provider changes nothing about security.
 
+Every provider is an optional extension and **off** until the owner turns it on in Settings → Vault → Optional sources,
+whatever its setup (MIPI-116). A row that names a provider that is off refuses with that reason. Once per lane
+(`vault_stores_seeded` in `app_meta`), a provider that already has bot rows and needs no connect step is turned on, so
+an upgrade doesn't break secrets that already use it.
+
 **The provider seam** (follows `providers.ts`; `src/agent/vault-connector.ts`)
 
 - Core defines `VaultProviderRegistration`: a provider id, a label, and `create(readEnv)`, which reads the lane's
@@ -333,8 +345,9 @@ build on them. Each PR carries a changeset and its docs, and updates this file.
 | 6 · COD-260  | Bitwarden spike, then extension     | HTTP API with Web Crypto (MIPI-77); `optional/bitwarden/`                                                                                                                                                                                      | 1             | Done    |
 | 7 · COD-261  | Sandbox egress (COD-191)            | Outbound Worker handler using the same policy; only pre-approved grants or clean `auto` reads pass                                                                                                                                             | 1, containers | Planned |
 | 8 · MIPI-106 | Site logins                         | A generic form login: MiPi signs in with a username and password, keeps the session in memory, signs in again when signed out                                                                                                                  | 1, 2, 3       | Done    |
+| 9 · MIPI-116 | Logins and Secrets                  | Settings → Vault with two lists, write-only values, no kind switching, `first-use` default with `approvedHosts`, hostless secrets, optional sources off by default                                                                             | 1, 2, 8       | Done    |
 
-**Owner setup:** in Vault, choose **Make a lane key** and copy a different key for each lane,
+**Owner setup:** in Settings → Vault, choose **Make a lane key** and copy a different key for each lane,
 then GitHub → the MiPi repo → **Settings** → **Environments** → **staging** → **Add environment secret**, name
 `MIPI_VAULT_KEY`; the same in **production** with a **different** key. See [Deployment](deployment.md#the-vault-key).
 

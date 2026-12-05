@@ -1005,11 +1005,14 @@ textarea {
 
 .settings-body {
   display: grid;
+  /* One column that may shrink below its content, so the section tabs scroll instead of widening the sheet. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   min-block-size: 0;
 }
 
 .settings-sections {
+  min-inline-size: 0;
   padding: 0 calc(1rem + var(--safe-right)) 0.5rem calc(1rem + var(--safe-left));
 }
 
@@ -3017,6 +3020,23 @@ ul.diagnostics {
 .vault-card dl,
 .vault-audit p {
   margin: 0;
+}
+
+.vault-list {
+  display: grid;
+  gap: 0.75rem;
+  margin-block-start: 1.25rem;
+}
+
+.vault-toolbar h4,
+.vault-form h4 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.vault-source {
+  display: grid;
+  gap: 0.5rem;
 }
 
 .vault-toolbar h2 {

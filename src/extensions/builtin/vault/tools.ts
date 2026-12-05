@@ -63,7 +63,9 @@ export const vaultListTool: ToolRegistration = {
               id,
               name,
               category,
-              hosts: policy.hosts,
+              // No listed hosts (MIPI-116): any site, the owner asked before the first use on each.
+              hosts:
+                policy.hosts.length === 0 ? "any (the owner approves each new site)" : policy.hosts,
               // Display metadata only (MIPI-111): never the password, a provider reference or the form settings.
               // A login provider's site login may have no stored username, only its name (MIPI-112): no live lookup here.
               ...(policy.login?.username === undefined ? {} : { username: policy.login.username }),
@@ -86,9 +88,17 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
   const account = typeof id === "string" ? context?.secretAccount?.(id) : undefined;
   const method = typeof args["method"] === "string" ? args["method"] : "GET";
   const url = typeof args["url"] === "string" ? URL.parse(args["url"]) : null;
+  // Under "Ask on first use", approving a read lets later reads on the host go unasked (MIPI-116): say so.
+  const remembers =
+    typeof id === "string" &&
+    context?.secretAccess?.(id) === "first-use" &&
+    (method === "GET" || method === "HEAD") &&
+    url !== null;
   return {
     summary: `Use ${name}${account === undefined ? "" : ` (${account})`} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
-    reason: "This request needs your approval to use a vault secret.",
+    reason: remembers
+      ? `This request needs your approval to use a vault secret. Approving also lets ${name} read from ${url.host} later without asking, when you start the request and nothing untrusted was read.`
+      : "This request needs your approval to use a vault secret.",
   };
 }
 
@@ -116,7 +126,7 @@ type MissingSecretArguments = {
 
 function missingSecretPolicy(args: MissingSecretArguments, botId: number) {
   return checkPolicy({
-    botAccess: "approve",
+    botAccess: "first-use",
     bots: [botId],
     hosts: [args.host],
     port: args.port,
@@ -159,7 +169,7 @@ function describeMissingSecret(args: CallArguments, context?: ApprovalDescribeCo
 export const vaultRequestSecretTool: ToolRegistration = {
   name: "vault_request_secret",
   description:
-    "Ask the owner to supply a missing API key or token in the web Vault. Give its purpose, host and methods. Never ask for the value in chat. For a website the owner signs in to with a username and password, don't use this tool and don't ask for cookies: tell the owner to add a site login in the web Vault (Vault → Add secret → Type: Site login), and MiPi signs in with it.",
+    "Ask the owner to supply a missing API key or token in a secure card. Give its purpose, host and methods. Never ask for the value in chat. For a website the owner signs in to with a username and password, don't use this tool and don't ask for cookies: tell the owner to add it in Settings → Vault → Add login, and MiPi signs in with it.",
   parameters: missingSecretParameters,
   replay: "safe",
   approval: { kind: "self", describe: describeMissingSecret, hideArguments: true },
