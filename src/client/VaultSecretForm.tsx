@@ -206,10 +206,11 @@ export function VaultSecretForm({
   const [valueLength, setValueLength] = useState(0);
   const replacing = item === undefined || (replace && !locked);
   const builtIn = provider === "mipi";
-  // The value field unmounts whenever no new value is taken (replace off, or the vault locked): forget its length and
-  // provider, and put back a kind that only a new value could change (MIPI-110), so the list never holds a hidden type.
-  useEffect(() => {
-    if (replacing) return;
+  // Dropping the new value (Replace value unticked, or the vault locked) forgets its length and provider, and puts back
+  // a kind that only a new value could change (MIPI-110), so the list never holds a hidden type. Replace value stays
+  // off, so it doesn't tick itself again when the vault unlocks.
+  const dropNewValue = (): void => {
+    setReplace(false);
     setValueLength(0);
     if (item === undefined) return;
     setProvider(item.provider);
@@ -218,6 +219,10 @@ export function VaultSecretForm({
     setType(saved.type);
     setCategory(saved.category);
     setInject(saved.inject);
+  };
+  // The checkbox drops the value in the same render; this catches the vault locking under an open form.
+  useEffect(() => {
+    if (!replacing) dropNewValue();
   }, [replacing]);
   const minValue = minValueLength(builtIn, siteLogin);
   const shortPassword = warnsShortPassword({ replacing, siteLogin, builtIn, valueLength });
@@ -477,7 +482,11 @@ export function VaultSecretForm({
               checked={replace && !locked}
               disabled={locked}
               onChange={(event) => {
-                setReplace(event.currentTarget.checked);
+                if (!event.currentTarget.checked) {
+                  dropNewValue();
+                  return;
+                }
+                setReplace(true);
                 setValueLength(0);
               }}
             />

@@ -65,7 +65,13 @@ const get = (id: string, path = "/me"): SecretCall => ({
   url: `https://${HOST}${path}`,
 });
 
-type Seen = { method: string; path: string; cookie: string | null; body: string };
+type Seen = {
+  method: string;
+  path: string;
+  cookie: string | null;
+  authorization: string | null;
+  body: string;
+};
 
 /**
  * A forum with a form login: `/login` sets a pre-session cookie and a hidden CSRF input, the POST checks the
@@ -104,7 +110,8 @@ function forum(
       const body =
         request.method === "POST" ? new TextDecoder().decode(await request.arrayBuffer()) : "";
       const cookie = request.headers.get("Cookie");
-      seen.push({ method: request.method, path: url.pathname, cookie, body });
+      const authorization = request.headers.get("Authorization");
+      seen.push({ method: request.method, path: url.pathname, cookie, authorization, body });
       const cookies = new Map(
         (cookie ?? "")
           .split(";")
@@ -542,7 +549,13 @@ describe("fetchWithSecret with a site login", () => {
       const unauthorized = new Vault(sql, {
         fetch: async (request) =>
           new URL(request.url).pathname === "/posts"
-            ? (site.seen.push({ method: request.method, path: "/posts", cookie: null, body: "" }),
+            ? (site.seen.push({
+                method: request.method,
+                path: "/posts",
+                cookie: null,
+                authorization: null,
+                body: "",
+              }),
               new Response("no", { status: 401 }))
             : site.fetch(request),
       });
@@ -1072,7 +1085,12 @@ describe("changing a secret's kind with a new value (MIPI-110)", () => {
       // As a header secret it sends no session cookie and never signs in.
       await vault.fetchWithSecret(get(id), caller());
       expect(site.logins()).toBe(1);
-      expect(site.seen.at(-1)).toMatchObject({ method: "GET", path: "/me", cookie: null });
+      expect(site.seen.at(-1)).toMatchObject({
+        method: "GET",
+        path: "/me",
+        cookie: null,
+        authorization: `Bearer ${TOKEN}`,
+      });
 
       // Back to a site login: the old session is gone, so it signs in again.
       expect(
