@@ -42,17 +42,36 @@ export function entryTouches(
   entry: EntryRecord,
   tools: ReadonlySet<string>,
   exceptCallId?: string,
+  trusted?: TrustedCalls,
 ): boolean {
   if (tools.size === 0) return false;
   return (entry.model ?? []).some(
     (message) =>
-      (message.role === "toolResult" && tools.has(message.toolName)) ||
+      (message.role === "toolResult" &&
+        tools.has(message.toolName) &&
+        trusted?.ids.has(message.toolCallId) !== true) ||
       (message.role === "assistant" &&
-        message.content.some(
-          (part) => part.type === "toolCall" && part.id !== exceptCallId && tools.has(part.name),
-        )),
+        message.content.some((part) => {
+          if (part.type !== "toolCall" || part.id === exceptCallId || !tools.has(part.name))
+            return false;
+          if (trusted?.is(part.name, part.arguments) === true) {
+            trusted.ids.add(part.id);
+            return false;
+          }
+          return true;
+        })),
   );
 }
+
+/**
+ * Calls a check leaves out, with their results (MIPI-117: the login card's own reads on its site). `is` picks a call
+ * by its name and arguments, and `ids` gathers the ids it picked, so their results, which come later, are left out
+ * too. Use it only with an ascending scan, where a call is seen before its result.
+ */
+export type TrustedCalls = {
+  readonly is: (name: string, args: Readonly<Record<string, unknown>>) => boolean;
+  readonly ids: Set<string>;
+};
 
 const PAGE = 100;
 
@@ -71,6 +90,8 @@ export async function runTouched(
   exceptCallId?: string,
   /** Count only entries from this one on (the login card's answer, MIPI-117), when it is later than `run.first`. */
   since?: EntryId,
+  /** Calls to leave out, with their results (ascending scans only: needs `since` or `run.first`). */
+  trusted?: TrustedCalls,
 ): Promise<boolean> {
   if (tools.size === 0) return false;
   const runFirst = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
@@ -86,7 +107,8 @@ export async function runTouched(
       cursor,
     );
     for (const entry of page.items) {
-      if (entryTouches(entry, tools, exceptCallId)) return true;
+      if (entryTouches(entry, tools, exceptCallId, first === undefined ? undefined : trusted))
+        return true;
       if (first === undefined && UserEntry.is(entry)) return false;
     }
     cursor = page.next;

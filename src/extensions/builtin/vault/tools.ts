@@ -367,7 +367,16 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
       ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
       ...(grant === undefined
         ? {}
-        : { card: await cardFacts(tx, api.registry, api.conversationId, grant, api.callId) }),
+        : {
+            card: await cardFacts(
+              tx,
+              api.registry,
+              api.conversationId,
+              call.secretId,
+              grant,
+              api.callId,
+            ),
+          }),
     }),
     context,
   );

@@ -73,7 +73,7 @@ import {
 import { ConversationMeta } from "./conversations.ts";
 import { connectorsOf } from "./connectors.ts";
 import type { Origins } from "./origin.ts";
-import { runTouched, untrustedToolNames } from "./untrusted.ts";
+import { type TrustedCalls, runTouched, untrustedToolNames } from "./untrusted.ts";
 import { FETCH_TIMEOUT_MS, MAX_RAW_BYTES, MAX_REDIRECTS, readCapped } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
@@ -2793,6 +2793,7 @@ export async function cardFacts(
   tx: Parameters<typeof runTouched>[0] & Tx,
   registry: Pick<RegistrySnapshot, "extension">,
   conversationId: ConversationId,
+  secretId: string,
   grant: CardGrant,
   callId?: string,
 ): Promise<{ readonly sameRun: boolean; readonly cleanSinceCard: boolean }> {
@@ -2808,7 +2809,27 @@ export async function cardFacts(
       untrustedToolNames(registry),
       callId,
       since,
+      cardReads(secretId, grant.host),
     )),
+  };
+}
+
+/**
+ * The card's own reads (MIPI-117): calls that use the login the card answered with, on the card's site. Their output
+ * comes from the site the owner just signed in to, so it doesn't end what the card covers. Anything else untrusted
+ * read after the card (a web page, another secret's response) still does.
+ */
+function cardReads(secretId: string, host: string): TrustedCalls {
+  return {
+    ids: new Set(),
+    is: (_name, args) => {
+      if (args.secretId !== secretId || typeof args.url !== "string") return false;
+      try {
+        return normalHost(new URL(args.url).hostname) === host;
+      } catch {
+        return false;
+      }
+    },
   };
 }
 

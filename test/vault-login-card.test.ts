@@ -399,7 +399,7 @@ describe("vault_request_login", () => {
 });
 
 describe("a login from the card", () => {
-  it("signs in with a temporary login for this task only, encrypted, and asks again after untrusted content", () =>
+  it("signs in with a temporary login for this task only, encrypted, and asks again only after other untrusted content", () =>
     withAgent(
       "temporary",
       async ({ botId, faux, harness, answerCard, pending, sent, sweeper, vault }, sql) => {
@@ -412,6 +412,13 @@ describe("a login from the card", () => {
             const result = lastResult(messages);
             results.push(result);
             loginId = (JSON.parse(result.text) as VaultLoginResult).id;
+            return fauxAssistantMessage(
+              [call("secret_get", { secretId: loginId, url: `https://${site}/inbox` })],
+              { stopReason: "toolUse" },
+            );
+          },
+          ({ messages }) => {
+            results.push(lastResult(messages));
             return fauxAssistantMessage(
               [call("secret_get", { secretId: loginId, url: `https://${site}/inbox` })],
               { stopReason: "toolUse" },
@@ -447,7 +454,7 @@ describe("a login from the card", () => {
         expect(vault.listBotSecrets()).toEqual([]);
         expect(vault.secretName(id)).toBe(`${site} (temporary login)`);
 
-        // The card covered the first read: no second card. After a fetched page, the next read asks.
+        // The card covered both reads on its site (its own reads don't end it). After a fetched page, the next read asks.
         const second = await pending();
         expect(results[0]).toMatchObject({ isError: false });
         expect(JSON.parse(results[0]!.text)).toMatchObject({ id, name: site, site, saved: false });
@@ -455,6 +462,8 @@ describe("a login from the card", () => {
         expect(results[1]).toMatchObject({ isError: false });
         expect(results[1]!.text).toContain("your inbox: 3 messages");
         expect(results[1]!.text).not.toContain(cookie);
+        expect(results[2]).toMatchObject({ isError: false });
+        expect(results[2]!.text).toContain("your inbox: 3 messages");
         const signedIn = sent.find((request) => request.method === "POST")!;
         expect(await signedIn.text()).toContain(encodeURIComponent(password));
         await resolveApproval(
@@ -466,7 +475,7 @@ describe("a login from the card", () => {
           ctx,
         );
         expect((await submission.wait(ctx)).status).toBe("done");
-        expect(results[2]).toMatchObject({ isError: true, text: "Denied by the owner." });
+        expect(results[3]).toMatchObject({ isError: true, text: "Denied by the owner." });
 
         // The run ended: the sweeper purges the row with its session, and a temporary login is never remembered.
         await sweeper().sweep();
