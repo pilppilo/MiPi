@@ -57,7 +57,8 @@ export function loginHasAdvanced(item: BotSecretInfo): boolean {
     login.passwordField !== LOGIN_DEFAULTS.passwordField ||
     login.csrf !== undefined ||
     login.sessionCookie !== undefined ||
-    login.fields !== undefined
+    login.fields !== undefined ||
+    item.policy.expiresAt !== undefined
   );
 }
 
@@ -157,11 +158,18 @@ export function VaultLoginForm({
       );
     }
   };
-  // Unticking Replace password (or the vault locking under the form) puts the saved provider back.
+  // Unticking Replace password (or the vault locking under the form) puts the saved provider back, and a lock clears
+  // the tick so unlocking doesn't re-open Replace. Ticking it on an item whose source is off moves it to Typed here,
+  // the only place a new password can come from until that source is turned back on.
   useEffect(() => {
-    if (replacing || item === undefined) return;
-    setProvider(item.provider);
-    setValueLength(0);
+    if (item === undefined) return;
+    if (!replacing) {
+      if (locked) setReplace(false);
+      setProvider(item.provider);
+      setValueLength(0);
+    } else if (!offered.some(({ id }) => id === item.provider)) {
+      setProvider("mipi");
+    }
   }, [replacing]);
 
   const host = siteHost(site);

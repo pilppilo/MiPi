@@ -619,6 +619,22 @@ describe("several accounts for one site (MIPI-111)", () => {
     }
   });
 
+  it("says on the card which header a secret goes in, and what approving a first-use read allows (MIPI-116)", () => {
+    const context = {
+      secretName: (id: string) => (id === "login" ? "Reddit" : "Token"),
+      secretAccess: () => "first-use",
+      secretHeader: (id: string) => (id === "login" ? undefined : "Authorization"),
+    };
+    const describe = secretGetTool.approval?.describe;
+    if (describe === undefined) throw new Error("secret_get has no approval");
+    const token = describe({ secretId: "token", url, method: "GET" }, context).reason;
+    expect(token).toContain("It is sent in the Authorization header.");
+    expect(token).toContain(`lets Token read from ${host} later without asking`);
+    expect(describe({ secretId: "login", url, method: "GET" }, context).reason).not.toContain(
+      "header",
+    );
+  });
+
   it("tells the model to ask which account before using one", () => {
     expect(ACCOUNT_CHOICE).toContain("ask the owner which account to use");
     expect(ACCOUNT_CHOICE).toContain("Never pick one silently");

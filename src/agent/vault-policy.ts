@@ -254,10 +254,18 @@ export function keptApprovals(
   next: SecretPolicy,
   sent: unknown,
 ): SecretPolicy {
+  // Approvals belong to "first-use" only: any other mode drops them, so switching back later starts afresh.
+  if (next.botAccess !== "first-use") {
+    const { approvedHosts: _cleared, ...cleared } = next;
+    return cleared;
+  }
   const storedHosts = stored?.approvedHosts ?? [];
   // What the edit sent: absent keeps them all, a list keeps only those it still names (checked as data).
   const sentHosts =
-    typeof sent === "object" && sent !== null && "approvedHosts" in sent
+    typeof sent === "object" &&
+    sent !== null &&
+    "approvedHosts" in sent &&
+    sent.approvedHosts !== undefined
       ? Array.isArray(sent.approvedHosts)
         ? sent.approvedHosts.filter((host): host is string => typeof host === "string")
         : []

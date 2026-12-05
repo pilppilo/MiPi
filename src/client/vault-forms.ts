@@ -71,7 +71,8 @@ export function valueEntry(
   provider: VaultProviderInfo | undefined,
 ): "pick" | "connect-first" | "typed" {
   const setup = provider?.setup;
-  if (setup === undefined) return "typed";
+  // A source that is off is never asked for its list (MIPI-116): the form moves the item to Typed here instead.
+  if (setup === undefined || provider?.enabled === false) return "typed";
   if (!setup.connected) return "connect-first";
   return setup.choices ? "pick" : "typed";
 }

@@ -2514,10 +2514,11 @@ describe("chat application", () => {
           name: "Project key",
           category: "api-key",
           value: secretValue,
+          // The owner changed the site on the card: saving approves the site saved (MIPI-116).
           policy: {
-            botAccess: "auto",
+            botAccess: "first-use",
             bots: [main],
-            hosts: ["api.example.com"],
+            hosts: ["edited.example.com"],
             methods: ["GET"],
             paths: ["/projects"],
             inject: { header: "X-Project-Key", template: "{}" },
@@ -2602,8 +2603,9 @@ describe("chat application", () => {
           expect(item.policy).toMatchObject(
             action === "save_locked"
               ? { botAccess: "none", bots: [] }
-              : { botAccess: "auto", bots: [main] },
+              : { botAccess: "first-use", bots: [main], approvedHosts: ["edited.example.com"] },
           );
+          if (action === "save_locked") expect(item.policy.approvedHosts).toBeUndefined();
           expectedResult = action === "save_locked" ? "Saved locked in Vault" : item.id;
         }
         expect((await post()).status).toBe(404);

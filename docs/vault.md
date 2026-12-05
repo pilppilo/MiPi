@@ -118,7 +118,8 @@ must be able to read the project that holds it.
 MiPi stores only the UUID. Each time a bot uses the secret, after its settings and any approval, MiPi reads the value
 from Bitwarden for that one request, then forgets it. Rotate the value in Bitwarden; nothing changes in MiPi. If
 Bitwarden can't answer, the request refuses with the reason and never falls back to anything else. Turned off, every
-item that comes from it refuses until you turn it back on. A lane that already used Bitwarden Secrets Manager before
+item that comes from it refuses, before anything is asked, until you turn it back on. You can still edit such an
+item, and **Replace** moves it to a value typed here. A lane that already used Bitwarden Secrets Manager before
 MIPI-116 had it turned on once, automatically, so nothing stopped working.
 
 ## Keep a login in Bitwarden Password Manager

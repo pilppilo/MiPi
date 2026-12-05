@@ -207,6 +207,8 @@ export interface AgentVault {
   secretAccount(id: string): string | undefined;
   /** A secret's access mode, so an approval card can say what approving allows later (MIPI-116). */
   secretAccess(id: string): BotAccess | undefined;
+  /** The header a secret's value is sent in, for the approval card (MIPI-116); undefined for a login. */
+  secretHeader(id: string): string | undefined;
   providerKey(provider: string): Promise<string | undefined>;
 }
 

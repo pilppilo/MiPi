@@ -322,6 +322,8 @@ describe("Logins and Secrets (MIPI-116)", () => {
       "connect-first",
     );
     expect(valueEntry(on[1])).toBe("typed");
+    // A source that is off is never asked for its list: a new value is typed (MIPI-116).
+    expect(valueEntry(providers[2])).toBe("typed");
     const html = renderToStaticMarkup(<VaultLoginForm {...form} providers={on} locked={false} />);
     expect(html).toContain("Comes from");
     expect(html).toContain('<option value="mipi" selected="">Typed here</option>');

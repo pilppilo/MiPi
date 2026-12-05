@@ -30,6 +30,8 @@ export type ApprovalDescribeContext = {
   readonly secretAccount?: (id: string) => string | undefined;
   /** A secret's access mode (`BotAccess`), so a card can say what approving lets it do later (MIPI-116). */
   readonly secretAccess?: (id: string) => string | undefined;
+  /** The header a secret's value goes in, so the card says where it is sent (MIPI-116); undefined for a login. */
+  readonly secretHeader?: (id: string) => string | undefined;
   readonly botId?: number;
 };
 

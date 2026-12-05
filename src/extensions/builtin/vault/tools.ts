@@ -86,6 +86,8 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
   const name = (typeof id === "string" ? context?.secretName?.(id) : undefined) ?? "secret";
   // A site login names its account, so the owner can tell two accounts on one site apart (MIPI-111).
   const account = typeof id === "string" ? context?.secretAccount?.(id) : undefined;
+  // Where a secret's value goes, so the owner sees what the site receives (MIPI-116).
+  const header = typeof id === "string" ? context?.secretHeader?.(id) : undefined;
   const method = typeof args["method"] === "string" ? args["method"] : "GET";
   const url = typeof args["url"] === "string" ? URL.parse(args["url"]) : null;
   // Under "Ask on first use", approving a read lets later reads on the host go unasked (MIPI-116): say so.
@@ -94,11 +96,12 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
     context?.secretAccess?.(id) === "first-use" &&
     (method === "GET" || method === "HEAD") &&
     url !== null;
+  const sent = header === undefined ? "" : ` It is sent in the ${header} header.`;
   return {
     summary: `Use ${name}${account === undefined ? "" : ` (${account})`} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
     reason: remembers
-      ? `This request needs your approval to use a vault secret. Approving also lets ${name} read from ${url.host} later without asking, when you start the request and nothing untrusted was read.`
-      : "This request needs your approval to use a vault secret.",
+      ? `This request needs your approval to use a vault secret.${sent} Approving also lets ${name} read from ${url.host} later without asking, when you start the request and nothing untrusted was read.`
+      : `This request needs your approval to use a vault secret.${sent}`,
   };
 }
 

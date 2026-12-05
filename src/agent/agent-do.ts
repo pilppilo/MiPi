@@ -1103,8 +1103,9 @@ export class MipiAgent extends DurableObject<Env> {
       if (!created.ok) return created;
       let delivered = false;
       try {
-        const item = vault.botSecret(created.id);
-        if (item === undefined) throw new Error("The saved metadata couldn't be read");
+        if (vault.botSecret(created.id) === undefined) {
+          throw new Error("The saved metadata couldn't be read");
+        }
         const at = Date.now();
         if (pending.expiresAt !== undefined && pending.expiresAt <= at) return ended;
         // Pi Durable commits on its own queue. If delivery fails, remove only the new Vault row.
@@ -1124,9 +1125,17 @@ export class MipiAgent extends DurableObject<Env> {
         );
         if (result.kind !== "resolved") return ended;
         delivered = true;
-        // Saving the value the bot asked for is the owner's first-use approval of that host (MIPI-116).
-        if (!locked) vault.approveHost(created.id, request.host);
+        // Saving the value the bot asked for is the owner's first-use approval (MIPI-116): of the host it asked for,
+        // or, when the owner changed the site on the card, of the site saved.
+        if (!locked) {
+          const hosts = policy.hosts;
+          const host =
+            hosts.length === 0 || hosts.includes(request.host) ? request.host : hosts[0]!;
+          vault.approveHost(created.id, host);
+        }
         approvals.answered(id);
+        const item = vault.botSecret(created.id);
+        if (item === undefined) throw new Error("The saved metadata couldn't be read");
         return { ok: true, data: { item } };
       } finally {
         if (!delivered) vault.removeBotSecret(created.id);
@@ -1660,6 +1669,7 @@ export class MipiAgent extends DurableObject<Env> {
             secretName: (id) => composition.vault?.secretName(id),
             secretAccount: (id) => composition.vault?.secretAccount(id),
             secretAccess: (id) => composition.vault?.secretAccess(id),
+            secretHeader: (id) => composition.vault?.secretHeader(id),
             ...(botId === undefined ? {} : { botId }),
           };
         },

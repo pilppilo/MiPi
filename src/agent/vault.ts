@@ -757,6 +757,10 @@ export class Vault implements AgentVault {
   #secretValueRefusal(provider: string, value: string, login: boolean): string | undefined {
     if (provider === MIPI_PROVIDER) return valueRefusal(value, { login });
     if (!this.#providers.has(provider)) return `the provider "${provider}" isn't installed`;
+    // A new value or reference can't go to a source that is off (MIPI-116); metadata edits never reach this check.
+    if (!this.#enabledStores().has(provider)) {
+      return `${this.#providers.get(provider)?.label ?? provider} is turned off: turn it on in Settings → Vault, or choose Typed here`;
+    }
     return value.length === 0 ? "a provider reference can't be empty" : undefined;
   }
 
@@ -1170,6 +1174,11 @@ export class Vault implements AgentVault {
     return this.botSecret(id)?.policy.botAccess;
   }
 
+  secretHeader(id: string): string | undefined {
+    const policy = this.botSecret(id)?.policy;
+    return policy === undefined || policy.login !== undefined ? undefined : policy.inject.header;
+  }
+
   /** The bot secrets, metadata only. A row that doesn't read back is left out (and refused when used). */
   listBotSecrets(): BotSecretInfo[] {
     if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return [];
@@ -1250,6 +1259,12 @@ export class Vault implements AgentVault {
       info.provider === MIPI_PROVIDER ? undefined : this.#providers.get(info.provider);
     if (info.provider !== MIPI_PROVIDER && provider === undefined) {
       return refuse(`${info.name}'s provider "${info.provider}" isn't installed`);
+    }
+    // Off in Settings: refused before anything is asked, approved or decrypted (MIPI-116).
+    if (provider !== undefined && !this.#enabledStores().has(provider.provider)) {
+      return refuse(
+        `${info.name} comes from ${provider.label}, which is turned off: the owner can turn it on in Settings → Vault`,
+      );
     }
     // A row saved before its provider changed kind, or written by hand: refused before anything is asked (MIPI-112).
     const misfit = this.#providerFitRefusal(info.provider, policy);
@@ -1639,7 +1654,11 @@ export class Vault implements AgentVault {
       )
       .toArray()
       .map(({ provider }) => provider)
-      .filter((id) => this.#providers.get(id)?.setup === undefined);
+      .filter((id) => {
+        // Only an installed provider without a connect step; an unknown id is never turned on.
+        const installed = this.#providers.get(id);
+        return installed !== undefined && installed.setup === undefined;
+      });
     const next = new Set([...this.#enabledStores(), ...used]);
     writeMeta(this.#sql, {
       ...(used.length === 0 ? {} : { vault_stores_enabled: JSON.stringify([...next].sort()) }),

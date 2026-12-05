@@ -19,6 +19,7 @@ import {
   askDecision,
   checkPolicy,
   headerRefusal,
+  keptApprovals,
   methodRefusal,
   pathMatches,
   type SecretPolicy,
@@ -655,6 +656,156 @@ describe("turning providers on (MIPI-116)", () => {
         ),
       ).toMatchObject({ kind: "refused", reason: expect.stringMatching(/turned off/) });
     });
+  });
+});
+
+describe("a provider that is turned off (MIPI-116)", () => {
+  const FIRST_USE = { ...POLICY, botAccess: "first-use", hosts: [] } as const;
+
+  it("refuses before asking, approving a host or resolving", async () => {
+    await withSql("vault-provider-off-use", async (sql) => {
+      const resolved: string[] = [];
+      const vault = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "store",
+            registration: running({
+              kind: "secret",
+              provider: "store",
+              label: "Store",
+              resolve: async (reference) => {
+                resolved.push(reference);
+                return SECRET;
+              },
+            }),
+          },
+        ]),
+      });
+      await vault.open({ current: KEY_A, previous: undefined });
+      vault.setProviderEnabled("store", true);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Stored",
+        policy: FIRST_USE,
+        value: "ref",
+        provider: "store",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      vault.setProviderEnabled("store", false);
+      const call = get(saved.id, "https://api.github.com/repos/pilppilo/x");
+      const refused = {
+        kind: "refused",
+        reason:
+          "Stored comes from Store, which is turned off: the owner can turn it on in Settings → Vault",
+      };
+      expect(await vault.fetchWithSecret(call, caller())).toEqual(refused);
+      expect(await vault.fetchWithSecret(call, caller(), { approved: true })).toEqual(refused);
+      expect(vault.botSecret(saved.id)?.policy.approvedHosts).toBeUndefined();
+      expect(resolved).toEqual([]);
+    });
+  });
+
+  it("refuses a new value from it, but keeps metadata edits and a switch to Typed here", async () => {
+    await withSql("vault-provider-off-edit", async (sql) => {
+      const vault = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "store",
+            registration: running({
+              kind: "secret",
+              provider: "store",
+              label: "Store",
+              resolve: async () => SECRET,
+            }),
+          },
+        ]),
+      });
+      await vault.open({ current: KEY_A, previous: undefined });
+      expect(
+        await vault.saveBotSecret({
+          category: "token",
+          name: "Stored",
+          policy: POLICY,
+          value: "ref",
+          provider: "store",
+        }),
+      ).toMatchObject({ ok: false, reason: expect.stringMatching(/Store is turned off/) });
+      vault.setProviderEnabled("store", true);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Stored",
+        policy: POLICY,
+        value: "ref",
+        provider: "store",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      vault.setProviderEnabled("store", false);
+      expect(await vault.updateBotSecret(saved.id, { value: "other-ref" })).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/Store is turned off/),
+      });
+      expect(await vault.updateBotSecret(saved.id, { hint: "Revoked" })).toMatchObject({
+        ok: true,
+      });
+      expect(vault.updatePolicy(saved.id, { ...POLICY, botAccess: "none" })).toEqual({ ok: true });
+      expect(
+        await vault.updateBotSecret(saved.id, { provider: "mipi", value: SECRET }),
+      ).toMatchObject({ ok: true });
+      expect(vault.botSecret(saved.id)?.provider).toBe("mipi");
+    });
+  });
+
+  it("is never turned on by the one-time seeding when it isn't installed", async () => {
+    await withSql("vault-seed-uninstalled", async (sql) => {
+      const vault = new Vault(sql);
+      await vault.open({ current: KEY_A, previous: undefined });
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Mine",
+        policy: POLICY,
+        value: SECRET,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      // A row left by a provider that is no longer installed, on a lane from before MIPI-116.
+      sql.exec("UPDATE app_vault_items SET provider = 'gone' WHERE id = ?", saved.id);
+      sql.exec("DELETE FROM app_meta WHERE key IN ('vault_stores_enabled', 'vault_stores_seeded')");
+      await new Vault(sql).open({ current: KEY_A, previous: undefined });
+      const meta = Object.fromEntries(
+        sql
+          .exec<{ key: string; value: string }>(
+            "SELECT key, value FROM app_meta WHERE key LIKE 'vault_stores_%'",
+          )
+          .toArray()
+          .map(({ key, value }) => [key, value]),
+      );
+      expect(meta).toEqual({ vault_stores_seeded: "1" });
+    });
+  });
+});
+
+describe("approved sites when the access mode changes (MIPI-116)", () => {
+  const stored: SecretPolicy = {
+    ...POLICY,
+    botAccess: "first-use",
+    approvedHosts: ["api.github.com"],
+  };
+
+  it("drops them when the mode leaves first-use, whether or not the edit names them", () => {
+    expect(keptApprovals(stored, { ...stored, botAccess: "approve" }, {}).approvedHosts).toBe(
+      undefined,
+    );
+    expect(
+      keptApprovals(stored, { ...stored, botAccess: "none" }, { approvedHosts: ["api.github.com"] })
+        .approvedHosts,
+    ).toBe(undefined);
+  });
+
+  it("keeps them under first-use when the edit leaves them out, or sends them as undefined", () => {
+    expect(keptApprovals(stored, stored, {}).approvedHosts).toEqual(["api.github.com"]);
+    expect(keptApprovals(stored, stored, { approvedHosts: undefined }).approvedHosts).toEqual([
+      "api.github.com",
+    ]);
+    expect(keptApprovals(stored, stored, { approvedHosts: [] }).approvedHosts).toBe(undefined);
   });
 });
 

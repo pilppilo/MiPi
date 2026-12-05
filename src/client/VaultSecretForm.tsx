@@ -104,10 +104,16 @@ export function VaultSecretForm({
   useEffect(() => {
     if (hostless && access === "auto") setAccess(NEW_ITEM_ACCESS);
   }, [hostless]);
-  // Unticking Replace value (or the vault locking under the form) puts the saved provider back.
+  // Unticking Replace value (or the vault locking under the form) puts the saved provider back, and a lock clears the
+  // tick so unlocking doesn't re-open Replace. Ticking it on an item whose source is off moves it to Typed here.
   useEffect(() => {
-    if (replacing || item === undefined) return;
-    setProvider(item.provider);
+    if (item === undefined) return;
+    if (!replacing) {
+      if (locked) setReplace(false);
+      setProvider(item.provider);
+    } else if (!offered.some(({ id }) => id === item.provider)) {
+      setProvider("mipi");
+    }
   }, [replacing]);
   const bots = policy?.bots ?? defaultBots(conversations);
   const pathPrefixes = lines(paths);

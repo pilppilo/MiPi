@@ -204,21 +204,22 @@ export function VaultItemCard({
     }
   };
 
+  // A login's username and site, leaving out the site when the name already says it.
+  const subtitle =
+    policy.login === undefined
+      ? ""
+      : [
+          policy.login.username,
+          item.name.includes(policy.hosts[0] ?? "") ? undefined : policy.hosts[0],
+        ]
+          .filter((part) => part !== undefined)
+          .join(" · ");
   return (
     <article className="vault-card vault-item" aria-label={item.name}>
       <header className="vault-item-heading">
         <div>
           <h3>{item.name}</h3>
-          {policy.login === undefined ? null : (
-            <p className="vault-muted">
-              {[
-                policy.login.username,
-                item.name.includes(policy.hosts[0] ?? "") ? undefined : policy.hosts[0],
-              ]
-                .filter((part) => part !== undefined)
-                .join(" · ")}
-            </p>
-          )}
+          {subtitle === "" ? null : <p className="vault-muted">{subtitle}</p>}
         </div>
         <span className={`vault-badge vault-badge--${policy.botAccess}`}>
           {accessLabel[policy.botAccess]}
