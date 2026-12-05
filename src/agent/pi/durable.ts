@@ -35,6 +35,11 @@ export type ApprovalDescribeContext = {
   /** Whether a first-use secret already has `host` approved, so the card doesn't offer to remember it (MIPI-116). */
   readonly secretHostApproved?: (id: string, host: string) => boolean;
   readonly botId?: number;
+  /**
+   * What the running turn is (MIPI-117), so a login card can warn: it read untrusted content, or it didn't start with
+   * a message from the owner (a reminder, the relay or another bot).
+   */
+  readonly turn?: { readonly untrustedRun: boolean; readonly notFromOwner: boolean };
 };
 
 /**

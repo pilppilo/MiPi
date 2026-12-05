@@ -246,6 +246,28 @@ function checkHosts(input: readonly unknown[]): string[] | string {
 }
 
 /**
+ * The site a login card asks for (MIPI-117), checked on the tool call and again on the owner's answer: one host name
+ * and nothing else (no scheme, path, query, port or credentials), normalized to ASCII so an international name shows
+ * as punycode (`xn--`), and allowed by the core URL rules (no IP address, local name or MiPi's own host).
+ */
+export function loginSiteCheck(
+  site: string,
+  ownHosts: readonly string[],
+): { readonly ok: true; readonly host: string } | { readonly ok: false; readonly reason: string } {
+  const raw = site.trim();
+  if (raw === "" || /[\s/\\?#@:%]/.test(raw)) {
+    return { ok: false, reason: `"${site}" isn't a single host name (such as forum.example.com)` };
+  }
+  const url = URL.parse(`https://${raw}/`);
+  const host = url === null ? "" : normalHost(url.hostname);
+  if (url === null || !HOST_LABELS.test(host)) {
+    return { ok: false, reason: `"${site}" isn't a host name` };
+  }
+  const refused = refusedUrl(url, ownHosts);
+  return refused === undefined ? { ok: true, host } : { ok: false, reason: `${host}: ${refused}` };
+}
+
+/**
  * The approvals an edit keeps (MIPI-116): the stored ones, less any the edit dropped. An edit never adds one: only an
  * approved read does (`withApprovedHost`), so a policy sent from the browser can't approve a host by itself.
  */
@@ -292,6 +314,21 @@ export function withApprovedHost(policy: SecretPolicy, host: string): SecretPoli
  * a login's stored policy as invalid and refuses it, where `{}` would have it send the password as a cookie.
  */
 export const LOGIN_INJECT = { header: "Cookie", template: "[site login session]" } as const;
+
+/**
+ * A simple site's sign-in, as Add login fills it in by default: the form at `https://<site>/login`, posted back to
+ * the same address with the fields `username` and `password` (MIPI-117: the login card uses it, saved or not).
+ */
+export function defaultSiteLogin(site: string, username?: string): SiteLogin {
+  const page = `https://${site}/login`;
+  return {
+    ...(username === undefined ? {} : { username }),
+    page,
+    action: page,
+    usernameField: "username",
+    passwordField: "password",
+  };
+}
 
 const MAX_FIELD = 128;
 const MAX_FIELDS = 16;

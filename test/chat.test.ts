@@ -2133,6 +2133,7 @@ describe("chat application", () => {
               "secret_get",
               "secret_request",
               "vault_request_secret",
+              "vault_request_login",
               "create_bot",
               "bind_door",
               "message_bot",
@@ -2477,6 +2478,7 @@ describe("chat application", () => {
           arguments: "{}",
           tool: "vault_request_secret",
           secretRequest: {
+            kind: "secret",
             purpose: "Read the project list",
             botId: main,
             host: "api.example.com",

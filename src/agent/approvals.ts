@@ -479,10 +479,23 @@ export const ApprovalNotices = defineDoc<{ notified: string[] }>({
   checkpointWhen: () => false,
 });
 
-export const noticeText = (approval: Pick<PendingApproval, "summary" | "secretRequest">): string =>
-  approval.secretRequest === undefined
-    ? `Approval needed: ${approval.summary}. Open MiPi on the web to approve or deny.`
-    : "A bot needs a Vault secret. Open MiPi on the web to enter it or deny the request. Never paste a secret in Telegram.";
+export function noticeText(approval: Pick<PendingApproval, "summary" | "secretRequest">): string {
+  const request = approval.secretRequest;
+  if (request === undefined) {
+    return `Approval needed: ${approval.summary}. Open MiPi on the web to approve or deny.`;
+  }
+  switch (request.kind) {
+    case "secret":
+      return "A bot needs a Vault secret. Open MiPi on the web to enter it or deny the request. Never paste a secret in Telegram.";
+    // A login card is answered on the web only (MIPI-117): a password never goes through Telegram.
+    case "login":
+      return `A bot needs a login for ${request.site}. Open MiPi on the web to enter it or deny the request. Never send a password in Telegram.`;
+    default: {
+      const _: never = request;
+      return _;
+    }
+  }
+}
 
 /**
  * Tells the owner about each of `approvals` not told yet, where they can be reached (`Delivery.tellOwner`), and forgets

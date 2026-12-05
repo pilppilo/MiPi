@@ -5,7 +5,7 @@ import {
   MIN_SECRET_LENGTH,
   type ApprovalSummary,
   type HttpMethod,
-  type SecretRequest,
+  type MissingSecretRequest,
 } from "../protocol.ts";
 import type { DecisionResult } from "./session/session-client.ts";
 import { vaultApi } from "./vault-api.ts";
@@ -22,7 +22,7 @@ export function MissingSecretCard({
   onDecide,
 }: {
   readonly approval: ApprovalSummary;
-  readonly request: SecretRequest;
+  readonly request: MissingSecretRequest;
   readonly botName: string;
   readonly expiry: string | undefined;
   readonly disabled: boolean;

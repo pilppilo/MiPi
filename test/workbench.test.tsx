@@ -138,6 +138,7 @@ describe("Workbench", () => {
           reason: "Review the policy.",
           arguments: "{}",
           secretRequest: {
+            kind: "secret",
             purpose: "Read the project list",
             botId: 6,
             host: "api.example.com",
@@ -157,6 +158,52 @@ describe("Workbench", () => {
     expect(html).toContain("Save locked");
     expect(html).toContain(">Deny</button>");
     expect(html).not.toContain(">Approve</button>");
+  });
+
+  it("shows a login card with the site in full, a masked password, and the warnings", () => {
+    const card = (untrustedRun: boolean, notFromOwner: boolean, site = "forum.example.com") =>
+      render(6, {
+        approvals: [
+          {
+            id: "102",
+            conversationId: 7,
+            tool: "vault_request_login",
+            summary: `Sign in to ${site}`,
+            reason: "Enter the username and password in this card.",
+            arguments: "{}",
+            secretRequest: {
+              kind: "login",
+              purpose: "Read my forum inbox",
+              botId: 6,
+              site,
+              methods: ["GET", "POST"],
+              untrustedRun,
+              notFromOwner,
+            },
+          },
+        ],
+      });
+    const html = card(false, false);
+    expect(html).toContain('action="/api/vault/approvals/102"');
+    expect(html).toContain('<code translate="no">forum.example.com</code>');
+    expect(html).toContain('name="username"');
+    expect(html).toContain('type="password"');
+    expect(html).toContain('autoComplete="off"');
+    // Unticked by default: nothing is saved unless the owner asks.
+    expect(html).toMatch(/<input type="checkbox" name="save"\/>Save to vault/);
+    expect(html).toContain("for this task only, at most 20 minutes");
+    expect(html).toContain("Changes (POST) still ask you first.");
+    expect(html).toContain("Read my forum inbox");
+    expect(html).toContain("Planner");
+    expect(html).toContain(">Sign in</button>");
+    expect(html).toContain(">Deny</button>");
+    expect(html).not.toContain(">Approve</button>");
+    expect(html).not.toContain("outside content");
+    expect(html).not.toContain("didn&#x27;t start with a message from you");
+    const warned = card(true, true, "xn--bcher-kva.example");
+    expect(warned).toContain("This chat read outside content");
+    expect(warned).toContain("didn&#x27;t start with a message from you");
+    expect(warned).toContain("international characters");
   });
 
   it("shows what it waits on, with when it wakes", () => {

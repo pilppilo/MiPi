@@ -184,7 +184,25 @@ Always enter the value in the card, never in chat.
   you're ready to use it.
 - **Deny** ends the request without saving a secret.
 
-For a website you sign in to, the bot asks you to add a login in Settings → Vault instead.
+## When a bot needs a login
+
+For a website you sign in to, the bot asks for a login with a card in Chat or Workbench (MIPI-117). The card shows the
+requesting bot, the site, the purpose and the methods it wants. A site with international characters shows in its plain
+`xn--` form, and a warning appears when the chat read outside content (such as a web page) before asking, or when the
+request didn't start from your own message. Enter the login only if you expected the sign-in. Telegram only points you
+to MiPi on the web; never send a password in Telegram.
+
+- **Sign in** with **Save to vault** unticked (the default) keeps the login encrypted for this task only, at most 20
+  minutes, and never lists it in Settings → Vault or puts it in a backup. It ends when the task ends.
+- With **Save to vault** ticked, MiPi adds a new login (it never replaces one) set to **Ask on first use**, or **Ask
+  every time** under **Advanced**. Give it a name of its own if you already have a login for that site. The site is
+  remembered under **Approved sites** only after the first sign-in read works.
+- Either way, signing in is your approval for reads on that site for this task, as long as the bot reads nothing
+  untrusted after the card. Changes (`POST` and other writes) still ask you first.
+- **Deny** ends the request without saving anything.
+
+If the site needs a real browser to sign in (a CAPTCHA or a script-only form) and no browser is turned on, the bot says
+so plainly instead of trying.
 
 ## Check how an item was used
 

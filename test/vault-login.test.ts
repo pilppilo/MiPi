@@ -334,7 +334,9 @@ describe("the login engine's parts", () => {
 
   it("recognizes a CAPTCHA, a bot challenge and a one-time-code field, and nothing looser", () => {
     const none = new Headers();
-    expect(personNeeded('<div class="g-recaptcha">', 200, none)).toMatch(/CAPTCHA.*Vault 9/);
+    expect(personNeeded('<div class="g-recaptcha">', 200, none)).toMatch(
+      /CAPTCHA.*needs a real browser/,
+    );
     expect(personNeeded("<title>Just a moment...</title>", 403, none)).toMatch(/bot challenge/);
     // Cloudflare's header alone says it, whatever the body.
     expect(personNeeded("<p>ok</p>", 200, new Headers({ "cf-mitigated": "challenge" }))).toMatch(
@@ -693,7 +695,7 @@ describe("fetchWithSecret with a site login", () => {
       const refused = await captcha.vault.fetchWithSecret(get(captcha.id), caller());
       expect(refused).toMatchObject({ kind: "refused" });
       expect(refused.kind === "refused" && refused.reason).toMatch(
-        /^couldn't sign in to Forum 2: the site asks for a CAPTCHA; this site needs the browser route \(Vault 9\)$/,
+        /^couldn't sign in to Forum 2: the site asks for a CAPTCHA; this site needs a real browser to sign in, and MiPi has no browser turned on$/,
       );
 
       const noToken = await seeded(sql, forum({ page: "<form></form>" }));

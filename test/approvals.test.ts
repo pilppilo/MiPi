@@ -831,6 +831,7 @@ describe("the approval watch", () => {
                 summary: "A private purpose",
                 reason: "The owner needs to provide a key.",
                 secretRequest: {
+                  kind: "secret",
                   purpose: "private-purpose",
                   botId: chat.id,
                   host: "api.example.com",

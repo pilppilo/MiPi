@@ -1,0 +1,212 @@
+/**
+ * The login card (MIPI-117): a bot needs a website login the Vault doesn't have. The owner enters a username and a
+ * password for the site the bot asked for, which is fixed and shown in full (ASCII, so an international name shows as
+ * punycode), or denies. The values are read from the form when it is sent and go only to the Vault's approval endpoint,
+ * never into React state, the socket or the transcript; the form is cleared once they are sent.
+ *
+ * Submitting is the owner's first-use approval of the site for this task. "Save to vault" adds a new Login (never
+ * replacing one); unticked, the login lasts this task only.
+ */
+import { type SubmitEvent, useId, useState } from "react";
+import {
+  MAX_SECRET_LENGTH,
+  TEMPORARY_LOGIN_TTL_MS,
+  type ApprovalSummary,
+  type LoginRequest,
+} from "../protocol.ts";
+import type { DecisionResult } from "./session/session-client.ts";
+import { vaultApi } from "./vault-api.ts";
+import { accessLabel } from "./vault-forms.ts";
+
+/** Whether a host has an international (punycode) label, which deserves a second look. */
+const isPunycode = (host: string): boolean =>
+  host.split(".").some((label) => label.startsWith("xn--"));
+
+export function LoginRequestCard({
+  approval,
+  request,
+  botName,
+  expiry,
+  disabled,
+  where,
+  onDecide,
+}: {
+  readonly approval: ApprovalSummary;
+  readonly request: LoginRequest;
+  readonly botName: string;
+  readonly expiry: string | undefined;
+  readonly disabled: boolean;
+  readonly where?: string;
+  readonly onDecide: (decision: "deny", note: string) => Promise<DecisionResult>;
+}) {
+  const heading = useId();
+  const [save, setSave] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const minutes = Math.round(TEMPORARY_LOGIN_TTL_MS / 60_000);
+  const changes = request.methods.filter((method) => method !== "GET" && method !== "HEAD");
+
+  async function signIn(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || disabled) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const field = (name: string) => String(fields.get(name) ?? "");
+    const username = field("username").trim();
+    const password = field("password");
+    if (username === "" || password === "") {
+      setError("Enter the username and the password.");
+      return;
+    }
+    const access = field("access") === "approve" ? "approve" : "first-use";
+    setBusy(true);
+    setError(undefined);
+    try {
+      await vaultApi.answerLoginRequest(approval.id, {
+        action: "sign_in",
+        login: {
+          username,
+          password,
+          save,
+          ...(save ? { name: field("name").trim(), access } : {}),
+        },
+      });
+      // Taken: the card leaves with the next list. Nothing of the login stays in the page.
+      form.reset();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn't use the login.");
+      setBusy(false);
+    }
+  }
+
+  async function deny() {
+    if (busy || disabled) return;
+    setBusy(true);
+    setError(undefined);
+    const result = await onDecide("deny", "");
+    if (!result.ok) {
+      setError(result.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <article className="approval-card login-request-card" aria-labelledby={heading}>
+      <header>
+        <h3 id={heading}>Login needed</h3>
+        <span className="approval-tool">{botName}</span>
+      </header>
+      {where === undefined ? null : <p className="approval-reason">{where}</p>}
+      <p className="login-request-site">
+        <span className="approval-reason">Sign in to</span>
+        <code translate="no">{request.site}</code>
+      </p>
+      {isPunycode(request.site) ? (
+        <p className="vault-warning">
+          This address uses international characters, shown in their plain form (xn--). Check that
+          it is the site you expect.
+        </p>
+      ) : null}
+      {request.untrustedRun ? (
+        <p className="vault-warning" role="note">
+          This chat read outside content, such as a web page, before asking. A page can try to trick
+          a bot into asking for a password. Enter it only if you expected this sign-in.
+        </p>
+      ) : null}
+      {request.notFromOwner ? (
+        <p className="vault-warning" role="note">
+          This request didn't start with a message from you: it came from a reminder, the relay or
+          another bot.
+        </p>
+      ) : null}
+      <p className="approval-summary">{request.purpose}</p>
+      {expiry === undefined ? null : <p className="approval-expiry">{expiry}</p>}
+      <form
+        method="post"
+        action={`/api/vault/approvals/${encodeURIComponent(approval.id)}`}
+        onSubmit={(event) => void signIn(event)}
+      >
+        <fieldset className="vault-fields" disabled={disabled || busy}>
+          <div className="vault-field-grid">
+            <label>
+              Username
+              <input
+                name="username"
+                required
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                maxLength={256}
+              />
+            </label>
+            <label>
+              Password
+              <input
+                name="password"
+                type="password"
+                required
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={MAX_SECRET_LENGTH}
+              />
+            </label>
+          </div>
+          <label className="vault-check">
+            <input
+              type="checkbox"
+              name="save"
+              checked={save}
+              onChange={(event) => setSave(event.currentTarget.checked)}
+            />
+            Save to vault
+          </label>
+          {save ? (
+            <>
+              <label>
+                Name
+                <input
+                  name="name"
+                  defaultValue={(request.name ?? request.site).slice(0, 80)}
+                  maxLength={80}
+                  required
+                />
+                <span className="vault-muted">
+                  What bots see, never the username. A second login for this site needs a name of
+                  its own, such as &ldquo;{request.site} (work)&rdquo;.
+                </span>
+              </label>
+              <details className="vault-advanced">
+                <summary>Advanced</summary>
+                <label>
+                  When MiPi asks you
+                  <select name="access" defaultValue="first-use">
+                    <option value="first-use">{accessLabel["first-use"]}</option>
+                    <option value="approve">{accessLabel.approve}</option>
+                  </select>
+                </label>
+              </details>
+            </>
+          ) : null}
+          <p className="vault-muted">
+            {save
+              ? `MiPi adds a new login to the Vault for ${botName} and never replaces one.`
+              : `Not saved: MiPi keeps it encrypted for this task only, at most ${minutes} minutes.`}{" "}
+            Signing in here approves reads on this site for this task.
+            {changes.length === 0 ? "" : ` Changes (${changes.join(", ")}) still ask you first.`}
+          </p>
+          <div className="approval-actions">
+            <button type="submit">Sign in</button>
+            <button className="approval-deny" type="button" onClick={() => void deny()}>
+              Deny
+            </button>
+          </div>
+        </fieldset>
+      </form>
+      {error === undefined ? null : (
+        <p className="approval-error" role="alert">
+          {error}
+        </p>
+      )}
+    </article>
+  );
+}
