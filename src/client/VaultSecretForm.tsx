@@ -25,6 +25,7 @@ import {
   SECRET_AUTH_TYPES,
   SECRET_AUTH_TYPES_LIST,
   SECRET_PRESETS,
+  type SecretAuthType,
   siteLoginAddresses,
 } from "./vault-presets.ts";
 
@@ -81,6 +82,74 @@ export function warnsShortPassword(input: {
   return replacing && siteLogin && builtIn && valueLength > 0 && valueLength < MIN_SECRET_LENGTH;
 }
 
+/** The parts of the form a type sets: the type itself, the category and the header. */
+export type SecretTypeState = {
+  readonly type: SecretAuthType;
+  readonly category: string;
+  readonly inject: SecretPolicy["inject"];
+};
+
+/** The header a custom type starts from when the old one was a site login's placeholder, which isn't a header. */
+const CUSTOM_INJECT: SecretPolicy["inject"] = { header: "", template: "{}" };
+
+/**
+ * The types the Type list offers. A new secret, or a saved one taking a new value, can be any type: the kind may change
+ * only with a new value (MIPI-110). Otherwise a saved secret keeps its kind: a header secret's value isn't a password,
+ * and the reverse.
+ */
+export function secretTypeOptions(
+  item: BotSecretInfo | undefined,
+  replacing: boolean,
+): readonly SecretAuthType[] {
+  if (item === undefined || replacing) return SECRET_AUTH_TYPES_LIST;
+  const savedLogin = item.policy.login !== undefined;
+  return SECRET_AUTH_TYPES_LIST.filter((key) => (key === "site-login") === savedLogin);
+}
+
+/** The type, category and header a saved secret starts from, and goes back to when its new value is dropped. */
+export function savedTypeState(item: BotSecretInfo): SecretTypeState {
+  return { type: inferSecretType(item), category: item.category, inject: item.policy.inject };
+}
+
+/** Whether a type is of the other kind than the saved secret: header secret against site login. */
+export function crossesKind(item: BotSecretInfo, type: SecretAuthType): boolean {
+  return (type === "site-login") !== (item.policy.login !== undefined);
+}
+
+/**
+ * What picking a type sets. A custom header keeps the header being edited and a saved header secret's category, but
+ * leaving a site login drops its placeholder header and category, which a header secret can't use.
+ */
+export function selectSecretType(
+  selected: SecretAuthType,
+  current: SecretTypeState,
+  item: BotSecretInfo | undefined,
+): SecretTypeState {
+  switch (selected) {
+    case "custom":
+      return {
+        type: selected,
+        category:
+          item !== undefined && item.policy.login === undefined
+            ? item.category
+            : SECRET_AUTH_TYPES.custom.category,
+        inject: current.type === "site-login" ? CUSTOM_INJECT : current.inject,
+      };
+    case "bearer":
+    case "api-key":
+    case "site-login":
+      return {
+        type: selected,
+        category: SECRET_AUTH_TYPES[selected].category,
+        inject: SECRET_AUTH_TYPES[selected].inject,
+      };
+    default: {
+      const _: never = selected;
+      return _;
+    }
+  }
+}
+
 export function VaultSecretForm({
   item,
   providers,
@@ -102,7 +171,9 @@ export function VaultSecretForm({
 }) {
   const policy = item?.policy ?? DEFAULT_POLICY;
   const [preset, setPreset] = useState("generic");
-  const [type, setType] = useState(item === undefined ? "bearer" : inferSecretType(item));
+  const [type, setType] = useState<SecretAuthType>(
+    item === undefined ? "bearer" : inferSecretType(item),
+  );
   const [category, setCategory] = useState(item?.category ?? SECRET_AUTH_TYPES.bearer.category);
   const [inject, setInject] = useState(policy.inject);
   const [hosts, setHosts] = useState(policy.hosts.join("\n"));
@@ -135,9 +206,18 @@ export function VaultSecretForm({
   const [valueLength, setValueLength] = useState(0);
   const replacing = item === undefined || (replace && !locked);
   const builtIn = provider === "mipi";
-  // The value field unmounts whenever no new value is taken (replace off, or the vault locked): forget its length.
+  // The value field unmounts whenever no new value is taken (replace off, or the vault locked): forget its length and
+  // provider, and put back a kind that only a new value could change (MIPI-110), so the list never holds a hidden type.
   useEffect(() => {
-    if (!replacing) setValueLength(0);
+    if (replacing) return;
+    setValueLength(0);
+    if (item === undefined) return;
+    setProvider(item.provider);
+    if (!crossesKind(item, type)) return;
+    const saved = savedTypeState(item);
+    setType(saved.type);
+    setCategory(saved.category);
+    setInject(saved.inject);
   }, [replacing]);
   const minValue = minValueLength(builtIn, siteLogin);
   const shortPassword = warnsShortPassword({ replacing, siteLogin, builtIn, valueLength });
@@ -348,21 +428,15 @@ export function VaultSecretForm({
                 (key) => key === event.currentTarget.value,
               );
               if (selected === undefined) return;
-              setType(selected);
-              setCategory(
-                selected === "custom" && item !== undefined
-                  ? item.category
-                  : SECRET_AUTH_TYPES[selected].category,
-              );
+              const next = selectSecretType(selected, { type, category, inject }, item);
+              setType(next.type);
+              setCategory(next.category);
+              setInject(next.inject);
               if (selected === "custom") setAdvancedOpen(true);
-              else setInject(SECRET_AUTH_TYPES[selected].inject);
               if (selected === "site-login") setPreset("generic");
             }}
           >
-            {SECRET_AUTH_TYPES_LIST.filter(
-              // A saved secret keeps its kind: a header secret's value isn't a password, and the reverse.
-              (key) => item === undefined || (key === "site-login") === (login !== undefined),
-            ).map((key) => (
+            {secretTypeOptions(item, replacing).map((key) => (
               <option key={key} value={key}>
                 {SECRET_AUTH_TYPES[key].label}
               </option>
@@ -405,7 +479,6 @@ export function VaultSecretForm({
               onChange={(event) => {
                 setReplace(event.currentTarget.checked);
                 setValueLength(0);
-                if (!event.currentTarget.checked) setProvider(item.provider);
               }}
             />
             Replace value

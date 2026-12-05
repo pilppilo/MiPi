@@ -38,6 +38,18 @@ locked Vault recovery. Saving or replacing a key requires an open Vault.
 
 Use **Edit → Replace value** to rotate a stored token. The input opens blank. The secret keeps its ID and audit trail. **Delete** removes the secret and keeps its audit on the server.
 
+### Change a secret's type
+
+A secret can switch between a header type (**Bearer token**, **API key header**, **Custom header**) and **Site login**,
+but only when you give it a new value at the same time. Choose **Edit**, tick **Replace value**, pick the new **Type**,
+and enter the new value: a password for a site login, or a token for a header type. The secret keeps its ID, its bot
+grants and its audit history, so you don't need to grant the bots again.
+
+The new value follows the new type's rules: a site login's password can be short, and a header value needs at least
+8 characters. Turning a site login into a header secret ends its session. Without **Replace value**, the type stays
+the same kind, so a stored password is never sent as a header and a stored token is never typed into a login form. If
+you untick **Replace value** after switching kinds, the form goes back to the saved type.
+
 ## Keep a bot secret in Bitwarden
 
 When the lane has a Bitwarden token ([setup](deployment.md#bitwarden-optional)), **Add secret** shows a **Provider**
@@ -62,8 +74,9 @@ short password in responses only where it stands alone: not where it is part of 
 When a bot uses the site, MiPi signs in itself through the site's login form, keeps the session in memory, and sends
 it with the bot's requests. If the site signs MiPi out (a redirect to the login page, a 401, or a 403 on a read), MiPi
 signs in again once and retries. A change the site answers with 403 is shown to the bot as it is, and never sent twice. After a restart it signs in again on first use. Neither the bot nor you ever see the password
-or a session cookie: responses are scrubbed of both. Access, approvals and the audit work as for any bot secret. A
-saved site login stays a site login, and editing or deleting it ends its session.
+or a session cookie: responses are scrubbed of both. Access, approvals and the audit work as for any bot secret. Editing or
+deleting a site login ends its session. To turn a header secret into a site login (or back), see
+[Change a secret's type](#change-a-secrets-type).
 
 By default MiPi loads `https://<site>/login`, posts the form back to the same address with the fields `username` and
 `password`, and counts the sign-in as working when the site answers without an error and sets a cookie. Open
