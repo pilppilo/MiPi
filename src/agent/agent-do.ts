@@ -1591,6 +1591,7 @@ export class MipiAgent extends DurableObject<Env> {
           );
           return {
             secretName: (id) => composition.vault?.secretName(id),
+            secretAccount: (id) => composition.vault?.secretAccount(id),
             ...(botId === undefined ? {} : { botId }),
           };
         },

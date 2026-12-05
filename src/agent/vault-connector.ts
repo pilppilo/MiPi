@@ -125,6 +125,8 @@ export interface AgentVault {
   open(keys: VaultKeys): Promise<void>;
   status(): VaultStatus;
   secretName(id: string): string | undefined;
+  /** A site login's username, display metadata like the name (MIPI-111); undefined for a header secret. */
+  secretAccount(id: string): string | undefined;
   providerKey(provider: string): Promise<string | undefined>;
 }
 

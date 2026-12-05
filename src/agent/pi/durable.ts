@@ -26,6 +26,8 @@ export type ApprovalAsk = {
 /** Metadata that may be shown to the owner while wording an approval. */
 export type ApprovalDescribeContext = {
   readonly secretName?: (id: string) => string | undefined;
+  /** A site login's username, so cards tell two accounts on one site apart (MIPI-111). Never a value. */
+  readonly secretAccount?: (id: string) => string | undefined;
   readonly botId?: number;
 };
 

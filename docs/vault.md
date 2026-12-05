@@ -80,9 +80,14 @@ MiPi refuses with that reason instead of trying to get past it. Those sites need
 
 ## Use a bot secret
 
-MiPi can attach an API key or token to an HTTPS request within the policy you set. A bot's side chats inherit its grants. The assistant can list the names, categories and hosts of the active secrets granted to its bot.
+MiPi can attach an API key or token to an HTTPS request within the policy you set. A bot's side chats inherit its grants. The assistant can list the names, categories and hosts of the active secrets granted to its bot. For a site login it also sees the username, never the password, so it can tell several accounts on one site apart.
 
-Open MiPi on the web to answer an approval request. The card shows the secret's name, the HTTP method and the destination host and path.
+If more than one site login could be for the site, and you didn't say which account, the assistant asks you which one
+to use before it signs in. For example, with two Reddit logins, "Sign in to Reddit" gets a question naming both
+accounts. Name the account in your message to skip the question. The username isn't treated as a secret: MiPi doesn't
+hide it in page text, where a handle or an email address is ordinary content.
+
+Open MiPi on the web to answer an approval request. The card shows the secret's name, the HTTP method and the destination host and path. For a site login, the card also shows the account's username, for example **Use Reddit (alice) for GET www.reddit.com/…**, so you can catch the wrong account before anything runs.
 
 - **Ask for approval** asks every time.
 - **Allow eligible reads** allows GET and HEAD during a direct owner turn that has used no untrusted tools. A read also asks if the turn came from a reminder, the relay or another bot, or if MiPi used an untrusted tool such as Web pages.

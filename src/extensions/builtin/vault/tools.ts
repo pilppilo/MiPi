@@ -31,6 +31,13 @@ const requestParameters = {
   ),
 };
 
+/**
+ * What the model does when one site has several accounts (MIPI-111). Static, so the tool list stays cache-stable. The
+ * ask is plain text, so it works the same through every door.
+ */
+export const ACCOUNT_CHOICE =
+  "If more than one site login could be for the site you need (count variants of one site together, such as reddit.com, www.reddit.com and old.reddit.com) and the owner didn't name the account, ask the owner which account to use, listing each login's name and username, before calling secret_get or secret_request. Never pick one silently.";
+
 function toolText(text: string, isError = false): ToolExecutionResult {
   return { output: [{ type: "text", text }], ...(isError ? { isError } : {}) };
 }
@@ -38,23 +45,31 @@ function toolText(text: string, isError = false): ToolExecutionResult {
 export const vaultListTool: ToolRegistration = {
   name: "vault_list",
   description:
-    "List the vault secrets available to this bot, including their IDs, names and allowed hosts. A secret in category site-login is a website login: MiPi signs in to that site for you.",
+    "List the vault secrets available to this bot, including their IDs, names and allowed hosts. A secret in category site-login is a website login: MiPi signs in to that site for you. A site login also shows its username, which is not a secret; the password never leaves the vault. " +
+    ACCOUNT_CHOICE,
   parameters: obj({}),
   replay: "safe",
   execute: async (_args, api, context) => {
     const vault = vaultOf(api.registry);
     const botId = await api.commit((tx) => resolveBotId(tx, api.conversationId), context);
     const now = api.now();
-    const secrets = vault
-      .listBotSecrets()
-      .flatMap(({ id, name, category, policy }) =>
-        botId !== undefined &&
-        policy.bots.includes(botId) &&
-        policy.botAccess !== "none" &&
-        (policy.expiresAt === undefined || policy.expiresAt > now)
-          ? [{ id, name, category, hosts: policy.hosts }]
-          : [],
-      );
+    const secrets = vault.listBotSecrets().flatMap(({ id, name, category, policy }) =>
+      botId !== undefined &&
+      policy.bots.includes(botId) &&
+      policy.botAccess !== "none" &&
+      (policy.expiresAt === undefined || policy.expiresAt > now)
+        ? [
+            {
+              id,
+              name,
+              category,
+              hosts: policy.hosts,
+              // Display metadata only (MIPI-111): never the password, a provider reference or the form settings.
+              ...(policy.login === undefined ? {} : { username: policy.login.username }),
+            },
+          ]
+        : [],
+    );
     const text = JSON.stringify(secrets);
     const lock = vault.lock;
     return toolText(
@@ -66,10 +81,12 @@ export const vaultListTool: ToolRegistration = {
 function describeRequest(args: CallArguments, context?: ApprovalDescribeContext) {
   const id = args["secretId"];
   const name = (typeof id === "string" ? context?.secretName?.(id) : undefined) ?? "secret";
+  // A site login names its account, so the owner can tell two accounts on one site apart (MIPI-111).
+  const account = typeof id === "string" ? context?.secretAccount?.(id) : undefined;
   const method = typeof args["method"] === "string" ? args["method"] : "GET";
   const url = typeof args["url"] === "string" ? URL.parse(args["url"]) : null;
   return {
-    summary: `Use ${name} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
+    summary: `Use ${name}${account === undefined ? "" : ` (${account})`} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
     reason: "This request needs your approval to use a vault secret.",
   };
 }
@@ -251,7 +268,8 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
 export const secretGetTool: ToolRegistration = {
   name: "secret_get",
   description:
-    "Use a vault secret to send a GET or HEAD request to an allowed site. MiPi attaches the secret (for a site login, it signs in with the stored username and password through the site's login form and sends the session) and returns the response. The owner may need to approve. If the vault refuses, report its reason as given.",
+    "Use a vault secret to send a GET or HEAD request to an allowed site. MiPi attaches the secret (for a site login, it signs in with the stored username and password through the site's login form and sends the session) and returns the response. The owner may need to approve. If the vault refuses, report its reason as given. " +
+    ACCOUNT_CHOICE,
   parameters: obj({ ...requestParameters, method: opt(oneOf(["GET", "HEAD"])) }),
   replay: "safe",
   approval: { kind: "self", describe: describeRequest, hideArguments: true },
@@ -269,7 +287,8 @@ export const secretGetTool: ToolRegistration = {
 export const secretRequestTool: ToolRegistration = {
   name: "secret_request",
   description:
-    "Use a vault secret to send a POST, PUT, PATCH or DELETE request to an allowed site. MiPi attaches the secret (for a site login, it signs in with the stored username and password and sends the session). The owner must approve each request. To reach a website as the owner, use a site login, never a cookie the owner copies.",
+    "Use a vault secret to send a POST, PUT, PATCH or DELETE request to an allowed site. MiPi attaches the secret (for a site login, it signs in with the stored username and password and sends the session). The owner must approve each request. To reach a website as the owner, use a site login, never a cookie the owner copies. " +
+    ACCOUNT_CHOICE,
   parameters: obj({
     ...requestParameters,
     method: oneOf(CHANGE_METHODS),
