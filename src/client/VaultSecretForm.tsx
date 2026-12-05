@@ -31,8 +31,10 @@ import {
 } from "./vault-presets.ts";
 import { storeSetupApi } from "./vault-api.ts";
 
+// A new secret is for MiPi, asking each time (MIPI-115): saved with no bot and no access, it did nothing until the owner
+// found both fields, and nothing said so.
 const DEFAULT_POLICY: SecretPolicy = {
-  botAccess: "none",
+  botAccess: "approve",
   bots: [],
   hosts: [],
   methods: ["GET"],
@@ -493,6 +495,41 @@ export function VaultSecretForm({
     }
   };
 
+  // With a login provider the login is chosen first, then named (MIPI-115): picking one fills in the name and site, and
+  // a picked login needs no account label, since its name already says whose it is.
+  const providerFirst = siteLogin && loginProvider && replacing;
+  const hideLabel = entry === "pick" && item === undefined;
+  const identityFields = (
+    <>
+      <label>
+        Name
+        <input ref={nameRef} name="name" defaultValue={item?.name} maxLength={80} required />
+      </label>
+      {siteLogin && !hideLabel ? (
+        <label>
+          {usernameOptional ? (
+            <>
+              Account label{" "}
+              <span className="vault-muted">
+                (optional: the provider supplies the username; this tells accounts apart)
+              </span>
+            </>
+          ) : (
+            "Username"
+          )}
+          <input
+            value={username}
+            onChange={(event) => setUsername(event.currentTarget.value)}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={256}
+            required={!usernameOptional}
+          />
+        </label>
+      ) : null}
+    </>
+  );
+
   // The form opens above the list, often off screen when Edit is pressed on a card below: bring it into view.
   const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
@@ -582,32 +619,7 @@ export function VaultSecretForm({
             />
           </label>
         ) : null}
-        <label>
-          Name
-          <input ref={nameRef} name="name" defaultValue={item?.name} maxLength={80} required />
-        </label>
-        {siteLogin ? (
-          <label>
-            {usernameOptional ? (
-              <>
-                Account label{" "}
-                <span className="vault-muted">
-                  (optional: the provider supplies the username; this tells accounts apart)
-                </span>
-              </>
-            ) : (
-              "Username"
-            )}
-            <input
-              value={username}
-              onChange={(event) => setUsername(event.currentTarget.value)}
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={256}
-              required={!usernameOptional}
-            />
-          </label>
-        ) : null}
+        {providerFirst ? null : identityFields}
         {item === undefined ? null : (
           <label className="vault-check">
             <input
@@ -721,6 +733,7 @@ export function VaultSecretForm({
             ) : null}
           </>
         ) : null}
+        {providerFirst ? identityFields : null}
         <label>
           {siteLogin ? (
             <>
@@ -783,7 +796,9 @@ export function VaultSecretForm({
                 type="checkbox"
                 name="bots"
                 value={bot.id}
-                defaultChecked={policy.bots.includes(bot.id)}
+                defaultChecked={
+                  item === undefined ? bot.kind === "main" : policy.bots.includes(bot.id)
+                }
               />
               {label(bot)}
               {bot.archivedAt === undefined ? "" : " (archived)"}

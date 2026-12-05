@@ -192,7 +192,10 @@ describe("Vault space", () => {
     expect(html).not.toContain("Reader");
     expect(html).not.toContain("Side chat");
     expect(html.match(/<input[^>]*name="bots"[^>]*>/g)).toHaveLength(2);
-    expect(html).not.toMatch(/<input[^>]*name="bots"[^>]*checked/);
+    // A new secret is for MiPi, asking each time (MIPI-115): only the main bot is ticked, Planner isn't.
+    expect(html.match(/<input[^>]*name="bots"[^>]*checked=""[^>]*>/g)).toHaveLength(1);
+    expect(html).toMatch(/<input[^>]*name="bots"[^>]*checked=""[^>]*value="1"/);
+    expect(html).toMatch(/<option value="approve" selected="">Ask for approval<\/option>/);
   });
 
   it("recognizes presets, auth types, and advanced policy", () => {
