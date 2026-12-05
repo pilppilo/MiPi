@@ -10,6 +10,8 @@ import {
   offeredProviders,
   secretTypeOptions,
   valueEntry,
+  loginLayout,
+  savedAccountLabel,
   selectSecretType,
   VaultSecretForm,
   warnsShortPassword,
@@ -399,6 +401,36 @@ describe("Vault space", () => {
     expect(offeredProviders(login(true, true), false).map(({ id }) => id)).toEqual(["mipi"]);
     // Editing a row whose provider is connected: no item ID field anywhere.
     expect(newSiteLogin(login(true, true))).not.toContain("Login item reference");
+  });
+
+  it("puts a login provider's login first and never saves a hidden account label (MIPI-115)", () => {
+    const base = { siteLogin: true, loginProvider: true, replacing: true, adding: true } as const;
+    expect(loginLayout({ ...base, entry: "pick" })).toEqual({
+      providerFirst: true,
+      hideLabel: true,
+    });
+    // Editing a saved login keeps its label; a header secret or MiPi's own login keeps the name first.
+    expect(loginLayout({ ...base, entry: "pick", adding: false })).toEqual({
+      providerFirst: true,
+      hideLabel: false,
+    });
+    expect(loginLayout({ ...base, entry: "typed", loginProvider: false })).toEqual({
+      providerFirst: false,
+      hideLabel: false,
+    });
+    expect(loginLayout({ ...base, entry: "typed", siteLogin: false }).providerFirst).toBe(false);
+    expect(loginLayout({ ...base, entry: "pick", replacing: false }).providerFirst).toBe(false);
+    // Text typed into the label before switching to a picked login is dropped.
+    expect(savedAccountLabel(" typed earlier ", true)).toEqual({});
+    expect(savedAccountLabel(" alice ", false)).toEqual({ username: "alice" });
+    expect(savedAccountLabel("  ", false)).toEqual({});
+  });
+
+  it("keeps the name as controlled state, so moving the field never resets it (MIPI-115)", () => {
+    const html = renderToStaticMarkup(
+      <VaultSecretForm {...form} item={{ ...secret, name: "Kept name" }} locked={false} />,
+    );
+    expect(html).toMatch(/<input [^>]*name="name" value="Kept name"/);
   });
 
   it("takes a short password only for a built-in site login, and warns about it (MIPI-109)", () => {

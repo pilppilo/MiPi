@@ -114,6 +114,35 @@ export function secretTypeOptions(
  * Bot access after picking a type (MIPI-114 review): crossing between a header secret and a site login turns a saved
  * "auto" into "approve" (the vault does the same), and coming back to the saved kind restores what was saved.
  */
+/**
+ * Where a site login's fields go (MIPI-115). With a login provider the login is chosen first, then named, and a login
+ * picked from a new secret's list needs no account label, since its name already says whose it is.
+ */
+export function loginLayout(form: {
+  readonly siteLogin: boolean;
+  readonly loginProvider: boolean;
+  readonly replacing: boolean;
+  readonly entry: ReturnType<typeof valueEntry>;
+  readonly adding: boolean;
+}): { readonly providerFirst: boolean; readonly hideLabel: boolean } {
+  return {
+    providerFirst: form.siteLogin && form.loginProvider && form.replacing,
+    hideLabel: form.entry === "pick" && form.adding,
+  };
+}
+
+/**
+ * The account label a site login saves. A hidden label is never saved, since it may hold text typed before the
+ * provider changed (MIPI-115); with a login provider the label is optional (MIPI-112).
+ */
+export function savedAccountLabel(
+  username: string,
+  hidden: boolean,
+): { readonly username?: string } {
+  const label = username.trim();
+  return hidden || label === "" ? {} : { username: label };
+}
+
 export function accessAfterType(
   item: BotSecretInfo | undefined,
   selected: SecretAuthType,
@@ -275,7 +304,15 @@ export function VaultSecretForm({
     | { readonly kind: "ready"; readonly choices: readonly VaultChoice[] }
     | { readonly kind: "failed"; readonly reason: string }
   >({ kind: "loading" });
-  const nameRef = useRef<HTMLInputElement>(null);
+  // Controlled, because the name field moves when providerFirst flips and an uncontrolled input would reset (MIPI-115).
+  const [name, setName] = useState(item?.name ?? "");
+  const { providerFirst, hideLabel } = loginLayout({
+    siteLogin,
+    loginProvider,
+    replacing,
+    entry,
+    adding: item === undefined,
+  });
   useEffect(() => {
     if (!replacing || picker === undefined) return;
     const controller = new AbortController();
@@ -297,11 +334,13 @@ export function VaultSecretForm({
     if (choices.kind !== "ready") return;
     const choice = choices.choices.find((entry) => entry.reference === reference);
     if (choice === undefined) return;
-    const name = nameRef.current;
-    if (name !== null && name.value.trim() === "") {
-      name.value = (
-        choice.detail === undefined ? choice.label : `${choice.label} (${choice.detail})`
-      ).slice(0, 80);
+    if (name.trim() === "") {
+      setName(
+        (choice.detail === undefined ? choice.label : `${choice.label} (${choice.detail})`).slice(
+          0,
+          80,
+        ),
+      );
     }
     if (hosts.trim() === "" && choice.site !== undefined) setHosts(choice.site);
   };
@@ -442,8 +481,7 @@ export function VaultSecretForm({
         return;
       }
       siteLoginPolicy = {
-        // With a login provider the username is only a label, and may be left out (MIPI-112).
-        ...(username.trim() === "" ? {} : { username: username.trim() }),
+        ...savedAccountLabel(username, hideLabel),
         // A direct-POST login (a form address, no login page, no CSRF token) keeps no login page.
         ...siteLoginAddresses({
           page: loginPage,
@@ -466,7 +504,7 @@ export function VaultSecretForm({
     }
     const change = {
       category,
-      name: field("name").trim(),
+      name: name.trim(),
       hint: field("hint").trim() || null,
       policy: {
         botAccess,
@@ -495,15 +533,17 @@ export function VaultSecretForm({
     }
   };
 
-  // With a login provider the login is chosen first, then named (MIPI-115): picking one fills in the name and site, and
-  // a picked login needs no account label, since its name already says whose it is.
-  const providerFirst = siteLogin && loginProvider && replacing;
-  const hideLabel = entry === "pick" && item === undefined;
   const identityFields = (
     <>
       <label>
         Name
-        <input ref={nameRef} name="name" defaultValue={item?.name} maxLength={80} required />
+        <input
+          name="name"
+          value={name}
+          onChange={(event) => setName(event.currentTarget.value)}
+          maxLength={80}
+          required
+        />
       </label>
       {siteLogin && !hideLabel ? (
         <label>
