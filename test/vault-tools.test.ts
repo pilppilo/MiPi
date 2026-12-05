@@ -24,6 +24,12 @@ import { MAX_TEXT } from "../src/agent/outbound.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import { Vault } from "../src/agent/vault.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
+import {
+  ACCOUNT_CHOICE,
+  secretGetTool,
+  secretRequestTool,
+  vaultListTool,
+} from "../src/extensions/builtin/vault/tools.ts";
 import { createWebFetchTool } from "../src/extensions/builtin/web-fetch/web-fetch.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -427,8 +433,12 @@ describe("vault tools", () => {
           request.ref,
           composition.extensions.tools,
           ctx,
-          { secretName: (handle) => vault.secretName(handle) },
+          {
+            secretName: (handle) => vault.secretName(handle),
+            secretAccount: (handle) => vault.secretAccount(handle),
+          },
         );
+        // A header secret has no account: the summary is as before (MIPI-111).
         expect(approvalSummary(approval!)).toMatchObject({
           summary: `Use Example token for POST ${host}/projects/list`,
           arguments: "{}",
@@ -498,4 +508,122 @@ describe("vault tools", () => {
         expect(vault.readAudit()).toMatchObject([{ decision: "refused" }]);
       },
     ));
+});
+
+describe("several accounts for one site (MIPI-111)", () => {
+  const PASSWORD = "reddit-password-1";
+  /** A site login for `username` on the test host, granted to `botId`. */
+  const login = (vault: Vault, botId: ConversationId, username: string, botAccess = "auto") =>
+    vault.saveBotSecret({
+      name: "Reddit",
+      category: "site-login",
+      value: PASSWORD,
+      policy: {
+        botAccess,
+        bots: [botId],
+        hosts: [host],
+        methods: ["GET"],
+        paths: ["/projects"],
+        login: {
+          username,
+          action: `https://${host}/login`,
+          usernameField: "user",
+          passwordField: "pass",
+        },
+      },
+    });
+
+  it("lists each site login's username, never its password or form settings", () =>
+    withAgent("accounts-list", async ({ bot, save, turn, vault }) => {
+      const reader = await bot("Reader");
+      const token = await save(reader);
+      const alice = await login(vault, reader, "alice");
+      const bob = await login(vault, reader, "bob@example.com");
+      if (!alice.ok || !bob.ok) throw new Error("not saved");
+      const done = await turn(reader, "web", [call("vault_list")]);
+      const [listed] = await done();
+      // The test clock gives every secret the same creation time, so the order falls back to their random IDs.
+      const entries = JSON.parse(listed!.text) as unknown[];
+      expect(entries).toHaveLength(3);
+      expect(entries).toEqual(
+        expect.arrayContaining([
+          { id: token, name: "Example token", category: "token", hosts: [host] },
+          {
+            id: alice.id,
+            name: "Reddit",
+            category: "site-login",
+            hosts: [host],
+            username: "alice",
+          },
+          {
+            id: bob.id,
+            name: "Reddit",
+            category: "site-login",
+            hosts: [host],
+            username: "bob@example.com",
+          },
+        ]),
+      );
+      for (const hidden of [PASSWORD, secret, "passwordField", "/login", "mipi"]) {
+        expect(listed!.text).not.toContain(hidden);
+      }
+    }));
+
+  it("names the account on a site login's approval card", () =>
+    withAgent(
+      "accounts-card",
+      async ({ bot, composition, decide, harness, pending, turn, vault }) => {
+        const reader = await bot("Reader");
+        const saved = await login(vault, reader, "alice", "approve");
+        if (!saved.ok) throw new Error(saved.reason);
+        const done = await turn(reader, "web", [get(saved.id)]);
+        const request = await pending();
+        const approval = await describeApproval(
+          harness,
+          request.ref,
+          composition.extensions.tools,
+          ctx,
+          {
+            secretName: (handle) => vault.secretName(handle),
+            secretAccount: (handle) => vault.secretAccount(handle),
+          },
+        );
+        expect(approvalSummary(approval!)).toMatchObject({
+          summary: `Use Reddit (alice) for GET ${host}/projects/list`,
+          arguments: "{}",
+        });
+        expect(JSON.stringify(approval)).not.toContain(PASSWORD);
+        await decide(request, "deny");
+        expect(await done()).toMatchObject([{ isError: true }]);
+      },
+    ));
+
+  it("words the summary from the account only when there is one", () => {
+    const context = {
+      secretName: (id: string) => (id === "login" ? "Reddit" : "Token"),
+      secretAccount: (id: string) => (id === "login" ? "alice" : undefined),
+    };
+    for (const tool of [secretGetTool, secretRequestTool]) {
+      const describe = tool.approval?.describe;
+      if (describe === undefined) throw new Error(`${tool.name} has no approval`);
+      expect(describe({ secretId: "login", url, method: "GET" }, context).summary).toBe(
+        `Use Reddit (alice) for GET ${host}/projects/list`,
+      );
+      expect(describe({ secretId: "token", url, method: "GET" }, context).summary).toBe(
+        `Use Token for GET ${host}/projects/list`,
+      );
+      // No context: as before.
+      expect(describe({ secretId: "login", url }, undefined).summary).toBe(
+        `Use secret for GET ${host}/projects/list`,
+      );
+    }
+  });
+
+  it("tells the model to ask which account before using one", () => {
+    expect(ACCOUNT_CHOICE).toContain("ask the owner which account to use");
+    expect(ACCOUNT_CHOICE).toContain("Never pick one silently");
+    for (const tool of [vaultListTool, secretGetTool, secretRequestTool]) {
+      expect(tool.description).toContain(ACCOUNT_CHOICE);
+    }
+  });
 });

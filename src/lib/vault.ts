@@ -69,7 +69,11 @@ export type LoginCsrf = {
  * How MiPi signs in to a site with a form, generically: no site is named in code. Every URL is on the policy's hosts.
  */
 export type SiteLogin = {
-  /** The account name, not a secret: shown to the owner, never to the model. */
+  /**
+   * The account name, not a secret: shown to the owner on approval cards and to the model in `vault_list`, so two
+   * accounts on one site can be told apart (MIPI-111). It isn't scrubbed from responses, where a handle or email is
+   * ordinary page text. The password and the session's cookies stay hidden.
+   */
   readonly username: string;
   /** A page to load first, for its cookies and CSRF token. */
   readonly page?: string;
