@@ -429,7 +429,10 @@ export function VaultLoginForm({
           </p>
         ) : null}
         <label>
-          Name <span className="vault-muted">(optional, tells accounts on one site apart)</span>
+          Name{" "}
+          <span className="vault-muted">
+            (what bots see; give each account on one site its own)
+          </span>
           <input
             name="name"
             value={name}

@@ -513,9 +513,15 @@ describe("vault tools", () => {
 describe("several accounts for one site (MIPI-111)", () => {
   const PASSWORD = "reddit-password-1";
   /** A site login for `username` on the test host, granted to `botId`. */
-  const login = (vault: Vault, botId: ConversationId, username: string, botAccess = "auto") =>
+  const login = (
+    vault: Vault,
+    botId: ConversationId,
+    username: string,
+    botAccess = "auto",
+    name = "Reddit",
+  ) =>
     vault.saveBotSecret({
-      name: "Reddit",
+      name,
       category: "site-login",
       value: PASSWORD,
       policy: {
@@ -533,12 +539,16 @@ describe("several accounts for one site (MIPI-111)", () => {
       },
     });
 
-  it("lists each site login's username, never its password or form settings", () =>
+  it("lists each site login by its name, never its username, password or form settings (MIPI-116)", () =>
     withAgent("accounts-list", async ({ bot, save, turn, vault }) => {
       const reader = await bot("Reader");
       const token = await save(reader);
-      const alice = await login(vault, reader, "alice");
-      const bob = await login(vault, reader, "bob@example.com");
+      const alice = await login(vault, reader, "alice", "auto", "Reddit (personal)");
+      // Two logins for one site can't share a name: it's what tells them apart.
+      expect(
+        await login(vault, reader, "bob@example.com", "auto", " reddit (PERSONAL) "),
+      ).toMatchObject({ ok: false, reason: expect.stringMatching(/already named/) });
+      const bob = await login(vault, reader, "bob@example.com", "auto", "Reddit (work)");
       if (!alice.ok || !bob.ok) throw new Error("not saved");
       const done = await turn(reader, "web", [call("vault_list")]);
       const [listed] = await done();
@@ -548,23 +558,11 @@ describe("several accounts for one site (MIPI-111)", () => {
       expect(entries).toEqual(
         expect.arrayContaining([
           { id: token, name: "Example token", category: "token", hosts: [host] },
-          {
-            id: alice.id,
-            name: "Reddit",
-            category: "site-login",
-            hosts: [host],
-            username: "alice",
-          },
-          {
-            id: bob.id,
-            name: "Reddit",
-            category: "site-login",
-            hosts: [host],
-            username: "bob@example.com",
-          },
+          { id: alice.id, name: "Reddit (personal)", category: "site-login", hosts: [host] },
+          { id: bob.id, name: "Reddit (work)", category: "site-login", hosts: [host] },
         ]),
       );
-      for (const hidden of [PASSWORD, secret, "passwordField", "/login", "mipi"]) {
+      for (const hidden of [PASSWORD, secret, "passwordField", "/login", "mipi", "alice", "bob@"]) {
         expect(listed!.text).not.toContain(hidden);
       }
     }));

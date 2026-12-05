@@ -717,6 +717,8 @@ export class Vault implements AgentVault {
     if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
     const refusedFit = this.#providerFitRefusal(provider, checked.policy);
     if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
+    const clash = this.#loginNameClash(undefined, input.name, checked.policy);
+    if (clash !== undefined) return { ok: false, kind: "invalid", reason: clash };
     const id = newSecretId();
     const encrypted = await this.#encryptValue(id, "bot", provider, input.value);
     if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
@@ -751,6 +753,27 @@ export class Vault implements AgentVault {
       new TextEncoder().encode(value),
     );
     return { ciphertext, iv, version };
+  }
+
+  /**
+   * Why a login can't take `name` (MIPI-116): another login for the same site already has it. Bots see a login's name,
+   * never its username, so the name is what tells two accounts on one site apart, for the assistant and for the owner
+   * it asks. Names compare without case or surrounding spaces.
+   */
+  #loginNameClash(id: string | undefined, name: string, policy: SecretPolicy): string | undefined {
+    if (policy.login === undefined) return undefined;
+    const site = policy.hosts[0];
+    const wanted = name.trim().toLowerCase();
+    const taken = this.listBotSecrets().some(
+      (other) =>
+        other.id !== id &&
+        other.policy.login !== undefined &&
+        other.policy.hosts[0] === site &&
+        other.name.trim().toLowerCase() === wanted,
+    );
+    return taken
+      ? `another login for ${site} is already named "${name.trim()}": give this one a name that tells the accounts apart, such as "${name.trim()} (work)"`
+      : undefined;
   }
 
   /** Why a value can't be stored for `provider`: MiPi's own is checked as a value, a provider's as a reference. */
@@ -853,6 +876,15 @@ export class Vault implements AgentVault {
       login = stored.info.policy.login !== undefined;
       finalPolicy = stored.info.policy;
     }
+    // Only when the name or the site changes: an older duplicate stays editable until the owner renames it.
+    const storedPolicy = botInfo(row);
+    if (
+      (patch.name !== undefined && patch.name.trim() !== row.name) ||
+      (storedPolicy.kind === "ok" && storedPolicy.info.policy.hosts[0] !== finalPolicy.hosts[0])
+    ) {
+      const clash = this.#loginNameClash(id, patch.name ?? row.name ?? "", finalPolicy);
+      if (clash !== undefined) return { ok: false, kind: "invalid", reason: clash };
+    }
     let encrypted:
       | { provider: string; ciphertext: ArrayBuffer; iv: Uint8Array; version: number }
       | undefined;
@@ -936,6 +968,10 @@ export class Vault implements AgentVault {
     const refusedFit = this.#providerFitRefusal(row.provider, checked.policy);
     if (refusedFit !== undefined) return { ok: false, reason: refusedFit };
     const before = botInfo(row);
+    if (before.kind === "ok" && before.info.policy.hosts[0] !== checked.policy.hosts[0]) {
+      const clash = this.#loginNameClash(id, row.name ?? "", checked.policy);
+      if (clash !== undefined) return { ok: false, reason: clash };
+    }
     const next = keptApprovals(
       before.kind === "ok" ? before.info.policy : undefined,
       checked.policy,

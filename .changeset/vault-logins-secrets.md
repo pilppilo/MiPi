@@ -17,6 +17,8 @@ MIPI-116: Vault rebuild 1. Settings → Vault is now two plain lists, Logins and
 **Changed**
 
 - Values are write-only: you change one with **Replace**, never see it.
+- Bots no longer see a login's username (often an email address) in `vault_list`: a login's name tells accounts on one site apart, and two logins for one site must have different names. The approval card, which only you see, still shows the username.
+- Disconnecting a Bitwarden source says that backups still hold the connection and that rotating the API key revokes it.
 - A login can't become a secret and a secret can't become a login, in the UI or in core. Add a new item instead.
 - Every optional vault source is off by default. A lane whose secrets already use Bitwarden Secrets Manager turns it on once by itself (`vault_stores_seeded`), so they keep working.
 - The Vault space keeps only Personal items; logins and secrets moved to Settings → Vault.

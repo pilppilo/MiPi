@@ -24,7 +24,7 @@ export const accessLabel: Record<BotAccess, string> = {
 /** What each mode does, in one line under the choice. */
 export const accessHelp: Record<BotAccess, string> = {
   "first-use":
-    "MiPi asks the first time on each site. After you approve, reads there go without asking. Changes, and anything after untrusted content, still ask.",
+    "MiPi asks the first time on each site. Once you approve a read you started, later reads there go without asking. Changes, reminders, relayed messages and anything after untrusted content still ask.",
   approve: "MiPi asks you before every use.",
   auto: "Reads on the listed sites go without asking, unless the bot read untrusted content first. Changes still ask.",
   none: "No bot can use it until you allow one.",

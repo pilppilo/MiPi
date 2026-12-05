@@ -43,8 +43,9 @@ locked Vault recovery. Saving or replacing a key requires an open Vault.
 ## Add a login
 
 Choose **Add login** and enter the site (one host name, such as `forum.example.com`, or paste its address), the
-username and the password. That's all most sites need. **Name** is optional: when you have several accounts on one
-site, name each (such as "Reddit (alice)") so the assistant can ask which one to use and the approval card names it.
+username and the password. That's all most sites need. **Name** is optional and defaults to the site. It is what bots
+see, never the username. Two logins for one site must have different names (such as "Reddit (personal)" and "Reddit
+(work)"), so the assistant can ask which one to use. Avoid putting an email address in a name.
 
 A login's password can be any length the site allows (MIPI-109). A password shorter than 8 characters is easier to
 guess, and the form warns you about it. MiPi hides a short password in responses only where it stands alone, not where
@@ -138,6 +139,10 @@ Each time MiPi signs in, it reads the item's username and password from Bitwarde
 Bitwarden and the next sign-in uses the new one. If Bitwarden can't answer, or the item isn't a login, is in the trash
 or has no username or password, the sign-in refuses with that reason.
 
+**Disconnect** deletes MiPi's stored connection and clears it from memory, but it doesn't revoke it: the backups taken
+before each deploy still hold it, encrypted under the lane key. To revoke MiPi's access, rotate the MiPi account's API
+key in Bitwarden too ([details](deployment.md#bitwarden-password-manager-logins-optional)).
+
 MiPi signs in only to a site the item is for: one of the item's **Website** entries must be the login's site, or a
 parent of it (an item for `reddit.com` also covers `www.reddit.com` and `old.reddit.com`, unless its match detection
 is set to **Host**, **Exact** or **Starts with**, which count that host alone). An item for a sibling subdomain alone
@@ -150,14 +155,14 @@ since MiPi can't answer that prompt. **Bitwarden logins** holds logins only, so 
 
 ## How the assistant uses them
 
-The assistant can list the names and sites of the items granted to its bot. For a login it also sees the username,
-never the password, so it can tell several accounts on one site apart. A secret with no listed sites shows as "any",
+The assistant can list the names and sites of the items granted to its bot. It never sees a login's username or
+password: the login's name tells several accounts on one site apart (MIPI-116). A secret with no listed sites shows as "any",
 since you approve each new site.
 
 If more than one login could be for the site, and you didn't say which account, the assistant asks you which one to
-use before it signs in. For example, with two Reddit logins, "Sign in to Reddit" gets a question naming both accounts.
-Name the account in your message to skip the question. The username isn't treated as a secret: MiPi doesn't hide it
-in page text, where a handle or an email address is ordinary content.
+use before it signs in. For example, with two Reddit logins, "Sign in to Reddit" gets a question naming both logins.
+Name the login in your message to skip the question. The username isn't treated as a secret in pages: MiPi doesn't hide
+it in page text, where a handle or an email address is ordinary content.
 
 Open MiPi on the web to answer an approval request. The card shows the item's name, the HTTP method and the
 destination site and path. For a login, the card also shows the account's username, for example **Use Reddit (alice)

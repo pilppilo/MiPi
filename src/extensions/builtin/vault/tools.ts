@@ -36,7 +36,7 @@ const requestParameters = {
  * ask is plain text, so it works the same through every door.
  */
 export const ACCOUNT_CHOICE =
-  "If more than one site login could be for the site you need (count variants of one site together, such as reddit.com, www.reddit.com and old.reddit.com) and the owner didn't name the account, ask the owner which account to use, listing each login's name and username, before calling secret_get or secret_request. Never pick one silently.";
+  "If more than one site login could be for the site you need (count variants of one site together, such as reddit.com, www.reddit.com and old.reddit.com) and the owner didn't name the account, ask the owner which account to use, listing each login's name, before calling secret_get or secret_request. Never pick one silently.";
 
 function toolText(text: string, isError = false): ToolExecutionResult {
   return { output: [{ type: "text", text }], ...(isError ? { isError } : {}) };
@@ -45,7 +45,7 @@ function toolText(text: string, isError = false): ToolExecutionResult {
 export const vaultListTool: ToolRegistration = {
   name: "vault_list",
   description:
-    "List the vault secrets available to this bot, including their IDs, names and allowed hosts. A secret in category site-login is a website login: MiPi signs in to that site for you. A site login also shows its username, which is not a secret; the password never leaves the vault. " +
+    "List the vault secrets available to this bot, including their IDs, names and allowed hosts. A secret in category site-login is a website login: MiPi signs in to that site for you. Its name tells accounts on one site apart; the username and password never leave the vault. " +
     ACCOUNT_CHOICE,
   parameters: obj({}),
   replay: "safe",
@@ -66,9 +66,8 @@ export const vaultListTool: ToolRegistration = {
               // No listed hosts (MIPI-116): any site, the owner asked before the first use on each.
               hosts:
                 policy.hosts.length === 0 ? "any (the owner approves each new site)" : policy.hosts,
-              // Display metadata only (MIPI-111): never the password, a provider reference or the form settings.
-              // A login provider's site login may have no stored username, only its name (MIPI-112): no live lookup here.
-              ...(policy.login?.username === undefined ? {} : { username: policy.login.username }),
+              // Display metadata only: never the username (often an email address, MIPI-116), the password, a provider
+              // reference or the form settings. Two logins for one site always have different names.
             },
           ]
         : [],

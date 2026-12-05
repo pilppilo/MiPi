@@ -208,9 +208,11 @@ async function seeded(
       : { diag: { emit: (event) => void options.diag!.push(event) } }),
   });
   await vault.open({ current: KEY, previous: undefined });
+  // Logins for one site need distinct names (MIPI-116): a later login in the same database gets a number.
+  const earlier = vault.listBotSecrets().length;
   const saved = await vault.saveBotSecret({
     category: "site-login",
-    name: "Forum",
+    name: earlier === 0 ? "Forum" : `Forum ${earlier + 1}`,
     policy: { ...POLICY, ...overrides },
     value: PASSWORD,
   });
@@ -519,7 +521,7 @@ describe("fetchWithSecret with a site login", () => {
       expect(await bounced.vault.fetchWithSecret(get(bounced.id), caller())).toEqual({
         kind: "refused",
         reason:
-          "couldn't sign in to Forum: the site sent the form back to the login page: the username or password may be wrong.",
+          "couldn't sign in to Forum 3: the site sent the form back to the login page: the username or password may be wrong.",
       });
     });
   });
@@ -691,14 +693,14 @@ describe("fetchWithSecret with a site login", () => {
       const refused = await captcha.vault.fetchWithSecret(get(captcha.id), caller());
       expect(refused).toMatchObject({ kind: "refused" });
       expect(refused.kind === "refused" && refused.reason).toMatch(
-        /^couldn't sign in to Forum: the site asks for a CAPTCHA; this site needs the browser route \(Vault 9\)$/,
+        /^couldn't sign in to Forum 2: the site asks for a CAPTCHA; this site needs the browser route \(Vault 9\)$/,
       );
 
       const noToken = await seeded(sql, forum({ page: "<form></form>" }));
       expect(await noToken.vault.fetchWithSecret(get(noToken.id), caller())).toEqual({
         kind: "refused",
         reason:
-          'couldn\'t sign in to Forum: the login page has no "csrf_token" input for the CSRF token',
+          'couldn\'t sign in to Forum 3: the login page has no "csrf_token" input for the CSRF token',
       });
     });
   });
@@ -968,6 +970,49 @@ describe("a short site-login password (MIPI-109)", () => {
         kind: "invalid",
         reason: "the value is shorter than 8 characters",
       });
+    });
+  });
+});
+
+describe("two logins for one site (MIPI-116)", () => {
+  it("need different names, checked when a name or a site changes, and an older duplicate stays editable", async () => {
+    await withSql("login-names", async (sql) => {
+      const { vault, id: first } = await seeded(sql, forum());
+      const second = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Forum (work)",
+        policy: POLICY,
+        value: PASSWORD,
+      });
+      if (!second.ok) throw new Error(second.reason);
+      const clash = expect.stringMatching(/^another login for .* is already named "forum"/);
+      expect(await vault.updateBotSecret(second.id, { name: "forum" })).toMatchObject({
+        ok: false,
+        reason: clash,
+      });
+      // A login for another site may share the name.
+      const other = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Forum",
+        policy: {
+          ...POLICY,
+          hosts: ["other.example.com"],
+          login: {
+            ...LOGIN,
+            page: "https://other.example.com/login",
+            action: "https://other.example.com/login",
+          },
+        },
+        value: PASSWORD,
+      });
+      expect(other).toMatchObject({ ok: true });
+      // A duplicate written before this rule: edits that keep its name and site still save.
+      sql.exec("UPDATE app_vault_items SET name = 'Forum' WHERE id = ?", second.id);
+      expect(await vault.updateBotSecret(second.id, { hint: "old duplicate" })).toMatchObject({
+        ok: true,
+      });
+      expect(vault.updatePolicy(second.id, { ...POLICY, botAccess: "none" })).toEqual({ ok: true });
+      expect(vault.botSecret(first)?.name).toBe("Forum");
     });
   });
 });
