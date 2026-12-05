@@ -156,7 +156,7 @@ function fakeBitwarden(
 ) {
   const identity = "https://identity.bitwarden.com";
   const api = "https://api.bitwarden.com";
-  const calls = { prelogin: 0, login: 0, profile: 0, item: 0, other: [] as string[] };
+  const calls = { prelogin: 0, login: 0, profile: 0, item: 0, list: 0, other: [] as string[] };
   const logins: URLSearchParams[] = [];
   const bearers: string[] = [];
   const orgItem = options.orgItem ?? (() => ({ username: "alice", password: "alice-pw-123456" }));
@@ -199,6 +199,51 @@ function fakeBitwarden(
                 // Another organization in a key format MiPi can't open: only read if an item needs it.
                 { id: "c0000000-0000-4000-8000-000000000003", key: "7.cose-key-bytes" },
               ],
+      });
+    }
+    if (request.url === `${api}/ciphers`) {
+      calls.list += 1;
+      if (!authorized) return new Response("", { status: 401 });
+      const account = orgItem();
+      return Response.json({
+        object: "list",
+        data: [
+          {
+            id: ORG_ITEM,
+            type: 1,
+            organizationId: ORG_ID,
+            key: await encString(ITEM_KEY, ORG_KEY),
+            name: await encString(text("Reddit"), ITEM_KEY),
+            deletedDate: null,
+            login: {
+              username: await encString(text(account.username), ITEM_KEY),
+              password: await encString(text(account.password), ITEM_KEY),
+              uris: [
+                {
+                  uri: await encString(text("https://www.reddit.com/login"), ITEM_KEY),
+                  match: null,
+                },
+              ],
+            },
+          },
+          {
+            id: OWN_ITEM,
+            type: 1,
+            organizationId: null,
+            name: await encString(text("Forum"), USER_KEY),
+            login: { username: await encString(text("bob@example.com"), USER_KEY) },
+          },
+          { id: NOTE_ITEM, type: 2, organizationId: null, name: "2.a|b|c" },
+          { id: TRASHED_ITEM, type: 1, deletedDate: "2026-12-01T00:00:00Z", login: {} },
+          // An item MiPi can't open (an organization it isn't in) is left out, not fatal.
+          {
+            id: "99999999-2222-4333-8444-555555555555",
+            type: 1,
+            organizationId: "d0000000-0000-4000-8000-000000000004",
+            name: "2.a|b|c",
+            login: {},
+          },
+        ],
       });
     }
     if (request.url.startsWith(`${api}/ciphers/`)) {
@@ -343,7 +388,7 @@ describe("the Bitwarden Password Manager client", () => {
         { host: "exact.example.net", subdomains: false },
       ],
     });
-    expect(bw.calls).toEqual({ prelogin: 0, login: 1, profile: 1, item: 3, other: [] });
+    expect(bw.calls).toEqual({ prelogin: 0, login: 1, profile: 1, item: 3, list: 0, other: [] });
     const form = Object.fromEntries(bw.logins[0]!);
     expect(form).toMatchObject({
       grant_type: "client_credentials",
@@ -358,6 +403,21 @@ describe("the Bitwarden Password Manager client", () => {
     );
     // The user key itself is never sent.
     expect(JSON.stringify(form)).not.toContain(toBase64(USER_KEY));
+  });
+
+  it("zeroes its user key when disposed, and fails a later call rather than use it (MIPI-114 review)", async () => {
+    const parsed = parseLoginToken(token());
+    if (parsed.kind !== "ok") throw new Error(parsed.reason);
+    const bitwarden = new BitwardenLoginClient({
+      token: parsed.token,
+      identityUrl: "https://identity.bitwarden.com",
+      apiUrl: "https://api.bitwarden.com",
+    });
+    const bw = fakeBitwarden();
+    await bitwarden.resolveLogin(OWN_ITEM, bw.fetcher);
+    bitwarden.dispose();
+    expect(parsed.token.userKey.every((byte) => byte === 0)).toBe(true);
+    await expect(bitwarden.resolveLogin(OWN_ITEM, bw.fetcher)).rejects.toThrow();
   });
 
   it("keeps the same device identifier across logins", async () => {
@@ -375,7 +435,7 @@ describe("the Bitwarden Password Manager client", () => {
     await expect(client().resolveLogin("../accounts/profile", bw.fetcher)).rejects.toThrow(
       "the reference isn't a Bitwarden item UUID",
     );
-    expect(bw.calls).toEqual({ prelogin: 0, login: 0, profile: 0, item: 0, other: [] });
+    expect(bw.calls).toEqual({ prelogin: 0, login: 0, profile: 0, item: 0, list: 0, other: [] });
   });
 
   it("logs in once more on a 401, and refuses a second one", async () => {
@@ -902,6 +962,9 @@ describe("a login provider's item must be for the site", () => {
     expect(loginSiteMatches("example.com", [sub("com")])).toBe(false);
     expect(loginSiteMatches("example.com", [sub("www.com")])).toBe(false);
     expect(loginSiteMatches("example.com", [])).toBe(false);
+    // Siblings don't match without a public suffix list (MIPI-114 review): old.reddit.com isn't for www.reddit.com.
+    expect(loginSiteMatches("www.reddit.com", [sub("old.reddit.com")])).toBe(false);
+    expect(loginSiteMatches("www.example.co.uk", [sub("old.example.co.uk")])).toBe(false);
   });
 
   it("refuses to sign in when the item isn't for the site, and never sends the password", async () => {
@@ -966,6 +1029,7 @@ describe("Bitwarden logins in the vault", () => {
           : bw.fetcher(request.url, request),
     });
     await vault.open({ current: KEY, previous: undefined });
+    expect(vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, true)).toMatchObject({ ok: true });
     return { vault, bw, site };
   }
 
@@ -1061,6 +1125,7 @@ describe("Bitwarden logins in the vault", () => {
             : bw.fetcher(request.url, request),
       });
       await vault.open({ current: KEY, previous: undefined });
+      vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, true);
       expect(await connect(vault)).toMatchObject({ ok: true });
       const saved = await vault.saveBotSecret({
         category: "site-login",
@@ -1117,6 +1182,78 @@ describe("Bitwarden logins in the vault", () => {
         },
       );
       expect(key.every((byte) => byte === 0)).toBe(true);
+    });
+  });
+
+  it("stays off until turned on in Settings, and refuses its rows while off", async () => {
+    await withSql("bitwarden-login-switch", async (sql) => {
+      const { vault, bw } = await bitwardenVault(sql, () => ({
+        username: "alice",
+        password: "alice-pw-123456",
+      }));
+      expect(await connect(vault)).toMatchObject({ ok: true });
+      const saved = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Reddit",
+        policy: {
+          ...POLICY,
+          hosts: ["www.reddit.com"],
+          login: { ...LOGIN, action: "https://www.reddit.com/login" },
+        },
+        value: ORG_ITEM,
+        provider: BITWARDEN_LOGIN_PROVIDER,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      expect(vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, false)).toMatchObject({ ok: true });
+      const info = () =>
+        vault.installedProviders().find(({ id }) => id === BITWARDEN_LOGIN_PROVIDER)?.setup;
+      // Off keeps the stored connection, so turning it back on needs no new Connect.
+      expect(info()).toMatchObject({ enabled: false, connected: true, choices: true });
+      const refused = await vault.fetchWithSecret(
+        { ...get(saved.id), url: "https://www.reddit.com/me" },
+        caller(),
+      );
+      expect(refused).toMatchObject({ kind: "refused" });
+      expect(JSON.stringify(refused)).toMatch(/turned off: the owner can turn it on in Settings/);
+      expect(await vault.beginProviderSetup(BITWARDEN_LOGIN_PROVIDER, FIELDS)).toMatchObject({
+        ok: false,
+        reason: "Turn Bitwarden logins on in Settings → Vault first",
+      });
+      expect(await vault.providerChoices(BITWARDEN_LOGIN_PROVIDER)).toMatchObject({ ok: false });
+      const logins = bw.calls.login;
+      expect(vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, true)).toMatchObject({ ok: true });
+      expect(info()).toMatchObject({ enabled: true, connected: true });
+      // Turning it off dropped the login held in memory: the next use logs in again.
+      await vault.providerChoices(BITWARDEN_LOGIN_PROVIDER);
+      expect(bw.calls.login).toBe(logins + 1);
+      expect(vault.setProviderEnabled("mipi", true)).toMatchObject({ ok: false, kind: "missing" });
+    });
+  });
+
+  it("lists the account's logins by name and username to pick from, never a password", async () => {
+    await withSql("bitwarden-login-choices", async (sql) => {
+      const { vault, bw } = await bitwardenVault(sql, () => ({
+        username: "alice",
+        password: "alice-pw-123456",
+      }));
+      expect(await vault.providerChoices(BITWARDEN_LOGIN_PROVIDER)).toMatchObject({
+        ok: false,
+        reason: "Connect Bitwarden logins in Vault first",
+      });
+      expect(await connect(vault)).toMatchObject({ ok: true });
+      const listed = await vault.providerChoices(BITWARDEN_LOGIN_PROVIDER);
+      expect(listed).toEqual({
+        ok: true,
+        data: {
+          choices: [
+            { reference: OWN_ITEM, label: "Forum", detail: "bob@example.com" },
+            { reference: ORG_ITEM, label: "Reddit", detail: "alice", site: "www.reddit.com" },
+          ],
+        },
+      });
+      expect(JSON.stringify(listed)).not.toContain("alice-pw-123456");
+      expect(bw.calls.list).toBe(1);
+      expect(await vault.providerChoices("mipi")).toMatchObject({ ok: false, kind: "missing" });
     });
   });
 });

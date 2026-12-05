@@ -5,16 +5,18 @@ import type { DiagState } from "./session/diag-buffer.ts";
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
+import { SettingsVaultSection } from "./SettingsVaultSection.tsx";
 
 /**
  * Settings (COD-201): a wide panel over the conversation and activity columns, with a section list: Archived, Models &
- * Providers (COD-273) and Diagnostics (COD-236). Later sections (Telegram and relay, usage) slot in beside them.
+ * Providers (COD-273), Vault (MIPI-114) and Diagnostics (COD-236). Later sections (Telegram and relay, usage) slot in beside them.
  */
-export type SettingsSection = "archived" | "models" | "diagnostics";
+export type SettingsSection = "archived" | "models" | "vault" | "diagnostics";
 
 const SECTIONS: readonly { readonly id: SettingsSection; readonly label: string }[] = [
   { id: "archived", label: "Archived" },
   { id: "models", label: "Models & Providers" },
+  { id: "vault", label: "Vault" },
   { id: "diagnostics", label: "Diagnostics" },
 ];
 
@@ -44,6 +46,7 @@ export function SettingsPanel({
   closeButtonRef,
   diagnostics,
   models,
+  vault = false,
   initialSection = "archived",
 }: {
   readonly conversations: readonly ConversationSummary[];
@@ -57,13 +60,16 @@ export function SettingsPanel({
   readonly diagnostics?: DiagnosticsProps;
   /** Without it, Settings has no Models & Providers section. */
   readonly models?: ModelsProps;
+  /** Whether the agent has a vault: then Settings has a Vault section (MIPI-114). */
+  readonly vault?: boolean;
   readonly initialSection?: SettingsSection;
 }) {
   const [chosen, setSection] = useState<SettingsSection>(initialSection);
   const sections = SECTIONS.filter(
     ({ id }) =>
       (id !== "diagnostics" || diagnostics !== undefined) &&
-      (id !== "models" || models !== undefined),
+      (id !== "models" || models !== undefined) &&
+      (id !== "vault" || vault),
   );
   // A section that went away while shown (an agent without diagnostics, COD-246) falls back to the first one.
   const section = sections.some(({ id }) => id === chosen) ? chosen : sections[0]!.id;
@@ -115,6 +121,7 @@ export function SettingsPanel({
               {...(models.readLock === undefined ? {} : { readLock: models.readLock })}
             />
           ) : null}
+          {section === "vault" && vault ? <SettingsVaultSection disabled={disabled} /> : null}
           {/* Mounted only while shown: leaving it (Archived, Close) unsubscribes the live tail. */}
           {section === "diagnostics" && diagnostics !== undefined ? (
             <DiagnosticsSection

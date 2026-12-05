@@ -22,7 +22,9 @@ export type MetaKey =
   | "maintenance"
   /** When the running export or restore began (ms since the epoch). */
   | "maintenance_started_at"
-  | "restoring";
+  | "restoring"
+  /** The vault providers the owner turned on in Settings (MIPI-114): a JSON array of provider ids. */
+  | "vault_stores_enabled";
 
 export type Meta = Partial<Record<MetaKey, string>>;
 

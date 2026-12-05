@@ -1413,6 +1413,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                   }
                 : undefined
             }
+            vault={hasVault}
           />
         ) : null}
       </div>

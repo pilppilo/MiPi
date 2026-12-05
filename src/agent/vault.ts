@@ -41,9 +41,11 @@ import {
   type SecretAuditQuery,
   type VaultItem,
   type PassphraseKdf,
+  type VaultChoice,
   type VaultProviderInfo,
   type VaultResult,
 } from "../lib/vault.ts";
+import { readMeta, writeMeta } from "./maintenance.ts";
 export type { AuditDecision, AuditRow, BotSecretInfo, NewBotSecret } from "../lib/vault.ts";
 import { type ConversationId, type RegistrySnapshot, type Tx } from "./pi/durable.ts";
 import {
@@ -105,6 +107,9 @@ import { MIPI_VERSION } from "../version.ts";
  * provider's key. The `store:` prefix can't be a model provider's id (`PROVIDER_ID` has no colon).
  */
 export const storeKeyId = (provider: string): string => `store:${provider}`;
+
+/** At most this many entries are offered to pick from (MIPI-114). */
+const MAX_CHOICES = 500;
 
 export const VAULT_ITEMS_TABLE = "app_vault_items";
 export const VAULT_KEYS_TABLE = "app_vault_keys";
@@ -783,7 +788,10 @@ export class Vault implements AgentVault {
           : {
               setup: {
                 fields: setup.fields,
+                ...(setup.help === undefined ? {} : { help: setup.help }),
+                enabled: this.#enabledStores().has(provider),
                 connected: this.#row(`provider:${storeKeyId(provider)}`)?.tier === "provider",
+                choices: setup.choices !== undefined,
               },
             }),
       })),
@@ -816,9 +824,21 @@ export class Vault implements AgentVault {
       const kindChange =
         patch.value === undefined ? loginKindChange(row, checked.policy) : undefined;
       if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
-      policy = JSON.stringify(checked.policy);
-      login = checked.policy.login !== undefined;
-      finalPolicy = checked.policy;
+      // Crossing between a header secret and a site login changes what "Allow eligible reads" lets a bot do (an API
+      // read, or a form sign-in with a session): "auto" carried over from the old kind becomes "approve", so the new
+      // kind is asked about until the owner allows it again in a later edit. "none" stays "none".
+      const before = botInfo(row);
+      const crossed =
+        before.kind === "ok" &&
+        (before.info.policy.login !== undefined) !== (checked.policy.login !== undefined);
+      const carriedAuto =
+        crossed && before.info.policy.botAccess === "auto" && checked.policy.botAccess === "auto";
+      const next: SecretPolicy = carriedAuto
+        ? { ...checked.policy, botAccess: "approve" }
+        : checked.policy;
+      policy = JSON.stringify(next);
+      login = next.login !== undefined;
+      finalPolicy = next;
     } else {
       const stored = botInfo(row);
       if (stored.kind === "bad") {
@@ -1464,6 +1484,9 @@ export class Vault implements AgentVault {
     | ({ readonly kind: "login" } & ProviderLogin)
   > {
     // A provider connected in the web Vault gets its stored credential (MIPI-112); undefined until it is connected.
+    if (provider.setup !== undefined && !this.#enabledStores().has(provider.provider)) {
+      throw new VaultProviderError(`it's turned off: the owner can turn it on in Settings → Vault`);
+    }
     const credential =
       provider.setup === undefined
         ? undefined
@@ -1525,6 +1548,13 @@ export class Vault implements AgentVault {
     if (provider === undefined || setup === undefined) {
       return { ok: false, kind: "missing", reason: "No such provider to connect" };
     }
+    if (!this.#enabledStores().has(id)) {
+      return {
+        ok: false,
+        kind: "invalid",
+        reason: `Turn ${provider.label} on in Settings → Vault first`,
+      };
+    }
     const wanted = setup.fields.filter(({ local }) => !local).map(({ name }) => name);
     const given = Object.keys(fields);
     if (given.length !== wanted.length || wanted.some((name) => !given.includes(name))) {
@@ -1538,6 +1568,88 @@ export class Vault implements AgentVault {
       }
     }
     return { ok: true, provider, setup };
+  }
+
+  /** The providers with a setup the owner turned on in Settings (MIPI-114), read back from `app_meta`. */
+  #enabledStores(): ReadonlySet<string> {
+    const stored = readMeta(this.#sql).vault_stores_enabled;
+    if (stored === undefined) return new Set();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stored);
+    } catch {
+      return new Set();
+    }
+    // Stored data read back: only strings count.
+    return new Set(
+      Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [],
+    );
+  }
+
+  /**
+   * Turns a provider with a setup on or off (MIPI-114). Off, it isn't offered, can't be connected, and its rows refuse;
+   * a stored credential is kept, so turning it back on needs no new Connect. Works while locked.
+   */
+  setProviderEnabled(id: string, enabled: boolean): VaultResult<null> {
+    const provider = this.#providers.get(id);
+    if (provider?.setup === undefined) {
+      return { ok: false, kind: "missing", reason: "No such provider to turn on" };
+    }
+    const next = new Set(this.#enabledStores());
+    if (enabled) next.add(id);
+    else {
+      next.delete(id);
+      // Off means MiPi holds no login for it in memory either.
+      provider.setup.forget?.();
+    }
+    writeMeta(this.#sql, { vault_stores_enabled: JSON.stringify([...next].sort()) });
+    this.#diag.emit({
+      level: "info",
+      source: "vault",
+      kind: enabled ? "vault.provider_enabled" : "vault.provider_disabled",
+      outcome: "ok",
+      summary: `${provider.label} was turned ${enabled ? "on" : "off"}`,
+      detail: { provider: id },
+    });
+    return { ok: true, data: null };
+  }
+
+  /**
+   * The entries a connected provider offers to pick from (MIPI-114): names and usernames, never a password. Network
+   * only, no storage writes, so the Durable Object runs it outside its exclusive section.
+   */
+  async providerChoices(
+    id: string,
+  ): Promise<VaultResult<{ readonly choices: readonly VaultChoice[] }>> {
+    if (this.#lock.state !== "open")
+      return { ok: false, kind: "locked", reason: this.#lockReason() };
+    const provider = this.#providers.get(id);
+    const list = provider?.setup?.choices;
+    if (provider === undefined || list === undefined) {
+      return { ok: false, kind: "missing", reason: "This provider has nothing to pick from" };
+    }
+    if (!this.#enabledStores().has(id)) {
+      return {
+        ok: false,
+        kind: "invalid",
+        reason: `Turn ${provider.label} on in Settings → Vault first`,
+      };
+    }
+    const credential = await this.providerKey(storeKeyId(id));
+    if (credential === undefined) {
+      return { ok: false, kind: "invalid", reason: `Connect ${provider.label} in Vault first` };
+    }
+    try {
+      const choices = await this.#withDeadline((fetcher) => list(fetcher, credential));
+      return { ok: true, data: { choices: choices.slice(0, MAX_CHOICES) } };
+    } catch (error) {
+      const said = error instanceof VaultProviderError ? error.message.trim() : "";
+      return {
+        ok: false,
+        kind: "invalid",
+        reason: `${provider.label} couldn't list its entries${said === "" ? "" : `: ${clipText(said, 200)}`}`,
+      };
+    }
   }
 
   /** A provider's own safe reason, or a generic one: never other error text, which could quote a field. */

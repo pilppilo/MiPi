@@ -97,6 +97,7 @@ import { checkStoredData } from "./guard.ts";
 import type {
   BotSecretPatch,
   PassphraseKdf,
+  VaultChoice,
   NewBotSecret,
   NewPersonalItem,
   PersonalItemWrite,
@@ -992,6 +993,20 @@ export class MipiAgent extends DurableObject<Env> {
     return this.#withVault((current) =>
       current.storeProviderCredential(id, connected.data.credential),
     );
+  }
+
+  /** Turns a vault provider with a setup on or off (MIPI-114, Settings → Vault). */
+  vaultSetProviderEnabled(id: string, enabled: boolean): Promise<VaultResult<null>> {
+    return this.#withVault(async (vault) => vault.setProviderEnabled(id, enabled));
+  }
+
+  /** The entries a connected vault provider offers to pick from (MIPI-114), read outside the exclusive section. */
+  async vaultProviderChoices(
+    id: string,
+  ): Promise<VaultResult<{ readonly choices: readonly VaultChoice[] }>> {
+    const vault = await this.#vaultForCallOut();
+    if (!vault.ok) return vault;
+    return vault.data.providerChoices(id);
   }
 
   /** Forgets a connected vault provider's credential. */

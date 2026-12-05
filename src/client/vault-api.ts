@@ -1,6 +1,7 @@
 import type {
   BotSecretPatch,
   PassphraseKdf,
+  VaultChoice,
   NewBotSecret,
   NewPersonalItem,
   PersonalItem,
@@ -54,6 +55,7 @@ async function request<T>(
       | ProviderKeyBody
       | ProviderDiscoverRequest
       | StoreSetupBody
+      | { readonly enabled: boolean }
       | Record<string, never>;
     signal?: AbortSignal | undefined;
   } = {},
@@ -162,4 +164,15 @@ export const storeSetupApi = {
   finish: (id: string, fields: Readonly<Record<string, string>>, key: string) =>
     request<void>(storeSetupPath(id), { method: "POST", body: { step: "finish", fields, key } }),
   disconnect: (id: string) => request<void>(storeSetupPath(id), { method: "DELETE" }),
+  /** Turns the provider on or off (MIPI-114, Settings → Vault). */
+  setEnabled: (id: string, enabled: boolean) =>
+    request<void>(`/api/vault/stores/${encodeURIComponent(id)}/enabled`, {
+      method: "PUT",
+      body: { enabled },
+    }),
+  /** What the connected provider offers to pick from in the Add secret form (MIPI-114). */
+  choices: (id: string, signal?: AbortSignal) =>
+    request<{ choices: VaultChoice[] }>(`/api/vault/stores/${encodeURIComponent(id)}/choices`, {
+      signal,
+    }),
 };

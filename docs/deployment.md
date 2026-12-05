@@ -86,8 +86,9 @@ off and nothing else changes.
 
 A site login can also take its username and password from a Bitwarden **Password Manager** login item (MIPI-112,
 [using it](vault.md#keep-a-site-login-in-bitwarden-password-manager)). MiPi stores only the item's UUID and reads the
-item fresh at each sign-in. You connect it in the web app, not in GitHub: no secret, no script, no redeploy. Until it is
-connected, nothing else changes.
+item fresh at each sign-in. It is optional and **off** until you turn it on in **Settings → Vault** (MIPI-114). You
+connect it in the web app, not in GitHub: no secret, no script, no redeploy. Until then, nothing else changes. You don't
+need it for site logins at all: MiPi's own vault keeps a username and password too.
 
 Password Manager has no machine accounts: a personal API key reads the **whole** account it belongs to. So MiPi uses a
 **dedicated Bitwarden account** that can see only one shared collection, never your own account.
@@ -104,7 +105,8 @@ Password Manager has no machine accounts: a personal API key reads the **whole**
    **Website** field (MiPi signs in only to a site the item names), and **Master password re-prompt** off.
 5. As the MiPi account: **Settings** → **Security** → **Keys** → **View API key**. Keep the `client_id` and
    `client_secret` at hand.
-6. In MiPi's web app: **Vault** → the **Bitwarden logins** card → **Connect**. Enter the MiPi account's email, master
+6. In MiPi's web app: **Settings** → **Vault** → tick **Bitwarden logins**.
+7. **Vault** → **Bot secrets** → the **Bitwarden logins** card → **Connect**. Enter the MiPi account's email, master
    password, `client_id` and `client_secret`, then **Connect**.
 
 Your browser turns the master password into the account's master key itself (PBKDF2, or Argon2id in a few seconds), so

@@ -34,6 +34,13 @@ export const SETUP_FIELDS = [
   { name: "clientSecret", label: "API key client_secret", secret: true, local: false },
 ] as const;
 
+/** What the Connect form says above its fields (MIPI-114). */
+export const SETUP_HELP = [
+  "Use a Bitwarden account made just for MiPi, shared only the collection of logins MiPi may use. Its API key can read everything in the account it belongs to.",
+  "Find client_id and client_secret by signing in to that account at vault.bitwarden.com, then Settings → Security → Keys → View API key.",
+  "Your master password is turned into a key in this browser and never leaves it.",
+] as const;
+
 const normalEmail = (email: string): string => email.trim().toLowerCase();
 
 const inRange = (value: unknown, min: number, max: number): value is number =>
