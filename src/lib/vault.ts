@@ -73,8 +73,11 @@ export type SiteLogin = {
    * The account name, not a secret: shown to the owner on approval cards and to the model in `vault_list`, so two
    * accounts on one site can be told apart (MIPI-111). It isn't scrubbed from responses, where a handle or email is
    * ordinary page text. The password and the session's cookies stay hidden.
+   *
+   * Required unless a login provider backs the site login (MIPI-112): then the provider's username signs in, and this,
+   * when set, is only a display label for cards and `vault_list` (no live lookup there).
    */
-  readonly username: string;
+  readonly username?: string;
   /** A page to load first, for its cookies and CSRF token. */
   readonly page?: string;
   /** Where the form is POSTed. */
@@ -189,9 +192,47 @@ export interface PersonalItem extends NewPersonalItem {
 
 export const MAX_SECRET_AUDIT_ROWS = 200;
 
+/**
+ * A field of a vault provider's Connect form (MIPI-112). A `local` field never leaves the browser: the browser derives a
+ * key from it (`PassphraseKdf`) and sends only that key. A `secret` field is masked and never shown back.
+ */
+export interface VaultSetupField {
+  readonly name: string;
+  readonly label: string;
+  readonly secret: boolean;
+  readonly local: boolean;
+}
+
+/**
+ * How the browser derives a 32-byte key from a provider's `local` field, as the provider's setup asks (MIPI-112). The
+ * salt is base64. Argon2id memory is in KiB.
+ */
+export type PassphraseKdf =
+  | { readonly kind: "pbkdf2-sha256"; readonly salt: string; readonly iterations: number }
+  | {
+      readonly kind: "argon2id";
+      readonly salt: string;
+      readonly iterations: number;
+      readonly memoryKiB: number;
+      readonly parallelism: number;
+    };
+
+/** A vault provider's setup as the web Vault shows it: the Connect form's fields and whether it is connected. */
+export interface VaultProviderSetupInfo {
+  readonly fields: readonly VaultSetupField[];
+  readonly connected: boolean;
+}
+
 export interface VaultProviderInfo {
   readonly id: string;
   readonly label: string;
+  /**
+   * What it resolves: `secret`, one string (MiPi's own, Bitwarden Secrets Manager); `login`, a site login's username and
+   * password together (MIPI-112), so it backs site logins only and their username is optional.
+   */
+  readonly kind: "secret" | "login";
+  /** Present for a provider the owner connects in the web Vault; its credential lives in MiPi's vault. */
+  readonly setup?: VaultProviderSetupInfo;
 }
 
 export interface VaultList {

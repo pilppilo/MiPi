@@ -96,6 +96,7 @@ import { ownerTimeZone, stampInput } from "./stamp.ts";
 import { checkStoredData } from "./guard.ts";
 import type {
   BotSecretPatch,
+  PassphraseKdf,
   NewBotSecret,
   NewPersonalItem,
   PersonalItemWrite,
@@ -947,6 +948,55 @@ export class MipiAgent extends DurableObject<Env> {
         ? { state: "connected", checkedAt: Date.now() }
         : { state: "error", reason: failure, checkedAt: Date.now() },
     );
+  }
+
+  /**
+   * The vault outside the exclusive section, for work that only calls out (MIPI-112 review), as `vaultTestProvider`
+   * and `vaultDiscoverProviders` do: a provider's HTTP calls never hold the object's input gate.
+   */
+  async #vaultForCallOut(): Promise<VaultResult<Vault>> {
+    await this.#reopenIfStaleExport();
+    const vault = this.#composition?.vault;
+    if (this.#state.kind !== "open" || !(vault instanceof Vault)) {
+      return { ok: false, kind: "unavailable", reason: "The agent's vault is unavailable" };
+    }
+    return { ok: true, data: vault };
+  }
+
+  /** Step one of connecting a vault provider from the web Vault (MIPI-112): how to derive the key in the browser. */
+  async vaultBeginProviderSetup(
+    id: string,
+    fields: Readonly<Record<string, string>>,
+  ): Promise<VaultResult<{ readonly kdf: PassphraseKdf }>> {
+    const vault = await this.#vaultForCallOut();
+    if (!vault.ok) return vault;
+    return vault.data.beginProviderSetup(id, fields);
+  }
+
+  /**
+   * Step two: the browser's derived key (32 bytes) and the fields. The provider checks them outside the exclusive
+   * section; only storing the credential, encrypted, takes it.
+   */
+  async vaultFinishProviderSetup(
+    id: string,
+    fields: Readonly<Record<string, string>>,
+    derivedKey: Uint8Array<ArrayBuffer>,
+  ): Promise<VaultResult<null>> {
+    const vault = await this.#vaultForCallOut();
+    if (!vault.ok) {
+      derivedKey.fill(0);
+      return vault;
+    }
+    const connected = await vault.data.connectProvider(id, fields, derivedKey);
+    if (!connected.ok) return connected;
+    return this.#withVault((current) =>
+      current.storeProviderCredential(id, connected.data.credential),
+    );
+  }
+
+  /** Forgets a connected vault provider's credential. */
+  vaultDisconnectProvider(id: string): Promise<VaultResult<null>> {
+    return this.#withVault(async (vault) => vault.disconnectProvider(id));
   }
 
   vaultListBotSecrets(): Promise<VaultResult<VaultList>> {

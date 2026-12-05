@@ -29,6 +29,7 @@ export {
   type SecretPolicy,
 } from "../lib/vault.ts";
 import { normalHost } from "./settings.ts";
+import type { LoginSite } from "./vault-connector.ts";
 import { refusedUrl } from "./outbound.ts";
 
 /** Methods that only read: the ones `auto` may allow, and the only ones that follow a redirect. */
@@ -230,6 +231,40 @@ export const LOGIN_INJECT = { header: "Cookie", template: "[site login session]"
 const MAX_FIELD = 128;
 const MAX_FIELDS = 16;
 
+/**
+ * Why a site login's username is refused, or undefined: 1–256 characters on one line, with no control characters.
+ * Checked when a username is stored, and on the one a login provider resolves before it goes into a form (MIPI-112).
+ */
+export function usernameRefusal(username: unknown): string | undefined {
+  if (typeof username !== "string" || username.trim() === "" || username.length > 256) {
+    return "username is 1–256 characters";
+  }
+  for (let index = 0; index < username.length; index += 1) {
+    const code = username.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f)
+      return "username can't contain line breaks or control characters";
+  }
+  return undefined;
+}
+
+/**
+ * Whether a login provider's item is for `host`, the site login's one host (MIPI-112 review): one of its websites is the
+ * host itself, or a parent of it that counts subdomains. A leading `www.` on a parent counts as the bare domain, so an
+ * item saved from www.reddit.com is for old.reddit.com too, as Bitwarden's default match treats it. Nothing else
+ * matches: a wrong item reference never sends one site's password to another.
+ */
+export function loginSiteMatches(host: string, sites: readonly LoginSite[]): boolean {
+  const target = normalHost(host);
+  return sites.some(({ host: raw, subdomains }) => {
+    const site = normalHost(raw);
+    if (site === "") return false;
+    if (site === target) return true;
+    if (!subdomains) return false;
+    const parent = site.startsWith("www.") ? site.slice(4) : site;
+    return parent.includes(".") && (target === parent || target.endsWith(`.${parent}`));
+  });
+}
+
 /** Why a form field name is refused, or undefined. */
 function fieldRefusal(name: unknown, what: string): string | undefined {
   if (typeof name !== "string" || name.length === 0 || name.length > MAX_FIELD) {
@@ -260,10 +295,11 @@ export function checkLogin(
   const value = input as Record<string, unknown>;
   const { username, page, action, usernameField, passwordField, fields, csrf, sessionCookie } =
     value;
-  if (typeof username !== "string" || username.trim() === "" || username.length > 256) {
-    return refuse("username is 1–256 characters");
+  // Optional here: whether a site login may leave it out depends on its provider (the vault checks, MIPI-112).
+  if (username !== undefined) {
+    const refused = usernameRefusal(username);
+    if (refused !== undefined) return refuse(refused);
   }
-  if (/[\r\n\0]/.test(username)) return refuse("username can't contain line breaks");
   const hostsOnly: SecretPolicy = {
     botAccess: "none",
     bots: [],
@@ -353,7 +389,7 @@ export function checkLogin(
   return {
     ok: true,
     login: {
-      username: username.trim(),
+      ...(typeof username === "string" ? { username: username.trim() } : {}),
       ...(pageUrl === undefined ? {} : { page: pageUrl }),
       action: actionUrl,
       usernameField: usernameField as string,

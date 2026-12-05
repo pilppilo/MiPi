@@ -25,6 +25,8 @@ import {
   PersonalVault,
 } from "../src/client/PersonalVault.tsx";
 import { UnlockedPersonalVault } from "../src/client/PersonalVaultItems.tsx";
+import { VaultProviderConnect } from "../src/client/VaultProviderConnect.tsx";
+import { derivePassphraseKey } from "../src/client/passphrase-kdf.ts";
 
 const conversations: readonly ConversationSummary[] = [
   { id: 1, kind: "main", name: "MiPi" },
@@ -38,7 +40,7 @@ const names = {
 };
 const form = {
   ...names,
-  providers: [{ id: "mipi", label: "MiPi" }],
+  providers: [{ id: "mipi", label: "MiPi", kind: "secret" }],
   create: async () => {},
   update: async () => {},
   close: () => {},
@@ -300,6 +302,48 @@ describe("Vault space", () => {
     expect(header).not.toContain('value="site-login"');
   });
 
+  it("makes the username an optional label for a login provider's site login, and offers it only there (MIPI-112)", () => {
+    const providers = [
+      { id: "mipi", label: "MiPi", kind: "secret" },
+      { id: "bitwarden-login", label: "Bitwarden logins", kind: "login" },
+    ] as const;
+    const fromBitwarden: BotSecretInfo = {
+      ...secret,
+      name: "Reddit (alice)",
+      category: "site-login",
+      provider: "bitwarden-login",
+      policy: {
+        botAccess: "auto",
+        bots: [1],
+        hosts: ["www.reddit.com"],
+        methods: ["GET"],
+        inject: { header: "Cookie", template: "[site login session]" },
+        login: {
+          action: "https://www.reddit.com/login",
+          usernameField: "username",
+          passwordField: "password",
+        },
+      },
+    };
+    const html = renderToStaticMarkup(
+      <VaultSecretForm {...form} providers={providers} item={fromBitwarden} locked={false} />,
+    );
+    expect(html).toContain("Account label");
+    expect(html).toContain("the provider supplies the username");
+    expect(html).toContain("reads the login item&#x27;s username and password from the provider");
+    expect(html).not.toMatch(/<input[^>]*autoComplete="off"[^>]*required=""[^>]*maxLength="256"/i);
+    // With the provider turned off, a metadata edit still needs no username.
+    const off = renderToStaticMarkup(
+      <VaultSecretForm {...form} item={fromBitwarden} locked={false} />,
+    );
+    expect(off).toContain("Account label");
+    // A new header secret never offers the login provider: with only MiPi left, there is no choice to show.
+    const header = renderToStaticMarkup(
+      <VaultSecretForm {...form} providers={providers} locked={false} />,
+    );
+    expect(header).not.toContain("bitwarden-login");
+  });
+
   it("takes a short password only for a built-in site login, and warns about it (MIPI-109)", () => {
     // Built-in site login: any non-empty password. Header types and Bitwarden references keep their rules.
     expect(minValueLength(true, true)).toBe(1);
@@ -463,4 +507,79 @@ describe("Vault space", () => {
       fetchSpy.mockRestore();
     }
   });
+});
+
+describe("connecting a vault provider (MIPI-112)", () => {
+  const provider = (connected: boolean) => ({
+    id: "bitwarden-login",
+    label: "Bitwarden logins",
+    kind: "login" as const,
+    setup: {
+      connected,
+      fields: [
+        { name: "email", label: "Account email", secret: false, local: false },
+        { name: "password", label: "Master password", secret: true, local: true },
+      ],
+    },
+  });
+
+  it("offers Connect until connected, then Reconnect and Disconnect, and nothing while locked", () => {
+    const off = renderToStaticMarkup(
+      <VaultProviderConnect provider={provider(false)} locked={false} changed={() => {}} />,
+    );
+    expect(off).toContain("Not connected");
+    expect(off).toContain(">Connect<");
+    expect(off).not.toContain("Disconnect");
+    const on = renderToStaticMarkup(
+      <VaultProviderConnect provider={provider(true)} locked={false} changed={() => {}} />,
+    );
+    expect(on).toContain("Connected. Its credential is kept encrypted");
+    expect(on).toContain(">Reconnect<");
+    expect(on).toContain(">Disconnect<");
+    const locked = renderToStaticMarkup(
+      <VaultProviderConnect provider={provider(false)} locked changed={() => {}} />,
+    );
+    expect(locked).toMatch(/disabled="">Connect</);
+  });
+
+  it("derives the key in the browser with PBKDF2 and with Argon2id", async () => {
+    const salt = btoa("somesalt");
+    const pbkdf2 = await derivePassphraseKey("password", {
+      kind: "pbkdf2-sha256",
+      salt,
+      iterations: 5000,
+    });
+    const material = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode("password"),
+      "PBKDF2",
+      false,
+      ["deriveBits"],
+    );
+    const expected = await crypto.subtle.deriveBits(
+      {
+        name: "PBKDF2",
+        hash: "SHA-256",
+        salt: new TextEncoder().encode("somesalt"),
+        iterations: 5000,
+      },
+      material,
+      256,
+    );
+    expect([...pbkdf2]).toEqual([...new Uint8Array(expected)]);
+    // The reference implementation's Argon2id vector (password, somesalt, t=2, m=64 MiB, p=1).
+    const progress: number[] = [];
+    const argon = await derivePassphraseKey(
+      "password",
+      { kind: "argon2id", salt, iterations: 2, memoryKiB: 65536, parallelism: 1 },
+      (value) => progress.push(value),
+    );
+    expect([...argon].map((byte) => byte.toString(16).padStart(2, "0")).join("")).toBe(
+      "09316115d5cf24ed5a15a31a3ba326e5cf32edc24702987c02b6566f61913cf7",
+    );
+    expect(progress.length).toBeGreaterThan(0);
+    await expect(
+      derivePassphraseKey("password", { kind: "pbkdf2-sha256", salt: "%%%", iterations: 5000 }),
+    ).rejects.toThrow(/malformed salt/);
+  }, 30_000);
 });

@@ -20,6 +20,7 @@ import {
   personalKeyPatch,
 } from "../lib/vault-personal.ts";
 import type { VaultResult } from "../lib/vault.ts";
+import { fromBase64 } from "../lib/vault-key.ts";
 import { isSameOriginBrowserRequest } from "./auth.ts";
 import { readBounded } from "./body.ts";
 
@@ -30,6 +31,9 @@ const ITEM_PATH = /^\/api\/vault\/items\/([^/]+)(\/audit)?$/;
 const PROVIDER_PATH = /^\/api\/vault\/providers\/([^/]+)\/(key|test)$/;
 /** Live model discovery (MIPI-93): a saved provider, or a draft from the add or edit form. */
 const DISCOVER_PATH = ROOT + "/providers/discover";
+/** Connecting a vault provider from the web Vault (MIPI-112): `POST` begin or finish, `DELETE` to disconnect. */
+const STORE_SETUP_PATH = /^\/api\/vault\/stores\/([^/]+)\/setup$/;
+const SETUP_FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9]{0,31}$/;
 const PERSONAL = ROOT + "/personal";
 const PERSONAL_ITEMS = PERSONAL + "/items";
 const PERSONAL_ITEM_PATH = /^\/api\/vault\/personal\/items\/([^/]+)$/;
@@ -83,6 +87,49 @@ function secretPatch(input: unknown): BotSecretPatch | undefined {
     if (!(name === "hint" || TEXT_FIELDS.has(name)) || typeof value !== "string") return undefined;
   }
   return input as BotSecretPatch;
+}
+
+/** A setup request's fields: at most 16 strings of at most 1024 characters, under plain names. */
+function setupFields(input: unknown): Record<string, string> | undefined {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const entries = Object.entries(input);
+  if (entries.length > 16) return undefined;
+  for (const [name, value] of entries) {
+    if (!SETUP_FIELD_NAME.test(name) || typeof value !== "string" || value.length > 1024) {
+      return undefined;
+    }
+  }
+  return Object.fromEntries(entries) as Record<string, string>;
+}
+
+/** `POST /api/vault/stores/:id/setup`: `{ step: "begin", fields }` or `{ step: "finish", fields, key }`. */
+async function handleStoreSetup(
+  method: string,
+  id: string,
+  input: unknown,
+  agent: () => DurableObjectStub<MipiAgent>,
+): Promise<Response> {
+  if (!PROVIDER_ID.test(id)) return error("Invalid provider ID", 400);
+  if (method === "DELETE") return result(await agent().vaultDisconnectProvider(id), 204);
+  if (method !== "POST") return methodNotAllowed("POST, DELETE");
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    return error("Invalid setup request", 400);
+  }
+  const { step, fields: rawFields, key, ...rest } = input as Record<string, unknown>;
+  const fields = setupFields(rawFields);
+  if (fields === undefined || Object.keys(rest).length > 0) {
+    return error("Invalid setup request", 400);
+  }
+  if (step === "begin" && key === undefined) {
+    return result(await agent().vaultBeginProviderSetup(id, fields));
+  }
+  if (step !== "finish" || typeof key !== "string") return error("Invalid setup request", 400);
+  const derived = fromBase64(key);
+  if (derived?.length !== 32) {
+    derived?.fill(0);
+    return error("The derived key must be 32 bytes, base64", 400);
+  }
+  return result(await agent().vaultFinishProviderSetup(id, fields, derived), 204);
 }
 
 function newSecret(input: BotSecretPatch): input is NewBotSecret {
@@ -161,6 +208,8 @@ export async function handleVault(
       }
     }
     if (personal) return await handlePersonal(method, url.pathname, input, agent);
+    const storeSetup = STORE_SETUP_PATH.exec(url.pathname);
+    if (storeSetup !== null) return await handleStoreSetup(method, storeSetup[1]!, input, agent);
     if (url.pathname === DISCOVER_PATH) {
       if (method !== "POST") return methodNotAllowed("POST");
       let discover;

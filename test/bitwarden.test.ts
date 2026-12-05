@@ -17,6 +17,7 @@ import {
 import { toBase64 } from "../src/lib/vault-key.ts";
 import {
   bitwardenExtension,
+  BITWARDEN_LOGIN_PROVIDER,
   BITWARDEN_PROVIDER,
   createBitwardenProvider,
 } from "../src/extensions/optional/bitwarden/index.ts";
@@ -402,8 +403,12 @@ describe("the Bitwarden provider's settings", () => {
 
   it("composes MiPi with a malformed token, listing Bitwarden among the vault providers", () => {
     const composition = composeMipi({ readEnv: readEnv({ BITWARDEN_ACCESS_TOKEN: "garbage" }) });
-    expect([...composition.vaultProviders.keys()]).toEqual([BITWARDEN_PROVIDER]);
-    expect([...composeMipi().vaultProviders.keys()]).toEqual([]);
+    expect([...composition.vaultProviders.keys()]).toEqual([
+      BITWARDEN_PROVIDER,
+      BITWARDEN_LOGIN_PROVIDER,
+    ]);
+    // The logins provider is always installed: it is connected in the Vault (MIPI-112).
+    expect([...composeMipi().vaultProviders.keys()]).toEqual([BITWARDEN_LOGIN_PROVIDER]);
   });
 });
 
@@ -463,8 +468,14 @@ describe("Bitwarden in the vault", () => {
     await withSql("bitwarden-vault", async (sql) => {
       const { vault, bw, github } = await bitwardenVault(sql);
       expect(vault.installedProviders()).toEqual([
-        { id: "mipi", label: "MiPi" },
-        { id: "bitwarden", label: "Bitwarden" },
+        { id: "mipi", label: "MiPi", kind: "secret" },
+        { id: "bitwarden", label: "Bitwarden", kind: "secret" },
+        {
+          id: BITWARDEN_LOGIN_PROVIDER,
+          label: "Bitwarden logins",
+          kind: "login",
+          setup: { fields: expect.any(Array), connected: false },
+        },
       ]);
       const saved = await vault.saveBotSecret({
         category: "token",

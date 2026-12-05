@@ -461,7 +461,15 @@ describe("the owner Vault API", () => {
 
     const list = await metadata<VaultList>(await request(ITEMS), 200);
     expect(list.status).toEqual({ state: "open" });
-    expect(list.providers).toEqual([{ id: "mipi", label: "MiPi" }]);
+    expect(list.providers).toEqual([
+      { id: "mipi", label: "MiPi", kind: "secret" },
+      {
+        id: "bitwarden-login",
+        label: "Bitwarden logins",
+        kind: "login",
+        setup: { fields: expect.any(Array), connected: false },
+      },
+    ]);
     expect(list.items).toEqual([{ ...item, lastUsedAt: expect.any(Number) }]);
     for (const method of ["PATCH", "DELETE"]) {
       expect(
@@ -712,6 +720,53 @@ describe("the owner Vault API", () => {
         })
       ).status,
     ).toBe(201);
+  });
+
+  it("validates the store Connect route and passes only a provider's own safe reason", async () => {
+    const request = api("vault-http-store-setup");
+    const setup = "/api/vault/stores/bitwarden-login/setup";
+    const fields = {
+      email: "owner@example.com",
+      clientId: "user.6f1c2a8e-0b4d-4c55-9a3e-2f7b1d9c8e01",
+      clientSecret: "client-secret-not-echoed",
+    };
+    const post = (body: unknown) => request(setup, { method: "POST", body: JSON.stringify(body) });
+    expect((await request(setup)).status).toBe(405);
+    expect((await request("/api/vault/stores/Bad%20Id/setup", { method: "DELETE" })).status).toBe(
+      400,
+    );
+    for (const body of [
+      [],
+      { step: "begin" },
+      { step: "begin", fields, extra: 1 },
+      { step: "begin", fields: { "1bad": "x" } },
+      { step: "begin", fields: { email: 7 } },
+      { step: "begin", fields, key: "AAAA" },
+      { step: "finish", fields },
+      { step: "other", fields },
+    ]) {
+      expect((await post(body)).status, JSON.stringify(body)).toBe(400);
+    }
+    const short = await post({ step: "finish", fields, key: toBase64(new Uint8Array(16)) });
+    expect(await short.json()).toEqual({ error: "The derived key must be 32 bytes, base64" });
+    // The provider refuses before any request to Bitwarden, and the reason quotes no field.
+    const begun = await post({ step: "begin", fields: { ...fields, email: "not-an-email" } });
+    expect(begun.status).toBe(400);
+    expect(await begun.json()).toEqual({ error: "that isn't an email address" });
+    const finished = await post({
+      step: "finish",
+      fields: { ...fields, clientId: "organization.x" },
+      key: toBase64(new Uint8Array(32).fill(3)),
+    });
+    expect(finished.status).toBe(400);
+    const said = await finished.text();
+    expect(said).toMatch(/the client_id is user/);
+    expect(said).not.toContain("client-secret-not-echoed");
+    expect((await post({ step: "begin", fields: {} })).status).toBe(400);
+    expect(
+      (await request("/api/vault/stores/opencode-go/setup", { method: "DELETE" })).status,
+    ).toBe(404);
+    expect((await request(setup, { method: "DELETE" })).status).toBe(204);
   });
 
   it("returns a clear unavailable response during maintenance", async () => {

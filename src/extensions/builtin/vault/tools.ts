@@ -65,7 +65,8 @@ export const vaultListTool: ToolRegistration = {
               category,
               hosts: policy.hosts,
               // Display metadata only (MIPI-111): never the password, a provider reference or the form settings.
-              ...(policy.login === undefined ? {} : { username: policy.login.username }),
+              // A login provider's site login may have no stored username, only its name (MIPI-112): no live lookup here.
+              ...(policy.login?.username === undefined ? {} : { username: policy.login.username }),
             },
           ]
         : [],

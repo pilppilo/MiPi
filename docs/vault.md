@@ -61,6 +61,29 @@ from Bitwarden for that one request, then forgets it. Rotate the value in Bitwar
 Bitwarden can't answer, the request refuses with the reason (for example, the secret is missing or the token was
 revoked) and never falls back to anything else.
 
+## Keep a site login in Bitwarden Password Manager
+
+Once **Bitwarden logins** is connected in the Vault ([setup](deployment.md#bitwarden-password-manager-logins-optional)),
+a site login can take both its username and its password from a login item in Bitwarden **Password Manager** (MIPI-112). In
+**Add secret**, set **Type** to **Site login**, pick **Bitwarden logins** as the **Provider**, and enter the item's UUID
+as the **Login item reference**. The item must be in the collection the MiPi Bitwarden account can see.
+
+You don't need to type the username. The **Account label** is optional: when you have several accounts on one site,
+give each a label (or a name such as "Reddit (alice)") so the assistant can ask which one to use and the approval card
+names it. MiPi doesn't look anything up in Bitwarden to show it.
+
+Each time MiPi signs in, it reads the item's username and password from Bitwarden, then forgets them. Change either in
+Bitwarden and the next sign-in uses the new one. If Bitwarden can't answer, or the item isn't a login, is in the trash
+or has no username or password, the sign-in refuses with that reason.
+
+MiPi signs in only to a site the item is for: one of the item's **Website** entries must be the site login's host, or a
+parent of it (an item for `reddit.com` also covers `www.reddit.com` and `old.reddit.com`, unless its match detection
+is set to **Host**, **Exact** or **Starts with**, which count that host alone). Entries set to **Regular expression**
+or **Never** don't count. Otherwise the sign-in refuses and says which address to add, so a wrong item reference never
+sends one site's password to another. An item with **Master password re-prompt** on refuses too, since MiPi can't
+answer that prompt. **Bitwarden logins** holds site logins only, so
+it isn't offered for API keys and tokens.
+
 ## Add a site login
 
 A site login lets a bot use a website you sign in to, without you copying cookies out of a browser. Choose **Add

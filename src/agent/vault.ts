@@ -39,6 +39,7 @@ import {
   type NewBotSecret,
   type SecretAuditQuery,
   type VaultItem,
+  type PassphraseKdf,
   type VaultProviderInfo,
   type VaultResult,
 } from "../lib/vault.ts";
@@ -48,10 +49,12 @@ import {
   type AgentVault,
   boundVault,
   MIPI_PROVIDER,
+  type ProviderLogin,
   type VaultKeys,
   type VaultLock,
   type VaultProvider,
   VaultProviderError,
+  type VaultProviderSetup,
   type VaultProviders,
   type VaultStatus,
 } from "./vault-connector.ts";
@@ -75,10 +78,13 @@ import {
   type HttpMethod,
   type SecretIntent,
   type SecretPolicy,
+  loginSiteMatches,
   urlRefusal,
+  usernameRefusal,
   valueRefusal,
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
+import type { FetchLike } from "./providers.ts";
 import {
   applySetCookies,
   cookieHeader,
@@ -92,6 +98,12 @@ import {
 import { fromBase64, parseVaultKey, toBase64, vaultKeyFingerprint } from "../lib/vault-key.ts";
 import { isPersonalCategory, newPersonalKeys } from "../lib/vault-personal.ts";
 import { MIPI_VERSION } from "../version.ts";
+
+/**
+ * Where a provider connected in the web Vault keeps its credential (MIPI-112): a provider-tier row like a model
+ * provider's key. The `store:` prefix can't be a model provider's id (`PROVIDER_ID` has no colon).
+ */
+export const storeKeyId = (provider: string): string => `store:${provider}`;
 
 export const VAULT_ITEMS_TABLE = "app_vault_items";
 export const VAULT_KEYS_TABLE = "app_vault_keys";
@@ -688,6 +700,8 @@ export class Vault implements AgentVault {
       checked.policy.login !== undefined,
     );
     if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
+    const refusedFit = this.#providerFitRefusal(provider, checked.policy);
+    if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
     const id = newSecretId();
     const encrypted = await this.#encryptValue(id, "bot", provider, input.value);
     if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
@@ -731,10 +745,47 @@ export class Vault implements AgentVault {
     return value.length === 0 ? "a provider reference can't be empty" : undefined;
   }
 
+  /**
+   * Why `provider` can't back a secret with `policy` (MIPI-112): a login provider backs site logins only, and a site
+   * login with no stored username needs one. A provider that isn't installed passes: saving or replacing a value with it
+   * is refused by the value check, which names it, and using it is refused before this runs. So turning a provider off
+   * never locks its rows' metadata and policy edits, such as revoking a bot.
+   */
+  #providerFitRefusal(provider: string, policy: SecretPolicy): string | undefined {
+    if (provider !== MIPI_PROVIDER && !this.#providers.has(provider)) return undefined;
+    const kind = provider === MIPI_PROVIDER ? "secret" : this.#providers.get(provider)!.kind;
+    switch (kind) {
+      case "login":
+        return policy.login === undefined
+          ? `${this.#providers.get(provider)?.label ?? provider} holds site logins only`
+          : undefined;
+      case "secret":
+        return policy.login !== undefined && policy.login.username === undefined
+          ? "a site login needs a username unless its provider supplies one"
+          : undefined;
+      default: {
+        const _: never = kind;
+        return _;
+      }
+    }
+  }
+
   installedProviders(): VaultProviderInfo[] {
     return [
-      { id: MIPI_PROVIDER, label: "MiPi" },
-      ...[...this.#providers.values()].map(({ provider, label }) => ({ id: provider, label })),
+      { id: MIPI_PROVIDER, label: "MiPi", kind: "secret" },
+      ...[...this.#providers.values()].map(({ provider, label, kind, setup }) => ({
+        id: provider,
+        label,
+        kind,
+        ...(setup === undefined
+          ? {}
+          : {
+              setup: {
+                fields: setup.fields,
+                connected: this.#row(`provider:${storeKeyId(provider)}`)?.tier === "provider",
+              },
+            }),
+      })),
     ];
   }
 
@@ -756,6 +807,8 @@ export class Vault implements AgentVault {
     // Whether the secret is a site login after this edit. The kind may change only with a new value (MIPI-110), so
     // the value below is checked against the new kind and nothing stored crosses between header and login form.
     let login: boolean;
+    // The policy after this edit, to check it against the provider after this edit (MIPI-112).
+    let finalPolicy: SecretPolicy;
     if (patch.policy !== undefined) {
       const checked = checkPolicy(patch.policy);
       if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
@@ -764,14 +817,15 @@ export class Vault implements AgentVault {
       if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
       policy = JSON.stringify(checked.policy);
       login = checked.policy.login !== undefined;
+      finalPolicy = checked.policy;
     } else {
       const stored = botInfo(row);
       if (stored.kind === "bad") {
         return { ok: false, kind: "invalid", reason: "Replace the invalid policy before saving" };
       }
       login = stored.info.policy.login !== undefined;
+      finalPolicy = stored.info.policy;
     }
-
     let encrypted:
       | { provider: string; ciphertext: ArrayBuffer; iv: Uint8Array; version: number }
       | undefined;
@@ -779,10 +833,15 @@ export class Vault implements AgentVault {
       if (patch.provider !== undefined && patch.provider !== row.provider) {
         return { ok: false, kind: "invalid", reason: "Changing provider requires a new value" };
       }
+      const refusedFit = this.#providerFitRefusal(row.provider, finalPolicy);
+      if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
     } else {
       const provider = patch.provider ?? row.provider;
+      // The value first, so a provider that isn't installed is named as such (MIPI-112).
       const refusedValue = this.#secretValueRefusal(provider, patch.value, login);
       if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
+      const refusedFit = this.#providerFitRefusal(provider, finalPolicy);
+      if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
       const value = await this.#encryptValue(id, "bot", provider, patch.value);
       if (value === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
       encrypted = { provider, ...value };
@@ -847,6 +906,8 @@ export class Vault implements AgentVault {
     if (row?.tier !== "bot") return { ok: false, reason: "no such bot secret" };
     const kindChange = loginKindChange(row, checked.policy);
     if (kindChange !== undefined) return { ok: false, reason: kindChange };
+    const refusedFit = this.#providerFitRefusal(row.provider, checked.policy);
+    if (refusedFit !== undefined) return { ok: false, reason: refusedFit };
     this.#sessions.drop(id);
     const changed = this.#sql.exec(
       `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
@@ -1157,6 +1218,9 @@ export class Vault implements AgentVault {
     if (info.provider !== MIPI_PROVIDER && provider === undefined) {
       return refuse(`${info.name}'s provider "${info.provider}" isn't installed`);
     }
+    // A row saved before its provider changed kind, or written by hand: refused before anything is asked (MIPI-112).
+    const misfit = this.#providerFitRefusal(info.provider, policy);
+    if (misfit !== undefined) return refuse(`${info.name}: ${misfit}`);
     const methodRefused = methodRefusal(method, call.intent, policy);
     if (methodRefused !== undefined) return refuse(methodRefused);
     if (call.body !== undefined && READ_METHODS.includes(method as HttpMethod)) {
@@ -1200,9 +1264,22 @@ export class Vault implements AgentVault {
       return refuse("the stored secret doesn't decrypt");
     }
     let value = stored;
+    // A site login's username: the stored one, or a login provider's, resolved now with the password (MIPI-112).
+    let username = policy.login?.username;
     if (provider !== undefined) {
       try {
-        value = await this.#resolve(provider, stored);
+        const resolved = await this.#resolve(provider, stored);
+        value = resolved.password;
+        if (resolved.kind === "login") {
+          // The item must be for this site, or a wrong reference sends its password elsewhere (MIPI-112 review).
+          const site = policy.hosts[0] ?? "";
+          if (policy.login === undefined || !loginSiteMatches(site, resolved.sites)) {
+            return refuse(
+              `${provider.label}'s login item for ${info.name} isn't for ${site}: add https://${site} to the item's websites`,
+            );
+          }
+          username = resolved.username;
+        }
       } catch (error) {
         // Only a provider's own safe reason (`VaultProviderError`), never other error text: it could hold what it
         // resolved, or the reference.
@@ -1228,6 +1305,14 @@ export class Vault implements AgentVault {
         return refuse(`${provider.label} returned a value MiPi can't use: ${unsafe}`);
       }
     }
+    // A login provider's username goes into the site's form: one line, at most 256 characters (MIPI-112).
+    if (policy.login !== undefined && usernameRefusal(username) !== undefined) {
+      return refuse(
+        provider === undefined
+          ? `${info.name} has no username`
+          : `${provider.label} returned a username MiPi can't use for ${info.name}`,
+      );
+    }
     const pattern = scrubPattern(value);
     if (policy.login === undefined) {
       const result = await this.#send(call, method, checked.url, policy, ownHosts, value, (text) =>
@@ -1242,9 +1327,10 @@ export class Vault implements AgentVault {
     }
 
     // A site login: the value is the password. Send the session, signing in when there is none or it ended.
-    const { login } = policy;
-    // What the session was made from: the login settings and the password as resolved now (a provider's too, so a
-    // password rotated in Bitwarden signs in again). Held in memory only, as a hash.
+    // The username as resolved now (checked above): a login provider's replaces any stored display label (MIPI-112).
+    const login = { ...policy.login, username: username as string };
+    // What the session was made from: the login settings, the username and the password as resolved now (a
+    // provider's too, so a username or password changed in Bitwarden signs in again). Held in memory only, as a hash.
     const fingerprint = hex(
       new Uint8Array(
         await crypto.subtle.digest(
@@ -1361,16 +1447,49 @@ export class Vault implements AgentVault {
   }
 
   /** A provider's value for one call, within the request deadline: a provider that hangs refuses. */
-  async #resolve(provider: VaultProvider, reference: string): Promise<string> {
+  async #resolve(
+    provider: VaultProvider,
+    reference: string,
+  ): Promise<
+    | { readonly kind: "secret"; readonly password: string }
+    | ({ readonly kind: "login" } & ProviderLogin)
+  > {
+    // A provider connected in the web Vault gets its stored credential (MIPI-112); undefined until it is connected.
+    const credential =
+      provider.setup === undefined
+        ? undefined
+        : await this.providerKey(storeKeyId(provider.provider));
+    return this.#withDeadline(async (fetcher) => {
+      switch (provider.kind) {
+        case "secret":
+          return {
+            kind: "secret",
+            password: await provider.resolve(reference, fetcher, credential),
+          };
+        case "login":
+          return {
+            kind: "login",
+            ...(await provider.resolveLogin(reference, fetcher, credential)),
+          };
+        default: {
+          const _: never = provider;
+          throw new Error(`unknown provider kind in ${String(_)}`);
+        }
+      }
+    });
+  }
+
+  /** `run` with a fetcher bound to the request deadline: a provider that hangs refuses. */
+  async #withDeadline<T>(run: (fetcher: FetchLike) => Promise<T>): Promise<T> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const resolving = provider.resolve(reference, (input, init) =>
-        this.#fetch(new Request(input, { ...init, signal: controller.signal })),
-      );
-      void resolving.catch(() => undefined);
+      const fetcher: FetchLike = (input, init) =>
+        this.#fetch(new Request(input, { ...init, signal: controller.signal }));
+      const running = run(fetcher);
+      void running.catch(() => undefined);
       return await Promise.race([
-        resolving,
+        running,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             controller.abort(new Error("timeout"));
@@ -1381,6 +1500,150 @@ export class Vault implements AgentVault {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  // ---- Connecting a provider from the web Vault (MIPI-112) ----
+
+  /** The provider's setup and its non-local fields, checked: exactly the fields it names, each 1–1024 characters. */
+  #setupOf(
+    id: string,
+    fields: Readonly<Record<string, string>>,
+  ):
+    | { readonly ok: true; readonly provider: VaultProvider; readonly setup: VaultProviderSetup }
+    | { readonly ok: false; readonly kind: "missing" | "invalid"; readonly reason: string } {
+    const provider = this.#providers.get(id);
+    const setup = provider?.setup;
+    if (provider === undefined || setup === undefined) {
+      return { ok: false, kind: "missing", reason: "No such provider to connect" };
+    }
+    const wanted = setup.fields.filter(({ local }) => !local).map(({ name }) => name);
+    const given = Object.keys(fields);
+    if (given.length !== wanted.length || wanted.some((name) => !given.includes(name))) {
+      return { ok: false, kind: "invalid", reason: `Expected the fields ${wanted.join(", ")}` };
+    }
+    for (const name of wanted) {
+      const value = fields[name]!;
+      if (value.trim() === "" || value.length > 1024) {
+        const label = setup.fields.find((field) => field.name === name)?.label ?? name;
+        return { ok: false, kind: "invalid", reason: `Enter the ${label.toLowerCase()}` };
+      }
+    }
+    return { ok: true, provider, setup };
+  }
+
+  /** A provider's own safe reason, or a generic one: never other error text, which could quote a field. */
+  #setupFailure(
+    provider: VaultProvider,
+    error: unknown,
+  ): { readonly ok: false; readonly kind: "invalid"; readonly reason: string } {
+    const said = error instanceof VaultProviderError ? error.message.trim() : "";
+    return {
+      ok: false,
+      kind: "invalid",
+      reason: said === "" ? `${provider.label} couldn't be connected` : clipText(said, 200),
+    };
+  }
+
+  /** Step one of connecting `id`: how the browser derives the key from the local field. */
+  async beginProviderSetup(
+    id: string,
+    fields: Readonly<Record<string, string>>,
+  ): Promise<VaultResult<{ readonly kdf: PassphraseKdf }>> {
+    if (this.#lock.state !== "open")
+      return { ok: false, kind: "locked", reason: this.#lockReason() };
+    const checked = this.#setupOf(id, fields);
+    if (!checked.ok) return checked;
+    try {
+      const kdf = await this.#withDeadline((fetcher) => checked.setup.begin(fields, fetcher));
+      return { ok: true, data: { kdf } };
+    } catch (error) {
+      return this.#setupFailure(checked.provider, error);
+    }
+  }
+
+  /**
+   * Step two, the network half: the derived key and the fields become the credential, checked against the provider. It
+   * touches no storage, so the Durable Object can run it outside its exclusive section and take that only for
+   * `storeProviderCredential` (MIPI-112 review): a slow provider never stalls chat, doors or alarms.
+   */
+  async connectProvider(
+    id: string,
+    fields: Readonly<Record<string, string>>,
+    derivedKey: Uint8Array<ArrayBuffer>,
+  ): Promise<VaultResult<{ readonly credential: string }>> {
+    try {
+      if (this.#lock.state !== "open") {
+        return { ok: false, kind: "locked", reason: this.#lockReason() };
+      }
+      const checked = this.#setupOf(id, fields);
+      if (!checked.ok) return checked;
+      try {
+        const credential = await this.#withDeadline((fetcher) =>
+          checked.setup.finish(fields, derivedKey, fetcher),
+        );
+        return { ok: true, data: { credential } };
+      } catch (error) {
+        return this.#setupFailure(checked.provider, error);
+      }
+    } finally {
+      derivedKey.fill(0);
+    }
+  }
+
+  /** Step two, the storage half: keeps a credential `connectProvider` checked, encrypted under the lane key. */
+  async storeProviderCredential(id: string, credential: string): Promise<VaultResult<null>> {
+    const provider = this.#providers.get(id);
+    if (provider?.setup === undefined) {
+      return { ok: false, kind: "missing", reason: "No such provider to connect" };
+    }
+    const saved = await this.saveProviderKey(storeKeyId(id), credential);
+    if (saved.ok) {
+      this.#diag.emit({
+        level: "info",
+        source: "vault",
+        kind: "vault.provider_connected",
+        outcome: "ok",
+        summary: `${provider.label} was connected`,
+        detail: { provider: id },
+      });
+    }
+    return saved;
+  }
+
+  /** Both halves of step two in one call, for callers that hold no exclusive section (tests, scripts). */
+  async finishProviderSetup(
+    id: string,
+    fields: Readonly<Record<string, string>>,
+    derivedKey: Uint8Array<ArrayBuffer>,
+  ): Promise<VaultResult<null>> {
+    const connected = await this.connectProvider(id, fields, derivedKey);
+    if (!connected.ok) return connected;
+    return this.storeProviderCredential(id, connected.data.credential);
+  }
+
+  /**
+   * Forgets a connected provider's credential, and whatever the provider keeps in memory for it (a login, keys); its
+   * rows refuse until it is connected again. Works while locked. This doesn't revoke the credential at the provider.
+   */
+  disconnectProvider(id: string): VaultResult<null> {
+    const provider = this.#providers.get(id);
+    const setup = provider?.setup;
+    if (provider === undefined || setup === undefined) {
+      return { ok: false, kind: "missing", reason: "No such provider to connect" };
+    }
+    setup.forget?.();
+    const removed = this.removeProviderKey(storeKeyId(id));
+    if (removed.ok) {
+      this.#diag.emit({
+        level: "info",
+        source: "vault",
+        kind: "vault.provider_disconnected",
+        outcome: "ok",
+        summary: `${provider.label} was disconnected`,
+        detail: { provider: id },
+      });
+    }
+    return removed;
   }
 
   /** Records the owner's no (or a timeout) to an asked call. */

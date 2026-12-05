@@ -47,7 +47,7 @@ export function baseUrlRefusal(text: string): string | undefined {
 }
 
 /** `base` plus a relative path, keeping any path the base has (a self-hosted server's `/identity` or `/api`). */
-function under(base: string, path: string): string {
+export function under(base: string, path: string): string {
   const url = new URL(base);
   if (!url.pathname.endsWith("/")) url.pathname += "/";
   return new URL(path, url).toString();
@@ -63,10 +63,10 @@ interface Session {
   readonly expiresAt: number;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-async function readJson(response: Response, what: string): Promise<Record<string, unknown>> {
+export async function readJson(response: Response, what: string): Promise<Record<string, unknown>> {
   const { bytes, cut } = await readCapped(response, MAX_BODY);
   if (cut) throw new VaultProviderError(`Bitwarden's ${what} answer is too large`);
   try {
@@ -79,7 +79,7 @@ async function readJson(response: Response, what: string): Promise<Record<string
 }
 
 /** A redirect, a network failure or an abort, as a short reason. */
-async function send(
+export async function send(
   fetcher: FetchLike,
   url: string,
   init: RequestInit,
