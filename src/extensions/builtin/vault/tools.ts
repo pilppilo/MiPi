@@ -91,16 +91,18 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
   const method = typeof args["method"] === "string" ? args["method"] : "GET";
   const url = typeof args["url"] === "string" ? URL.parse(args["url"]) : null;
   // Under "Ask on first use", approving a read lets later reads on the host go unasked (MIPI-116): say so.
+  // Only when approving would add the host: not one already approved (asked again for a tainted turn).
   const remembers =
     typeof id === "string" &&
     context?.secretAccess?.(id) === "first-use" &&
     (method === "GET" || method === "HEAD") &&
-    url !== null;
+    url !== null &&
+    context.secretHostApproved?.(id, url.hostname) !== true;
   const sent = header === undefined ? "" : ` It is sent in the ${header} header.`;
   return {
     summary: `Use ${name}${account === undefined ? "" : ` (${account})`} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
     reason: remembers
-      ? `This request needs your approval to use a vault secret.${sent} Approving also lets ${name} read from ${url.host} later without asking, when you start the request and nothing untrusted was read.`
+      ? `This request needs your approval to use a vault secret.${sent} If you started this request and nothing untrusted was read, approving also lets ${name} read from ${url.host} later without asking.`
       : `This request needs your approval to use a vault secret.${sent}`,
   };
 }

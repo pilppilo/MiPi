@@ -605,6 +605,81 @@ describe("a secret with no listed hosts (MIPI-116)", () => {
   });
 });
 
+describe("remembering an approved site (MIPI-116)", () => {
+  const HOSTLESS = { ...POLICY, hosts: [], paths: undefined, botAccess: "first-use" };
+
+  it("remembers it only for a clean owner read, never for a tainted, relayed or automated one", async () => {
+    await withSql("vault-remember-clean", async (sql) => {
+      const { vault, id } = await seeded(sql, () => new Response("ok"), HOSTLESS);
+      const call = get(id, "https://api.example.com/me");
+      for (const facts of [
+        { ...OWNER_FACTS, untrustedRun: true },
+        { ...OWNER_FACTS, nonOwnerInput: true },
+        { ...OWNER_FACTS, automated: true },
+      ]) {
+        expect(
+          (await vault.fetchWithSecret(call, caller({ facts }), { approved: true })).kind,
+        ).toBe("response");
+        expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+      }
+      const before = vault.botSecret(id)!.updatedAt;
+      expect((await vault.fetchWithSecret(call, caller(), { approved: true })).kind).toBe(
+        "response",
+      );
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual(["api.example.com"]);
+      expect(vault.botSecret(id)!.updatedAt).toBeGreaterThanOrEqual(before);
+      expect(vault.secretHostApproved(id, "API.example.com")).toBe(true);
+    });
+  });
+
+  it("doesn't remember it when the value never resolves into something usable", async () => {
+    await withSql("vault-remember-bad-value", async (sql) => {
+      const vault = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "short",
+            registration: running({
+              kind: "secret",
+              provider: "short",
+              label: "Short",
+              resolve: async () => "abc",
+            }),
+          },
+        ]),
+      });
+      await vault.open({ current: KEY_A, previous: undefined });
+      vault.setProviderEnabled("short", true);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Short",
+        policy: HOSTLESS,
+        value: "ref",
+        provider: "short",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      expect(
+        await vault.fetchWithSecret(get(saved.id, "https://api.example.com/me"), caller(), {
+          approved: true,
+        }),
+      ).toMatchObject({ kind: "refused" });
+      expect(vault.botSecret(saved.id)?.policy.approvedHosts).toBeUndefined();
+    });
+  });
+
+  it("compares the site as stored, so case and spaces don't lose an approval", async () => {
+    await withSql("vault-remember-normal", async (sql) => {
+      const { vault, id } = await seeded(sql, () => new Response("ok"), {
+        ...HOSTLESS,
+        hosts: ["api.example.com"],
+      });
+      vault.approveHost(id, "  API.Example.com ");
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual(["api.example.com"]);
+      vault.approveHost(id, "other.example.com");
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual(["api.example.com"]);
+    });
+  });
+});
+
 describe("turning providers on (MIPI-116)", () => {
   const store = (provider: string): VaultProviderRegistration =>
     running({ kind: "secret", provider, label: provider, resolve: async () => SECRET });
@@ -806,6 +881,9 @@ describe("approved sites when the access mode changes (MIPI-116)", () => {
       "api.github.com",
     ]);
     expect(keptApprovals(stored, stored, { approvedHosts: [] }).approvedHosts).toBe(undefined);
+    expect(
+      keptApprovals(stored, stored, { approvedHosts: [" API.GitHub.com "] }).approvedHosts,
+    ).toEqual(["api.github.com"]);
   });
 });
 

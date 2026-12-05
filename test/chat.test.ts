@@ -2518,7 +2518,7 @@ describe("chat application", () => {
           policy: {
             botAccess: "first-use",
             bots: [main],
-            hosts: ["edited.example.com"],
+            hosts: ["Edited.Example.com"],
             methods: ["GET"],
             paths: ["/projects"],
             inject: { header: "X-Project-Key", template: "{}" },

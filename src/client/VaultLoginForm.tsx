@@ -58,7 +58,8 @@ export function loginHasAdvanced(item: BotSecretInfo): boolean {
     login.csrf !== undefined ||
     login.sessionCookie !== undefined ||
     login.fields !== undefined ||
-    item.policy.expiresAt !== undefined
+    item.policy.expiresAt !== undefined ||
+    item.hint !== undefined
   );
 }
 

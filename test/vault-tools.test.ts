@@ -630,6 +630,12 @@ describe("several accounts for one site (MIPI-111)", () => {
     const token = describe({ secretId: "token", url, method: "GET" }, context).reason;
     expect(token).toContain("It is sent in the Authorization header.");
     expect(token).toContain(`lets Token read from ${host} later without asking`);
+    // Already approved: asked again only for this turn, so the card promises nothing more.
+    const again = describe(
+      { secretId: "token", url, method: "GET" },
+      { ...context, secretHostApproved: () => true },
+    ).reason;
+    expect(again).not.toContain("later without asking");
     expect(describe({ secretId: "login", url, method: "GET" }, context).reason).not.toContain(
       "header",
     );

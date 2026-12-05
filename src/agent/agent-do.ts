@@ -90,6 +90,7 @@ import {
   configureModel,
   DEFAULT_THINKING_LEVEL,
   type ModelDefaults,
+  normalHost,
   withOwnHost,
 } from "./settings.ts";
 import { ownerTimeZone, stampInput } from "./stamp.ts";
@@ -1127,10 +1128,17 @@ export class MipiAgent extends DurableObject<Env> {
         delivered = true;
         // Saving the value the bot asked for is the owner's first-use approval (MIPI-116): of the host it asked for,
         // or, when the owner changed the site on the card, of the site saved.
-        if (!locked) {
-          const hosts = policy.hosts;
+        // Only a secret that may read: approving a site lets later clean reads go unasked, and changes always ask.
+        const saved = vault.botSecret(created.id)?.policy;
+        if (
+          !locked &&
+          saved !== undefined &&
+          saved.methods.some((method) => READ_METHODS.includes(method))
+        ) {
+          // Compared as saved: the vault keeps hosts normalized.
+          const asked = normalHost(request.host.trim());
           const host =
-            hosts.length === 0 || hosts.includes(request.host) ? request.host : hosts[0]!;
+            saved.hosts.length === 0 || saved.hosts.includes(asked) ? asked : saved.hosts[0]!;
           vault.approveHost(created.id, host);
         }
         approvals.answered(id);
@@ -1670,6 +1678,8 @@ export class MipiAgent extends DurableObject<Env> {
             secretAccount: (id) => composition.vault?.secretAccount(id),
             secretAccess: (id) => composition.vault?.secretAccess(id),
             secretHeader: (id) => composition.vault?.secretHeader(id),
+            secretHostApproved: (id, host) =>
+              composition.vault?.secretHostApproved(id, host) === true,
             ...(botId === undefined ? {} : { botId }),
           };
         },

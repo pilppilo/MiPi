@@ -209,6 +209,8 @@ export interface AgentVault {
   secretAccess(id: string): BotAccess | undefined;
   /** The header a secret's value is sent in, for the approval card (MIPI-116); undefined for a login. */
   secretHeader(id: string): string | undefined;
+  /** Whether `host` is already approved for a first-use secret (MIPI-116). */
+  secretHostApproved(id: string, host: string): boolean;
   providerKey(provider: string): Promise<string | undefined>;
 }
 

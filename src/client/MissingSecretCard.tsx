@@ -10,7 +10,7 @@ import {
 import type { DecisionResult } from "./session/session-client.ts";
 import { vaultApi } from "./vault-api.ts";
 import { HEADER_NAME, SECRET_AUTH_TYPES, SECRET_PRESETS } from "./vault-presets.ts";
-import { accessLabel } from "./vault-forms.ts";
+import { accessHelp, accessLabel } from "./vault-forms.ts";
 
 export function MissingSecretCard({
   approval,
@@ -50,6 +50,10 @@ export function MissingSecretCard({
   const [error, setError] = useState<string>();
   const canAuto =
     methods.length > 0 && methods.every((method) => method === "GET" || method === "HEAD");
+  // "Allow reads" needs reads only; otherwise the card falls back to asking on first use.
+  const shownAccess = canAuto || access !== "auto" ? access : "first-use";
+  // Save & continue approves the site for later reads (MIPI-116), so only a secret that may read says so.
+  const reads = methods.some((method) => method === "GET" || method === "HEAD");
 
   function toggleMethod(method: HttpMethod, selected: boolean) {
     setMethods(
@@ -107,7 +111,7 @@ export function MissingSecretCard({
             bots: [request.botId],
             hosts: [host.trim()],
             methods,
-            botAccess: canAuto || access !== "auto" ? access : "first-use",
+            botAccess: shownAccess,
             inject: { header, template: inject.template },
             ...(port === "" ? {} : { port: Number(port) }),
             ...(paths.length === 0 ? {} : { paths }),
@@ -241,7 +245,7 @@ export function MissingSecretCard({
             <label>
               Bot access
               <select
-                value={canAuto || access !== "auto" ? access : "first-use"}
+                value={shownAccess}
                 onChange={(event) => {
                   const next = event.currentTarget.value;
                   setAccess(next === "auto" || next === "approve" ? next : "first-use");
@@ -251,6 +255,12 @@ export function MissingSecretCard({
                 <option value="approve">{accessLabel.approve}</option>
                 {canAuto ? <option value="auto">{accessLabel.auto}</option> : null}
               </select>
+              <span className="vault-muted">
+                {accessHelp[shownAccess]}
+                {shownAccess === "first-use" && reads
+                  ? " Save & continue counts as approving this site."
+                  : ""}
+              </span>
             </label>
           </div>
           <fieldset className="vault-choices">

@@ -1174,6 +1174,11 @@ export class Vault implements AgentVault {
     return this.botSecret(id)?.policy.botAccess;
   }
 
+  /** Whether `host` is already approved for a `first-use` secret, so the card doesn't promise it again (MIPI-116). */
+  secretHostApproved(id: string, host: string): boolean {
+    return this.botSecret(id)?.policy.approvedHosts?.includes(normalHost(host)) === true;
+  }
+
   secretHeader(id: string): string | undefined {
     const policy = this.botSecret(id)?.policy;
     return policy === undefined || policy.login !== undefined ? undefined : policy.inject.header;
@@ -1303,8 +1308,6 @@ export class Vault implements AgentVault {
       };
     }
     const allowed: AuditDecision = decision === "ask" ? "approved" : "allowed";
-    // The owner approved a read under "first-use": later clean reads on this host go without asking (MIPI-116).
-    if (allowed === "approved" && call.intent === "read") this.approveHost(row.id, target);
 
     // Every check passed: only now is the value decrypted.
     let stored: string;
@@ -1379,6 +1382,19 @@ export class Vault implements AgentVault {
           ? `${info.name} has no username`
           : `${provider.label} returned a username MiPi can't use for ${info.name}`,
       );
+    }
+    // The owner approved a clean owner read under "first-use", and the value resolved and passed its checks: later
+    // clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed or automated turn, or one
+    // whose value never resolved, is for that one call only.
+    const { facts } = caller;
+    if (
+      allowed === "approved" &&
+      call.intent === "read" &&
+      !facts.untrustedRun &&
+      !facts.nonOwnerInput &&
+      !facts.automated
+    ) {
+      this.approveHost(row.id, target);
     }
     const pattern = scrubPattern(value);
     if (policy.login === undefined) {
@@ -1499,19 +1515,25 @@ export class Vault implements AgentVault {
    * read, or the owner saving a secret a bot asked for on that host. Nothing for any other access, or a host the secret
    * can't go to.
    */
-  approveHost(id: string, host: string): void {
+  approveHost(id: string, approved: string): void {
     const row = this.#row(id);
     if (row?.tier !== "bot") return;
     const read = botInfo(row);
     if (read.kind === "bad") return;
     const { policy } = read.info;
     if (policy.botAccess !== "first-use") return;
+    // Compared as stored: hosts are kept normalized, so `API.Example.com ` approves api.example.com.
+    const host = normalHost(approved.trim());
     if (policy.hosts.length > 0 && !policy.hosts.includes(host)) return;
     const next = withApprovedHost(policy, host);
     if (next === policy) return;
+    // The same checks as any stored policy, so an approval can never make a row that doesn't read back.
+    const checked = checkPolicy(next);
+    if (!checked.ok) return;
     this.#sql.exec(
-      `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ? WHERE id = ? AND tier = 'bot'`,
-      JSON.stringify(next),
+      `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
+      JSON.stringify(checked.policy),
+      this.#now(),
       id,
     );
     this.#diag.emit({

@@ -97,8 +97,10 @@ never typed into a login form. To change kind, add a new item and delete the old
 Each item's **Advanced** section says which bots may use it (MiPi only, by default; a bot's side chats inherit its
 grants) and when MiPi asks you:
 
-- **Ask on first use** (the default): MiPi asks the first time on each site. Once you approve, reads (GET and HEAD) on
-  that site go without asking. **Approved sites** lists them; untick one to be asked again.
+- **Ask on first use** (the default): MiPi asks the first time on each site. Once you approve a read that you started
+  and that followed nothing untrusted, later reads like that (GET and HEAD) on that site go without asking. An approval
+  in a reminder, a relayed message or after untrusted content counts for that one request only. Nothing is remembered
+  if the request is refused before it is sent. **Approved sites** lists them; untick one to be asked again.
 - **Ask every time**: MiPi asks before every use. Items saved before MIPI-116 with "Ask for approval" keep this.
 - **Allow reads without asking**: reads on the item's listed sites go without asking. It needs listed sites.
 - **No bot access**: nobody may use it until you allow a bot.
@@ -159,8 +161,9 @@ in page text, where a handle or an email address is ordinary content.
 
 Open MiPi on the web to answer an approval request. The card shows the item's name, the HTTP method and the
 destination site and path. For a login, the card also shows the account's username, for example **Use Reddit (alice)
-for GET www.reddit.com/…**, so you can catch the wrong account before anything runs. Under **Ask on first use**, the
-card says that approving also lets later reads on that site go without asking.
+for GET www.reddit.com/…**, so you can catch the wrong account before anything runs. Secrets also show the header the value goes
+in. Under **Ask on first use**, for a site not yet approved, the card says that approving also lets later reads there go
+without asking.
 
 ## When a bot needs a secret
 
@@ -169,7 +172,8 @@ field. Review the requesting bot, site, methods and header before saving. Telegr
 Always enter the value in the card, never in chat.
 
 - **Save & continue** stores the secret and gives the waiting bot its ID. It is set to **Ask on first use**, and saving
-  it counts as your approval for the site the bot asked about. You can choose **Ask every time** instead, or allow
+  it counts as your approval for the site the bot asked about (or the site you set on the card) when the secret may
+  read. You can choose **Ask every time** instead, or allow
   reads without asking if you select only GET or HEAD.
 - **Save locked** stores the secret with no bot access and ends the request. Set its access in Settings → Vault when
   you're ready to use it.

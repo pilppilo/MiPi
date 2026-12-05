@@ -273,7 +273,7 @@ export function keptApprovals(
   const kept = storedHosts.filter(
     (host) =>
       (sentHosts === undefined ||
-        sentHosts.map((sentHost) => normalHost(sentHost)).includes(host)) &&
+        sentHosts.map((sentHost) => normalHost(sentHost.trim())).includes(host)) &&
       (next.hosts.length === 0 || next.hosts.includes(host)),
   );
   const { approvedHosts: _dropped, ...rest } = next;

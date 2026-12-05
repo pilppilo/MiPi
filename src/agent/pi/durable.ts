@@ -32,6 +32,8 @@ export type ApprovalDescribeContext = {
   readonly secretAccess?: (id: string) => string | undefined;
   /** The header a secret's value goes in, so the card says where it is sent (MIPI-116); undefined for a login. */
   readonly secretHeader?: (id: string) => string | undefined;
+  /** Whether a first-use secret already has `host` approved, so the card doesn't offer to remember it (MIPI-116). */
+  readonly secretHostApproved?: (id: string, host: string) => boolean;
   readonly botId?: number;
 };
 
