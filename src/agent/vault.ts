@@ -753,12 +753,14 @@ export class Vault implements AgentVault {
     if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
 
     let policy: string | null = null;
-    // Whether the secret is a site login after this edit: `loginKindChange` keeps it the same as stored.
+    // Whether the secret is a site login after this edit. The kind may change only with a new value (MIPI-110), so
+    // the value below is checked against the new kind and nothing stored crosses between header and login form.
     let login: boolean;
     if (patch.policy !== undefined) {
       const checked = checkPolicy(patch.policy);
       if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
-      const kindChange = loginKindChange(row, checked.policy);
+      const kindChange =
+        patch.value === undefined ? loginKindChange(row, checked.policy) : undefined;
       if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
       policy = JSON.stringify(checked.policy);
       login = checked.policy.login !== undefined;
@@ -1623,8 +1625,9 @@ export class Vault implements AgentVault {
 }
 
 /**
- * Why a new policy can't replace a row's: a site login stays one, and a header secret never becomes one. A header
- * secret's value isn't a password, and a password must never go out as a header value.
+ * Why a new policy can't replace a row's while its stored value is kept: a site login stays one, and a header secret
+ * never becomes one. A header secret's value isn't a password, and a password must never go out as a header value.
+ * `updateBotSecret` skips this when the same edit gives a new value (MIPI-110); `updatePolicy` never does.
  */
 function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
   let stored: unknown;

@@ -65,7 +65,13 @@ const get = (id: string, path = "/me"): SecretCall => ({
   url: `https://${HOST}${path}`,
 });
 
-type Seen = { method: string; path: string; cookie: string | null; body: string };
+type Seen = {
+  method: string;
+  path: string;
+  cookie: string | null;
+  authorization: string | null;
+  body: string;
+};
 
 /**
  * A forum with a form login: `/login` sets a pre-session cookie and a hidden CSRF input, the POST checks the
@@ -104,7 +110,8 @@ function forum(
       const body =
         request.method === "POST" ? new TextDecoder().decode(await request.arrayBuffer()) : "";
       const cookie = request.headers.get("Cookie");
-      seen.push({ method: request.method, path: url.pathname, cookie, body });
+      const authorization = request.headers.get("Authorization");
+      seen.push({ method: request.method, path: url.pathname, cookie, authorization, body });
       const cookies = new Map(
         (cookie ?? "")
           .split(";")
@@ -542,7 +549,13 @@ describe("fetchWithSecret with a site login", () => {
       const unauthorized = new Vault(sql, {
         fetch: async (request) =>
           new URL(request.url).pathname === "/posts"
-            ? (site.seen.push({ method: request.method, path: "/posts", cookie: null, body: "" }),
+            ? (site.seen.push({
+                method: request.method,
+                path: "/posts",
+                cookie: null,
+                authorization: null,
+                body: "",
+              }),
               new Response("no", { status: 401 }))
             : site.fetch(request),
       });
@@ -918,7 +931,7 @@ describe("a short site-login password (MIPI-109)", () => {
     });
   });
 
-  it("can be rotated in alone on a site login, never on a header secret, and the kind stays locked", async () => {
+  it("can be rotated in alone on a site login, never on a header secret", async () => {
     await withSql("login-short-rotate", async (sql) => {
       const site = forum({ password: SHORT });
       const { vault, id } = await seeded(sql, site);
@@ -940,12 +953,226 @@ describe("a short site-login password (MIPI-109)", () => {
         kind: "invalid",
         reason: "the value is shorter than 8 characters",
       });
-      // Becoming a login to get a short value in is refused as before.
-      expect(await vault.updateBotSecret(header.id, { policy: POLICY, value: SHORT })).toEqual({
+    });
+  });
+});
+
+describe("changing a secret's kind with a new value (MIPI-110)", () => {
+  const SHORT = "pw4!";
+  const HEADER_POLICY = {
+    botAccess: "auto",
+    bots: [BOT],
+    hosts: [HOST],
+    methods: ["GET"],
+    paths: ["/me"],
+    inject: { header: "Authorization", template: "Bearer {}" },
+  };
+  const TOKEN = "header-token-value";
+
+  /** A vault with a built-in provider and a `store` provider that answers whatever `value` holds now. */
+  async function opened(sql: SqlStorage, site: ReturnType<typeof forum>, value = { now: "" }) {
+    const store: VaultProvider = {
+      provider: "store",
+      label: "Store",
+      resolve: async () => value.now,
+    };
+    const vault = new Vault(sql, {
+      providers: createVaultProviders([
+        {
+          owner: "store",
+          registration: { provider: "store", label: "Store", create: () => store },
+        },
+      ]),
+      fetch: site.fetch,
+    });
+    await vault.open({ current: KEY, previous: undefined });
+    return vault;
+  }
+
+  /** The audit row ids for a secret, oldest first. */
+  const auditIds = (vault: Vault, id: string) =>
+    (vault.readSecretAudit(id) ?? []).map(({ id: row }) => row).sort((a, b) => a - b);
+
+  it("turns a header secret into a site login with a short built-in password, keeping id, grants and audit", async () => {
+    await withSql("kind-header-to-login", async (sql) => {
+      const site = forum({ password: SHORT });
+      const vault = await opened(sql, site);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Reddit",
+        policy: HEADER_POLICY,
+        value: TOKEN,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      // One use as a header secret, so there is audit history to keep. The forum sends a header-only request to its
+      // login page, outside the allowed paths, so the use fails; it is audited all the same.
+      await vault.fetchWithSecret(get(saved.id), caller());
+      const before = auditIds(vault, saved.id);
+      expect(before).toHaveLength(1);
+
+      const changed = await vault.updateBotSecret(saved.id, {
+        category: "site-login",
+        policy: POLICY,
+        value: SHORT,
+      });
+      expect(changed).toMatchObject({ ok: true, data: { item: { id: saved.id } } });
+      const after = vault.botSecret(saved.id)!;
+      expect(after.category).toBe("site-login");
+      expect(after.policy.login?.username).toBe("jerome");
+      expect(after.policy.bots).toEqual([BOT]);
+      expect(auditIds(vault, saved.id)).toEqual(before);
+
+      const used = await vault.fetchWithSecret(get(saved.id), caller());
+      expect(used.kind).toBe("response");
+      expect(site.logins()).toBe(1);
+      expect(JSON.stringify(used)).not.toContain(SHORT);
+      expect(auditIds(vault, saved.id)).toHaveLength(2);
+      expect(await vault.verifyAudit()).toEqual({ ok: true, rows: 2 });
+    });
+  });
+
+  it("turns a header secret into a site login with a provider reference", async () => {
+    await withSql("kind-header-to-login-provider", async (sql) => {
+      const site = forum({ password: SHORT });
+      const value = { now: TOKEN };
+      const vault = await opened(sql, site, value);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Reddit",
+        policy: HEADER_POLICY,
+        value: "token-ref",
+        provider: "store",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      expect(
+        await vault.updateBotSecret(saved.id, {
+          category: "site-login",
+          policy: POLICY,
+          value: "password-ref",
+          provider: "store",
+        }),
+      ).toMatchObject({ ok: true });
+      expect(vault.botSecret(saved.id)).toMatchObject({ provider: "store" });
+      value.now = SHORT;
+      expect((await vault.fetchWithSecret(get(saved.id), caller())).kind).toBe("response");
+      expect(site.logins()).toBe(1);
+    });
+  });
+
+  it("turns a site login into a header secret, holding the 8-character floor and ending the session", async () => {
+    await withSql("kind-login-to-header", async (sql) => {
+      const site = forum();
+      const { vault, id } = await seeded(sql, site);
+      expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("response");
+      expect(site.logins()).toBe(1);
+      const before = auditIds(vault, id);
+
+      // The site login's short-password exemption doesn't carry over to a header value.
+      expect(
+        await vault.updateBotSecret(id, { category: "token", policy: HEADER_POLICY, value: SHORT }),
+      ).toEqual({ ok: false, kind: "invalid", reason: "the value is shorter than 8 characters" });
+      expect(vault.botSecret(id)?.policy.login).toBeDefined();
+
+      expect(
+        await vault.updateBotSecret(id, { category: "token", policy: HEADER_POLICY, value: TOKEN }),
+      ).toMatchObject({ ok: true, data: { item: { id } } });
+      const after = vault.botSecret(id)!;
+      expect(after.policy.login).toBeUndefined();
+      expect(after.policy.inject).toEqual(HEADER_POLICY.inject);
+      expect(after.policy.bots).toEqual([BOT]);
+      expect(auditIds(vault, id)).toEqual(before);
+
+      // As a header secret it sends no session cookie and never signs in.
+      await vault.fetchWithSecret(get(id), caller());
+      expect(site.logins()).toBe(1);
+      expect(site.seen.at(-1)).toMatchObject({
+        method: "GET",
+        path: "/me",
+        cookie: null,
+        authorization: `Bearer ${TOKEN}`,
+      });
+
+      // Back to a site login: the old session is gone, so it signs in again.
+      expect(
+        await vault.updateBotSecret(id, {
+          category: "site-login",
+          policy: POLICY,
+          value: PASSWORD,
+        }),
+      ).toMatchObject({ ok: true });
+      expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("response");
+      expect(site.logins()).toBe(2);
+    });
+  });
+
+  it("turns a site login into a header secret with a provider reference", async () => {
+    await withSql("kind-login-to-header-provider", async (sql) => {
+      const site = forum();
+      const value = { now: TOKEN };
+      const vault = await opened(sql, site, value);
+      const saved = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Forum",
+        policy: POLICY,
+        value: PASSWORD,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      expect(
+        await vault.updateBotSecret(saved.id, {
+          category: "token",
+          policy: HEADER_POLICY,
+          value: "token-ref",
+          provider: "store",
+        }),
+      ).toMatchObject({ ok: true });
+      expect(vault.botSecret(saved.id)).toMatchObject({ provider: "store" });
+      expect(vault.botSecret(saved.id)?.policy.login).toBeUndefined();
+      // The provider's value is held to the header floor now.
+      value.now = SHORT;
+      expect(await vault.fetchWithSecret(get(saved.id), caller())).toEqual({
+        kind: "refused",
+        reason: "Store returned a value MiPi can't use: the value is shorter than 8 characters",
+      });
+    });
+  });
+
+  it("still refuses a kind change without a new value, in updatePolicy, and while locked", async () => {
+    await withSql("kind-refusals", async (sql) => {
+      const site = forum();
+      const { vault, id: login } = await seeded(sql, site);
+      const header = await vault.saveBotSecret({
+        category: "token",
+        name: "Token",
+        policy: HEADER_POLICY,
+        value: TOKEN,
+      });
+      if (!header.ok) throw new Error(header.reason);
+
+      expect(await vault.updateBotSecret(login, { policy: HEADER_POLICY })).toEqual({
+        ok: false,
+        kind: "invalid",
+        reason: "a site login can't become a header secret",
+      });
+      expect(await vault.updateBotSecret(header.id, { policy: POLICY })).toEqual({
         ok: false,
         kind: "invalid",
         reason: "a header secret can't become a site login",
       });
+      expect(vault.updatePolicy(login, HEADER_POLICY)).toEqual({
+        ok: false,
+        reason: "a site login can't become a header secret",
+      });
+      expect(vault.updatePolicy(header.id, POLICY)).toEqual({
+        ok: false,
+        reason: "a header secret can't become a site login",
+      });
+
+      await vault.open({ current: undefined, previous: undefined });
+      expect(
+        await vault.updateBotSecret(header.id, { policy: POLICY, value: PASSWORD }),
+      ).toMatchObject({ ok: false, kind: "locked" });
+      expect(vault.botSecret(header.id)?.policy.login).toBeUndefined();
+      expect(vault.botSecret(login)?.policy.login).toBeDefined();
     });
   });
 });

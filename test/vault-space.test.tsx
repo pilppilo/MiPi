@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { BotSecretInfo, ConversationSummary } from "../src/protocol.ts";
 import { makeLaneKey, VaultSpace } from "../src/client/VaultSpace.tsx";
 import {
+  crossesKind,
   minValueLength,
+  savedTypeState,
+  secretTypeOptions,
+  selectSecretType,
   VaultSecretForm,
   warnsShortPassword,
 } from "../src/client/VaultSecretForm.tsx";
@@ -289,7 +293,7 @@ describe("Vault space", () => {
     expect(html).toContain("Site <span");
     expect(html).not.toContain('name="header"');
     expect(html).not.toContain('name="template"');
-    // A saved login stays a login, and a header secret can't become one.
+    // Without a new value, a saved login stays a login, and a header secret can't become one.
     expect(html).toContain('<option value="site-login" selected="">Site login</option>');
     expect(html).not.toContain('value="bearer"');
     const header = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked={false} />);
@@ -322,6 +326,107 @@ describe("Vault space", () => {
     const fresh = renderToStaticMarkup(<VaultSecretForm {...form} locked={false} />);
     expect(fresh).toContain('minLength="8"');
     expect(fresh).not.toContain("vault-warning");
+  });
+
+  it("offers the other kind only with a new value, and puts the saved type back without one (MIPI-110)", () => {
+    const login: BotSecretInfo = {
+      ...secret,
+      name: "Forum",
+      category: "site-login",
+      policy: {
+        botAccess: "auto",
+        bots: [1],
+        hosts: ["forum.example.com"],
+        methods: ["GET"],
+        inject: { header: "Cookie", template: "[site login session]" },
+        login: {
+          username: "jerome",
+          page: "https://forum.example.com/login",
+          action: "https://forum.example.com/login",
+          usernameField: "username",
+          passwordField: "password",
+        },
+      },
+    };
+    const all = ["bearer", "api-key", "custom", "site-login"];
+    // New secret, or a new value: every type.
+    expect(secretTypeOptions(undefined, true)).toEqual(all);
+    expect(secretTypeOptions(secret, true)).toEqual(all);
+    expect(secretTypeOptions(login, true)).toEqual(all);
+    // No new value: every header type for a header secret, only site login for a site login.
+    expect(secretTypeOptions(secret, false)).toEqual(["bearer", "api-key", "custom"]);
+    expect(secretTypeOptions(login, false)).toEqual(["site-login"]);
+    const header = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked={false} />);
+    expect(header).toContain('value="api-key"');
+    expect(header).toContain('value="custom"');
+
+    // Dropping the new value after crossing kinds puts the saved type, category and header back.
+    expect(crossesKind(secret, "site-login")).toBe(true);
+    expect(crossesKind(secret, "api-key")).toBe(false);
+    expect(crossesKind(login, "bearer")).toBe(true);
+    expect(crossesKind(login, "site-login")).toBe(false);
+    expect(savedTypeState(secret)).toEqual({
+      type: "bearer",
+      category: "token",
+      inject: { header: "Authorization", template: "Bearer {}" },
+    });
+    expect(savedTypeState(login)).toEqual({
+      type: "site-login",
+      category: "site-login",
+      inject: { header: "Cookie", template: "[site login session]" },
+    });
+
+    // Header secret to site login and back again.
+    const asLogin = selectSecretType("site-login", savedTypeState(secret), secret);
+    expect(asLogin).toEqual({
+      type: "site-login",
+      category: "site-login",
+      inject: { header: "Cookie", template: "[site login session]" },
+    });
+    expect(selectSecretType("bearer", asLogin, secret)).toEqual(savedTypeState(secret));
+  });
+
+  it("drops a site login's placeholder header and category when it becomes a custom header (MIPI-110)", () => {
+    const loginState = {
+      type: "site-login" as const,
+      category: "site-login",
+      inject: { header: "Cookie", template: "[site login session]" },
+    };
+    // From a saved site login, or a new secret switched to site login and then to custom.
+    for (const item of [undefined, { ...secret, category: "site-login" }]) {
+      const loginItem =
+        item === undefined
+          ? undefined
+          : {
+              ...item,
+              policy: {
+                ...item.policy,
+                login: {
+                  username: "jerome",
+                  action: "https://api.example.com/login",
+                  usernameField: "username",
+                  passwordField: "password",
+                },
+              },
+            };
+      expect(selectSecretType("custom", loginState, loginItem)).toEqual({
+        type: "custom",
+        category: "custom",
+        inject: { header: "", template: "{}" },
+      });
+    }
+    // A header secret's custom header keeps the header being edited and its own category.
+    const editing = {
+      type: "api-key" as const,
+      category: "token",
+      inject: { header: "X-Key", template: "{}" },
+    };
+    expect(selectSecretType("custom", editing, secret)).toEqual({
+      type: "custom",
+      category: "token",
+      inject: { header: "X-Key", template: "{}" },
+    });
+    expect(selectSecretType("custom", editing, undefined)).toMatchObject({ category: "custom" });
   });
 
   it("starts Advanced open when editing a custom secret with a legacy category", () => {
