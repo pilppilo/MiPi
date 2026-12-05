@@ -1005,11 +1005,14 @@ textarea {
 
 .settings-body {
   display: grid;
+  /* One column no wider than the sheet: the section tabs scroll sideways instead of widening the page (MIPI-115). */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   min-block-size: 0;
 }
 
 .settings-sections {
+  min-inline-size: 0;
   padding: 0 calc(1rem + var(--safe-right)) 0.5rem calc(1rem + var(--safe-left));
 }
 

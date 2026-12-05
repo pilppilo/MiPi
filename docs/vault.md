@@ -98,7 +98,7 @@ it isn't offered for API keys and tokens.
 
 A site login lets a bot use a website you sign in to, without you copying cookies out of a browser. Choose **Add
 secret**, set **Type** to **Site login**, and enter the site (exactly one host name, such as `forum.example.com`),
-the username and the password. The password can also live in Bitwarden: pick it as the **Provider**, as for any bot secret.
+the username and the password. A new secret starts as **Ask for approval** for MiPi, so it works right away; change **Bot access** and **Granted bots** to widen or narrow that. The password can also live in Bitwarden: pick it as the **Provider**, as for any bot secret.
 
 A site login's password can be any length the site allows (MIPI-109). Every other bot secret must be at least 8
 characters. A password shorter than 8 characters is easier to guess, and the form warns you about it. MiPi hides a
