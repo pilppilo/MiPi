@@ -28,8 +28,7 @@ import { composeMipi, createHarnessOptions } from "../src/agent/composition.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { readSchema, rowCounts } from "../src/agent/maintenance.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
-import { cardReads, cardRunOf, liveRunFirst, turnFacts, Vault } from "../src/agent/vault.ts";
-import { entryTouches } from "../src/agent/untrusted.ts";
+import { cardRunOf, liveRunFirst, turnFacts, Vault } from "../src/agent/vault.ts";
 import { EphemeralSweeper, VAULT_EPHEMERAL_TABLE } from "../src/agent/vault-ephemeral.ts";
 import { defaultSiteLogin, LOGIN_INJECT, loginSiteCheck } from "../src/agent/vault-policy.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
@@ -400,7 +399,7 @@ describe("vault_request_login", () => {
 });
 
 describe("a login from the card", () => {
-  it("signs in with a temporary login for this task only, encrypted, and asks again only after other untrusted content", () =>
+  it("signs in with a temporary login for this task only, encrypted, and asks for every read after the first", () =>
     withAgent(
       "temporary",
       async ({ botId, faux, harness, answerCard, pending, sent, sweeper, vault }, sql) => {
@@ -421,21 +420,10 @@ describe("a login from the card", () => {
           ({ messages }) => {
             results.push(lastResult(messages));
             return fauxAssistantMessage(
-              [call("secret_get", { secretId: loginId, url: `https://${site}/inbox` })],
+              [call("secret_get", { secretId: loginId, url: `https://${site}/messages` })],
               { stopReason: "toolUse" },
             );
           },
-          ({ messages }) => {
-            results.push(lastResult(messages));
-            return fauxAssistantMessage([call("web_fetch", { url: "https://news.example.com/" })], {
-              stopReason: "toolUse",
-            });
-          },
-          () =>
-            fauxAssistantMessage(
-              [call("secret_get", { secretId: loginId, url: `https://${site}/inbox` })],
-              { stopReason: "toolUse" },
-            ),
           ({ messages }) => {
             results.push(lastResult(messages));
             return fauxAssistantMessage([fauxText("Done.")]);
@@ -455,7 +443,7 @@ describe("a login from the card", () => {
         expect(vault.listBotSecrets()).toEqual([]);
         expect(vault.secretName(id)).toBe(`${site} (temporary login)`);
 
-        // The card covered both reads on its site (its own reads don't end it). After a fetched page, the next read asks.
+        // The card covered the first read only: its response is untrusted, so the next read on the same site asks.
         const second = await pending();
         expect(results[0]).toMatchObject({ isError: false });
         expect(JSON.parse(results[0]!.text)).toMatchObject({ id, name: site, site, saved: false });
@@ -463,8 +451,6 @@ describe("a login from the card", () => {
         expect(results[1]).toMatchObject({ isError: false });
         expect(results[1]!.text).toContain("your inbox: 3 messages");
         expect(results[1]!.text).not.toContain(cookie);
-        expect(results[2]).toMatchObject({ isError: false });
-        expect(results[2]!.text).toContain("your inbox: 3 messages");
         const signedIn = sent.find((request) => request.method === "POST")!;
         expect(await signedIn.text()).toContain(encodeURIComponent(password));
         await resolveApproval(
@@ -476,7 +462,7 @@ describe("a login from the card", () => {
           ctx,
         );
         expect((await submission.wait(ctx)).status).toBe("done");
-        expect(results[3]).toMatchObject({ isError: true, text: "Denied by the owner." });
+        expect(results[2]).toMatchObject({ isError: true, text: "Denied by the owner." });
 
         // The run ended: the sweeper purges the row with its session, and a temporary login is never remembered.
         await sweeper().sweep();
@@ -937,43 +923,6 @@ describe("the login card endpoint", () => {
     });
     expect(reply.status).toBe(201);
     expect(await reply.json()).toMatchObject({ name: long.slice(0, 80), site: long, saved: false });
-  });
-});
-
-describe("what the card covers (MIPI-117 review)", () => {
-  const touches = (name: string, args: Record<string, unknown>) => {
-    const entry = {
-      model: [
-        { role: "assistant", content: [{ type: "toolCall", id: "c1", name, arguments: args }] },
-        { role: "toolResult", toolCallId: "c1", toolName: name, content: [], isError: false },
-      ],
-    } as unknown as Parameters<typeof entryTouches>[0];
-    return entryTouches(
-      entry,
-      new Set(["secret_get", "secret_request", "web_fetch"]),
-      undefined,
-      cardReads({ readTool: "secret_get", secretId: "sec_card" }, site),
-    );
-  };
-  const url = `https://${site}/inbox`;
-
-  it("leaves out only GET and HEAD reads of the card's login on its site", () => {
-    expect(touches("secret_get", { secretId: "sec_card", url })).toBe(false);
-    expect(touches("secret_get", { secretId: "sec_card", url, method: "HEAD" })).toBe(false);
-    expect(
-      touches("secret_get", { secretId: "sec_card", url: `https://${site.toUpperCase()}/x` }),
-    ).toBe(false);
-  });
-
-  it("still counts a write, another secret, another site and another tool", () => {
-    expect(touches("secret_request", { secretId: "sec_card", url, method: "POST" })).toBe(true);
-    expect(touches("secret_request", { secretId: "sec_card", url })).toBe(true);
-    expect(touches("secret_get", { secretId: "sec_card", url, method: "POST" })).toBe(true);
-    expect(touches("secret_get", { secretId: "sec_other", url })).toBe(true);
-    expect(touches("secret_get", { secretId: "sec_card", url: "https://evil.example/" })).toBe(
-      true,
-    );
-    expect(touches("web_fetch", { secretId: "sec_card", url })).toBe(true);
   });
 });
 

@@ -10,7 +10,7 @@ MIPI-117: the in-chat login card. When a bot needs to sign in to a website, it a
 - **Login card** in Chat and Workbench: the bot, the site (shown in its `xn--` form for international names), the purpose, and warnings when the chat read outside content before asking or the request didn't come from your own message. Username and password go straight to the vault endpoint (`sign_in`), never into the approval signal or the conversation. The bot gets only the login's ID and name.
 - **Temporary logins.** With **Save to vault** unticked (the default), the login is encrypted in `app_vault_ephemeral` for this task only, at most 20 minutes, bound to the chat and the bot. It is refused in a later task, purged when the task ends or expires (the shared alarm wakes an idle agent to purge it), and never listed or exported.
 - **Save to vault** adds a new login (never overwrites one) set to **Ask on first use**, or **Ask every time** under Advanced. The site joins **Approved sites** only after the first sign-in read succeeds.
-- Signing in is the first-use approval: reads on that site go without asking for the rest of the task, until the bot reads other untrusted content after the card (a web page, or another secret's response). Its own GET or HEAD reads with that login on that site don't end it; a write does. Writes still ask.
+- Signing in is the approval for the first read on that site, if nothing untrusted was read in between. Every later read asks, since a page it read is untrusted, and writes always ask.
 
 **Changed**
 

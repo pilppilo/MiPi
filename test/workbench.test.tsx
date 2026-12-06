@@ -192,7 +192,7 @@ describe("Workbench", () => {
     // Unticked by default: nothing is saved unless the owner asks.
     expect(html).toMatch(/<input type="checkbox" name="save"\/>Save to vault/);
     expect(html).toContain("for this task only, at most 20 minutes");
-    expect(html).toContain("Changes (POST) still ask you first.");
+    expect(html).toContain("Each later read and every change asks you first.");
     expect(html).toContain("Read my forum inbox");
     expect(html).toContain("Planner");
     expect(html).toContain(">Sign in</button>");

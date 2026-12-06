@@ -44,7 +44,6 @@ export function LoginRequestCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const minutes = Math.round(TEMPORARY_LOGIN_TTL_MS / 60_000);
-  const changes = request.methods.filter((method) => method !== "GET" && method !== "HEAD");
 
   async function signIn(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -191,8 +190,8 @@ export function LoginRequestCard({
             {save
               ? `MiPi adds a new login to the Vault for ${botName} and never replaces one.`
               : `Not saved: MiPi keeps it encrypted for this task only, at most ${minutes} minutes.`}{" "}
-            Signing in here approves reads on this site for this task.
-            {changes.length === 0 ? "" : ` Changes (${changes.join(", ")}) still ask you first.`}
+            Signing in here approves the bot&apos;s first read on this site. Each later read and
+            every change asks you first.
           </p>
           <div className="approval-actions">
             <button type="submit">Sign in</button>

@@ -368,14 +368,7 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
       ...(grant === undefined
         ? {}
         : {
-            card: await cardFacts(
-              tx,
-              api.registry,
-              api.conversationId,
-              { readTool: secretGetTool.name, secretId: call.secretId },
-              grant,
-              api.callId,
-            ),
+            card: await cardFacts(tx, api.registry, api.conversationId, grant, api.callId),
           }),
     }),
     context,

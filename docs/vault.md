@@ -197,9 +197,10 @@ to MiPi on the web; never send a password in Telegram.
 - With **Save to vault** ticked, MiPi adds a new login (it never replaces one) set to **Ask on first use**, or **Ask
   every time** under **Advanced**. Give it a name of its own if you already have a login for that site. The site is
   remembered under **Approved sites** only after the first sign-in read works.
-- Either way, signing in is your approval for reads on that site for this task. It stops covering them once the bot
-  reads other outside content, such as a web page; its own reads (GET or HEAD) with this login on that site don't count. Changes
-  (`POST` and other writes) still ask you first.
+- Either way, signing in is your approval for the bot's first read on that site, as long as it reads no outside
+  content (such as a web page) in between. Every later read asks, since a page it read could try to steer it, and so
+  does every change (`POST` and other writes). Scoped reads and a lock on sending logged-in data elsewhere are
+  planned next.
 - **Deny** ends the request without saving anything.
 
 If the site needs a real browser to sign in (a CAPTCHA or a script-only form) and no browser is turned on, the bot says
