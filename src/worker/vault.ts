@@ -10,7 +10,10 @@ import {
   SECRET_ID,
   type BotSecretPatch,
   type NewBotSecret,
+  HTTP_METHODS,
+  type HttpMethod,
   type SecretAuditQuery,
+  type VaultLoginSubmission,
 } from "../protocol.ts";
 import {
   PERSONAL_BODY_LIMIT,
@@ -134,6 +137,44 @@ async function handleStoreSetup(
     return error("The derived key must be 32 bytes, base64", 400);
   }
   return result(await agent().vaultFinishProviderSetup(id, fields, derived), 204);
+}
+
+/**
+ * A login card's answer (MIPI-117): exactly
+ * `{ action: "sign_in", login: { username, password, save, name?, access?, methods? } }`.
+ * The values are only checked for shape here; the vault checks them, and no reason it gives quotes one.
+ */
+function loginSubmission(input: unknown): VaultLoginSubmission["login"] | undefined {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const { action: _action, login, ...rest } = input as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) return undefined;
+  if (login === null || typeof login !== "object" || Array.isArray(login)) return undefined;
+  const { username, password, save, name, access, methods, ...extra } = login as Record<
+    string,
+    unknown
+  >;
+  if (
+    Object.keys(extra).length > 0 ||
+    typeof username !== "string" ||
+    typeof password !== "string" ||
+    typeof save !== "boolean" ||
+    (name !== undefined && typeof name !== "string") ||
+    (access !== undefined && access !== "first-use" && access !== "approve") ||
+    (methods !== undefined &&
+      (!Array.isArray(methods) ||
+        methods.length > HTTP_METHODS.length ||
+        !methods.every((method): method is HttpMethod => HTTP_METHODS.includes(method))))
+  ) {
+    return undefined;
+  }
+  return {
+    username,
+    password,
+    save,
+    ...(name === undefined ? {} : { name }),
+    ...(access === undefined ? {} : { access }),
+    ...(methods === undefined ? {} : { methods }),
+  };
 }
 
 function newSecret(input: BotSecretPatch): input is NewBotSecret {
@@ -300,6 +341,14 @@ export async function handleVault(
         return error("Invalid Vault approval submission", 400);
       }
       const { action, secret } = input as Record<string, unknown>;
+      // A login card's answer (MIPI-117): the password reaches the agent only on this request.
+      if (action === "sign_in") {
+        const login = loginSubmission(input);
+        if (login === undefined) {
+          return error("A username, a password and whether to save it are required", 400);
+        }
+        return result(await agent().vaultAnswerLoginRequest(approvalId, { action, login }), 201);
+      }
       const patch = secretPatch(secret);
       if (
         (action !== "save_and_continue" && action !== "save_locked") ||

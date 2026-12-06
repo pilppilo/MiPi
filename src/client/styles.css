@@ -2901,6 +2901,63 @@ ul.diagnostics {
   flex-wrap: wrap;
 }
 
+/* The login card (MIPI-117): the site in full, in monospace, so a look-alike address stands out. A form card gets more
+   room than a yes/no card, so Sign in is in reach on a phone without scrolling inside the card list. */
+.approval-cards--chat:has(.login-request-card) {
+  max-block-size: min(38rem, 74dvh);
+}
+
+.login-request-card form > fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.login-request-card .approval-actions {
+  flex-wrap: wrap;
+}
+
+.login-request-site {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.login-request-site code {
+  font-family: var(--mono);
+  font-size: 1.05rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.login-request-card label:not(.vault-check) {
+  display: block;
+  min-inline-size: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.login-request-card input:not([type="checkbox"]),
+.login-request-card select {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--touch);
+  margin-block-start: 0.25rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--ink);
+  /* 16px or more, so phones don't zoom into the field. */
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.login-request-card .vault-check {
+  min-block-size: var(--touch);
+  font-size: 0.9rem;
+}
+
 .approval-card header {
   display: flex;
   align-items: baseline;

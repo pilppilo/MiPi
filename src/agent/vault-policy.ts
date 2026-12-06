@@ -246,6 +246,55 @@ function checkHosts(input: readonly unknown[]): string[] | string {
 }
 
 /**
+ * The site a login card asks for (MIPI-117), checked on the tool call and again on the owner's answer: one host name
+ * and nothing else (no scheme, path, query, port or credentials), normalized to ASCII so an international name shows
+ * as punycode (`xn--`), and allowed by the core URL rules (no IP address, local name or MiPi's own host).
+ */
+export function loginSiteCheck(
+  site: string,
+  ownHosts: readonly string[],
+): { readonly ok: true; readonly host: string } | { readonly ok: false; readonly reason: string } {
+  const raw = site.trim();
+  if (raw === "" || /[\s/\\?#@:%]/.test(raw)) {
+    return { ok: false, reason: `"${site}" isn't a single host name (such as forum.example.com)` };
+  }
+  const url = URL.parse(`https://${raw}/`);
+  const host = url === null ? "" : normalHost(url.hostname);
+  if (url === null || !HOST_LABELS.test(host)) {
+    return { ok: false, reason: `"${site}" isn't a host name` };
+  }
+  const refused = refusedUrl(url, ownHosts);
+  return refused === undefined ? { ok: true, host } : { ok: false, reason: `${host}: ${refused}` };
+}
+
+/**
+ * The methods a login card's answer gives the login (MIPI-117): the ones the bot asked for, less any change the owner
+ * unticked. The owner may only take a change away: a read the card asked for stays (the card's own first read needs
+ * it), and nothing the bot didn't ask for can be added. Kept in `HTTP_METHODS` order.
+ */
+export function cardMethods(
+  asked: readonly HttpMethod[],
+  chosen: readonly HttpMethod[] | undefined,
+):
+  | { readonly ok: true; readonly methods: HttpMethod[] }
+  | { readonly ok: false; readonly reason: string } {
+  if (chosen === undefined)
+    return { ok: true, methods: HTTP_METHODS.filter((m) => asked.includes(m)) };
+  if (chosen.some((method) => !asked.includes(method))) {
+    return { ok: false, reason: "The login can only use methods the bot asked for." };
+  }
+  if (asked.some((method) => READ_METHODS.includes(method) && !chosen.includes(method))) {
+    return {
+      ok: false,
+      reason: "Only a change can be unticked: the reads the bot asked for stay.",
+    };
+  }
+  const methods = HTTP_METHODS.filter((method) => chosen.includes(method));
+  if (methods.length === 0) return { ok: false, reason: "Leave at least one method ticked." };
+  return { ok: true, methods };
+}
+
+/**
  * The site a missing-secret card's Save & continue approves (MIPI-116): the host the bot asked for or, when the owner
  * changed the site on the card, the site saved. Only a secret that may read (approving a site lets later clean reads go
  * unasked; changes always ask). None from a warned card: a turn that read outside content, or didn't start with the
@@ -313,6 +362,21 @@ export function withApprovedHost(policy: SecretPolicy, host: string): SecretPoli
  * a login's stored policy as invalid and refuses it, where `{}` would have it send the password as a cookie.
  */
 export const LOGIN_INJECT = { header: "Cookie", template: "[site login session]" } as const;
+
+/**
+ * A simple site's sign-in, as Add login fills it in by default: the form at `https://<site>/login`, posted back to
+ * the same address with the fields `username` and `password` (MIPI-117: the login card uses it, saved or not).
+ */
+export function defaultSiteLogin(site: string, username?: string): SiteLogin {
+  const page = `https://${site}/login`;
+  return {
+    ...(username === undefined ? {} : { username }),
+    page,
+    action: page,
+    usernameField: "username",
+    passwordField: "password",
+  };
+}
 
 const MAX_FIELD = 128;
 const MAX_FIELDS = 16;

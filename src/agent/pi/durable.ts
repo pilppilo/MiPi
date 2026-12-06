@@ -38,8 +38,8 @@ export type ApprovalDescribeContext = {
   readonly secretHostless?: (id: string) => boolean;
   readonly botId?: number;
   /**
-   * What the running turn is (MIPI-116), so a secret card can warn: it read untrusted content, or it didn't start with
-   * a message from the owner (a reminder, the relay or another bot).
+   * What the running turn is (MIPI-116, MIPI-117), so a secret or login card can warn: it read untrusted content, or it
+   * didn't start with a message from the owner (a reminder, the relay or another bot).
    */
   readonly turn?: { readonly untrustedRun: boolean; readonly notFromOwner: boolean };
 };

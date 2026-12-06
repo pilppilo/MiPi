@@ -479,10 +479,23 @@ export const ApprovalNotices = defineDoc<{ notified: string[] }>({
   checkpointWhen: () => false,
 });
 
-export const noticeText = (approval: Pick<PendingApproval, "summary" | "secretRequest">): string =>
-  approval.secretRequest === undefined
-    ? `Approval needed: ${approval.summary}. Open MiPi on the web to approve or deny.`
-    : "A bot needs a Vault secret. Open MiPi on the web to enter it or deny the request. Never paste a secret in Telegram.";
+export function noticeText(approval: Pick<PendingApproval, "summary" | "secretRequest">): string {
+  const request = approval.secretRequest;
+  if (request === undefined) {
+    return `Approval needed: ${approval.summary}. Open MiPi on the web to approve or deny.`;
+  }
+  switch (request.kind) {
+    case "secret":
+      return "A bot needs a Vault secret. Open MiPi on the web to enter it or deny the request. Never paste a secret in Telegram.";
+    // A login card is answered on the web only (MIPI-117): a password never goes through Telegram.
+    case "login":
+      return `A bot needs a login for ${request.site}. Open MiPi on the web to enter it or deny the request. Never send a password in Telegram.`;
+    default: {
+      const _: never = request;
+      return _;
+    }
+  }
+}
 
 /**
  * Tells the owner about each of `approvals` not told yet, where they can be reached (`Delivery.tellOwner`), and forgets
@@ -532,6 +545,19 @@ export interface ApprovalWatchOptions {
   /** The pending approvals as the owner is shown them, each time that list changes. */
   readonly onList?: (approvals: readonly PendingApproval[]) => void;
   readonly describeContext?: (conversationId: ConversationId) => Promise<ApprovalDescribeContext>;
+}
+
+/**
+ * An approval as it goes on the socket (MIPI-117 review): a login card's request moves to `loginRequest`, which a
+ * client built before login cards ignores, where its `secretRequest` parser would refuse the whole list and close the
+ * socket. The parser folds it back, so the web reads `secretRequest` as before.
+ */
+export function wireApprovalSummary(approval: PendingApproval): ApprovalSummary {
+  const { secretRequest, ...summary } = approvalSummary(approval);
+  if (secretRequest === undefined) return summary;
+  return secretRequest.kind === "login"
+    ? { ...summary, loginRequest: secretRequest }
+    : { ...summary, secretRequest };
 }
 
 /** One pending approval for the web: what it asks, with its arguments as bounded JSON text. */
