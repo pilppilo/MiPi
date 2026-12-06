@@ -21,6 +21,7 @@ import { AnswerSettlement } from "../src/agent/answers.ts";
 import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
 import { webFetchExtension } from "../src/extensions/builtin/web-fetch/index.ts";
+import { contextTouched } from "../src/agent/untrusted.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
 import {
@@ -502,6 +503,45 @@ describe("main bot tools", () => {
       expect(
         JSON.stringify((await main.entries({ order: "descending" }, 6, undefined, ctx)).items),
       ).toContain("Scheduled");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("reads a fork's own history for taint, not its parent's mark (MIPI-120)", async () => {
+    const { harness, main, extensions } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      const last = JSON.stringify([...messages].reverse().find((m) => m.role === "user")?.content);
+      return last.includes("Summarise")
+        ? tool("web_fetch", { url: "file:///test.txt" })
+        : say("Ok.");
+    });
+    const touched = (id: ConversationId) =>
+      harness.commit((tx) => contextTouched(tx, id, extensions.untrustedTools), ctx);
+    const fork = (at: number) =>
+      harness.commit(
+        async (tx) =>
+          (await tx.forkConversation(main.id, at as never, { ownership: { kind: "ownerless" } }))
+            .id,
+        ctx,
+      );
+    const newest = async () =>
+      Number((await main.entries({ order: "descending" }, 1, undefined, ctx)).items[0]!.id);
+    try {
+      await send(main, "web:hello", "hello");
+      const beforePage = await newest();
+      await send(main, "web:read", "Summarise the page");
+      const afterPage = await newest();
+      // The parent's mark counts the page...
+      expect(await touched(main.id)).toBe(true);
+      // ...but a fork from before the page never saw it.
+      expect(await touched(await fork(beforePage))).toBe(false);
+      // A plain reset clears the parent, and its mark records that.
+      await main.reset(undefined, ctx);
+      await send(main, "web:after", "hello again");
+      expect(await touched(main.id)).toBe(false);
+      // A fork from before the reset still has the page in its context, so it is tainted.
+      expect(await touched(await fork(afterPage))).toBe(true);
     } finally {
       await harness.close(ctx);
     }

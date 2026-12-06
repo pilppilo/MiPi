@@ -384,6 +384,34 @@ describe("the fetch gate", () => {
   });
 });
 
+describe("an oversized lesson after a page (MIPI-120)", () => {
+  it("is refused before any card", async () => {
+    const agent = await openAgent([
+      fauxAssistantMessage(
+        [
+          fauxToolCall(WEB_FETCH_TOOL_NAME, { url: "https://example.com" }),
+          fauxToolCall("remember", { text: "x".repeat(5_000) }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      say("Too long."),
+    ]);
+    try {
+      const chat = await conversation(agent.harness, [fakeWebFetch, rememberTool, forgetTool]);
+      await ask(agent.harness, chat.id, "read example.com and remember it", "web:1");
+      const observation = await agent.harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      expect((await memory(agent.harness)).lessons).toEqual([]);
+      expect(JSON.stringify(await toolResults(agent.harness, chat.id))).toContain(
+        "The lesson is 5000 characters; at most 300 are allowed.",
+      );
+    } finally {
+      await agent.close();
+    }
+  });
+});
+
 describe("forget after a page (MIPI-120)", () => {
   it("asks before forgetting in a turn that read a page, and keeps the lesson on deny", async () => {
     const agent = await openAgent([

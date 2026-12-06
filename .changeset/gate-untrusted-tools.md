@@ -7,7 +7,7 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first while outsi
 **Added**
 
 - `untrustedGate` in core (`src/agent/untrusted-gate.ts`): a tool whose effect outlives the turn asks the owner for that exact call while an untrusted tool's call or result (`web_fetch`, `secret_get`) is still in the conversation's context. It reads that in its own commit, so it holds across a restart; an approved call runs without checking again.
-- `contextTouched` (`src/agent/untrusted.ts`): taint lasts for the conversation, not just the run. A page read in one run still steers the model on the owner's next message, so that message is no reason to trust the call. Compaction doesn't clear it, since the summary is written from the page too; a plain reset (a new context) does. The scan is incremental, kept per conversation in `app.untrusted-mark`, so a long chat is read in full only once.
+- `contextTouched` (`src/agent/untrusted.ts`): taint lasts for the conversation, not just the run. A page read in one run still steers the model on the owner's next message, so that message is no reason to trust the call. Compaction doesn't clear it, since the summary is written from the page too; a plain reset (a new context) does. The scan is incremental, kept per conversation in `app.untrusted-mark`, so a long chat is read in full only once. A fork starts with no mark and reads its own visible history once, so a fork taken before the parent's reset keeps the page's taint, and a fork taken before the page doesn't inherit it.
 - A gated call whose arguments are too long for the card to show in full (2,000 characters) is refused instead of asked, so the owner never approves text they couldn't see.
 
 **Changed**
@@ -18,6 +18,7 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first while outsi
 - `message_bot` asks after untrusted content, showing the bot and the text. A replay of a message already sent doesn't ask again.
 - `forget` asks after untrusted content, showing the lesson's text, and is refused in a relay or bot turn, as `remember` is.
 - A call's own text on an approval card is cut to 240 characters, and every approval summary to 600, so a long instruction can't flood the card or the Telegram notice. The full arguments stay under Arguments.
+- `remember` refuses an empty or oversized lesson before it asks, so a card never shows a lesson cut short that would fail on approval.
 - `schedule` in a reminder's own run is refused before it asks, since approving it would only fail. A bad time or a missing delivery is also refused before asking. After you approve, the time is checked again, so a time that passed while the card waited fails clearly instead of scheduling into the past.
 - `message_bot` to a bot that doesn't exist, or to itself, is refused before asking. `forget` of a lesson that doesn't exist says so without asking.
 - Clean owner turns are unchanged. Relay and bot turns still reach `schedule` and `message_bot` as before; carrying a bot's untrusted reads across a hop is part of MIPI-119.

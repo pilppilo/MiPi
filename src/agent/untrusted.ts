@@ -108,8 +108,9 @@ export const UntrustedMark = defineDoc<UntrustedMarkState>({
   version: 1,
   scope: "conversation",
   history: "latest",
-  // A fork shares its parent's context, page and all.
-  fork: "current",
+  // A fork starts unscanned: it sees its parent's history only up to the fork point, which may be before a reset the
+  // parent's mark already counted, or before the page that tainted it. Its first check reads its own visible history.
+  fork: "initial",
   initial: () => ({}),
   checkpointWhen: () => true,
 });

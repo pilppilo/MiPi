@@ -26,6 +26,7 @@ import {
   MAX_LESSON,
   MAX_LESSONS,
   MemoryDoc,
+  normalizeLesson,
   REMEMBER_TOOL_NAME,
 } from "./memory.ts";
 
@@ -54,6 +55,18 @@ export const rememberTool: ToolRegistration = {
   },
   execute: async (args, api, context) => {
     const { text: lesson } = args as { text: string };
+    // A lesson that could never be saved is refused before any card (MIPI-120): an oversized one would otherwise ask
+    // with a card cut short, then fail on approval. The same rules as `addLesson`, which checks again.
+    if (api.wake === undefined) {
+      const normalized = normalizeLesson(lesson);
+      if (normalized.length === 0) throw new Error("The lesson is empty.");
+      const length = [...normalized].length;
+      if (length > MAX_LESSON) {
+        throw new Error(
+          `The lesson is ${length} characters; at most ${MAX_LESSON} are allowed. Say it shorter.`,
+        );
+      }
+    }
     // Woken from the park below: the owner answered this call, with these arguments, or the time ran out.
     let approved = false;
     if (api.wake !== undefined) {
