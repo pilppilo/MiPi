@@ -16,6 +16,11 @@ import {
 } from "./schedule-task.ts";
 import { MAX_PROMPT_CHARACTERS } from "../../../protocol.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
+import {
+  clipForCard,
+  UNTRUSTED_GATE_REASON,
+  untrustedGate,
+} from "../../../agent/untrusted-gate.ts";
 import { DEFAULT_TIME_ZONE } from "../../../agent/stamp.ts";
 import {
   describeMoment,
@@ -33,16 +38,35 @@ import {
 
 export const SCHEDULE_TOOL_NAME = "schedule";
 
+const REMINDER_ONLY =
+  "schedule can't run while carrying out a reminder: a repeating reminder already schedules itself";
+
+/** When a schedule call says it runs, as the approval card shows it. */
+function scheduleTiming(args: Readonly<Record<string, unknown>>): string {
+  if (typeof args["when"] === "string") return `(${clipForCard(args["when"])})`;
+  if (typeof args["at"] === "string") return `(at ${clipForCard(args["at"])})`;
+  if (typeof args["delaySeconds"] === "number") return `(in ${args["delaySeconds"]} seconds)`;
+  return "";
+}
+
 const MAX_DELAY_SECONDS = 366 * 24 * 60 * 60;
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
 /** The schedule a tool task created, so a safe replay returns it instead of creating another. */
-const ScheduleIntent = defineDoc<{ scheduled?: ScheduledInstruction; reminder?: ReminderInput }>({
+/** When a schedule runs, resolved once: relative times ("in 600 seconds", "tomorrow at 9") count from the ask. */
+type ScheduleTiming = { readonly first: number; readonly every?: Repeat };
+
+const ScheduleIntent = defineDoc<{
+  scheduled?: ScheduledInstruction;
+  reminder?: ReminderInput;
+  /** The timing the approval card showed (MIPI-120 review), so an approval later keeps the time it was asked for. */
+  timing?: ScheduleTiming;
+}>({
   kind: "app.schedule-intent",
   version: 1,
   scope: "task",
   initial: () => ({}),
-  // Written once per tool task.
+  // Written at most twice per tool task: the timing before it asks, then what it made.
   checkpointWhen: () => false,
 });
 
@@ -176,7 +200,7 @@ const scheduleResult = (scheduled: ScheduledInstruction, now: number) => {
 export const scheduleTool: ToolRegistration = {
   name: SCHEDULE_TOOL_NAME,
   description:
-    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
+    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
   parameters: obj({
     instruction: str({
       minLength: 1,
@@ -212,6 +236,14 @@ export const scheduleTool: ToolRegistration = {
     ),
   }),
   replay: "safe",
+  approval: {
+    kind: "self",
+    describe: (args) => ({
+      summary:
+        `Schedule: ${JSON.stringify(clipForCard(String(args["instruction"] ?? "")))} ${scheduleTiming(args)}`.trimEnd(),
+      reason: UNTRUSTED_GATE_REASON,
+    }),
+  },
   execute: async (args: ScheduleArguments, api, context) => {
     const connectors = connectorsOf(api.registry);
     const intent = await api.snapshot(ScheduleIntent, api.taskId, context);
@@ -267,16 +299,50 @@ export const scheduleTool: ToolRegistration = {
       }, context);
     } else {
       const zone = (await api.snapshot(AgentSettings, context))?.timeZone ?? DEFAULT_TIME_ZONE;
-      const timing = resolveWhen(args, now, zone);
-      const deliveries = await api.snapshot(ScheduleDeliveries, context);
-      if (
-        deliveries?.active.some(({ conversationId }) => conversationId === api.conversationId) ===
-        true
-      ) {
-        throw new Error(
-          "schedule may run during a scheduled delivery only to create its recurring successor",
+      // What makes the call invalid, checked before asking (approving a call that can only fail helps no one) and
+      // again once the owner said yes. The owner's answer is read first on a wake: a time that passed while the card
+      // waited must not turn a denial or a timeout into a validation error.
+      const validate = async (asked?: ScheduleTiming): Promise<ScheduleTiming> => {
+        // After an approval, the time the card showed, not one resolved again at the answer (MIPI-120 review): a
+        // relative time would move by however long the card waited. One that passed meanwhile is refused.
+        if (asked !== undefined && asked.first <= now) {
+          throw new Error(
+            "The time this schedule was for passed while it waited for the owner's approval. Ask again with a new time.",
+          );
+        }
+        const timing = asked ?? resolveWhen(args, now, zone);
+        const deliveries = await api.snapshot(ScheduleDeliveries, context);
+        if (
+          deliveries?.active.some(({ conversationId }) => conversationId === api.conversationId) ===
+          true
+        ) {
+          throw new Error(
+            "schedule may run during a scheduled delivery only to create its recurring successor",
+          );
+        }
+        const reminderOnly = await api.commit(
+          async (tx) => (await runInputs(tx, connectors, api.conversationId)).reminderOnly,
+          context,
         );
+        if (reminderOnly) throw new Error(REMINDER_ONLY);
+        return timing;
+      };
+      if (api.wake === undefined) {
+        const asked = await validate();
+        await api.commit(async (tx) => {
+          (await tx.doc(ScheduleIntent, api.taskId)).timing = asked;
+        }, context);
       }
+      // MIPI-120: a turn that read outside content asks the owner before scheduling, so a page can't make itself run
+      // again later. A recurring successor (above) copies its stored source instruction, which the model can't change,
+      // so it needs no new answer.
+      const gate = await untrustedGate(api, context, { external: "allow", arguments: args });
+      if (gate.kind === "return") return gate.value;
+      const timing = await validate(
+        api.wake === undefined
+          ? undefined
+          : (await api.snapshot(ScheduleIntent, api.taskId, context))?.timing,
+      );
       const reminder = await api.commit(async (tx) => {
         const intent = await tx.doc(ScheduleIntent, api.taskId);
         if (intent.reminder !== undefined) return intent.reminder;
@@ -284,9 +350,7 @@ export const scheduleTool: ToolRegistration = {
         // reminders could multiply. A turn that also answers someone's message may.
         const run = await runInputs(tx, connectors, api.conversationId);
         if (run.reminderOnly) {
-          throw new Error(
-            "schedule can't run while carrying out a reminder: a repeating reminder already schedules itself",
-          );
+          throw new Error(REMINDER_ONLY);
         }
         const { destination } = run;
         const requested: ReminderInput = {

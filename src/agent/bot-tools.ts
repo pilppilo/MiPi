@@ -25,7 +25,8 @@ import {
 import { type Context } from "./pi/context.ts";
 import { obj, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
-import { runTouched, untrustedToolNames } from "./untrusted.ts";
+import { contextTouched, untrustedToolNames } from "./untrusted.ts";
+import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
@@ -43,7 +44,7 @@ async function requireOwner(tx: Tx, api: ToolExecutionApi): Promise<void> {
   if (
     inputs.length === 0 ||
     inputs.some(({ authority }) => authority !== "owner") ||
-    (await runTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
+    (await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
   ) {
     throw new Error("This action requires an owner-only turn with no external tool content.");
   }
@@ -229,22 +230,48 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     },
     {
       name: "message_bot",
-      description: "Send work to a purpose bot. Its answer will arrive later as a follow-up.",
+      description:
+        "Send work to a purpose bot. Its answer will arrive later as a follow-up. While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first.",
       parameters: obj({
         name: nameField,
         text: str({ minLength: 1, maxLength: MAX_PROMPT_CHARACTERS }),
       }),
       replay: "safe",
+      // MIPI-120: a turn that read outside content asks before handing work on, so a
+      // page can't pass its instructions to another bot, which would carry them out in a conversation of its own.
+      approval: {
+        kind: "self",
+        describe: (args) => ({
+          summary: `Message ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? "")))}`,
+          reason: UNTRUSTED_GATE_REASON,
+        }),
+      },
       execute: async (args, api, context) => {
         const { name, text } = args as { name: string; text: string };
         if (text.trim().length === 0) throw new Error("A bot message needs text.");
-        const target = await api.commit(async (tx) => {
-          await mainName(tx, api.conversationId);
-          const receipt = await tx.doc(BotToolReceipt, api.taskId);
-          return receipt.id ?? (await findLiveBot(tx, name))?.id;
-        }, context);
-        if (target === undefined) throw new Error(`There is no live bot named ${name}.`);
-        if (target === api.conversationId) throw new Error("MiPi cannot message itself.");
+        const sent = await api.commit(
+          async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
+          context,
+        );
+        // The bot to send to, refused when there is none or it is this one.
+        const resolveTarget = async () => {
+          const found = await api.commit(async (tx) => {
+            await mainName(tx, api.conversationId);
+            const receipt = await tx.doc(BotToolReceipt, api.taskId);
+            return receipt.id ?? (await findLiveBot(tx, name))?.id;
+          }, context);
+          if (found === undefined) throw new Error(`There is no live bot named ${name}.`);
+          if (found === api.conversationId) throw new Error("MiPi cannot message itself.");
+          return found;
+        };
+        // A replay of a message already sent goes on to its receipt without asking again. A fresh call is checked
+        // before it asks, so the owner never approves one that can only fail; a wake reads the answer first.
+        if (!sent) {
+          if (api.wake === undefined) await resolveTarget();
+          const gate = await untrustedGate(api, context, { external: "allow", arguments: args });
+          if (gate.kind === "return") return gate.value;
+        }
+        const target = await resolveTarget();
         const to = await api.conversation(target as ConversationId, context);
         if (to === undefined) throw new Error(`The bot ${name} is missing.`);
         const { origins, diag } = connectorsOf(api.registry);

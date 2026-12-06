@@ -13,4 +13,8 @@ export const historySearchExtension: MipiExtension = {
   replaceable: true,
   pi: defineExtension({ name: "history-search", tools: [searchHistoryTool] }),
   helpers: [conversationSearchExtension],
+  // Its answer is written from other conversations' turns, which may hold a page, a secret's response, or a relay or
+  // bot message: it carries that text into this chat, so it counts as untrusted like the tools that read it
+  // (MIPI-120 review).
+  untrustedTools: [searchHistoryTool.name],
 };

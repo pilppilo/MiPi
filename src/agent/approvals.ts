@@ -262,6 +262,27 @@ async function callOf(
   }
 }
 
+/** A summary a tool wrote for its own approval card (`summary` above), kept for the task that asks. */
+export const ApprovalSummaryDoc = defineDoc<{ summary?: string }>({
+  kind: "app.approval-summary",
+  version: 1,
+  scope: "task",
+  initial: () => ({}),
+  checkpointWhen: () => true,
+});
+
+/** The longest a call's own text runs on an approval card; the full arguments stay under Arguments. */
+export const CARD_TEXT_LIMIT = 240;
+
+/** The longest an approval's summary may be, whatever a tool's `describe` returned. */
+const SUMMARY_LIMIT = 600;
+
+/** A call's text cut to fit a card (and a Telegram notice), marked where it was cut. */
+export function clipForCard(text: string, limit = CARD_TEXT_LIMIT): string {
+  const characters = [...text];
+  return characters.length <= limit ? text : `${characters.slice(0, limit - 1).join("")}…`;
+}
+
 /**
  * What the owner is asked about `ref`, worded by its tool's policy; undefined when the task no longer waits. The
  * arguments are the call as the model (or the calling tool) made it: no MiPi `beforeTool` hook rewrites arguments, so
@@ -281,11 +302,14 @@ export async function describeApproval(
     summary: `Run ${call.name}`,
     reason: "This tool needs your approval.",
   };
+  // A summary the tool wrote for this call wins (MIPI-120); either way it is cut to fit a card and a notice.
+  const own = (await harness.snapshot(ApprovalSummaryDoc, ref.taskId, context))?.summary;
   return {
     ...ref,
     tool: call.name,
     arguments: policy?.hideArguments === true ? {} : call.arguments,
     ...ask,
+    summary: clipForCard(own ?? ask.summary, SUMMARY_LIMIT),
   };
 }
 
@@ -534,9 +558,12 @@ export interface ApprovalWatchOptions {
   readonly describeContext?: (conversationId: ConversationId) => Promise<ApprovalDescribeContext>;
 }
 
+/** A call's arguments as the approval card shows them, before they are cut to fit. */
+export const cardArguments = (args: unknown): string => JSON.stringify(args, null, 2) ?? "{}";
+
 /** One pending approval for the web: what it asks, with its arguments as bounded JSON text. */
 export function approvalSummary(approval: PendingApproval): ApprovalSummary {
-  const json = JSON.stringify(approval.arguments, null, 2) ?? "{}";
+  const json = cardArguments(approval.arguments);
   return {
     id: approval.id,
     conversationId: approval.conversationId,
