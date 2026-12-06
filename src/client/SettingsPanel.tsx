@@ -37,6 +37,9 @@ export interface DiagnosticsProps {
   readonly onAskMiPi: (prompt: string) => void;
 }
 
+const defaultLabel = ({ id, name, title }: ConversationSummary): string =>
+  name ?? title ?? `#${id}`;
+
 export function SettingsPanel({
   conversations,
   disabled,
@@ -47,6 +50,7 @@ export function SettingsPanel({
   diagnostics,
   models,
   vault = false,
+  label = defaultLabel,
   initialSection = "archived",
 }: {
   readonly conversations: readonly ConversationSummary[];
@@ -62,6 +66,8 @@ export function SettingsPanel({
   readonly models?: ModelsProps;
   /** Whether the agent has a vault: then Settings has a Vault section (MIPI-114). */
   readonly vault?: boolean;
+  /** How a bot is named in the Vault's access lists. */
+  readonly label?: (conversation: ConversationSummary) => string;
   readonly initialSection?: SettingsSection;
 }) {
   const [chosen, setSection] = useState<SettingsSection>(initialSection);
@@ -121,7 +127,9 @@ export function SettingsPanel({
               {...(models.readLock === undefined ? {} : { readLock: models.readLock })}
             />
           ) : null}
-          {section === "vault" && vault ? <SettingsVaultSection disabled={disabled} /> : null}
+          {section === "vault" && vault ? (
+            <SettingsVaultSection disabled={disabled} conversations={conversations} label={label} />
+          ) : null}
           {/* Mounted only while shown: leaving it (Archived, Close) unsubscribes the live tail. */}
           {section === "diagnostics" && diagnostics !== undefined ? (
             <DiagnosticsSection

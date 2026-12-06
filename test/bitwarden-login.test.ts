@@ -37,6 +37,13 @@ import {
 } from "../src/extensions/optional/bitwarden/crypto.ts";
 import { beginSetup, finishSetup } from "../src/extensions/optional/bitwarden/setup.ts";
 
+/** Turns on every installed provider, as the owner does in Settings → Vault (MIPI-116: all providers start off). */
+function enableProviders(vault: Vault): void {
+  for (const { id } of vault.installedProviders()) {
+    if (id !== "mipi") vault.setProviderEnabled(id, true);
+  }
+}
+
 const KEY = toBase64(new Uint8Array(32).fill(9));
 const BOT = 12;
 const HOST = "forum.example.com";
@@ -626,7 +633,7 @@ describe("the Bitwarden logins provider's settings", () => {
   it("refuses until connected, a stored connection it can't read, and every call when a URL is unusable", async () => {
     const provider = createBitwardenLoginProvider(readEnv({}));
     await expect(provider.resolveLogin(OWN_ITEM, fakeBitwarden().fetcher)).rejects.toThrow(
-      /isn't connected yet: in Vault → Bot secrets, connect Bitwarden logins/,
+      /isn't connected yet: in Settings → Vault, connect Bitwarden logins/,
     );
     await expect(
       provider.resolveLogin(OWN_ITEM, fakeBitwarden().fetcher, "pm1:nope"),
@@ -752,6 +759,7 @@ describe("a site login from a login provider", () => {
       ]),
     });
     await vault.open({ current: KEY, previous: undefined });
+    enableProviders(vault);
     return { vault, site, resolved };
   }
 
@@ -763,7 +771,7 @@ describe("a site login from a login provider", () => {
       }));
       expect(vault.installedProviders()).toEqual([
         { id: "mipi", label: "MiPi", kind: "secret" },
-        { id: "logins", label: "Logins", kind: "login" },
+        { id: "logins", label: "Logins", kind: "login", enabled: true },
       ]);
       const saved = await vault.saveBotSecret({
         category: "site-login",
@@ -990,6 +998,7 @@ describe("a login provider's item must be for the site", () => {
         ]),
       });
       await vault.open({ current: KEY, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "site-login",
         name: "Forum",
@@ -1029,6 +1038,7 @@ describe("Bitwarden logins in the vault", () => {
           : bw.fetcher(request.url, request),
     });
     await vault.open({ current: KEY, previous: undefined });
+    enableProviders(vault);
     expect(vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, true)).toMatchObject({ ok: true });
     return { vault, bw, site };
   }
@@ -1125,6 +1135,7 @@ describe("Bitwarden logins in the vault", () => {
             : bw.fetcher(request.url, request),
       });
       await vault.open({ current: KEY, previous: undefined });
+      enableProviders(vault);
       vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, true);
       expect(await connect(vault)).toMatchObject({ ok: true });
       const saved = await vault.saveBotSecret({
@@ -1205,8 +1216,12 @@ describe("Bitwarden logins in the vault", () => {
       });
       if (!saved.ok) throw new Error(saved.reason);
       expect(vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, false)).toMatchObject({ ok: true });
-      const info = () =>
-        vault.installedProviders().find(({ id }) => id === BITWARDEN_LOGIN_PROVIDER)?.setup;
+      const info = () => {
+        const provider = vault
+          .installedProviders()
+          .find(({ id }) => id === BITWARDEN_LOGIN_PROVIDER);
+        return { enabled: provider?.enabled, ...provider?.setup };
+      };
       // Off keeps the stored connection, so turning it back on needs no new Connect.
       expect(info()).toMatchObject({ enabled: false, connected: true, choices: true });
       const refused = await vault.fetchWithSecret(

@@ -1118,7 +1118,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           </header>
 
           {space === "vault" ? (
-            <VaultSpace conversations={session.conversations} label={conversationLabel} />
+            <VaultSpace />
           ) : space === "workbench" && activeSummary !== undefined ? (
             <div className="workbench-scroll" tabIndex={0}>
               <Workbench
@@ -1383,6 +1383,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         {settingsOpen ? (
           <SettingsPanel
             conversations={session.conversations}
+            label={conversationLabel}
             disabled={!isConnected}
             onOpen={openFromSettings}
             onRestore={(conversationId) => session.restoreBot(conversationId)}

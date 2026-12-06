@@ -2133,6 +2133,7 @@ describe("chat application", () => {
               "secret_get",
               "secret_request",
               "vault_request_secret",
+              "vault_request_login",
               "create_bot",
               "bind_door",
               "message_bot",
@@ -2477,11 +2478,14 @@ describe("chat application", () => {
           arguments: "{}",
           tool: "vault_request_secret",
           secretRequest: {
+            kind: "secret",
             purpose: "Read the project list",
             botId: main,
             host: "api.example.com",
             methods: ["GET"],
             readOnly: true,
+            untrustedRun: false,
+            notFromOwner: false,
             name: "Project key",
             paths: ["/projects"],
             inject: { header: "X-Project-Key", template: "{}" },
@@ -2514,10 +2518,11 @@ describe("chat application", () => {
           name: "Project key",
           category: "api-key",
           value: secretValue,
+          // The owner changed the site on the card: saving approves the site saved (MIPI-116).
           policy: {
-            botAccess: "auto",
+            botAccess: "first-use",
             bots: [main],
-            hosts: ["api.example.com"],
+            hosts: ["Edited.Example.com"],
             methods: ["GET"],
             paths: ["/projects"],
             inject: { header: "X-Project-Key", template: "{}" },
@@ -2602,8 +2607,9 @@ describe("chat application", () => {
           expect(item.policy).toMatchObject(
             action === "save_locked"
               ? { botAccess: "none", bots: [] }
-              : { botAccess: "auto", bots: [main] },
+              : { botAccess: "first-use", bots: [main], approvedHosts: ["edited.example.com"] },
           );
+          if (action === "save_locked") expect(item.policy.approvedHosts).toBeUndefined();
           expectedResult = action === "save_locked" ? "Saved locked in Vault" : item.id;
         }
         expect((await post()).status).toBe(404);
