@@ -732,6 +732,39 @@ describe("turning providers on (MIPI-116)", () => {
       ).toMatchObject({ kind: "refused", reason: expect.stringMatching(/turned off/) });
     });
   });
+  it("waits to finish seeding while a used provider isn't installed on this start", async () => {
+    await withSql("vault-seed-providers-later", async (sql) => {
+      const providers = (installed: boolean) =>
+        createVaultProviders(installed ? [{ owner: "used", registration: store("used") }] : []);
+      const before = new Vault(sql, { providers: providers(true) });
+      await before.open({ current: KEY_A, previous: undefined });
+      before.setProviderEnabled("used", true);
+      const saved = await before.saveBotSecret({
+        category: "token",
+        name: "Used",
+        policy: POLICY,
+        value: "ref",
+        provider: "used",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      sql.exec("DELETE FROM app_meta WHERE key IN ('vault_stores_enabled', 'vault_stores_seeded')");
+
+      // Its token is unset for one start: it waits.
+      const seededValue = () =>
+        sql
+          .exec<{ value: string }>("SELECT value FROM app_meta WHERE key = 'vault_stores_seeded'")
+          .one().value;
+      const missing = new Vault(sql, { providers: providers(false) });
+      await missing.open({ current: KEY_A, previous: undefined });
+      expect(seededValue()).toBe('["used"]');
+
+      // Back on the next start: turned on then, and seeding is done.
+      const back = new Vault(sql, { providers: providers(true) });
+      await back.open({ current: KEY_A, previous: undefined });
+      expect(back.installedProviders().find(({ id }) => id === "used")?.enabled).toBe(true);
+      expect(seededValue()).toBe("1");
+    });
+  });
 });
 
 describe("a provider that is turned off (MIPI-116)", () => {
@@ -853,7 +886,8 @@ describe("a provider that is turned off (MIPI-116)", () => {
           .toArray()
           .map(({ key, value }) => [key, value]),
       );
-      expect(meta).toEqual({ vault_stores_seeded: "1" });
+      // It waits, so it's turned on once if it comes back, and nothing else is.
+      expect(meta).toEqual({ vault_stores_seeded: '["gone"]' });
     });
   });
 });

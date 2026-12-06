@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { BotSecretInfo, ConversationSummary } from "../src/protocol.ts";
 import { VaultSpace } from "../src/client/VaultSpace.tsx";
-import { makeLaneKey } from "../src/client/VaultItems.tsx";
+import { makeLaneKey, VaultItemCard } from "../src/client/VaultItems.tsx";
 import {
   DEFAULT_INJECT,
   secretCategory,
@@ -247,6 +247,20 @@ describe("Logins and Secrets (MIPI-116)", () => {
     expect(editSecret).toContain('<details class="vault-advanced" open="">');
     expect(secretHasAdvanced(secret)).toBe(true);
     expect(loginHasAdvanced(login)).toBe(false);
+  });
+
+  it("leaves the site out of a login's subtitle when its name already says it, whatever the case", () => {
+    const card = (name: string) =>
+      renderToStaticMarkup(
+        <VaultItemCard
+          item={{ ...login, name }}
+          names={{ conversations: [], label: () => "" }}
+          edit={() => {}}
+          remove={async () => {}}
+        />,
+      );
+    expect(card("Forum.Example.com")).not.toContain("jerome · forum.example.com");
+    expect(card("Forum")).toContain("jerome · forum.example.com");
   });
 
   it("lists the sites approved under Ask on first use, each one able to be forgotten", () => {

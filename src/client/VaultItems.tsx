@@ -210,7 +210,9 @@ export function VaultItemCard({
       ? ""
       : [
           policy.login.username,
-          item.name.includes(policy.hosts[0] ?? "") ? undefined : policy.hosts[0],
+          item.name.toLowerCase().includes((policy.hosts[0] ?? "").toLowerCase())
+            ? undefined
+            : policy.hosts[0],
         ]
           .filter((part) => part !== undefined)
           .join(" · ");

@@ -27,6 +27,8 @@ MIPI-116: Vault rebuild 1. Settings → Vault is now two plain lists, Logins and
 
 **Fixed**
 
+- A lane whose secrets use Bitwarden Secrets Manager no longer misses its one-time turn-on when its token is unset for one start: the provider waits in `vault_stores_seeded` and is turned on at the next start where it is installed.
+- A login named like its site in different case ("Reddit.com") no longer repeats the site under its name.
 - Settings no longer overflows sideways on a phone (from #104).
 - The short-value hint now says to add a password as a Login.
 
