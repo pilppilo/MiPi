@@ -210,7 +210,7 @@ import {
 } from "./alarm.ts";
 import { type HeartbeatStatus, readHeartbeat } from "./heartbeat.ts";
 import { WakeSources } from "./wake-sources.ts";
-import { approvalsIn, approvalSummary, ApprovalWatch, resolveApproval } from "./approvals.ts";
+import { approvalsIn, ApprovalWatch, resolveApproval, wireApprovalSummary } from "./approvals.ts";
 import { type DiagInput, DiagLog, type DiagQuery, errorText } from "./diag.ts";
 import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/channel.ts";
 import { botApiSender } from "../doors/telegram/bot-api.ts";
@@ -1852,7 +1852,7 @@ export class MipiAgent extends DurableObject<Env> {
         },
         // Every tab sees the list change: the card where it was asked, a dot on its bot everywhere else.
         onList: (list) =>
-          this.#broadcast({ type: "approvals.list", approvals: list.map(approvalSummary) }),
+          this.#broadcast({ type: "approvals.list", approvals: list.map(wireApprovalSummary) }),
       });
       this.#approvals = approvals;
       activity = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
@@ -2457,7 +2457,7 @@ export class MipiAgent extends DurableObject<Env> {
     await this.#sendSessionSnapshot(server);
     this.#send(server, {
       type: "approvals.list",
-      approvals: (this.#approvals?.list ?? []).map(approvalSummary),
+      approvals: (this.#approvals?.list ?? []).map(wireApprovalSummary),
     });
     this.#send(server, { type: "bot.marks", marks: await readBotMarks(this.#harness) });
     await this.#watchConversation(server, bound);

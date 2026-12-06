@@ -20,10 +20,18 @@ MIPI-117: the in-chat login card. When a bot needs to sign in to a website, it a
 - `vault_request_secret` now tells bots to use `vault_request_login` for website logins, and the "needs a browser" message says MiPi has no browser turned on.
 - A secret request carries `kind: "secret"`; a login request carries `kind: "login"`.
 
+**Fixed**
+
+- Temporary logins and card grants are now deleted when their task ends. A sweep that found nothing used to leave the sweeper stuck, so they lasted until their 20-minute expiry.
+- A relay or bot message, or a reminder, that joins the run after a login card ends what the card covers, so the first signed-in read asks again.
+- A login that shares its name with another for the same site gets no free read from a card.
+
 **Pi Durable**
 
 - No version change and no ledger change. The approval describe context's turn facts (added in MIPI-116) now also feed the login card.
 
 **Migration**
 
-- One new table, `app_vault_ephemeral`, made on open and skipped by export and restore. An older build ignores it, and its rows expire within 20 minutes. Saved logins use the MIPI-116 format. Not one-way beyond MIPI-116.
+- One new table, `app_vault_ephemeral`, made on open and skipped by export and restore. Saved logins use the MIPI-116 format. Not one-way beyond MIPI-116.
+- **Rolling back:** an older build doesn't know the table. It never purges its rows and its exports include them, so a temporary login (encrypted with the lane's data key) entered just before a rollback stays in storage and in later backups. Before rolling back, wait until no login card is open and every task that used a temporary login has ended (at most 20 minutes), so the table is empty.
+- A login card's request travels in the approval's new `loginRequest` field, so a web tab still running an older client ignores it instead of disconnecting, and this client reads a secret request with no `kind` from an older agent.

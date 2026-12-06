@@ -1188,3 +1188,29 @@ describe("ask on first use (MIPI-116)", () => {
     });
   });
 });
+
+describe("a login card's cover (MIPI-117 review)", () => {
+  it("ends when a relay or bot message, or a reminder, joins the run after the card", async () => {
+    await withSql("card-cover-joined", async (sql) => {
+      const { vault, id } = await seeded(sql, forum(), { botAccess: "first-use" });
+      vault.putCardGrant({
+        secretId: id,
+        conversationId: BOT,
+        botId: BOT,
+        host: HOST,
+        run: { runFirst: 1, sinceEntry: null },
+      });
+      const card = { sameRun: true, cleanSinceCard: true };
+      for (const joined of [{ nonOwnerInput: true }, { automated: true }]) {
+        const facts = { untrustedRun: false, nonOwnerInput: false, automated: false, ...joined };
+        expect(await vault.fetchWithSecret(get(id), { ...caller(), card, facts })).toMatchObject({
+          kind: "ask",
+        });
+      }
+      // Nothing joined: the card covers the first read.
+      expect(await vault.fetchWithSecret(get(id), { ...caller(), card })).not.toMatchObject({
+        kind: "ask",
+      });
+    });
+  });
+});

@@ -94,7 +94,12 @@ export class EphemeralSweeper implements WakeSource {
       this.#again = true;
       return this.#sweeping;
     }
-    const sweeping = (async () => {
+    // A sweep that finds no rows finishes before its first await, so its finally runs before the promise is stored.
+    // It used to be stored anyway, settled, for good: every later sweep got it back and nothing was purged
+    // (MIPI-117 review). Now a finished sweep is never stored, and a finally only clears its own promise.
+    let finished = false;
+    let sweeping: Promise<void> | undefined;
+    sweeping = (async () => {
       try {
         do {
           this.#again = false;
@@ -118,10 +123,11 @@ export class EphemeralSweeper implements WakeSource {
           if (removed > 0) this.#onWakeChange();
         } while (this.#again && !this.#closed);
       } finally {
-        this.#sweeping = undefined;
+        finished = true;
+        if (sweeping !== undefined && this.#sweeping === sweeping) this.#sweeping = undefined;
       }
     })();
-    this.#sweeping = sweeping;
+    if (!finished) this.#sweeping = sweeping;
     return sweeping;
   }
 }

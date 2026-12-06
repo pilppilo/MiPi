@@ -944,6 +944,11 @@ export interface ApprovalSummary {
   /** When it times out (milliseconds since the epoch): then it counts as denied. */
   readonly expiresAt?: number;
   readonly secretRequest?: SecretRequest;
+  /**
+   * On the wire only (MIPI-117 review): a login card's request travels here, not in `secretRequest`, so a client built
+   * before login cards ignores it instead of failing the whole list. The parser folds it into `secretRequest`.
+   */
+  readonly loginRequest?: LoginRequest;
 }
 
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
@@ -2235,6 +2240,8 @@ const isMethodList = (value: unknown): value is HttpMethod[] =>
 function parseSecretRequest(value: unknown): SecretRequest {
   if (!isRecord(value)) throw new Error("Secret request is invalid");
   switch (value.kind) {
+    // An agent built before login cards (MIPI-116) sends a secret request with no `kind` (MIPI-117 review).
+    case undefined:
     case "secret":
       return parseMissingSecretRequest(value);
     case "login":
@@ -2242,6 +2249,12 @@ function parseSecretRequest(value: unknown): SecretRequest {
     default:
       throw new Error("Secret request is invalid");
   }
+}
+
+/** A login card's request as `loginRequest` carries it (MIPI-117 review). */
+function parseWireLoginRequest(value: unknown): LoginRequest {
+  if (!isRecord(value) || value.kind !== "login") throw new Error("Login request is invalid");
+  return parseLoginRequest(value);
 }
 
 function parseLoginRequest(value: Record<string, unknown>): LoginRequest {
@@ -2337,7 +2350,9 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
     reason: value.reason,
     arguments: value.arguments,
     ...(value.secretRequest === undefined
-      ? {}
+      ? value.loginRequest === undefined
+        ? {}
+        : { secretRequest: parseWireLoginRequest(value.loginRequest) }
       : { secretRequest: parseSecretRequest(value.secretRequest) }),
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
   };

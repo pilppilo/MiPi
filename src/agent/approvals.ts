@@ -547,6 +547,19 @@ export interface ApprovalWatchOptions {
   readonly describeContext?: (conversationId: ConversationId) => Promise<ApprovalDescribeContext>;
 }
 
+/**
+ * An approval as it goes on the socket (MIPI-117 review): a login card's request moves to `loginRequest`, which a
+ * client built before login cards ignores, where its `secretRequest` parser would refuse the whole list and close the
+ * socket. The parser folds it back, so the web reads `secretRequest` as before.
+ */
+export function wireApprovalSummary(approval: PendingApproval): ApprovalSummary {
+  const { secretRequest, ...summary } = approvalSummary(approval);
+  if (secretRequest === undefined) return summary;
+  return secretRequest.kind === "login"
+    ? { ...summary, loginRequest: secretRequest }
+    : { ...summary, secretRequest };
+}
+
 /** One pending approval for the web: what it asks, with its arguments as bounded JSON text. */
 export function approvalSummary(approval: PendingApproval): ApprovalSummary {
   const json = JSON.stringify(approval.arguments, null, 2) ?? "{}";

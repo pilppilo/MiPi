@@ -40,6 +40,7 @@ import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { vaultRequestLoginTool } from "../src/extensions/builtin/vault/tools.ts";
 import { createWebFetchTool } from "../src/extensions/builtin/web-fetch/web-fetch.ts";
 import {
+  parseServerEventEnvelope,
   TEMPORARY_LOGIN_TTL_MS,
   type ApprovalSummary,
   type VaultList,
@@ -811,13 +812,9 @@ async function cardsOf(sessionId: string): Promise<readonly ApprovalSummary[]> {
   const socket = response.webSocket!;
   const listed = new Promise<readonly ApprovalSummary[]>((resolve) => {
     socket.addEventListener("message", (event) => {
-      const frame = JSON.parse(String(event.data)) as {
-        type?: string;
-        approvals?: readonly ApprovalSummary[];
-      };
-      if (frame.type === "approvals.list" && (frame.approvals?.length ?? 0) > 0) {
-        resolve(frame.approvals!);
-      }
+      // Read as the web reads it: a login card's request travels in `loginRequest` (MIPI-117 review).
+      const frame = parseServerEventEnvelope(String(event.data));
+      if (frame.type === "approvals.list" && frame.approvals.length > 0) resolve(frame.approvals);
     });
   });
   socket.accept();
@@ -1093,5 +1090,60 @@ describe("the temporary-login sweeper (MIPI-117 review)", () => {
     await sweep;
     expect(ended[0]).toEqual([10]);
     expect(rows).toEqual([{ conversationId: 1, runFirst: 20 }]);
+  });
+
+  it("keeps sweeping after a sweep that found nothing (MIPI-117 review)", async () => {
+    let rows: { conversationId: number; runFirst: number | null }[] = [];
+    const sweeper = new EphemeralSweeper({
+      rows: {
+        nextEphemeralExpiry: () => undefined,
+        purgeExpiredEphemeral: () => 0,
+        ephemeralRuns: () => rows,
+        endEphemeral: (conversationId, runs) => {
+          const before = rows.length;
+          rows = rows.filter(
+            (row) => row.conversationId !== conversationId || !runs.includes(row.runFirst),
+          );
+          return before - rows.length;
+        },
+      },
+      liveRun: async () => undefined,
+      onWakeChange: () => {},
+      report: () => {},
+    });
+    await sweeper.sweep();
+    // A card saves a temporary login, and its run ends: the next sweep must purge it.
+    rows = [{ conversationId: 1, runFirst: 10 }];
+    await sweeper.sweep();
+    expect(rows).toEqual([]);
+  });
+
+  it("recovers after a sweep that threw (MIPI-117 review)", async () => {
+    let fail = true;
+    let rows: { conversationId: number; runFirst: number | null }[] = [
+      { conversationId: 1, runFirst: 10 },
+    ];
+    const sweeper = new EphemeralSweeper({
+      rows: {
+        nextEphemeralExpiry: () => undefined,
+        purgeExpiredEphemeral: () => 0,
+        ephemeralRuns: () => {
+          if (fail) throw new Error("storage hiccup");
+          return rows;
+        },
+        endEphemeral: () => {
+          const before = rows.length;
+          rows = [];
+          return before;
+        },
+      },
+      liveRun: async () => undefined,
+      onWakeChange: () => {},
+      report: () => {},
+    });
+    await expect(sweeper.sweep()).rejects.toThrow("storage hiccup");
+    fail = false;
+    await sweeper.sweep();
+    expect(rows).toEqual([]);
   });
 });
