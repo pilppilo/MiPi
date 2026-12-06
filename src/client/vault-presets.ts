@@ -29,11 +29,6 @@ export const defaultLoginPage = (host: string, port?: number | string): string =
   `https://${host}${port === undefined || port === "" || Number(port) === 443 ? "" : `:${port}`}/login`;
 
 /**
- * A site login's addresses from the form. With a form address and no CSRF token to read, a blank login page means
- * none: the form is POSTed directly. Otherwise a blank login page is the default one, and a blank form address is the
- * login page.
- */
-/**
  * The login page and form address to keep when a login's site or port changes (MIPI-116 review): one still at the old
  * site's default is cleared, so `siteLoginAddresses` derives the new site's. One the owner set by hand is kept, and
  * the server refuses it if it isn't on the new site.
@@ -56,6 +51,11 @@ export function movedLoginAddresses(input: {
   };
 }
 
+/**
+ * A site login's addresses from the form. With a form address and no CSRF token to read, a blank login page means
+ * none: the form is POSTed directly. Otherwise a blank login page is the default one, and a blank form address is the
+ * login page.
+ */
 export function siteLoginAddresses(input: {
   readonly page: string;
   readonly action: string;
