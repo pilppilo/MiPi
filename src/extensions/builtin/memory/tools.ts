@@ -7,12 +7,20 @@
  * that exact lesson. The check reads the run's committed entries inside `remember`'s own commit, so it holds across a
  * restart mid-run. The call waits for the answer (`awaitApproval`); on approve it saves the lesson it asked about, and
  * on deny or no answer it saves nothing. A relay or bot turn is still refused outright: nobody there can approve.
+ * `forget` asks the same way (MIPI-120, `untrustedGate`), so a page can't quietly delete a lesson either.
  */
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { str, obj } from "../../../agent/pi/schema.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
-import { runTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
+import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
 import { awaitApproval } from "../../../agent/approvals.ts";
+import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
+import {
+  cardArguments,
+  clipForCard,
+  UNTRUSTED_GATE_REASON,
+  untrustedGate,
+} from "../../../agent/untrusted-gate.ts";
 import {
   addLesson,
   FORGET_TOOL_NAME,
@@ -20,6 +28,7 @@ import {
   MAX_LESSON,
   MAX_LESSONS,
   MemoryDoc,
+  normalizeLesson,
   REMEMBER_TOOL_NAME,
 } from "./memory.ts";
 
@@ -33,21 +42,36 @@ export const rememberTool: ToolRegistration = {
   description:
     "Save a short lesson that should hold in every later conversation: a fact about the owner, a preference, or a standing instruction. " +
     `One sentence, at most ${MAX_LESSON} characters; at most ${MAX_LESSONS} lessons are kept. ` +
-    "Save only what the owner said or clearly wants kept. After a web page was read in this turn, the owner is asked to confirm first.",
+    "Save only what the owner said or clearly wants kept. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
   parameters: obj({
     text: str({ minLength: 1, description: "The lesson, as one self-contained sentence" }),
   }),
   replay: "safe",
   approval: {
     kind: "self",
+    // The lesson as it will be kept (MIPI-120 review): padding and invisible characters are dropped on save, so the card
+    // shows the normalized text, never a raw one whose end a long run of spaces pushed off the card.
     describe: (args) => ({
-      summary: `Save memory: "${String(args["text"] ?? "")}"`,
-      reason: "This turn read a web page; confirm before it goes into long-term memory.",
+      summary: `Save memory: "${normalizeLesson(String(args["text"] ?? ""))}"`,
+      reason:
+        "This chat read outside content, such as a web page, that is still in its context; confirm before this goes into long-term memory.",
     }),
     ttlMs: REMEMBER_APPROVAL_TTL_MS,
   },
   execute: async (args, api, context) => {
     const { text: lesson } = args as { text: string };
+    // A lesson that could never be saved is refused before any card (MIPI-120): an oversized one would otherwise ask
+    // with a card cut short, then fail on approval. The same rules as `addLesson`, which checks again.
+    if (api.wake === undefined) {
+      const normalized = normalizeLesson(lesson);
+      if (normalized.length === 0) throw new Error("The lesson is empty.");
+      const length = [...normalized].length;
+      if (length > MAX_LESSON) {
+        throw new Error(
+          `The lesson is ${length} characters; at most ${MAX_LESSON} are allowed. Say it shorter.`,
+        );
+      }
+    }
     // Woken from the park below: the owner answered this call, with these arguments, or the time ran out.
     let approved = false;
     if (api.wake !== undefined) {
@@ -75,8 +99,11 @@ export const rememberTool: ToolRegistration = {
         );
       }
       const untrusted = untrustedToolNames(api.registry);
-      if (!approved && (await runTouched(tx, api.conversationId, untrusted))) {
-        return { kind: "ask" as const };
+      if (!approved && (await contextTouched(tx, api.conversationId, untrusted))) {
+        // As `untrustedGate`: arguments the card can't show in full are refused, never asked (MIPI-120 review).
+        return cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS
+          ? { kind: "unshowable" as const }
+          : { kind: "ask" as const };
       }
       const { source } = await origins.runOrigin(tx, api.conversationId);
       return addLesson(
@@ -101,6 +128,10 @@ export const rememberTool: ToolRegistration = {
         throw new Error(
           `Memory is full (${MAX_LESSONS} lessons). Forget one that no longer holds first, or ask the owner which to drop.`,
         );
+      case "unshowable":
+        throw new Error(
+          `Not saved: this chat read outside content, so the owner must approve this lesson, and the call is too long to show in full on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS.toLocaleString("en-US")} characters at most). Send the lesson without the extra spacing.`,
+        );
       case "ask": {
         // A fresh call (no wake): this is the park that asks the owner.
         const step = await awaitApproval(api, context, REMEMBER_APPROVAL_TTL_MS);
@@ -117,18 +148,50 @@ export const rememberTool: ToolRegistration = {
 
 export const forgetTool: ToolRegistration = {
   name: FORGET_TOOL_NAME,
-  description: "Remove a saved lesson by its id (shown in the memory section, like m3).",
+  description:
+    "Remove a saved lesson by its id (shown in the memory section, like m3). While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
   parameters: obj({
     id: str({ minLength: 1, description: "The lesson's id, like m3" }),
   }),
   replay: "safe",
+  // MIPI-120: as for `remember`, a page can't delete what the owner kept unless the owner says yes to that lesson.
+  approval: {
+    kind: "self",
+    describe: (args) => ({
+      summary: `Forget memory ${clipForCard(String(args["id"] ?? ""))}`,
+      reason: UNTRUSTED_GATE_REASON,
+    }),
+    ttlMs: REMEMBER_APPROVAL_TTL_MS,
+  },
   execute: async (args, api, context) => {
     const { id } = args as { id: string };
+    const missing = () => text(`There is no lesson ${id.trim()}; nothing changed.`);
+    const gate = await untrustedGate(api, context, {
+      external: "refuse",
+      arguments: args,
+      refusal:
+        "Memory cannot be changed in a turn that includes a relay or bot message. Ask the owner to send a new message directly.",
+      // A lesson that isn't there needs no card: said before asking, but only after a relay or bot turn is refused, so
+      // such a turn can't probe which lessons exist (MIPI-120 review).
+      stopBeforeAsking: async (tx) =>
+        (await tx.doc(MemoryDoc)).lessons.some((lesson) => lesson.id === id.trim())
+          ? undefined
+          : missing(),
+      ttlMs: REMEMBER_APPROVAL_TTL_MS,
+      // The card names the lesson by its text, not only its id, so the owner sees what would go.
+      summary: async (tx) => {
+        const lesson = (await tx.doc(MemoryDoc)).lessons.find((saved) => saved.id === id.trim());
+        return lesson === undefined
+          ? undefined
+          : `Forget memory ${lesson.id}: "${clipForCard(lesson.text)}"`;
+      },
+    });
+    if (gate.kind === "return") return gate.value;
     const removed = await api.commit(
       async (tx) => forgetLesson(await tx.doc(MemoryDoc), id),
       context,
     );
-    if (removed === undefined) return text(`There is no lesson ${id.trim()}; nothing changed.`);
+    if (removed === undefined) return missing();
     return text(`Forgot ${removed.id}: ${removed.text}`);
   },
 };

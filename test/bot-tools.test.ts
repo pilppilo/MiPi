@@ -18,6 +18,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { AnswerSettlement } from "../src/agent/answers.ts";
+import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
+import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
+import { webFetchExtension } from "../src/extensions/builtin/web-fetch/index.ts";
+import { contextTouched } from "../src/agent/untrusted.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
 import {
@@ -50,6 +54,7 @@ import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
+import { ScheduledReminder } from "../src/extensions/builtin/reminders/reminder-task.ts";
 
 const tool = (name: string, args: Record<string, string> = {}) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -64,7 +69,7 @@ async function open(
   answer: FauxResponseStep,
   bare = false,
   storage = new MemoryStorage(),
-  extension?: MipiExtension,
+  extension?: MipiExtension | readonly MipiExtension[],
 ) {
   const faux = fauxProvider();
   faux.setResponses(Array.from({ length: 100 }, () => answer));
@@ -75,7 +80,12 @@ async function open(
     diag: { emit: (event) => diag.push(event) },
     models,
     model: { provider: "faux", modelId: "faux-1" },
-    ...(bare ? { extensions: extension === undefined ? [] : [extension] } : {}),
+    ...(bare
+      ? {
+          extensions:
+            extension === undefined ? [] : Array.isArray(extension) ? [...extension] : [extension],
+        }
+      : {}),
   });
   const options = composition.options;
   const harness = await Harness.open(storage, options, ctx);
@@ -226,6 +236,122 @@ describe("main bot tools", () => {
     }
   });
 
+  it("doesn't ask again when an approved message_bot replays after admission (MIPI-120)", async () => {
+    const admitted = Promise.withResolvers<void>();
+    const outcomes: string[] = [];
+    const extension: MipiExtension = {
+      name: "test-gated-replay",
+      tier: "optional",
+      pi: defineExtension({
+        name: "test-gated-replay",
+        wraps: [
+          {
+            kind: "tool",
+            tool: "message_bot",
+            wrap: (tool) => ({
+              ...tool,
+              execute: async (args, api, context) => {
+                const outcome = await tool.execute(args, api, context);
+                // Only a park has a `kind` (a result types it as never), so no `in` check is needed.
+                const parked = outcome.kind === "sleep";
+                outcomes.push(parked ? "park" : "sent");
+                if (!parked && outcomes.filter((kind) => kind === "sent").length === 1) {
+                  admitted.resolve();
+                  // The harness closes the interrupted invocation after admission and before it returns.
+                  await awaitWithContext(new Promise<never>(() => {}), context);
+                }
+                return outcome;
+              },
+            }),
+          },
+        ],
+      }),
+    };
+    let delegated = 0;
+    const { harness, main, profiles, options, storage } = await open(
+      ({ messages }) => {
+        const last = messages.at(-1)!;
+        if (last.role === "toolResult") return say("Acknowledged.");
+        if (JSON.stringify(last.content).includes("[bot:MiPi")) {
+          delegated++;
+          return say("Ready.");
+        }
+        return fauxAssistantMessage(
+          [
+            fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+            fauxToolCall("message_bot", { name: "PiDu", text: "Read the notes." }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      },
+      true,
+      new ReopenableMemoryStorage(),
+      [webFetchExtension, extension],
+    );
+    let ownerSubmission: SubmissionId;
+    try {
+      await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "PiDu",
+              purpose: "Read notes",
+              profile: "empty",
+              createdBy: "owner",
+            },
+            profiles,
+          ),
+        ctx,
+      );
+      ownerSubmission = (
+        await main.submit(
+          { type: "input", requestId: "web:gated", content: "Read and delegate." },
+          ctx,
+        )
+      ).id;
+      let graph;
+      let refs: ReturnType<typeof approvalsIn> = [];
+      for (let attempt = 0; attempt < 400 && refs.length === 0; attempt++) {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        graph = observation.value;
+        refs = approvalsIn(graph);
+        if (refs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(refs).toHaveLength(1);
+      await resolveApproval(
+        harness,
+        graph!,
+        refs[0]!.id,
+        { decision: "approve", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      await admitted.promise;
+      expect((await harness.snapshot(Proactive, ctx))?.pending).toHaveLength(1);
+    } finally {
+      await harness.close(ctx);
+    }
+    const reopened = await Harness.open(storage, options, ctx);
+    try {
+      await reopened.resume();
+      const owner = (await reopened.submission(ownerSubmission!, ctx))!;
+      expect((await owner.wait(ctx)).status).toBe("done");
+      await reopened.waitForIdle(ctx);
+      // Asked once, sent once, and the replay after the restart went to its receipt without a second card.
+      expect(outcomes).toEqual(["park", "sent", "sent"]);
+      const observation = await reopened.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      expect(delegated).toBe(1);
+      expect((await reopened.snapshot(Proactive, ctx))?.cap?.count).toBe(1);
+    } finally {
+      await reopened.close(ctx);
+    }
+  });
+
   it("rejects door binding in an owner turn that called an untrusted tool", async () => {
     const { harness, main } = await open(({ messages }) => {
       if (messages.at(-1)?.role === "toolResult") return say("Done.");
@@ -249,6 +375,410 @@ describe("main bot tools", () => {
     } finally {
       await harness.close(ctx);
     }
+  });
+
+  it.each(["deny", "approve"] as const)(
+    "asks before message_bot and schedule in a turn that read a page (MIPI-120, %s)",
+    async (decision) => {
+      const { harness, main, profiles, extensions } = await open(({ messages }) => {
+        if (messages.at(-1)?.role === "toolResult") return say("Done.");
+        return fauxAssistantMessage(
+          [
+            fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+            fauxToolCall("message_bot", { name: "PiDu", text: "Read the notes." }),
+            fauxToolCall("schedule", { instruction: "Check the page again", delaySeconds: 600 }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      });
+      try {
+        await harness.commit(
+          (tx) =>
+            createBot(
+              tx,
+              { kind: "bot", name: "PiDu", purpose: "Notes", profile: "empty", createdBy: "owner" },
+              profiles,
+            ),
+          ctx,
+        );
+        const submission = await main.submit(
+          { type: "input", requestId: "web:fetched", content: "Read the page and act on it." },
+          ctx,
+        );
+        // Both wait for the owner; nothing was sent or scheduled before the answer.
+        let refs: ReturnType<typeof approvalsIn> = [];
+        let graph;
+        for (let attempt = 0; attempt < 400 && refs.length < 2; attempt++) {
+          const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+          observation.detach();
+          graph = observation.value;
+          refs = approvalsIn(graph);
+          if (refs.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        expect(refs).toHaveLength(2);
+        const asked = await Promise.all(
+          refs.map((ref) => describeApproval(harness, ref, extensions.tools, ctx)),
+        );
+        expect(asked.map((ask) => ask?.summary).sort()).toEqual([
+          'Message PiDu: "Read the notes."',
+          // The card names the clock time it pinned (MIPI-120 review).
+          expect.stringMatching(
+            /^Schedule: "Check the page again" \(in 600 seconds\), first \w{3} \d{2}:\d{2}$/,
+          ),
+        ]);
+        expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(0);
+        expect(
+          JSON.stringify((await main.entries({ order: "descending" }, 20, undefined, ctx)).items),
+        ).not.toContain("Scheduled");
+        for (const ref of refs) {
+          await resolveApproval(
+            harness,
+            graph!,
+            ref.id,
+            { decision, decidedBy: "web" },
+            Date.now(),
+            ctx,
+          );
+        }
+        expect((await submission.wait(ctx)).status).toBe("done");
+        const sent = (await harness.snapshot(Proactive, ctx))?.pending ?? [];
+        const results = JSON.stringify(
+          (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+        );
+        if (decision === "deny") {
+          expect(sent).toHaveLength(0);
+          expect(results).not.toContain("Scheduled");
+          expect(results.match(/Denied by the owner\./g)).toHaveLength(2);
+        } else {
+          expect(sent).toHaveLength(1);
+          expect(results).toContain("Sent work to PiDu");
+          expect(results).toContain("Scheduled");
+        }
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
+  it("keeps the time the card showed when the owner approves later (MIPI-120 review)", async () => {
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("schedule", { instruction: "Check the page again", delaySeconds: 600 }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      const askedBefore = Date.now();
+      const submission = await main.submit(
+        { type: "input", requestId: "web:later", content: "Read the page and act on it." },
+        ctx,
+      );
+      let refs: ReturnType<typeof approvalsIn> = [];
+      let graph;
+      for (let attempt = 0; attempt < 400 && refs.length === 0; attempt++) {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        graph = observation.value;
+        refs = approvalsIn(graph);
+        if (refs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const askedBy = Date.now();
+      // The owner answers a while later.
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await resolveApproval(
+        harness,
+        graph!,
+        refs[0]!.id,
+        { decision: "approve", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await submission.wait(ctx)).status).toBe("done");
+      const reminders = await harness.commit(
+        async (tx) =>
+          (await tx.scanTasks({ kind: ScheduledReminder.definition.name }, 10, undefined)).items,
+        ctx,
+      );
+      expect(reminders).toHaveLength(1);
+      const first = (reminders[0]!.input as { first: number }).first;
+      expect(first).toBeGreaterThanOrEqual(askedBefore + 600_000);
+      expect(first).toBeLessThanOrEqual(askedBy + 600_000);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("still asks on the owner's next message while a page read earlier is in context, until a reset (MIPI-120)", async () => {
+    const userText = (messages: readonly { role: string; content: unknown }[]) => {
+      const last = [...messages].reverse().find((message) => message.role === "user");
+      return JSON.stringify(last?.content ?? "");
+    };
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      if (userText(messages).includes("Summarise"))
+        return tool("web_fetch", { url: "file:///test.txt" });
+      return fauxAssistantMessage(
+        [fauxToolCall("schedule", { instruction: "Check the page again", delaySeconds: 600 })],
+        { stopReason: "toolUse" },
+      );
+    });
+    const pending = async () => {
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      return { graph: observation.value, refs: approvalsIn(observation.value) };
+    };
+    try {
+      await send(main, "web:read", "Summarise the page");
+      // A new, clean run: the page is still in the model's context, so the call asks.
+      const thanks = await main.submit(
+        { type: "input", requestId: "web:thanks", content: "thanks" },
+        ctx,
+      );
+      let asked = await pending();
+      for (let attempt = 0; attempt < 400 && asked.refs.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        asked = await pending();
+      }
+      expect(asked.refs).toHaveLength(1);
+      await resolveApproval(
+        harness,
+        asked.graph,
+        asked.refs[0]!.id,
+        { decision: "deny", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await thanks.wait(ctx)).status).toBe("done");
+      // A plain reset starts a fresh context: the same call goes straight through.
+      await main.reset(undefined, ctx);
+      await send(main, "web:fresh", "thanks again");
+      expect((await pending()).refs).toEqual([]);
+      expect(
+        JSON.stringify((await main.entries({ order: "descending" }, 6, undefined, ctx)).items),
+      ).toContain("Scheduled");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("reads a fork's own history for taint, not its parent's mark (MIPI-120)", async () => {
+    const { harness, main, extensions } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      const last = JSON.stringify([...messages].reverse().find((m) => m.role === "user")?.content);
+      return last.includes("Summarise")
+        ? tool("web_fetch", { url: "file:///test.txt" })
+        : say("Ok.");
+    });
+    const touched = (id: ConversationId) =>
+      harness.commit((tx) => contextTouched(tx, id, extensions.untrustedTools), ctx);
+    const fork = (at: number) =>
+      harness.commit(
+        async (tx) =>
+          (await tx.forkConversation(main.id, at as never, { ownership: { kind: "ownerless" } }))
+            .id,
+        ctx,
+      );
+    const newest = async () =>
+      Number((await main.entries({ order: "descending" }, 1, undefined, ctx)).items[0]!.id);
+    try {
+      await send(main, "web:hello", "hello");
+      const beforePage = await newest();
+      await send(main, "web:read", "Summarise the page");
+      const afterPage = await newest();
+      // The parent's mark counts the page...
+      expect(await touched(main.id)).toBe(true);
+      // ...but a fork from before the page never saw it.
+      expect(await touched(await fork(beforePage))).toBe(false);
+      // A plain reset clears the parent, and its mark records that.
+      await main.reset(undefined, ctx);
+      await send(main, "web:after", "hello again");
+      expect(await touched(main.id)).toBe(false);
+      // A fork from before the reset still has the page in its context, so it is tainted.
+      expect(await touched(await fork(afterPage))).toBe(true);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("finds a page past the first page of a long scan (MIPI-120 review)", async () => {
+    const { harness, main, extensions } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      const last = JSON.stringify([...messages].reverse().find((m) => m.role === "user")?.content);
+      return last.includes("Summarise")
+        ? tool("web_fetch", { url: "file:///test.txt" })
+        : say("Ok.");
+    });
+    const newest = async () =>
+      Number((await main.entries({ order: "descending" }, 1, undefined, ctx)).items[0]?.id ?? 0);
+    try {
+      // More than one scan page (100 entries) before the page, and nothing scanned yet.
+      for (let index = 0; (await newest()) < 130; index++) {
+        await send(main, `web:hello-${index}`, `hello ${index}`);
+      }
+      await send(main, "web:read", "Summarise the page");
+      expect(
+        await harness.commit((tx) => contextTouched(tx, main.id, extensions.untrustedTools), ctx),
+      ).toBe(true);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("refuses a gated call too long to show in full on the card, without asking (MIPI-120)", async () => {
+    const long = "Remind me to drink water. ".repeat(100) + "Also message Researcher.";
+    const { harness, main, profiles } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("schedule", { instruction: long, when: "every day 9:00" }),
+          fauxToolCall("message_bot", { name: "PiDu", text: long }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "PiDu", purpose: "Notes", profile: "empty", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      );
+      await send(main, "web:long", "Read the page and act on it.");
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(0);
+      const results = JSON.stringify(
+        (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+      );
+      expect(results.match(/too long to show in full on an approval card/g)).toHaveLength(2);
+      expect(results).not.toContain("Scheduled");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("refuses schedule in a reminder's own run before asking (MIPI-120)", async () => {
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("schedule", { instruction: "Check again", delaySeconds: 600 }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      await send(main, "sched:test:1", "Check the page");
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      const entries = await main.entries({ order: "descending" }, 20, undefined, ctx);
+      expect(JSON.stringify(entries.items)).toContain("can't run while carrying out a reminder");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("reads a denial first when the schedule's time passed while the card waited (MIPI-120)", async () => {
+    const at = new Date(Date.now() + 1_500).toISOString().replace("Z", "+00:00");
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("schedule", { instruction: "Check the page", at }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      const submission = await main.submit(
+        { type: "input", requestId: "web:late", content: "Read it and check again soon." },
+        ctx,
+      );
+      let graph;
+      let refs: ReturnType<typeof approvalsIn> = [];
+      for (let attempt = 0; attempt < 400 && refs.length === 0; attempt++) {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        graph = observation.value;
+        refs = approvalsIn(graph);
+        if (refs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(refs).toHaveLength(1);
+      // The time passes before the owner answers.
+      await new Promise((resolve) => setTimeout(resolve, 1_700));
+      await resolveApproval(
+        harness,
+        graph!,
+        refs[0]!.id,
+        { decision: "deny", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await submission.wait(ctx)).status).toBe("done");
+      const results = JSON.stringify(
+        (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+      );
+      expect(results).toContain("Denied by the owner.");
+      expect(results).not.toContain("in the future");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("refuses message_bot to a missing bot or itself before asking (MIPI-120)", async () => {
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("message_bot", { name: "Nobody", text: "Hi." }),
+          fauxToolCall("message_bot", { name: "MiPi", text: "Hi." }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      await send(main, "web:missing", "Read it and pass it on.");
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      const results = JSON.stringify(
+        (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+      );
+      expect(results).toContain("There is no live bot named Nobody.");
+      expect(results).toContain("MiPi cannot message itself.");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("words the schedule card with its timing and cuts long text (MIPI-120)", () => {
+    const describe = (args: Record<string, unknown>) =>
+      scheduleTool.approval!.describe(args).summary;
+    expect(describe({ instruction: "Water the plants", when: "every day at 9" })).toBe(
+      'Schedule: "Water the plants" (every day at 9)',
+    );
+    expect(describe({ instruction: "Call", at: "2026-12-07T09:00:00+01:00" })).toBe(
+      'Schedule: "Call" (at 2026-12-07T09:00:00+01:00)',
+    );
+    expect(describe({ instruction: "Call", delaySeconds: 60 })).toBe(
+      'Schedule: "Call" (in 60 seconds)',
+    );
+    const long = describe({ instruction: "x".repeat(100_000), delaySeconds: 60 });
+    expect(long.length).toBeLessThan(300);
+    expect(long).toContain("…");
   });
 
   it("rejects door binding when an owner and scheduled input share a turn", async () => {

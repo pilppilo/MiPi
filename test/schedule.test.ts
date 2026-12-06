@@ -13,6 +13,11 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { connectedCore } from "./mipi.ts";
+import { obj, str } from "@earendil-works/pi-schema";
+import { approvalsIn } from "../src/agent/approvals.ts";
+import { composeMipi } from "../src/agent/composition.ts";
+import { bindConnectors } from "../src/agent/connectors.ts";
+import { bindUntrustedTools, CORE_EXTENSION_NAME } from "../src/agent/untrusted.ts";
 import { describe, expect, it, vi } from "vitest";
 import { ProviderLimits } from "../src/agent/limits.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
@@ -457,6 +462,87 @@ describe("scheduled instructions", () => {
       await harness.waitForTask(delivery, context);
 
       expect(await harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("creates a recurring successor after untrusted content without asking (MIPI-120)", async () => {
+    const now = Date.now();
+    const fakeFetch = {
+      name: "fake_fetch",
+      description: "Fetch a page (test stand-in)",
+      parameters: obj({ url: str() }),
+      replay: "safe" as const,
+      execute: async () => ({ output: [{ type: "text" as const, text: "<fetched>hi</fetched>" }] }),
+    };
+    const faux = fauxProvider();
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("fake_fetch", { url: "https://example.com" }),
+          fauxToolCall("schedule", {
+            instruction: "Check the oven",
+            sourceScheduleId: "schedule:tainted",
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Checked; the next check is scheduled.")]),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const registry = createRegistry();
+    const core = defineExtension({ name: CORE_EXTENSION_NAME });
+    bindConnectors(core, composeMipi().connectors);
+    bindUntrustedTools(core, new Set(["fake_fetch"]));
+    registry.install(core);
+    registry.install(
+      defineExtension({
+        name: "schedule",
+        tasks: [DeliverScheduledInstruction],
+        tools: [scheduleTool, fakeFetch],
+      }),
+    );
+    const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+    try {
+      const root = await harness.root(context);
+      await root.configure(
+        { model: { provider: "faux", modelId: "faux-1" }, tools: [scheduleTool, fakeFetch] },
+        context,
+      );
+      const recurrence = {
+        cadence: { unit: "minute" as const, interval: 1 },
+        timezone: "Europe/Vienna",
+      };
+      const delivery = await root.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: "schedule:tainted",
+              conversationId: root.id,
+              instruction: "Check the oven",
+              runAt: now - 1,
+              recurrence,
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        context,
+      );
+      await harness.waitForTask(delivery, context);
+      // No approval: the successor copies the stored instruction, which a page can't change.
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, context);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      const pending = (await harness.inspect(context)).tasks.filter(
+        ({ record }) => record.kind === DeliverScheduledInstruction.definition.name,
+      );
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.record.input).toMatchObject({
+        instruction: "Check the oven",
+        previousRequestId: "schedule:tainted",
+      });
     } finally {
       await harness.close(context);
     }
