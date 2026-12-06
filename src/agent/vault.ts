@@ -492,6 +492,7 @@ export class Vault implements AgentVault, EphemeralRows {
          ciphertext BLOB,
          iv BLOB,
          key_version INTEGER,
+         covers_first_read INTEGER NOT NULL DEFAULT 1,
          created_at INTEGER NOT NULL,
          expires_at INTEGER NOT NULL
        )`,
@@ -1315,6 +1316,8 @@ export class Vault implements AgentVault, EphemeralRows {
     readonly username: string;
     readonly password: string;
     readonly run: CardRun;
+    /** Whether the card approves the first read (MIPI-117): not when it warned the owner. */
+    readonly coversFirstRead: boolean;
   }): Promise<
     | { readonly ok: true; readonly id: string; readonly expiresAt: number }
     | { readonly ok: false; readonly kind: "invalid" | "locked"; readonly reason: string }
@@ -1354,8 +1357,8 @@ export class Vault implements AgentVault, EphemeralRows {
     this.#sql.exec(
       `INSERT INTO ${VAULT_EPHEMERAL_TABLE}
          (id, kind, secret_id, conversation_id, bot_id, host, run_first, since_entry, name, methods, ciphertext, iv,
-          key_version, created_at, expires_at)
-       VALUES (?, 'login', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          key_version, covers_first_read, created_at, expires_at)
+       VALUES (?, 'login', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       id,
       input.conversationId,
@@ -1368,6 +1371,7 @@ export class Vault implements AgentVault, EphemeralRows {
       ciphertext,
       iv,
       dataKey.version,
+      input.coversFirstRead ? 1 : 0,
       now,
       expiresAt,
     );
@@ -1424,8 +1428,9 @@ export class Vault implements AgentVault, EphemeralRows {
         host: string;
         run_first: number | null;
         since_entry: number | null;
+        covers_first_read: number;
       }>(
-        `SELECT kind, host, run_first, since_entry FROM ${VAULT_EPHEMERAL_TABLE}
+        `SELECT kind, host, run_first, since_entry, covers_first_read FROM ${VAULT_EPHEMERAL_TABLE}
          WHERE secret_id = ? AND conversation_id = ? AND expires_at > ? LIMIT 1`,
         secretId,
         conversationId,
@@ -1436,6 +1441,7 @@ export class Vault implements AgentVault, EphemeralRows {
     return {
       host: row.host,
       temporary: row.kind === "login",
+      coversFirstRead: row.covers_first_read === 1,
       run: { runFirst: row.run_first, sinceEntry: row.since_entry },
     };
   }
@@ -1688,9 +1694,12 @@ export class Vault implements AgentVault, EphemeralRows {
       policy.approvedHosts?.includes(target) === true,
     );
     // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go
-    // without a second card, unless something untrusted was read after the owner answered. Changes still ask.
+    // without a second card, unless something untrusted was read after the owner answered. Changes still ask. A card
+    // that warned the owner (the run read outside content, or didn't start with them) approves no read: signing in on
+    // it is not consent to what the bot does next.
     const cardCovers =
       grant !== undefined &&
+      grant.coversFirstRead &&
       caller.card?.sameRun === true &&
       caller.card.cleanSinceCard &&
       call.intent === "read" &&
@@ -2567,6 +2576,8 @@ export type CardGrant = {
   readonly host: string;
   /** A temporary login: it ends with the run. */
   readonly temporary: boolean;
+  /** Whether the card approved the first read: not a card that warned the owner (MIPI-117). */
+  readonly coversFirstRead: boolean;
   readonly run: CardRun;
 };
 

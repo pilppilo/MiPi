@@ -202,8 +202,10 @@ to MiPi on the web; never send a password in Telegram.
   remembered under **Approved sites** only after the first sign-in read works.
 - Either way, signing in is your approval for the bot's first read on that site, as long as it reads no outside
   content (such as a web page) in between. Every later read asks, since a page it read could try to steer it, and so
-  does every change (`POST` and other writes). Scoped reads and a lock on sending logged-in data elsewhere are
-  planned next.
+  does every change (`POST` and other writes). If the card warns you (the chat read outside content before asking, or
+  the request came from a reminder, the relay or another bot), signing in approves no read: the first read asks too.
+  You can untick any change the bot asked for. Scoped reads and a lock on sending logged-in data elsewhere are planned
+  next.
 - **Deny** ends the request without saving anything.
 
 If the site needs a real browser to sign in (a CAPTCHA or a script-only form) and no browser is turned on, the bot says

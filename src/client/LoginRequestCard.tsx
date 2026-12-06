@@ -44,6 +44,8 @@ export function LoginRequestCard({
 }) {
   const isRead = (method: HttpMethod) => method === "GET" || method === "HEAD";
   const reads: readonly HttpMethod[] = request.methods.filter(isRead);
+  // A warned card approves no read (MIPI-117): signing in on it isn't consent to what the bot does next.
+  const warned = request.untrustedRun || request.notFromOwner;
   const askedWrites = request.methods.filter((method) => !isRead(method));
   const heading = useId();
   const [writes, setWrites] = useState<readonly HttpMethod[]>(askedWrites);
@@ -232,7 +234,9 @@ export function LoginRequestCard({
               : `Not saved: MiPi keeps it encrypted for this task only, at most ${minutes} minutes.`}{" "}
             {reads.length === 0
               ? "It can't read with this login, so signing in here approves nothing yet: every change asks you first."
-              : "Signing in here approves the bot's first read on this site. Each later read and every change asks you first."}
+              : warned
+                ? "Because of the warning above, signing in here approves no read: every read and every change asks you first."
+                : "Signing in here approves the bot's first read on this site. Each later read and every change asks you first."}
           </p>
           <div className="approval-actions">
             <button type="submit">Sign in</button>

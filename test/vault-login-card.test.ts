@@ -134,7 +134,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
     throw new Error("No approval became pending");
   };
   /** What the Durable Object does with a login card's answer (`vaultAnswerLoginRequest`), minus the HTTP part. */
-  const answerCard = async (save: boolean) => {
+  const answerCard = async (save: boolean, coversFirstRead = true) => {
     const { graph, ref } = await pending();
     const run = await harness.commit((tx) => cardRunOf(tx, botId), ctx);
     if (run === undefined) throw new Error("No run is live");
@@ -154,7 +154,9 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
         },
       });
       if (!saved.ok) throw new Error(saved.reason);
-      vault.putCardGrant({ secretId: saved.id, conversationId: botId, botId, host: site, run });
+      if (coversFirstRead) {
+        vault.putCardGrant({ secretId: saved.id, conversationId: botId, botId, host: site, run });
+      }
       id = saved.id;
     } else {
       const kept = await vault.putTemporaryLogin({
@@ -166,6 +168,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
         username,
         password,
         run,
+        coversFirstRead,
       });
       if (!kept.ok) throw new Error(kept.reason);
       id = kept.id;
@@ -497,6 +500,52 @@ describe("a login from the card", () => {
       },
     ));
 
+  it.each([false, true])(
+    "asks for the first read too when the card warned the owner (save %s)",
+    (save) =>
+      withAgent(`warned-${save}`, async ({ botId, faux, harness, answerCard, pending, vault }) => {
+        const chat = (await harness.conversation(botId, ctx))!;
+        const results: { text: string; isError: boolean }[] = [];
+        faux.setResponses([
+          fauxAssistantMessage([requestLogin()], { stopReason: "toolUse" }),
+          ({ messages }) => {
+            const result = lastResult(messages);
+            results.push(result);
+            const { id } = JSON.parse(result.text) as VaultLoginResult;
+            return fauxAssistantMessage(
+              [call("secret_get", { secretId: id, url: `https://${site}/inbox` })],
+              { stopReason: "toolUse" },
+            );
+          },
+          ({ messages }) => {
+            results.push(lastResult(messages));
+            return fauxAssistantMessage([fauxText("Done.")]);
+          },
+        ]);
+        const submission = await chat.submit(
+          { type: "input", content: "read my forum inbox", requestId: `web:warned-${save}` },
+          ctx,
+        );
+        // The card showed a warning, so signing in approves no read.
+        const id = await answerCard(save, false);
+        const first = await pending();
+        expect(results[0]).toMatchObject({ isError: false });
+        expect(vault.cardGrant(id, botId)?.coversFirstRead ?? false).toBe(false);
+        await resolveApproval(
+          harness,
+          first.graph,
+          first.ref.id,
+          { decision: "deny", decidedBy: "web" },
+          Date.now(),
+          ctx,
+        );
+        expect((await submission.wait(ctx)).status).toBe("done");
+        expect(results[1]).toMatchObject({ isError: true, text: "Denied by the owner." });
+        // Nor is a saved login's site remembered from it.
+        if (save) expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+      }),
+  );
+
   it("refuses a temporary login in a later task, and drops it", () =>
     withAgent("later-run", async ({ botId, faux, harness, answerCard }, sql) => {
       const chat = (await harness.conversation(botId, ctx))!;
@@ -550,6 +599,7 @@ describe("a login from the card", () => {
         username,
         password,
         run: { runFirst: null, sinceEntry: null },
+        coversFirstRead: true,
       });
       if (!kept.ok) throw new Error(kept.reason);
       expect(kept.expiresAt).toBe(clock.now + TEMPORARY_LOGIN_TTL_MS);
@@ -569,6 +619,7 @@ describe("a login from the card", () => {
         name: site,
         methods: ["GET"] as const,
         run: { runFirst: null, sinceEntry: null },
+        coversFirstRead: true,
       };
       expect(await vault.putTemporaryLogin({ ...base, username: "a\nb", password })).toMatchObject({
         ok: false,
@@ -591,6 +642,7 @@ describe("a login from the card", () => {
         username,
         password,
         run: { runFirst: null, sinceEntry: null },
+        coversFirstRead: true,
       });
       const names = readSchema(sql).map(({ name, table }) => `${name}:${table}`);
       expect(names.some((name) => name.includes(VAULT_EPHEMERAL_TABLE))).toBe(false);
@@ -701,6 +753,7 @@ async function seedLoginRequest(
   sessionId: string,
   args: Record<string, unknown> = {},
   before?: (vault: Vault, main: number) => Promise<void>,
+  requestId = "web:login-card",
 ) {
   const stub = env.AGENT.getByName(sessionId);
   const main = await runInDurableObject(stub, async (_instance, state) => {
@@ -731,10 +784,7 @@ async function seedLoginRequest(
       await before?.(vault, id);
       const conversation = (await harness.conversation(id as ConversationId, ctx))!;
       await conversation.configure({ model: { provider: "faux", modelId: "faux-1" } }, ctx);
-      await conversation.submit(
-        { type: "input", content: "Read my forum inbox", requestId: "web:login-card" },
-        ctx,
-      );
+      await conversation.submit({ type: "input", content: "Read my forum inbox", requestId }, ctx);
       for (let attempt = 0; attempt < 200; attempt++) {
         const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
         observation.detach();
@@ -886,6 +936,35 @@ describe("the login card endpoint", () => {
         if (!save) expect(dump).not.toContain(username);
       });
       expect(JSON.stringify(await stub.diagEvents())).not.toContain(password);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a warned card's login from approving the first read (save %s)",
+    async (save) => {
+      const sessionId: string = `login-card-endpoint-warned-${save}`;
+      // A reminder's run: the card says it didn't start with the owner.
+      const { stub } = await seedLoginRequest(sessionId, {}, undefined, "sched:login-card:1");
+      const [approval] = await cardsOf(sessionId);
+      expect(approval?.secretRequest).toMatchObject({ kind: "login", notFromOwner: true });
+      const answered = await post(sessionId, approval!.id, {
+        action: "sign_in",
+        login: { username, password, save },
+      });
+      expect(answered.status).toBe(201);
+      const { id } = (await answered.json()) as VaultLoginResult;
+      await runInDurableObject(stub, (_instance, state) => {
+        const rows = state.storage.sql
+          .exec<{ kind: string; covers_first_read: number }>(
+            `SELECT kind, covers_first_read FROM ${VAULT_EPHEMERAL_TABLE} WHERE secret_id = ?`,
+            id,
+          )
+          .toArray();
+        // A saved login gets no card grant. A temporary one approves no read (its row may already be swept, since
+        // the reminder's run ends once it answers; the read path is tested above with the same flag).
+        if (save) expect(rows).toEqual([]);
+        else expect(rows.filter((row) => row.covers_first_read !== 0)).toEqual([]);
+      });
     },
   );
 

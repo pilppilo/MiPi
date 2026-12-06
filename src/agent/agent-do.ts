@@ -1107,6 +1107,8 @@ export class MipiAgent extends DurableObject<Env> {
       const chosen = cardMethods(request.methods, login.methods);
       if (!chosen.ok) return { ok: false, kind: "invalid", reason: chosen.reason };
       const { methods } = chosen;
+      // Signing in approves the first read only on a card with no warning (MIPI-117), as the card says.
+      const coversFirstRead = !request.untrustedRun && !request.notFromOwner;
       if (run === undefined)
         return { ...ended, reason: "The task that asked for this login has ended." };
       // A site name can be longer than a name may be: the fallback is cut to fit, as the card cuts it.
@@ -1132,13 +1134,16 @@ export class MipiAgent extends DurableObject<Env> {
           },
         });
         if (!created.ok) return created;
-        vault.putCardGrant({
-          secretId: created.id,
-          conversationId: pending.conversationId,
-          botId: request.botId,
-          host: site.host,
-          run,
-        });
+        // A card that warned the owner approves no read (MIPI-117): the first read asks like any other.
+        if (coversFirstRead) {
+          vault.putCardGrant({
+            secretId: created.id,
+            conversationId: pending.conversationId,
+            botId: request.botId,
+            host: site.host,
+            run,
+          });
+        }
         made = { id: created.id, name, site: site.host, saved: true };
         undo = () => {
           vault.removeEphemeral(created.id);
@@ -1154,6 +1159,7 @@ export class MipiAgent extends DurableObject<Env> {
           username: login.username,
           password: login.password,
           run,
+          coversFirstRead,
         });
         if (!kept.ok) return kept;
         made = { id: kept.id, name, site: site.host, saved: false, expiresAt: kept.expiresAt };

@@ -249,6 +249,8 @@ describe("Workbench", () => {
     expect(warned).toContain("This chat read outside content");
     expect(warned).toContain("didn&#x27;t start with a message from you");
     expect(warned).toContain("international characters");
+    expect(warned).toContain("signing in here approves no read");
+    expect(warned).not.toContain("first read on this site");
     // A change the bot asked for can be unticked; a read can't.
     expect(html).toContain("Changes it may ask for");
     expect(html).toMatch(/<input type="checkbox" checked=""\/>POST/);
