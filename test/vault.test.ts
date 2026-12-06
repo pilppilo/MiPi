@@ -666,6 +666,28 @@ describe("remembering an approved site (MIPI-116)", () => {
     });
   });
 
+  it("doesn't remember it when the site refuses or never answers", async () => {
+    for (const [name, fetcher] of [
+      ["vault-remember-403", () => new Response("no", { status: 403 })],
+      ["vault-remember-500", () => new Response("down", { status: 500 })],
+      [
+        "vault-remember-offline",
+        () => {
+          throw new Error("offline");
+        },
+      ],
+    ] as const) {
+      await withSql(name, async (sql) => {
+        const { vault, id } = await seeded(sql, fetcher, HOSTLESS);
+        const call = get(id, "https://api.example.com/me");
+        const result = await vault.fetchWithSecret(call, caller(), { approved: true });
+        expect(result.kind === "response" ? result.status >= 400 : true).toBe(true);
+        expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+        expect(vault.secretHostApproved(id, "api.example.com")).toBe(false);
+      });
+    }
+  });
+
   it("compares the site as stored, so case and spaces don't lose an approval", async () => {
     await withSql("vault-remember-normal", async (sql) => {
       const { vault, id } = await seeded(sql, () => new Response("ok"), {

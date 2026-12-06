@@ -144,6 +144,8 @@ describe("Workbench", () => {
             host: "api.example.com",
             methods: ["GET"],
             readOnly: true,
+            untrustedRun: false,
+            notFromOwner: false,
           },
         },
       ],
@@ -158,6 +160,39 @@ describe("Workbench", () => {
     expect(html).toContain("Save locked");
     expect(html).toContain(">Deny</button>");
     expect(html).not.toContain(">Approve</button>");
+    expect(html).not.toContain("vault-warning");
+  });
+
+  it("warns on a secret card from a turn that read a page or didn't start with the owner (MIPI-116)", () => {
+    const card = (untrustedRun: boolean, notFromOwner: boolean) =>
+      render(6, {
+        approvals: [
+          {
+            id: "102",
+            conversationId: 7,
+            tool: "vault_request_secret",
+            summary: "Add a Vault secret",
+            reason: "Review the policy.",
+            arguments: "{}",
+            secretRequest: {
+              kind: "secret",
+              purpose: "Read the project list",
+              botId: 6,
+              host: "api.example.com",
+              methods: ["GET"],
+              readOnly: true,
+              untrustedRun,
+              notFromOwner,
+            },
+          },
+        ],
+      });
+    const tainted = card(true, false);
+    expect(tainted).toContain("This chat read outside content");
+    expect(tainted).not.toContain("didn&#x27;t start with a message from you");
+    const relayed = card(false, true);
+    expect(relayed).not.toContain("This chat read outside content");
+    expect(relayed).toMatch(/didn(&#x27;|')t start with a message from you/);
   });
 
   it("shows a login card with the site in full, a masked password, and the warnings", () => {

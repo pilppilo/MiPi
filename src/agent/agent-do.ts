@@ -1824,7 +1824,7 @@ export class MipiAgent extends DurableObject<Env> {
             secretHostApproved: (id, host) =>
               composition.vault?.secretHostApproved(id, host) === true,
             ...(botId === undefined ? {} : { botId }),
-            // What the turn is, so a login card can warn (MIPI-117).
+            // What the turn is, so a secret or login card can warn (MIPI-116, MIPI-117).
             turn: await harness.commit(async (tx) => {
               const facts = await turnFacts(
                 tx,

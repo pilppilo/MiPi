@@ -837,6 +837,8 @@ describe("the approval watch", () => {
                   host: "api.example.com",
                   methods: ["GET"],
                   readOnly: true,
+                  untrustedRun: false,
+                  notFromOwner: false,
                 },
               }),
             },

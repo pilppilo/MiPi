@@ -1809,9 +1809,9 @@ export class Vault implements AgentVault, EphemeralRows {
           : `${provider.label} returned a username MiPi can't use for ${info.name}`,
       );
     }
-    // The owner approved a clean owner read under "first-use", and the value resolved and passed its checks: later
-    // clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed or automated turn, or one
-    // whose value never resolved, is for that one call only.
+    // The owner approved a clean owner read under "first-use": once the value resolved, any sign-in worked and the site
+    // answered below 400, later clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed
+    // or automated turn, or one whose value never resolved, sign-in failed or site refused, is for that one call only.
     const { facts } = caller;
     const rememberSite =
       allowed === "approved" &&
@@ -1819,13 +1819,12 @@ export class Vault implements AgentVault, EphemeralRows {
       !facts.untrustedRun &&
       !facts.nonOwnerInput &&
       !facts.automated;
-    // A login card's approval is remembered for the site only once the sign-in and the read worked (MIPI-117): a site
-    // that needs a browser is never remembered. A temporary login is never remembered at all.
-    if (rememberSite && !cardCovers) this.approveHost(info.id, target);
+    // Remembered only once any sign-in and the read worked (MIPI-116, MIPI-117): a site that refuses, or needs a
+    // browser, is never remembered. A temporary login is never remembered at all.
     const settle = async (
       result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
     ): Promise<SecretFetchResult> => {
-      if (rememberSite && cardCovers && result.kind === "response" && result.status < 400) {
+      if (rememberSite && result.kind === "response" && result.status < 400) {
         this.approveHost(info.id, target);
       }
       return this.#settle(result, allowed, audit);

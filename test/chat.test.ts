@@ -2484,6 +2484,8 @@ describe("chat application", () => {
             host: "api.example.com",
             methods: ["GET"],
             readOnly: true,
+            untrustedRun: false,
+            notFromOwner: false,
             name: "Project key",
             paths: ["/projects"],
             inject: { header: "X-Project-Key", template: "{}" },
