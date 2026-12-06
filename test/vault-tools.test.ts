@@ -162,7 +162,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
       ),
     ).toEqual({ kind: "resolved" });
   };
-  return { bot, clock, composition, decide, faux, harness, pending, save, sent, turn, vault };
+  return { bot, clock, composition, decide, faux, harness, pending, save, sent, sql, turn, vault };
 }
 
 type Agent = Awaited<ReturnType<typeof openAgent>>;
@@ -567,6 +567,23 @@ describe("several accounts for one site (MIPI-111)", () => {
       }
     }));
 
+  it("marks a login that shares its name with another for the same site (MIPI-116 review)", () =>
+    withAgent("accounts-duplicate", async ({ bot, sql, turn, vault }) => {
+      const reader = await bot("Reader");
+      const alice = await login(vault, reader, "alice", "auto", "Reddit");
+      const bob = await login(vault, reader, "bob@example.com", "auto", "Reddit (work)");
+      if (!alice.ok || !bob.ok) throw new Error("not saved");
+      // Saved before MIPI-116, when bots told them apart by username.
+      sql.exec("UPDATE app_vault_items SET name = 'Reddit' WHERE id = ?", bob.id);
+      const done = await turn(reader, "web", [call("vault_list")]);
+      const [listed] = await done();
+      const entries = JSON.parse(listed!.text) as { id: string; note?: string }[];
+      for (const id of [alice.id, bob.id]) {
+        expect(entries.find((entry) => entry.id === id)?.note).toContain("same name");
+      }
+      expect(listed!.text).not.toContain("bob@");
+    }));
+
   it("names the account on a site login's approval card", () =>
     withAgent(
       "accounts-card",
@@ -645,11 +662,18 @@ describe("several accounts for one site (MIPI-111)", () => {
     const lookalike = "https://api.github.com.evil.example/user";
     const context = {
       secretName: () => "GitHub",
-      secretAccess: () => "approve",
+      secretAccess: () => "first-use",
       secretHostless: () => true,
     };
     const flagged = describe({ secretId: "gh", url: lookalike, method: "GET" }, context).reason;
     expect(flagged.startsWith("New site for GitHub: api.github.com.evil.example.")).toBe(true);
+    // "Ask every time" keeps no approved sites, so no host can be called new; the card still says to check it.
+    const every = describe(
+      { secretId: "gh", url: lookalike, method: "GET" },
+      { ...context, secretAccess: () => "approve" },
+    ).reason;
+    expect(every).not.toContain("New site");
+    expect(every).toContain("check the address (api.github.com.evil.example)");
     // An approved host, or a secret that lists its hosts, reads as before.
     expect(
       describe(

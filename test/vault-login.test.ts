@@ -1015,6 +1015,37 @@ describe("two logins for one site (MIPI-116)", () => {
       expect(vault.botSecret(first)?.name).toBe("Forum");
     });
   });
+
+  it("count a site's variants as one site, and an older duplicate always asks (MIPI-116 review)", async () => {
+    await withSql("login-names-variants", async (sql) => {
+      const { vault, id: first } = await seeded(sql, forum());
+      const variant = (site: string, name: string) =>
+        vault.saveBotSecret({
+          category: "site-login",
+          name,
+          policy: {
+            ...POLICY,
+            hosts: [site],
+            login: { ...LOGIN, page: `https://${site}/login`, action: `https://${site}/login` },
+          },
+          value: PASSWORD,
+        });
+      const clash = expect.stringMatching(/is already named "Forum"/);
+      // www. and a subdomain are the same site as the bare host; a sibling isn't.
+      expect(await variant(`www.${HOST}`, "Forum")).toMatchObject({ ok: false, reason: clash });
+      expect(await variant(`old.${HOST}`, "Forum")).toMatchObject({ ok: false, reason: clash });
+      expect(await variant("example.com", "Forum")).toMatchObject({ ok: false, reason: clash });
+      expect(await variant("other.example.com", "Forum")).toMatchObject({ ok: true });
+      const second = await variant(`www.${HOST}`, "Forum (work)");
+      if (!second.ok) throw new Error(second.reason);
+      expect(vault.loginNameShared(first)).toBe(false);
+      // A duplicate written before the rule: both are marked, and an "auto" login asks instead of signing in.
+      sql.exec("UPDATE app_vault_items SET name = 'forum' WHERE id = ?", second.id);
+      expect(vault.loginNameShared(first)).toBe(true);
+      expect(vault.loginNameShared(second.id)).toBe(true);
+      expect(await vault.fetchWithSecret(get(first), caller())).toMatchObject({ kind: "ask" });
+    });
+  });
 });
 
 describe("a Login stays a Login and a Secret a Secret (MIPI-116)", () => {

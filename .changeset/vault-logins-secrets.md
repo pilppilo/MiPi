@@ -31,6 +31,10 @@ MIPI-116: Vault rebuild 1. Settings → Vault is now two plain lists, Logins and
 - A login named like its site in different case ("Reddit.com") no longer repeats the site under its name.
 - Settings no longer overflows sideways on a phone (from #104).
 - The short-value hint now says to add a password as a Login.
+- Two logins for one site can no longer share a name through a site variant (`reddit.com` and `www.reddit.com`, or `old.reddit.com`). A pair saved before this release that still shares one is marked in `vault_list` and always asks, so the card names the account.
+- Picking a Bitwarden login fills its name from the item's name only, never with its username, which bots would see.
+- Changing a login's site or port moves a login page and form address still at the old site's default to the new site, and a refused login address opens **Advanced**.
+- A secret with no listed sites set to "Ask every time" no longer calls every host "new" on its card. It says to check the address instead.
 
 **Pi Durable**
 

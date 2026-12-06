@@ -356,6 +356,23 @@ export function loginSiteMatches(host: string, sites: readonly LoginSite[]): boo
   });
 }
 
+/**
+ * Whether two login sites count as one site for telling accounts apart (MIPI-116 review): the same host, or one under
+ * the other, with a leading `www.` read as the bare domain. So reddit.com, www.reddit.com and old.reddit.com are one
+ * site, as `ACCOUNT_CHOICE` tells the assistant to count them. Siblings under a shared parent that neither names
+ * (a.example.com and b.example.com) stay apart: without a suffix list MiPi can't tell example.com from co.uk.
+ */
+export function sameLoginSite(a: string, b: string): boolean {
+  const bare = (host: string) => {
+    const normal = normalHost(host);
+    return normal.startsWith("www.") ? normal.slice(4) : normal;
+  };
+  const left = bare(a);
+  const right = bare(b);
+  if (left === "" || right === "") return false;
+  return left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`);
+}
+
 /** Why a form field name is refused, or undefined. */
 function fieldRefusal(name: unknown, what: string): string | undefined {
   if (typeof name !== "string" || name.length === 0 || name.length > MAX_FIELD) {
