@@ -95,6 +95,7 @@ import {
   type SecretIntent,
   type SecretPolicy,
   loginSiteMatches,
+  sameLoginSite,
   urlRefusal,
   usernameRefusal,
   valueRefusal,
@@ -805,18 +806,35 @@ export class Vault implements AgentVault, EphemeralRows {
    */
   #loginNameClash(id: string | undefined, name: string, policy: SecretPolicy): string | undefined {
     if (policy.login === undefined) return undefined;
-    const site = policy.hosts[0];
+    const site = policy.hosts[0] ?? "";
+    return this.#loginNameShared(id, name, site)
+      ? `another login for ${site} is already named "${name.trim()}": give this one a name that tells the accounts apart, such as "${name.trim()} (work)"`
+      : undefined;
+  }
+
+  /**
+   * Whether another login for the same site (variants such as www. and old. count as one, `sameLoginSite`) has `name`.
+   * Logins saved before MIPI-116 may share one, since bots used to see the username: such a login is marked in
+   * vault_list and always asks, so the owner sees the account on the card (MIPI-116 review).
+   */
+  #loginNameShared(id: string | undefined, name: string, site: string): boolean {
     const wanted = name.trim().toLowerCase();
-    const taken = this.listBotSecrets().some(
+    return this.listBotSecrets().some(
       (other) =>
         other.id !== id &&
         other.policy.login !== undefined &&
-        other.policy.hosts[0] === site &&
+        sameLoginSite(other.policy.hosts[0] ?? "", site) &&
         other.name.trim().toLowerCase() === wanted,
     );
-    return taken
-      ? `another login for ${site} is already named "${name.trim()}": give this one a name that tells the accounts apart, such as "${name.trim()} (work)"`
-      : undefined;
+  }
+
+  /** Whether login `id` shares its name with another login for the same site (see `#loginNameShared`). */
+  loginNameShared(id: string): boolean {
+    const row = this.#row(id);
+    if (row === undefined) return false;
+    const read = botInfo(row);
+    if (read.kind === "bad" || read.info.policy.login === undefined) return false;
+    return this.#loginNameShared(id, read.info.name, read.info.policy.hosts[0] ?? "");
   }
 
   /** Why a value can't be stored for `provider`: MiPi's own is checked as a value, a provider's as a reference. */
@@ -1687,21 +1705,33 @@ export class Vault implements AgentVault, EphemeralRows {
     const headerRefused = headerRefusal(call.headers ?? {}, bound);
     if (headerRefused !== undefined) return refuse(headerRefused);
 
-    const decision = askDecision(
-      policy.botAccess,
-      call.intent,
-      caller.facts,
-      policy.approvedHosts?.includes(target) === true,
-    );
+    // A login sharing its name with another for the same site always asks: the assistant can't tell the accounts
+    // apart, and the card names the account (MIPI-116 review). A temporary login is never listed, so never shares.
+    const sharedName =
+      row !== undefined &&
+      policy.login !== undefined &&
+      this.#loginNameShared(row.id, info.name, policy.hosts[0] ?? "");
+    const decision = sharedName
+      ? "ask"
+      : askDecision(
+          policy.botAccess,
+          call.intent,
+          caller.facts,
+          policy.approvedHosts?.includes(target) === true,
+        );
     // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go
     // without a second card, unless something untrusted was read after the owner answered. Changes still ask. A card
     // that warned the owner (the run read outside content, or didn't start with them) approves no read: signing in on
-    // it is not consent to what the bot does next.
+    // it is not consent to what the bot does next. Nor is it consent to input that joined the run after it: a relay
+    // or bot message, or a reminder (MIPI-117 review).
     const cardCovers =
+      !sharedName &&
       grant !== undefined &&
       grant.coversFirstRead &&
       caller.card?.sameRun === true &&
       caller.card.cleanSinceCard &&
+      !caller.facts.nonOwnerInput &&
+      !caller.facts.automated &&
       call.intent === "read" &&
       grant.host === target;
     if (decision === "ask" && options.approved !== true && !cardCovers) {

@@ -68,7 +68,13 @@ export const vaultListTool: ToolRegistration = {
               hosts:
                 policy.hosts.length === 0 ? "any (the owner approves each new site)" : policy.hosts,
               // Display metadata only: never the username (often an email address, MIPI-116), the password, a provider
-              // reference or the form settings. Two logins for one site always have different names.
+              // reference or the form settings. A new login can't take a name another login for its site has, but one
+              // saved before MIPI-116 may share it: it is marked here and always asks (MIPI-116 review).
+              ...(policy.login !== undefined && vault.loginNameShared(id)
+                ? {
+                    note: "Another login for this site has the same name, so you can't tell them apart. Ask the owner which account, and to rename one in Settings → Vault. Each use asks the owner, and the card shows the account.",
+                  }
+                : {}),
             },
           ]
         : [],
@@ -101,13 +107,16 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
   const sent = header === undefined ? "" : ` It is sent in the ${header} header.`;
   // A secret with no listed hosts can go to any public host once approved (MIPI-116). A host the owner never approved
   // for it opens the reason, named alone, so a look-alike (api.github.com.evil.example) doesn't pass as routine.
-  const newSite =
-    typeof id === "string" &&
-    url !== null &&
-    context?.secretHostless?.(id) === true &&
-    context.secretHostApproved?.(id, url.hostname) !== true
-      ? `New site for ${name}: ${url.host}. ${name} lists no sites, and you haven't approved this one for it. Check the address before you approve. `
-      : "";
+  // Approved sites are only kept under "Ask on first use": under "Ask every time" no host is ever remembered, so the
+  // card can't call one new and says only that the secret lists no sites (MIPI-116 review).
+  const hostless = typeof id === "string" && url !== null && context?.secretHostless?.(id) === true;
+  const newSite = !hostless
+    ? ""
+    : context.secretAccess?.(id) !== "first-use"
+      ? `${name} lists no sites, so it goes wherever you approve: check the address (${url.host}) before you approve. `
+      : context.secretHostApproved?.(id, url.hostname) !== true
+        ? `New site for ${name}: ${url.host}. ${name} lists no sites, and you haven't approved this one for it. Check the address before you approve. `
+        : "";
   return {
     summary: `Use ${name}${account === undefined ? "" : ` (${account})`} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
     reason: remembers

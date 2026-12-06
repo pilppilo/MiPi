@@ -23,7 +23,11 @@ import {
   valueEntry,
   warnsShortPassword,
 } from "../src/client/vault-forms.ts";
-import { defaultLoginPage, siteLoginAddresses } from "../src/client/vault-presets.ts";
+import {
+  defaultLoginPage,
+  movedLoginAddresses,
+  siteLoginAddresses,
+} from "../src/client/vault-presets.ts";
 import {
   PassphraseForm,
   PersonalRecoveryKey,
@@ -375,6 +379,31 @@ describe("Logins and Secrets (MIPI-116)", () => {
         port: "",
       }),
     ).toEqual({ action: "https://forum.example.com/api/login" });
+  });
+
+  it("moves login addresses still at the old site's default with a new site or port (MIPI-116 review)", () => {
+    const old = "https://old.example.com/login";
+    const from = { host: "old.example.com", port: "" };
+    expect(
+      movedLoginAddresses({ page: old, action: old, from, host: "new.example.com", port: "" }),
+    ).toEqual({ page: "", action: "" });
+    expect(
+      siteLoginAddresses({ page: "", action: "", csrf: false, host: "new.example.com", port: "" }),
+    ).toEqual({ page: "https://new.example.com/login", action: "https://new.example.com/login" });
+    // A new port moves them too; addresses set by hand, and an unchanged site, are kept.
+    expect(
+      movedLoginAddresses({ page: old, action: old, from, host: "old.example.com", port: "8443" }),
+    ).toEqual({ page: "", action: "" });
+    const custom = "https://old.example.com/session/new";
+    expect(
+      movedLoginAddresses({ page: custom, action: old, from, host: "new.example.com", port: "" }),
+    ).toEqual({ page: custom, action: "" });
+    expect(
+      movedLoginAddresses({ page: old, action: old, from, host: "old.example.com", port: "" }),
+    ).toEqual({ page: old, action: old });
+    expect(
+      movedLoginAddresses({ page: old, action: old, from: undefined, host: "x.example", port: "" }),
+    ).toEqual({ page: old, action: old });
   });
 
   it("splits the items into two lists by kind, each sorted by name", () => {

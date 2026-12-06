@@ -33,6 +33,29 @@ export const defaultLoginPage = (host: string, port?: number | string): string =
  * none: the form is POSTed directly. Otherwise a blank login page is the default one, and a blank form address is the
  * login page.
  */
+/**
+ * The login page and form address to keep when a login's site or port changes (MIPI-116 review): one still at the old
+ * site's default is cleared, so `siteLoginAddresses` derives the new site's. One the owner set by hand is kept, and
+ * the server refuses it if it isn't on the new site.
+ */
+export function movedLoginAddresses(input: {
+  readonly page: string;
+  readonly action: string;
+  readonly from: { readonly host: string; readonly port: string } | undefined;
+  readonly host: string;
+  readonly port: string;
+}): { readonly page: string; readonly action: string } {
+  const { from } = input;
+  if (from === undefined || (from.host === input.host && from.port === input.port)) {
+    return { page: input.page, action: input.action };
+  }
+  const stale = defaultLoginPage(from.host, from.port);
+  return {
+    page: input.page.trim() === stale ? "" : input.page,
+    action: input.action.trim() === stale ? "" : input.action,
+  };
+}
+
 export function siteLoginAddresses(input: {
   readonly page: string;
   readonly action: string;

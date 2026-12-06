@@ -23,6 +23,7 @@ import {
   defaultLoginPage,
   LOGIN_DEFAULTS,
   SECRET_AUTH_TYPES,
+  movedLoginAddresses,
   siteLoginAddresses,
 } from "./vault-presets.ts";
 import {
@@ -144,20 +145,17 @@ export function VaultLoginForm({
     );
     return () => controller.abort();
   }, [replacing, picker?.id]);
-  /** Picking a provider's login fills the site and the name when they are still empty. */
+  /**
+   * Picking a provider's login fills the site and the name when they are still empty. The name is the item's label
+   * only: bots see a login's name, and the detail is the item's username, often an email address (MIPI-116 review).
+   * Two accounts on one site then share a label, and saving asks for a name that tells them apart.
+   */
   const picked = (reference: string): void => {
     if (choices.kind !== "ready") return;
     const choice = choices.choices.find((entry) => entry.reference === reference);
     if (choice === undefined) return;
     if (site.trim() === "" && choice.site !== undefined) setSite(choice.site);
-    if (name.trim() === "") {
-      setName(
-        (choice.detail === undefined ? choice.label : `${choice.label} (${choice.detail})`).slice(
-          0,
-          80,
-        ),
-      );
-    }
+    if (name.trim() === "") setName(choice.label.slice(0, 80));
   };
   // Unticking Replace password (or the vault locking under the form) puts the saved provider back, and a lock clears
   // the tick so unlocking doesn't re-open Replace. Ticking it on an item whose source is off moves it to Typed here,
@@ -224,16 +222,21 @@ export function VaultLoginForm({
       setError("Enter a valid expiry.");
       return;
     }
+    // A new site or port moves login addresses still at the old site's default with it (MIPI-116 review).
+    const addresses = movedLoginAddresses({
+      page: loginPage,
+      action: loginAction,
+      from:
+        policy?.hosts[0] === undefined
+          ? undefined
+          : { host: policy.hosts[0], port: policy.port?.toString() ?? "" },
+      host,
+      port,
+    });
     const siteLogin: SiteLogin = {
       ...(username.trim() === "" ? {} : { username: username.trim() }),
       // A direct-POST login (a form address, no login page, no CSRF token) keeps no login page.
-      ...siteLoginAddresses({
-        page: loginPage,
-        action: loginAction,
-        csrf: csrfFrom !== "none",
-        host,
-        port,
-      }),
+      ...siteLoginAddresses({ ...addresses, csrf: csrfFrom !== "none", host, port }),
       usernameField: usernameField.trim() || LOGIN_DEFAULTS.usernameField,
       passwordField: passwordField.trim() || LOGIN_DEFAULTS.passwordField,
       // No editor for fixed fields: a saved login keeps the ones it has.
@@ -266,7 +269,10 @@ export function VaultLoginForm({
       else await update(item.id, { ...change, ...(replacing ? { provider, value } : {}) });
       close();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Couldn't save the login.");
+      const message = failure instanceof Error ? failure.message : "Couldn't save the login.";
+      // The login page and form address sit under Advanced: open it when the server refuses one.
+      if (message.includes("login:")) setAdvancedOpen(true);
+      setError(message);
     } finally {
       setBusy(false);
     }
