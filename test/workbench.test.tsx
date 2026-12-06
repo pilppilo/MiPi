@@ -196,7 +196,12 @@ describe("Workbench", () => {
   });
 
   it("shows a login card with the site in full, a masked password, and the warnings", () => {
-    const card = (untrustedRun: boolean, notFromOwner: boolean, site = "forum.example.com") =>
+    const card = (
+      untrustedRun: boolean,
+      notFromOwner: boolean,
+      site = "forum.example.com",
+      methods: ("GET" | "POST")[] = ["GET", "POST"],
+    ) =>
       render(6, {
         approvals: [
           {
@@ -211,7 +216,7 @@ describe("Workbench", () => {
               purpose: "Read my forum inbox",
               botId: 6,
               site,
-              methods: ["GET", "POST"],
+              methods,
               untrustedRun,
               notFromOwner,
             },
@@ -241,6 +246,17 @@ describe("Workbench", () => {
     expect(warned).toContain("This chat read outside content");
     expect(warned).toContain("didn&#x27;t start with a message from you");
     expect(warned).toContain("international characters");
+    // A change the bot asked for can be unticked; a read can't.
+    expect(html).toContain("Changes it may ask for");
+    expect(html).toMatch(/<input type="checkbox" checked=""\/>POST/);
+    expect(html).not.toMatch(/<input type="checkbox"[^>]*\/>GET/);
+    expect(card(false, false, "forum.example.com", ["GET"])).not.toContain(
+      "Changes it may ask for",
+    );
+    // A card with no read approves nothing by itself, and says so.
+    const writesOnly = card(false, false, "forum.example.com", ["POST"]);
+    expect(writesOnly).toContain("approves nothing yet: every change asks you first.");
+    expect(writesOnly).not.toContain("first read");
   });
 
   it("shows what it waits on, with when it wakes", () => {

@@ -5,10 +5,13 @@
  * never into React state, the socket or the transcript; the form is cleared once they are sent.
  *
  * Submitting is the owner's first-use approval of the site for this task. "Save to vault" adds a new Login (never
- * replacing one); unticked, the login lasts this task only.
+ * replacing one); unticked, the login lasts this task only. The owner may untick any change the bot asked for; a read
+ * it asked for stays.
  */
 import { type SubmitEvent, useId, useState } from "react";
 import {
+  HTTP_METHODS,
+  type HttpMethod,
   MAX_SECRET_LENGTH,
   TEMPORARY_LOGIN_TTL_MS,
   type ApprovalSummary,
@@ -39,8 +42,14 @@ export function LoginRequestCard({
   readonly where?: string;
   readonly onDecide: (decision: "deny", note: string) => Promise<DecisionResult>;
 }) {
-  const writes = request.methods.filter((method) => method !== "GET" && method !== "HEAD");
+  const isRead = (method: HttpMethod) => method === "GET" || method === "HEAD";
+  const reads: readonly HttpMethod[] = request.methods.filter(isRead);
+  const askedWrites = request.methods.filter((method) => !isRead(method));
   const heading = useId();
+  const [writes, setWrites] = useState<readonly HttpMethod[]>(askedWrites);
+  const methods = HTTP_METHODS.filter(
+    (method) => reads.includes(method) || writes.includes(method),
+  );
   const [save, setSave] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -59,6 +68,10 @@ export function LoginRequestCard({
       return;
     }
     const access = field("access") === "approve" ? "approve" : "first-use";
+    if (methods.length === 0) {
+      setError("Leave at least one method ticked.");
+      return;
+    }
     setBusy(true);
     setError(undefined);
     try {
@@ -69,6 +82,8 @@ export function LoginRequestCard({
           password,
           save,
           ...(save ? { name: field("name").trim(), access } : {}),
+          // Only when the owner unticked a change: the card's methods otherwise.
+          ...(methods.length === request.methods.length ? {} : { methods }),
         },
       });
       // Taken: the card leaves with the next list. Nothing of the login stays in the page.
@@ -187,14 +202,37 @@ export function LoginRequestCard({
               </details>
             </>
           ) : null}
+          {askedWrites.length === 0 ? null : (
+            <fieldset className="vault-choices">
+              <legend>Changes it may ask for</legend>
+              {askedWrites.map((method) => (
+                <label key={method} className="vault-check">
+                  <input
+                    type="checkbox"
+                    checked={writes.includes(method)}
+                    onChange={(event) => {
+                      const ticked = event.currentTarget.checked;
+                      setWrites(
+                        askedWrites.filter((candidate) =>
+                          candidate === method ? ticked : writes.includes(candidate),
+                        ),
+                      );
+                    }}
+                  />
+                  {method}
+                </label>
+              ))}
+            </fieldset>
+          )}
           <p className="vault-muted">
-            {`It asks to use the login for ${request.methods.join(", ")}`}
+            {`It asks to use the login for ${methods.length === 0 ? "nothing" : methods.join(", ")}`}
             {writes.length === 0 ? "." : `; ${writes.join(", ")} always asks you first.`}{" "}
             {save
               ? `MiPi adds a new login to the Vault for ${botName} with these methods and never replaces one.`
               : `Not saved: MiPi keeps it encrypted for this task only, at most ${minutes} minutes.`}{" "}
-            Signing in here approves the bot&apos;s first read on this site. Each later read and
-            every change asks you first.
+            {reads.length === 0
+              ? "It can't read with this login, so signing in here approves nothing yet: every change asks you first."
+              : "Signing in here approves the bot's first read on this site. Each later read and every change asks you first."}
           </p>
           <div className="approval-actions">
             <button type="submit">Sign in</button>

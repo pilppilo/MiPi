@@ -10,6 +10,8 @@ import {
   SECRET_ID,
   type BotSecretPatch,
   type NewBotSecret,
+  HTTP_METHODS,
+  type HttpMethod,
   type SecretAuditQuery,
   type VaultLoginSubmission,
 } from "../protocol.ts";
@@ -138,7 +140,8 @@ async function handleStoreSetup(
 }
 
 /**
- * A login card's answer (MIPI-117): exactly `{ action: "sign_in", login: { username, password, save, name?, access? } }`.
+ * A login card's answer (MIPI-117): exactly
+ * `{ action: "sign_in", login: { username, password, save, name?, access?, methods? } }`.
  * The values are only checked for shape here; the vault checks them, and no reason it gives quotes one.
  */
 function loginSubmission(input: unknown): VaultLoginSubmission["login"] | undefined {
@@ -146,14 +149,21 @@ function loginSubmission(input: unknown): VaultLoginSubmission["login"] | undefi
   const { action: _action, login, ...rest } = input as Record<string, unknown>;
   if (Object.keys(rest).length > 0) return undefined;
   if (login === null || typeof login !== "object" || Array.isArray(login)) return undefined;
-  const { username, password, save, name, access, ...extra } = login as Record<string, unknown>;
+  const { username, password, save, name, access, methods, ...extra } = login as Record<
+    string,
+    unknown
+  >;
   if (
     Object.keys(extra).length > 0 ||
     typeof username !== "string" ||
     typeof password !== "string" ||
     typeof save !== "boolean" ||
     (name !== undefined && typeof name !== "string") ||
-    (access !== undefined && access !== "first-use" && access !== "approve")
+    (access !== undefined && access !== "first-use" && access !== "approve") ||
+    (methods !== undefined &&
+      (!Array.isArray(methods) ||
+        methods.length > HTTP_METHODS.length ||
+        !methods.every((method): method is HttpMethod => HTTP_METHODS.includes(method))))
   ) {
     return undefined;
   }
@@ -163,6 +173,7 @@ function loginSubmission(input: unknown): VaultLoginSubmission["login"] | undefi
     save,
     ...(name === undefined ? {} : { name }),
     ...(access === undefined ? {} : { access }),
+    ...(methods === undefined ? {} : { methods }),
   };
 }
 

@@ -268,6 +268,33 @@ export function loginSiteCheck(
 }
 
 /**
+ * The methods a login card's answer gives the login (MIPI-117): the ones the bot asked for, less any change the owner
+ * unticked. The owner may only take a change away: a read the card asked for stays (the card's own first read needs
+ * it), and nothing the bot didn't ask for can be added. Kept in `HTTP_METHODS` order.
+ */
+export function cardMethods(
+  asked: readonly HttpMethod[],
+  chosen: readonly HttpMethod[] | undefined,
+):
+  | { readonly ok: true; readonly methods: HttpMethod[] }
+  | { readonly ok: false; readonly reason: string } {
+  if (chosen === undefined)
+    return { ok: true, methods: HTTP_METHODS.filter((m) => asked.includes(m)) };
+  if (chosen.some((method) => !asked.includes(method))) {
+    return { ok: false, reason: "The login can only use methods the bot asked for." };
+  }
+  if (asked.some((method) => READ_METHODS.includes(method) && !chosen.includes(method))) {
+    return {
+      ok: false,
+      reason: "Only a change can be unticked: the reads the bot asked for stay.",
+    };
+  }
+  const methods = HTTP_METHODS.filter((method) => chosen.includes(method));
+  if (methods.length === 0) return { ok: false, reason: "Leave at least one method ticked." };
+  return { ok: true, methods };
+}
+
+/**
  * The approvals an edit keeps (MIPI-116): the stored ones, less any the edit dropped. An edit never adds one: only an
  * approved read does (`withApprovedHost`), so a policy sent from the browser can't approve a host by itself.
  */

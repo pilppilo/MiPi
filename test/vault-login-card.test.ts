@@ -30,7 +30,12 @@ import { readSchema, rowCounts } from "../src/agent/maintenance.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import { cardRunOf, liveRunFirst, turnFacts, Vault } from "../src/agent/vault.ts";
 import { EphemeralSweeper, VAULT_EPHEMERAL_TABLE } from "../src/agent/vault-ephemeral.ts";
-import { defaultSiteLogin, LOGIN_INJECT, loginSiteCheck } from "../src/agent/vault-policy.ts";
+import {
+  cardMethods,
+  defaultSiteLogin,
+  LOGIN_INJECT,
+  loginSiteCheck,
+} from "../src/agent/vault-policy.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { vaultRequestLoginTool } from "../src/extensions/builtin/vault/tools.ts";
 import { createWebFetchTool } from "../src/extensions/builtin/web-fetch/web-fetch.ts";
@@ -268,6 +273,24 @@ describe("the login card's site check", () => {
       ok: true,
       host: "xn--bcher-kva.example",
     });
+  });
+});
+
+describe("a login card's methods (MIPI-117)", () => {
+  it("keeps what the bot asked for, less any change the owner unticked", () => {
+    expect(cardMethods(["POST", "GET"], undefined)).toEqual({ ok: true, methods: ["GET", "POST"] });
+    expect(cardMethods(["GET", "POST", "DELETE"], ["DELETE", "GET"])).toEqual({
+      ok: true,
+      methods: ["GET", "DELETE"],
+    });
+    expect(cardMethods(["GET", "POST"], ["GET"])).toEqual({ ok: true, methods: ["GET"] });
+    expect(cardMethods(["POST"], ["POST"])).toEqual({ ok: true, methods: ["POST"] });
+  });
+
+  it("refuses adding a method, dropping a read, or leaving none", () => {
+    expect(cardMethods(["GET"], ["GET", "POST"])).toMatchObject({ ok: false, reason: /asked for/ });
+    expect(cardMethods(["GET", "POST"], ["POST"])).toMatchObject({ ok: false, reason: /reads/ });
+    expect(cardMethods(["POST"], [])).toMatchObject({ ok: false, reason: /at least one/ });
   });
 });
 
@@ -910,6 +933,35 @@ describe("the login card endpoint", () => {
       [site, "first-account"],
       [`${site} (work)`, username],
     ]);
+  });
+
+  it("saves only the changes the owner left ticked, and refuses anything else", async () => {
+    const sessionId: string = "login-card-endpoint-methods";
+    await seedLoginRequest(sessionId, { methods: ["GET", "POST", "DELETE"] });
+    const [approval] = await cardsOf(sessionId);
+    expect(approval?.secretRequest).toMatchObject({ methods: ["GET", "POST", "DELETE"] });
+    const answer = (methods: unknown) =>
+      post(sessionId, approval!.id, {
+        action: "sign_in",
+        login: { username, password, save: true, methods },
+      });
+    // Not a method list: refused as a bad request before the Durable Object sees it.
+    expect((await answer("GET")).status).toBe(400);
+    expect((await answer(["GET", "TRACE"])).status).toBe(400);
+    // A method the bot didn't ask for, or a read taken away: refused, and the card still waits.
+    const added = await answer(["GET", "PUT"]);
+    expect(added.status).toBe(400);
+    expect(await added.text()).toContain("asked for");
+    expect((await answer(["POST"])).status).toBe(400);
+    expect(await cardsOf(sessionId)).toHaveLength(1);
+    const kept = await answer(["GET", "DELETE"]);
+    expect(kept.status).toBe(201);
+    const items = await worker.fetch(withSpikeToken("https://example.com/api/vault/items"), {
+      ...env,
+      MIPI_OWNER: sessionId,
+    } as Env);
+    const listed = ((await items.json()) as VaultList).items;
+    expect(listed.map(({ policy }) => policy.methods)).toEqual([["GET", "DELETE"]]);
   });
 
   it("names a temporary login after a site longer than a name may be", async () => {

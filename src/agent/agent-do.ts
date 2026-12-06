@@ -124,6 +124,7 @@ import {
   type VaultStatus,
 } from "./vault.ts";
 import {
+  cardMethods,
   checkPolicy,
   defaultSiteLogin,
   LOGIN_INJECT,
@@ -1103,6 +1104,9 @@ export class MipiAgent extends DurableObject<Env> {
       );
       const site = loginSiteCheck(request.site, ownHosts);
       if (!site.ok) return { ok: false, kind: "invalid", reason: site.reason };
+      const chosen = cardMethods(request.methods, login.methods);
+      if (!chosen.ok) return { ok: false, kind: "invalid", reason: chosen.reason };
+      const { methods } = chosen;
       if (run === undefined)
         return { ...ended, reason: "The task that asked for this login has ended." };
       // A site name can be longer than a name may be: the fallback is cut to fit, as the card cuts it.
@@ -1122,7 +1126,7 @@ export class MipiAgent extends DurableObject<Env> {
             botAccess: login.access ?? "first-use",
             bots: [request.botId],
             hosts: [site.host],
-            methods: request.methods,
+            methods,
             inject: LOGIN_INJECT,
             login: defaultSiteLogin(site.host, login.username),
           },
@@ -1146,7 +1150,7 @@ export class MipiAgent extends DurableObject<Env> {
           botId: request.botId,
           host: site.host,
           name,
-          methods: request.methods,
+          methods,
           username: login.username,
           password: login.password,
           run,

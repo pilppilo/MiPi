@@ -340,6 +340,8 @@ export interface VaultLoginSubmission {
     readonly name?: string;
     /** When MiPi asks for a saved Login: "Ask on first use" (the default) or "Ask every time". */
     readonly access?: "first-use" | "approve";
+    /** The methods the owner left ticked: the card's, less any change unticked (`cardMethods`). Absent: all of them. */
+    readonly methods?: readonly HttpMethod[];
   };
 }
 

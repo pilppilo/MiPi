@@ -11,16 +11,18 @@ MIPI-117: the in-chat login card. When a bot needs to sign in to a website, it a
 - **Temporary logins.** With **Save to vault** unticked (the default), the login is encrypted in `app_vault_ephemeral` for this task only, at most 20 minutes, bound to the chat and the bot. It is refused in a later task, purged when the task ends or expires (the shared alarm wakes an idle agent to purge it), and never listed or exported.
 - **Save to vault** adds a new login (never overwrites one) set to **Ask on first use**, or **Ask every time** under Advanced. The site joins **Approved sites** only after the first sign-in read succeeds.
 - Signing in is the approval for the first read on that site, if nothing untrusted was read in between. Every later read asks, since a page it read is untrusted, and writes always ask.
+- The card lists each change the bot asked for (POST, PUT, PATCH, DELETE) as a tick box. Untick one and the login never gets it; reads the bot asked for stay, and the endpoint refuses anything the bot didn't ask for. A card with no read says signing in approves nothing yet.
 
 **Changed**
 
 - Telegram's notice for a login request points to the web app and says never to send a password in Telegram.
+- `vault_request_login`'s description says the sign-in covers only the first read.
 - `vault_request_secret` now tells bots to use `vault_request_login` for website logins, and the "needs a browser" message says MiPi has no browser turned on.
 - A secret request carries `kind: "secret"`; a login request carries `kind: "login"`.
 
 **Pi Durable**
 
-- No version change and no ledger change. The approval describe context gains the turn's untrusted and not-from-owner facts through the existing seam.
+- No version change and no ledger change. The approval describe context's turn facts (added in MIPI-116) now also feed the login card.
 
 **Migration**
 
