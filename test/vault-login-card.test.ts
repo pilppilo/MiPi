@@ -26,9 +26,10 @@ import {
 import { createBot } from "../src/agent/bots.ts";
 import { composeMipi, createHarnessOptions } from "../src/agent/composition.ts";
 import { Bots } from "../src/agent/conversations.ts";
-import { readSchema } from "../src/agent/maintenance.ts";
+import { readSchema, rowCounts } from "../src/agent/maintenance.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
-import { cardRunOf, liveRunFirst, turnFacts, Vault } from "../src/agent/vault.ts";
+import { cardReads, cardRunOf, liveRunFirst, turnFacts, Vault } from "../src/agent/vault.ts";
+import { entryTouches } from "../src/agent/untrusted.ts";
 import { EphemeralSweeper, VAULT_EPHEMERAL_TABLE } from "../src/agent/vault-ephemeral.ts";
 import { defaultSiteLogin, LOGIN_INJECT, loginSiteCheck } from "../src/agent/vault-policy.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
@@ -587,6 +588,32 @@ describe("a login from the card", () => {
       expect(names.some((name) => name.includes("app_vault_items"))).toBe(true);
     }));
 
+  it("leaves the table empty after a restore, and the vault opens fresh", async () => {
+    const stub = env.AGENT.getByName("login-card-restore");
+    await stub.adminStatus();
+    await runInDurableObject(stub, async (instance, state) => {
+      const sql = state.storage.sql;
+      const now = Date.now();
+      sql.exec(
+        `INSERT INTO ${VAULT_EPHEMERAL_TABLE} (id, kind, secret_id, conversation_id, bot_id, host, created_at, expires_at)
+         VALUES ('sec_stale', 'login', 'sec_stale', 1, 1, ?, ?, ?)`,
+        site,
+        now,
+        now + 60_000,
+      );
+      const header = await instance.exportBegin();
+      const rows = instance.exportPage(undefined).rows;
+      const counts = rowCounts(sql);
+      expect((await instance.exportEnd()).consistent).toBe(true);
+      expect(rows.some((row) => row.table === VAULT_EPHEMERAL_TABLE)).toBe(false);
+      await instance.restoreBegin(header, header.meta.app_version!);
+      instance.restoreRows(rows);
+      await instance.restoreEnd(counts);
+      // Made again by the vault that opened after the restore, with nothing in it.
+      expect(sql.exec(`SELECT count(*) AS n FROM ${VAULT_EPHEMERAL_TABLE}`).one().n).toBe(0);
+    });
+  });
+
   it("saves a login: the card covers the first read, and the site is remembered once the read works", () =>
     withAgent("saved", async ({ botId, faux, harness, answerCard, vault }) => {
       const chat = (await harness.conversation(botId, ctx))!;
@@ -897,5 +924,94 @@ describe("the login card endpoint", () => {
       [site, "first-account"],
       [`${site} (work)`, username],
     ]);
+  });
+
+  it("names a temporary login after a site longer than a name may be", async () => {
+    const sessionId = "login-card-endpoint-long-site";
+    const long = `${"a".repeat(60)}.${"b".repeat(60)}.example.com`;
+    await seedLoginRequest(sessionId, { site: long });
+    const [approval] = await cardsOf(sessionId);
+    const reply = await post(sessionId, approval!.id, {
+      action: "sign_in",
+      login: { username, password, save: false },
+    });
+    expect(reply.status).toBe(201);
+    expect(await reply.json()).toMatchObject({ name: long.slice(0, 80), site: long, saved: false });
+  });
+});
+
+describe("what the card covers (MIPI-117 review)", () => {
+  const touches = (name: string, args: Record<string, unknown>) => {
+    const entry = {
+      model: [
+        { role: "assistant", content: [{ type: "toolCall", id: "c1", name, arguments: args }] },
+        { role: "toolResult", toolCallId: "c1", toolName: name, content: [], isError: false },
+      ],
+    } as unknown as Parameters<typeof entryTouches>[0];
+    return entryTouches(
+      entry,
+      new Set(["secret_get", "secret_request", "web_fetch"]),
+      undefined,
+      cardReads({ readTool: "secret_get", secretId: "sec_card" }, site),
+    );
+  };
+  const url = `https://${site}/inbox`;
+
+  it("leaves out only GET and HEAD reads of the card's login on its site", () => {
+    expect(touches("secret_get", { secretId: "sec_card", url })).toBe(false);
+    expect(touches("secret_get", { secretId: "sec_card", url, method: "HEAD" })).toBe(false);
+    expect(
+      touches("secret_get", { secretId: "sec_card", url: `https://${site.toUpperCase()}/x` }),
+    ).toBe(false);
+  });
+
+  it("still counts a write, another secret, another site and another tool", () => {
+    expect(touches("secret_request", { secretId: "sec_card", url, method: "POST" })).toBe(true);
+    expect(touches("secret_request", { secretId: "sec_card", url })).toBe(true);
+    expect(touches("secret_get", { secretId: "sec_card", url, method: "POST" })).toBe(true);
+    expect(touches("secret_get", { secretId: "sec_other", url })).toBe(true);
+    expect(touches("secret_get", { secretId: "sec_card", url: "https://evil.example/" })).toBe(
+      true,
+    );
+    expect(touches("web_fetch", { secretId: "sec_card", url })).toBe(true);
+  });
+});
+
+describe("the temporary-login sweeper (MIPI-117 review)", () => {
+  it("leaves a row a card wrote for a newer run while it looked for the live run", async () => {
+    let rows: { conversationId: number; runFirst: number | null }[] = [
+      { conversationId: 1, runFirst: 10 },
+    ];
+    let release!: () => void;
+    const looking = new Promise<void>((resolve) => (release = resolve));
+    const ended: (number | null)[][] = [];
+    const sweeper = new EphemeralSweeper({
+      rows: {
+        nextEphemeralExpiry: () => undefined,
+        purgeExpiredEphemeral: () => 0,
+        ephemeralRuns: () => rows,
+        endEphemeral: (conversationId, runs) => {
+          ended.push([...runs]);
+          const before = rows.length;
+          rows = rows.filter(
+            (row) => row.conversationId !== conversationId || !runs.includes(row.runFirst),
+          );
+          return before - rows.length;
+        },
+      },
+      liveRun: async () => {
+        await looking;
+        return undefined;
+      },
+      onWakeChange: () => {},
+      report: () => {},
+    });
+    const sweep = sweeper.sweep();
+    // Run 10 ended; run 20 starts and its card writes a row before the sweeper reads the live run.
+    rows = [...rows, { conversationId: 1, runFirst: 20 }];
+    release();
+    await sweep;
+    expect(ended[0]).toEqual([10]);
+    expect(rows).toEqual([{ conversationId: 1, runFirst: 20 }]);
   });
 });

@@ -116,6 +116,7 @@ import type {
 import {
   cardRunOf,
   liveRunFirst,
+  MAX_NAME,
   readVaultRows,
   resolveBotId,
   turnFacts,
@@ -1104,7 +1105,9 @@ export class MipiAgent extends DurableObject<Env> {
       if (!site.ok) return { ok: false, kind: "invalid", reason: site.reason };
       if (run === undefined)
         return { ...ended, reason: "The task that asked for this login has ended." };
-      const name = (login.name ?? "").trim() || request.name?.trim() || site.host;
+      // A site name can be longer than a name may be: the fallback is cut to fit, as the card cuts it.
+      const name =
+        (login.name ?? "").trim() || request.name?.trim() || site.host.slice(0, MAX_NAME);
 
       // Arm recovery first, as for any answer that wakes a call.
       await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
@@ -1168,8 +1171,11 @@ export class MipiAgent extends DurableObject<Env> {
         if (result.kind !== "resolved") return ended;
         delivered = true;
         approvals.answered(id);
-        // The temporary row's expiry is a wake: an idle object wakes to purge it.
-        await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
+        // The temporary row's expiry is a wake: an idle object wakes to purge it. The login is in and the call woke,
+        // so a failed alarm write doesn't fail the answer: it restarts the object, whose start arms the alarm again.
+        void this.#alarm
+          .schedule({ ...this.#harness.wake(), active: true })
+          .catch(() => this.ctx.abort("Alarm write failed"));
         return { ok: true, data: made };
       } finally {
         if (!delivered) undo();

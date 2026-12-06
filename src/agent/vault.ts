@@ -212,7 +212,7 @@ export interface PersonalRow {
   readonly keyVersion: number;
 }
 
-const MAX_NAME = 80;
+export const MAX_NAME = 80;
 const MAX_HINT = 120;
 
 type ItemRow = {
@@ -1507,15 +1507,19 @@ export class Vault implements AgentVault, EphemeralRows {
       .map((row) => ({ conversationId: row.conversation_id, runFirst: row.run_first }));
   }
 
-  endEphemeral(conversationId: number, liveRunFirst: number | null | undefined): number {
-    return this.#deleteEphemeral(
-      liveRunFirst === undefined
-        ? this.#ephemeralRows("WHERE conversation_id = ?", conversationId)
-        : this.#ephemeralRows(
-            "WHERE conversation_id = ? AND run_first IS NOT ?",
+  endEphemeral(conversationId: number, ended: readonly (number | null)[]): number {
+    // Only the runs named: a row a card wrote for a newer run while the sweeper looked stays.
+    return ended.reduce<number>(
+      (removed, runFirst) =>
+        removed +
+        this.#deleteEphemeral(
+          this.#ephemeralRows(
+            "WHERE conversation_id = ? AND run_first IS ?",
             conversationId,
-            liveRunFirst,
+            runFirst,
           ),
+        ),
+      0,
     );
   }
 
@@ -2788,7 +2792,7 @@ export async function cardFacts(
   tx: Parameters<typeof runTouched>[0] & Tx,
   registry: Pick<RegistrySnapshot, "extension">,
   conversationId: ConversationId,
-  secretId: string,
+  card: CardReadsOf,
   grant: CardGrant,
   callId?: string,
 ): Promise<{ readonly sameRun: boolean; readonly cleanSinceCard: boolean }> {
@@ -2804,21 +2808,28 @@ export async function cardFacts(
       untrustedToolNames(registry),
       callId,
       since,
-      cardReads(secretId, grant.host),
+      cardReads(card, grant.host),
     )),
   };
 }
 
+/** What picks the login card's own reads (MIPI-117): the extension's read tool, and the login the card gave. */
+export type CardReadsOf = { readonly readTool: string; readonly secretId: string };
+
 /**
- * The card's own reads (MIPI-117): calls that use the login the card answered with, on the card's site. Their output
- * comes from the site the owner just signed in to, so it doesn't end what the card covers. Anything else untrusted
- * read after the card (a web page, another secret's response) still does.
+ * The card's own reads (MIPI-117): `GET` or `HEAD` calls of the extension's read tool that use the login the card
+ * answered with, on the card's site. Their output comes from the site the owner just signed in to, so it doesn't end
+ * what the card covers. A write (any other tool or method), and anything else untrusted read after the card (a web page,
+ * another secret's response), still does.
  */
-function cardReads(secretId: string, host: string): TrustedCalls {
+export function cardReads({ readTool, secretId }: CardReadsOf, host: string): TrustedCalls {
   return {
     ids: new Set(),
-    is: (_name, args) => {
-      if (args.secretId !== secretId || typeof args.url !== "string") return false;
+    is: (name, args) => {
+      if (name !== readTool || args.secretId !== secretId || typeof args.url !== "string")
+        return false;
+      if (args.method !== undefined && args.method !== "GET" && args.method !== "HEAD")
+        return false;
       try {
         return normalHost(new URL(args.url).hostname) === host;
       } catch {

@@ -198,7 +198,7 @@ to MiPi on the web; never send a password in Telegram.
   every time** under **Advanced**. Give it a name of its own if you already have a login for that site. The site is
   remembered under **Approved sites** only after the first sign-in read works.
 - Either way, signing in is your approval for reads on that site for this task. It stops covering them once the bot
-  reads other outside content, such as a web page; its own reads with this login on that site don't count. Changes
+  reads other outside content, such as a web page; its own reads (GET or HEAD) with this login on that site don't count. Changes
   (`POST` and other writes) still ask you first.
 - **Deny** ends the request without saving anything.
 

@@ -30,8 +30,8 @@ export interface EphemeralRows {
   purgeExpiredEphemeral(): number;
   /** The runs that rows belong to. */
   ephemeralRuns(): readonly EphemeralRun[];
-  /** Deletes the rows of a conversation that don't belong to `runFirst` (or every row of it, with no run live). */
-  endEphemeral(conversationId: number, liveRunFirst: number | null | undefined): number;
+  /** Deletes the rows of a conversation that belong to the runs named (runs that ended), and only those. */
+  endEphemeral(conversationId: number, ended: readonly (number | null)[]): number;
 }
 
 /** Whether a commit changed a run (Pi Durable's `pi.live` document): the moment a run can have ended. */
@@ -101,9 +101,19 @@ export class EphemeralSweeper implements WakeSource {
           const runs = this.#rows.ephemeralRuns();
           if (runs.length === 0) return;
           let removed = 0;
-          for (const conversationId of new Set(runs.map((run) => run.conversationId))) {
+          // The runs each conversation's rows belong to, taken before looking for its live run: a card answered
+          // while the sweeper waits writes a row for a newer run, which this sweep must leave alone.
+          const byConversation = new Map<number, (number | null)[]>();
+          for (const { conversationId, runFirst } of runs)
+            byConversation.set(conversationId, [
+              ...(byConversation.get(conversationId) ?? []),
+              runFirst,
+            ]);
+          for (const [conversationId, seen] of byConversation) {
             if (this.#closed) return;
-            removed += this.#rows.endEphemeral(conversationId, await this.#liveRun(conversationId));
+            const live = await this.#liveRun(conversationId);
+            const ended = seen.filter((runFirst) => live === undefined || runFirst !== live);
+            if (ended.length > 0) removed += this.#rows.endEphemeral(conversationId, ended);
           }
           if (removed > 0) this.#onWakeChange();
         } while (this.#again && !this.#closed);

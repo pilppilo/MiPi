@@ -145,7 +145,7 @@ export function LoginRequestCard({
                 name="password"
                 type="password"
                 required
-                autoComplete="off"
+                autoComplete="new-password"
                 spellCheck={false}
                 maxLength={MAX_SECRET_LENGTH}
               />
