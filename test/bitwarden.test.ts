@@ -35,6 +35,13 @@ import {
   parseAccessToken,
 } from "../src/extensions/optional/bitwarden/crypto.ts";
 
+/** Turns on every installed provider, as the owner does in Settings → Vault (MIPI-116: all providers start off). */
+function enableProviders(vault: Vault): void {
+  for (const { id } of vault.installedProviders()) {
+    if (id !== "mipi") vault.setProviderEnabled(id, true);
+  }
+}
+
 // Bitwarden's published test vector (sdk-internal, bitwarden-core/src/auth/access_token.rs): data, not code.
 const TOKEN =
   "0.ec2c1d46-6a4b-4751-a310-af9601317f2d.C2IgxjjLF7qSshsbwe8JGcbM075YXw:X8vbvA0bduihIDe/qrzIQQ==";
@@ -460,6 +467,7 @@ async function bitwardenVault(sql: SqlStorage, token: string | undefined = TOKEN
     },
   });
   await vault.open({ current: KEY_A, previous: undefined });
+  enableProviders(vault);
   return { vault, bw, github, events };
 }
 
@@ -469,12 +477,13 @@ describe("Bitwarden in the vault", () => {
       const { vault, bw, github } = await bitwardenVault(sql);
       expect(vault.installedProviders()).toEqual([
         { id: "mipi", label: "MiPi", kind: "secret" },
-        { id: "bitwarden", label: "Bitwarden", kind: "secret" },
+        { id: "bitwarden", label: "Bitwarden", kind: "secret", enabled: true },
         {
           id: BITWARDEN_LOGIN_PROVIDER,
           label: "Bitwarden logins",
           kind: "login",
-          setup: expect.objectContaining({ enabled: false, connected: false, choices: true }),
+          enabled: true,
+          setup: expect.objectContaining({ connected: false, choices: true }),
         },
       ]);
       const saved = await vault.saveBotSecret({
@@ -582,6 +591,7 @@ describe("Bitwarden in the vault", () => {
         ),
       });
       await off.open({ current: KEY_A, previous: undefined });
+      enableProviders(off);
       expect(
         await off.fetchWithSecret(
           {

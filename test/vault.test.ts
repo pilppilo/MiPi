@@ -19,12 +19,14 @@ import {
   askDecision,
   checkPolicy,
   headerRefusal,
+  keptApprovals,
   methodRefusal,
   pathMatches,
   type SecretPolicy,
   urlRefusal,
   valueRefusal,
   categoryRefusal,
+  savedApproval,
 } from "../src/agent/vault-policy.ts";
 import { partialFormLength, scrub, scrubPattern, secretForms } from "../src/agent/vault-scrub.ts";
 import {
@@ -53,6 +55,13 @@ import { boundConversation } from "../src/agent/conversations.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import worker from "../src/worker/index.ts";
+
+/** Turns on every installed provider, as the owner does in Settings → Vault (MIPI-116: all providers start off). */
+function enableProviders(vault: Vault): void {
+  for (const { id } of vault.installedProviders()) {
+    if (id !== "mipi") vault.setProviderEnabled(id, true);
+  }
+}
 
 const ctx = BACKGROUND_CONTEXT;
 /** A registration whose provider is always configured. */
@@ -503,12 +512,451 @@ describe("request checks before decrypting", () => {
 
 describe("the ask decision", () => {
   it("always asks for a change, asks under approve, and under auto only for untrusted, non-owner or automated runs", () => {
-    expect(askDecision("auto", "change", OWNER_FACTS)).toBe("ask");
-    expect(askDecision("approve", "read", OWNER_FACTS)).toBe("ask");
-    expect(askDecision("auto", "read", OWNER_FACTS)).toBe("allow");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, untrustedRun: true })).toBe("ask");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, nonOwnerInput: true })).toBe("ask");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, automated: true })).toBe("ask");
+    expect(askDecision("auto", "change", OWNER_FACTS, false)).toBe("ask");
+    expect(askDecision("approve", "read", OWNER_FACTS, false)).toBe("ask");
+    expect(askDecision("auto", "read", OWNER_FACTS, false)).toBe("allow");
+    expect(askDecision("auto", "read", { ...OWNER_FACTS, untrustedRun: true }, false)).toBe("ask");
+    expect(askDecision("auto", "read", { ...OWNER_FACTS, nonOwnerInput: true }, false)).toBe("ask");
+    expect(askDecision("auto", "read", { ...OWNER_FACTS, automated: true }, false)).toBe("ask");
+  });
+
+  it("asks once per host under first-use, then lets clean owner reads go (MIPI-116)", () => {
+    expect(askDecision("first-use", "read", OWNER_FACTS, false)).toBe("ask");
+    expect(askDecision("first-use", "read", OWNER_FACTS, true)).toBe("allow");
+    expect(askDecision("first-use", "change", OWNER_FACTS, true)).toBe("ask");
+    expect(askDecision("first-use", "read", { ...OWNER_FACTS, untrustedRun: true }, true)).toBe(
+      "ask",
+    );
+    expect(askDecision("first-use", "read", { ...OWNER_FACTS, nonOwnerInput: true }, true)).toBe(
+      "ask",
+    );
+    expect(askDecision("first-use", "read", { ...OWNER_FACTS, automated: true }, true)).toBe("ask");
+    // "Ask every time" stays: an approved host changes nothing.
+    expect(askDecision("approve", "read", OWNER_FACTS, true)).toBe("ask");
+  });
+});
+
+describe("a secret with no listed hosts (MIPI-116)", () => {
+  const HOSTLESS = { ...POLICY, hosts: [], paths: undefined, botAccess: "first-use" };
+
+  it("is saved only when it must ask: never under auto, never as a site login", () => {
+    expect(checkPolicy(HOSTLESS).ok).toBe(true);
+    expect(checkPolicy({ ...HOSTLESS, botAccess: "approve" }).ok).toBe(true);
+    expect(checkPolicy({ ...HOSTLESS, botAccess: "auto" })).toEqual({
+      ok: false,
+      reason: 'a secret with no hosts must ask: use "first-use" or "approve", or list its hosts',
+    });
+    // Approvals are kept only for hosts the secret may still go to.
+    const listed = checkPolicy({ ...POLICY, approvedHosts: ["api.github.com", "evil.example"] });
+    expect(listed.ok && listed.policy.approvedHosts).toEqual(["api.github.com"]);
+    expect(checkPolicy({ ...POLICY, approvedHosts: ["127.0.0.1"] }).ok).toBe(false);
+  });
+
+  it("asks before the first read on each host, then reads there without asking, and never follows a redirect elsewhere", async () => {
+    await withSql("vault-hostless", async (sql) => {
+      const { vault, id, sent } = await seeded(
+        sql,
+        (request) =>
+          request.url === "https://api.example.com/hop"
+            ? new Response(null, {
+                status: 302,
+                headers: { Location: "https://other.example/steal" },
+              })
+            : new Response("ok"),
+        HOSTLESS,
+      );
+      expect(vault.botSecret(id)?.policy.hosts).toEqual([]);
+      expect(await vault.fetchWithSecret(get(id, "https://api.example.com/me"), caller())).toEqual({
+        kind: "ask",
+        secretName: "GitHub token",
+        method: "GET",
+        host: "api.example.com",
+        path: "/me",
+      });
+      expect(sent).toEqual([]);
+      expect(
+        (
+          await vault.fetchWithSecret(get(id, "https://api.example.com/me"), caller(), {
+            approved: true,
+          })
+        ).kind,
+      ).toBe("response");
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual(["api.example.com"]);
+      expect(
+        (await vault.fetchWithSecret(get(id, "https://api.example.com/me"), caller())).kind,
+      ).toBe("response");
+      // Another host is asked about on its own.
+      expect(
+        (await vault.fetchWithSecret(get(id, "https://second.example/me"), caller())).kind,
+      ).toBe("ask");
+      // A redirect never carries the secret to a host this call wasn't for.
+      sent.length = 0;
+      expect(await vault.fetchWithSecret(get(id, "https://api.example.com/hop"), caller())).toEqual(
+        {
+          kind: "failed",
+          reason: "it redirects to other.example; the secret was not sent there",
+        },
+      );
+      expect(sent.map(({ url }) => url)).toEqual(["https://api.example.com/hop"]);
+      // The core URL rules still hold: no private address, even asked.
+      expect(
+        await vault.fetchWithSecret(get(id, "https://127.0.0.1/me"), caller(), { approved: true }),
+      ).toMatchObject({ kind: "refused" });
+    });
+  });
+});
+
+describe("remembering an approved site (MIPI-116)", () => {
+  it("approves the saved site from a missing-secret card only when the card had no warning", () => {
+    const clean = { host: " API.Example.com ", untrustedRun: false, notFromOwner: false };
+    const reads = { hosts: ["api.example.com"], methods: ["GET"] } as const;
+    expect(savedApproval(clean, reads)).toBe("api.example.com");
+    // The owner changed the site on the card: the site saved.
+    expect(savedApproval(clean, { ...reads, hosts: ["edited.example.com"] })).toBe(
+      "edited.example.com",
+    );
+    expect(savedApproval(clean, { ...reads, hosts: [] })).toBe("api.example.com");
+    // A secret that can only change never remembers a site.
+    expect(savedApproval(clean, { ...reads, methods: ["POST"] })).toBeUndefined();
+    // A warned card approves the one call only.
+    expect(savedApproval({ ...clean, untrustedRun: true }, reads)).toBeUndefined();
+    expect(savedApproval({ ...clean, notFromOwner: true }, reads)).toBeUndefined();
+  });
+
+  const HOSTLESS = { ...POLICY, hosts: [], paths: undefined, botAccess: "first-use" };
+
+  it("remembers it only for a clean owner read, never for a tainted, relayed or automated one", async () => {
+    await withSql("vault-remember-clean", async (sql) => {
+      const { vault, id } = await seeded(sql, () => new Response("ok"), HOSTLESS);
+      const call = get(id, "https://api.example.com/me");
+      for (const facts of [
+        { ...OWNER_FACTS, untrustedRun: true },
+        { ...OWNER_FACTS, nonOwnerInput: true },
+        { ...OWNER_FACTS, automated: true },
+      ]) {
+        expect(
+          (await vault.fetchWithSecret(call, caller({ facts }), { approved: true })).kind,
+        ).toBe("response");
+        expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+      }
+      const before = vault.botSecret(id)!.updatedAt;
+      expect((await vault.fetchWithSecret(call, caller(), { approved: true })).kind).toBe(
+        "response",
+      );
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual(["api.example.com"]);
+      expect(vault.botSecret(id)!.updatedAt).toBeGreaterThanOrEqual(before);
+      expect(vault.secretHostApproved(id, "API.example.com")).toBe(true);
+    });
+  });
+
+  it("doesn't remember it when the value never resolves into something usable", async () => {
+    await withSql("vault-remember-bad-value", async (sql) => {
+      const vault = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "short",
+            registration: running({
+              kind: "secret",
+              provider: "short",
+              label: "Short",
+              resolve: async () => "abc",
+            }),
+          },
+        ]),
+      });
+      await vault.open({ current: KEY_A, previous: undefined });
+      vault.setProviderEnabled("short", true);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Short",
+        policy: HOSTLESS,
+        value: "ref",
+        provider: "short",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      expect(
+        await vault.fetchWithSecret(get(saved.id, "https://api.example.com/me"), caller(), {
+          approved: true,
+        }),
+      ).toMatchObject({ kind: "refused" });
+      expect(vault.botSecret(saved.id)?.policy.approvedHosts).toBeUndefined();
+    });
+  });
+
+  it("doesn't remember it when the site refuses or never answers", async () => {
+    for (const [name, fetcher] of [
+      ["vault-remember-403", () => new Response("no", { status: 403 })],
+      ["vault-remember-500", () => new Response("down", { status: 500 })],
+      [
+        "vault-remember-offline",
+        () => {
+          throw new Error("offline");
+        },
+      ],
+    ] as const) {
+      await withSql(name, async (sql) => {
+        const { vault, id } = await seeded(sql, fetcher, HOSTLESS);
+        const call = get(id, "https://api.example.com/me");
+        const result = await vault.fetchWithSecret(call, caller(), { approved: true });
+        expect(result.kind === "response" ? result.status >= 400 : true).toBe(true);
+        expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
+        expect(vault.secretHostApproved(id, "api.example.com")).toBe(false);
+      });
+    }
+  });
+
+  it("compares the site as stored, so case and spaces don't lose an approval", async () => {
+    await withSql("vault-remember-normal", async (sql) => {
+      const { vault, id } = await seeded(sql, () => new Response("ok"), {
+        ...HOSTLESS,
+        hosts: ["api.example.com"],
+      });
+      vault.approveHost(id, "  API.Example.com ");
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual(["api.example.com"]);
+      vault.approveHost(id, "other.example.com");
+      expect(vault.botSecret(id)?.policy.approvedHosts).toEqual(["api.example.com"]);
+    });
+  });
+});
+
+describe("turning providers on (MIPI-116)", () => {
+  const store = (provider: string): VaultProviderRegistration =>
+    running({ kind: "secret", provider, label: provider, resolve: async () => SECRET });
+
+  it("turns on, once, a provider the lane's secrets already use, and leaves the owner's choice alone after", async () => {
+    await withSql("vault-seed-providers", async (sql) => {
+      const providers = () =>
+        createVaultProviders([
+          { owner: "used", registration: store("used") },
+          { owner: "unused", registration: store("unused") },
+        ]);
+      // A lane from before MIPI-116: a row already uses "used", and nothing was ever turned on.
+      const before = new Vault(sql, { providers: providers() });
+      await before.open({ current: KEY_A, previous: undefined });
+      before.setProviderEnabled("used", true);
+      const saved = await before.saveBotSecret({
+        category: "token",
+        name: "Used",
+        policy: POLICY,
+        value: "ref",
+        provider: "used",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      sql.exec("DELETE FROM app_meta WHERE key IN ('vault_stores_enabled', 'vault_stores_seeded')");
+
+      const after = new Vault(sql, { providers: providers() });
+      await after.open({ current: KEY_A, previous: undefined });
+      const enabled = () =>
+        Object.fromEntries(after.installedProviders().map(({ id, enabled: on }) => [id, on]));
+      expect(enabled()).toEqual({ mipi: undefined, used: true, unused: false });
+      expect(
+        (
+          await after.fetchWithSecret(
+            get(saved.id, "https://api.github.com/repos/pilppilo/x"),
+            caller(),
+          )
+        ).kind,
+      ).toBe("response");
+
+      // Turned off by the owner, it stays off on the next start.
+      after.setProviderEnabled("used", false);
+      const restarted = new Vault(sql, { providers: providers() });
+      await restarted.open({ current: KEY_A, previous: undefined });
+      expect(restarted.installedProviders().find(({ id }) => id === "used")?.enabled).toBe(false);
+      expect(
+        await restarted.fetchWithSecret(
+          get(saved.id, "https://api.github.com/repos/pilppilo/x"),
+          caller(),
+        ),
+      ).toMatchObject({ kind: "refused", reason: expect.stringMatching(/turned off/) });
+    });
+  });
+  it("waits to finish seeding while a used provider isn't installed on this start", async () => {
+    await withSql("vault-seed-providers-later", async (sql) => {
+      const providers = (installed: boolean) =>
+        createVaultProviders(installed ? [{ owner: "used", registration: store("used") }] : []);
+      const before = new Vault(sql, { providers: providers(true) });
+      await before.open({ current: KEY_A, previous: undefined });
+      before.setProviderEnabled("used", true);
+      const saved = await before.saveBotSecret({
+        category: "token",
+        name: "Used",
+        policy: POLICY,
+        value: "ref",
+        provider: "used",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      sql.exec("DELETE FROM app_meta WHERE key IN ('vault_stores_enabled', 'vault_stores_seeded')");
+
+      // Its token is unset for one start: it waits.
+      const seededValue = () =>
+        sql
+          .exec<{ value: string }>("SELECT value FROM app_meta WHERE key = 'vault_stores_seeded'")
+          .one().value;
+      const missing = new Vault(sql, { providers: providers(false) });
+      await missing.open({ current: KEY_A, previous: undefined });
+      expect(seededValue()).toBe('["used"]');
+
+      // Back on the next start: turned on then, and seeding is done.
+      const back = new Vault(sql, { providers: providers(true) });
+      await back.open({ current: KEY_A, previous: undefined });
+      expect(back.installedProviders().find(({ id }) => id === "used")?.enabled).toBe(true);
+      expect(seededValue()).toBe("1");
+    });
+  });
+});
+
+describe("a provider that is turned off (MIPI-116)", () => {
+  const FIRST_USE = { ...POLICY, botAccess: "first-use", hosts: [] } as const;
+
+  it("refuses before asking, approving a host or resolving", async () => {
+    await withSql("vault-provider-off-use", async (sql) => {
+      const resolved: string[] = [];
+      const vault = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "store",
+            registration: running({
+              kind: "secret",
+              provider: "store",
+              label: "Store",
+              resolve: async (reference) => {
+                resolved.push(reference);
+                return SECRET;
+              },
+            }),
+          },
+        ]),
+      });
+      await vault.open({ current: KEY_A, previous: undefined });
+      vault.setProviderEnabled("store", true);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Stored",
+        policy: FIRST_USE,
+        value: "ref",
+        provider: "store",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      vault.setProviderEnabled("store", false);
+      const call = get(saved.id, "https://api.github.com/repos/pilppilo/x");
+      const refused = {
+        kind: "refused",
+        reason:
+          "Stored comes from Store, which is turned off: the owner can turn it on in Settings → Vault",
+      };
+      expect(await vault.fetchWithSecret(call, caller())).toEqual(refused);
+      expect(await vault.fetchWithSecret(call, caller(), { approved: true })).toEqual(refused);
+      expect(vault.botSecret(saved.id)?.policy.approvedHosts).toBeUndefined();
+      expect(resolved).toEqual([]);
+    });
+  });
+
+  it("refuses a new value from it, but keeps metadata edits and a switch to Typed here", async () => {
+    await withSql("vault-provider-off-edit", async (sql) => {
+      const vault = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "store",
+            registration: running({
+              kind: "secret",
+              provider: "store",
+              label: "Store",
+              resolve: async () => SECRET,
+            }),
+          },
+        ]),
+      });
+      await vault.open({ current: KEY_A, previous: undefined });
+      expect(
+        await vault.saveBotSecret({
+          category: "token",
+          name: "Stored",
+          policy: POLICY,
+          value: "ref",
+          provider: "store",
+        }),
+      ).toMatchObject({ ok: false, reason: expect.stringMatching(/Store is turned off/) });
+      vault.setProviderEnabled("store", true);
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Stored",
+        policy: POLICY,
+        value: "ref",
+        provider: "store",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      vault.setProviderEnabled("store", false);
+      expect(await vault.updateBotSecret(saved.id, { value: "other-ref" })).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/Store is turned off/),
+      });
+      expect(await vault.updateBotSecret(saved.id, { hint: "Revoked" })).toMatchObject({
+        ok: true,
+      });
+      expect(vault.updatePolicy(saved.id, { ...POLICY, botAccess: "none" })).toEqual({ ok: true });
+      expect(
+        await vault.updateBotSecret(saved.id, { provider: "mipi", value: SECRET }),
+      ).toMatchObject({ ok: true });
+      expect(vault.botSecret(saved.id)?.provider).toBe("mipi");
+    });
+  });
+
+  it("is never turned on by the one-time seeding when it isn't installed", async () => {
+    await withSql("vault-seed-uninstalled", async (sql) => {
+      const vault = new Vault(sql);
+      await vault.open({ current: KEY_A, previous: undefined });
+      const saved = await vault.saveBotSecret({
+        category: "token",
+        name: "Mine",
+        policy: POLICY,
+        value: SECRET,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      // A row left by a provider that is no longer installed, on a lane from before MIPI-116.
+      sql.exec("UPDATE app_vault_items SET provider = 'gone' WHERE id = ?", saved.id);
+      sql.exec("DELETE FROM app_meta WHERE key IN ('vault_stores_enabled', 'vault_stores_seeded')");
+      await new Vault(sql).open({ current: KEY_A, previous: undefined });
+      const meta = Object.fromEntries(
+        sql
+          .exec<{ key: string; value: string }>(
+            "SELECT key, value FROM app_meta WHERE key LIKE 'vault_stores_%'",
+          )
+          .toArray()
+          .map(({ key, value }) => [key, value]),
+      );
+      // It waits, so it's turned on once if it comes back, and nothing else is.
+      expect(meta).toEqual({ vault_stores_seeded: '["gone"]' });
+    });
+  });
+});
+
+describe("approved sites when the access mode changes (MIPI-116)", () => {
+  const stored: SecretPolicy = {
+    ...POLICY,
+    botAccess: "first-use",
+    approvedHosts: ["api.github.com"],
+  };
+
+  it("drops them when the mode leaves first-use, whether or not the edit names them", () => {
+    expect(keptApprovals(stored, { ...stored, botAccess: "approve" }, {}).approvedHosts).toBe(
+      undefined,
+    );
+    expect(
+      keptApprovals(stored, { ...stored, botAccess: "none" }, { approvedHosts: ["api.github.com"] })
+        .approvedHosts,
+    ).toBe(undefined);
+  });
+
+  it("keeps them under first-use when the edit leaves them out, or sends them as undefined", () => {
+    expect(keptApprovals(stored, stored, {}).approvedHosts).toEqual(["api.github.com"]);
+    expect(keptApprovals(stored, stored, { approvedHosts: undefined }).approvedHosts).toEqual([
+      "api.github.com",
+    ]);
+    expect(keptApprovals(stored, stored, { approvedHosts: [] }).approvedHosts).toBe(undefined);
+    expect(
+      keptApprovals(stored, stored, { approvedHosts: [" API.GitHub.com "] }).approvedHosts,
+    ).toEqual(["api.github.com"]);
   });
 });
 
@@ -873,6 +1321,7 @@ describe("fetchWithSecret", () => {
         },
       });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Stored elsewhere",
@@ -917,6 +1366,7 @@ describe("fetchWithSecret", () => {
         },
       });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Slow",
@@ -983,6 +1433,7 @@ describe("fetchWithSecret", () => {
     await withSql("vault-provider-off", async (sql) => {
       const vault = new Vault(sql, { providers: off });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       expect(vault.installedProviders()).toEqual([{ id: "mipi", label: "MiPi", kind: "secret" }]);
       const saved = await vault.saveBotSecret({
         category: "token",
@@ -1017,6 +1468,7 @@ describe("fetchWithSecret", () => {
         fetch: async () => new Response("never"),
       });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Broken",
@@ -1066,6 +1518,7 @@ describe("fetchWithSecret", () => {
         diag: { emit: (event) => void events.push(event) },
       });
       await vault.open({ current: KEY_A, previous: undefined });
+      enableProviders(vault);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Picky",
@@ -1103,6 +1556,7 @@ describe("fetchWithSecret", () => {
         ]),
       });
       await blank.open({ current: KEY_A, previous: undefined });
+      enableProviders(blank);
       expect(
         await blank.fetchWithSecret(
           get(saved.id, "https://api.github.com/repos/pilppilo/x"),

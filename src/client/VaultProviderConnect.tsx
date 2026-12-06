@@ -182,7 +182,8 @@ export function VaultProviderConnect({
             <div className="vault-delete" role="group" aria-label="Confirm disconnect">
               <p>
                 Disconnect {provider.label}? Secrets that use it refuse until you connect it again.
-                To revoke MiPi's access at the provider too, rotate the account's API key there.
+                Backups taken before now still hold the connection, encrypted under the lane key. To
+                revoke MiPi's access, rotate the account's API key at the provider too.
               </p>
               <div className="vault-actions">
                 <button

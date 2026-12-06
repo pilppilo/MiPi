@@ -129,19 +129,26 @@ export function checkPolicy(
     return refuse("bots must be a list of conversation ids");
   }
   const hostsIn = value.hosts;
-  if (!Array.isArray(hostsIn) || hostsIn.length === 0) {
-    return refuse("a bot secret names at least one host");
+  if (!Array.isArray(hostsIn)) return refuse("hosts must be host names");
+  const hosts = checkHosts(hostsIn);
+  if (typeof hosts === "string") return refuse(hosts);
+  // A secret with no listed hosts goes wherever the core URL rules allow, so each new host must be asked about
+  // (MIPI-116): never under "auto", which would send it anywhere unasked. A site login is always for one host.
+  if (hosts.length === 0 && (value.login !== undefined || botAccess === "auto")) {
+    return refuse(
+      value.login !== undefined
+        ? "login: a site login is for exactly one host"
+        : 'a secret with no hosts must ask: use "first-use" or "approve", or list its hosts',
+    );
   }
-  const hosts: string[] = [];
-  for (const host of hostsIn) {
-    if (typeof host !== "string") return refuse("hosts must be host names");
-    const normal = normalHost(host.trim());
-    if (!HOST_LABELS.test(normal)) return refuse(`"${host}" isn't a host name`);
-    const url = URL.parse(`https://${normal}/`);
-    if (url === null) return refuse(`"${host}" isn't a host name`);
-    const refused = refusedUrl(url);
-    if (refused !== undefined) return refuse(`"${host}": ${refused}`);
-    if (!hosts.includes(normal)) hosts.push(normal);
+  let approvedHosts: string[] = [];
+  if (value.approvedHosts !== undefined) {
+    if (!Array.isArray(value.approvedHosts)) return refuse("approvedHosts must be host names");
+    const checkedApproved = checkHosts(value.approvedHosts);
+    if (typeof checkedApproved === "string") return refuse(`approvedHosts: ${checkedApproved}`);
+    // An approval is for a host the secret may still go to: one dropped from the list goes with it.
+    approvedHosts =
+      hosts.length === 0 ? checkedApproved : checkedApproved.filter((host) => hosts.includes(host));
   }
   const port = value.port;
   if (
@@ -217,8 +224,87 @@ export function checkPolicy(
       inject: { header, template },
       ...(expiresAt === undefined ? {} : { expiresAt: expiresAt as number }),
       ...(login === undefined ? {} : { login }),
+      ...(approvedHosts.length === 0 ? {} : { approvedHosts }),
     },
   };
+}
+
+/** Host names as given, checked and normalized, without repeats; or why one is refused. */
+function checkHosts(input: readonly unknown[]): string[] | string {
+  const hosts: string[] = [];
+  for (const host of input) {
+    if (typeof host !== "string") return "hosts must be host names";
+    const normal = normalHost(host.trim());
+    if (!HOST_LABELS.test(normal)) return `"${host}" isn't a host name`;
+    const url = URL.parse(`https://${normal}/`);
+    if (url === null) return `"${host}" isn't a host name`;
+    const refused = refusedUrl(url);
+    if (refused !== undefined) return `"${host}": ${refused}`;
+    if (!hosts.includes(normal)) hosts.push(normal);
+  }
+  return hosts;
+}
+
+/**
+ * The site a missing-secret card's Save & continue approves (MIPI-116): the host the bot asked for or, when the owner
+ * changed the site on the card, the site saved. Only a secret that may read (approving a site lets later clean reads go
+ * unasked; changes always ask). None from a warned card: a turn that read outside content, or didn't start with the
+ * owner, only saves the secret, and the bot's next call with it asks again.
+ */
+export function savedApproval(
+  request: {
+    readonly host: string;
+    readonly untrustedRun: boolean;
+    readonly notFromOwner: boolean;
+  },
+  saved: Pick<SecretPolicy, "hosts" | "methods">,
+): string | undefined {
+  if (request.untrustedRun || request.notFromOwner) return undefined;
+  if (!saved.methods.some((method) => READ_METHODS.includes(method))) return undefined;
+  // Compared as saved: the vault keeps hosts normalized.
+  const asked = normalHost(request.host.trim());
+  return saved.hosts.length === 0 || saved.hosts.includes(asked) ? asked : saved.hosts[0];
+}
+
+/**
+ * The approvals an edit keeps (MIPI-116): the stored ones, less any the edit dropped. An edit never adds one: only an
+ * approved read does (`withApprovedHost`), so a policy sent from the browser can't approve a host by itself.
+ */
+export function keptApprovals(
+  stored: SecretPolicy | undefined,
+  next: SecretPolicy,
+  sent: unknown,
+): SecretPolicy {
+  // Approvals belong to "first-use" only: any other mode drops them, so switching back later starts afresh.
+  if (next.botAccess !== "first-use") {
+    const { approvedHosts: _cleared, ...cleared } = next;
+    return cleared;
+  }
+  const storedHosts = stored?.approvedHosts ?? [];
+  // What the edit sent: absent keeps them all, a list keeps only those it still names (checked as data).
+  const sentHosts =
+    typeof sent === "object" &&
+    sent !== null &&
+    "approvedHosts" in sent &&
+    sent.approvedHosts !== undefined
+      ? Array.isArray(sent.approvedHosts)
+        ? sent.approvedHosts.filter((host): host is string => typeof host === "string")
+        : []
+      : undefined;
+  const kept = storedHosts.filter(
+    (host) =>
+      (sentHosts === undefined ||
+        sentHosts.map((sentHost) => normalHost(sentHost.trim())).includes(host)) &&
+      (next.hosts.length === 0 || next.hosts.includes(host)),
+  );
+  const { approvedHosts: _dropped, ...rest } = next;
+  return kept.length === 0 ? rest : { ...rest, approvedHosts: kept };
+}
+
+/** The policy with `host` approved for `first-use` reads (MIPI-116). */
+export function withApprovedHost(policy: SecretPolicy, host: string): SecretPolicy {
+  const approved = policy.approvedHosts ?? [];
+  return approved.includes(host) ? policy : { ...policy, approvedHosts: [...approved, host] };
 }
 
 /**
@@ -268,6 +354,23 @@ export function loginSiteMatches(host: string, sites: readonly LoginSite[]): boo
     const parent = site.startsWith("www.") ? site.slice(4) : site;
     return parent.includes(".") && (target === parent || target.endsWith(`.${parent}`));
   });
+}
+
+/**
+ * Whether two login sites count as one site for telling accounts apart (MIPI-116 review): the same host, or one under
+ * the other, with a leading `www.` read as the bare domain. So reddit.com, www.reddit.com and old.reddit.com are one
+ * site, as `ACCOUNT_CHOICE` tells the assistant to count them. Siblings under a shared parent that neither names
+ * (a.example.com and b.example.com) stay apart: without a suffix list MiPi can't tell example.com from co.uk.
+ */
+export function sameLoginSite(a: string, b: string): boolean {
+  const bare = (host: string) => {
+    const normal = normalHost(host);
+    return normal.startsWith("www.") ? normal.slice(4) : normal;
+  };
+  const left = bare(a);
+  const right = bare(b);
+  if (left === "" || right === "") return false;
+  return left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`);
 }
 
 /** Why a form field name is refused, or undefined. */
@@ -476,7 +579,10 @@ export function urlRefusal(
   const parsedRefused = rawPathRefusal(url.pathname);
   if (parsedRefused !== undefined) return refuse(parsedRefused);
   const host = normalHost(url.hostname);
-  if (!policy.hosts.includes(host)) return refuse(`${host} is not a host this secret is for`);
+  // No listed hosts (MIPI-116): any host the core rules allow; the ask decision asks about a new one.
+  if (policy.hosts.length > 0 && !policy.hosts.includes(host)) {
+    return refuse(`${host} is not a host this secret is for`);
+  }
   const port = url.port === "" ? 443 : Number(url.port);
   if (port !== (policy.port ?? 443)) return refuse(`port ${port} is not allowed for this secret`);
   if (
@@ -534,20 +640,25 @@ export type AskFacts = {
 
 /**
  * Whether a call that passed every check may go now or must ask the owner. A change always asks. A read asks under
- * `approve`, and under `auto` too when the run read untrusted content, answers a non-owner input, or is automated.
- * `none` never gets here: it is refused before.
+ * `approve`; under `first-use` on a host the owner hasn't approved yet (MIPI-116); and under `auto` and `first-use`
+ * too when the run read untrusted content, answers a non-owner input, or is automated. `none` never gets here: it is
+ * refused before.
  */
 export function askDecision(
   botAccess: Exclude<BotAccess, "none">,
   intent: SecretIntent,
   facts: AskFacts,
+  hostApproved: boolean,
 ): "allow" | "ask" {
   if (intent === "change") return "ask";
+  const clean = !facts.untrustedRun && !facts.nonOwnerInput && !facts.automated;
   switch (botAccess) {
     case "approve":
       return "ask";
     case "auto":
-      return facts.untrustedRun || facts.nonOwnerInput || facts.automated ? "ask" : "allow";
+      return clean ? "allow" : "ask";
+    case "first-use":
+      return clean && hostApproved ? "allow" : "ask";
     default: {
       const _: never = botAccess;
       return "ask";
