@@ -52,10 +52,10 @@ function scheduleTiming(args: Readonly<Record<string, unknown>>): string {
 const MAX_DELAY_SECONDS = 366 * 24 * 60 * 60;
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
-/** The schedule a tool task created, so a safe replay returns it instead of creating another. */
 /** When a schedule runs, resolved once: relative times ("in 600 seconds", "tomorrow at 9") count from the ask. */
 type ScheduleTiming = { readonly first: number; readonly every?: Repeat };
 
+/** The schedule a tool task created, so a safe replay returns it instead of creating another. */
 const ScheduleIntent = defineDoc<{
   scheduled?: ScheduledInstruction;
   reminder?: ReminderInput;
@@ -338,6 +338,11 @@ export const scheduleTool: ToolRegistration = {
         beforeAsking: async (tx) => {
           if (asked !== undefined) (await tx.doc(ScheduleIntent, api.taskId)).timing = asked;
         },
+        // The card names the clock time it pinned, so "in 10 minutes" answered an hour later reads as what it is.
+        summary: async () =>
+          asked === undefined
+            ? undefined
+            : `Schedule: ${JSON.stringify(clipForCard(args.instruction))} ${scheduleTiming(args)}, first ${describeMoment(asked.first, zone, now)}`,
       });
       if (gate.kind === "return") return gate.value;
       // A fresh call that went straight through was checked just above. An approved one is checked again, with the

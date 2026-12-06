@@ -20,7 +20,7 @@ import {
   DEFAULT_APPROVAL_TTL_MS,
 } from "./approvals.ts";
 
-export { clipForCard } from "./approvals.ts";
+export { cardArguments, clipForCard } from "./approvals.ts";
 import { connectorsOf } from "./connectors.ts";
 import {
   type ToolExecutionApi,

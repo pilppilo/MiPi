@@ -266,12 +266,14 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         };
         // A replay of a message already sent goes on to its receipt without asking again. A fresh call is checked
         // before it asks, so the owner never approves one that can only fail; a wake reads the answer first.
+        // A fresh call that went straight through uses the target it just checked; an approved one, or a replay, looks
+        // it up again, since the bot may have gone while the card waited (MIPI-120 review).
+        const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
         if (!sent) {
-          if (api.wake === undefined) await resolveTarget();
           const gate = await untrustedGate(api, context, { external: "allow", arguments: args });
           if (gate.kind === "return") return gate.value;
         }
-        const target = await resolveTarget();
+        const target = checked ?? (await resolveTarget());
         const to = await api.conversation(target as ConversationId, context);
         if (to === undefined) throw new Error(`The bot ${name} is missing.`);
         const { origins, diag } = connectorsOf(api.registry);

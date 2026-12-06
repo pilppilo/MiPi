@@ -24,6 +24,9 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first while outsi
 - `search_history` counts as untrusted. Its answer is written from other conversations, which may hold a page or a relay message, so it could otherwise carry page text into a clean chat with no card.
 - The tool descriptions and `remember`'s card say the gate lasts while outside content (a page, a secret's response, a history search) is still in the chat's context, until a reset, not just "in this turn".
 - The taint scan keeps one query across its pages, and writes its mark only when it moved.
+- `remember`'s card shows the lesson as it will be kept, with padding and invisible characters dropped. A call whose arguments are too long to show in full on the card is refused instead of asked, as the other gated tools do, so padding can't push the end of a lesson off the card.
+- `schedule`'s card names the clock time it pinned ("(in 10 minutes), first Sun 14:10").
+- `message_bot` looks its target up once on a clean call.
 - Clean owner turns are unchanged. Relay and bot turns still reach `schedule` and `message_bot` as before; carrying a bot's untrusted reads across a hop is part of MIPI-119.
 
 **Pi Durable**

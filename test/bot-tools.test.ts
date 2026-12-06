@@ -421,7 +421,10 @@ describe("main bot tools", () => {
         );
         expect(asked.map((ask) => ask?.summary).sort()).toEqual([
           'Message PiDu: "Read the notes."',
-          'Schedule: "Check the page again" (in 600 seconds)',
+          // The card names the clock time it pinned (MIPI-120 review).
+          expect.stringMatching(
+            /^Schedule: "Check the page again" \(in 600 seconds\), first \w{3} \d{2}:\d{2}$/,
+          ),
         ]);
         expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(0);
         expect(

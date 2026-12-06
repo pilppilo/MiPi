@@ -14,7 +14,9 @@ import { str, obj } from "../../../agent/pi/schema.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
 import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
 import { awaitApproval } from "../../../agent/approvals.ts";
+import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import {
+  cardArguments,
   clipForCard,
   UNTRUSTED_GATE_REASON,
   untrustedGate,
@@ -47,8 +49,10 @@ export const rememberTool: ToolRegistration = {
   replay: "safe",
   approval: {
     kind: "self",
+    // The lesson as it will be kept (MIPI-120 review): padding and invisible characters are dropped on save, so the card
+    // shows the normalized text, never a raw one whose end a long run of spaces pushed off the card.
     describe: (args) => ({
-      summary: `Save memory: "${String(args["text"] ?? "")}"`,
+      summary: `Save memory: "${normalizeLesson(String(args["text"] ?? ""))}"`,
       reason:
         "This chat read outside content, such as a web page, that is still in its context; confirm before this goes into long-term memory.",
     }),
@@ -96,7 +100,10 @@ export const rememberTool: ToolRegistration = {
       }
       const untrusted = untrustedToolNames(api.registry);
       if (!approved && (await contextTouched(tx, api.conversationId, untrusted))) {
-        return { kind: "ask" as const };
+        // As `untrustedGate`: arguments the card can't show in full are refused, never asked (MIPI-120 review).
+        return cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS
+          ? { kind: "unshowable" as const }
+          : { kind: "ask" as const };
       }
       const { source } = await origins.runOrigin(tx, api.conversationId);
       return addLesson(
@@ -120,6 +127,10 @@ export const rememberTool: ToolRegistration = {
       case "full":
         throw new Error(
           `Memory is full (${MAX_LESSONS} lessons). Forget one that no longer holds first, or ask the owner which to drop.`,
+        );
+      case "unshowable":
+        throw new Error(
+          `Not saved: this chat read outside content, so the owner must approve this lesson, and the call is too long to show in full on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS.toLocaleString("en-US")} characters at most). Send the lesson without the extra spacing.`,
         );
       case "ask": {
         // A fresh call (no wake): this is the park that asks the owner.
