@@ -20,6 +20,7 @@ import { describe, expect, it } from "vitest";
 import { AnswerSettlement } from "../src/agent/answers.ts";
 import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
+import { webFetchExtension } from "../src/extensions/builtin/web-fetch/index.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
 import {
@@ -66,7 +67,7 @@ async function open(
   answer: FauxResponseStep,
   bare = false,
   storage = new MemoryStorage(),
-  extension?: MipiExtension,
+  extension?: MipiExtension | readonly MipiExtension[],
 ) {
   const faux = fauxProvider();
   faux.setResponses(Array.from({ length: 100 }, () => answer));
@@ -77,7 +78,12 @@ async function open(
     diag: { emit: (event) => diag.push(event) },
     models,
     model: { provider: "faux", modelId: "faux-1" },
-    ...(bare ? { extensions: extension === undefined ? [] : [extension] } : {}),
+    ...(bare
+      ? {
+          extensions:
+            extension === undefined ? [] : Array.isArray(extension) ? [...extension] : [extension],
+        }
+      : {}),
   });
   const options = composition.options;
   const harness = await Harness.open(storage, options, ctx);
@@ -222,6 +228,121 @@ describe("main bot tools", () => {
       expect(calls[0]).toBe(calls[1]);
       expect(delegated).toBe(1);
       expect((await reopened.snapshot(Proactive, ctx))?.pending).toHaveLength(1);
+      expect((await reopened.snapshot(Proactive, ctx))?.cap?.count).toBe(1);
+    } finally {
+      await reopened.close(ctx);
+    }
+  });
+
+  it("doesn't ask again when an approved message_bot replays after admission (MIPI-120)", async () => {
+    const admitted = Promise.withResolvers<void>();
+    const outcomes: string[] = [];
+    const extension: MipiExtension = {
+      name: "test-gated-replay",
+      tier: "optional",
+      pi: defineExtension({
+        name: "test-gated-replay",
+        wraps: [
+          {
+            kind: "tool",
+            tool: "message_bot",
+            wrap: (tool) => ({
+              ...tool,
+              execute: async (args, api, context) => {
+                const outcome = await tool.execute(args, api, context);
+                const parked = "kind" in outcome && outcome.kind === "sleep";
+                outcomes.push(parked ? "park" : "sent");
+                if (!parked && outcomes.filter((kind) => kind === "sent").length === 1) {
+                  admitted.resolve();
+                  // The harness closes the interrupted invocation after admission and before it returns.
+                  await awaitWithContext(new Promise<never>(() => {}), context);
+                }
+                return outcome;
+              },
+            }),
+          },
+        ],
+      }),
+    };
+    let delegated = 0;
+    const { harness, main, profiles, options, storage } = await open(
+      ({ messages }) => {
+        const last = messages.at(-1)!;
+        if (last.role === "toolResult") return say("Acknowledged.");
+        if (JSON.stringify(last.content).includes("[bot:MiPi")) {
+          delegated++;
+          return say("Ready.");
+        }
+        return fauxAssistantMessage(
+          [
+            fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+            fauxToolCall("message_bot", { name: "PiDu", text: "Read the notes." }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      },
+      true,
+      new ReopenableMemoryStorage(),
+      [webFetchExtension, extension],
+    );
+    let ownerSubmission: SubmissionId;
+    try {
+      await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "PiDu",
+              purpose: "Read notes",
+              profile: "empty",
+              createdBy: "owner",
+            },
+            profiles,
+          ),
+        ctx,
+      );
+      ownerSubmission = (
+        await main.submit(
+          { type: "input", requestId: "web:gated", content: "Read and delegate." },
+          ctx,
+        )
+      ).id;
+      let graph;
+      let refs: ReturnType<typeof approvalsIn> = [];
+      for (let attempt = 0; attempt < 400 && refs.length === 0; attempt++) {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        graph = observation.value;
+        refs = approvalsIn(graph);
+        if (refs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(refs).toHaveLength(1);
+      await resolveApproval(
+        harness,
+        graph!,
+        refs[0]!.id,
+        { decision: "approve", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      await admitted.promise;
+      expect((await harness.snapshot(Proactive, ctx))?.pending).toHaveLength(1);
+    } finally {
+      await harness.close(ctx);
+    }
+    const reopened = await Harness.open(storage, options, ctx);
+    try {
+      await reopened.resume();
+      const owner = (await reopened.submission(ownerSubmission!, ctx))!;
+      expect((await owner.wait(ctx)).status).toBe("done");
+      await reopened.waitForIdle(ctx);
+      // Asked once, sent once, and the replay after the restart went to its receipt without a second card.
+      expect(outcomes).toEqual(["park", "sent", "sent"]);
+      const observation = await reopened.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      expect(delegated).toBe(1);
       expect((await reopened.snapshot(Proactive, ctx))?.cap?.count).toBe(1);
     } finally {
       await reopened.close(ctx);
