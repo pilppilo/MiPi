@@ -10,6 +10,7 @@ import {
 import type { DecisionResult } from "./session/session-client.ts";
 import { vaultApi } from "./vault-api.ts";
 import { HEADER_NAME, SECRET_AUTH_TYPES, SECRET_PRESETS } from "./vault-presets.ts";
+import { accessHelp, accessLabel } from "./vault-forms.ts";
 
 export function MissingSecretCard({
   approval,
@@ -43,11 +44,18 @@ export function MissingSecretCard({
         : SECRET_AUTH_TYPES.bearer.inject),
   );
   const [methods, setMethods] = useState(request.methods);
-  const [access, setAccess] = useState<"approve" | "auto">("approve");
+  // Ask on first use by default (MIPI-116): saving here approves this site, later reads on it go unasked.
+  const [access, setAccess] = useState<"first-use" | "approve" | "auto">("first-use");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const canAuto =
     methods.length > 0 && methods.every((method) => method === "GET" || method === "HEAD");
+  // "Allow reads" needs reads only; otherwise the card falls back to asking on first use.
+  const shownAccess = canAuto || access !== "auto" ? access : "first-use";
+  // Save & continue approves the site for later reads (MIPI-116), so only a secret that may read says so, and only
+  // on a card with no warning: a warned card approves this one call.
+  const reads = methods.some((method) => method === "GET" || method === "HEAD");
+  const remembers = reads && !request.untrustedRun && !request.notFromOwner;
 
   function toggleMethod(method: HttpMethod, selected: boolean) {
     setMethods(
@@ -55,7 +63,9 @@ export function MissingSecretCard({
         candidate === method ? selected : methods.includes(candidate),
       ),
     );
-    if (selected && method !== "GET" && method !== "HEAD") setAccess("approve");
+    if (selected && method !== "GET" && method !== "HEAD" && access === "auto") {
+      setAccess("first-use");
+    }
   }
 
   async function save(event: SubmitEvent<HTMLFormElement>) {
@@ -103,7 +113,7 @@ export function MissingSecretCard({
             bots: [request.botId],
             hosts: [host.trim()],
             methods,
-            botAccess: canAuto ? access : "approve",
+            botAccess: shownAccess,
             inject: { header, template: inject.template },
             ...(port === "" ? {} : { port: Number(port) }),
             ...(paths.length === 0 ? {} : { paths }),
@@ -134,6 +144,18 @@ export function MissingSecretCard({
         <h3 id={heading}>Vault secret needed</h3>
       </header>
       {where === undefined ? null : <p className="approval-reason">{where}</p>}
+      {request.untrustedRun ? (
+        <p className="vault-warning" role="note">
+          This chat read outside content, such as a web page, before asking. A page can try to trick
+          a bot into asking for a key. Enter it only if you expected this request.
+        </p>
+      ) : null}
+      {request.notFromOwner ? (
+        <p className="vault-warning" role="note">
+          This request didn't start with a message from you: it came from a reminder, the relay or
+          another bot.
+        </p>
+      ) : null}
       <p className="approval-summary">{request.purpose}</p>
       {expiry === undefined ? null : <p className="approval-expiry">{expiry}</p>}
       <form
@@ -237,14 +259,22 @@ export function MissingSecretCard({
             <label>
               Bot access
               <select
-                value={canAuto ? access : "approve"}
-                onChange={(event) =>
-                  setAccess(event.currentTarget.value === "auto" ? "auto" : "approve")
-                }
+                value={shownAccess}
+                onChange={(event) => {
+                  const next = event.currentTarget.value;
+                  setAccess(next === "auto" || next === "approve" ? next : "first-use");
+                }}
               >
-                <option value="approve">Ask for approval</option>
-                {canAuto ? <option value="auto">Allow eligible reads</option> : null}
+                <option value="first-use">{accessLabel["first-use"]}</option>
+                <option value="approve">{accessLabel.approve}</option>
+                {canAuto ? <option value="auto">{accessLabel.auto}</option> : null}
               </select>
+              <span className="vault-muted">
+                {accessHelp[shownAccess]}
+                {shownAccess === "first-use" && remembers
+                  ? " Save & continue counts as approving this site."
+                  : ""}
+              </span>
             </label>
           </div>
           <fieldset className="vault-choices">

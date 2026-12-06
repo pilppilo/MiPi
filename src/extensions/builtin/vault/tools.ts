@@ -36,7 +36,7 @@ const requestParameters = {
  * ask is plain text, so it works the same through every door.
  */
 export const ACCOUNT_CHOICE =
-  "If more than one site login could be for the site you need (count variants of one site together, such as reddit.com, www.reddit.com and old.reddit.com) and the owner didn't name the account, ask the owner which account to use, listing each login's name and username, before calling secret_get or secret_request. Never pick one silently.";
+  "If more than one site login could be for the site you need (count variants of one site together, such as reddit.com, www.reddit.com and old.reddit.com) and the owner didn't name the account, ask the owner which account to use, listing each login's name, before calling secret_get or secret_request. Never pick one silently.";
 
 function toolText(text: string, isError = false): ToolExecutionResult {
   return { output: [{ type: "text", text }], ...(isError ? { isError } : {}) };
@@ -45,7 +45,7 @@ function toolText(text: string, isError = false): ToolExecutionResult {
 export const vaultListTool: ToolRegistration = {
   name: "vault_list",
   description:
-    "List the vault secrets available to this bot, including their IDs, names and allowed hosts. A secret in category site-login is a website login: MiPi signs in to that site for you. A site login also shows its username, which is not a secret; the password never leaves the vault. " +
+    "List the vault secrets available to this bot, including their IDs, names and allowed hosts. A secret in category site-login is a website login: MiPi signs in to that site for you. Its name tells accounts on one site apart; the username and password never leave the vault. " +
     ACCOUNT_CHOICE,
   parameters: obj({}),
   replay: "safe",
@@ -63,10 +63,17 @@ export const vaultListTool: ToolRegistration = {
               id,
               name,
               category,
-              hosts: policy.hosts,
-              // Display metadata only (MIPI-111): never the password, a provider reference or the form settings.
-              // A login provider's site login may have no stored username, only its name (MIPI-112): no live lookup here.
-              ...(policy.login?.username === undefined ? {} : { username: policy.login.username }),
+              // No listed hosts (MIPI-116): any site, the owner asked before the first use on each.
+              hosts:
+                policy.hosts.length === 0 ? "any (the owner approves each new site)" : policy.hosts,
+              // Display metadata only: never the username (often an email address, MIPI-116), the password, a provider
+              // reference or the form settings. A new login can't take a name another login for its site has, but one
+              // saved before MIPI-116 may share it: it is marked here and always asks (MIPI-116 review).
+              ...(policy.login !== undefined && vault.loginNameShared(id)
+                ? {
+                    note: "Another login for this site has the same name, so you can't tell them apart. Ask the owner which account, and to rename one in Settings → Vault. Each use asks the owner, and the card shows the account.",
+                  }
+                : {}),
             },
           ]
         : [],
@@ -84,11 +91,36 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
   const name = (typeof id === "string" ? context?.secretName?.(id) : undefined) ?? "secret";
   // A site login names its account, so the owner can tell two accounts on one site apart (MIPI-111).
   const account = typeof id === "string" ? context?.secretAccount?.(id) : undefined;
+  // Where a secret's value goes, so the owner sees what the site receives (MIPI-116).
+  const header = typeof id === "string" ? context?.secretHeader?.(id) : undefined;
   const method = typeof args["method"] === "string" ? args["method"] : "GET";
   const url = typeof args["url"] === "string" ? URL.parse(args["url"]) : null;
+  // Under "Ask on first use", approving a read lets later reads on the host go unasked (MIPI-116): say so.
+  // Only when approving would add the host: not one already approved (asked again for a tainted turn).
+  const remembers =
+    typeof id === "string" &&
+    context?.secretAccess?.(id) === "first-use" &&
+    (method === "GET" || method === "HEAD") &&
+    url !== null &&
+    context.secretHostApproved?.(id, url.hostname) !== true;
+  const sent = header === undefined ? "" : ` It is sent in the ${header} header.`;
+  // A secret with no listed hosts can go to any public host once approved (MIPI-116). A host the owner never approved
+  // for it opens the reason, named alone, so a look-alike (api.github.com.evil.example) doesn't pass as routine.
+  // Approved sites are only kept under "Ask on first use": under "Ask every time" no host is ever remembered, so the
+  // card can't call one new and says only that the secret lists no sites (MIPI-116 review).
+  const hostless = typeof id === "string" && url !== null && context?.secretHostless?.(id) === true;
+  const newSite = !hostless
+    ? ""
+    : context.secretAccess?.(id) !== "first-use"
+      ? `${name} lists no sites, so it goes wherever you approve: check the address (${url.host}) before you approve. `
+      : context.secretHostApproved?.(id, url.hostname) !== true
+        ? `New site for ${name}: ${url.host}. ${name} lists no sites, and you haven't approved this one for it. Check the address before you approve. `
+        : "";
   return {
     summary: `Use ${name}${account === undefined ? "" : ` (${account})`} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
-    reason: "This request needs your approval to use a vault secret.",
+    reason: remembers
+      ? `${newSite}This request needs your approval to use a vault secret.${sent} If you started this request and nothing untrusted was read, approving also lets ${name} read from ${url.host} later without asking.`
+      : `${newSite}This request needs your approval to use a vault secret.${sent}`,
   };
 }
 
@@ -116,7 +148,7 @@ type MissingSecretArguments = {
 
 function missingSecretPolicy(args: MissingSecretArguments, botId: number) {
   return checkPolicy({
-    botAccess: "approve",
+    botAccess: "first-use",
     bots: [botId],
     hosts: [args.host],
     port: args.port,
@@ -152,6 +184,9 @@ function describeMissingSecret(args: CallArguments, context?: ApprovalDescribeCo
       ...(paths === undefined ? {} : { paths }),
       ...(request.name === undefined ? {} : { name: request.name }),
       ...(request.header === undefined && request.template === undefined ? {} : { inject }),
+      // Unknown facts warn: a card that can't tell must not look safer than it is.
+      untrustedRun: context?.turn?.untrustedRun ?? true,
+      notFromOwner: context?.turn?.notFromOwner ?? true,
     },
   };
 }
@@ -159,7 +194,7 @@ function describeMissingSecret(args: CallArguments, context?: ApprovalDescribeCo
 export const vaultRequestSecretTool: ToolRegistration = {
   name: "vault_request_secret",
   description:
-    "Ask the owner to supply a missing API key or token in the web Vault. Give its purpose, host and methods. Never ask for the value in chat. For a website the owner signs in to with a username and password, don't use this tool and don't ask for cookies: tell the owner to add a site login in the web Vault (Vault → Add secret → Type: Site login), and MiPi signs in with it.",
+    "Ask the owner to supply a missing API key or token in a secure card. Give its purpose, host and methods. Never ask for the value in chat. For a website the owner signs in to with a username and password, don't use this tool and don't ask for cookies: tell the owner to add it in Settings → Vault → Add login, and MiPi signs in with it.",
   parameters: missingSecretParameters,
   replay: "safe",
   approval: { kind: "self", describe: describeMissingSecret, hideArguments: true },

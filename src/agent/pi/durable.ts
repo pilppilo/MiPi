@@ -28,7 +28,20 @@ export type ApprovalDescribeContext = {
   readonly secretName?: (id: string) => string | undefined;
   /** A site login's username, so cards tell two accounts on one site apart (MIPI-111). Never a value. */
   readonly secretAccount?: (id: string) => string | undefined;
+  /** A secret's access mode (`BotAccess`), so a card can say what approving lets it do later (MIPI-116). */
+  readonly secretAccess?: (id: string) => string | undefined;
+  /** The header a secret's value goes in, so the card says where it is sent (MIPI-116); undefined for a login. */
+  readonly secretHeader?: (id: string) => string | undefined;
+  /** Whether a first-use secret already has `host` approved, so the card doesn't offer to remember it (MIPI-116). */
+  readonly secretHostApproved?: (id: string, host: string) => boolean;
+  /** Whether a secret lists no hosts, so the card can flag a host it was never approved for (MIPI-116). */
+  readonly secretHostless?: (id: string) => boolean;
   readonly botId?: number;
+  /**
+   * What the running turn is (MIPI-116), so a secret card can warn: it read untrusted content, or it didn't start with
+   * a message from the owner (a reminder, the relay or another bot).
+   */
+  readonly turn?: { readonly untrustedRun: boolean; readonly notFromOwner: boolean };
 };
 
 /**

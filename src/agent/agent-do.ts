@@ -110,8 +110,8 @@ import type {
   VaultList,
   VaultResult,
 } from "../lib/vault.ts";
-import { readVaultRows, resolveBotId, Vault, type VaultStatus } from "./vault.ts";
-import { checkPolicy, READ_METHODS } from "./vault-policy.ts";
+import { readVaultRows, resolveBotId, turnFacts, Vault, type VaultStatus } from "./vault.ts";
+import { checkPolicy, READ_METHODS, savedApproval } from "./vault-policy.ts";
 import { parseDailyRunCap, Proactive } from "./proactive.ts";
 import {
   measureSpend,
@@ -1103,8 +1103,9 @@ export class MipiAgent extends DurableObject<Env> {
       if (!created.ok) return created;
       let delivered = false;
       try {
-        const item = vault.botSecret(created.id);
-        if (item === undefined) throw new Error("The saved metadata couldn't be read");
+        if (vault.botSecret(created.id) === undefined) {
+          throw new Error("The saved metadata couldn't be read");
+        }
         const at = Date.now();
         if (pending.expiresAt !== undefined && pending.expiresAt <= at) return ended;
         // Pi Durable commits on its own queue. If delivery fails, remove only the new Vault row.
@@ -1124,7 +1125,14 @@ export class MipiAgent extends DurableObject<Env> {
         );
         if (result.kind !== "resolved") return ended;
         delivered = true;
+        // Saving the value the bot asked for is the owner's first-use approval of a site (MIPI-116), unless the card
+        // was warned (`savedApproval`).
+        const saved = vault.botSecret(created.id)?.policy;
+        const approved = locked || saved === undefined ? undefined : savedApproval(request, saved);
+        if (approved !== undefined) vault.approveHost(created.id, approved);
         approvals.answered(id);
+        const item = vault.botSecret(created.id);
+        if (item === undefined) throw new Error("The saved metadata couldn't be read");
         return { ok: true, data: { item } };
       } finally {
         if (!delivered) vault.removeBotSecret(created.id);
@@ -1657,7 +1665,25 @@ export class MipiAgent extends DurableObject<Env> {
           return {
             secretName: (id) => composition.vault?.secretName(id),
             secretAccount: (id) => composition.vault?.secretAccount(id),
+            secretAccess: (id) => composition.vault?.secretAccess(id),
+            secretHeader: (id) => composition.vault?.secretHeader(id),
+            secretHostApproved: (id, host) =>
+              composition.vault?.secretHostApproved(id, host) === true,
+            secretHostless: (id) => composition.vault?.secretHostless(id) === true,
             ...(botId === undefined ? {} : { botId }),
+            // What the turn is, so a secret card can warn (MIPI-116).
+            turn: await harness.commit(async (tx) => {
+              const facts = await turnFacts(
+                tx,
+                composition.connectors.origins,
+                composition.extensions.untrustedTools,
+                conversationId,
+              );
+              return {
+                untrustedRun: facts.untrustedRun,
+                notFromOwner: facts.nonOwnerInput || facts.automated,
+              };
+            }, BACKGROUND_CONTEXT),
           };
         },
         diag: this.#diag,

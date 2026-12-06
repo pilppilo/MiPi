@@ -24,7 +24,12 @@ export type MetaKey =
   | "maintenance_started_at"
   | "restoring"
   /** The vault providers the owner turned on in Settings (MIPI-114): a JSON array of provider ids. */
-  | "vault_stores_enabled";
+  | "vault_stores_enabled"
+  /**
+   * "1" once the lane's providers in use were turned on (MIPI-116), so it runs once; until then, a JSON array of the
+   * ids still waiting for a start where they are installed.
+   */
+  | "vault_stores_seeded";
 
 export type Meta = Partial<Record<MetaKey, string>>;
 

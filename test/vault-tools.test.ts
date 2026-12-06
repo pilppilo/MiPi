@@ -162,7 +162,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
       ),
     ).toEqual({ kind: "resolved" });
   };
-  return { bot, clock, composition, decide, faux, harness, pending, save, sent, turn, vault };
+  return { bot, clock, composition, decide, faux, harness, pending, save, sent, sql, turn, vault };
 }
 
 type Agent = Awaited<ReturnType<typeof openAgent>>;
@@ -513,9 +513,15 @@ describe("vault tools", () => {
 describe("several accounts for one site (MIPI-111)", () => {
   const PASSWORD = "reddit-password-1";
   /** A site login for `username` on the test host, granted to `botId`. */
-  const login = (vault: Vault, botId: ConversationId, username: string, botAccess = "auto") =>
+  const login = (
+    vault: Vault,
+    botId: ConversationId,
+    username: string,
+    botAccess = "auto",
+    name = "Reddit",
+  ) =>
     vault.saveBotSecret({
-      name: "Reddit",
+      name,
       category: "site-login",
       value: PASSWORD,
       policy: {
@@ -533,12 +539,16 @@ describe("several accounts for one site (MIPI-111)", () => {
       },
     });
 
-  it("lists each site login's username, never its password or form settings", () =>
+  it("lists each site login by its name, never its username, password or form settings (MIPI-116)", () =>
     withAgent("accounts-list", async ({ bot, save, turn, vault }) => {
       const reader = await bot("Reader");
       const token = await save(reader);
-      const alice = await login(vault, reader, "alice");
-      const bob = await login(vault, reader, "bob@example.com");
+      const alice = await login(vault, reader, "alice", "auto", "Reddit (personal)");
+      // Two logins for one site can't share a name: it's what tells them apart.
+      expect(
+        await login(vault, reader, "bob@example.com", "auto", " reddit (PERSONAL) "),
+      ).toMatchObject({ ok: false, reason: expect.stringMatching(/already named/) });
+      const bob = await login(vault, reader, "bob@example.com", "auto", "Reddit (work)");
       if (!alice.ok || !bob.ok) throw new Error("not saved");
       const done = await turn(reader, "web", [call("vault_list")]);
       const [listed] = await done();
@@ -548,25 +558,30 @@ describe("several accounts for one site (MIPI-111)", () => {
       expect(entries).toEqual(
         expect.arrayContaining([
           { id: token, name: "Example token", category: "token", hosts: [host] },
-          {
-            id: alice.id,
-            name: "Reddit",
-            category: "site-login",
-            hosts: [host],
-            username: "alice",
-          },
-          {
-            id: bob.id,
-            name: "Reddit",
-            category: "site-login",
-            hosts: [host],
-            username: "bob@example.com",
-          },
+          { id: alice.id, name: "Reddit (personal)", category: "site-login", hosts: [host] },
+          { id: bob.id, name: "Reddit (work)", category: "site-login", hosts: [host] },
         ]),
       );
-      for (const hidden of [PASSWORD, secret, "passwordField", "/login", "mipi"]) {
+      for (const hidden of [PASSWORD, secret, "passwordField", "/login", "mipi", "alice", "bob@"]) {
         expect(listed!.text).not.toContain(hidden);
       }
+    }));
+
+  it("marks a login that shares its name with another for the same site (MIPI-116 review)", () =>
+    withAgent("accounts-duplicate", async ({ bot, sql, turn, vault }) => {
+      const reader = await bot("Reader");
+      const alice = await login(vault, reader, "alice", "auto", "Reddit");
+      const bob = await login(vault, reader, "bob@example.com", "auto", "Reddit (work)");
+      if (!alice.ok || !bob.ok) throw new Error("not saved");
+      // Saved before MIPI-116, when bots told them apart by username.
+      sql.exec("UPDATE app_vault_items SET name = 'Reddit' WHERE id = ?", bob.id);
+      const done = await turn(reader, "web", [call("vault_list")]);
+      const [listed] = await done();
+      const entries = JSON.parse(listed!.text) as { id: string; note?: string }[];
+      for (const id of [alice.id, bob.id]) {
+        expect(entries.find((entry) => entry.id === id)?.note).toContain("same name");
+      }
+      expect(listed!.text).not.toContain("bob@");
     }));
 
   it("names the account on a site login's approval card", () =>
@@ -617,6 +632,61 @@ describe("several accounts for one site (MIPI-111)", () => {
         `Use secret for GET ${host}/projects/list`,
       );
     }
+  });
+
+  it("says on the card which header a secret goes in, and what approving a first-use read allows (MIPI-116)", () => {
+    const context = {
+      secretName: (id: string) => (id === "login" ? "Reddit" : "Token"),
+      secretAccess: () => "first-use",
+      secretHeader: (id: string) => (id === "login" ? undefined : "Authorization"),
+    };
+    const describe = secretGetTool.approval?.describe;
+    if (describe === undefined) throw new Error("secret_get has no approval");
+    const token = describe({ secretId: "token", url, method: "GET" }, context).reason;
+    expect(token).toContain("It is sent in the Authorization header.");
+    expect(token).toContain(`lets Token read from ${host} later without asking`);
+    // Already approved: asked again only for this turn, so the card promises nothing more.
+    const again = describe(
+      { secretId: "token", url, method: "GET" },
+      { ...context, secretHostApproved: () => true },
+    ).reason;
+    expect(again).not.toContain("later without asking");
+    expect(describe({ secretId: "login", url, method: "GET" }, context).reason).not.toContain(
+      "header",
+    );
+  });
+
+  it("flags a host a hostless secret was never approved for (MIPI-116)", () => {
+    const describe = secretGetTool.approval?.describe;
+    if (describe === undefined) throw new Error("secret_get has no approval");
+    const lookalike = "https://api.github.com.evil.example/user";
+    const context = {
+      secretName: () => "GitHub",
+      secretAccess: () => "first-use",
+      secretHostless: () => true,
+    };
+    const flagged = describe({ secretId: "gh", url: lookalike, method: "GET" }, context).reason;
+    expect(flagged.startsWith("New site for GitHub: api.github.com.evil.example.")).toBe(true);
+    // "Ask every time" keeps no approved sites, so no host can be called new; the card still says to check it.
+    const every = describe(
+      { secretId: "gh", url: lookalike, method: "GET" },
+      { ...context, secretAccess: () => "approve" },
+    ).reason;
+    expect(every).not.toContain("New site");
+    expect(every).toContain("check the address (api.github.com.evil.example)");
+    // An approved host, or a secret that lists its hosts, reads as before.
+    expect(
+      describe(
+        { secretId: "gh", url: lookalike, method: "GET" },
+        { ...context, secretHostApproved: () => true },
+      ).reason,
+    ).not.toContain("New site");
+    expect(
+      describe(
+        { secretId: "gh", url: lookalike, method: "GET" },
+        { ...context, secretHostless: () => false },
+      ).reason,
+    ).not.toContain("New site");
   });
 
   it("tells the model to ask which account before using one", () => {

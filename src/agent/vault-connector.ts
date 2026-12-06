@@ -6,7 +6,13 @@
  *
  * Core code: it names no door, extension or provider.
  */
-import type { PassphraseKdf, VaultChoice, VaultLock, VaultSetupField } from "../lib/vault.ts";
+import type {
+  BotAccess,
+  PassphraseKdf,
+  VaultChoice,
+  VaultLock,
+  VaultSetupField,
+} from "../lib/vault.ts";
 export type { VaultLock } from "../lib/vault.ts";
 import type { Extension, RegistrySnapshot } from "./pi/durable.ts";
 import type { ReadEnv } from "./pi/models.ts";
@@ -199,6 +205,14 @@ export interface AgentVault {
   secretName(id: string): string | undefined;
   /** A site login's username, display metadata like the name (MIPI-111); undefined for a header secret. */
   secretAccount(id: string): string | undefined;
+  /** A secret's access mode, so an approval card can say what approving allows later (MIPI-116). */
+  secretAccess(id: string): BotAccess | undefined;
+  /** The header a secret's value is sent in, for the approval card (MIPI-116); undefined for a login. */
+  secretHeader(id: string): string | undefined;
+  /** Whether `host` is already approved for a first-use secret (MIPI-116). */
+  secretHostApproved(id: string, host: string): boolean;
+  /** Whether a secret lists no hosts, so any public host may get it once approved (MIPI-116). */
+  secretHostless(id: string): boolean;
   providerKey(provider: string): Promise<string | undefined>;
 }
 
