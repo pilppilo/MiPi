@@ -12,7 +12,9 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first in a turn t
 
 - `schedule` asks after untrusted content, showing the instruction and its timing. A recurring successor (`sourceScheduleId`) copies its stored instruction and doesn't ask.
 - `message_bot` asks after untrusted content, showing the bot and the text. A replay of a message already sent doesn't ask again.
-- `forget` asks after untrusted content, showing the lesson's id, and is refused in a relay or bot turn, as `remember` is.
+- `forget` asks after untrusted content, showing the lesson's text, and is refused in a relay or bot turn, as `remember` is.
+- A call's own text on an approval card is cut to 240 characters, and every approval summary to 600, so a long instruction can't flood the card or the Telegram notice. The full arguments stay under Arguments.
+- `schedule` in a reminder's own run is refused before it asks, since approving it would only fail.
 - Clean owner turns are unchanged. Relay and bot turns still reach `schedule` and `message_bot` as before; carrying a bot's untrusted reads across a hop is part of MIPI-119.
 
 **Pi Durable**
@@ -21,4 +23,4 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first in a turn t
 
 **Migration**
 
-- None: no stored data changes. Rolling back works.
+- One new optional per-task document, `app.approval-summary`, holding a card's summary while a call waits. An older build ignores it. Rolling back works.

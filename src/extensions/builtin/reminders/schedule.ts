@@ -16,7 +16,11 @@ import {
 } from "./schedule-task.ts";
 import { MAX_PROMPT_CHARACTERS } from "../../../protocol.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
-import { UNTRUSTED_GATE_REASON, untrustedGate } from "../../../agent/untrusted-gate.ts";
+import {
+  clipForCard,
+  UNTRUSTED_GATE_REASON,
+  untrustedGate,
+} from "../../../agent/untrusted-gate.ts";
 import { DEFAULT_TIME_ZONE } from "../../../agent/stamp.ts";
 import {
   describeMoment,
@@ -34,10 +38,13 @@ import {
 
 export const SCHEDULE_TOOL_NAME = "schedule";
 
+const REMINDER_ONLY =
+  "schedule can't run while carrying out a reminder: a repeating reminder already schedules itself";
+
 /** When a schedule call says it runs, as the approval card shows it. */
 function scheduleTiming(args: Readonly<Record<string, unknown>>): string {
-  if (typeof args["when"] === "string") return `(${args["when"]})`;
-  if (typeof args["at"] === "string") return `(at ${args["at"]})`;
+  if (typeof args["when"] === "string") return `(${clipForCard(args["when"])})`;
+  if (typeof args["at"] === "string") return `(at ${clipForCard(args["at"])})`;
   if (typeof args["delaySeconds"] === "number") return `(in ${args["delaySeconds"]} seconds)`;
   return "";
 }
@@ -225,7 +232,7 @@ export const scheduleTool: ToolRegistration = {
     kind: "self",
     describe: (args) => ({
       summary:
-        `Schedule: ${JSON.stringify(String(args["instruction"] ?? ""))} ${scheduleTiming(args)}`.trimEnd(),
+        `Schedule: ${JSON.stringify(clipForCard(String(args["instruction"] ?? "")))} ${scheduleTiming(args)}`.trimEnd(),
       reason: UNTRUSTED_GATE_REASON,
     }),
   },
@@ -235,13 +242,6 @@ export const scheduleTool: ToolRegistration = {
     if (intent?.reminder !== undefined)
       return reminderResult(intent.reminder, api.now(), connectors);
     if (intent?.scheduled !== undefined) return scheduleResult(intent.scheduled, api.now());
-    // MIPI-120: a turn that read outside content asks the owner before scheduling, so a
-    // page can't make itself run again later. A recurring successor copies its stored source instruction, which the
-    // model can't change, so it needs no new answer.
-    if (args.sourceScheduleId === undefined) {
-      const gate = await untrustedGate(api, context, { external: "allow" });
-      if (gate.kind === "return") return gate.value;
-    }
 
     // Deadlines are stored on the Harness clock, which the sleeping delivery task wakes on.
     const now = api.now();
@@ -301,6 +301,17 @@ export const scheduleTool: ToolRegistration = {
           "schedule may run during a scheduled delivery only to create its recurring successor",
         );
       }
+      // Refused before asking: approving a reminder's own schedule would only fail after the owner said yes.
+      const reminderOnly = await api.commit(
+        async (tx) => (await runInputs(tx, connectors, api.conversationId)).reminderOnly,
+        context,
+      );
+      if (reminderOnly) throw new Error(REMINDER_ONLY);
+      // MIPI-120: a turn that read outside content asks the owner before scheduling, so a page can't make itself run
+      // again later. Asked once the call is known to be valid. A recurring successor (above) copies its stored source
+      // instruction, which the model can't change, so it needs no new answer.
+      const gate = await untrustedGate(api, context, { external: "allow" });
+      if (gate.kind === "return") return gate.value;
       const reminder = await api.commit(async (tx) => {
         const intent = await tx.doc(ScheduleIntent, api.taskId);
         if (intent.reminder !== undefined) return intent.reminder;
@@ -308,9 +319,7 @@ export const scheduleTool: ToolRegistration = {
         // reminders could multiply. A turn that also answers someone's message may.
         const run = await runInputs(tx, connectors, api.conversationId);
         if (run.reminderOnly) {
-          throw new Error(
-            "schedule can't run while carrying out a reminder: a repeating reminder already schedules itself",
-          );
+          throw new Error(REMINDER_ONLY);
         }
         const { destination } = run;
         const requested: ReminderInput = {

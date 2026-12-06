@@ -26,7 +26,7 @@ import { type Context } from "./pi/context.ts";
 import { obj, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
 import { runTouched, untrustedToolNames } from "./untrusted.ts";
-import { UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
+import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
@@ -242,7 +242,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       approval: {
         kind: "self",
         describe: (args) => ({
-          summary: `Message ${String(args["name"] ?? "")}: ${JSON.stringify(String(args["text"] ?? ""))}`,
+          summary: `Message ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? "")))}`,
           reason: UNTRUSTED_GATE_REASON,
         }),
       },

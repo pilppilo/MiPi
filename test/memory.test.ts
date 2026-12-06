@@ -403,7 +403,8 @@ describe("forget after a page (MIPI-120)", () => {
       const chat = await conversation(agent.harness, [fakeWebFetch, rememberTool, forgetTool]);
       const submission = await sendOnly(agent.harness, chat.id, "read example.com", "web:1");
       const asked = await answerApproval(agent.harness, "deny");
-      expect(asked).toMatchObject({ tool: "forget", summary: "Forget memory m1" });
+      // The card names the lesson by its text.
+      expect(asked).toMatchObject({ tool: "forget", summary: 'Forget memory m1: "Likes tea."' });
       expect((await submission.wait(ctx)).status).toBe("done");
       expect((await memory(agent.harness)).lessons.map(({ id }) => id)).toEqual(["m1"]);
       expect(await toolResults(agent.harness, chat.id)).toContain("Denied by the owner.");
@@ -411,6 +412,32 @@ describe("forget after a page (MIPI-120)", () => {
       // The owner's own turn, no page read: forgotten at once.
       await ask(agent.harness, chat.id, "forget that I like tea", "web:2");
       expect((await memory(agent.harness)).lessons).toEqual([]);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("forgets the lesson the owner approved after a page", async () => {
+    const agent = await openAgent([
+      fauxAssistantMessage(
+        [
+          fauxToolCall(WEB_FETCH_TOOL_NAME, { url: "https://example.com" }),
+          fauxToolCall("forget", { id: "m1" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      say("Forgot."),
+    ]);
+    try {
+      await agent.harness.commit(async (tx) => {
+        addLesson(await tx.doc(MemoryDoc), "Likes tea.", from, 1);
+      }, ctx);
+      const chat = await conversation(agent.harness, [fakeWebFetch, rememberTool, forgetTool]);
+      const submission = await sendOnly(agent.harness, chat.id, "read example.com", "web:1");
+      await answerApproval(agent.harness, "approve");
+      expect((await submission.wait(ctx)).status).toBe("done");
+      expect((await memory(agent.harness)).lessons).toEqual([]);
+      expect(await toolResults(agent.harness, chat.id)).toContain("Forgot m1: Likes tea.");
     } finally {
       await agent.close();
     }

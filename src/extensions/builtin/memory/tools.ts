@@ -14,7 +14,11 @@ import { str, obj } from "../../../agent/pi/schema.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
 import { runTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
 import { awaitApproval } from "../../../agent/approvals.ts";
-import { UNTRUSTED_GATE_REASON, untrustedGate } from "../../../agent/untrusted-gate.ts";
+import {
+  clipForCard,
+  UNTRUSTED_GATE_REASON,
+  untrustedGate,
+} from "../../../agent/untrusted-gate.ts";
 import {
   addLesson,
   FORGET_TOOL_NAME,
@@ -129,7 +133,7 @@ export const forgetTool: ToolRegistration = {
   approval: {
     kind: "self",
     describe: (args) => ({
-      summary: `Forget memory ${String(args["id"] ?? "")}`,
+      summary: `Forget memory ${clipForCard(String(args["id"] ?? ""))}`,
       reason: UNTRUSTED_GATE_REASON,
     }),
     ttlMs: REMEMBER_APPROVAL_TTL_MS,
@@ -141,6 +145,13 @@ export const forgetTool: ToolRegistration = {
       refusal:
         "Memory cannot be changed in a turn that includes a relay or bot message. Ask the owner to send a new message directly.",
       ttlMs: REMEMBER_APPROVAL_TTL_MS,
+      // The card names the lesson by its text, not only its id, so the owner sees what would go.
+      summary: async (tx) => {
+        const lesson = (await tx.doc(MemoryDoc)).lessons.find((saved) => saved.id === id.trim());
+        return lesson === undefined
+          ? undefined
+          : `Forget memory ${lesson.id}: "${clipForCard(lesson.text)}"`;
+      },
     });
     if (gate.kind === "return") return gate.value;
     const removed = await api.commit(

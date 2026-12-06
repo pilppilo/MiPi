@@ -18,7 +18,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { AnswerSettlement } from "../src/agent/answers.ts";
-import { approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
+import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
+import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
 import {
@@ -255,7 +256,7 @@ describe("main bot tools", () => {
   it.each(["deny", "approve"] as const)(
     "asks before message_bot and schedule in a turn that read a page (MIPI-120, %s)",
     async (decision) => {
-      const { harness, main, profiles } = await open(({ messages }) => {
+      const { harness, main, profiles, extensions } = await open(({ messages }) => {
         if (messages.at(-1)?.role === "toolResult") return say("Done.");
         return fauxAssistantMessage(
           [
@@ -291,6 +292,13 @@ describe("main bot tools", () => {
           if (refs.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
         }
         expect(refs).toHaveLength(2);
+        const asked = await Promise.all(
+          refs.map((ref) => describeApproval(harness, ref, extensions.tools, ctx)),
+        );
+        expect(asked.map((ask) => ask?.summary).sort()).toEqual([
+          'Message PiDu: "Read the notes."',
+          'Schedule: "Check the page again" (in 600 seconds)',
+        ]);
         expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(0);
         expect(
           JSON.stringify((await main.entries({ order: "descending" }, 20, undefined, ctx)).items),
@@ -324,6 +332,46 @@ describe("main bot tools", () => {
       }
     },
   );
+
+  it("refuses schedule in a reminder's own run before asking (MIPI-120)", async () => {
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("schedule", { instruction: "Check again", delaySeconds: 600 }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      await send(main, "sched:test:1", "Check the page");
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      const entries = await main.entries({ order: "descending" }, 20, undefined, ctx);
+      expect(JSON.stringify(entries.items)).toContain("can't run while carrying out a reminder");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("words the schedule card with its timing and cuts long text (MIPI-120)", () => {
+    const describe = (args: Record<string, unknown>) =>
+      scheduleTool.approval!.describe(args).summary;
+    expect(describe({ instruction: "Water the plants", when: "every day at 9" })).toBe(
+      'Schedule: "Water the plants" (every day at 9)',
+    );
+    expect(describe({ instruction: "Call", at: "2026-12-07T09:00:00+01:00" })).toBe(
+      'Schedule: "Call" (at 2026-12-07T09:00:00+01:00)',
+    );
+    expect(describe({ instruction: "Call", delaySeconds: 60 })).toBe(
+      'Schedule: "Call" (in 60 seconds)',
+    );
+    const long = describe({ instruction: "x".repeat(100_000), delaySeconds: 60 });
+    expect(long.length).toBeLessThan(300);
+    expect(long).toContain("…");
+  });
 
   it("rejects door binding when an owner and scheduled input share a turn", async () => {
     const entered = Promise.withResolvers<void>();

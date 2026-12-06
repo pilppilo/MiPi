@@ -11,9 +11,16 @@
  *
  * Core code: it names no tool, door or extension.
  */
-import { awaitApproval, DEFAULT_APPROVAL_TTL_MS } from "./approvals.ts";
+import { ApprovalSummaryDoc, awaitApproval, DEFAULT_APPROVAL_TTL_MS } from "./approvals.ts";
+
+export { clipForCard } from "./approvals.ts";
 import { connectorsOf } from "./connectors.ts";
-import type { ToolExecutionApi, ToolExecutionResult, ToolPark } from "./pi/durable.ts";
+import {
+  type ToolExecutionApi,
+  type ToolExecutionResult,
+  type ToolPark,
+  type Tx,
+} from "./pi/durable.ts";
 import { runTouched, untrustedToolNames } from "./untrusted.ts";
 
 /** Go ahead, or return `value` from `execute()` (the park that asks, the refusal, or the owner's denial). */
@@ -30,6 +37,11 @@ export type UntrustedGateOptions = {
   readonly external: "allow" | "refuse";
   /** The refusal shown for an external turn under `refuse`. */
   readonly refusal?: string;
+  /**
+   * What the card should say when only the tool's own state knows it (`forget`: the lesson's text, not just its id),
+   * read in the same commit as the check. Kept for the task and shown in place of `describe`'s summary.
+   */
+  readonly summary?: (tx: Tx) => Promise<string | undefined>;
   readonly ttlMs?: number;
 };
 
@@ -61,9 +73,11 @@ export async function untrustedGate(
     const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
     if (options.external === "refuse" && inputs.some(({ authority }) => authority === "external"))
       return "refuse";
-    return (await runTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
-      ? "ask"
-      : "clean";
+    if (!(await runTouched(tx, api.conversationId, untrustedToolNames(api.registry))))
+      return "clean";
+    const summary = await options.summary?.(tx);
+    if (summary !== undefined) (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary = summary;
+    return "ask";
   }, context);
   switch (check) {
     case "clean":
