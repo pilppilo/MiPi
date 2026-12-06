@@ -39,6 +39,7 @@ export function LoginRequestCard({
   readonly where?: string;
   readonly onDecide: (decision: "deny", note: string) => Promise<DecisionResult>;
 }) {
+  const writes = request.methods.filter((method) => method !== "GET" && method !== "HEAD");
   const heading = useId();
   const [save, setSave] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -187,8 +188,10 @@ export function LoginRequestCard({
             </>
           ) : null}
           <p className="vault-muted">
+            {`It asks to use the login for ${request.methods.join(", ")}`}
+            {writes.length === 0 ? "." : `; ${writes.join(", ")} always asks you first.`}{" "}
             {save
-              ? `MiPi adds a new login to the Vault for ${botName} and never replaces one.`
+              ? `MiPi adds a new login to the Vault for ${botName} with these methods and never replaces one.`
               : `Not saved: MiPi keeps it encrypted for this task only, at most ${minutes} minutes.`}{" "}
             Signing in here approves the bot&apos;s first read on this site. Each later read and
             every change asks you first.

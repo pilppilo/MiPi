@@ -193,6 +193,8 @@ describe("Workbench", () => {
     expect(html).toMatch(/<input type="checkbox" name="save"\/>Save to vault/);
     expect(html).toContain("for this task only, at most 20 minutes");
     expect(html).toContain("Each later read and every change asks you first.");
+    // The methods a saved login keeps are on the card, writes named as asking every time.
+    expect(html).toContain("It asks to use the login for GET, POST; POST always asks you first.");
     expect(html).toContain("Read my forum inbox");
     expect(html).toContain("Planner");
     expect(html).toContain(">Sign in</button>");
