@@ -477,6 +477,81 @@ describe("main bot tools", () => {
     }
   });
 
+  it("reads a denial first when the schedule's time passed while the card waited (MIPI-120)", async () => {
+    const at = new Date(Date.now() + 1_500).toISOString().replace("Z", "+00:00");
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("schedule", { instruction: "Check the page", at }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      const submission = await main.submit(
+        { type: "input", requestId: "web:late", content: "Read it and check again soon." },
+        ctx,
+      );
+      let graph;
+      let refs: ReturnType<typeof approvalsIn> = [];
+      for (let attempt = 0; attempt < 400 && refs.length === 0; attempt++) {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        graph = observation.value;
+        refs = approvalsIn(graph);
+        if (refs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(refs).toHaveLength(1);
+      // The time passes before the owner answers.
+      await new Promise((resolve) => setTimeout(resolve, 1_700));
+      await resolveApproval(
+        harness,
+        graph!,
+        refs[0]!.id,
+        { decision: "deny", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await submission.wait(ctx)).status).toBe("done");
+      const results = JSON.stringify(
+        (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+      );
+      expect(results).toContain("Denied by the owner.");
+      expect(results).not.toContain("in the future");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("refuses message_bot to a missing bot or itself before asking (MIPI-120)", async () => {
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("message_bot", { name: "Nobody", text: "Hi." }),
+          fauxToolCall("message_bot", { name: "MiPi", text: "Hi." }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      await send(main, "web:missing", "Read it and pass it on.");
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      const results = JSON.stringify(
+        (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+      );
+      expect(results).toContain("There is no live bot named Nobody.");
+      expect(results).toContain("MiPi cannot message itself.");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("words the schedule card with its timing and cuts long text (MIPI-120)", () => {
     const describe = (args: Record<string, unknown>) =>
       scheduleTool.approval!.describe(args).summary;

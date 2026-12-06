@@ -253,18 +253,25 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
         );
-        // A replay of a message already sent goes on to its receipt without asking again.
+        // The bot to send to, refused when there is none or it is this one.
+        const resolveTarget = async () => {
+          const found = await api.commit(async (tx) => {
+            await mainName(tx, api.conversationId);
+            const receipt = await tx.doc(BotToolReceipt, api.taskId);
+            return receipt.id ?? (await findLiveBot(tx, name))?.id;
+          }, context);
+          if (found === undefined) throw new Error(`There is no live bot named ${name}.`);
+          if (found === api.conversationId) throw new Error("MiPi cannot message itself.");
+          return found;
+        };
+        // A replay of a message already sent goes on to its receipt without asking again. A fresh call is checked
+        // before it asks, so the owner never approves one that can only fail; a wake reads the answer first.
         if (!sent) {
+          if (api.wake === undefined) await resolveTarget();
           const gate = await untrustedGate(api, context, { external: "allow" });
           if (gate.kind === "return") return gate.value;
         }
-        const target = await api.commit(async (tx) => {
-          await mainName(tx, api.conversationId);
-          const receipt = await tx.doc(BotToolReceipt, api.taskId);
-          return receipt.id ?? (await findLiveBot(tx, name))?.id;
-        }, context);
-        if (target === undefined) throw new Error(`There is no live bot named ${name}.`);
-        if (target === api.conversationId) throw new Error("MiPi cannot message itself.");
+        const target = await resolveTarget();
         const to = await api.conversation(target as ConversationId, context);
         if (to === undefined) throw new Error(`The bot ${name} is missing.`);
         const { origins, diag } = connectorsOf(api.registry);

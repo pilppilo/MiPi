@@ -443,6 +443,29 @@ describe("forget after a page (MIPI-120)", () => {
     }
   });
 
+  it("says a missing lesson is missing without asking", async () => {
+    const agent = await openAgent([
+      fauxAssistantMessage(
+        [
+          fauxToolCall(WEB_FETCH_TOOL_NAME, { url: "https://example.com" }),
+          fauxToolCall("forget", { id: "m999" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      say("Nothing to forget."),
+    ]);
+    try {
+      const chat = await conversation(agent.harness, [fakeWebFetch, rememberTool, forgetTool]);
+      const submission = await sendOnly(agent.harness, chat.id, "read example.com", "web:1");
+      expect((await submission.wait(ctx)).status).toBe("done");
+      expect(await toolResults(agent.harness, chat.id)).toContain(
+        "There is no lesson m999; nothing changed.",
+      );
+    } finally {
+      await agent.close();
+    }
+  });
+
   it("refuses to forget in a relay run", async () => {
     const agent = await openAgent([called("forget", { id: "m1" }), say("Ask the owner.")]);
     try {

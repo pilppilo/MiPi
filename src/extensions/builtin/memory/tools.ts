@@ -140,6 +140,12 @@ export const forgetTool: ToolRegistration = {
   },
   execute: async (args, api, context) => {
     const { id } = args as { id: string };
+    const missing = () => text(`There is no lesson ${id.trim()}; nothing changed.`);
+    // A lesson that isn't there needs no card: say so before asking. A wake reads the owner's answer first.
+    if (api.wake === undefined) {
+      const memory = await api.snapshot(MemoryDoc, context);
+      if (memory?.lessons.some((lesson) => lesson.id === id.trim()) !== true) return missing();
+    }
     const gate = await untrustedGate(api, context, {
       external: "refuse",
       refusal:
@@ -158,7 +164,7 @@ export const forgetTool: ToolRegistration = {
       async (tx) => forgetLesson(await tx.doc(MemoryDoc), id),
       context,
     );
-    if (removed === undefined) return text(`There is no lesson ${id.trim()}; nothing changed.`);
+    if (removed === undefined) return missing();
     return text(`Forgot ${removed.id}: ${removed.text}`);
   },
 };

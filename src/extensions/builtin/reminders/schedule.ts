@@ -291,27 +291,34 @@ export const scheduleTool: ToolRegistration = {
       }, context);
     } else {
       const zone = (await api.snapshot(AgentSettings, context))?.timeZone ?? DEFAULT_TIME_ZONE;
-      const timing = resolveWhen(args, now, zone);
-      const deliveries = await api.snapshot(ScheduleDeliveries, context);
-      if (
-        deliveries?.active.some(({ conversationId }) => conversationId === api.conversationId) ===
-        true
-      ) {
-        throw new Error(
-          "schedule may run during a scheduled delivery only to create its recurring successor",
+      // What makes the call invalid, checked before asking (approving a call that can only fail helps no one) and
+      // again once the owner said yes. The owner's answer is read first on a wake: a time that passed while the card
+      // waited must not turn a denial or a timeout into a validation error.
+      const validate = async () => {
+        const timing = resolveWhen(args, now, zone);
+        const deliveries = await api.snapshot(ScheduleDeliveries, context);
+        if (
+          deliveries?.active.some(({ conversationId }) => conversationId === api.conversationId) ===
+          true
+        ) {
+          throw new Error(
+            "schedule may run during a scheduled delivery only to create its recurring successor",
+          );
+        }
+        const reminderOnly = await api.commit(
+          async (tx) => (await runInputs(tx, connectors, api.conversationId)).reminderOnly,
+          context,
         );
-      }
-      // Refused before asking: approving a reminder's own schedule would only fail after the owner said yes.
-      const reminderOnly = await api.commit(
-        async (tx) => (await runInputs(tx, connectors, api.conversationId)).reminderOnly,
-        context,
-      );
-      if (reminderOnly) throw new Error(REMINDER_ONLY);
+        if (reminderOnly) throw new Error(REMINDER_ONLY);
+        return timing;
+      };
+      if (api.wake === undefined) await validate();
       // MIPI-120: a turn that read outside content asks the owner before scheduling, so a page can't make itself run
-      // again later. Asked once the call is known to be valid. A recurring successor (above) copies its stored source
-      // instruction, which the model can't change, so it needs no new answer.
+      // again later. A recurring successor (above) copies its stored source instruction, which the model can't change,
+      // so it needs no new answer.
       const gate = await untrustedGate(api, context, { external: "allow" });
       if (gate.kind === "return") return gate.value;
+      const timing = await validate();
       const reminder = await api.commit(async (tx) => {
         const intent = await tx.doc(ScheduleIntent, api.taskId);
         if (intent.reminder !== undefined) return intent.reminder;
