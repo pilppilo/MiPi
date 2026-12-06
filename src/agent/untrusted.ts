@@ -132,28 +132,34 @@ export async function contextTouched(
   if (tools.size === 0) return false;
   const mark = await tx.doc(UntrustedMark, conversationId);
   const key = [...tools].sort().join("\0");
-  if (mark.tools !== key) {
-    mark.tools = key;
-    delete mark.scannedTo;
-    delete mark.taintedAt;
-  }
+  const fresh = mark.tools !== key;
+  let scannedTo = fresh ? undefined : mark.scannedTo;
+  let taintedAt = fresh ? undefined : mark.taintedAt;
+  // One query for every page: a cursor continues the scan it came from (MIPI-120 review).
+  const query =
+    scannedTo === undefined
+      ? { conversationId, order: "ascending" as const }
+      : { conversationId, minEntryId: (scannedTo + 1) as EntryId, order: "ascending" as const };
   let cursor: Cursor | undefined;
   do {
-    const page = await tx.scanEntries(
-      mark.scannedTo === undefined
-        ? { conversationId, order: "ascending" }
-        : { conversationId, minEntryId: (mark.scannedTo + 1) as EntryId, order: "ascending" },
-      PAGE,
-      cursor,
-    );
+    const page = await tx.scanEntries(query, PAGE, cursor);
     for (const entry of page.items) {
       const id = Number(entry.id);
       // A plain reset starts a fresh context; a handoff carries text the model wrote, so it keeps the mark.
-      if (ResetEntry.is(entry) && entry.model === undefined) delete mark.taintedAt;
-      if (entryTouches(entry, tools)) mark.taintedAt = id;
-      mark.scannedTo = id;
+      if (ResetEntry.is(entry) && entry.model === undefined) taintedAt = undefined;
+      if (entryTouches(entry, tools)) taintedAt = id;
+      scannedTo = id;
     }
     cursor = page.next;
   } while (cursor !== undefined);
-  return mark.taintedAt !== undefined;
+  // Written only when it moved, so gated calls in one answer that find nothing new don't all write the same doc
+  // (MIPI-120 review).
+  if (fresh || scannedTo !== mark.scannedTo || taintedAt !== mark.taintedAt) {
+    mark.tools = key;
+    if (scannedTo === undefined) delete mark.scannedTo;
+    else mark.scannedTo = scannedTo;
+    if (taintedAt === undefined) delete mark.taintedAt;
+    else mark.taintedAt = taintedAt;
+  }
+  return taintedAt !== undefined;
 }

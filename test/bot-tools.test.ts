@@ -54,6 +54,7 @@ import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
+import { ScheduledReminder } from "../src/extensions/builtin/reminders/reminder-task.ts";
 
 const tool = (name: string, args: Record<string, string> = {}) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -251,7 +252,8 @@ describe("main bot tools", () => {
               ...tool,
               execute: async (args, api, context) => {
                 const outcome = await tool.execute(args, api, context);
-                const parked = "kind" in outcome && outcome.kind === "sleep";
+                // Only a park has a `kind` (a result types it as never), so no `in` check is needed.
+                const parked = outcome.kind === "sleep";
                 outcomes.push(parked ? "park" : "sent");
                 if (!parked && outcomes.filter((kind) => kind === "sent").length === 1) {
                   admitted.resolve();
@@ -455,6 +457,58 @@ describe("main bot tools", () => {
     },
   );
 
+  it("keeps the time the card showed when the owner approves later (MIPI-120 review)", async () => {
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("schedule", { instruction: "Check the page again", delaySeconds: 600 }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      const askedBefore = Date.now();
+      const submission = await main.submit(
+        { type: "input", requestId: "web:later", content: "Read the page and act on it." },
+        ctx,
+      );
+      let refs: ReturnType<typeof approvalsIn> = [];
+      let graph;
+      for (let attempt = 0; attempt < 400 && refs.length === 0; attempt++) {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        graph = observation.value;
+        refs = approvalsIn(graph);
+        if (refs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const askedBy = Date.now();
+      // The owner answers a while later.
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await resolveApproval(
+        harness,
+        graph!,
+        refs[0]!.id,
+        { decision: "approve", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await submission.wait(ctx)).status).toBe("done");
+      const reminders = await harness.commit(
+        async (tx) =>
+          (await tx.scanTasks({ kind: ScheduledReminder.definition.name }, 10, undefined)).items,
+        ctx,
+      );
+      expect(reminders).toHaveLength(1);
+      const first = (reminders[0]!.input as { first: number }).first;
+      expect(first).toBeGreaterThanOrEqual(askedBefore + 600_000);
+      expect(first).toBeLessThanOrEqual(askedBy + 600_000);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("still asks on the owner's next message while a page read earlier is in context, until a reset (MIPI-120)", async () => {
     const userText = (messages: readonly { role: string; content: unknown }[]) => {
       const last = [...messages].reverse().find((message) => message.role === "user");
@@ -542,6 +596,30 @@ describe("main bot tools", () => {
       expect(await touched(main.id)).toBe(false);
       // A fork from before the reset still has the page in its context, so it is tainted.
       expect(await touched(await fork(afterPage))).toBe(true);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("finds a page past the first page of a long scan (MIPI-120 review)", async () => {
+    const { harness, main, extensions } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      const last = JSON.stringify([...messages].reverse().find((m) => m.role === "user")?.content);
+      return last.includes("Summarise")
+        ? tool("web_fetch", { url: "file:///test.txt" })
+        : say("Ok.");
+    });
+    const newest = async () =>
+      Number((await main.entries({ order: "descending" }, 1, undefined, ctx)).items[0]?.id ?? 0);
+    try {
+      // More than one scan page (100 entries) before the page, and nothing scanned yet.
+      for (let index = 0; (await newest()) < 130; index++) {
+        await send(main, `web:hello-${index}`, `hello ${index}`);
+      }
+      await send(main, "web:read", "Summarise the page");
+      expect(
+        await harness.commit((tx) => contextTouched(tx, main.id, extensions.untrustedTools), ctx),
+      ).toBe(true);
     } finally {
       await harness.close(ctx);
     }

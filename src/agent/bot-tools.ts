@@ -231,7 +231,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_bot",
       description:
-        "Send work to a purpose bot. Its answer will arrive later as a follow-up. After a web page was read in this turn, the owner is asked to confirm first.",
+        "Send work to a purpose bot. Its answer will arrive later as a follow-up. While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first.",
       parameters: obj({
         name: nameField,
         text: str({ minLength: 1, maxLength: MAX_PROMPT_CHARACTERS }),

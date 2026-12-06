@@ -53,12 +53,20 @@ const MAX_DELAY_SECONDS = 366 * 24 * 60 * 60;
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
 /** The schedule a tool task created, so a safe replay returns it instead of creating another. */
-const ScheduleIntent = defineDoc<{ scheduled?: ScheduledInstruction; reminder?: ReminderInput }>({
+/** When a schedule runs, resolved once: relative times ("in 600 seconds", "tomorrow at 9") count from the ask. */
+type ScheduleTiming = { readonly first: number; readonly every?: Repeat };
+
+const ScheduleIntent = defineDoc<{
+  scheduled?: ScheduledInstruction;
+  reminder?: ReminderInput;
+  /** The timing the approval card showed (MIPI-120 review), so an approval later keeps the time it was asked for. */
+  timing?: ScheduleTiming;
+}>({
   kind: "app.schedule-intent",
   version: 1,
   scope: "task",
   initial: () => ({}),
-  // Written once per tool task.
+  // Written at most twice per tool task: the timing before it asks, then what it made.
   checkpointWhen: () => false,
 });
 
@@ -192,7 +200,7 @@ const scheduleResult = (scheduled: ScheduledInstruction, now: number) => {
 export const scheduleTool: ToolRegistration = {
   name: SCHEDULE_TOOL_NAME,
   description:
-    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. After a web page was read in this turn, the owner is asked to confirm first. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
+    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
   parameters: obj({
     instruction: str({
       minLength: 1,
@@ -294,8 +302,15 @@ export const scheduleTool: ToolRegistration = {
       // What makes the call invalid, checked before asking (approving a call that can only fail helps no one) and
       // again once the owner said yes. The owner's answer is read first on a wake: a time that passed while the card
       // waited must not turn a denial or a timeout into a validation error.
-      const validate = async () => {
-        const timing = resolveWhen(args, now, zone);
+      const validate = async (asked?: ScheduleTiming): Promise<ScheduleTiming> => {
+        // After an approval, the time the card showed, not one resolved again at the answer (MIPI-120 review): a
+        // relative time would move by however long the card waited. One that passed meanwhile is refused.
+        if (asked !== undefined && asked.first <= now) {
+          throw new Error(
+            "The time this schedule was for passed while it waited for the owner's approval. Ask again with a new time.",
+          );
+        }
+        const timing = asked ?? resolveWhen(args, now, zone);
         const deliveries = await api.snapshot(ScheduleDeliveries, context);
         if (
           deliveries?.active.some(({ conversationId }) => conversationId === api.conversationId) ===
@@ -312,13 +327,22 @@ export const scheduleTool: ToolRegistration = {
         if (reminderOnly) throw new Error(REMINDER_ONLY);
         return timing;
       };
-      if (api.wake === undefined) await validate();
+      if (api.wake === undefined) {
+        const asked = await validate();
+        await api.commit(async (tx) => {
+          (await tx.doc(ScheduleIntent, api.taskId)).timing = asked;
+        }, context);
+      }
       // MIPI-120: a turn that read outside content asks the owner before scheduling, so a page can't make itself run
       // again later. A recurring successor (above) copies its stored source instruction, which the model can't change,
       // so it needs no new answer.
       const gate = await untrustedGate(api, context, { external: "allow", arguments: args });
       if (gate.kind === "return") return gate.value;
-      const timing = await validate();
+      const timing = await validate(
+        api.wake === undefined
+          ? undefined
+          : (await api.snapshot(ScheduleIntent, api.taskId, context))?.timing,
+      );
       const reminder = await api.commit(async (tx) => {
         const intent = await tx.doc(ScheduleIntent, api.taskId);
         if (intent.reminder !== undefined) return intent.reminder;

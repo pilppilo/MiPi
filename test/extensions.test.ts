@@ -79,7 +79,12 @@ describe("resolveExtensions", () => {
     // The search subagent's extension is installed, never selected by default.
     expect(resolved.installed.map(({ name }) => name)).toContain("conversation-search");
     expect(resolved.selection.map(({ name }) => name)).not.toContain("conversation-search");
-    expect([...resolved.untrustedTools]).toEqual(["web_fetch", "secret_get", "secret_request"]);
+    expect([...resolved.untrustedTools]).toEqual([
+      "search_history",
+      "web_fetch",
+      "secret_get",
+      "secret_request",
+    ]);
     expect(resolved.replacements).toEqual([]);
   });
 
@@ -183,7 +188,12 @@ describe("resolveExtensions", () => {
       extension("my-fetch", ["web_fetch"]),
     ]);
     // Pages the replaced built-in fetched are still in the stored entries.
-    expect([...resolved.untrustedTools]).toEqual(["web_fetch", "secret_get", "secret_request"]);
+    expect([...resolved.untrustedTools]).toEqual([
+      "search_history",
+      "web_fetch",
+      "secret_get",
+      "secret_request",
+    ]);
   });
 
   it("refuses a replacement that reuses the replaced extension's task name", () => {
@@ -259,6 +269,7 @@ describe("input origin", () => {
   it("finds untrusted tools from any registry the extensions are installed in", () => {
     const { options } = composeMipi();
     expect([...untrustedToolNames(options.registry.snapshot())]).toEqual([
+      "search_history",
       "web_fetch",
       "secret_get",
       "secret_request",
@@ -267,6 +278,7 @@ describe("input origin", () => {
     const bare = composeMipi({ extensions: [] });
     expect([...untrustedToolNames(bare.options.registry.snapshot())]).toEqual([]);
     expect([...untrustedToolNames(options.registry.snapshot())]).toEqual([
+      "search_history",
       "web_fetch",
       "secret_get",
       "secret_request",

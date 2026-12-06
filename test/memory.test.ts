@@ -514,6 +514,21 @@ describe("forget after a page (MIPI-120)", () => {
       await agent.close();
     }
   });
+
+  it("gives a relay run the same refusal for a lesson that isn't there (MIPI-120 review)", async () => {
+    const agent = await openAgent([called("forget", { id: "m999" }), say("Ask the owner.")]);
+    try {
+      const relay = await conversation(agent.harness);
+      await agent.harness.commit((tx) => setProfile(tx, relay.id, "default", PROFILES), ctx);
+      await ask(agent.harness, relay.id, "Forget m999.", "relay:k2");
+      // Not "There is no lesson m999": a relay turn can't learn which lessons exist.
+      expect(await toolResults(agent.harness, relay.id)).toEqual([
+        expect.stringContaining("includes a relay or bot message"),
+      ]);
+    } finally {
+      await agent.close();
+    }
+  });
 });
 
 describe("the memory section", () => {

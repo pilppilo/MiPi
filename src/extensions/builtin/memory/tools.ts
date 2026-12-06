@@ -40,7 +40,7 @@ export const rememberTool: ToolRegistration = {
   description:
     "Save a short lesson that should hold in every later conversation: a fact about the owner, a preference, or a standing instruction. " +
     `One sentence, at most ${MAX_LESSON} characters; at most ${MAX_LESSONS} lessons are kept. ` +
-    "Save only what the owner said or clearly wants kept. After a web page was read in this turn, the owner is asked to confirm first.",
+    "Save only what the owner said or clearly wants kept. While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first.",
   parameters: obj({
     text: str({ minLength: 1, description: "The lesson, as one self-contained sentence" }),
   }),
@@ -49,7 +49,8 @@ export const rememberTool: ToolRegistration = {
     kind: "self",
     describe: (args) => ({
       summary: `Save memory: "${String(args["text"] ?? "")}"`,
-      reason: "This turn read a web page; confirm before it goes into long-term memory.",
+      reason:
+        "This chat read a web page that is still in its context; confirm before this goes into long-term memory.",
     }),
     ttlMs: REMEMBER_APPROVAL_TTL_MS,
   },
@@ -137,7 +138,7 @@ export const rememberTool: ToolRegistration = {
 export const forgetTool: ToolRegistration = {
   name: FORGET_TOOL_NAME,
   description:
-    "Remove a saved lesson by its id (shown in the memory section, like m3). After a web page was read in this turn, the owner is asked to confirm first.",
+    "Remove a saved lesson by its id (shown in the memory section, like m3). While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first.",
   parameters: obj({
     id: str({ minLength: 1, description: "The lesson's id, like m3" }),
   }),
@@ -154,16 +155,17 @@ export const forgetTool: ToolRegistration = {
   execute: async (args, api, context) => {
     const { id } = args as { id: string };
     const missing = () => text(`There is no lesson ${id.trim()}; nothing changed.`);
-    // A lesson that isn't there needs no card: say so before asking. A wake reads the owner's answer first.
-    if (api.wake === undefined) {
-      const memory = await api.snapshot(MemoryDoc, context);
-      if (memory?.lessons.some((lesson) => lesson.id === id.trim()) !== true) return missing();
-    }
     const gate = await untrustedGate(api, context, {
       external: "refuse",
       arguments: args,
       refusal:
         "Memory cannot be changed in a turn that includes a relay or bot message. Ask the owner to send a new message directly.",
+      // A lesson that isn't there needs no card: said before asking, but only after a relay or bot turn is refused, so
+      // such a turn can't probe which lessons exist (MIPI-120 review).
+      stopBeforeAsking: async (tx) =>
+        (await tx.doc(MemoryDoc)).lessons.some((lesson) => lesson.id === id.trim())
+          ? undefined
+          : missing(),
       ttlMs: REMEMBER_APPROVAL_TTL_MS,
       // The card names the lesson by its text, not only its id, so the owner sees what would go.
       summary: async (tx) => {

@@ -54,10 +54,17 @@ export type UntrustedGateOptions = {
    * read in the same commit as the check. Kept for the task and shown in place of `describe`'s summary.
    */
   readonly summary?: (tx: Tx) => Promise<string | undefined>;
+  /**
+   * A result to stop with instead of asking, read in the same commit right after the external refusal (`forget`: a
+   * lesson that isn't there needs no card). After it, so a relay or bot turn learns nothing from it (MIPI-120 review).
+   */
+  readonly stopBeforeAsking?: (tx: Tx) => Promise<ToolExecutionResult | undefined>;
   readonly ttlMs?: number;
 };
 
-type Check = "clean" | "ask" | "refuse" | "too-long";
+type Check =
+  | { readonly kind: "clean" | "ask" | "refuse" | "too-long" }
+  | { readonly kind: "stop"; readonly result: ToolExecutionResult };
 
 export async function untrustedGate(
   api: ToolExecutionApi,
@@ -84,18 +91,22 @@ export async function untrustedGate(
   const check = await api.commit(async (tx): Promise<Check> => {
     const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
     if (options.external === "refuse" && inputs.some(({ authority }) => authority === "external"))
-      return "refuse";
+      return { kind: "refuse" };
+    const stop = await options.stopBeforeAsking?.(tx);
+    if (stop !== undefined) return { kind: "stop", result: stop };
     if (!(await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry))))
-      return "clean";
+      return { kind: "clean" };
     if (cardArguments(options.arguments).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS)
-      return "too-long";
+      return { kind: "too-long" };
     const summary = await options.summary?.(tx);
     if (summary !== undefined) (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary = summary;
-    return "ask";
+    return { kind: "ask" };
   }, context);
-  switch (check) {
+  switch (check.kind) {
     case "clean":
       return { kind: "go" };
+    case "stop":
+      return { kind: "return", value: check.result };
     case "refuse":
       return {
         kind: "return",

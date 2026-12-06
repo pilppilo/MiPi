@@ -19,8 +19,11 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first while outsi
 - `forget` asks after untrusted content, showing the lesson's text, and is refused in a relay or bot turn, as `remember` is.
 - A call's own text on an approval card is cut to 240 characters, and every approval summary to 600, so a long instruction can't flood the card or the Telegram notice. The full arguments stay under Arguments.
 - `remember` refuses an empty or oversized lesson before it asks, so a card never shows a lesson cut short that would fail on approval.
-- `schedule` in a reminder's own run is refused before it asks, since approving it would only fail. A bad time or a missing delivery is also refused before asking. After you approve, the time is checked again, so a time that passed while the card waited fails clearly instead of scheduling into the past.
-- `message_bot` to a bot that doesn't exist, or to itself, is refused before asking. `forget` of a lesson that doesn't exist says so without asking.
+- `schedule` in a reminder's own run is refused before it asks, since approving it would only fail. A bad time or a missing delivery is also refused before asking. After you approve, it keeps the time the card showed: "in 600 seconds" or "tomorrow at 9" counts from when it asked, not from your answer. A time that passed while the card waited fails clearly instead of scheduling into the past.
+- `message_bot` to a bot that doesn't exist, or to itself, is refused before asking. `forget` of a lesson that doesn't exist says so without asking, but a relay or bot turn gets only the refusal, so it can't probe which lessons exist.
+- `search_history` counts as untrusted. Its answer is written from other conversations, which may hold a page or a relay message, so it could otherwise carry page text into a clean chat with no card.
+- The tool descriptions and `remember`'s card say the gate lasts while a page is still in the chat's context, until a reset, not just "in this turn".
+- The taint scan keeps one query across its pages, and writes its mark only when it moved.
 - Clean owner turns are unchanged. Relay and bot turns still reach `schedule` and `message_bot` as before; carrying a bot's untrusted reads across a hop is part of MIPI-119.
 
 **Pi Durable**
@@ -29,4 +32,4 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first while outsi
 
 **Migration**
 
-- Two new optional documents: `app.approval-summary` per task, holding a card's summary while a call waits, and `app.untrusted-mark` per conversation, holding how far the taint scan has read. An older build ignores both. Rolling back works.
+- `app.schedule-intent` gains an optional `timing`, the time a waiting `schedule` card showed. Two new optional documents: `app.approval-summary` per task, holding a card's summary while a call waits, and `app.untrusted-mark` per conversation, holding how far the taint scan has read. An older build ignores both. Rolling back works.
