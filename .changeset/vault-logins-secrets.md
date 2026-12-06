@@ -22,7 +22,7 @@ MIPI-116: Vault rebuild 1. Settings → Vault is now two plain lists, Logins and
 - A login can't become a secret and a secret can't become a login, in the UI or in core. Add a new item instead.
 - Every optional vault source is off by default. A lane whose secrets already use Bitwarden Secrets Manager turns it on once by itself (`vault_stores_seeded`), so they keep working.
 - The Vault space keeps only Personal items; logins and secrets moved to Settings → Vault.
-- A missing-secret save now uses "Ask on first use", and Save & continue approves the site it was asked for. The card warns when the turn read outside content (a page can try to trick a bot into asking for a key) or didn't start with a message from you. A warned card's Save & continue approves that one call only and doesn't add the site to Approved sites, like any approval on such a turn.
+- A missing-secret save now uses "Ask on first use", and Save & continue approves the site it was asked for. The card warns when the turn read outside content (a page can try to trick a bot into asking for a key) or didn't start with a message from you. A warned card's Save & continue only saves the secret: it doesn't add the site to Approved sites, and the bot's next call with it asks again.
 - The lane key help mentions `.dev.vars` for local runs.
 
 **Fixed**
@@ -35,6 +35,8 @@ MIPI-116: Vault rebuild 1. Settings → Vault is now two plain lists, Logins and
 - Picking a Bitwarden login fills its name from the item's name only, never with its username, which bots would see.
 - Changing a login's site or port moves a login page and form address still at the old site's default to the new site, and a refused login address opens **Advanced**.
 - A secret with no listed sites set to "Ask every time" no longer calls every host "new" on its card. It says to check the address instead.
+- A web tab on this build no longer disconnects from an agent built before it while a secret card is pending: a request without the turn's warnings reads as warned.
+- A login that shares its name with another for its site no longer promises later reads on its card, nor remembers the site: it asks every time until renamed, and the card says so.
 
 **Pi Durable**
 

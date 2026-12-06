@@ -1857,8 +1857,11 @@ export class Vault implements AgentVault, EphemeralRows {
     // answered below 400, later clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed
     // or automated turn, or one whose value never resolved, sign-in failed or site refused, is for that one call only.
     const { facts } = caller;
+    // Nor for a login sharing its name: it asks every time until renamed, so remembering its site would promise a
+    // later read that never goes unasked (MIPI-116 review).
     const rememberSite =
       allowed === "approved" &&
+      !sharedName &&
       call.intent === "read" &&
       !facts.untrustedRun &&
       !facts.nonOwnerInput &&

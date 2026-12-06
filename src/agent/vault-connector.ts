@@ -213,6 +213,8 @@ export interface AgentVault {
   secretHostApproved(id: string, host: string): boolean;
   /** Whether a secret lists no hosts, so any public host may get it once approved (MIPI-116). */
   secretHostless(id: string): boolean;
+  /** Whether a login shares its name with another login for its site, so it always asks (MIPI-116 review). */
+  loginNameShared(id: string): boolean;
   providerKey(provider: string): Promise<string | undefined>;
 }
 

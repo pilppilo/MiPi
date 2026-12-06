@@ -98,13 +98,20 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
   const url = typeof args["url"] === "string" ? URL.parse(args["url"]) : null;
   // Under "Ask on first use", approving a read lets later reads on the host go unasked (MIPI-116): say so.
   // Only when approving would add the host: not one already approved (asked again for a tainted turn).
+  // A login sharing its name with another for its site asks every time until renamed, so it promises nothing either.
+  const shared = typeof id === "string" && context?.secretNameShared?.(id) === true;
   const remembers =
     typeof id === "string" &&
+    !shared &&
     context?.secretAccess?.(id) === "first-use" &&
     (method === "GET" || method === "HEAD") &&
     url !== null &&
     context.secretHostApproved?.(id, url.hostname) !== true;
-  const sent = header === undefined ? "" : ` It is sent in the ${header} header.`;
+  const sent =
+    (header === undefined ? "" : ` It is sent in the ${header} header.`) +
+    (shared
+      ? ` Another login for this site has the same name, so this asks every time: check the account above, and rename one in Settings → Vault.`
+      : "");
   // A secret with no listed hosts can go to any public host once approved (MIPI-116). A host the owner never approved
   // for it opens the reason, named alone, so a look-alike (api.github.com.evil.example) doesn't pass as routine.
   // Approved sites are only kept under "Ask on first use": under "Ask every time" no host is ever remembered, so the

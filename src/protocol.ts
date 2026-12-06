@@ -2308,8 +2308,8 @@ function parseMissingSecretRequest(value: Record<string, unknown>): MissingSecre
         value.port > 65535)) ||
     (value.name !== undefined && typeof value.name !== "string") ||
     value.readOnly !== value.methods.every((method) => method === "GET" || method === "HEAD") ||
-    typeof value.untrustedRun !== "boolean" ||
-    typeof value.notFromOwner !== "boolean"
+    (value.untrustedRun !== undefined && typeof value.untrustedRun !== "boolean") ||
+    (value.notFromOwner !== undefined && typeof value.notFromOwner !== "boolean")
   ) {
     throw new Error("Secret request is invalid");
   }
@@ -2324,8 +2324,10 @@ function parseMissingSecretRequest(value: Record<string, unknown>): MissingSecre
     ...(value.paths === undefined ? {} : { paths: value.paths }),
     ...(value.name === undefined ? {} : { name: value.name }),
     ...(injection === undefined ? {} : { inject: injection }),
-    untrustedRun: value.untrustedRun,
-    notFromOwner: value.notFromOwner,
+    // An agent built before MIPI-116 sends neither: unknown counts as true, so the card warns (fails closed), as
+    // `describeMissingSecret` does (MIPI-116 review).
+    untrustedRun: value.untrustedRun ?? true,
+    notFromOwner: value.notFromOwner ?? true,
   };
 }
 
