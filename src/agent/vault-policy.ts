@@ -246,6 +246,27 @@ function checkHosts(input: readonly unknown[]): string[] | string {
 }
 
 /**
+ * The site a missing-secret card's Save & continue approves (MIPI-116): the host the bot asked for or, when the owner
+ * changed the site on the card, the site saved. Only a secret that may read (approving a site lets later clean reads go
+ * unasked; changes always ask). None from a warned card: a turn that read outside content, or didn't start with the
+ * owner, approves that one call only, as an approved read on such a turn does.
+ */
+export function savedApproval(
+  request: {
+    readonly host: string;
+    readonly untrustedRun: boolean;
+    readonly notFromOwner: boolean;
+  },
+  saved: Pick<SecretPolicy, "hosts" | "methods">,
+): string | undefined {
+  if (request.untrustedRun || request.notFromOwner) return undefined;
+  if (!saved.methods.some((method) => READ_METHODS.includes(method))) return undefined;
+  // Compared as saved: the vault keeps hosts normalized.
+  const asked = normalHost(request.host.trim());
+  return saved.hosts.length === 0 || saved.hosts.includes(asked) ? asked : saved.hosts[0];
+}
+
+/**
  * The approvals an edit keeps (MIPI-116): the stored ones, less any the edit dropped. An edit never adds one: only an
  * approved read does (`withApprovedHost`), so a policy sent from the browser can't approve a host by itself.
  */

@@ -1216,6 +1216,11 @@ export class Vault implements AgentVault {
     return this.botSecret(id)?.policy.approvedHosts?.includes(normalHost(host)) === true;
   }
 
+  /** Whether a secret lists no hosts (MIPI-116): the card flags a host the owner hasn't approved for it. */
+  secretHostless(id: string): boolean {
+    return this.botSecret(id)?.policy.hosts.length === 0;
+  }
+
   secretHeader(id: string): string | undefined {
     const policy = this.botSecret(id)?.policy;
     return policy === undefined || policy.login !== undefined ? undefined : policy.inject.header;

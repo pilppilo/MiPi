@@ -98,11 +98,20 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
     url !== null &&
     context.secretHostApproved?.(id, url.hostname) !== true;
   const sent = header === undefined ? "" : ` It is sent in the ${header} header.`;
+  // A secret with no listed hosts can go to any public host once approved (MIPI-116). A host the owner never approved
+  // for it opens the reason, named alone, so a look-alike (api.github.com.evil.example) doesn't pass as routine.
+  const newSite =
+    typeof id === "string" &&
+    url !== null &&
+    context?.secretHostless?.(id) === true &&
+    context.secretHostApproved?.(id, url.hostname) !== true
+      ? `New site for ${name}: ${url.host}. ${name} lists no sites, and you haven't approved this one for it. Check the address before you approve. `
+      : "";
   return {
     summary: `Use ${name}${account === undefined ? "" : ` (${account})`} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
     reason: remembers
-      ? `This request needs your approval to use a vault secret.${sent} If you started this request and nothing untrusted was read, approving also lets ${name} read from ${url.host} later without asking.`
-      : `This request needs your approval to use a vault secret.${sent}`,
+      ? `${newSite}This request needs your approval to use a vault secret.${sent} If you started this request and nothing untrusted was read, approving also lets ${name} read from ${url.host} later without asking.`
+      : `${newSite}This request needs your approval to use a vault secret.${sent}`,
   };
 }
 

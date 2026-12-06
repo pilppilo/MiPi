@@ -639,6 +639,32 @@ describe("several accounts for one site (MIPI-111)", () => {
     );
   });
 
+  it("flags a host a hostless secret was never approved for (MIPI-116)", () => {
+    const describe = secretGetTool.approval?.describe;
+    if (describe === undefined) throw new Error("secret_get has no approval");
+    const lookalike = "https://api.github.com.evil.example/user";
+    const context = {
+      secretName: () => "GitHub",
+      secretAccess: () => "approve",
+      secretHostless: () => true,
+    };
+    const flagged = describe({ secretId: "gh", url: lookalike, method: "GET" }, context).reason;
+    expect(flagged.startsWith("New site for GitHub: api.github.com.evil.example.")).toBe(true);
+    // An approved host, or a secret that lists its hosts, reads as before.
+    expect(
+      describe(
+        { secretId: "gh", url: lookalike, method: "GET" },
+        { ...context, secretHostApproved: () => true },
+      ).reason,
+    ).not.toContain("New site");
+    expect(
+      describe(
+        { secretId: "gh", url: lookalike, method: "GET" },
+        { ...context, secretHostless: () => false },
+      ).reason,
+    ).not.toContain("New site");
+  });
+
   it("tells the model to ask which account before using one", () => {
     expect(ACCOUNT_CHOICE).toContain("ask the owner which account to use");
     expect(ACCOUNT_CHOICE).toContain("Never pick one silently");
