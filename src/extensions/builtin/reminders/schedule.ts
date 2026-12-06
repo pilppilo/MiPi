@@ -16,6 +16,7 @@ import {
 } from "./schedule-task.ts";
 import { MAX_PROMPT_CHARACTERS } from "../../../protocol.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
+import { UNTRUSTED_GATE_REASON, untrustedGate } from "../../../agent/untrusted-gate.ts";
 import { DEFAULT_TIME_ZONE } from "../../../agent/stamp.ts";
 import {
   describeMoment,
@@ -32,6 +33,14 @@ import {
 } from "./reminder-task.ts";
 
 export const SCHEDULE_TOOL_NAME = "schedule";
+
+/** When a schedule call says it runs, as the approval card shows it. */
+function scheduleTiming(args: Readonly<Record<string, unknown>>): string {
+  if (typeof args["when"] === "string") return `(${args["when"]})`;
+  if (typeof args["at"] === "string") return `(at ${args["at"]})`;
+  if (typeof args["delaySeconds"] === "number") return `(in ${args["delaySeconds"]} seconds)`;
+  return "";
+}
 
 const MAX_DELAY_SECONDS = 366 * 24 * 60 * 60;
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
@@ -176,7 +185,7 @@ const scheduleResult = (scheduled: ScheduledInstruction, now: number) => {
 export const scheduleTool: ToolRegistration = {
   name: SCHEDULE_TOOL_NAME,
   description:
-    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
+    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. After a web page was read in this turn, the owner is asked to confirm first. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
   parameters: obj({
     instruction: str({
       minLength: 1,
@@ -212,12 +221,27 @@ export const scheduleTool: ToolRegistration = {
     ),
   }),
   replay: "safe",
+  approval: {
+    kind: "self",
+    describe: (args) => ({
+      summary:
+        `Schedule: ${JSON.stringify(String(args["instruction"] ?? ""))} ${scheduleTiming(args)}`.trimEnd(),
+      reason: UNTRUSTED_GATE_REASON,
+    }),
+  },
   execute: async (args: ScheduleArguments, api, context) => {
     const connectors = connectorsOf(api.registry);
     const intent = await api.snapshot(ScheduleIntent, api.taskId, context);
     if (intent?.reminder !== undefined)
       return reminderResult(intent.reminder, api.now(), connectors);
     if (intent?.scheduled !== undefined) return scheduleResult(intent.scheduled, api.now());
+    // MIPI-120: a turn that read outside content asks the owner before scheduling, so a
+    // page can't make itself run again later. A recurring successor copies its stored source instruction, which the
+    // model can't change, so it needs no new answer.
+    if (args.sourceScheduleId === undefined) {
+      const gate = await untrustedGate(api, context, { external: "allow" });
+      if (gate.kind === "return") return gate.value;
+    }
 
     // Deadlines are stored on the Harness clock, which the sleeping delivery task wakes on.
     const now = api.now();

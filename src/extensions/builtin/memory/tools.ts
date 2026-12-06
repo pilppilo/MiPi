@@ -7,12 +7,14 @@
  * that exact lesson. The check reads the run's committed entries inside `remember`'s own commit, so it holds across a
  * restart mid-run. The call waits for the answer (`awaitApproval`); on approve it saves the lesson it asked about, and
  * on deny or no answer it saves nothing. A relay or bot turn is still refused outright: nobody there can approve.
+ * `forget` asks the same way (MIPI-120, `untrustedGate`), so a page can't quietly delete a lesson either.
  */
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { str, obj } from "../../../agent/pi/schema.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
 import { runTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
 import { awaitApproval } from "../../../agent/approvals.ts";
+import { UNTRUSTED_GATE_REASON, untrustedGate } from "../../../agent/untrusted-gate.ts";
 import {
   addLesson,
   FORGET_TOOL_NAME,
@@ -117,13 +119,30 @@ export const rememberTool: ToolRegistration = {
 
 export const forgetTool: ToolRegistration = {
   name: FORGET_TOOL_NAME,
-  description: "Remove a saved lesson by its id (shown in the memory section, like m3).",
+  description:
+    "Remove a saved lesson by its id (shown in the memory section, like m3). After a web page was read in this turn, the owner is asked to confirm first.",
   parameters: obj({
     id: str({ minLength: 1, description: "The lesson's id, like m3" }),
   }),
   replay: "safe",
+  // MIPI-120: as for `remember`, a page can't delete what the owner kept unless the owner says yes to that lesson.
+  approval: {
+    kind: "self",
+    describe: (args) => ({
+      summary: `Forget memory ${String(args["id"] ?? "")}`,
+      reason: UNTRUSTED_GATE_REASON,
+    }),
+    ttlMs: REMEMBER_APPROVAL_TTL_MS,
+  },
   execute: async (args, api, context) => {
     const { id } = args as { id: string };
+    const gate = await untrustedGate(api, context, {
+      external: "refuse",
+      refusal:
+        "Memory cannot be changed in a turn that includes a relay or bot message. Ask the owner to send a new message directly.",
+      ttlMs: REMEMBER_APPROVAL_TTL_MS,
+    });
+    if (gate.kind === "return") return gate.value;
     const removed = await api.commit(
       async (tx) => forgetLesson(await tx.doc(MemoryDoc), id),
       context,

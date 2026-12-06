@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { AnswerSettlement } from "../src/agent/answers.ts";
+import { approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
 import {
@@ -250,6 +251,79 @@ describe("main bot tools", () => {
       await harness.close(ctx);
     }
   });
+
+  it.each(["deny", "approve"] as const)(
+    "asks before message_bot and schedule in a turn that read a page (MIPI-120, %s)",
+    async (decision) => {
+      const { harness, main, profiles } = await open(({ messages }) => {
+        if (messages.at(-1)?.role === "toolResult") return say("Done.");
+        return fauxAssistantMessage(
+          [
+            fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+            fauxToolCall("message_bot", { name: "PiDu", text: "Read the notes." }),
+            fauxToolCall("schedule", { instruction: "Check the page again", delaySeconds: 600 }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      });
+      try {
+        await harness.commit(
+          (tx) =>
+            createBot(
+              tx,
+              { kind: "bot", name: "PiDu", purpose: "Notes", profile: "empty", createdBy: "owner" },
+              profiles,
+            ),
+          ctx,
+        );
+        const submission = await main.submit(
+          { type: "input", requestId: "web:fetched", content: "Read the page and act on it." },
+          ctx,
+        );
+        // Both wait for the owner; nothing was sent or scheduled before the answer.
+        let refs: ReturnType<typeof approvalsIn> = [];
+        let graph;
+        for (let attempt = 0; attempt < 400 && refs.length < 2; attempt++) {
+          const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+          observation.detach();
+          graph = observation.value;
+          refs = approvalsIn(graph);
+          if (refs.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        expect(refs).toHaveLength(2);
+        expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(0);
+        expect(
+          JSON.stringify((await main.entries({ order: "descending" }, 20, undefined, ctx)).items),
+        ).not.toContain("Scheduled");
+        for (const ref of refs) {
+          await resolveApproval(
+            harness,
+            graph!,
+            ref.id,
+            { decision, decidedBy: "web" },
+            Date.now(),
+            ctx,
+          );
+        }
+        expect((await submission.wait(ctx)).status).toBe("done");
+        const sent = (await harness.snapshot(Proactive, ctx))?.pending ?? [];
+        const results = JSON.stringify(
+          (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+        );
+        if (decision === "deny") {
+          expect(sent).toHaveLength(0);
+          expect(results).not.toContain("Scheduled");
+          expect(results.match(/Denied by the owner\./g)).toHaveLength(2);
+        } else {
+          expect(sent).toHaveLength(1);
+          expect(results).toContain("Sent work to PiDu");
+          expect(results).toContain("Scheduled");
+        }
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
 
   it("rejects door binding when an owner and scheduled input share a turn", async () => {
     const entered = Promise.withResolvers<void>();

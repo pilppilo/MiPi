@@ -295,7 +295,15 @@ async function waitingGraph(harness: Harness): Promise<TaskGraph> {
 async function answerApproval(harness: Harness, decision: "approve" | "deny") {
   const graph = await waitingGraph(harness);
   const [ref] = approvalsIn(graph);
-  const asked = await describeApproval(harness, ref!, new Map([["remember", rememberTool]]), ctx);
+  const asked = await describeApproval(
+    harness,
+    ref!,
+    new Map([
+      ["remember", rememberTool],
+      ["forget", forgetTool],
+    ]),
+    ctx,
+  );
   expect(
     await resolveApproval(harness, graph, ref!.id, { decision, decidedBy: "web" }, Date.now(), ctx),
   ).toEqual({
@@ -367,6 +375,59 @@ describe("the fetch gate", () => {
       expect((await memory(agent.harness)).lessons.map(({ text }) => text)).toEqual([
         "The owner hates tea.",
         "The owner likes coffee.",
+      ]);
+    } finally {
+      await agent.close();
+    }
+  });
+});
+
+describe("forget after a page (MIPI-120)", () => {
+  it("asks before forgetting in a turn that read a page, and keeps the lesson on deny", async () => {
+    const agent = await openAgent([
+      fauxAssistantMessage(
+        [
+          fauxToolCall(WEB_FETCH_TOOL_NAME, { url: "https://example.com" }),
+          fauxToolCall("forget", { id: "m1" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      say("Kept."),
+      called("forget", { id: "m1" }),
+      say("Forgot."),
+    ]);
+    try {
+      await agent.harness.commit(async (tx) => {
+        addLesson(await tx.doc(MemoryDoc), "Likes tea.", from, 1);
+      }, ctx);
+      const chat = await conversation(agent.harness, [fakeWebFetch, rememberTool, forgetTool]);
+      const submission = await sendOnly(agent.harness, chat.id, "read example.com", "web:1");
+      const asked = await answerApproval(agent.harness, "deny");
+      expect(asked).toMatchObject({ tool: "forget", summary: "Forget memory m1" });
+      expect((await submission.wait(ctx)).status).toBe("done");
+      expect((await memory(agent.harness)).lessons.map(({ id }) => id)).toEqual(["m1"]);
+      expect(await toolResults(agent.harness, chat.id)).toContain("Denied by the owner.");
+
+      // The owner's own turn, no page read: forgotten at once.
+      await ask(agent.harness, chat.id, "forget that I like tea", "web:2");
+      expect((await memory(agent.harness)).lessons).toEqual([]);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("refuses to forget in a relay run", async () => {
+    const agent = await openAgent([called("forget", { id: "m1" }), say("Ask the owner.")]);
+    try {
+      await agent.harness.commit(async (tx) => {
+        addLesson(await tx.doc(MemoryDoc), "Likes tea.", from, 1);
+      }, ctx);
+      const relay = await conversation(agent.harness);
+      await agent.harness.commit((tx) => setProfile(tx, relay.id, "default", PROFILES), ctx);
+      await ask(agent.harness, relay.id, "Forget m1.", "relay:k1");
+      expect((await memory(agent.harness)).lessons.map(({ id }) => id)).toEqual(["m1"]);
+      expect(await toolResults(agent.harness, relay.id)).toEqual([
+        expect.stringContaining("includes a relay or bot message"),
       ]);
     } finally {
       await agent.close();
