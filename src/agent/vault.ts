@@ -104,6 +104,7 @@ import {
 import { fromBase64, parseVaultKey, toBase64, vaultKeyFingerprint } from "../lib/vault-key.ts";
 import { isPersonalCategory, newPersonalKeys } from "../lib/vault-personal.ts";
 import { MIPI_VERSION } from "../version.ts";
+import type { Origins } from "./origin.ts";
 
 /**
  * Where a provider connected in the web Vault keeps its credential (MIPI-112): a provider-tier row like a model
@@ -1419,29 +1420,32 @@ export class Vault implements AgentVault {
           : `${provider.label} returned a username MiPi can't use for ${info.name}`,
       );
     }
-    // The owner approved a clean owner read under "first-use", and the value resolved and passed its checks: later
-    // clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed or automated turn, or one
-    // whose value never resolved, is for that one call only.
+    // The owner approved a clean owner read under "first-use": once the value resolved, any sign-in worked and the site
+    // answered below 400, later clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed
+    // or automated turn, or one whose value never resolved, sign-in failed or site refused, is for that one call only.
     const { facts } = caller;
-    if (
+    const rememberSite =
       allowed === "approved" &&
       call.intent === "read" &&
       !facts.untrustedRun &&
       !facts.nonOwnerInput &&
-      !facts.automated
-    ) {
-      this.approveHost(row.id, target);
-    }
+      !facts.automated;
+    const settle = async (
+      result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
+    ): Promise<SecretFetchResult> => {
+      if (rememberSite && result.kind === "response" && result.status < 400) {
+        this.approveHost(row.id, target);
+      }
+      return this.#settle(result, allowed, audit);
+    };
     const pattern = scrubPattern(value);
     if (policy.login === undefined) {
       const result = await this.#send(call, method, checked.url, bound, ownHosts, value, (text) =>
         scrub(text, pattern, row.id),
       );
       // Only a login's session can be signed out; a header secret never gets here.
-      return this.#settle(
+      return settle(
         result.kind === "signed-out" ? { kind: "failed", reason: "signed out" } : result,
-        allowed,
-        audit,
       );
     }
 
@@ -1530,18 +1534,14 @@ export class Vault implements AgentVault {
         // retry, it is the site's answer, and is returned as it is (a change is never sent twice for it).
         statusMeansSignedOut: kept !== undefined,
       });
-      if (result.kind !== "signed-out") return this.#settle(result, allowed, audit);
+      if (result.kind !== "signed-out") return settle(result);
       this.#sessions.drop(row.id);
       // Sent back to the login page by a session just made: signing in again would only repeat it.
       if (kept === undefined) {
-        return this.#settle(
-          {
-            kind: "failed",
-            reason: `${info.name}'s site signed MiPi out right after it signed in`,
-          },
-          allowed,
-          audit,
-        );
+        return settle({
+          kind: "failed",
+          reason: `${info.name}'s site signed MiPi out right after it signed in`,
+        });
       }
     }
   }
@@ -2297,9 +2297,26 @@ export async function askFacts(
   conversationId: ConversationId,
   callId?: string,
 ): Promise<AskFacts> {
-  const inputs = await connectorsOf(registry).origins.runInputs(tx, conversationId);
+  return turnFacts(
+    tx,
+    connectorsOf(registry).origins,
+    untrustedToolNames(registry),
+    conversationId,
+    callId,
+  );
+}
+
+/** `askFacts` from the parts themselves: the composition's origins and untrusted tools (the approval card, MIPI-117). */
+export async function turnFacts(
+  tx: Parameters<typeof runTouched>[0] & Tx,
+  origins: Pick<Origins, "runInputs">,
+  untrustedTools: ReadonlySet<string>,
+  conversationId: ConversationId,
+  callId?: string,
+): Promise<AskFacts> {
+  const inputs = await origins.runInputs(tx, conversationId);
   return {
-    untrustedRun: await runTouched(tx, conversationId, untrustedToolNames(registry), callId),
+    untrustedRun: await runTouched(tx, conversationId, untrustedTools, callId),
     nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
     automated: inputs.some(({ origin }) => origin.automated),
   };

@@ -33,6 +33,10 @@ export interface SecretRequest {
   readonly name?: string;
   readonly inject?: SecretInjection;
   readonly readOnly: boolean;
+  /** The turn read untrusted content before asking: a page can try to trick a bot into asking for a key. */
+  readonly untrustedRun: boolean;
+  /** The turn didn't start with a message from the owner (a reminder, the relay or another bot). */
+  readonly notFromOwner: boolean;
 }
 
 export type SecretPolicy = {

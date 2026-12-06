@@ -111,7 +111,7 @@ import type {
   VaultList,
   VaultResult,
 } from "../lib/vault.ts";
-import { readVaultRows, resolveBotId, Vault, type VaultStatus } from "./vault.ts";
+import { readVaultRows, resolveBotId, turnFacts, Vault, type VaultStatus } from "./vault.ts";
 import { checkPolicy, READ_METHODS } from "./vault-policy.ts";
 import { parseDailyRunCap, Proactive } from "./proactive.ts";
 import {
@@ -1681,6 +1681,19 @@ export class MipiAgent extends DurableObject<Env> {
             secretHostApproved: (id, host) =>
               composition.vault?.secretHostApproved(id, host) === true,
             ...(botId === undefined ? {} : { botId }),
+            // What the turn is, so a secret card can warn (MIPI-116).
+            turn: await harness.commit(async (tx) => {
+              const facts = await turnFacts(
+                tx,
+                composition.connectors.origins,
+                composition.extensions.untrustedTools,
+                conversationId,
+              );
+              return {
+                untrustedRun: facts.untrustedRun,
+                notFromOwner: facts.nonOwnerInput || facts.automated,
+              };
+            }, BACKGROUND_CONTEXT),
           };
         },
         diag: this.#diag,

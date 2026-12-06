@@ -166,6 +166,9 @@ function describeMissingSecret(args: CallArguments, context?: ApprovalDescribeCo
       ...(paths === undefined ? {} : { paths }),
       ...(request.name === undefined ? {} : { name: request.name }),
       ...(request.header === undefined && request.template === undefined ? {} : { inject }),
+      // Unknown facts warn: a card that can't tell must not look safer than it is.
+      untrustedRun: context?.turn?.untrustedRun ?? true,
+      notFromOwner: context?.turn?.notFromOwner ?? true,
     },
   };
 }

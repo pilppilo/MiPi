@@ -142,6 +142,18 @@ export function MissingSecretCard({
         <h3 id={heading}>Vault secret needed</h3>
       </header>
       {where === undefined ? null : <p className="approval-reason">{where}</p>}
+      {request.untrustedRun ? (
+        <p className="vault-warning" role="note">
+          This chat read outside content, such as a web page, before asking. A page can try to trick
+          a bot into asking for a key. Enter it only if you expected this request.
+        </p>
+      ) : null}
+      {request.notFromOwner ? (
+        <p className="vault-warning" role="note">
+          This request didn't start with a message from you: it came from a reminder, the relay or
+          another bot.
+        </p>
+      ) : null}
       <p className="approval-summary">{request.purpose}</p>
       {expiry === undefined ? null : <p className="approval-expiry">{expiry}</p>}
       <form
