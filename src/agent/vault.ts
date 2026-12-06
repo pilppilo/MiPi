@@ -2089,10 +2089,13 @@ export class Vault implements AgentVault, EphemeralRows {
    * Once per lane (MIPI-116): a provider without a setup, such as Bitwarden Secrets Manager, used to be on whenever it
    * was installed. Now every provider is off until the owner turns it on, so a lane whose bot secrets already use one
    * gets it turned on, and nothing that worked stops. Runs once, behind `vault_stores_seeded`, so turning it off later
-   * sticks. A provider with a setup was already off until turned on (MIPI-114), and is left as the owner set it.
+   * sticks. A provider its rows use that isn't installed on that start waits in `vault_stores_seeded` for a later one. A provider with a setup was already off until turned on (MIPI-114), and is left as the owner set it.
    */
   #seedEnabledStores(): void {
-    if (readMeta(this.#sql).vault_stores_seeded !== undefined) return;
+    const seeded = readMeta(this.#sql).vault_stores_seeded;
+    if (seeded === "1") return;
+    // Stored data read back: a JSON array of the ids still waiting, written by a start that couldn't turn them on.
+    const waiting = seeded === undefined ? undefined : parseIdList(seeded);
     const used = this.#sql
       .exec<{ provider: string }>(
         `SELECT DISTINCT provider FROM ${VAULT_ITEMS_TABLE} WHERE tier = 'bot' AND provider != ?`,
@@ -2100,32 +2103,24 @@ export class Vault implements AgentVault, EphemeralRows {
       )
       .toArray()
       .map(({ provider }) => provider)
-      .filter((id) => {
-        // Only an installed provider without a connect step; an unknown id is never turned on.
-        const installed = this.#providers.get(id);
-        return installed !== undefined && installed.setup === undefined;
-      });
-    const next = new Set([...this.#enabledStores(), ...used]);
+      // Only one without a connect step (an id that isn't installed has none we know of), and on a later start only
+      // one still waiting, so a provider turned on once and then off by the owner stays off.
+      .filter((id) => this.#providers.get(id)?.setup === undefined)
+      .filter((id) => waiting === undefined || waiting.includes(id));
+    // One that isn't installed on this start (its token unset for now, or gone) waits for a start where it is.
+    const now = used.filter((id) => this.#providers.has(id));
+    const later = used.filter((id) => !this.#providers.has(id));
+    const next = new Set([...this.#enabledStores(), ...now]);
     writeMeta(this.#sql, {
-      ...(used.length === 0 ? {} : { vault_stores_enabled: JSON.stringify([...next].sort()) }),
-      vault_stores_seeded: "1",
+      ...(now.length === 0 ? {} : { vault_stores_enabled: JSON.stringify([...next].sort()) }),
+      vault_stores_seeded: later.length === 0 ? "1" : JSON.stringify(later.sort()),
     });
   }
 
   /** The providers the owner turned on in Settings (MIPI-114, MIPI-116), read back from `app_meta`. */
   #enabledStores(): ReadonlySet<string> {
     const stored = readMeta(this.#sql).vault_stores_enabled;
-    if (stored === undefined) return new Set();
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(stored);
-    } catch {
-      return new Set();
-    }
-    // Stored data read back: only strings count.
-    return new Set(
-      Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [],
-    );
+    return new Set(stored === undefined ? [] : parseIdList(stored));
   }
 
   /**
@@ -2831,6 +2826,17 @@ function cardReads(secretId: string, host: string): TrustedCalls {
       }
     },
   };
+}
+
+/** A JSON array of ids kept in `app_meta`, read back: only strings count, and anything else reads as none. */
+function parseIdList(stored: string): readonly string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored);
+  } catch {
+    return [];
+  }
+  return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
 }
 
 // ---- Binding ----
