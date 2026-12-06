@@ -40,7 +40,7 @@ export const rememberTool: ToolRegistration = {
   description:
     "Save a short lesson that should hold in every later conversation: a fact about the owner, a preference, or a standing instruction. " +
     `One sentence, at most ${MAX_LESSON} characters; at most ${MAX_LESSONS} lessons are kept. ` +
-    "Save only what the owner said or clearly wants kept. While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first.",
+    "Save only what the owner said or clearly wants kept. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
   parameters: obj({
     text: str({ minLength: 1, description: "The lesson, as one self-contained sentence" }),
   }),
@@ -50,7 +50,7 @@ export const rememberTool: ToolRegistration = {
     describe: (args) => ({
       summary: `Save memory: "${String(args["text"] ?? "")}"`,
       reason:
-        "This chat read a web page that is still in its context; confirm before this goes into long-term memory.",
+        "This chat read outside content, such as a web page, that is still in its context; confirm before this goes into long-term memory.",
     }),
     ttlMs: REMEMBER_APPROVAL_TTL_MS,
   },
@@ -138,7 +138,7 @@ export const rememberTool: ToolRegistration = {
 export const forgetTool: ToolRegistration = {
   name: FORGET_TOOL_NAME,
   description:
-    "Remove a saved lesson by its id (shown in the memory section, like m3). While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first.",
+    "Remove a saved lesson by its id (shown in the memory section, like m3). While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
   parameters: obj({
     id: str({ minLength: 1, description: "The lesson's id, like m3" }),
   }),

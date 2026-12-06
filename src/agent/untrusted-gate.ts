@@ -59,6 +59,11 @@ export type UntrustedGateOptions = {
    * lesson that isn't there needs no card). After it, so a relay or bot turn learns nothing from it (MIPI-120 review).
    */
   readonly stopBeforeAsking?: (tx: Tx) => Promise<ToolExecutionResult | undefined>;
+  /**
+   * Writes the tool's own state for the answer, in the commit that decides to ask, and only then (`schedule`: the
+   * timing its card shows). A call that goes straight through writes nothing.
+   */
+  readonly beforeAsking?: (tx: Tx) => Promise<void>;
   readonly ttlMs?: number;
 };
 
@@ -100,6 +105,7 @@ export async function untrustedGate(
       return { kind: "too-long" };
     const summary = await options.summary?.(tx);
     if (summary !== undefined) (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary = summary;
+    await options.beforeAsking?.(tx);
     return { kind: "ask" };
   }, context);
   switch (check.kind) {

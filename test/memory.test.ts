@@ -331,7 +331,7 @@ describe("the fetch gate", () => {
       expect(asked).toMatchObject({
         tool: "remember",
         summary: 'Save memory: "The owner hates tea."',
-        reason: expect.stringContaining("read a web page"),
+        reason: expect.stringContaining("read outside content"),
       });
       expect((await submission.wait(ctx)).status).toBe("done");
       expect((await memory(agent.harness)).lessons).toEqual([]);

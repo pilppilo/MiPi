@@ -2707,7 +2707,7 @@ describe("chat application", () => {
       conversationId: main,
       tool: "remember",
       summary: 'Save memory: "The owner\'s library closes at six."',
-      reason: expect.stringContaining("read a web page"),
+      reason: expect.stringContaining("read outside content"),
       expiresAt: expect.any(Number),
     });
     expect(JSON.parse((approval as unknown as { arguments: string }).arguments)).toEqual({

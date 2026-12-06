@@ -22,7 +22,7 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first while outsi
 - `schedule` in a reminder's own run is refused before it asks, since approving it would only fail. A bad time or a missing delivery is also refused before asking. After you approve, it keeps the time the card showed: "in 600 seconds" or "tomorrow at 9" counts from when it asked, not from your answer. A time that passed while the card waited fails clearly instead of scheduling into the past.
 - `message_bot` to a bot that doesn't exist, or to itself, is refused before asking. `forget` of a lesson that doesn't exist says so without asking, but a relay or bot turn gets only the refusal, so it can't probe which lessons exist.
 - `search_history` counts as untrusted. Its answer is written from other conversations, which may hold a page or a relay message, so it could otherwise carry page text into a clean chat with no card.
-- The tool descriptions and `remember`'s card say the gate lasts while a page is still in the chat's context, until a reset, not just "in this turn".
+- The tool descriptions and `remember`'s card say the gate lasts while outside content (a page, a secret's response, a history search) is still in the chat's context, until a reset, not just "in this turn".
 - The taint scan keeps one query across its pages, and writes its mark only when it moved.
 - Clean owner turns are unchanged. Relay and bot turns still reach `schedule` and `message_bot` as before; carrying a bot's untrusted reads across a hop is part of MIPI-119.
 

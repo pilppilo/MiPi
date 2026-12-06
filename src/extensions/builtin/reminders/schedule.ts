@@ -66,7 +66,7 @@ const ScheduleIntent = defineDoc<{
   version: 1,
   scope: "task",
   initial: () => ({}),
-  // Written at most twice per tool task: the timing before it asks, then what it made.
+  // Written at most twice per tool task: the timing when it asks the owner, then what it made.
   checkpointWhen: () => false,
 });
 
@@ -200,7 +200,7 @@ const scheduleResult = (scheduled: ScheduledInstruction, now: number) => {
 export const scheduleTool: ToolRegistration = {
   name: SCHEDULE_TOOL_NAME,
   description:
-    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. While a web page read in this chat is still in its context (until the chat is reset), the owner is asked to confirm first. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
+    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
   parameters: obj({
     instruction: str({
       minLength: 1,
@@ -327,22 +327,24 @@ export const scheduleTool: ToolRegistration = {
         if (reminderOnly) throw new Error(REMINDER_ONLY);
         return timing;
       };
-      if (api.wake === undefined) {
-        const asked = await validate();
-        await api.commit(async (tx) => {
-          (await tx.doc(ScheduleIntent, api.taskId)).timing = asked;
-        }, context);
-      }
+      const asked = api.wake === undefined ? await validate() : undefined;
       // MIPI-120: a turn that read outside content asks the owner before scheduling, so a page can't make itself run
       // again later. A recurring successor (above) copies its stored source instruction, which the model can't change,
       // so it needs no new answer.
-      const gate = await untrustedGate(api, context, { external: "allow", arguments: args });
+      const gate = await untrustedGate(api, context, {
+        external: "allow",
+        arguments: args,
+        // Only when it asks: the timing the card shows, kept for the answer (MIPI-120 review).
+        beforeAsking: async (tx) => {
+          if (asked !== undefined) (await tx.doc(ScheduleIntent, api.taskId)).timing = asked;
+        },
+      });
       if (gate.kind === "return") return gate.value;
-      const timing = await validate(
-        api.wake === undefined
-          ? undefined
-          : (await api.snapshot(ScheduleIntent, api.taskId, context))?.timing,
-      );
+      // A fresh call that went straight through was checked just above. An approved one is checked again, with the
+      // timing its card showed.
+      const timing =
+        asked ??
+        (await validate((await api.snapshot(ScheduleIntent, api.taskId, context))?.timing));
       const reminder = await api.commit(async (tx) => {
         const intent = await tx.doc(ScheduleIntent, api.taskId);
         if (intent.reminder !== undefined) return intent.reminder;
