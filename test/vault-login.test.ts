@@ -1046,6 +1046,27 @@ describe("two logins for one site (MIPI-116)", () => {
       expect(await vault.fetchWithSecret(get(first), caller())).toMatchObject({ kind: "ask" });
     });
   });
+
+  it("never remember a site for an older duplicate, whose every use asks (MIPI-116 review)", async () => {
+    await withSql("login-names-remember", async (sql) => {
+      const { vault, id: first } = await seeded(sql, forum(), { botAccess: "first-use" });
+      const second = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Forum (work)",
+        policy: { ...POLICY, botAccess: "first-use" },
+        value: PASSWORD,
+      });
+      if (!second.ok) throw new Error(second.reason);
+      sql.exec("UPDATE app_vault_items SET name = 'Forum' WHERE id = ?", second.id);
+      // The owner approves a clean read and it works, but the site isn't remembered: the next read asks again.
+      expect(await vault.fetchWithSecret(get(first), caller(), { approved: true })).toMatchObject({
+        kind: "response",
+        status: 200,
+      });
+      expect(vault.botSecret(first)?.policy.approvedHosts ?? []).toEqual([]);
+      expect(await vault.fetchWithSecret(get(first), caller())).toMatchObject({ kind: "ask" });
+    });
+  });
 });
 
 describe("a Login stays a Login and a Secret a Secret (MIPI-116)", () => {

@@ -249,7 +249,7 @@ function checkHosts(input: readonly unknown[]): string[] | string {
  * The site a missing-secret card's Save & continue approves (MIPI-116): the host the bot asked for or, when the owner
  * changed the site on the card, the site saved. Only a secret that may read (approving a site lets later clean reads go
  * unasked; changes always ask). None from a warned card: a turn that read outside content, or didn't start with the
- * owner, approves that one call only, as an approved read on such a turn does.
+ * owner, only saves the secret, and the bot's next call with it asks again.
  */
 export function savedApproval(
   request: {

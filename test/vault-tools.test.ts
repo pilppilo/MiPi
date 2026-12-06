@@ -656,6 +656,26 @@ describe("several accounts for one site (MIPI-111)", () => {
     );
   });
 
+  it("promises nothing for a login sharing its name, and says why it asks (MIPI-116 review)", () => {
+    const describe = secretGetTool.approval?.describe;
+    if (describe === undefined) throw new Error("secret_get has no approval");
+    const context = {
+      secretName: () => "Reddit",
+      secretAccount: () => "alice",
+      secretAccess: () => "first-use",
+      secretNameShared: () => true,
+    };
+    const reason = describe({ secretId: "login", url, method: "GET" }, context).reason;
+    expect(reason).not.toContain("later without asking");
+    expect(reason).toContain("same name, so this asks every time");
+    expect(
+      describe(
+        { secretId: "login", url, method: "GET" },
+        { ...context, secretNameShared: () => false },
+      ).reason,
+    ).toContain("later without asking");
+  });
+
   it("flags a host a hostless secret was never approved for (MIPI-116)", () => {
     const describe = secretGetTool.approval?.describe;
     if (describe === undefined) throw new Error("secret_get has no approval");

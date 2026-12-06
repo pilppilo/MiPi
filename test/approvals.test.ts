@@ -1000,6 +1000,34 @@ describe("the approval protocol", () => {
     expect(() => decide(fields)).toThrow(message);
   });
 
+  it("reads a secret card from an agent built before MIPI-116 with its warnings on (MIPI-116 review)", () => {
+    const older = {
+      id: "23",
+      conversationId: 4,
+      tool: "vault_request_secret",
+      summary: "s",
+      reason: "r",
+      arguments: "{}",
+      secretRequest: {
+        purpose: "p",
+        botId: 4,
+        host: "api.example.com",
+        methods: ["GET"],
+        readOnly: true,
+      },
+    };
+    expect(
+      parseServerEventEnvelope(JSON.stringify({ type: "approvals.list", approvals: [older] })),
+    ).toMatchObject({
+      approvals: [{ secretRequest: { untrustedRun: true, notFromOwner: true } }],
+    });
+    // A value that is there must still be a boolean.
+    const bad = { ...older, secretRequest: { ...older.secretRequest, untrustedRun: "no" } };
+    expect(() =>
+      parseServerEventEnvelope(JSON.stringify({ type: "approvals.list", approvals: [bad] })),
+    ).toThrow("Secret request is invalid");
+  });
+
   it("reads the list, and refuses a malformed one", () => {
     const approval = {
       id: "22",

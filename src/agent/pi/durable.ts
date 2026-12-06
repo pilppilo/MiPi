@@ -36,6 +36,8 @@ export type ApprovalDescribeContext = {
   readonly secretHostApproved?: (id: string, host: string) => boolean;
   /** Whether a secret lists no hosts, so the card can flag a host it was never approved for (MIPI-116). */
   readonly secretHostless?: (id: string) => boolean;
+  /** Whether a login shares its name with another for its site, so it always asks and the card promises nothing. */
+  readonly secretNameShared?: (id: string) => boolean;
   readonly botId?: number;
   /**
    * What the running turn is (MIPI-116), so a secret card can warn: it read untrusted content, or it didn't start with

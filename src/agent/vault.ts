@@ -1354,15 +1354,16 @@ export class Vault implements AgentVault {
 
     // A login sharing its name with another for the same site always asks: the assistant can't tell the accounts
     // apart, and the card names the account (MIPI-116 review).
-    const decision =
-      policy.login !== undefined && this.#loginNameShared(row.id, info.name, policy.hosts[0] ?? "")
-        ? "ask"
-        : askDecision(
-            policy.botAccess,
-            call.intent,
-            caller.facts,
-            policy.approvedHosts?.includes(target) === true,
-          );
+    const sharedName =
+      policy.login !== undefined && this.#loginNameShared(row.id, info.name, policy.hosts[0] ?? "");
+    const decision = sharedName
+      ? "ask"
+      : askDecision(
+          policy.botAccess,
+          call.intent,
+          caller.facts,
+          policy.approvedHosts?.includes(target) === true,
+        );
     if (decision === "ask" && options.approved !== true) {
       return {
         kind: "ask",
@@ -1452,8 +1453,11 @@ export class Vault implements AgentVault {
     // answered below 400, later clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed
     // or automated turn, or one whose value never resolved, sign-in failed or site refused, is for that one call only.
     const { facts } = caller;
+    // Nor for a login sharing its name: it asks every time until renamed, so remembering its site would promise a
+    // later read that never goes unasked (MIPI-116 review).
     const rememberSite =
       allowed === "approved" &&
+      !sharedName &&
       call.intent === "read" &&
       !facts.untrustedRun &&
       !facts.nonOwnerInput &&
