@@ -1,25 +1,32 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { BotSecretInfo, ConversationSummary } from "../src/protocol.ts";
-import { makeLaneKey, VaultSpace } from "../src/client/VaultSpace.tsx";
+import { VaultSpace } from "../src/client/VaultSpace.tsx";
+import { makeLaneKey, VaultItemCard } from "../src/client/VaultItems.tsx";
 import {
-  crossesKind,
-  minValueLength,
-  savedTypeState,
-  accessAfterType,
-  offeredProviders,
-  secretTypeOptions,
-  valueEntry,
-  selectSecretType,
+  DEFAULT_INJECT,
+  secretCategory,
+  secretHasAdvanced,
   VaultSecretForm,
-  warnsShortPassword,
 } from "../src/client/VaultSecretForm.tsx";
+import { loginHasAdvanced, VaultLoginForm } from "../src/client/VaultLoginForm.tsx";
+import { accessFromForm } from "../src/client/VaultAccessFields.tsx";
+import { vaultLists } from "../src/client/SettingsVaultSection.tsx";
+import {
+  accessChoices,
+  accessLabel,
+  defaultBots,
+  hostsText,
+  minValueLength,
+  offeredProviders,
+  siteHost,
+  valueEntry,
+  warnsShortPassword,
+} from "../src/client/vault-forms.ts";
 import {
   defaultLoginPage,
+  movedLoginAddresses,
   siteLoginAddresses,
-  hasAdvancedPolicy,
-  inferSecretType,
-  SECRET_PRESETS,
 } from "../src/client/vault-presets.ts";
 import {
   PassphraseForm,
@@ -154,437 +161,272 @@ describe("Personal Vault", () => {
 });
 
 describe("Vault space", () => {
-  it("renders a dedicated loading view", () => {
-    const html = renderToStaticMarkup(<VaultSpace {...names} />);
+  it("holds only Personal items, and points to Settings → Vault for what MiPi may use", () => {
+    const html = renderToStaticMarkup(<VaultSpace />);
     expect(html).toContain('aria-label="Vault"');
-    expect(html).toContain("Loading Vault");
+    expect(html).toContain("The logins and secrets MiPi may use are in Settings → Vault.");
+    expect(html).toContain("Loading personal vault");
   });
+});
 
-  it("shows the basic fields and keeps the full policy in collapsed Advanced", () => {
-    const html = renderToStaticMarkup(<VaultSecretForm {...form} locked={false} />);
+describe("Logins and Secrets (MIPI-116)", () => {
+  const login: BotSecretInfo = {
+    ...secret,
+    name: "Forum",
+    category: "site-login",
+    policy: {
+      botAccess: "first-use",
+      bots: [1],
+      hosts: ["forum.example.com"],
+      methods: ["GET"],
+      inject: { header: "Cookie", template: "[site login session]" },
+      login: {
+        username: "jerome",
+        page: "https://forum.example.com/login",
+        action: "https://forum.example.com/login",
+        usernameField: "username",
+        passwordField: "password",
+      },
+    },
+  };
+
+  it("adds a login with just a site, a username and a password, with everything else in closed Advanced", () => {
+    const html = renderToStaticMarkup(<VaultLoginForm {...form} locked={false} />);
+    expect(html).toContain("Add login");
+    expect(html).toContain('name="site"');
+    expect(html).toContain('name="username"');
     const value = html.match(/<input(?=[^>]*name="value")[^>]*>/)?.[0]?.toLowerCase();
     expect(value).toContain('type="password"');
-    expect(value).toContain('autocomplete="off"');
-    expect(value).toContain('spellcheck="false"');
-    expect(value).toContain('minlength="8"');
-    expect(html).toContain(
-      "Bot secrets are API keys and tokens attached to HTTPS request headers.",
-    );
+    expect(value).toContain('minlength="1"');
     expect(html).toContain('<details class="vault-advanced">');
-    expect(html).toContain("GET only · Authorization: Bearer {}");
-    expect(html).toContain('<option value="generic" selected="">Generic</option>');
-    expect(html).toContain('<option value="bearer" selected="">Bearer token</option>');
-    expect(html).not.toContain('name="category"');
-    for (const field of [
-      "botAccess",
-      "hosts",
-      "port",
-      "methods",
-      "paths",
-      "header",
-      "template",
-      "expiresAt",
-    ]) {
-      expect(html).toContain(`name="${field}"`);
-    }
-    expect(html).toContain("MiPi");
-    expect(html).toContain("Planner");
-    expect(html).not.toContain("Reader");
-    expect(html).not.toContain("Side chat");
-    expect(html.match(/<input[^>]*name="bots"[^>]*>/g)).toHaveLength(2);
-    expect(html).not.toMatch(/<input[^>]*name="bots"[^>]*checked/);
-  });
-
-  it("recognizes presets, auth types, and advanced policy", () => {
-    expect(SECRET_PRESETS).toMatchObject([
-      { id: "generic" },
-      { id: "github", type: "bearer", host: "api.github.com" },
-      {
-        id: "linear",
-        type: "api-key",
-        host: "api.linear.app",
-        inject: { header: "Authorization", template: "{}" },
-      },
-      { id: "cloudflare", type: "bearer", host: "api.cloudflare.com" },
+    // No type to pick, no provider list while MiPi's own is the only one.
+    expect(html).not.toContain("Type");
+    expect(html).not.toContain("Comes from");
+    // MiPi only, asked on first use.
+    expect(html).toMatch(/<option value="first-use" selected="">Ask on first use<\/option>/);
+    expect(html).toContain('<option value="approve">Ask every time</option>');
+    expect(html.match(/<input[^>]*name="bots"[^>]*checked[^>]*>/g)).toEqual([
+      expect.stringContaining('value="1"'),
     ]);
-    const { botAccess, bots, hosts } = secret.policy;
-    const basic = {
-      ...secret,
-      policy: {
-        botAccess,
-        bots,
-        hosts,
-        methods: ["GET"] as const,
-        inject: { header: "authorization", template: "Bearer {}" },
-      },
-    };
-    expect(inferSecretType(basic)).toBe("bearer");
-    expect(hasAdvancedPolicy(basic)).toBe(false);
-    expect(hasAdvancedPolicy({ ...basic, hint: "hint" })).toBe(true);
-    expect(hasAdvancedPolicy(secret)).toBe(true);
-    const apiKey = {
-      ...basic,
-      policy: { ...basic.policy, inject: { header: "X-Service-Key", template: "{}" } },
-    };
-    expect(inferSecretType(apiKey)).toBe("api-key");
-    expect(hasAdvancedPolicy(apiKey)).toBe(false);
-    expect(
-      inferSecretType({
-        ...basic,
-        policy: { ...basic.policy, inject: { header: "invalid header", template: "{}" } },
-      }),
-    ).toBe("custom");
+    expect(html).not.toContain('name="header"');
   });
 
-  it("shows a site login as a short card: site, username and password, with the form in Advanced", () => {
-    const login: BotSecretInfo = {
-      ...secret,
-      name: "Forum",
-      category: "site-login",
-      policy: {
-        botAccess: "auto",
-        bots: [1],
-        hosts: ["forum.example.com"],
-        methods: ["GET"],
-        inject: { header: "Cookie", template: "[site login session]" },
-        login: {
-          username: "jerome",
-          page: "https://forum.example.com/login",
-          action: "https://forum.example.com/login",
-          usernameField: "username",
-          passwordField: "password",
-        },
-      },
+  it("adds a secret with a name, a description and a value, sent as a bearer token to any site, asked first", () => {
+    const html = renderToStaticMarkup(<VaultSecretForm {...form} locked={false} />);
+    expect(html).toContain("Add secret");
+    expect(html).toContain('name="name"');
+    expect(html).toContain('name="hint"');
+    const value = html.match(/<input(?=[^>]*name="value")[^>]*>/)?.[0]?.toLowerCase();
+    expect(value).toContain('type="password"');
+    expect(value).toContain('minlength="8"');
+    expect(html).toContain('<details class="vault-advanced">');
+    expect(html).toContain('value="Authorization"');
+    expect(html).toContain('value="Bearer {}"');
+    expect(html).toContain("Any site: MiPi asks before the first use on each");
+    // With no sites listed, reads can't go unasked.
+    expect(html).not.toContain('value="auto"');
+    expect(DEFAULT_INJECT).toEqual({ header: "Authorization", template: "Bearer {}" });
+    expect(secretCategory(undefined, DEFAULT_INJECT)).toBe("token");
+    expect(secretCategory(undefined, { header: "X-Api-Key", template: "{}" })).toBe("api-key");
+    expect(secretCategory(secret, { header: "X-Api-Key", template: "{}" })).toBe("token");
+  });
+
+  it("edits a login or a secret without ever offering the other kind", () => {
+    const editLogin = renderToStaticMarkup(
+      <VaultLoginForm {...form} item={login} locked={false} />,
+    );
+    expect(editLogin).toContain("Replace password");
+    expect(editLogin).toContain('value="jerome"');
+    expect(editLogin).toContain('value="forum.example.com"');
+    expect(editLogin).not.toContain('name="value"');
+    expect(editLogin).not.toContain('name="header"');
+    expect(editLogin).not.toContain("Site login");
+    const editSecret = renderToStaticMarkup(
+      <VaultSecretForm {...form} item={secret} locked={false} />,
+    );
+    expect(editSecret).toContain("Replace value");
+    expect(editSecret).not.toContain('name="username"');
+    expect(editSecret).not.toContain("Site login");
+    // A saved secret with settings beyond the defaults opens Advanced.
+    expect(editSecret).toContain('<details class="vault-advanced" open="">');
+    expect(secretHasAdvanced(secret)).toBe(true);
+    expect(loginHasAdvanced(login)).toBe(false);
+  });
+
+  it("leaves the site out of a login's subtitle when its name already says it, whatever the case", () => {
+    const card = (name: string) =>
+      renderToStaticMarkup(
+        <VaultItemCard
+          item={{ ...login, name }}
+          names={{ conversations: [], label: () => "" }}
+          edit={() => {}}
+          remove={async () => {}}
+        />,
+      );
+    expect(card("Forum.Example.com")).not.toContain("jerome · forum.example.com");
+    expect(card("Forum")).toContain("jerome · forum.example.com");
+  });
+
+  it("lists the sites approved under Ask on first use, each one able to be forgotten", () => {
+    const approved = {
+      ...login,
+      policy: { ...login.policy, approvedHosts: ["forum.example.com"] },
     };
-    expect(inferSecretType(login)).toBe("site-login");
-    expect(defaultLoginPage("forum.example.com")).toBe("https://forum.example.com/login");
+    const html = renderToStaticMarkup(<VaultLoginForm {...form} item={approved} locked={false} />);
+    expect(html).toContain("Approved sites");
+    expect(html).toContain(
+      '<input type="checkbox" name="approvedHosts" checked="" value="forum.example.com"/>',
+    );
+    const data = (entries: [string, string][]) => {
+      const form = new FormData();
+      for (const [key, value] of entries) form.append(key, value);
+      return form;
+    };
+    // Shown and kept ticked: sent back. Unticked: dropped. Another mode: none. Never shown: left out.
+    expect(
+      accessFromForm(
+        data([
+          ["bots", "1"],
+          ["approvedHosts", "forum.example.com"],
+        ]),
+        "first-use",
+        approved.policy,
+      ),
+    ).toEqual({ botAccess: "first-use", bots: [1], approvedHosts: ["forum.example.com"] });
+    expect(accessFromForm(data([["bots", "1"]]), "first-use", approved.policy)).toEqual({
+      botAccess: "first-use",
+      bots: [1],
+      approvedHosts: [],
+    });
+    expect(accessFromForm(data([]), "approve", approved.policy)).toEqual({
+      botAccess: "approve",
+      bots: [],
+      approvedHosts: [],
+    });
+    expect(accessFromForm(data([]), "first-use", login.policy)).toEqual({
+      botAccess: "first-use",
+      bots: [],
+    });
+  });
+
+  it("offers a provider only once it's turned on, and a login provider only for logins", () => {
+    const providers = [
+      { id: "mipi", label: "MiPi", kind: "secret" },
+      { id: "bitwarden", label: "Bitwarden", kind: "secret", enabled: true },
+      {
+        id: "bitwarden-login",
+        label: "Bitwarden logins",
+        kind: "login",
+        enabled: false,
+        setup: { fields: [], connected: true, choices: true },
+      },
+    ] as const;
+    expect(offeredProviders(providers, "secret").map(({ id }) => id)).toEqual([
+      "mipi",
+      "bitwarden",
+    ]);
+    expect(offeredProviders(providers, "login").map(({ id }) => id)).toEqual(["mipi", "bitwarden"]);
+    const on = providers.map((provider) =>
+      provider.id === "bitwarden-login" ? { ...provider, enabled: true } : provider,
+    );
+    expect(offeredProviders(on, "login").map(({ id }) => id)).toEqual([
+      "mipi",
+      "bitwarden",
+      "bitwarden-login",
+    ]);
+    expect(offeredProviders(on, "secret").map(({ id }) => id)).toEqual(["mipi", "bitwarden"]);
+    expect(valueEntry(on[2])).toBe("pick");
+    expect(valueEntry({ ...on[2], setup: { ...on[2].setup, connected: false } })).toBe(
+      "connect-first",
+    );
+    expect(valueEntry(on[1])).toBe("typed");
+    // A source that is off is never asked for its list: a new value is typed (MIPI-116).
+    expect(valueEntry(providers[2])).toBe("typed");
+    const html = renderToStaticMarkup(<VaultLoginForm {...form} providers={on} locked={false} />);
+    expect(html).toContain("Comes from");
+    expect(html).toContain('<option value="mipi" selected="">Typed here</option>');
+  });
+
+  it("takes a short password for a login and warns about it, and holds a secret to 8 characters", () => {
+    expect(minValueLength(true, true)).toBe(1);
+    expect(minValueLength(true, false)).toBe(8);
+    expect(minValueLength(false, false)).toBe(1);
+    expect(warnsShortPassword(true, 4)).toBe(true);
+    expect(warnsShortPassword(true, 0)).toBe(false);
+    expect(warnsShortPassword(true, 8)).toBe(false);
+    expect(warnsShortPassword(false, 4)).toBe(false);
+  });
+
+  it("reads a site as typed, a host or an address, and shows where a secret may go", () => {
+    expect(siteHost(" Forum.Example.com ")).toBe("forum.example.com");
+    expect(siteHost("https://forum.example.com/login")).toBe("forum.example.com");
+    expect(siteHost("")).toBe("");
+    expect(hostsText({ ...secret.policy, hosts: [] })).toBe("Any site, asked first on each");
+    expect(hostsText(secret.policy)).toBe("api.example.com:8080");
+    expect(accessChoices(true)).not.toContain("auto");
+    expect(accessChoices(false)).toEqual(["first-use", "approve", "auto", "none"]);
+    expect(accessLabel["first-use"]).toBe("Ask on first use");
+    expect(defaultBots(conversations)).toEqual([1]);
     expect(defaultLoginPage("forum.example.com", "8443")).toBe(
       "https://forum.example.com:8443/login",
     );
-    expect(defaultLoginPage("forum.example.com", 443)).toBe("https://forum.example.com/login");
-    const host = "forum.example.com";
-    const addresses = (page: string, action: string, csrf = false) =>
-      siteLoginAddresses({ page, action, csrf, host, port: "" });
-    // Nothing given: the default page, POSTed to itself.
-    expect(addresses("", "")).toEqual({
-      page: "https://forum.example.com/login",
-      action: "https://forum.example.com/login",
-    });
-    // A form address and no page: POSTed directly, no page loaded first (and an edit keeps it that way).
-    expect(addresses("", "https://forum.example.com/api/login")).toEqual({
-      action: "https://forum.example.com/api/login",
-    });
-    // A CSRF token has to be read from a page, so the default one comes back.
-    expect(addresses("", "https://forum.example.com/api/login", true)).toEqual({
-      page: "https://forum.example.com/login",
-      action: "https://forum.example.com/api/login",
-    });
-    expect(addresses(" https://forum.example.com/signin ", "")).toEqual({
-      page: "https://forum.example.com/signin",
-      action: "https://forum.example.com/signin",
-    });
-    expect(hasAdvancedPolicy(login)).toBe(false);
     expect(
-      hasAdvancedPolicy({
-        ...login,
-        policy: { ...login.policy, login: { ...login.policy.login!, sessionCookie: "sid" } },
+      siteLoginAddresses({
+        page: "",
+        action: "https://forum.example.com/api/login",
+        csrf: false,
+        host: "forum.example.com",
+        port: "",
       }),
-    ).toBe(true);
-
-    const html = renderToStaticMarkup(<VaultSecretForm {...form} item={login} locked={false} />);
-    expect(html).toContain('<details class="vault-advanced">');
-    expect(html).toContain("GET only · Login https://forum.example.com/login");
-    expect(html).toContain("Username");
-    expect(html).toContain('value="jerome"');
-    expect(html).toContain("Site <span");
-    expect(html).not.toContain('name="header"');
-    expect(html).not.toContain('name="template"');
-    // In an open vault every type is offered: picking a header type takes a new value (MIPI-114).
-    expect(html).toContain('<option value="site-login" selected="">Site login</option>');
-    expect(html).toContain('value="bearer"');
-    const header = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked={false} />);
-    expect(header).toContain('value="site-login"');
+    ).toEqual({ action: "https://forum.example.com/api/login" });
   });
 
-  it("makes the username an optional label for a login provider's site login, and offers it only there (MIPI-112)", () => {
-    const providers = [
-      { id: "mipi", label: "MiPi", kind: "secret" },
-      { id: "bitwarden-login", label: "Bitwarden logins", kind: "login" },
-    ] as const;
-    const fromBitwarden: BotSecretInfo = {
-      ...secret,
-      name: "Reddit (alice)",
-      category: "site-login",
-      provider: "bitwarden-login",
-      policy: {
-        botAccess: "auto",
-        bots: [1],
-        hosts: ["www.reddit.com"],
-        methods: ["GET"],
-        inject: { header: "Cookie", template: "[site login session]" },
-        login: {
-          action: "https://www.reddit.com/login",
-          usernameField: "username",
-          passwordField: "password",
-        },
-      },
-    };
-    const html = renderToStaticMarkup(
-      <VaultSecretForm {...form} providers={providers} item={fromBitwarden} locked={false} />,
-    );
-    expect(html).toContain("Account label");
-    expect(html).toContain("the provider supplies the username");
-    expect(html).toContain("reads the login item&#x27;s username and password from the provider");
-    expect(html).not.toMatch(/<input[^>]*autoComplete="off"[^>]*required=""[^>]*maxLength="256"/i);
-    // With the provider turned off, a metadata edit still needs no username.
-    const off = renderToStaticMarkup(
-      <VaultSecretForm {...form} item={fromBitwarden} locked={false} />,
-    );
-    expect(off).toContain("Account label");
-    // A new header secret never offers the login provider: with only MiPi left, there is no choice to show.
-    const header = renderToStaticMarkup(
-      <VaultSecretForm {...form} providers={providers} locked={false} />,
-    );
-    expect(header).not.toContain("bitwarden-login");
+  it("moves login addresses still at the old site's default with a new site or port (MIPI-116 review)", () => {
+    const old = "https://old.example.com/login";
+    const from = { host: "old.example.com", port: "" };
+    expect(
+      movedLoginAddresses({ page: old, action: old, from, host: "new.example.com", port: "" }),
+    ).toEqual({ page: "", action: "" });
+    expect(
+      siteLoginAddresses({ page: "", action: "", csrf: false, host: "new.example.com", port: "" }),
+    ).toEqual({ page: "https://new.example.com/login", action: "https://new.example.com/login" });
+    // A new port moves them too; addresses set by hand, and an unchanged site, are kept.
+    expect(
+      movedLoginAddresses({ page: old, action: old, from, host: "old.example.com", port: "8443" }),
+    ).toEqual({ page: "", action: "" });
+    const custom = "https://old.example.com/session/new";
+    expect(
+      movedLoginAddresses({ page: custom, action: old, from, host: "new.example.com", port: "" }),
+    ).toEqual({ page: custom, action: "" });
+    expect(
+      movedLoginAddresses({ page: old, action: old, from, host: "old.example.com", port: "" }),
+    ).toEqual({ page: old, action: old });
+    expect(
+      movedLoginAddresses({ page: old, action: old, from: undefined, host: "x.example", port: "" }),
+    ).toEqual({ page: old, action: old });
   });
 
-  it("picks a connected provider's login by name, asks to connect first, and hides a provider that is off (MIPI-114)", () => {
-    const login = (enabled: boolean, connected: boolean) =>
-      [
-        { id: "mipi", label: "MiPi", kind: "secret" },
-        {
-          id: "bitwarden-login",
-          label: "Bitwarden logins",
-          kind: "login",
-          setup: { fields: [], enabled, connected, choices: true },
-        },
-      ] as const;
-    const newSiteLogin = (providers: ReturnType<typeof login>) =>
-      renderToStaticMarkup(
-        <VaultSecretForm
-          {...form}
-          providers={providers}
-          item={{
-            ...secret,
-            category: "site-login",
-            provider: "bitwarden-login",
-            policy: {
-              botAccess: "auto",
-              bots: [1],
-              hosts: ["www.reddit.com"],
-              methods: ["GET"],
-              inject: { header: "Cookie", template: "[site login session]" },
-              login: {
-                action: "https://www.reddit.com/login",
-                usernameField: "username",
-                passwordField: "password",
-              },
-            },
-          }}
-          locked={false}
-        />,
-      );
-    expect(valueEntry(login(true, true)[1])).toBe("pick");
-    expect(valueEntry(login(true, false)[1])).toBe("connect-first");
-    expect(valueEntry(login(true, true)[0])).toBe("typed");
-    expect(valueEntry(undefined)).toBe("typed");
-    expect(offeredProviders(login(true, true), true).map(({ id }) => id)).toEqual([
-      "mipi",
-      "bitwarden-login",
-    ]);
-    expect(offeredProviders(login(false, true), true).map(({ id }) => id)).toEqual(["mipi"]);
-    expect(offeredProviders(login(true, true), false).map(({ id }) => id)).toEqual(["mipi"]);
-    // Editing a row whose provider is connected: no item ID field anywhere.
-    expect(newSiteLogin(login(true, true))).not.toContain("Login item reference");
-  });
-
-  it("takes a short password only for a built-in site login, and warns about it (MIPI-109)", () => {
-    // Built-in site login: any non-empty password. Header types and Bitwarden references keep their rules.
-    expect(minValueLength(true, true)).toBe(1);
-    expect(minValueLength(true, false)).toBe(8);
-    expect(minValueLength(false, true)).toBe(1);
-    expect(minValueLength(false, false)).toBe(1);
-    const warns = (overrides: Partial<Parameters<typeof warnsShortPassword>[0]>) =>
-      warnsShortPassword({
-        replacing: true,
-        siteLogin: true,
-        builtIn: true,
-        valueLength: 4,
-        ...overrides,
-      });
-    expect(warns({})).toBe(true);
-    // Nothing typed yet, or long enough: no warning.
-    expect(warns({ valueLength: 0 })).toBe(false);
-    expect(warns({ valueLength: 8 })).toBe(false);
-    // Not a site login, a Bitwarden reference, or no new value: no warning.
-    expect(warns({ siteLogin: false })).toBe(false);
-    expect(warns({ builtIn: false })).toBe(false);
-    expect(warns({ replacing: false })).toBe(false);
-    // A new header secret still asks for 8 characters in the field itself.
-    const fresh = renderToStaticMarkup(<VaultSecretForm {...form} locked={false} />);
-    expect(fresh).toContain('minLength="8"');
-    expect(fresh).not.toContain("vault-warning");
-  });
-
-  it("offers the other kind only with a new value, and puts the saved type back without one (MIPI-110)", () => {
-    const login: BotSecretInfo = {
-      ...secret,
-      name: "Forum",
-      category: "site-login",
-      policy: {
-        botAccess: "auto",
-        bots: [1],
-        hosts: ["forum.example.com"],
-        methods: ["GET"],
-        inject: { header: "Cookie", template: "[site login session]" },
-        login: {
-          username: "jerome",
-          page: "https://forum.example.com/login",
-          action: "https://forum.example.com/login",
-          usernameField: "username",
-          passwordField: "password",
-        },
-      },
-    };
-    const all = ["bearer", "api-key", "custom", "site-login"];
-    // New secret, or one that can take a new value: every type (picking the other kind ticks Replace value).
-    expect(secretTypeOptions(undefined, true)).toEqual(all);
-    expect(secretTypeOptions(secret, true)).toEqual(all);
-    expect(secretTypeOptions(login, true)).toEqual(all);
-    // Locked, so no new value: every header type for a header secret, only site login for a site login.
-    expect(secretTypeOptions(secret, false)).toEqual(["bearer", "api-key", "custom"]);
-    expect(secretTypeOptions(login, false)).toEqual(["site-login"]);
-    // Bot access across a kind change (MIPI-114 review): a saved auto becomes approve, and comes back with the kind.
-    const autoHeader = { ...secret, policy: { ...secret.policy, botAccess: "auto" as const } };
-    expect(accessAfterType(autoHeader, "site-login", "auto", false)).toEqual({
-      botAccess: "approve",
-      reset: true,
-    });
-    expect(accessAfterType(autoHeader, "bearer", "approve", true)).toEqual({
-      botAccess: "auto",
-      reset: false,
-    });
-    expect(accessAfterType(autoHeader, "site-login", "none", false)).toEqual({
-      botAccess: "none",
-      reset: false,
-    });
-    expect(accessAfterType(undefined, "site-login", "auto", false)).toEqual({
-      botAccess: "auto",
-      reset: false,
-    });
-    // MIPI-114: editing a header secret in an open vault offers Site login without ticking Replace value first.
-    const editing = renderToStaticMarkup(
-      <VaultSecretForm {...form} item={secret} locked={false} />,
-    );
-    expect(editing).toContain('value="site-login"');
-    const lockedEdit = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked />);
-    expect(lockedEdit).not.toContain('value="site-login"');
-    const header = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked={false} />);
-    expect(header).toContain('value="api-key"');
-    expect(header).toContain('value="custom"');
-
-    // Dropping the new value after crossing kinds puts the saved type, category and header back.
-    expect(crossesKind(secret, "site-login")).toBe(true);
-    expect(crossesKind(secret, "api-key")).toBe(false);
-    expect(crossesKind(login, "bearer")).toBe(true);
-    expect(crossesKind(login, "site-login")).toBe(false);
-    expect(savedTypeState(secret)).toEqual({
-      type: "bearer",
-      category: "token",
-      inject: { header: "Authorization", template: "Bearer {}" },
-    });
-    expect(savedTypeState(login)).toEqual({
-      type: "site-login",
-      category: "site-login",
-      inject: { header: "Cookie", template: "[site login session]" },
-    });
-
-    // Header secret to site login and back again.
-    const asLogin = selectSecretType("site-login", savedTypeState(secret), secret);
-    expect(asLogin).toEqual({
-      type: "site-login",
-      category: "site-login",
-      inject: { header: "Cookie", template: "[site login session]" },
-    });
-    expect(selectSecretType("bearer", asLogin, secret)).toEqual(savedTypeState(secret));
-  });
-
-  it("drops a site login's placeholder header and category when it becomes a custom header (MIPI-110)", () => {
-    const loginState = {
-      type: "site-login" as const,
-      category: "site-login",
-      inject: { header: "Cookie", template: "[site login session]" },
-    };
-    // From a saved site login, or a new secret switched to site login and then to custom.
-    for (const item of [undefined, { ...secret, category: "site-login" }]) {
-      const loginItem =
-        item === undefined
-          ? undefined
-          : {
-              ...item,
-              policy: {
-                ...item.policy,
-                login: {
-                  username: "jerome",
-                  action: "https://api.example.com/login",
-                  usernameField: "username",
-                  passwordField: "password",
-                },
-              },
-            };
-      expect(selectSecretType("custom", loginState, loginItem)).toEqual({
-        type: "custom",
-        category: "custom",
-        inject: { header: "", template: "{}" },
-      });
-    }
-    // A header secret's custom header keeps the header being edited and its own category.
-    const editing = {
-      type: "api-key" as const,
-      category: "token",
-      inject: { header: "X-Key", template: "{}" },
-    };
-    expect(selectSecretType("custom", editing, secret)).toEqual({
-      type: "custom",
-      category: "token",
-      inject: { header: "X-Key", template: "{}" },
-    });
-    expect(selectSecretType("custom", editing, undefined)).toMatchObject({ category: "custom" });
-  });
-
-  it("starts Advanced open when editing a custom secret with a legacy category", () => {
-    const item = {
-      ...secret,
-      category: "legacy-service",
-      policy: { ...secret.policy, inject: { header: "X-Service-Key", template: "Prefix {}" } },
-    };
-    const html = renderToStaticMarkup(<VaultSecretForm {...form} item={item} locked={false} />);
-    expect(html).toMatch(/<details class="vault-advanced" open=""/);
-    expect(html).toContain('<option value="custom" selected="">Custom header</option>');
-    expect(html).toContain('value="Prefix {}"');
-    expect(html).not.toContain("Preset");
+  it("splits the items into two lists by kind, each sorted by name", () => {
+    const lists = vaultLists([secret, login, { ...secret, id: "sec_2", name: "Alpha" }]);
+    expect(lists.logins.map(({ name }) => name)).toEqual(["Forum"]);
+    expect(lists.secrets.map(({ name }) => name)).toEqual(["Alpha", "Deploy key"]);
   });
 
   it("keeps archived grants editable while locked and leaves the value field absent", () => {
     const html = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked />);
-    expect(html).toContain('aria-label="Edit Deploy key"');
     expect(html).toContain("Reader (archived)");
-    expect(html).toMatch(/<input[^>]*name="bots"[^>]*checked=""[^>]*value="3"/);
-    expect(html).toMatch(/<input[^>]*disabled=""[^>]*>Replace value/);
-    expect(html).not.toContain('type="password"');
-    expect(html).toMatch(/<button[^>]*type="submit">Save secret/);
+    expect(html).not.toContain('name="value"');
+    expect(html).toMatch(/disabled="">Replace value|type="checkbox" disabled=""/);
   });
 
   it("makes a fresh 32-byte base64 lane key without fetching", () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    try {
-      const first = makeLaneKey();
-      expect(atob(first)).toHaveLength(32);
-      expect(makeLaneKey()).not.toBe(first);
-      expect(fetchSpy).not.toHaveBeenCalled();
-    } finally {
-      fetchSpy.mockRestore();
-    }
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const first = makeLaneKey();
+    const second = makeLaneKey();
+    expect(atob(first)).toHaveLength(32);
+    expect(first).not.toBe(second);
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockRestore();
   });
 });
 
@@ -593,8 +435,8 @@ describe("connecting a vault provider (MIPI-112)", () => {
     id: "bitwarden-login",
     label: "Bitwarden logins",
     kind: "login" as const,
+    enabled: true,
     setup: {
-      enabled: true,
       connected,
       choices: true,
       help: ["Use a separate account for MiPi."],
@@ -666,8 +508,8 @@ describe("connecting a vault provider (MIPI-112)", () => {
   }, 30_000);
 });
 
-describe("Settings → Vault (MIPI-114)", () => {
-  it("shows the Vault section only for an agent with a vault, loading its optional providers", () => {
+describe("Settings → Vault (MIPI-114, MIPI-116)", () => {
+  it("shows the Vault section only for an agent with a vault, loading its lists", () => {
     const props = {
       conversations: [],
       disabled: false,
@@ -678,8 +520,8 @@ describe("Settings → Vault (MIPI-114)", () => {
     };
     const html = renderToStaticMarkup(<SettingsPanel {...props} vault />);
     expect(html).toContain('id="vault-settings-heading"');
-    expect(html).toContain("Each is off until you turn it on");
-    expect(html).toContain("Loading…");
+    expect(html).toContain("The logins and secrets MiPi may use for you.");
+    expect(html).toContain("Loading Vault");
     const without = renderToStaticMarkup(<SettingsPanel {...props} />);
     expect(without).not.toContain("vault-settings-heading");
     expect(without).toContain("Archived");

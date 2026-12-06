@@ -14,6 +14,8 @@ import type {
   ProviderSetting,
   VaultApprovalSubmission,
   VaultAudit,
+  VaultLoginResult,
+  VaultLoginSubmission,
   VaultItem,
   VaultList,
 } from "../protocol.ts";
@@ -47,6 +49,7 @@ async function request<T>(
     method?: string;
     body?:
       | VaultApprovalSubmission
+      | VaultLoginSubmission
       | BotSecretPatch
       | NewPersonalItem
       | PersonalItemWrite
@@ -109,6 +112,12 @@ export const personalVaultApi = {
 export const vaultApi = {
   answerSecretRequest: (id: string, body: VaultApprovalSubmission) =>
     request<VaultItem>(`/api/vault/approvals/${encodeURIComponent(id)}`, { method: "POST", body }),
+  /** A login card's answer (MIPI-117): the password goes here only, over HTTPS, never over the socket. */
+  answerLoginRequest: (id: string, body: VaultLoginSubmission) =>
+    request<VaultLoginResult>(`/api/vault/approvals/${encodeURIComponent(id)}`, {
+      method: "POST",
+      body,
+    }),
   list: (signal?: AbortSignal) => request<VaultList>(ITEMS, { signal }),
   create: (body: NewBotSecret) => request<VaultItem>(ITEMS, { method: "POST", body }),
   update: (id: string, body: BotSecretPatch) =>

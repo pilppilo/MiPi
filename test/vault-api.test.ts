@@ -467,7 +467,8 @@ describe("the owner Vault API", () => {
         id: "bitwarden-login",
         label: "Bitwarden logins",
         kind: "login",
-        setup: expect.objectContaining({ enabled: false, connected: false, choices: true }),
+        enabled: false,
+        setup: expect.objectContaining({ connected: false, choices: true }),
       },
     ]);
     expect(list.items).toEqual([{ ...item, lastUsedAt: expect.any(Number) }]);
@@ -778,10 +779,9 @@ describe("the owner Vault API", () => {
       (await request(enabled, { method: "PUT", body: JSON.stringify({ enabled: true }) })).status,
     ).toBe(204);
     const listed = await metadata<VaultList>(await request(ITEMS), 200);
-    expect(listed.providers.find(({ id }) => id === "bitwarden-login")?.setup).toMatchObject({
-      enabled: true,
-      connected: false,
-    });
+    const listedLogin = listed.providers.find(({ id }) => id === "bitwarden-login");
+    expect(listedLogin?.enabled).toBe(true);
+    expect(listedLogin?.setup).toMatchObject({ connected: false });
     // On but not connected: nothing to list yet.
     expect(await (await request(choices)).json()).toEqual({
       error: "Connect Bitwarden logins in Vault first",

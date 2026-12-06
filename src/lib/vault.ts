@@ -1,5 +1,9 @@
-/** Who may use a bot secret without asking: nobody, each use asked, or reads allowed. */
-export const BOT_ACCESS = ["none", "approve", "auto"] as const;
+/**
+ * Who may use a bot secret without asking: nobody (`none`), each use asked (`approve`, "Ask every time"), reads
+ * allowed (`auto`), or each host asked once (`first-use`, MIPI-116): the first read on a host asks, and once the owner
+ * approves it, clean owner reads there go without asking. Changes and untrusted or automated runs always ask.
+ */
+export const BOT_ACCESS = ["none", "approve", "auto", "first-use"] as const;
 export type BotAccess = (typeof BOT_ACCESS)[number];
 
 export const HTTP_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -18,8 +22,9 @@ export const MAX_SECRET_LENGTH = 8192;
 /** Where the value goes: a header, with `{}` standing for the value. Never the URL. */
 export type SecretInjection = { readonly header: string; readonly template: string };
 
-/** Policy hints the owner sees when a tool asks for a missing secret. */
-export interface SecretRequest {
+/** Policy hints the owner sees when a tool asks for a missing secret (`vault_request_secret`). */
+export interface MissingSecretRequest {
+  readonly kind: "secret";
   readonly purpose: string;
   readonly botId: number;
   readonly host: string;
@@ -29,14 +34,52 @@ export interface SecretRequest {
   readonly name?: string;
   readonly inject?: SecretInjection;
   readonly readOnly: boolean;
+  /** The turn read untrusted content before asking: a page can try to trick a bot into asking for a key. */
+  readonly untrustedRun: boolean;
+  /** The turn didn't start with a message from the owner (a reminder, the relay or another bot). */
+  readonly notFromOwner: boolean;
 }
+
+/**
+ * What the login card shows when a bot needs a site login the Vault doesn't have (`vault_request_login`, MIPI-117).
+ * The site is fixed: the owner enters a username and password for it, or denies. The warnings say why the owner should
+ * look twice: the turn read untrusted content (a page can try to phish for a password), or it didn't start with a
+ * message from the owner (a reminder, the relay or another bot).
+ */
+export interface LoginRequest {
+  readonly kind: "login";
+  readonly purpose: string;
+  readonly botId: number;
+  /** One normalized host name, ASCII (an international name shows as punycode, `xn--`). */
+  readonly site: string;
+  /** What the login may do: GET only unless the bot asked for more. Changes always ask the owner first. */
+  readonly methods: readonly HttpMethod[];
+  /** The name the bot suggested; bots see a login's name, never its username. */
+  readonly name?: string;
+  readonly untrustedRun: boolean;
+  readonly notFromOwner: boolean;
+}
+
+/** A secure card a bot asked for: a missing secret, or a missing site login (MIPI-117). */
+export type SecretRequest = MissingSecretRequest | LoginRequest;
+
+/** How long a login entered on the card without "Save to vault" lasts (MIPI-117): one task, at most this long. */
+export const TEMPORARY_LOGIN_TTL_MS = 20 * 60_000;
 
 export type SecretPolicy = {
   readonly botAccess: BotAccess;
   /** The conversation ids of the bots that may use it (MiPi, purpose bots). Ids, never names. */
   readonly bots: readonly number[];
-  /** Exact hostnames, normalized like `normalHost`. */
+  /**
+   * Exact hostnames, normalized like `normalHost`. Empty only for a header secret under `first-use` or `approve`
+   * (MIPI-116): then any host the core URL rules allow, each use on a host the owner hasn't approved asked first.
+   */
   readonly hosts: readonly string[];
+  /**
+   * The hosts the owner approved a `first-use` read on (MIPI-116): kept apart from `hosts`, which say where the secret
+   * may go at all. Only the vault adds to it, on an approved read; an edit may only remove entries.
+   */
+  readonly approvedHosts?: readonly string[];
   /** The one port, when not 443. */
   readonly port?: number;
   readonly methods: readonly HttpMethod[];
@@ -221,8 +264,6 @@ export type PassphraseKdf =
 export interface VaultProviderSetupInfo {
   readonly fields: readonly VaultSetupField[];
   readonly help?: readonly string[];
-  /** Turned on by the owner in Settings (MIPI-114). Off, it isn't offered and its rows refuse. */
-  readonly enabled: boolean;
   readonly connected: boolean;
   /** Whether the Add secret form can list the provider's entries to pick from, so no reference is typed. */
   readonly choices: boolean;
@@ -247,6 +288,11 @@ export interface VaultProviderInfo {
    * password together (MIPI-112), so it backs site logins only and their username is optional.
    */
   readonly kind: "secret" | "login";
+  /**
+   * Turned on by the owner in Settings → Vault (MIPI-114, MIPI-116). Absent for MiPi's own, which is always on. Off, a
+   * provider isn't offered and its rows refuse.
+   */
+  readonly enabled?: boolean;
   /** Present for a provider the owner connects in the web Vault; its credential lives in MiPi's vault. */
   readonly setup?: VaultProviderSetupInfo;
 }
@@ -278,6 +324,35 @@ export interface NewBotSecret {
 export interface VaultApprovalSubmission {
   readonly action: "save_and_continue" | "save_locked";
   readonly secret: NewBotSecret;
+}
+
+/**
+ * The owner's answer on a login card (MIPI-117), sent only to `POST /api/vault/approvals/:id`, never over the socket.
+ * `save` adds a new Login (never overwriting one); otherwise the login is kept encrypted for the requesting task only.
+ */
+export interface VaultLoginSubmission {
+  readonly action: "sign_in";
+  readonly login: {
+    readonly username: string;
+    readonly password: string;
+    readonly save: boolean;
+    /** The saved Login's name (what bots see); defaults to the site. */
+    readonly name?: string;
+    /** When MiPi asks for a saved Login: "Ask on first use" (the default) or "Ask every time". */
+    readonly access?: "first-use" | "approve";
+    /** The methods the owner left ticked: the card's, less any change unticked (`cardMethods`). Absent: all of them. */
+    readonly methods?: readonly HttpMethod[];
+  };
+}
+
+/** What a login card's answer made: the id the bot uses, and whether it was saved. */
+export interface VaultLoginResult {
+  readonly id: string;
+  readonly name: string;
+  readonly site: string;
+  readonly saved: boolean;
+  /** When a login that wasn't saved ends, at the latest. */
+  readonly expiresAt?: number;
 }
 
 export type BotSecretPatch = Partial<NewBotSecret>;

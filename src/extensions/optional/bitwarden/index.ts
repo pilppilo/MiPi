@@ -176,7 +176,7 @@ export function createBitwardenLoginProvider(
         // Nothing stored any more (disconnected elsewhere, or restored from a backup without it): keep nothing either.
         forgetClient();
         throw new VaultProviderError(
-          "it isn't connected yet: in Vault → Bot secrets, connect Bitwarden logins",
+          "it isn't connected yet: in Settings → Vault, connect Bitwarden logins",
         );
       }
       return clientFor(credential).resolveLogin(reference, fetcher);

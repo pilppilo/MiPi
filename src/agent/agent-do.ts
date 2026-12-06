@@ -105,13 +105,33 @@ import type {
   PersonalKeys,
   SecretAuditQuery,
   VaultApprovalSubmission,
+  VaultLoginResult,
+  VaultLoginSubmission,
   VaultAudit,
   VaultItem,
   VaultList,
   VaultResult,
 } from "../lib/vault.ts";
-import { readVaultRows, resolveBotId, Vault, type VaultStatus } from "./vault.ts";
-import { checkPolicy, READ_METHODS } from "./vault-policy.ts";
+import {
+  cardRunOf,
+  liveRunFirst,
+  MAX_NAME,
+  readVaultRows,
+  resolveBotId,
+  turnFacts,
+  Vault,
+  type VaultStatus,
+} from "./vault.ts";
+import {
+  cardMethods,
+  checkPolicy,
+  defaultSiteLogin,
+  LOGIN_INJECT,
+  loginSiteCheck,
+  READ_METHODS,
+  savedApproval,
+} from "./vault-policy.ts";
+import { EphemeralSweeper } from "./vault-ephemeral.ts";
 import { parseDailyRunCap, Proactive } from "./proactive.ts";
 import {
   measureSpend,
@@ -136,6 +156,7 @@ import {
   assertExportable,
   fingerprint,
   isStaleExport,
+  isUnexportedTable,
   type Meta,
   readMeta,
   readSchema,
@@ -189,8 +210,8 @@ import {
 } from "./alarm.ts";
 import { type HeartbeatStatus, readHeartbeat } from "./heartbeat.ts";
 import { WakeSources } from "./wake-sources.ts";
-import { approvalsIn, approvalSummary, ApprovalWatch, resolveApproval } from "./approvals.ts";
-import { DIAG_TABLE, type DiagInput, DiagLog, type DiagQuery, errorText } from "./diag.ts";
+import { approvalsIn, ApprovalWatch, resolveApproval, wireApprovalSummary } from "./approvals.ts";
+import { type DiagInput, DiagLog, type DiagQuery, errorText } from "./diag.ts";
 import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/channel.ts";
 import { botApiSender } from "../doors/telegram/bot-api.ts";
 import { RelayRuntime, type RelayResult } from "../doors/relay/relay.ts";
@@ -1039,6 +1060,139 @@ export class MipiAgent extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The owner's answer on a login card (MIPI-117), from `POST /api/vault/approvals/:id` only. The site is the one the
+   * card asked for, checked again here. "Save to vault" adds a new Login (a name another login for the site has is
+   * refused, never overwritten); otherwise the login is kept encrypted for the asking run only. Either way the card
+   * is the owner's first-use approval of the site for that run, and the approval's signal carries only the id.
+   */
+  vaultAnswerLoginRequest(
+    id: string,
+    { login }: VaultLoginSubmission,
+  ): Promise<VaultResult<VaultLoginResult>> {
+    return this.#withVault(async (vault) => {
+      const approvals = this.#approvals;
+      const ended = {
+        ok: false,
+        kind: "missing",
+        reason: "That request was already answered or has ended.",
+      } as const;
+      const pending = approvals?.list.find((approval) => approval.id === id);
+      const request = pending?.secretRequest;
+      if (
+        approvals === undefined ||
+        pending === undefined ||
+        request?.kind !== "login" ||
+        (pending.expiresAt !== undefined && pending.expiresAt <= Date.now()) ||
+        !approvalsIn(this.#activity.value).some((ref) => ref.id === id)
+      )
+        return ended;
+      const archived = await this.#harness.commit(
+        (tx) => archivedRefusal(tx, pending.conversationId),
+        BACKGROUND_CONTEXT,
+      );
+      if (archived !== undefined) return { ...ended, reason: archived };
+      // Fails closed: nothing is kept in the clear, ever.
+      if (vault.lock.state === "locked")
+        return { ok: false, kind: "locked", reason: vault.lock.reason };
+      const { ownHosts, run } = await this.#harness.commit(
+        async (tx) => ({
+          ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
+          run: await cardRunOf(tx, pending.conversationId),
+        }),
+        BACKGROUND_CONTEXT,
+      );
+      const site = loginSiteCheck(request.site, ownHosts);
+      if (!site.ok) return { ok: false, kind: "invalid", reason: site.reason };
+      const chosen = cardMethods(request.methods, login.methods);
+      if (!chosen.ok) return { ok: false, kind: "invalid", reason: chosen.reason };
+      const { methods } = chosen;
+      // Signing in approves the first read only on a card with no warning (MIPI-117), as the card says.
+      const coversFirstRead = !request.untrustedRun && !request.notFromOwner;
+      if (run === undefined)
+        return { ...ended, reason: "The task that asked for this login has ended." };
+      // A site name can be longer than a name may be: the fallback is cut to fit, as the card cuts it.
+      const name =
+        (login.name ?? "").trim() || request.name?.trim() || site.host.slice(0, MAX_NAME);
+
+      // Arm recovery first, as for any answer that wakes a call.
+      await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
+      let made: VaultLoginResult;
+      let undo: () => void;
+      if (login.save) {
+        const created = await vault.saveBotSecret({
+          category: "site-login",
+          name,
+          value: login.password,
+          policy: {
+            botAccess: login.access ?? "first-use",
+            bots: [request.botId],
+            hosts: [site.host],
+            methods,
+            inject: LOGIN_INJECT,
+            login: defaultSiteLogin(site.host, login.username),
+          },
+        });
+        if (!created.ok) return created;
+        // A card that warned the owner approves no read (MIPI-117): the first read asks like any other.
+        if (coversFirstRead) {
+          vault.putCardGrant({
+            secretId: created.id,
+            conversationId: pending.conversationId,
+            botId: request.botId,
+            host: site.host,
+            run,
+          });
+        }
+        made = { id: created.id, name, site: site.host, saved: true };
+        undo = () => {
+          vault.removeEphemeral(created.id);
+          vault.removeBotSecret(created.id);
+        };
+      } else {
+        const kept = await vault.putTemporaryLogin({
+          conversationId: pending.conversationId,
+          botId: request.botId,
+          host: site.host,
+          name,
+          methods,
+          username: login.username,
+          password: login.password,
+          run,
+          coversFirstRead,
+        });
+        if (!kept.ok) return kept;
+        made = { id: kept.id, name, site: site.host, saved: false, expiresAt: kept.expiresAt };
+        undo = () => vault.removeEphemeral(kept.id);
+      }
+      let delivered = false;
+      try {
+        const at = Date.now();
+        if (pending.expiresAt !== undefined && pending.expiresAt <= at) return ended;
+        // Only the id: the password never enters the approval's signal, which Pi Durable stores in the clear.
+        const result = await resolveApproval(
+          this.#harness,
+          this.#activity.value,
+          id,
+          { decision: "approve", secretId: made.id, decidedBy: "web" },
+          at,
+          BACKGROUND_CONTEXT,
+        );
+        if (result.kind !== "resolved") return ended;
+        delivered = true;
+        approvals.answered(id);
+        // The temporary row's expiry is a wake: an idle object wakes to purge it. The login is in and the call woke,
+        // so a failed alarm write doesn't fail the answer: it restarts the object, whose start arms the alarm again.
+        void this.#alarm
+          .schedule({ ...this.#harness.wake(), active: true })
+          .catch(() => this.ctx.abort("Alarm write failed"));
+        return { ok: true, data: made };
+      } finally {
+        if (!delivered) undo();
+      }
+    });
+  }
+
   vaultAnswerSecretRequest(
     id: string,
     { action, secret }: VaultApprovalSubmission,
@@ -1056,7 +1210,7 @@ export class MipiAgent extends DurableObject<Env> {
       if (
         approvals === undefined ||
         pending === undefined ||
-        request === undefined ||
+        request?.kind !== "secret" ||
         (pending.expiresAt !== undefined && pending.expiresAt <= now) ||
         !approvalsIn(this.#activity.value).some((ref) => ref.id === id)
       )
@@ -1103,8 +1257,9 @@ export class MipiAgent extends DurableObject<Env> {
       if (!created.ok) return created;
       let delivered = false;
       try {
-        const item = vault.botSecret(created.id);
-        if (item === undefined) throw new Error("The saved metadata couldn't be read");
+        if (vault.botSecret(created.id) === undefined) {
+          throw new Error("The saved metadata couldn't be read");
+        }
         const at = Date.now();
         if (pending.expiresAt !== undefined && pending.expiresAt <= at) return ended;
         // Pi Durable commits on its own queue. If delivery fails, remove only the new Vault row.
@@ -1124,7 +1279,14 @@ export class MipiAgent extends DurableObject<Env> {
         );
         if (result.kind !== "resolved") return ended;
         delivered = true;
+        // Saving the value the bot asked for is the owner's first-use approval of a site (MIPI-116), unless the card
+        // was warned (`savedApproval`).
+        const saved = vault.botSecret(created.id)?.policy;
+        const approved = locked || saved === undefined ? undefined : savedApproval(request, saved);
+        if (approved !== undefined) vault.approveHost(created.id, approved);
         approvals.answered(id);
+        const item = vault.botSecret(created.id);
+        if (item === undefined) throw new Error("The saved metadata couldn't be read");
         return { ok: true, data: { item } };
       } finally {
         if (!delivered) vault.removeBotSecret(created.id);
@@ -1405,7 +1567,7 @@ export class MipiAgent extends DurableObject<Env> {
       // An older build's export counts the diagnostic log too; the restore leaves it out (`restoreRows`).
       const tables = new Set(
         [...Object.keys(actual), ...Object.keys(expectedRows)].filter(
-          (table) => table !== DIAG_TABLE,
+          (table) => !isUnexportedTable(table),
         ),
       );
       const mismatched = [...tables].filter(
@@ -1657,7 +1819,26 @@ export class MipiAgent extends DurableObject<Env> {
           return {
             secretName: (id) => composition.vault?.secretName(id),
             secretAccount: (id) => composition.vault?.secretAccount(id),
+            secretAccess: (id) => composition.vault?.secretAccess(id),
+            secretHeader: (id) => composition.vault?.secretHeader(id),
+            secretHostApproved: (id, host) =>
+              composition.vault?.secretHostApproved(id, host) === true,
+            secretHostless: (id) => composition.vault?.secretHostless(id) === true,
+            secretNameShared: (id) => composition.vault?.loginNameShared(id) === true,
             ...(botId === undefined ? {} : { botId }),
+            // What the turn is, so a secret or login card can warn (MIPI-116, MIPI-117).
+            turn: await harness.commit(async (tx) => {
+              const facts = await turnFacts(
+                tx,
+                composition.connectors.origins,
+                composition.extensions.untrustedTools,
+                conversationId,
+              );
+              return {
+                untrustedRun: facts.untrustedRun,
+                notFromOwner: facts.nonOwnerInput || facts.automated,
+              };
+            }, BACKGROUND_CONTEXT),
           };
         },
         diag: this.#diag,
@@ -1672,7 +1853,7 @@ export class MipiAgent extends DurableObject<Env> {
         },
         // Every tab sees the list change: the card where it was asked, a dot on its bot everywhere else.
         onList: (list) =>
-          this.#broadcast({ type: "approvals.list", approvals: list.map(approvalSummary) }),
+          this.#broadcast({ type: "approvals.list", approvals: list.map(wireApprovalSummary) }),
       });
       this.#approvals = approvals;
       activity = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
@@ -1850,6 +2031,25 @@ export class MipiAgent extends DurableObject<Env> {
         refresh: () => telegram.refresh(),
         close: () => telegram.close(),
       });
+      // The login card's temporary logins and grants (MIPI-117): gone when their run ends or their time is up.
+      const vault = composition.vault;
+      if (vault instanceof Vault) {
+        this.#wakeSources.register(
+          new EphemeralSweeper({
+            rows: vault,
+            liveRun: (conversationId) =>
+              harness.commit(
+                (tx) => liveRunFirst(tx, conversationId as ConversationId),
+                BACKGROUND_CONTEXT,
+              ),
+            onWakeChange: () =>
+              void this.#alarm
+                .schedule(harness.wake())
+                .catch(() => this.ctx.abort("Alarm write failed")),
+            report: reportError,
+          }),
+        );
+      }
       // Then each extension's background work, in default order (today the memory pass).
       const prepares: Array<() => Promise<void>> = [];
       for (const extension of composition.extensions.active) {
@@ -2258,7 +2458,7 @@ export class MipiAgent extends DurableObject<Env> {
     await this.#sendSessionSnapshot(server);
     this.#send(server, {
       type: "approvals.list",
-      approvals: (this.#approvals?.list ?? []).map(approvalSummary),
+      approvals: (this.#approvals?.list ?? []).map(wireApprovalSummary),
     });
     this.#send(server, { type: "bot.marks", marks: await readBotMarks(this.#harness) });
     await this.#watchConversation(server, bound);
@@ -2888,8 +3088,13 @@ export class MipiAgent extends DurableObject<Env> {
           if (command.decision === "approve") {
             const ask = approvals.list.find(({ id }) => id === ref.id);
             if (ask === undefined) throw new Error("That approval is not ready. Try again.");
+            // A card's value goes to the Vault's approval endpoint, never over the socket (MIPI-117 for logins).
             if (ask.secretRequest !== undefined)
-              throw new Error("Enter the secret in the Vault approval card.");
+              throw new Error(
+                ask.secretRequest.kind === "login"
+                  ? "Enter the login in the login card."
+                  : "Enter the secret in the Vault approval card.",
+              );
           }
           // Archiving aborts what a bot was doing, so this only catches the moment in between.
           const archived = await this.#harness.commit(

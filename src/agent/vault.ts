@@ -33,7 +33,9 @@ import {
   type PersonalItemWrite,
   MAX_SECRET_AUDIT_ROWS,
   MIN_SECRET_LENGTH,
+  TEMPORARY_LOGIN_TTL_MS,
   type AuditDecision,
+  type BotAccess,
   type AuditRow,
   type BotSecretInfo,
   type BotSecretPatch,
@@ -42,12 +44,19 @@ import {
   type VaultItem,
   type PassphraseKdf,
   type VaultChoice,
+  type VaultLoginResult,
   type VaultProviderInfo,
   type VaultResult,
 } from "../lib/vault.ts";
 import { readMeta, writeMeta } from "./maintenance.ts";
 export type { AuditDecision, AuditRow, BotSecretInfo, NewBotSecret } from "../lib/vault.ts";
-import { type ConversationId, type RegistrySnapshot, type Tx } from "./pi/durable.ts";
+import {
+  type ConversationId,
+  type EntryId,
+  LiveDoc,
+  type RegistrySnapshot,
+  type Tx,
+} from "./pi/durable.ts";
 import {
   type AgentVault,
   boundVault,
@@ -63,6 +72,7 @@ import {
 } from "./vault-connector.ts";
 import { ConversationMeta } from "./conversations.ts";
 import { connectorsOf } from "./connectors.ts";
+import type { Origins } from "./origin.ts";
 import { runTouched, untrustedToolNames } from "./untrusted.ts";
 import { FETCH_TIMEOUT_MS, MAX_RAW_BYTES, MAX_REDIRECTS, readCapped } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
@@ -73,6 +83,9 @@ import {
   askDecision,
   categoryRefusal,
   checkPolicy,
+  defaultSiteLogin,
+  LOGIN_INJECT,
+  keptApprovals,
   headerRefusal,
   methodRefusal,
   rawPathOf,
@@ -82,11 +95,14 @@ import {
   type SecretIntent,
   type SecretPolicy,
   loginSiteMatches,
+  sameLoginSite,
   urlRefusal,
   usernameRefusal,
   valueRefusal,
+  withApprovedHost,
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
+import { type EphemeralRows, type EphemeralRun, VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
 import type { FetchLike } from "./providers.ts";
 import {
   applySetCookies,
@@ -197,7 +213,7 @@ export interface PersonalRow {
   readonly keyVersion: number;
 }
 
-const MAX_NAME = 80;
+export const MAX_NAME = 80;
 const MAX_HINT = 120;
 
 type ItemRow = {
@@ -266,6 +282,12 @@ export interface SecretCaller {
   readonly facts: AskFacts;
   /** MiPi's own hostnames (`AgentSettings.ownHosts`): never sent a secret. */
   readonly ownHosts?: readonly string[];
+  /**
+   * The login card this call follows, when one is on for this secret in this conversation (`Vault.cardGrant`,
+   * MIPI-117), as the tool read it in its commit: whether the run is still the one that asked, and whether nothing
+   * untrusted was read since the owner answered.
+   */
+  readonly card?: { readonly sameRun: boolean; readonly cleanSinceCard: boolean };
 }
 
 /** What came of a call. Nothing in it holds the value. */
@@ -371,7 +393,7 @@ export interface VaultOptions {
   readonly timeoutMs?: number;
 }
 
-export class Vault implements AgentVault {
+export class Vault implements AgentVault, EphemeralRows {
   readonly #sql: SqlStorage;
   readonly #providers: VaultProviders;
   readonly #diag: DiagSink;
@@ -455,6 +477,27 @@ export class Vault implements AgentVault {
          hash TEXT NOT NULL
        )`,
     );
+    // The login card's temporary logins and grants (MIPI-117): one task each, never exported (`vault-ephemeral.ts`).
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS ${VAULT_EPHEMERAL_TABLE} (
+         id TEXT PRIMARY KEY,
+         kind TEXT NOT NULL,
+         secret_id TEXT NOT NULL,
+         conversation_id INTEGER NOT NULL,
+         bot_id INTEGER NOT NULL,
+         host TEXT NOT NULL,
+         run_first INTEGER,
+         since_entry INTEGER,
+         name TEXT,
+         methods TEXT,
+         ciphertext BLOB,
+         iv BLOB,
+         key_version INTEGER,
+         covers_first_read INTEGER NOT NULL DEFAULT 1,
+         created_at INTEGER NOT NULL,
+         expires_at INTEGER NOT NULL
+       )`,
+    );
   }
 
   #locked(reason: string): void {
@@ -487,6 +530,9 @@ export class Vault implements AgentVault {
 
   async #open(keys: VaultKeys): Promise<void> {
     this.#ensureTables();
+    // Opening is one of the times expired temporary logins go (MIPI-117), whatever the key.
+    this.purgeExpiredEphemeral();
+    this.#seedEnabledStores();
     const current = parseVaultKey(keys.current, "MIPI_VAULT_KEY");
     const previous = parseVaultKey(keys.previous, "MIPI_VAULT_KEY_PREVIOUS");
     if (current.kind === "invalid") return this.#locked(current.reason);
@@ -602,6 +648,8 @@ export class Vault implements AgentVault {
     }
     this.#dataKey = { key: await importAesKey(raw, ["encrypt", "decrypt"]), version };
     raw.fill(0);
+    // Temporary logins were encrypted under the old data key: they can't open any more (MIPI-117).
+    if (write === "update") this.#deleteEphemeral(this.#ephemeralRows("WHERE kind = 'login'"));
   }
 
   #opened(change?: string): void {
@@ -697,8 +745,13 @@ export class Vault implements AgentVault {
     if (refusedMetadata !== undefined)
       return { ok: false, kind: "invalid", reason: refusedMetadata };
     // The policy first: whether it is a site login decides how short the value may be.
-    const checked = checkPolicy(input.policy);
-    if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
+    const checkedInput = checkPolicy(input.policy);
+    if (!checkedInput.ok) return { ok: false, kind: "invalid", reason: checkedInput.reason };
+    // A new secret has no approved hosts, whatever was sent (MIPI-116).
+    const checked = {
+      ok: true as const,
+      policy: keptApprovals(undefined, checkedInput.policy, input.policy),
+    };
     const provider = input.provider ?? MIPI_PROVIDER;
     const refusedValue = this.#secretValueRefusal(
       provider,
@@ -708,6 +761,8 @@ export class Vault implements AgentVault {
     if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
     const refusedFit = this.#providerFitRefusal(provider, checked.policy);
     if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
+    const clash = this.#loginNameClash(undefined, input.name, checked.policy);
+    if (clash !== undefined) return { ok: false, kind: "invalid", reason: clash };
     const id = newSecretId();
     const encrypted = await this.#encryptValue(id, "bot", provider, input.value);
     if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
@@ -744,10 +799,52 @@ export class Vault implements AgentVault {
     return { ciphertext, iv, version };
   }
 
+  /**
+   * Why a login can't take `name` (MIPI-116): another login for the same site already has it. Bots see a login's name,
+   * never its username, so the name is what tells two accounts on one site apart, for the assistant and for the owner
+   * it asks. Names compare without case or surrounding spaces.
+   */
+  #loginNameClash(id: string | undefined, name: string, policy: SecretPolicy): string | undefined {
+    if (policy.login === undefined) return undefined;
+    const site = policy.hosts[0] ?? "";
+    return this.#loginNameShared(id, name, site)
+      ? `another login for ${site} is already named "${name.trim()}": give this one a name that tells the accounts apart, such as "${name.trim()} (work)"`
+      : undefined;
+  }
+
+  /**
+   * Whether another login for the same site (variants such as www. and old. count as one, `sameLoginSite`) has `name`.
+   * Logins saved before MIPI-116 may share one, since bots used to see the username: such a login is marked in
+   * vault_list and always asks, so the owner sees the account on the card (MIPI-116 review).
+   */
+  #loginNameShared(id: string | undefined, name: string, site: string): boolean {
+    const wanted = name.trim().toLowerCase();
+    return this.listBotSecrets().some(
+      (other) =>
+        other.id !== id &&
+        other.policy.login !== undefined &&
+        sameLoginSite(other.policy.hosts[0] ?? "", site) &&
+        other.name.trim().toLowerCase() === wanted,
+    );
+  }
+
+  /** Whether login `id` shares its name with another login for the same site (see `#loginNameShared`). */
+  loginNameShared(id: string): boolean {
+    const row = this.#row(id);
+    if (row === undefined) return false;
+    const read = botInfo(row);
+    if (read.kind === "bad" || read.info.policy.login === undefined) return false;
+    return this.#loginNameShared(id, read.info.name, read.info.policy.hosts[0] ?? "");
+  }
+
   /** Why a value can't be stored for `provider`: MiPi's own is checked as a value, a provider's as a reference. */
   #secretValueRefusal(provider: string, value: string, login: boolean): string | undefined {
     if (provider === MIPI_PROVIDER) return valueRefusal(value, { login });
     if (!this.#providers.has(provider)) return `the provider "${provider}" isn't installed`;
+    // A new value or reference can't go to a source that is off (MIPI-116); metadata edits never reach this check.
+    if (!this.#enabledStores().has(provider)) {
+      return `${this.#providers.get(provider)?.label ?? provider} is turned off: turn it on in Settings → Vault, or choose Typed here`;
+    }
     return value.length === 0 ? "a provider reference can't be empty" : undefined;
   }
 
@@ -783,13 +880,13 @@ export class Vault implements AgentVault {
         id: provider,
         label,
         kind,
+        enabled: this.#enabledStores().has(provider),
         ...(setup === undefined
           ? {}
           : {
               setup: {
                 fields: setup.fields,
                 ...(setup.help === undefined ? {} : { help: setup.help }),
-                enabled: this.#enabledStores().has(provider),
                 connected: this.#row(`provider:${storeKeyId(provider)}`)?.tier === "provider",
                 choices: setup.choices !== undefined,
               },
@@ -813,29 +910,22 @@ export class Vault implements AgentVault {
     if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
 
     let policy: string | null = null;
-    // Whether the secret is a site login after this edit. The kind may change only with a new value (MIPI-110), so
-    // the value below is checked against the new kind and nothing stored crosses between header and login form.
+    // Whether the secret is a site login after this edit. A Login stays a Login and a Secret a Secret (MIPI-116), so
+    // nothing stored crosses between a header and a login form.
     let login: boolean;
     // The policy after this edit, to check it against the provider after this edit (MIPI-112).
     let finalPolicy: SecretPolicy;
     if (patch.policy !== undefined) {
       const checked = checkPolicy(patch.policy);
       if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
-      const kindChange =
-        patch.value === undefined ? loginKindChange(row, checked.policy) : undefined;
+      const kindChange = loginKindChange(row, checked.policy);
       if (kindChange !== undefined) return { ok: false, kind: "invalid", reason: kindChange };
-      // Crossing between a header secret and a site login changes what "Allow eligible reads" lets a bot do (an API
-      // read, or a form sign-in with a session): "auto" carried over from the old kind becomes "approve", so the new
-      // kind is asked about until the owner allows it again in a later edit. "none" stays "none".
       const before = botInfo(row);
-      const crossed =
-        before.kind === "ok" &&
-        (before.info.policy.login !== undefined) !== (checked.policy.login !== undefined);
-      const carriedAuto =
-        crossed && before.info.policy.botAccess === "auto" && checked.policy.botAccess === "auto";
-      const next: SecretPolicy = carriedAuto
-        ? { ...checked.policy, botAccess: "approve" }
-        : checked.policy;
+      const next = keptApprovals(
+        before.kind === "ok" ? before.info.policy : undefined,
+        checked.policy,
+        patch.policy,
+      );
       policy = JSON.stringify(next);
       login = next.login !== undefined;
       finalPolicy = next;
@@ -846,6 +936,15 @@ export class Vault implements AgentVault {
       }
       login = stored.info.policy.login !== undefined;
       finalPolicy = stored.info.policy;
+    }
+    // Only when the name or the site changes: an older duplicate stays editable until the owner renames it.
+    const storedPolicy = botInfo(row);
+    if (
+      (patch.name !== undefined && patch.name.trim() !== row.name) ||
+      (storedPolicy.kind === "ok" && storedPolicy.info.policy.hosts[0] !== finalPolicy.hosts[0])
+    ) {
+      const clash = this.#loginNameClash(id, patch.name ?? row.name ?? "", finalPolicy);
+      if (clash !== undefined) return { ok: false, kind: "invalid", reason: clash };
     }
     let encrypted:
       | { provider: string; ciphertext: ArrayBuffer; iv: Uint8Array; version: number }
@@ -929,10 +1028,20 @@ export class Vault implements AgentVault {
     if (kindChange !== undefined) return { ok: false, reason: kindChange };
     const refusedFit = this.#providerFitRefusal(row.provider, checked.policy);
     if (refusedFit !== undefined) return { ok: false, reason: refusedFit };
+    const before = botInfo(row);
+    if (before.kind === "ok" && before.info.policy.hosts[0] !== checked.policy.hosts[0]) {
+      const clash = this.#loginNameClash(id, row.name ?? "", checked.policy);
+      if (clash !== undefined) return { ok: false, reason: clash };
+    }
+    const next = keptApprovals(
+      before.kind === "ok" ? before.info.policy : undefined,
+      checked.policy,
+      policy,
+    );
     this.#sessions.drop(id);
     const changed = this.#sql.exec(
       `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
-      JSON.stringify(checked.policy),
+      JSON.stringify(next),
       this.#now(),
       id,
     ).rowsWritten;
@@ -1150,12 +1259,37 @@ export class Vault implements AgentVault {
         id,
       )
       .toArray()[0];
-    return row?.name ?? undefined;
+    if (row !== undefined) return row.name ?? undefined;
+    // A temporary login from a login card (MIPI-117): named as such on the owner's cards.
+    const temporary = this.#temporary(id);
+    return temporary === undefined
+      ? undefined
+      : `${temporary.name ?? temporary.host} (temporary login)`;
   }
 
   /** A site login's username, for approval cards; undefined for a header secret or no such secret (MIPI-111). */
   secretAccount(id: string): string | undefined {
     return this.botSecret(id)?.policy.login?.username;
+  }
+
+  secretAccess(id: string): BotAccess | undefined {
+    // A temporary login is never remembered for a site, so its card never offers to (MIPI-117).
+    return this.botSecret(id)?.policy.botAccess ?? (this.#temporary(id) ? "approve" : undefined);
+  }
+
+  /** Whether `host` is already approved for a `first-use` secret, so the card doesn't promise it again (MIPI-116). */
+  secretHostApproved(id: string, host: string): boolean {
+    return this.botSecret(id)?.policy.approvedHosts?.includes(normalHost(host)) === true;
+  }
+
+  /** Whether a secret lists no hosts (MIPI-116): the card flags a host the owner hasn't approved for it. */
+  secretHostless(id: string): boolean {
+    return this.botSecret(id)?.policy.hosts.length === 0;
+  }
+
+  secretHeader(id: string): string | undefined {
+    const policy = this.botSecret(id)?.policy;
+    return policy === undefined || policy.login !== undefined ? undefined : policy.inject.header;
   }
 
   /** The bot secrets, metadata only. A row that doesn't read back is left out (and refused when used). */
@@ -1181,6 +1315,282 @@ export class Vault implements AgentVault {
 
   #lockReason(): string {
     return this.#lock.state === "locked" ? `locked: ${this.#lock.reason}` : "locked";
+  }
+
+  // ---- The login card (MIPI-117) ----
+
+  /**
+   * Keeps a login the owner entered on a login card without "Save to vault": encrypted under the lane's data key (the
+   * username and the password together, AAD binding the row's id, conversation, bot and site), for the run that asked
+   * and at most `TEMPORARY_LOGIN_TTL_MS`. Its id is a secret id, so the bot uses it like a saved login. Fails closed
+   * while the vault is locked: nothing is ever stored in the clear.
+   */
+  async putTemporaryLogin(input: {
+    readonly conversationId: number;
+    readonly botId: number;
+    readonly host: string;
+    readonly name: string;
+    readonly methods: readonly HttpMethod[];
+    readonly username: string;
+    readonly password: string;
+    readonly run: CardRun;
+    /** Whether the card approves the first read (MIPI-117): not when it warned the owner. */
+    readonly coversFirstRead: boolean;
+  }): Promise<
+    | { readonly ok: true; readonly id: string; readonly expiresAt: number }
+    | { readonly ok: false; readonly kind: "invalid" | "locked"; readonly reason: string }
+  > {
+    const dataKey = this.#dataKey;
+    if (this.#lock.state !== "open" || dataKey === undefined) {
+      return { ok: false, kind: "locked", reason: this.#lockReason() };
+    }
+    const refused =
+      usernameRefusal(input.username) ?? valueRefusal(input.password, { login: true });
+    if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
+    const name = input.name.trim();
+    if (name.length === 0 || name.length > MAX_NAME) {
+      return { ok: false, kind: "invalid", reason: `a name is 1–${MAX_NAME} characters` };
+    }
+    const id = newSecretId();
+    const iv = randomBytes(12);
+    const ciphertext = await crypto.subtle.encrypt(
+      {
+        name: "AES-GCM",
+        iv,
+        additionalData: ephemeralAad(
+          id,
+          input.conversationId,
+          input.botId,
+          input.host,
+          dataKey.version,
+        ),
+      },
+      dataKey.key,
+      new TextEncoder().encode(
+        JSON.stringify({ username: input.username, password: input.password }),
+      ),
+    );
+    const now = this.#now();
+    const expiresAt = now + TEMPORARY_LOGIN_TTL_MS;
+    this.#sql.exec(
+      `INSERT INTO ${VAULT_EPHEMERAL_TABLE}
+         (id, kind, secret_id, conversation_id, bot_id, host, run_first, since_entry, name, methods, ciphertext, iv,
+          key_version, covers_first_read, created_at, expires_at)
+       VALUES (?, 'login', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      id,
+      input.conversationId,
+      input.botId,
+      input.host,
+      input.run.runFirst,
+      input.run.sinceEntry,
+      name,
+      JSON.stringify(input.methods),
+      ciphertext,
+      iv,
+      dataKey.version,
+      input.coversFirstRead ? 1 : 0,
+      now,
+      expiresAt,
+    );
+    this.#diag.emit({
+      level: "info",
+      source: "vault",
+      kind: "vault.temporary_login",
+      outcome: "ok",
+      summary: `The owner entered a temporary login for ${input.host}`,
+      detail: { secretId: id, host: input.host },
+    });
+    return { ok: true, id, expiresAt };
+  }
+
+  /**
+   * Records that the owner answered a login card with a saved login: the card is the first-use approval of its site
+   * for the run that asked (reads only), as long as nothing untrusted is read after it.
+   */
+  putCardGrant(input: {
+    readonly secretId: string;
+    readonly conversationId: number;
+    readonly botId: number;
+    readonly host: string;
+    readonly run: CardRun;
+  }): void {
+    const now = this.#now();
+    this.#sql.exec(
+      `INSERT INTO ${VAULT_EPHEMERAL_TABLE}
+         (id, kind, secret_id, conversation_id, bot_id, host, run_first, since_entry, created_at, expires_at)
+       VALUES (?, 'grant', ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET host = excluded.host, run_first = excluded.run_first,
+         since_entry = excluded.since_entry, created_at = excluded.created_at, expires_at = excluded.expires_at`,
+      `grant:${input.secretId}:${input.conversationId}`,
+      input.secretId,
+      input.conversationId,
+      input.botId,
+      input.host,
+      input.run.runFirst,
+      input.run.sinceEntry,
+      now,
+      now + TEMPORARY_LOGIN_TTL_MS,
+    );
+  }
+
+  /**
+   * The login card a call to `secretId` in this conversation answers, if any is still on (MIPI-117): its site and run,
+   * and the entry from which untrusted content counts. The tool checks the run against the live one.
+   */
+  cardGrant(secretId: string, conversationId: number): CardGrant | undefined {
+    if (!tableExists(this.#sql, VAULT_EPHEMERAL_TABLE)) return undefined;
+    const row = this.#sql
+      .exec<{
+        kind: string;
+        host: string;
+        run_first: number | null;
+        since_entry: number | null;
+        covers_first_read: number;
+      }>(
+        `SELECT kind, host, run_first, since_entry, covers_first_read FROM ${VAULT_EPHEMERAL_TABLE}
+         WHERE secret_id = ? AND conversation_id = ? AND expires_at > ? LIMIT 1`,
+        secretId,
+        conversationId,
+        this.#now(),
+      )
+      .toArray()[0];
+    if (row === undefined) return undefined;
+    return {
+      host: row.host,
+      temporary: row.kind === "login",
+      coversFirstRead: row.covers_first_read === 1,
+      run: { runFirst: row.run_first, sinceEntry: row.since_entry },
+    };
+  }
+
+  /** What a bot is told about the login a card made (MIPI-117): its id, name and site, never the username. */
+  cardLogin(id: string): VaultLoginResult | undefined {
+    const saved = this.botSecret(id);
+    if (saved?.policy.login !== undefined) {
+      return { id, name: saved.name, site: saved.policy.hosts[0] ?? "", saved: true };
+    }
+    const temporary = this.#temporary(id);
+    return temporary === undefined
+      ? undefined
+      : {
+          id,
+          name: temporary.name ?? temporary.host,
+          site: temporary.host,
+          saved: false,
+          expiresAt: temporary.expires_at,
+        };
+  }
+
+  /** A temporary login's row, still on; never its value. */
+  #temporary(id: string): EphemeralLoginRow | undefined {
+    if (!tableExists(this.#sql, VAULT_EPHEMERAL_TABLE)) return undefined;
+    return this.#sql
+      .exec<EphemeralLoginRow>(
+        `SELECT * FROM ${VAULT_EPHEMERAL_TABLE} WHERE id = ? AND kind = 'login' AND expires_at > ?`,
+        id,
+        this.#now(),
+      )
+      .toArray()[0];
+  }
+
+  #ephemeralRows(where: string, ...bindings: SqlStorageValue[]): EphemeralKey[] {
+    if (!tableExists(this.#sql, VAULT_EPHEMERAL_TABLE)) return [];
+    return this.#sql
+      .exec<EphemeralKey>(
+        `SELECT id, kind, secret_id FROM ${VAULT_EPHEMERAL_TABLE} ${where}`,
+        ...bindings,
+      )
+      .toArray();
+  }
+
+  /** Deletes rows, and the sign-in sessions of the temporary logins among them. */
+  #deleteEphemeral(rows: readonly EphemeralKey[]): number {
+    for (const row of rows) {
+      this.#sql.exec(`DELETE FROM ${VAULT_EPHEMERAL_TABLE} WHERE id = ?`, row.id);
+      if (row.kind === "login") this.#sessions.drop(row.secret_id);
+    }
+    return rows.length;
+  }
+
+  nextEphemeralExpiry(): number | undefined {
+    if (!tableExists(this.#sql, VAULT_EPHEMERAL_TABLE)) return undefined;
+    return (
+      this.#sql
+        .exec<{ at: number | null }>(`SELECT MIN(expires_at) AS at FROM ${VAULT_EPHEMERAL_TABLE}`)
+        .one().at ?? undefined
+    );
+  }
+
+  purgeExpiredEphemeral(): number {
+    return this.#deleteEphemeral(this.#ephemeralRows("WHERE expires_at <= ?", this.#now()));
+  }
+
+  ephemeralRuns(): readonly EphemeralRun[] {
+    if (!tableExists(this.#sql, VAULT_EPHEMERAL_TABLE)) return [];
+    return this.#sql
+      .exec<{ conversation_id: number; run_first: number | null }>(
+        `SELECT DISTINCT conversation_id, run_first FROM ${VAULT_EPHEMERAL_TABLE}`,
+      )
+      .toArray()
+      .map((row) => ({ conversationId: row.conversation_id, runFirst: row.run_first }));
+  }
+
+  endEphemeral(conversationId: number, ended: readonly (number | null)[]): number {
+    // Only the runs named: a row a card wrote for a newer run while the sweeper looked stays.
+    return ended.reduce<number>(
+      (removed, runFirst) =>
+        removed +
+        this.#deleteEphemeral(
+          this.#ephemeralRows(
+            "WHERE conversation_id = ? AND run_first IS ?",
+            conversationId,
+            runFirst,
+          ),
+        ),
+      0,
+    );
+  }
+
+  /** Ends one temporary login or grant now, with its session (a run that ended, a card answer that didn't land). */
+  removeEphemeral(secretId: string, conversationId?: number): void {
+    this.#deleteEphemeral(
+      conversationId === undefined
+        ? this.#ephemeralRows("WHERE secret_id = ?", secretId)
+        : this.#ephemeralRows(
+            "WHERE secret_id = ? AND conversation_id = ?",
+            secretId,
+            conversationId,
+          ),
+    );
+  }
+
+  /** What a temporary login looks like to the policy: the card's site, bot and methods, with the default sign-in. */
+  #temporaryInfo(row: EphemeralLoginRow): BotSecretInfo | undefined {
+    let methods: unknown;
+    try {
+      methods = JSON.parse(row.methods ?? "null");
+    } catch {
+      return undefined;
+    }
+    const checked = checkPolicy({
+      botAccess: "first-use",
+      bots: [row.bot_id],
+      hosts: [row.host],
+      methods,
+      inject: LOGIN_INJECT,
+      login: defaultSiteLogin(row.host),
+    });
+    if (!checked.ok) return undefined;
+    return {
+      id: row.id,
+      category: "site-login",
+      name: row.name ?? row.host,
+      provider: MIPI_PROVIDER,
+      policy: checked.policy,
+      createdAt: row.created_at,
+      updatedAt: row.created_at,
+    };
   }
 
   // ---- fetchWithSecret ----
@@ -1219,13 +1629,40 @@ export class Vault implements AgentVault {
 
     if (this.#lock.state !== "open" || this.#dataKey === undefined)
       return refuse(this.#lockReason());
+    // Every use is one of the times expired temporary logins go (MIPI-117).
+    this.purgeExpiredEphemeral();
     if (!SECRET_ID.test(call.secretId)) return refuse("no such secret");
     const row = this.#row(call.secretId);
-    if (row === undefined) return refuse("no such secret");
-    if (row.tier !== "bot") return refuse("that item is personal; the assistant can never use it");
-    const read = botInfo(row);
-    if (read.kind === "bad") return refuse(`the stored secret is unreadable: ${read.reason}`);
-    const { info } = read;
+    const temporary = row === undefined ? this.#temporary(call.secretId) : undefined;
+    // A login card on this secret, for this conversation: on only for the run that asked (MIPI-117).
+    const grant = this.cardGrant(call.secretId, caller.conversationId);
+    if (grant !== undefined && caller.card?.sameRun !== true && !grant.temporary) {
+      this.removeEphemeral(call.secretId, caller.conversationId);
+    }
+    let info: BotSecretInfo;
+    if (row !== undefined) {
+      if (row.tier !== "bot")
+        return refuse("that item is personal; the assistant can never use it");
+      const read = botInfo(row);
+      if (read.kind === "bad") return refuse(`the stored secret is unreadable: ${read.reason}`);
+      info = read.info;
+    } else if (temporary !== undefined) {
+      // A temporary login is for the chat and the run it was entered in, and nothing else (MIPI-117).
+      if (temporary.conversation_id !== caller.conversationId) {
+        return refuse("that temporary login was entered for another chat");
+      }
+      if (caller.card?.sameRun !== true) {
+        this.removeEphemeral(call.secretId);
+        return refuse(
+          `the temporary login for ${temporary.host} ended with the task it was entered for: ask the owner again with vault_request_login`,
+        );
+      }
+      const made = this.#temporaryInfo(temporary);
+      if (made === undefined) return refuse("the temporary login is unreadable");
+      info = made;
+    } else {
+      return refuse("no such secret");
+    }
     const { policy } = info;
     if (policy.botAccess === "none") return refuse(`${info.name} is not usable by the assistant`);
     if (caller.botId === undefined || !policy.bots.includes(caller.botId)) {
@@ -1239,8 +1676,16 @@ export class Vault implements AgentVault {
     if (info.provider !== MIPI_PROVIDER && provider === undefined) {
       return refuse(`${info.name}'s provider "${info.provider}" isn't installed`);
     }
+    // Off in Settings: refused before anything is asked, approved or decrypted (MIPI-116).
+    if (provider !== undefined && !this.#enabledStores().has(provider.provider)) {
+      return refuse(
+        `${info.name} comes from ${provider.label}, which is turned off: the owner can turn it on in Settings → Vault`,
+      );
+    }
     // A row saved before its provider changed kind, or written by hand: refused before anything is asked (MIPI-112).
-    const misfit = this.#providerFitRefusal(info.provider, policy);
+    // A temporary login carries its username in its ciphertext, not its policy: nothing to fit.
+    const misfit =
+      temporary === undefined ? this.#providerFitRefusal(info.provider, policy) : undefined;
     if (misfit !== undefined) return refuse(`${info.name}: ${misfit}`);
     const methodRefused = methodRefusal(method, call.intent, policy);
     if (methodRefused !== undefined) return refuse(methodRefused);
@@ -1253,16 +1698,48 @@ export class Vault implements AgentVault {
     const ownHosts = caller.ownHosts ?? [];
     const checked = urlRefusal(call.url, policy, ownHosts);
     if (checked.kind === "refused") return refuse(checked.reason);
-    const headerRefused = headerRefusal(call.headers ?? {}, policy);
+    const target = normalHost(checked.url.hostname);
+    // A secret with no listed hosts (MIPI-116) is bound to this call's host from here: every redirect hop and sign-in
+    // address is checked against it, so a redirect can never carry the secret to a host nobody approved.
+    const bound: SecretPolicy = policy.hosts.length === 0 ? { ...policy, hosts: [target] } : policy;
+    const headerRefused = headerRefusal(call.headers ?? {}, bound);
     if (headerRefused !== undefined) return refuse(headerRefused);
 
-    const decision = askDecision(policy.botAccess, call.intent, caller.facts);
-    if (decision === "ask" && options.approved !== true) {
+    // A login sharing its name with another for the same site always asks: the assistant can't tell the accounts
+    // apart, and the card names the account (MIPI-116 review). A temporary login is never listed, so never shares.
+    const sharedName =
+      row !== undefined &&
+      policy.login !== undefined &&
+      this.#loginNameShared(row.id, info.name, policy.hosts[0] ?? "");
+    const decision = sharedName
+      ? "ask"
+      : askDecision(
+          policy.botAccess,
+          call.intent,
+          caller.facts,
+          policy.approvedHosts?.includes(target) === true,
+        );
+    // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go
+    // without a second card, unless something untrusted was read after the owner answered. Changes still ask. A card
+    // that warned the owner (the run read outside content, or didn't start with them) approves no read: signing in on
+    // it is not consent to what the bot does next. Nor is it consent to input that joined the run after it: a relay
+    // or bot message, or a reminder (MIPI-117 review).
+    const cardCovers =
+      !sharedName &&
+      grant !== undefined &&
+      grant.coversFirstRead &&
+      caller.card?.sameRun === true &&
+      caller.card.cleanSinceCard &&
+      !caller.facts.nonOwnerInput &&
+      !caller.facts.automated &&
+      call.intent === "read" &&
+      grant.host === target;
+    if (decision === "ask" && options.approved !== true && !cardCovers) {
       return {
         kind: "ask",
         secretName: info.name,
         method,
-        host: normalHost(checked.url.hostname),
+        host: target,
         path: checked.url.pathname,
       };
     }
@@ -1270,23 +1747,57 @@ export class Vault implements AgentVault {
 
     // Every check passed: only now is the value decrypted.
     let stored: string;
+    // A site login's username: the stored one, or a login provider's, resolved now with the password (MIPI-112), or a
+    // temporary login's, decrypted with its password (MIPI-117).
+    let username = policy.login?.username;
     try {
-      const plain = await crypto.subtle.decrypt(
-        {
-          name: "AES-GCM",
-          iv: row.iv,
-          additionalData: itemAad(row.id, "bot", row.provider, row.key_version),
-        },
-        this.#dataKey.key,
-        row.ciphertext,
-      );
-      stored = new TextDecoder().decode(plain);
+      if (row !== undefined) {
+        const plain = await crypto.subtle.decrypt(
+          {
+            name: "AES-GCM",
+            iv: row.iv,
+            additionalData: itemAad(row.id, "bot", row.provider, row.key_version),
+          },
+          this.#dataKey.key,
+          row.ciphertext,
+        );
+        stored = new TextDecoder().decode(plain);
+      } else {
+        const entry = temporary!;
+        const plain = await crypto.subtle.decrypt(
+          {
+            name: "AES-GCM",
+            iv: entry.iv,
+            additionalData: ephemeralAad(
+              entry.id,
+              entry.conversation_id,
+              entry.bot_id,
+              entry.host,
+              entry.key_version,
+            ),
+          },
+          this.#dataKey.key,
+          entry.ciphertext,
+        );
+        // Written by `putTemporaryLogin` under this AAD: read back as data all the same.
+        const login: unknown = JSON.parse(new TextDecoder().decode(plain));
+        if (
+          typeof login !== "object" ||
+          login === null ||
+          !("username" in login) ||
+          !("password" in login) ||
+          typeof login.username !== "string" ||
+          typeof login.password !== "string"
+        ) {
+          return refuse("the temporary login is unreadable");
+        }
+        stored = login.password;
+        username = login.username;
+      }
     } catch {
       return refuse("the stored secret doesn't decrypt");
     }
     let value = stored;
-    // A site login's username: the stored one, or a login provider's, resolved now with the password (MIPI-112).
-    let username = policy.login?.username;
     if (provider !== undefined) {
       try {
         const resolved = await this.#resolve(provider, stored);
@@ -1312,7 +1823,7 @@ export class Vault implements AgentVault {
           kind: "vault.provider_failed",
           outcome: "refused",
           summary: `${provider.label} couldn't resolve a bot secret${reason === undefined ? "" : `: ${reason}`}`,
-          detail: { provider: provider.provider, secretId: row.id },
+          detail: { provider: provider.provider, secretId: info.id },
         });
         return refuse(
           `${provider.label} couldn't resolve ${info.name}${reason === undefined ? "" : `: ${reason}`}`,
@@ -1327,7 +1838,7 @@ export class Vault implements AgentVault {
         // secret: say how to fix it, so the assistant doesn't invent a workaround (a sign-in needs a site login).
         const hint =
           policy.login === undefined && value.length > 0 && value.length < MIN_SECRET_LENGTH
-            ? `. ${info.name} sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can edit ${info.name} in Vault and set its type to Site login`
+            ? `. ${info.name} sends its value in a header, so it must be a whole token or cookie. If it holds a password, the owner can add it in Vault as a Login instead`
             : "";
         return refuse(
           `${provider.label} returned a value MiPi can't use for ${info.name}: ${unsafe}${hint}`,
@@ -1342,16 +1853,37 @@ export class Vault implements AgentVault {
           : `${provider.label} returned a username MiPi can't use for ${info.name}`,
       );
     }
+    // The owner approved a clean owner read under "first-use": once the value resolved, any sign-in worked and the site
+    // answered below 400, later clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed
+    // or automated turn, or one whose value never resolved, sign-in failed or site refused, is for that one call only.
+    const { facts } = caller;
+    // Nor for a login sharing its name: it asks every time until renamed, so remembering its site would promise a
+    // later read that never goes unasked (MIPI-116 review).
+    const rememberSite =
+      allowed === "approved" &&
+      !sharedName &&
+      call.intent === "read" &&
+      !facts.untrustedRun &&
+      !facts.nonOwnerInput &&
+      !facts.automated;
+    // Remembered only once any sign-in and the read worked (MIPI-116, MIPI-117): a site that refuses, or needs a
+    // browser, is never remembered. A temporary login is never remembered at all.
+    const settle = async (
+      result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
+    ): Promise<SecretFetchResult> => {
+      if (rememberSite && result.kind === "response" && result.status < 400) {
+        this.approveHost(info.id, target);
+      }
+      return this.#settle(result, allowed, audit);
+    };
     const pattern = scrubPattern(value);
     if (policy.login === undefined) {
-      const result = await this.#send(call, method, checked.url, policy, ownHosts, value, (text) =>
-        scrub(text, pattern, row.id),
+      const result = await this.#send(call, method, checked.url, bound, ownHosts, value, (text) =>
+        scrub(text, pattern, info.id),
       );
       // Only a login's session can be signed out; a header secret never gets here.
-      return this.#settle(
+      return settle(
         result.kind === "signed-out" ? { kind: "failed", reason: "signed out" } : result,
-        allowed,
-        audit,
       );
     }
 
@@ -1381,7 +1913,7 @@ export class Vault implements AgentVault {
         .sort((a, b) => b.length - a.length)
         .reduce(
           (cleaned, secret) =>
-            scrub(cleaned, secret === value ? pattern : scrubPattern(secret), row.id),
+            scrub(cleaned, secret === value ? pattern : scrubPattern(secret), info.id),
           text,
         );
     const loginFailed = (): void =>
@@ -1391,10 +1923,10 @@ export class Vault implements AgentVault {
         kind: "vault.login_failed",
         outcome: "refused",
         summary: `Signing in for ${info.name} failed`,
-        detail: { secretId: row.id },
+        detail: { secretId: info.id },
       });
     for (let attempt = 0; ; attempt++) {
-      const kept = attempt === 0 ? this.#sessions.get(row.id, fingerprint) : undefined;
+      const kept = attempt === 0 ? this.#sessions.get(info.id, fingerprint) : undefined;
       if (kept === undefined) {
         let signed: Awaited<ReturnType<typeof signIn>>;
         // The sign-in gets the same deadline as a request: a site that doesn't answer refuses.
@@ -1429,31 +1961,63 @@ export class Vault implements AgentVault {
         const seen = new Set(session.seen);
         remember(seen, signed.seen);
         session = { cookies: signed.cookies, seen };
-        this.#sessions.set(row.id, fingerprint, session);
+        this.#sessions.set(info.id, fingerprint, session);
       } else {
         session = kept;
       }
-      const result = await this.#send(call, method, checked.url, policy, ownHosts, value, clean, {
+      const result = await this.#send(call, method, checked.url, bound, ownHosts, value, clean, {
         login,
         session,
         // A 401 (or a read's 403) on a kept session may mean it ended; after a fresh sign-in, on a cold start or a
         // retry, it is the site's answer, and is returned as it is (a change is never sent twice for it).
         statusMeansSignedOut: kept !== undefined,
       });
-      if (result.kind !== "signed-out") return this.#settle(result, allowed, audit);
-      this.#sessions.drop(row.id);
+      if (result.kind !== "signed-out") return settle(result);
+      this.#sessions.drop(info.id);
       // Sent back to the login page by a session just made: signing in again would only repeat it.
       if (kept === undefined) {
-        return this.#settle(
-          {
-            kind: "failed",
-            reason: `${info.name}'s site signed MiPi out right after it signed in`,
-          },
-          allowed,
-          audit,
-        );
+        return settle({
+          kind: "failed",
+          reason: `${info.name}'s site signed MiPi out right after it signed in`,
+        });
       }
     }
+  }
+
+  /**
+   * Records the owner's approval of `host` for a `first-use` secret (MIPI-116), on the policy as stored: an approved
+   * read, or the owner saving a secret a bot asked for on that host. Nothing for any other access, or a host the secret
+   * can't go to.
+   */
+  approveHost(id: string, approved: string): void {
+    const row = this.#row(id);
+    if (row?.tier !== "bot") return;
+    const read = botInfo(row);
+    if (read.kind === "bad") return;
+    const { policy } = read.info;
+    if (policy.botAccess !== "first-use") return;
+    // Compared as stored: hosts are kept normalized, so `API.Example.com ` approves api.example.com.
+    const host = normalHost(approved.trim());
+    if (policy.hosts.length > 0 && !policy.hosts.includes(host)) return;
+    const next = withApprovedHost(policy, host);
+    if (next === policy) return;
+    // The same checks as any stored policy, so an approval can never make a row that doesn't read back.
+    const checked = checkPolicy(next);
+    if (!checked.ok) return;
+    this.#sql.exec(
+      `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
+      JSON.stringify(checked.policy),
+      this.#now(),
+      id,
+    );
+    this.#diag.emit({
+      level: "info",
+      source: "vault",
+      kind: "vault.host_approved",
+      outcome: "ok",
+      summary: `The owner approved ${host} for a bot secret`,
+      detail: { secretId: id, host },
+    });
   }
 
   async #settle(
@@ -1483,10 +2047,11 @@ export class Vault implements AgentVault {
     | { readonly kind: "secret"; readonly password: string }
     | ({ readonly kind: "login" } & ProviderLogin)
   > {
-    // A provider connected in the web Vault gets its stored credential (MIPI-112); undefined until it is connected.
-    if (provider.setup !== undefined && !this.#enabledStores().has(provider.provider)) {
+    // Every provider is optional: off in Settings, its rows refuse (MIPI-114, MIPI-116).
+    if (!this.#enabledStores().has(provider.provider)) {
       throw new VaultProviderError(`it's turned off: the owner can turn it on in Settings → Vault`);
     }
+    // A provider connected in the web Vault gets its stored credential (MIPI-112); undefined until it is connected.
     const credential =
       provider.setup === undefined
         ? undefined
@@ -1570,29 +2135,52 @@ export class Vault implements AgentVault {
     return { ok: true, provider, setup };
   }
 
-  /** The providers with a setup the owner turned on in Settings (MIPI-114), read back from `app_meta`. */
+  /**
+   * Once per lane (MIPI-116): a provider without a setup, such as Bitwarden Secrets Manager, used to be on whenever it
+   * was installed. Now every provider is off until the owner turns it on, so a lane whose bot secrets already use one
+   * gets it turned on, and nothing that worked stops. Runs once, behind `vault_stores_seeded`, so turning it off later
+   * sticks. A provider its rows use that isn't installed on that start waits in `vault_stores_seeded` for a later one. A provider with a setup was already off until turned on (MIPI-114), and is left as the owner set it.
+   */
+  #seedEnabledStores(): void {
+    const seeded = readMeta(this.#sql).vault_stores_seeded;
+    if (seeded === "1") return;
+    // Stored data read back: a JSON array of the ids still waiting, written by a start that couldn't turn them on.
+    const waiting = seeded === undefined ? undefined : parseIdList(seeded);
+    const used = this.#sql
+      .exec<{ provider: string }>(
+        `SELECT DISTINCT provider FROM ${VAULT_ITEMS_TABLE} WHERE tier = 'bot' AND provider != ?`,
+        MIPI_PROVIDER,
+      )
+      .toArray()
+      .map(({ provider }) => provider)
+      // Only one without a connect step (an id that isn't installed has none we know of), and on a later start only
+      // one still waiting, so a provider turned on once and then off by the owner stays off.
+      .filter((id) => this.#providers.get(id)?.setup === undefined)
+      .filter((id) => waiting === undefined || waiting.includes(id));
+    // One that isn't installed on this start (its token unset for now, or gone) waits for a start where it is.
+    const now = used.filter((id) => this.#providers.has(id));
+    const later = used.filter((id) => !this.#providers.has(id));
+    const next = new Set([...this.#enabledStores(), ...now]);
+    writeMeta(this.#sql, {
+      ...(now.length === 0 ? {} : { vault_stores_enabled: JSON.stringify([...next].sort()) }),
+      vault_stores_seeded: later.length === 0 ? "1" : JSON.stringify(later.sort()),
+    });
+  }
+
+  /** The providers the owner turned on in Settings (MIPI-114, MIPI-116), read back from `app_meta`. */
   #enabledStores(): ReadonlySet<string> {
     const stored = readMeta(this.#sql).vault_stores_enabled;
-    if (stored === undefined) return new Set();
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(stored);
-    } catch {
-      return new Set();
-    }
-    // Stored data read back: only strings count.
-    return new Set(
-      Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [],
-    );
+    return new Set(stored === undefined ? [] : parseIdList(stored));
   }
 
   /**
-   * Turns a provider with a setup on or off (MIPI-114). Off, it isn't offered, can't be connected, and its rows refuse;
-   * a stored credential is kept, so turning it back on needs no new Connect. Works while locked.
+   * Turns an installed provider on or off (MIPI-114; any provider, with a setup or not, since MIPI-116). Off, it isn't
+   * offered, can't be connected, and its rows refuse; a stored credential is kept, so turning it back on needs no new
+   * Connect. Works while locked.
    */
   setProviderEnabled(id: string, enabled: boolean): VaultResult<null> {
     const provider = this.#providers.get(id);
-    if (provider?.setup === undefined) {
+    if (provider === undefined) {
       return { ok: false, kind: "missing", reason: "No such provider to turn on" };
     }
     const next = new Set(this.#enabledStores());
@@ -1600,7 +2188,7 @@ export class Vault implements AgentVault {
     else {
       next.delete(id);
       // Off means MiPi holds no login for it in memory either.
-      provider.setup.forget?.();
+      provider.setup?.forget?.();
     }
     writeMeta(this.#sql, { vault_stores_enabled: JSON.stringify([...next].sort()) });
     this.#diag.emit({
@@ -2013,10 +2601,55 @@ export class Vault implements AgentVault {
   }
 }
 
+/** The run a login card was answered in (MIPI-117): `run.first`, and the newest entry when the owner answered. */
+export type CardRun = { readonly runFirst: number | null; readonly sinceEntry: number | null };
+
+/** A login card that still counts as the owner's approval of its site for its run (`Vault.cardGrant`). */
+export type CardGrant = {
+  readonly host: string;
+  /** A temporary login: it ends with the run. */
+  readonly temporary: boolean;
+  /** Whether the card approved the first read: not a card that warned the owner (MIPI-117). */
+  readonly coversFirstRead: boolean;
+  readonly run: CardRun;
+};
+
+type EphemeralKey = { id: string; kind: string; secret_id: string };
+
+type EphemeralLoginRow = {
+  id: string;
+  kind: string;
+  secret_id: string;
+  conversation_id: number;
+  bot_id: number;
+  host: string;
+  run_first: number | null;
+  since_entry: number | null;
+  name: string | null;
+  methods: string | null;
+  ciphertext: ArrayBuffer;
+  iv: ArrayBuffer;
+  key_version: number;
+  created_at: number;
+  expires_at: number;
+};
+
+/** The AAD of a temporary login (MIPI-117): its id, conversation, bot, site and key version, so it can't move. */
+const ephemeralAad = (
+  id: string,
+  conversationId: number,
+  botId: number,
+  host: string,
+  keyVersion: number,
+): Uint8Array =>
+  new TextEncoder().encode(
+    `mipi-vault:ephemeral-login:v1\0${id}\0${conversationId}\0${botId}\0${host}\0${keyVersion}`,
+  );
+
 /**
- * Why a new policy can't replace a row's while its stored value is kept: a site login stays one, and a header secret
- * never becomes one. A header secret's value isn't a password, and a password must never go out as a header value.
- * `updateBotSecret` skips this when the same edit gives a new value (MIPI-110); `updatePolicy` never does.
+ * Why a new policy can't replace a row's: a Login stays a Login, and a Secret never becomes one (MIPI-116), not even
+ * with a new value. A Secret's value isn't a password, and a password must never go out as a header value. To change
+ * kind, the owner adds a new item.
  */
 function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
   let stored: unknown;
@@ -2031,8 +2664,12 @@ function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
     stored !== null &&
     "login" in stored &&
     stored.login !== undefined;
-  if (wasLogin && next.login === undefined) return "a site login can't become a header secret";
-  if (!wasLogin && next.login !== undefined) return "a header secret can't become a site login";
+  if (wasLogin && next.login === undefined) {
+    return "a login can't become a secret: add a new secret instead";
+  }
+  if (!wasLogin && next.login !== undefined) {
+    return "a secret can't become a login: add a new login instead";
+  }
   return undefined;
 }
 
@@ -2143,12 +2780,94 @@ export async function askFacts(
   conversationId: ConversationId,
   callId?: string,
 ): Promise<AskFacts> {
-  const inputs = await connectorsOf(registry).origins.runInputs(tx, conversationId);
+  return turnFacts(
+    tx,
+    connectorsOf(registry).origins,
+    untrustedToolNames(registry),
+    conversationId,
+    callId,
+  );
+}
+
+/** `askFacts` from the parts themselves: the composition's origins and untrusted tools (the approval card, MIPI-117). */
+export async function turnFacts(
+  tx: Parameters<typeof runTouched>[0] & Tx,
+  origins: Pick<Origins, "runInputs">,
+  untrustedTools: ReadonlySet<string>,
+  conversationId: ConversationId,
+  callId?: string,
+): Promise<AskFacts> {
+  const inputs = await origins.runInputs(tx, conversationId);
   return {
-    untrustedRun: await runTouched(tx, conversationId, untrustedToolNames(registry), callId),
+    untrustedRun: await runTouched(tx, conversationId, untrustedTools, callId),
     nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
     automated: inputs.some(({ origin }) => origin.automated),
   };
+}
+
+/**
+ * The run a login card is answered in (MIPI-117): its `run.first`, and the newest entry of the conversation, from which
+ * untrusted content counts against the card. Undefined when no run is live: the task that asked has ended.
+ */
+export async function cardRunOf(
+  tx: Tx,
+  conversationId: ConversationId,
+): Promise<CardRun | undefined> {
+  const run = (await tx.doc(LiveDoc, conversationId)).run;
+  if (run === undefined) return undefined;
+  const newest = await tx.scanEntries({ conversationId, order: "descending" }, 1);
+  const since = newest.items[0]?.id;
+  return {
+    runFirst: run.first === undefined ? null : Number(run.first),
+    sinceEntry: since === undefined ? null : Number(since),
+  };
+}
+
+/** The live run's `run.first` (null when it has none), or undefined when no run is live (MIPI-117). */
+export async function liveRunFirst(
+  tx: Tx,
+  conversationId: ConversationId,
+): Promise<number | null | undefined> {
+  const run = (await tx.doc(LiveDoc, conversationId)).run;
+  return run === undefined ? undefined : run.first === undefined ? null : Number(run.first);
+}
+
+/**
+ * What a call needs to know about the login card on its secret (MIPI-117): whether the live run is the one the card was
+ * answered in, and whether nothing untrusted was read since. Read in the tool's commit.
+ */
+export async function cardFacts(
+  tx: Parameters<typeof runTouched>[0] & Tx,
+  registry: Pick<RegistrySnapshot, "extension">,
+  conversationId: ConversationId,
+  grant: CardGrant,
+  callId?: string,
+): Promise<{ readonly sameRun: boolean; readonly cleanSinceCard: boolean }> {
+  const live = await liveRunFirst(tx, conversationId);
+  if (live === undefined || live !== grant.run.runFirst)
+    return { sameRun: false, cleanSinceCard: false };
+  const since = grant.run.sinceEntry === null ? undefined : (grant.run.sinceEntry as EntryId);
+  return {
+    sameRun: true,
+    cleanSinceCard: !(await runTouched(
+      tx,
+      conversationId,
+      untrustedToolNames(registry),
+      callId,
+      since,
+    )),
+  };
+}
+
+/** A JSON array of ids kept in `app_meta`, read back: only strings count, and anything else reads as none. */
+function parseIdList(stored: string): readonly string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored);
+  } catch {
+    return [];
+  }
+  return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
 }
 
 // ---- Binding ----

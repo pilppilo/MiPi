@@ -6,9 +6,15 @@
  * An export is a JSON document: one header (versions, schema DDL) and the rows of every table, page by page.
  * Cloudflare's internal `_cf_*` tables and SQLite's `sqlite_*` tables are skipped; they can't be written back. The
  * diagnostic log (`app_diag_events`, `diag.ts`) is skipped too: it is operational, not the agent's data, and a
- * restore starts it empty.
+ * restore starts it empty. So are the login card's temporary logins and grants (`app_vault_ephemeral`,
+ * `vault-ephemeral.ts`, MIPI-117): they belong to one running task and must never reach a backup.
  */
 import { DIAG_TABLE } from "./diag.ts";
+import { VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
+
+/** Tables that are never exported or restored: operational, or for one task only. */
+export const isUnexportedTable = (name: string): boolean =>
+  name === DIAG_TABLE || name === VAULT_EPHEMERAL_TABLE;
 
 export const META_TABLE = "app_meta";
 
@@ -24,7 +30,12 @@ export type MetaKey =
   | "maintenance_started_at"
   | "restoring"
   /** The vault providers the owner turned on in Settings (MIPI-114): a JSON array of provider ids. */
-  | "vault_stores_enabled";
+  | "vault_stores_enabled"
+  /**
+   * "1" once the lane's providers in use were turned on (MIPI-116), so it runs once; until then, a JSON array of the
+   * ids still waiting for a start where they are installed.
+   */
+  | "vault_stores_seeded";
 
 export type Meta = Partial<Record<MetaKey, string>>;
 
@@ -125,7 +136,7 @@ const isExported = (name: string): boolean =>
   !name.startsWith("_cf_") &&
   !name.startsWith("sqlite_") &&
   name !== META_TABLE &&
-  name !== DIAG_TABLE;
+  !isUnexportedTable(name);
 
 /** Tables, then their indexes and triggers, in a stable order. */
 export function readSchema(sql: SqlStorage): readonly SchemaObject[] {
@@ -263,7 +274,7 @@ export function restoreSchema(sql: SqlStorage, header: ExportHeader): void {
   }
   for (const object of header.schema) {
     // A build before the log was kept out of exports (after a rollback) copies it like any table: left out here.
-    if (object.table === DIAG_TABLE) continue;
+    if (isUnexportedTable(object.table)) continue;
     if (!isExported(object.name) || !isExported(object.table)) {
       throw new Error(`Refusing to restore ${object.type} ${object.name}`);
     }
@@ -279,7 +290,7 @@ export function restoreRows(
 ): void {
   const tables = new Set(tablesOf(schema));
   for (const row of rows) {
-    if (row.table === DIAG_TABLE) continue;
+    if (isUnexportedTable(row.table)) continue;
     if (!tables.has(row.table)) throw new Error(`Row for unknown table ${row.table}`);
     const columns = Object.keys(row.values);
     const names = ["rowid", ...columns].map((column) =>

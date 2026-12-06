@@ -4,6 +4,7 @@ import {
   secretGetTool,
   secretRequestTool,
   vaultListTool,
+  vaultRequestLoginTool,
   vaultRequestSecretTool,
 } from "./tools.ts";
 
@@ -13,7 +14,13 @@ export const vaultExtension: MipiExtension = {
   replaceable: true,
   pi: defineExtension({
     name: "vault",
-    tools: [vaultListTool, secretGetTool, secretRequestTool, vaultRequestSecretTool],
+    tools: [
+      vaultListTool,
+      secretGetTool,
+      secretRequestTool,
+      vaultRequestSecretTool,
+      vaultRequestLoginTool,
+    ],
   }),
   untrustedTools: [secretGetTool.name, secretRequestTool.name],
 };
