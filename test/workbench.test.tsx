@@ -189,6 +189,9 @@ describe("Workbench", () => {
       });
     const tainted = card(true, false);
     expect(tainted).toContain("This chat read outside content");
+    // A warned card approves the one call, so it doesn't promise to remember the site.
+    expect(tainted).not.toContain("counts as approving this site");
+    expect(card(false, false)).toContain("counts as approving this site");
     expect(tainted).not.toContain("didn&#x27;t start with a message from you");
     const relayed = card(false, true);
     expect(relayed).not.toContain("This chat read outside content");

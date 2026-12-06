@@ -52,8 +52,10 @@ export function MissingSecretCard({
     methods.length > 0 && methods.every((method) => method === "GET" || method === "HEAD");
   // "Allow reads" needs reads only; otherwise the card falls back to asking on first use.
   const shownAccess = canAuto || access !== "auto" ? access : "first-use";
-  // Save & continue approves the site for later reads (MIPI-116), so only a secret that may read says so.
+  // Save & continue approves the site for later reads (MIPI-116), so only a secret that may read says so, and only
+  // on a card with no warning: a warned card approves this one call.
   const reads = methods.some((method) => method === "GET" || method === "HEAD");
+  const remembers = reads && !request.untrustedRun && !request.notFromOwner;
 
   function toggleMethod(method: HttpMethod, selected: boolean) {
     setMethods(
@@ -269,7 +271,7 @@ export function MissingSecretCard({
               </select>
               <span className="vault-muted">
                 {accessHelp[shownAccess]}
-                {shownAccess === "first-use" && reads
+                {shownAccess === "first-use" && remembers
                   ? " Save & continue counts as approving this site."
                   : ""}
               </span>

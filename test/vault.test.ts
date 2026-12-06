@@ -26,6 +26,7 @@ import {
   urlRefusal,
   valueRefusal,
   categoryRefusal,
+  savedApproval,
 } from "../src/agent/vault-policy.ts";
 import { partialFormLength, scrub, scrubPattern, secretForms } from "../src/agent/vault-scrub.ts";
 import {
@@ -606,6 +607,22 @@ describe("a secret with no listed hosts (MIPI-116)", () => {
 });
 
 describe("remembering an approved site (MIPI-116)", () => {
+  it("approves the saved site from a missing-secret card only when the card had no warning", () => {
+    const clean = { host: " API.Example.com ", untrustedRun: false, notFromOwner: false };
+    const reads = { hosts: ["api.example.com"], methods: ["GET"] } as const;
+    expect(savedApproval(clean, reads)).toBe("api.example.com");
+    // The owner changed the site on the card: the site saved.
+    expect(savedApproval(clean, { ...reads, hosts: ["edited.example.com"] })).toBe(
+      "edited.example.com",
+    );
+    expect(savedApproval(clean, { ...reads, hosts: [] })).toBe("api.example.com");
+    // A secret that can only change never remembers a site.
+    expect(savedApproval(clean, { ...reads, methods: ["POST"] })).toBeUndefined();
+    // A warned card approves the one call only.
+    expect(savedApproval({ ...clean, untrustedRun: true }, reads)).toBeUndefined();
+    expect(savedApproval({ ...clean, notFromOwner: true }, reads)).toBeUndefined();
+  });
+
   const HOSTLESS = { ...POLICY, hosts: [], paths: undefined, botAccess: "first-use" };
 
   it("remembers it only for a clean owner read, never for a tainted, relayed or automated one", async () => {

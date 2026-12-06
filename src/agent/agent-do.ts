@@ -90,7 +90,6 @@ import {
   configureModel,
   DEFAULT_THINKING_LEVEL,
   type ModelDefaults,
-  normalHost,
   withOwnHost,
 } from "./settings.ts";
 import { ownerTimeZone, stampInput } from "./stamp.ts";
@@ -130,6 +129,7 @@ import {
   LOGIN_INJECT,
   loginSiteCheck,
   READ_METHODS,
+  savedApproval,
 } from "./vault-policy.ts";
 import { EphemeralSweeper } from "./vault-ephemeral.ts";
 import { parseDailyRunCap, Proactive } from "./proactive.ts";
@@ -1273,21 +1273,11 @@ export class MipiAgent extends DurableObject<Env> {
         );
         if (result.kind !== "resolved") return ended;
         delivered = true;
-        // Saving the value the bot asked for is the owner's first-use approval (MIPI-116): of the host it asked for,
-        // or, when the owner changed the site on the card, of the site saved.
-        // Only a secret that may read: approving a site lets later clean reads go unasked, and changes always ask.
+        // Saving the value the bot asked for is the owner's first-use approval of a site (MIPI-116), unless the card
+        // was warned (`savedApproval`).
         const saved = vault.botSecret(created.id)?.policy;
-        if (
-          !locked &&
-          saved !== undefined &&
-          saved.methods.some((method) => READ_METHODS.includes(method))
-        ) {
-          // Compared as saved: the vault keeps hosts normalized.
-          const asked = normalHost(request.host.trim());
-          const host =
-            saved.hosts.length === 0 || saved.hosts.includes(asked) ? asked : saved.hosts[0]!;
-          vault.approveHost(created.id, host);
-        }
+        const approved = locked || saved === undefined ? undefined : savedApproval(request, saved);
+        if (approved !== undefined) vault.approveHost(created.id, approved);
         approvals.answered(id);
         const item = vault.botSecret(created.id);
         if (item === undefined) throw new Error("The saved metadata couldn't be read");
@@ -1827,6 +1817,7 @@ export class MipiAgent extends DurableObject<Env> {
             secretHeader: (id) => composition.vault?.secretHeader(id),
             secretHostApproved: (id, host) =>
               composition.vault?.secretHostApproved(id, host) === true,
+            secretHostless: (id) => composition.vault?.secretHostless(id) === true,
             ...(botId === undefined ? {} : { botId }),
             // What the turn is, so a secret or login card can warn (MIPI-116, MIPI-117).
             turn: await harness.commit(async (tx) => {

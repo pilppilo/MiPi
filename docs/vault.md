@@ -168,18 +168,21 @@ Open MiPi on the web to answer an approval request. The card shows the item's na
 destination site and path. For a login, the card also shows the account's username, for example **Use Reddit (alice)
 for GET www.reddit.com/…**, so you can catch the wrong account before anything runs. Secrets also show the header the value goes
 in. Under **Ask on first use**, for a site not yet approved, the card says that approving also lets later reads there go
-without asking.
+without asking. For a secret that lists no sites, a site you haven't approved for it opens the card with **New site for
+<name>: <host>**, so a look-alike address such as `api.github.com.evil.example` stands out.
 
 ## When a bot needs a secret
 
 A bot can ask for a missing API key or token. Open the request in Chat or Workbench and enter the value in the masked
-field. Review the requesting bot, site, methods and header before saving. Telegram points you to MiPi on the web.
+field. The card warns you when the chat read outside content, such as a web page, before asking, or when the request
+came from a reminder, the relay or another bot. Review the requesting bot, site, methods and header before saving. Telegram points you to MiPi on the web.
 Always enter the value in the card, never in chat.
 
 - **Save & continue** stores the secret and gives the waiting bot its ID. It is set to **Ask on first use**, and saving
   it counts as your approval for the site the bot asked about (or the site you set on the card) when the secret may
-  read. You can choose **Ask every time** instead, or allow
-  reads without asking if you select only GET or HEAD.
+  read. If the card warns that the chat read outside content or the request didn't start with your message, saving
+  approves only the call that is waiting, and the site isn't remembered. You can choose **Ask every time** instead, or
+  allow reads without asking if you select only GET or HEAD.
 - **Save locked** stores the secret with no bot access and ends the request. Set its access in Settings → Vault when
   you're ready to use it.
 - **Deny** ends the request without saving a secret.

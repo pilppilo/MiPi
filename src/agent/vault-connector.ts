@@ -211,6 +211,8 @@ export interface AgentVault {
   secretHeader(id: string): string | undefined;
   /** Whether `host` is already approved for a first-use secret (MIPI-116). */
   secretHostApproved(id: string, host: string): boolean;
+  /** Whether a secret lists no hosts, so any public host may get it once approved (MIPI-116). */
+  secretHostless(id: string): boolean;
   providerKey(provider: string): Promise<string | undefined>;
 }
 

@@ -34,6 +34,8 @@ export type ApprovalDescribeContext = {
   readonly secretHeader?: (id: string) => string | undefined;
   /** Whether a first-use secret already has `host` approved, so the card doesn't offer to remember it (MIPI-116). */
   readonly secretHostApproved?: (id: string, host: string) => boolean;
+  /** Whether a secret lists no hosts, so the card can flag a host it was never approved for (MIPI-116). */
+  readonly secretHostless?: (id: string) => boolean;
   readonly botId?: number;
   /**
    * What the running turn is (MIPI-116, MIPI-117), so a secret or login card can warn: it read untrusted content, or it
