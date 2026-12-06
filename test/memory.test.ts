@@ -341,7 +341,7 @@ describe("the fetch gate", () => {
     }
   });
 
-  it("saves the lesson the owner approved in a later round, and doesn't ask in their next turn", async () => {
+  it("saves the lesson the owner approved in a later round, and doesn't ask after a reset", async () => {
     const agent = await openAgent([
       called(WEB_FETCH_TOOL_NAME, { url: "https://example.com" }),
       called("remember", { text: "The owner hates tea." }),
@@ -370,7 +370,9 @@ describe("the fetch gate", () => {
         from: { source: "web", conversationId: chat.id },
       });
 
-      // The owner's own turn, no page read: saved at once.
+      // The page is still in the model's context, so the owner's next turn would ask too (MIPI-120). After a plain
+      // reset the context is fresh, and the owner's own turn saves at once.
+      await chat.reset(undefined, ctx);
       await ask(agent.harness, chat.id, "I like coffee, remember that", "web:2");
       expect((await memory(agent.harness)).lessons.map(({ text }) => text)).toEqual([
         "The owner hates tea.",
@@ -409,7 +411,8 @@ describe("forget after a page (MIPI-120)", () => {
       expect((await memory(agent.harness)).lessons.map(({ id }) => id)).toEqual(["m1"]);
       expect(await toolResults(agent.harness, chat.id)).toContain("Denied by the owner.");
 
-      // The owner's own turn, no page read: forgotten at once.
+      // After a plain reset the page is out of context: the owner's own turn forgets at once.
+      await chat.reset(undefined, ctx);
       await ask(agent.harness, chat.id, "forget that I like tea", "web:2");
       expect((await memory(agent.harness)).lessons).toEqual([]);
     } finally {

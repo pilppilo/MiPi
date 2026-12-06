@@ -558,9 +558,12 @@ export interface ApprovalWatchOptions {
   readonly describeContext?: (conversationId: ConversationId) => Promise<ApprovalDescribeContext>;
 }
 
+/** A call's arguments as the approval card shows them, before they are cut to fit. */
+export const cardArguments = (args: unknown): string => JSON.stringify(args, null, 2) ?? "{}";
+
 /** One pending approval for the web: what it asks, with its arguments as bounded JSON text. */
 export function approvalSummary(approval: PendingApproval): ApprovalSummary {
-  const json = JSON.stringify(approval.arguments, null, 2) ?? "{}";
+  const json = cardArguments(approval.arguments);
   return {
     id: approval.id,
     conversationId: approval.conversationId,

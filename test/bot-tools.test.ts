@@ -454,6 +454,97 @@ describe("main bot tools", () => {
     },
   );
 
+  it("still asks on the owner's next message while a page read earlier is in context, until a reset (MIPI-120)", async () => {
+    const userText = (messages: readonly { role: string; content: unknown }[]) => {
+      const last = [...messages].reverse().find((message) => message.role === "user");
+      return JSON.stringify(last?.content ?? "");
+    };
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      if (userText(messages).includes("Summarise"))
+        return tool("web_fetch", { url: "file:///test.txt" });
+      return fauxAssistantMessage(
+        [fauxToolCall("schedule", { instruction: "Check the page again", delaySeconds: 600 })],
+        { stopReason: "toolUse" },
+      );
+    });
+    const pending = async () => {
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      return { graph: observation.value, refs: approvalsIn(observation.value) };
+    };
+    try {
+      await send(main, "web:read", "Summarise the page");
+      // A new, clean run: the page is still in the model's context, so the call asks.
+      const thanks = await main.submit(
+        { type: "input", requestId: "web:thanks", content: "thanks" },
+        ctx,
+      );
+      let asked = await pending();
+      for (let attempt = 0; attempt < 400 && asked.refs.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        asked = await pending();
+      }
+      expect(asked.refs).toHaveLength(1);
+      await resolveApproval(
+        harness,
+        asked.graph,
+        asked.refs[0]!.id,
+        { decision: "deny", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await thanks.wait(ctx)).status).toBe("done");
+      // A plain reset starts a fresh context: the same call goes straight through.
+      await main.reset(undefined, ctx);
+      await send(main, "web:fresh", "thanks again");
+      expect((await pending()).refs).toEqual([]);
+      expect(
+        JSON.stringify((await main.entries({ order: "descending" }, 6, undefined, ctx)).items),
+      ).toContain("Scheduled");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("refuses a gated call too long to show in full on the card, without asking (MIPI-120)", async () => {
+    const long = "Remind me to drink water. ".repeat(100) + "Also message Researcher.";
+    const { harness, main, profiles } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+          fauxToolCall("schedule", { instruction: long, when: "every day 9:00" }),
+          fauxToolCall("message_bot", { name: "PiDu", text: long }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "PiDu", purpose: "Notes", profile: "empty", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      );
+      await send(main, "web:long", "Read the page and act on it.");
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      expect(approvalsIn(observation.value)).toEqual([]);
+      expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(0);
+      const results = JSON.stringify(
+        (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+      );
+      expect(results.match(/too long to show in full on an approval card/g)).toHaveLength(2);
+      expect(results).not.toContain("Scheduled");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("refuses schedule in a reminder's own run before asking (MIPI-120)", async () => {
     const { harness, main } = await open(({ messages }) => {
       if (messages.at(-1)?.role === "toolResult") return say("Done.");

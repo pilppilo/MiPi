@@ -5,13 +5,20 @@
  * the owner says yes to that exact call.
  *
  * It is the gate `remember` has had since COD-173, as one helper: the tool declares `approval: { kind: "self" }`, calls
- * `untrustedGate` first in `execute()`, and returns its value unless it says go. On a fresh call it reads the run's
- * committed entries in its own commit, so it holds across a restart; after the park it reads the owner's answer, and an
+ * `untrustedGate` first in `execute()`, and returns its value unless it says go. On a fresh call it reads, in its own
+ * commit, whether untrusted content is still in the conversation's context (`contextTouched`: not just this run, since
+ * a page read earlier steers the model on the owner's next message too), so it holds across a restart; after the park it reads the owner's answer, and an
  * approved call runs without checking again. A clean owner turn goes straight through.
  *
  * Core code: it names no tool, door or extension.
  */
-import { ApprovalSummaryDoc, awaitApproval, DEFAULT_APPROVAL_TTL_MS } from "./approvals.ts";
+import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../protocol.ts";
+import {
+  ApprovalSummaryDoc,
+  awaitApproval,
+  cardArguments,
+  DEFAULT_APPROVAL_TTL_MS,
+} from "./approvals.ts";
 
 export { clipForCard } from "./approvals.ts";
 import { connectorsOf } from "./connectors.ts";
@@ -21,7 +28,7 @@ import {
   type ToolPark,
   type Tx,
 } from "./pi/durable.ts";
-import { runTouched, untrustedToolNames } from "./untrusted.ts";
+import { contextTouched, untrustedToolNames } from "./untrusted.ts";
 
 /** Go ahead, or return `value` from `execute()` (the park that asks, the refusal, or the owner's denial). */
 export type UntrustedGate =
@@ -35,6 +42,11 @@ export type UntrustedGateOptions = {
    * is fenced and its hops are capped; carrying a bot's untrusted reads across the hop is MIPI-119's taint work.
    */
   readonly external: "allow" | "refuse";
+  /**
+   * The call's arguments, as the tool got them. A call whose arguments the card can't show in full is refused instead
+   * of asked: the owner must see every word they approve, not the first 2,000 characters of it.
+   */
+  readonly arguments: unknown;
   /** The refusal shown for an external turn under `refuse`. */
   readonly refusal?: string;
   /**
@@ -45,7 +57,7 @@ export type UntrustedGateOptions = {
   readonly ttlMs?: number;
 };
 
-type Check = "clean" | "ask" | "refuse";
+type Check = "clean" | "ask" | "refuse" | "too-long";
 
 export async function untrustedGate(
   api: ToolExecutionApi,
@@ -73,8 +85,10 @@ export async function untrustedGate(
     const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
     if (options.external === "refuse" && inputs.some(({ authority }) => authority === "external"))
       return "refuse";
-    if (!(await runTouched(tx, api.conversationId, untrustedToolNames(api.registry))))
+    if (!(await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry))))
       return "clean";
+    if (cardArguments(options.arguments).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS)
+      return "too-long";
     const summary = await options.summary?.(tx);
     if (summary !== undefined) (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary = summary;
     return "ask";
@@ -97,6 +111,19 @@ export async function untrustedGate(
           ],
         },
       };
+    case "too-long":
+      return {
+        kind: "return",
+        value: {
+          isError: true,
+          output: [
+            {
+              type: "text",
+              text: `Not done: this chat read outside content, so the owner must approve this call, and it is too long to show in full on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS.toLocaleString("en-US")} characters at most). Shorten it so the owner can read every word.`,
+            },
+          ],
+        },
+      };
     case "ask": {
       // A fresh call: this is the park that asks the owner.
       const step = await awaitApproval(api, context, ttlMs);
@@ -112,4 +139,4 @@ export async function untrustedGate(
 
 /** The reason an approval card gives for a call this gate stopped. */
 export const UNTRUSTED_GATE_REASON =
-  "This turn read outside content, such as a web page. Confirm this exact call before it runs.";
+  "This chat read outside content, such as a web page, and the bot can still see it. Confirm this exact call before it runs.";

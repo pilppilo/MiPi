@@ -316,7 +316,7 @@ export const scheduleTool: ToolRegistration = {
       // MIPI-120: a turn that read outside content asks the owner before scheduling, so a page can't make itself run
       // again later. A recurring successor (above) copies its stored source instruction, which the model can't change,
       // so it needs no new answer.
-      const gate = await untrustedGate(api, context, { external: "allow" });
+      const gate = await untrustedGate(api, context, { external: "allow", arguments: args });
       if (gate.kind === "return") return gate.value;
       const timing = await validate();
       const reminder = await api.commit(async (tx) => {

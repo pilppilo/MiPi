@@ -10,6 +10,7 @@
 import {
   type ConversationId,
   type Cursor,
+  defineDoc,
   type EntryId,
   type EntryRecord,
   type Extension,
@@ -18,6 +19,7 @@ import {
   type ToolRegistration,
   UserEntry,
 } from "./pi/durable.ts";
+import { ResetEntry } from "./pi/shared.ts";
 
 /** The name of core's own extension (the preamble), which carries the composition's untrusted tools. */
 export const CORE_EXTENSION_NAME = "chat";
@@ -88,4 +90,69 @@ export async function runTouched(
     cursor = page.next;
   } while (cursor !== undefined);
   return false;
+}
+
+/**
+ * How far `contextTouched` has read a conversation (MIPI-120): the last entry it scanned, the newest entry still in
+ * the model's context that touched an untrusted tool, and the tool set it scanned for. Kept so each check reads only
+ * the entries written since the last one.
+ */
+type UntrustedMarkState = {
+  scannedTo?: number;
+  taintedAt?: number;
+  tools?: string;
+};
+
+export const UntrustedMark = defineDoc<UntrustedMarkState>({
+  kind: "app.untrusted-mark",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  // A fork shares its parent's context, page and all.
+  fork: "current",
+  initial: () => ({}),
+  checkpointWhen: () => true,
+});
+
+/**
+ * Whether the model can still see untrusted content in this conversation (MIPI-120): a call to one of `tools`, or its
+ * result, anywhere since the conversation's last plain reset. A page read in one run stays in the context of the next,
+ * so a clean owner message after it is no reason to trust what the model now asks to do. Compaction doesn't clear it:
+ * the summary is written from the page too. Only a plain reset (a fresh context, no handoff text) does.
+ *
+ * The scan is incremental (`UntrustedMark`): each check reads only the entries since the last, so a long conversation
+ * is read in full once. The tool set is part of the mark; a different set reads the conversation again.
+ */
+export async function contextTouched(
+  tx: ScanTx,
+  conversationId: ConversationId,
+  tools: ReadonlySet<string>,
+): Promise<boolean> {
+  if (tools.size === 0) return false;
+  const mark = await tx.doc(UntrustedMark, conversationId);
+  const key = [...tools].sort().join("\0");
+  if (mark.tools !== key) {
+    mark.tools = key;
+    delete mark.scannedTo;
+    delete mark.taintedAt;
+  }
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanEntries(
+      mark.scannedTo === undefined
+        ? { conversationId, order: "ascending" }
+        : { conversationId, minEntryId: (mark.scannedTo + 1) as EntryId, order: "ascending" },
+      PAGE,
+      cursor,
+    );
+    for (const entry of page.items) {
+      const id = Number(entry.id);
+      // A plain reset starts a fresh context; a handoff carries text the model wrote, so it keeps the mark.
+      if (ResetEntry.is(entry) && entry.model === undefined) delete mark.taintedAt;
+      if (entryTouches(entry, tools)) mark.taintedAt = id;
+      mark.scannedTo = id;
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return mark.taintedAt !== undefined;
 }

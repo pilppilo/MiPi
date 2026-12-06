@@ -25,7 +25,7 @@ import {
 import { type Context } from "./pi/context.ts";
 import { obj, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
-import { runTouched, untrustedToolNames } from "./untrusted.ts";
+import { contextTouched, untrustedToolNames } from "./untrusted.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
@@ -44,7 +44,7 @@ async function requireOwner(tx: Tx, api: ToolExecutionApi): Promise<void> {
   if (
     inputs.length === 0 ||
     inputs.some(({ authority }) => authority !== "owner") ||
-    (await runTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
+    (await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
   ) {
     throw new Error("This action requires an owner-only turn with no external tool content.");
   }
@@ -268,7 +268,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         // before it asks, so the owner never approves one that can only fail; a wake reads the answer first.
         if (!sent) {
           if (api.wake === undefined) await resolveTarget();
-          const gate = await untrustedGate(api, context, { external: "allow" });
+          const gate = await untrustedGate(api, context, { external: "allow", arguments: args });
           if (gate.kind === "return") return gate.value;
         }
         const target = await resolveTarget();

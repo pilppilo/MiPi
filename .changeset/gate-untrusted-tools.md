@@ -2,13 +2,17 @@
 "mipi": minor
 ---
 
-MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first in a turn that read outside content, as `remember` already did. A web page can no longer schedule itself to run again later, hand its instructions to another bot, or quietly delete a saved lesson.
+MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first while outside content is in the chat's context, as `remember` now does too. A web page can no longer schedule itself to run again later, hand its instructions to another bot, or quietly delete a saved lesson.
 
 **Added**
 
-- `untrustedGate` in core (`src/agent/untrusted-gate.ts`): a tool whose effect outlives the turn asks the owner for that exact call when the run called an untrusted tool (`web_fetch`, `secret_get`). It reads the run in its own commit, so it holds across a restart; an approved call runs without checking again.
+- `untrustedGate` in core (`src/agent/untrusted-gate.ts`): a tool whose effect outlives the turn asks the owner for that exact call while an untrusted tool's call or result (`web_fetch`, `secret_get`) is still in the conversation's context. It reads that in its own commit, so it holds across a restart; an approved call runs without checking again.
+- `contextTouched` (`src/agent/untrusted.ts`): taint lasts for the conversation, not just the run. A page read in one run still steers the model on the owner's next message, so that message is no reason to trust the call. Compaction doesn't clear it, since the summary is written from the page too; a plain reset (a new context) does. The scan is incremental, kept per conversation in `app.untrusted-mark`, so a long chat is read in full only once.
+- A gated call whose arguments are too long for the card to show in full (2,000 characters) is refused instead of asked, so the owner never approves text they couldn't see.
 
 **Changed**
+
+- `remember`, and the bot tools that need an owner-only turn (`bind_door` and the like), use the same conversation-wide taint: after a page, they ask (or refuse) until the chat is reset. The vault's own facts (`first-use`, `auto`) still look at the run; moving them is tracked in MIPI-122.
 
 - `schedule` asks after untrusted content, showing the instruction and its timing. A recurring successor (`sourceScheduleId`) copies its stored instruction and doesn't ask.
 - `message_bot` asks after untrusted content, showing the bot and the text. A replay of a message already sent doesn't ask again.
@@ -24,4 +28,4 @@ MIPI-120: `schedule`, `message_bot` and `forget` ask the owner first in a turn t
 
 **Migration**
 
-- One new optional per-task document, `app.approval-summary`, holding a card's summary while a call waits. An older build ignores it. Rolling back works.
+- Two new optional documents: `app.approval-summary` per task, holding a card's summary while a call waits, and `app.untrusted-mark` per conversation, holding how far the taint scan has read. An older build ignores both. Rolling back works.

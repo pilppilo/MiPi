@@ -12,7 +12,7 @@
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { str, obj } from "../../../agent/pi/schema.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
-import { runTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
+import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
 import { awaitApproval } from "../../../agent/approvals.ts";
 import {
   clipForCard,
@@ -81,7 +81,7 @@ export const rememberTool: ToolRegistration = {
         );
       }
       const untrusted = untrustedToolNames(api.registry);
-      if (!approved && (await runTouched(tx, api.conversationId, untrusted))) {
+      if (!approved && (await contextTouched(tx, api.conversationId, untrusted))) {
         return { kind: "ask" as const };
       }
       const { source } = await origins.runOrigin(tx, api.conversationId);
@@ -148,6 +148,7 @@ export const forgetTool: ToolRegistration = {
     }
     const gate = await untrustedGate(api, context, {
       external: "refuse",
+      arguments: args,
       refusal:
         "Memory cannot be changed in a turn that includes a relay or bot message. Ask the owner to send a new message directly.",
       ttlMs: REMEMBER_APPROVAL_TTL_MS,
