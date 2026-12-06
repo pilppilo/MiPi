@@ -1,4 +1,10 @@
-import { HTTP_METHODS, type HttpMethod, type SecretRequest } from "./lib/vault.ts";
+import {
+  HTTP_METHODS,
+  type HttpMethod,
+  type LoginRequest,
+  type MissingSecretRequest,
+  type SecretRequest,
+} from "./lib/vault.ts";
 import { assertValidOp, MODEL_THINKING_LEVELS, type Op } from "./agent/pi/shared.ts";
 import type {
   BlockedReason,
@@ -731,6 +737,7 @@ export {
   MAX_SECRET_LENGTH,
   MAX_SECRET_AUDIT_ROWS,
   SECRET_ID,
+  TEMPORARY_LOGIN_TTL_MS,
 } from "./lib/vault.ts";
 export type {
   AuditDecision,
@@ -750,9 +757,13 @@ export type {
   PersonalStatus,
   SecretAuditQuery,
   SecretPolicy,
+  LoginRequest,
+  MissingSecretRequest,
   SecretRequest,
   SiteLogin,
   VaultApprovalSubmission,
+  VaultLoginResult,
+  VaultLoginSubmission,
   VaultAudit,
   VaultItem,
   VaultList,
@@ -933,6 +944,11 @@ export interface ApprovalSummary {
   /** When it times out (milliseconds since the epoch): then it counts as denied. */
   readonly expiresAt?: number;
   readonly secretRequest?: SecretRequest;
+  /**
+   * On the wire only (MIPI-117 review): a login card's request travels here, not in `secretRequest`, so a client built
+   * before login cards ignores it instead of failing the whole list. The parser folds it into `secretRequest`.
+   */
+  readonly loginRequest?: LoginRequest;
 }
 
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
@@ -2215,8 +2231,56 @@ export const parseDiagSnapshot = (value: unknown): DiagSnapshot => {
 export const isApprovalId = (value: unknown): value is string =>
   typeof value === "string" && value.length <= MAX_APPROVAL_ID_CHARACTERS && /^\d+$/.test(value);
 
+const isMethodList = (value: unknown): value is HttpMethod[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((method): method is HttpMethod => HTTP_METHODS.includes(method));
+
+/** A card a bot asked for (MIPI-117): `kind` tells a missing secret from a missing site login. */
 function parseSecretRequest(value: unknown): SecretRequest {
   if (!isRecord(value)) throw new Error("Secret request is invalid");
+  switch (value.kind) {
+    // An agent built before login cards (MIPI-116) sends a secret request with no `kind` (MIPI-117 review).
+    case undefined:
+    case "secret":
+      return parseMissingSecretRequest(value);
+    case "login":
+      return parseLoginRequest(value);
+    default:
+      throw new Error("Secret request is invalid");
+  }
+}
+
+/** A login card's request as `loginRequest` carries it (MIPI-117 review). */
+function parseWireLoginRequest(value: unknown): LoginRequest {
+  if (!isRecord(value) || value.kind !== "login") throw new Error("Login request is invalid");
+  return parseLoginRequest(value);
+}
+
+function parseLoginRequest(value: Record<string, unknown>): LoginRequest {
+  if (
+    typeof value.purpose !== "string" ||
+    typeof value.site !== "string" ||
+    !isMethodList(value.methods) ||
+    (value.name !== undefined && typeof value.name !== "string") ||
+    typeof value.untrustedRun !== "boolean" ||
+    typeof value.notFromOwner !== "boolean"
+  ) {
+    throw new Error("Login request is invalid");
+  }
+  return {
+    kind: "login",
+    purpose: value.purpose,
+    botId: requireId(value.botId, "approval.secretRequest.botId"),
+    site: value.site,
+    methods: value.methods,
+    ...(value.name === undefined ? {} : { name: value.name }),
+    untrustedRun: value.untrustedRun,
+    notFromOwner: value.notFromOwner,
+  };
+}
+
+function parseMissingSecretRequest(value: Record<string, unknown>): MissingSecretRequest {
   const inject = value.inject;
   let injection;
   if (inject !== undefined) {
@@ -2232,9 +2296,7 @@ function parseSecretRequest(value: unknown): SecretRequest {
   if (
     typeof value.purpose !== "string" ||
     typeof value.host !== "string" ||
-    !Array.isArray(value.methods) ||
-    value.methods.length === 0 ||
-    !value.methods.every((method): method is HttpMethod => HTTP_METHODS.includes(method)) ||
+    !isMethodList(value.methods) ||
     (value.paths !== undefined &&
       (!Array.isArray(value.paths) ||
         value.paths.length === 0 ||
@@ -2252,6 +2314,7 @@ function parseSecretRequest(value: unknown): SecretRequest {
     throw new Error("Secret request is invalid");
   }
   return {
+    kind: "secret",
     purpose: value.purpose,
     botId: requireId(value.botId, "approval.secretRequest.botId"),
     host: value.host,
@@ -2289,7 +2352,9 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
     reason: value.reason,
     arguments: value.arguments,
     ...(value.secretRequest === undefined
-      ? {}
+      ? value.loginRequest === undefined
+        ? {}
+        : { secretRequest: parseWireLoginRequest(value.loginRequest) }
       : { secretRequest: parseSecretRequest(value.secretRequest) }),
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
   };

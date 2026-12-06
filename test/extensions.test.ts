@@ -346,6 +346,7 @@ describe("switching an extension off for one conversation", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_login",
         "vault_request_secret",
         "web_fetch",
       ]);
@@ -364,6 +365,7 @@ describe("switching an extension off for one conversation", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_login",
         "vault_request_secret",
         "web_fetch",
       ]);
@@ -409,6 +411,7 @@ describe("switching an extension off for one conversation", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_login",
         "vault_request_secret",
         "web_fetch",
       ]);
@@ -424,6 +427,7 @@ describe("switching an extension off for one conversation", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_login",
         "vault_request_secret",
         "web_fetch",
       ]);
@@ -557,6 +561,7 @@ describe("the startup profile sync with an extension switched off", () => {
         "secret_get",
         "secret_request",
         "vault_list",
+        "vault_request_login",
         "vault_request_secret",
         "web_fetch",
       ]);

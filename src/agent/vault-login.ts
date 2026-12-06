@@ -23,7 +23,12 @@ import { addressRefusal, rawPathOf, rawPathRefusal } from "./vault-policy.ts";
 const MAX_LOGIN_BYTES = 512 * 1024;
 
 /** Where the refusal points when a site can't be signed in to with plain requests. */
-export const BROWSER_ROUTE = "this site needs the browser route (Vault 9)";
+/**
+ * What a sign-in that needs a real browser says (MIPI-117): plainly, so the owner and the assistant know why it stopped.
+ * A browser comes later as an optional extension (MIPI-118); until one is turned on, MiPi refuses rather than half-runs.
+ */
+export const BROWSER_ROUTE =
+  "this site needs a real browser to sign in, and MiPi has no browser turned on";
 
 /** A session: cookie names to values, in the order the site set them. */
 export type CookieJar = Map<string, string>;

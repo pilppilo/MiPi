@@ -15,11 +15,13 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import {
   configure,
+  type ConversationId,
   defineExtension,
   Harness,
   type Storage,
   type TaskGraph,
   type TaskGraphNode,
+  type TaskId,
   ToolTask,
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
@@ -35,6 +37,7 @@ import {
   describeApproval,
   EXPIRED_TEXT,
   resolveApproval,
+  wireApprovalSummary,
 } from "../src/agent/approvals.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import {
@@ -831,6 +834,7 @@ describe("the approval watch", () => {
                 summary: "A private purpose",
                 reason: "The owner needs to provide a key.",
                 secretRequest: {
+                  kind: "secret",
                   purpose: "private-purpose",
                   botId: chat.id,
                   host: "api.example.com",
@@ -1057,5 +1061,59 @@ describe("the approval protocol", () => {
     expect(() =>
       parseServerEventEnvelope(JSON.stringify({ type: "approvals.list", approvals: {} })),
     ).toThrow(/Approvals payload is invalid/);
+  });
+
+  it("carries a login card in its own field, and reads a secret card from an older agent (MIPI-117 review)", () => {
+    const base = {
+      id: "22",
+      taskId: 7 as TaskId,
+      conversationId: 4 as ConversationId,
+      background: false,
+      tool: "vault_request_login",
+      arguments: {},
+      summary: "s",
+      reason: "r",
+    };
+    const login = {
+      kind: "login" as const,
+      purpose: "read my inbox",
+      botId: 4,
+      site: "forum.example.com",
+      methods: ["GET" as const],
+      untrustedRun: false,
+      notFromOwner: false,
+    };
+    const wire = wireApprovalSummary({ ...base, secretRequest: login });
+    // A client built before login cards reads `secretRequest` only: it never sees this one, so it can't fail on it.
+    expect(wire).not.toHaveProperty("secretRequest");
+    expect(wire.loginRequest).toEqual(login);
+    const read = parseServerEventEnvelope(
+      JSON.stringify({ type: "approvals.list", approvals: [wire] }),
+    );
+    expect(read).toMatchObject({ approvals: [{ secretRequest: login }] });
+    // An agent built before login cards sends a secret request with no kind.
+    const older = {
+      purpose: "p",
+      botId: 4,
+      host: "api.example.com",
+      methods: ["GET"],
+      readOnly: true,
+      untrustedRun: false,
+      notFromOwner: false,
+    };
+    const approval = { ...wire, loginRequest: undefined, secretRequest: older };
+    expect(
+      parseServerEventEnvelope(JSON.stringify({ type: "approvals.list", approvals: [approval] })),
+    ).toMatchObject({
+      approvals: [{ secretRequest: { kind: "secret", host: "api.example.com" } }],
+    });
+    expect(() =>
+      parseServerEventEnvelope(
+        JSON.stringify({
+          type: "approvals.list",
+          approvals: [{ ...wire, loginRequest: { ...login, kind: "secret" } }],
+        }),
+      ),
+    ).toThrow("Login request is invalid");
   });
 });

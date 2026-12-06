@@ -69,9 +69,13 @@ export async function runTouched(
   conversationId: ConversationId,
   tools: ReadonlySet<string>,
   exceptCallId?: string,
+  /** Count only entries from this one on (the login card's answer, MIPI-117), when it is later than `run.first`. */
+  since?: EntryId,
 ): Promise<boolean> {
   if (tools.size === 0) return false;
-  const first = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
+  const runFirst = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
+  const first =
+    since === undefined ? runFirst : runFirst === undefined || since > runFirst ? since : runFirst;
   let cursor: Cursor | undefined;
   do {
     const page = await tx.scanEntries(

@@ -5,6 +5,7 @@ import {
   MAX_APPROVAL_NOTE_CHARACTERS,
 } from "../protocol.ts";
 import type { DecisionResult } from "./session/session-client.ts";
+import { LoginRequestCard } from "./LoginRequestCard.tsx";
 import { MissingSecretCard } from "./MissingSecretCard.tsx";
 import { toolName } from "./names.ts";
 
@@ -24,18 +25,38 @@ export function expiryText(expiresAt: number, now: number = Date.now()): string 
  * second decision; a refusal (answered elsewhere, timed out) shows here.
  */
 export function ApprovalCard({ approval, botLabel, ...props }: ApprovalCardProps) {
-  return approval.secretRequest === undefined ? (
-    <ToolApprovalCard approval={approval} {...props} />
-  ) : (
-    <MissingSecretCard
-      key={approval.id}
-      approval={approval}
-      request={approval.secretRequest}
-      botName={botLabel?.(approval.secretRequest.botId) ?? `#${approval.secretRequest.botId}`}
-      expiry={approval.expiresAt === undefined ? undefined : expiryText(approval.expiresAt)}
-      {...props}
-    />
-  );
+  const request = approval.secretRequest;
+  if (request === undefined) return <ToolApprovalCard approval={approval} {...props} />;
+  const botName = botLabel?.(request.botId) ?? `#${request.botId}`;
+  const expiry = approval.expiresAt === undefined ? undefined : expiryText(approval.expiresAt);
+  switch (request.kind) {
+    case "secret":
+      return (
+        <MissingSecretCard
+          key={approval.id}
+          approval={approval}
+          request={request}
+          botName={botName}
+          expiry={expiry}
+          {...props}
+        />
+      );
+    case "login":
+      return (
+        <LoginRequestCard
+          key={approval.id}
+          approval={approval}
+          request={request}
+          botName={botName}
+          expiry={expiry}
+          {...props}
+        />
+      );
+    default: {
+      const _: never = request;
+      return _;
+    }
+  }
 }
 
 interface ApprovalCardProps {

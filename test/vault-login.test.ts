@@ -334,7 +334,9 @@ describe("the login engine's parts", () => {
 
   it("recognizes a CAPTCHA, a bot challenge and a one-time-code field, and nothing looser", () => {
     const none = new Headers();
-    expect(personNeeded('<div class="g-recaptcha">', 200, none)).toMatch(/CAPTCHA.*Vault 9/);
+    expect(personNeeded('<div class="g-recaptcha">', 200, none)).toMatch(
+      /CAPTCHA.*needs a real browser/,
+    );
     expect(personNeeded("<title>Just a moment...</title>", 403, none)).toMatch(/bot challenge/);
     // Cloudflare's header alone says it, whatever the body.
     expect(personNeeded("<p>ok</p>", 200, new Headers({ "cf-mitigated": "challenge" }))).toMatch(
@@ -693,7 +695,7 @@ describe("fetchWithSecret with a site login", () => {
       const refused = await captcha.vault.fetchWithSecret(get(captcha.id), caller());
       expect(refused).toMatchObject({ kind: "refused" });
       expect(refused.kind === "refused" && refused.reason).toMatch(
-        /^couldn't sign in to Forum 2: the site asks for a CAPTCHA; this site needs the browser route \(Vault 9\)$/,
+        /^couldn't sign in to Forum 2: the site asks for a CAPTCHA; this site needs a real browser to sign in, and MiPi has no browser turned on$/,
       );
 
       const noToken = await seeded(sql, forum({ page: "<form></form>" }));
@@ -1204,6 +1206,32 @@ describe("ask on first use (MIPI-116)", () => {
       await vault.fetchWithSecret(get(id), caller(), { approved: true });
       expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
       expect((await vault.fetchWithSecret(get(id), caller())).kind).toBe("ask");
+    });
+  });
+});
+
+describe("a login card's cover (MIPI-117 review)", () => {
+  it("ends when a relay or bot message, or a reminder, joins the run after the card", async () => {
+    await withSql("card-cover-joined", async (sql) => {
+      const { vault, id } = await seeded(sql, forum(), { botAccess: "first-use" });
+      vault.putCardGrant({
+        secretId: id,
+        conversationId: BOT,
+        botId: BOT,
+        host: HOST,
+        run: { runFirst: 1, sinceEntry: null },
+      });
+      const card = { sameRun: true, cleanSinceCard: true };
+      for (const joined of [{ nonOwnerInput: true }, { automated: true }]) {
+        const facts = { untrustedRun: false, nonOwnerInput: false, automated: false, ...joined };
+        expect(await vault.fetchWithSecret(get(id), { ...caller(), card, facts })).toMatchObject({
+          kind: "ask",
+        });
+      }
+      // Nothing joined: the card covers the first read.
+      expect(await vault.fetchWithSecret(get(id), { ...caller(), card })).not.toMatchObject({
+        kind: "ask",
+      });
     });
   });
 });

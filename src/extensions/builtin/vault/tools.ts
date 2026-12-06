@@ -10,10 +10,11 @@ import type {
 import { arr, int, map, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
 import { HTTP_METHODS, type HttpMethod } from "../../../lib/vault.ts";
 import { refusedUrl } from "../../../agent/outbound.ts";
-import { checkPolicy, READ_METHODS } from "../../../agent/vault-policy.ts";
+import { checkPolicy, loginSiteCheck, READ_METHODS } from "../../../agent/vault-policy.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
 import {
   askFacts,
+  cardFacts,
   MAX_REQUEST_BODY,
   resolveBotId,
   type SecretCall,
@@ -182,6 +183,7 @@ function describeMissingSecret(args: CallArguments, context?: ApprovalDescribeCo
   return {
     ...ask,
     secretRequest: {
+      kind: "secret" as const,
       purpose: request.purpose,
       botId,
       host: hosts[0]!,
@@ -201,7 +203,7 @@ function describeMissingSecret(args: CallArguments, context?: ApprovalDescribeCo
 export const vaultRequestSecretTool: ToolRegistration = {
   name: "vault_request_secret",
   description:
-    "Ask the owner to supply a missing API key or token in a secure card. Give its purpose, host and methods. Never ask for the value in chat. For a website the owner signs in to with a username and password, don't use this tool and don't ask for cookies: tell the owner to add it in Settings → Vault → Add login, and MiPi signs in with it.",
+    "Ask the owner to supply a missing API key or token in a secure card. Give its purpose, host and methods. Never ask for the value in chat. For a website the owner signs in to with a username and password, don't use this tool and don't ask for cookies: use vault_request_login.",
   parameters: missingSecretParameters,
   replay: "safe",
   approval: { kind: "self", describe: describeMissingSecret, hideArguments: true },
@@ -252,6 +254,110 @@ export const vaultRequestSecretTool: ToolRegistration = {
   },
 };
 
+const loginRequestParameters = obj({
+  purpose: str({ minLength: 1, maxLength: 500 }),
+  site: str({ minLength: 1, maxLength: 253 }),
+  name: opt(str({ minLength: 1, maxLength: 80 })),
+  methods: opt(arr(oneOf(HTTP_METHODS), { minItems: 1, maxItems: HTTP_METHODS.length })),
+});
+
+type LoginRequestArguments = {
+  readonly purpose: string;
+  readonly site: string;
+  readonly name?: string;
+  readonly methods?: readonly HttpMethod[];
+};
+
+/** A login card's methods: what the bot asked for, GET by default, as Add login does. In `HTTP_METHODS` order. */
+const loginMethods = (asked: readonly HttpMethod[] | undefined): HttpMethod[] =>
+  HTTP_METHODS.filter((method) => (asked ?? ["GET"]).includes(method));
+
+function describeLoginRequest(args: CallArguments, context?: ApprovalDescribeContext) {
+  const request = args as LoginRequestArguments;
+  const ask = {
+    summary: "Add a site login",
+    reason: "Enter the username and password in this card. Never send a password in chat.",
+  };
+  const botId = context?.botId;
+  // The tool checked the site before it asked (with MiPi's own hosts too); a site that fails here shows no form.
+  const site = typeof request.site === "string" ? loginSiteCheck(request.site, []) : undefined;
+  if (botId === undefined || site === undefined || !site.ok) return ask;
+  return {
+    summary: `Sign in to ${site.host}`,
+    reason: ask.reason,
+    secretRequest: {
+      kind: "login" as const,
+      purpose: request.purpose,
+      botId,
+      site: site.host,
+      methods: loginMethods(request.methods),
+      ...(request.name === undefined ? {} : { name: request.name }),
+      // Unknown facts warn: a card that can't tell must not look safer than it is.
+      untrustedRun: context?.turn?.untrustedRun ?? true,
+      notFromOwner: context?.turn?.notFromOwner ?? true,
+    },
+  };
+}
+
+/**
+ * Asks the owner for a website login the Vault doesn't have, in a secure card on the web (MIPI-117). The card is the
+ * owner's first-use approval of the site for this task; the password goes from the card straight to the Vault, never
+ * through the model, the socket or the approval's signal.
+ */
+export const vaultRequestLoginTool: ToolRegistration = {
+  name: "vault_request_login",
+  description:
+    "Ask the owner, in a secure card on the web, for a username and password for a website MiPi should sign in to. First call vault_list: if a site login for that site is there, use it instead, and if several are, ask the owner which one by name. Give the site as one host name (such as forum.example.com) and say what you need it for. Never ask for a password or a cookie in chat. The owner may save the login in the Vault or allow it for this task only; either way you get its ID for secret_get and secret_request. The owner's sign-in approves only your first read on that site, and none if the card warned the owner (outside content read first, or a turn the owner didn't start); each later read and every change asks the owner again, and the owner may untick changes you asked for. If the site needs a real browser to sign in, MiPi says so: report that, don't work around it.",
+  parameters: loginRequestParameters,
+  replay: "safe",
+  approval: { kind: "self", describe: describeLoginRequest, hideArguments: true },
+  execute: async (args, api, context) => {
+    const vault = vaultOf(api.registry);
+    if (api.wake === undefined) {
+      // Fails closed: a locked vault can't keep a login, saved or not, so the owner isn't asked for one.
+      if (vault.lock.state === "locked") {
+        return toolText(`The vault is locked: ${vault.lock.reason}`, true);
+      }
+      const { botId, ownHosts } = await api.commit(
+        async (tx) => ({
+          botId: await resolveBotId(tx, api.conversationId),
+          ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
+        }),
+        context,
+      );
+      if (botId === undefined)
+        return toolText("Only a bot or its cobot can request a login.", true);
+      const request = args as LoginRequestArguments;
+      if (request.purpose.trim() === "") return toolText("Say what the login is for.", true);
+      const site = loginSiteCheck(request.site, ownHosts);
+      if (!site.ok) return toolText(`Login request refused: ${site.reason}`, true);
+    }
+    const step = await awaitApproval(api, context);
+    switch (step.kind) {
+      case "park":
+        return step.park;
+      case "refused":
+        return step.result;
+      case "approved": {
+        const login = step.secretId === undefined ? undefined : vault.cardLogin(step.secretId);
+        if (login === undefined) return toolText("No usable login was entered.", true);
+        return toolText(
+          JSON.stringify({
+            ...login,
+            note: login.saved
+              ? "Saved in the Vault. Use this ID with secret_get or secret_request."
+              : "For this task only: use this ID with secret_get or secret_request. It ends with this task.",
+          }),
+        );
+      }
+      default: {
+        const _: never = step;
+        throw new Error("Unknown approval step");
+      }
+    }
+  },
+};
+
 type RequestArguments = Omit<SecretCall, "intent" | "method"> & { readonly method?: string };
 
 async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, context: Context) {
@@ -279,12 +385,19 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
       }
     }
   }
+  // A login card on this secret (MIPI-117): read with the turn, in the same commit.
+  const grant = vault.cardGrant(call.secretId, api.conversationId);
   const caller = await api.commit(
     async (tx) => ({
       ...audit,
       botId: await resolveBotId(tx, api.conversationId),
       facts: await askFacts(tx, api.registry, api.conversationId, api.callId),
       ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
+      ...(grant === undefined
+        ? {}
+        : {
+            card: await cardFacts(tx, api.registry, api.conversationId, grant, api.callId),
+          }),
     }),
     context,
   );

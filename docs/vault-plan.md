@@ -272,6 +272,9 @@ while maintenance runs). They are included in every export as ciphertext. No Pi 
 
 - The vault is the agent's data, not operational state, so unlike `app_diag_events` it stays in exports. An export
   holds no usable secret without the lane's key.
+- The one exception is `app_vault_ephemeral` (MIPI-117): temporary logins from the login card and the card's
+  per-task grants. They last one task, at most 20 minutes, so export skips the table like `app_diag_events`, and a
+  restore leaves it empty.
 - A production backup restored to staging can't open production's bot secrets or provider keys, because the lanes have different keys.
   That is intended. Personal items open anywhere with your passphrase.
 
