@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   decryptPersonalItem,
-  encryptPersonalItem,
-  setupPersonalVault,
   unlockPersonalPassphrase,
   unlockPersonalRecovery,
-  wrapPersonalPassphrase,
 } from "../src/lib/vault-crypto.ts";
+import {
+  encryptPersonalItem,
+  setupPersonalVault,
+  wrapPersonalPassphrase,
+} from "./helpers/personal-vault.ts";
 import { fromBase64, toBase64 } from "../src/lib/vault-key.ts";
 
 const id = "sec_000000000000000000000000";
@@ -36,7 +38,7 @@ describe("Personal Vault Web Crypto", () => {
     const changed = await wrapPersonalPassphrase(
       crypto.subtle,
       random,
-      recovered,
+      key,
       1,
       "new long passphrase",
     );

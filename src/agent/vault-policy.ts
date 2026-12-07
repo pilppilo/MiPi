@@ -7,10 +7,8 @@
 import {
   BOT_ACCESS,
   HTTP_METHODS,
-  MAX_SECRET_LENGTH,
-  MIN_LOGIN_PASSWORD_LENGTH,
-  MIN_SECRET_LENGTH,
   PERSONAL_ONLY_CATEGORIES,
+  usernameRefusal,
   type BotAccess,
   type HttpMethod,
   type LoginCsrf,
@@ -24,6 +22,9 @@ export {
   MIN_LOGIN_PASSWORD_LENGTH,
   MIN_SECRET_LENGTH,
   PERSONAL_ONLY_CATEGORIES,
+  sameLoginSite,
+  usernameRefusal,
+  valueRefusal,
   type BotAccess,
   type HttpMethod,
   type SecretPolicy,
@@ -70,30 +71,13 @@ const HOST_LABELS = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9
 
 /** Why a category can't hold a bot secret, or undefined. */
 export function categoryRefusal(category: string): string | undefined {
+  if (category === "login") return "Add a Login (site-login) in Settings → Vault.";
   if ((PERSONAL_ONLY_CATEGORIES as readonly string[]).includes(category)) {
-    return `"${category}" items are personal only; the assistant can never use them`;
+    return `MiPi cannot use "${category}" items.`;
   }
   if (!CATEGORY.test(category)) {
     return "a category is 1–32 lowercase letters, digits and dashes, starting with a letter";
   }
-  return undefined;
-}
-
-/**
- * Why a value can't be saved or used, or undefined. A site login's password (`login: true`) may be as short as
- * `MIN_LOGIN_PASSWORD_LENGTH`; every other value is at least `MIN_SECRET_LENGTH`. The reason names the rule broken,
- * never the value or its length: it goes to the audit and to the model.
- */
-export function valueRefusal(
-  value: string,
-  options: { readonly login?: boolean } = {},
-): string | undefined {
-  if (value.length === 0) return "the value is empty";
-  const min = options.login === true ? MIN_LOGIN_PASSWORD_LENGTH : MIN_SECRET_LENGTH;
-  if (value.length < min) return `the value is shorter than ${min} characters`;
-  if (value.length > MAX_SECRET_LENGTH)
-    return `a secret is at most ${MAX_SECRET_LENGTH} characters`;
-  if (/[\r\n\0]/.test(value)) return "a secret can't contain line breaks or NUL";
   return undefined;
 }
 
@@ -382,22 +366,6 @@ const MAX_FIELD = 128;
 const MAX_FIELDS = 16;
 
 /**
- * Why a site login's username is refused, or undefined: 1–256 characters on one line, with no control characters.
- * Checked when a username is stored, and on the one a login provider resolves before it goes into a form (MIPI-112).
- */
-export function usernameRefusal(username: unknown): string | undefined {
-  if (typeof username !== "string" || username.trim() === "" || username.length > 256) {
-    return "username is 1–256 characters";
-  }
-  for (let index = 0; index < username.length; index += 1) {
-    const code = username.charCodeAt(index);
-    if (code < 0x20 || code === 0x7f)
-      return "username can't contain line breaks or control characters";
-  }
-  return undefined;
-}
-
-/**
  * Whether a login provider's item is for `host`, the site login's one host (MIPI-112 review): one of its websites is the
  * host itself, or a parent of it that counts subdomains. A leading `www.` on a parent counts as the bare domain, so an
  * item saved from www.reddit.com is for old.reddit.com too, as Bitwarden's default match treats it. Nothing else
@@ -418,23 +386,6 @@ export function loginSiteMatches(host: string, sites: readonly LoginSite[]): boo
     const parent = site.startsWith("www.") ? site.slice(4) : site;
     return parent.includes(".") && (target === parent || target.endsWith(`.${parent}`));
   });
-}
-
-/**
- * Whether two login sites count as one site for telling accounts apart (MIPI-116 review): the same host, or one under
- * the other, with a leading `www.` read as the bare domain. So reddit.com, www.reddit.com and old.reddit.com are one
- * site, as `ACCOUNT_CHOICE` tells the assistant to count them. Siblings under a shared parent that neither names
- * (a.example.com and b.example.com) stay apart: without a suffix list MiPi can't tell example.com from co.uk.
- */
-export function sameLoginSite(a: string, b: string): boolean {
-  const bare = (host: string) => {
-    const normal = normalHost(host);
-    return normal.startsWith("www.") ? normal.slice(4) : normal;
-  };
-  const left = bare(a);
-  const right = bare(b);
-  if (left === "" || right === "") return false;
-  return left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`);
 }
 
 /** Why a form field name is refused, or undefined. */

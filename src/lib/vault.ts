@@ -18,6 +18,59 @@ export const MIN_SECRET_LENGTH = 8;
 export const MIN_LOGIN_PASSWORD_LENGTH = 1;
 /** A value longer than this isn't a key or a token. */
 export const MAX_SECRET_LENGTH = 8192;
+export const MAX_NAME = 80;
+export const MAX_HINT = 120;
+
+/**
+ * Why a value can't be saved or used, or undefined. A site login's password (`login: true`) may be as short as
+ * `MIN_LOGIN_PASSWORD_LENGTH`; every other value is at least `MIN_SECRET_LENGTH`. The reason names the rule broken,
+ * never the value or its length: it goes to the audit and to the model.
+ */
+export function valueRefusal(
+  value: string,
+  options: { readonly login?: boolean } = {},
+): string | undefined {
+  if (value.length === 0) return "the value is empty";
+  const min = options.login === true ? MIN_LOGIN_PASSWORD_LENGTH : MIN_SECRET_LENGTH;
+  if (value.length < min) return `the value is shorter than ${min} characters`;
+  if (value.length > MAX_SECRET_LENGTH)
+    return `a secret is at most ${MAX_SECRET_LENGTH} characters`;
+  if (/[\r\n\0]/.test(value)) return "a secret can't contain line breaks or NUL";
+  return undefined;
+}
+
+/**
+ * Why a site login's username is refused, or undefined: 1–256 characters on one line, with no control characters.
+ * Checked when a username is stored, and on the one a login provider resolves before it goes into a form (MIPI-112).
+ */
+export function usernameRefusal(username: unknown): string | undefined {
+  if (typeof username !== "string" || username.trim() === "" || username.length > 256) {
+    return "username is 1–256 characters";
+  }
+  for (let index = 0; index < username.length; index += 1) {
+    const code = username.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f)
+      return "username can't contain line breaks or control characters";
+  }
+  return undefined;
+}
+
+/**
+ * Whether two login sites count as one site for telling accounts apart (MIPI-116 review): the same host, or one under
+ * the other, with a leading `www.` read as the bare domain. So reddit.com, www.reddit.com and old.reddit.com are one
+ * site, as `ACCOUNT_CHOICE` tells the assistant to count them. Siblings under a shared parent that neither names
+ * (a.example.com and b.example.com) stay apart: without a suffix list MiPi can't tell example.com from co.uk.
+ */
+export function sameLoginSite(a: string, b: string): boolean {
+  const bare = (host: string) => {
+    const normal = host.toLowerCase().replace(/\.+$/, "");
+    return normal.startsWith("www.") ? normal.slice(4) : normal;
+  };
+  const left = bare(a);
+  const right = bare(b);
+  if (left === "" || right === "") return false;
+  return left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`);
+}
 
 /** Where the value goes: a header, with `{}` standing for the value. Never the URL. */
 export type SecretInjection = { readonly header: string; readonly template: string };
@@ -208,27 +261,18 @@ export interface PersonalKeys {
   readonly recovery: WrappedPersonalKey;
 }
 
-export type PersonalKeyPatch = Pick<PersonalKeys, "passphrase"> &
-  Partial<Pick<PersonalKeys, "recovery">>;
-
 export type PersonalCounts = Record<PersonalCategory, number>;
 export type PersonalStatus = { readonly counts: PersonalCounts } & (
   | { readonly configured: false }
   | { readonly configured: true; readonly keys: PersonalKeys }
 );
 
-export interface PersonalItemWrite {
+export interface PersonalItem {
+  readonly id: string;
   readonly category: PersonalCategory;
   readonly ciphertext: string;
   readonly iv: string;
   readonly keyVersion: number;
-}
-
-export interface NewPersonalItem extends PersonalItemWrite {
-  readonly id: string;
-}
-
-export interface PersonalItem extends NewPersonalItem {
   readonly createdAt: number;
   readonly updatedAt: number;
 }

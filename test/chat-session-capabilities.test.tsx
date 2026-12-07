@@ -23,10 +23,17 @@ vi.mock("react", async (original) => {
 
 // Settings itself is tested on its own (`settings-diagnostics.test.tsx`): here, only whether it gets Diagnostics.
 vi.mock("../src/client/SettingsPanel.tsx", () => ({
-  SettingsPanel: ({ diagnostics }: { readonly diagnostics?: unknown }) =>
+  SettingsPanel: ({
+    diagnostics,
+    vault,
+  }: {
+    readonly diagnostics?: unknown;
+    readonly vault?: boolean;
+  }) =>
     createElement("section", {
       id: "settings-panel",
       "data-diagnostics": diagnostics === undefined ? "off" : "on",
+      "data-vault": vault === true ? "on" : "off",
     }),
 }));
 
@@ -85,7 +92,7 @@ const render = (capabilities: readonly string[]): string => {
 
 /** What the page shows of each optional panel. */
 const panels = (html: string) => ({
-  vault: html.includes("Manage bot secrets"),
+  vault: html.includes('data-vault="on"'),
   usage: html.includes("Today ~$0.50"),
   activity: /class="[^"]*\bactivity-toggle\b/.test(html) && html.includes('id="activity-panel"'),
   approvals: html.includes('class="approval-card"'),

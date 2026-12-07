@@ -5,7 +5,8 @@
 > the design they share, kept in the repo and updated in the same PR as each issue's code. Where the two disagree,
 > Linear and the code win, and this file is fixed. The end-user guide is [Using the Vault](vault.md).
 
-**Status:** the vault core (COD-255), Vault space and owner API (COD-256), bot tools (COD-257), and browser-encrypted personal items (COD-258) are implemented.
+**Status:** MIPI-123 retires Tier A writes and the separate Vault space. Settings → Vault has a one-time migration for
+browser-encrypted personal items left by COD-258.
 
 ## What the vault is
 
@@ -17,7 +18,7 @@ The vault keeps personal items, bot secrets and model provider API keys.
 | Who can read the value       | Only you, in your browser, after you unlock the vault. Names are encrypted too | Nobody reads it. MiPi's server attaches it to requests you allowed    |
 | Can the assistant use it?    | Never                                                                          | Only on the sites you list. Reading can be allowed; changes ask first |
 | If you forget the passphrase | Your recovery key opens it. Without either, the items are gone                 | Not affected                                                          |
-| Where you manage it          | The Vault space in the web app                                                 | The Vault space in the web app                                        |
+| Where you manage it          | Settings → Vault, during the one-time migration                                | Settings → Vault                                                      |
 
 Day to day:
 
@@ -81,10 +82,12 @@ manages items, following the tiers in [`AGENTS.md`](../AGENTS.md).
 
 Telegram and the relay have no vault screens.
 
-## Tier A: personal items, encrypted in the browser (COD-258)
+## Tier A: retired personal vault (COD-258, MIPI-123)
 
-The server stores and syncs personal items but can never read them: the browser derives the key from your passphrase,
-and only ciphertext leaves it.
+The existing ciphertext still opens in the browser using the old passphrase or recovery key. The setup, key update,
+and item create and edit routes are retired. An eligible login is re-encrypted with the lane key during a move and
+written back to the same row in one SQLite update, so retrying after an interrupted response cannot add a duplicate.
+Other readable items can be downloaded as JSON. The key cleanup route refuses while any personal row remains.
 
 - The passphrase goes through Web Crypto PBKDF2-HMAC-SHA-256 with 600,000 iterations to make a wrapping key.
   The parameters are stored with the vault so they can be raised later. The Argon2id candidates hash-wasm and
@@ -95,8 +98,7 @@ and only ciphertext leaves it.
 - The recovery key is shown once at setup. MiPi can't recover the vault without it.
 - After unlocking, the vault key stays in the tab's memory only, never in `localStorage`, and locks after an idle time.
 - **What the server stores per item:** id, category, timestamps and the ciphertext. The name and hint are encrypted with
-  the item (`name`, `hint` and `policy` are `NULL` on personal rows). On unlock the browser decrypts every header for
-  search. While locked, the Vault space can still show counts per category.
+  the item (`name`, `hint` and `policy` are `NULL` on personal rows). The browser decrypts them for the migration.
 - **Where the code goes.** The crypto is in `src/lib/vault-crypto.ts` and takes `SubtleCrypto` as a parameter.
   Unlock state lives in the web view layer. Core stores and serves only opaque personal vault rows.
 
@@ -115,7 +117,7 @@ and only ciphertext leaves it.
 A bot secret is decrypted in memory for one request, inside core, after every policy check has passed. Its value
 leaves that function only in the outgoing request's header.
 
-**Each secret's policy** (plaintext metadata, owner-edited in the Vault space; `src/agent/vault-policy.ts`)
+**Each secret's policy** (plaintext metadata, owner-edited in Settings → Vault; `src/agent/vault-policy.ts`)
 
 - `botAccess`: `none` | `first-use` | `approve` | `auto`. `first-use` (MIPI-116, the default for new items) asks the
   first time on each host; approving that read stores the host in `approvedHosts`, and later clean `GET`/`HEAD` reads
@@ -276,7 +278,7 @@ while maintenance runs). They are included in every export as ciphertext. No Pi 
   per-task grants. They last one task, at most 20 minutes, so export skips the table like `app_diag_events`, and a
   restore leaves it empty.
 - A production backup restored to staging can't open production's bot secrets or provider keys, because the lanes have different keys.
-  That is intended. Personal items open anywhere with your passphrase.
+  Existing personal items can still be opened with the old passphrase or recovery key.
 
 **Fixtures (from 0.1.0-beta.1 on)**
 

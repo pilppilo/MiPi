@@ -19,12 +19,10 @@ describe("spaces", () => {
     ]);
   });
 
-  it("adds Vault only with its capability and resolves its deep link", () => {
+  it("keeps Vault in Settings and resolves retired Vault links to Chat", () => {
     const spaces = availableSpaces(new Set(["activity", "vault"]));
-    expect(spaces.map(({ id }) => id)).toEqual(["chat", "workbench", "vault"]);
-    expect(shownSpace("vault", spaces)).toBe("vault");
-    expect(shownSpace("vault", availableSpaces(new Set(["activity"])))).toBe("chat");
-    expect(spaceFromSearch("?space=vault")).toBe("vault");
+    expect(spaces.map(({ id }) => id)).toEqual(["chat", "workbench"]);
+    expect(spaceFromSearch("?space=vault")).toBe("chat");
   });
 
   it("falls back to Chat when the chosen space isn't backed any more", () => {

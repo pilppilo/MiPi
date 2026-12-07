@@ -68,7 +68,6 @@ import {
   type SpaceId,
   spaceFromSearch,
 } from "./spaces.ts";
-import { VaultSpace } from "./VaultSpace.tsx";
 import { Workbench } from "./Workbench.tsx";
 import {
   modelName,
@@ -524,8 +523,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     // Settings covers the conversation: picking one from the sidebar shows it.
     setSettingsOpen(false);
     pickedFromDrawer();
-    if (space === "vault") setChosenSpace("chat");
-    if (space === "vault" || conversationId !== session.activeConversationId) {
+    if (conversationId !== session.activeConversationId) {
       window.history.pushState(null, "", event.currentTarget.href);
     }
     if (conversationId !== session.activeConversationId) session.openConversation(conversationId);
@@ -533,7 +531,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
   const renderConversationLink = (summary: ConversationSummary) => (
     <a
-      href={conversationHref(summary.id, space === "vault" ? "chat" : space)}
+      href={conversationHref(summary.id, space)}
       className={summary.kind === "main" ? "bot-link bot-link--main" : "bot-link"}
       aria-current={summary.id === activeConversationId ? "page" : undefined}
       onClick={(event) => followConversationLink(event, summary.id)}
@@ -759,10 +757,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 return (
                   <li key={approval.id}>
                     <a
-                      href={conversationHref(
-                        approval.conversationId,
-                        space === "vault" ? "chat" : space,
-                      )}
+                      href={conversationHref(approval.conversationId, space)}
                       onClick={(event) => followConversationLink(event, approval.conversationId)}
                     >
                       {where === undefined ? "A bot" : conversationLabel(where)}
@@ -854,12 +849,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
       <div className="session-main">
         {/* Behind the open drawer, only the scrim takes a tap: the conversation is inert. */}
-        <main
-          className={
-            space === "vault" ? "conversation-view conversation-view--vault" : "conversation-view"
-          }
-          inert={drawer.open || newBotOpen}
-        >
+        <main className="conversation-view" inert={drawer.open || newBotOpen}>
           <header className="conversation-header">
             <div className="conversation-titlebar">
               <button
@@ -883,219 +873,207 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                   />
                 )}
               </button>
-              {space === "vault" ? (
-                <h2
-                  className="vault-title"
-                  ref={conversationHeadingRef}
-                  id="transcript-heading"
-                  tabIndex={-1}
-                >
-                  Vault
-                </h2>
-              ) : (
-                <details
-                  className="bot-profile"
-                  // Closed, it opens on Details again next time (MIPI-39).
-                  onToggle={(event) => {
-                    if (!event.currentTarget.open) setLookFor(undefined);
-                  }}
-                >
-                  <summary aria-label="Bot details">
-                    {activeSummary === undefined ? null : (
-                      <BotMark
+              <details
+                className="bot-profile"
+                // Closed, it opens on Details again next time (MIPI-39).
+                onToggle={(event) => {
+                  if (!event.currentTarget.open) setLookFor(undefined);
+                }}
+              >
+                <summary aria-label="Bot details">
+                  {activeSummary === undefined ? null : (
+                    <BotMark
+                      summary={activeSummary}
+                      activity={activity.get(activeSummary.id)}
+                      size="large"
+                    />
+                  )}
+                  <h2 ref={conversationHeadingRef} id="transcript-heading" tabIndex={-1}>
+                    {activeSummary === undefined
+                      ? "Conversation"
+                      : conversationLabel(activeSummary)}
+                  </h2>
+                </summary>
+                <div className="bot-profile-panel">
+                  {!canLook ? null : (
+                    <div className="bot-profile-tabs" role="tablist" aria-label="Bot panel">
+                      <button
+                        id="bot-profile-details-tab"
+                        type="button"
+                        role="tab"
+                        aria-selected={!showLook}
+                        aria-controls="bot-profile-details"
+                        onClick={() => setLookFor(undefined)}
+                      >
+                        Details
+                      </button>
+                      <button
+                        id="bot-profile-look-tab"
+                        type="button"
+                        role="tab"
+                        aria-selected={showLook}
+                        aria-controls="bot-profile-look"
+                        onClick={() => setLookFor(activeSummary.id)}
+                      >
+                        <BotMark summary={activeSummary} activity="waiting" />
+                        Look
+                      </button>
+                    </div>
+                  )}
+                  {!showLook ? null : (
+                    <div
+                      id="bot-profile-look"
+                      role="tabpanel"
+                      aria-labelledby="bot-profile-look-tab"
+                    >
+                      <LookEditor
+                        key={activeSummary.id}
                         summary={activeSummary}
-                        activity={activity.get(activeSummary.id)}
-                        size="large"
+                        disabled={!isConnected}
+                        onSave={(look) => session.setBotMark(activeSummary.id, look)}
+                      />
+                    </div>
+                  )}
+                  <div
+                    className="bot-profile-details"
+                    id="bot-profile-details"
+                    hidden={showLook}
+                    {...(canLook
+                      ? { role: "tabpanel", "aria-labelledby": "bot-profile-details-tab" }
+                      : {})}
+                  >
+                    {activeSummary?.kind !== "bot" || activeSummary.purpose === undefined ? null : (
+                      <p className="bot-purpose">{activeSummary.purpose}</p>
+                    )}
+                    {activeConversation === undefined ? null : (
+                      <ConversationDetails
+                        conversation={activeConversation}
+                        profile={activeSummary?.profile}
+                        fixedProfile={activeSummary?.kind === "main"}
+                        options={session.options}
+                        configurable={hasModels}
+                        disabled={!isConnected || readOnly}
+                        onConfigure={(change) =>
+                          session.configureConversation(activeConversation.id, change)
+                        }
                       />
                     )}
-                    <h2 ref={conversationHeadingRef} id="transcript-heading" tabIndex={-1}>
-                      {activeSummary === undefined
-                        ? "Conversation"
-                        : conversationLabel(activeSummary)}
-                    </h2>
-                  </summary>
-                  <div className="bot-profile-panel">
-                    {!canLook ? null : (
-                      <div className="bot-profile-tabs" role="tablist" aria-label="Bot panel">
-                        <button
-                          id="bot-profile-details-tab"
-                          type="button"
-                          role="tab"
-                          aria-selected={!showLook}
-                          aria-controls="bot-profile-details"
-                          onClick={() => setLookFor(undefined)}
-                        >
-                          Details
-                        </button>
-                        <button
-                          id="bot-profile-look-tab"
-                          type="button"
-                          role="tab"
-                          aria-selected={showLook}
-                          aria-controls="bot-profile-look"
-                          onClick={() => setLookFor(activeSummary.id)}
-                        >
-                          <BotMark summary={activeSummary} activity="waiting" />
-                          Look
-                        </button>
-                      </div>
-                    )}
-                    {!showLook ? null : (
-                      <div
-                        id="bot-profile-look"
-                        role="tabpanel"
-                        aria-labelledby="bot-profile-look-tab"
-                      >
-                        <LookEditor
-                          key={activeSummary.id}
-                          summary={activeSummary}
+                    <div className="bot-profile-links">
+                      {/* A side chat under this bot (COD-200): here, beside its other actions, not under every bot in the list. */}
+                      {activeSummary === undefined ||
+                      activeSummary.archivedAt !== undefined ||
+                      (activeSummary.kind !== "main" &&
+                        activeSummary.kind !== "bot") ? null : newCobotUnder ===
+                        activeSummary.id ? (
+                        <CobotNameForm
+                          key={`cobot-${activeSummary.id}`}
+                          label="New cobot"
                           disabled={!isConnected}
-                          onSave={(look) => session.setBotMark(activeSummary.id, look)}
+                          onSave={async (name) => {
+                            const bot = activeSummary.id;
+                            if (await session.createCobot(bot, name)) {
+                              setNewCobotUnder((current) =>
+                                current === bot ? undefined : current,
+                              );
+                              setSettingsOpen(false);
+                            }
+                          }}
+                          onCancel={() => setNewCobotUnder(undefined)}
                         />
-                      </div>
-                    )}
-                    <div
-                      className="bot-profile-details"
-                      id="bot-profile-details"
-                      hidden={showLook}
-                      {...(canLook
-                        ? { role: "tabpanel", "aria-labelledby": "bot-profile-details-tab" }
-                        : {})}
-                    >
-                      {activeSummary?.kind !== "bot" ||
-                      activeSummary.purpose === undefined ? null : (
-                        <p className="bot-purpose">{activeSummary.purpose}</p>
+                      ) : (
+                        <button
+                          className="text-button"
+                          type="button"
+                          aria-expanded={false}
+                          onClick={() => setNewCobotUnder(activeSummary.id)}
+                          disabled={!isConnected}
+                        >
+                          New cobot
+                        </button>
                       )}
-                      {activeConversation === undefined ? null : (
-                        <ConversationDetails
-                          conversation={activeConversation}
-                          profile={activeSummary?.profile}
-                          fixedProfile={activeSummary?.kind === "main"}
-                          options={session.options}
-                          configurable={hasModels}
-                          disabled={!isConnected || readOnly}
-                          onConfigure={(change) =>
-                            session.configureConversation(activeConversation.id, change)
-                          }
+                      {activeSummary?.kind !== "cobot" ||
+                      activeSummary.archivedAt !== undefined ? null : renamingCobot ===
+                        activeSummary.id ? (
+                        <CobotNameForm
+                          key={activeSummary.id}
+                          label="Rename cobot"
+                          name={activeSummary.name ?? ""}
+                          disabled={!isConnected}
+                          onSave={(name) => {
+                            session.renameBot(activeSummary.id, name);
+                            setRenamingCobot(undefined);
+                          }}
+                          onCancel={() => setRenamingCobot(undefined)}
                         />
+                      ) : (
+                        <button
+                          className="text-button"
+                          type="button"
+                          disabled={!isConnected}
+                          onClick={() => setRenamingCobot(activeSummary.id)}
+                        >
+                          Rename cobot
+                        </button>
                       )}
-                      <div className="bot-profile-links">
-                        {/* A side chat under this bot (COD-200): here, beside its other actions, not under every bot in the list. */}
-                        {activeSummary === undefined ||
-                        activeSummary.archivedAt !== undefined ||
-                        (activeSummary.kind !== "main" &&
-                          activeSummary.kind !== "bot") ? null : newCobotUnder ===
-                          activeSummary.id ? (
-                          <CobotNameForm
-                            key={`cobot-${activeSummary.id}`}
-                            label="New cobot"
+                      {archiveQuestion === undefined ||
+                      activeSummary === undefined ? null : confirmingArchive ===
+                        activeSummary.id ? (
+                        <div className="archive-confirm" role="group" aria-label="Archive">
+                          <p>{archiveQuestion}</p>
+                          <button
+                            type="button"
                             disabled={!isConnected}
-                            onSave={async (name) => {
-                              const bot = activeSummary.id;
-                              if (await session.createCobot(bot, name)) {
-                                setNewCobotUnder((current) =>
-                                  current === bot ? undefined : current,
-                                );
-                                setSettingsOpen(false);
-                              }
+                            onClick={() => {
+                              session.archiveBot(activeSummary.id);
+                              setConfirmingArchive(undefined);
                             }}
-                            onCancel={() => setNewCobotUnder(undefined)}
-                          />
-                        ) : (
-                          <button
-                            className="text-button"
-                            type="button"
-                            aria-expanded={false}
-                            onClick={() => setNewCobotUnder(activeSummary.id)}
-                            disabled={!isConnected}
                           >
-                            New cobot
+                            Archive
                           </button>
-                        )}
-                        {activeSummary?.kind !== "cobot" ||
-                        activeSummary.archivedAt !== undefined ? null : renamingCobot ===
-                          activeSummary.id ? (
-                          <CobotNameForm
-                            key={activeSummary.id}
-                            label="Rename cobot"
-                            name={activeSummary.name ?? ""}
-                            disabled={!isConnected}
-                            onSave={(name) => {
-                              session.renameBot(activeSummary.id, name);
-                              setRenamingCobot(undefined);
-                            }}
-                            onCancel={() => setRenamingCobot(undefined)}
-                          />
-                        ) : (
-                          <button
-                            className="text-button"
-                            type="button"
-                            disabled={!isConnected}
-                            onClick={() => setRenamingCobot(activeSummary.id)}
-                          >
-                            Rename cobot
+                          <button type="button" onClick={() => setConfirmingArchive(undefined)}>
+                            Cancel
                           </button>
-                        )}
-                        {archiveQuestion === undefined ||
-                        activeSummary === undefined ? null : confirmingArchive ===
-                          activeSummary.id ? (
-                          <div className="archive-confirm" role="group" aria-label="Archive">
-                            <p>{archiveQuestion}</p>
-                            <button
-                              type="button"
-                              disabled={!isConnected}
-                              onClick={() => {
-                                session.archiveBot(activeSummary.id);
-                                setConfirmingArchive(undefined);
-                              }}
-                            >
-                              Archive
-                            </button>
-                            <button type="button" onClick={() => setConfirmingArchive(undefined)}>
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            className="text-button"
-                            type="button"
-                            disabled={!isConnected}
-                            onClick={() => setConfirmingArchive(activeSummary.id)}
-                          >
-                            {activeSummary.kind === "cobot" ? "Archive cobot" : "Archive bot"}
-                          </button>
-                        )}
-                      </div>
-                      <div className="bot-profile-actions">
-                        <label className="system-toggle">
-                          <input
-                            type="checkbox"
-                            checked={showSystem}
-                            onChange={(event) => setShowSystem(event.currentTarget.checked)}
-                          />{" "}
-                          Show system entries
-                        </label>
-                        {hasActivity ? (
-                          <button
-                            ref={activityToggleRef}
-                            className="pill-button activity-toggle"
-                            type="button"
-                            aria-controls="activity-panel"
-                            aria-expanded={activityOpen}
-                            onClick={toggleActivity}
-                          >
-                            Activity <span aria-hidden="true">{activityCount}</span>
-                          </button>
-                        ) : null}
-                      </div>
+                        </div>
+                      ) : (
+                        <button
+                          className="text-button"
+                          type="button"
+                          disabled={!isConnected}
+                          onClick={() => setConfirmingArchive(activeSummary.id)}
+                        >
+                          {activeSummary.kind === "cobot" ? "Archive cobot" : "Archive bot"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="bot-profile-actions">
+                      <label className="system-toggle">
+                        <input
+                          type="checkbox"
+                          checked={showSystem}
+                          onChange={(event) => setShowSystem(event.currentTarget.checked)}
+                        />{" "}
+                        Show system entries
+                      </label>
+                      {hasActivity ? (
+                        <button
+                          ref={activityToggleRef}
+                          className="pill-button activity-toggle"
+                          type="button"
+                          aria-controls="activity-panel"
+                          aria-expanded={activityOpen}
+                          onClick={toggleActivity}
+                        >
+                          Activity <span aria-hidden="true">{activityCount}</span>
+                        </button>
+                      ) : null}
                     </div>
                   </div>
-                </details>
-              )}
+                </div>
+              </details>
               {/* Reserved for voice (D · Spaces): empty until the agent advertises it. */}
               <span className="titlebar-slot" aria-hidden="true" />
             </div>
-            {!readOnly || space === "vault" ? null : (
+            {!readOnly ? null : (
               <div className="read-only-banner" role="status">
                 <p>
                   {restoreHint === undefined
@@ -1117,9 +1095,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             )}
           </header>
 
-          {space === "vault" ? (
-            <VaultSpace />
-          ) : space === "workbench" && activeSummary !== undefined ? (
+          {space === "workbench" && activeSummary !== undefined ? (
             <div className="workbench-scroll" tabIndex={0}>
               <Workbench
                 bot={activeSummary}
@@ -1269,37 +1245,35 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             </ol>
           ) : null}
 
-          {space === "vault" ? null : (
-            <form className="prompt-bar" onSubmit={submit}>
-              <label className="visually-hidden" htmlFor="prompt">
-                Message
-              </label>
-              <textarea
-                ref={promptRef}
-                id="prompt"
-                name="prompt"
-                rows={1}
-                maxLength={MAX_PROMPT_CHARACTERS}
-                value={draft}
-                placeholder={readOnly ? "Archived: restore it to send a message." : "Message"}
-                onChange={(event) => updateDraft(event.currentTarget.value)}
-                onKeyDown={submitWithKeyboardShortcut}
-                aria-keyshortcuts="Meta+Enter Control+Enter"
-                disabled={!isConnected || activeConversationId === undefined || readOnly}
-              />
-              <button
-                className="send-button"
-                type="submit"
-                disabled={!canSubmit}
-                aria-label={submitting ? "Sending" : "Send"}
-              >
-                <SendIcon />
-              </button>
-              <p className="typing-indicator" aria-live="polite">
-                {typingLabel(activeConversation?.typing ?? [])}
-              </p>
-            </form>
-          )}
+          <form className="prompt-bar" onSubmit={submit}>
+            <label className="visually-hidden" htmlFor="prompt">
+              Message
+            </label>
+            <textarea
+              ref={promptRef}
+              id="prompt"
+              name="prompt"
+              rows={1}
+              maxLength={MAX_PROMPT_CHARACTERS}
+              value={draft}
+              placeholder={readOnly ? "Archived: restore it to send a message." : "Message"}
+              onChange={(event) => updateDraft(event.currentTarget.value)}
+              onKeyDown={submitWithKeyboardShortcut}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+              disabled={!isConnected || activeConversationId === undefined || readOnly}
+            />
+            <button
+              className="send-button"
+              type="submit"
+              disabled={!canSubmit}
+              aria-label={submitting ? "Sending" : "Send"}
+            >
+              <SendIcon />
+            </button>
+            <p className="typing-indicator" aria-live="polite">
+              {typingLabel(activeConversation?.typing ?? [])}
+            </p>
+          </form>
 
           {/* On a phone, the spaces as tabs under the composer; on a wide screen the sidebar lists them. */}
           {spaces.length < 2 ? null : (

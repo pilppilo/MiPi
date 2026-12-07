@@ -99,16 +99,13 @@ describe("spaces on the page (COD-249)", () => {
     expect(chat).not.toContain('space=workbench"');
   });
 
-  it("shows Vault only when advertised and takes bot links back to Chat", () => {
-    const vault = render(["activity", "vault"], "?space=vault");
-    expect(vault).toContain('class="vault-scroll"');
-    expect(vault).not.toContain('class="prompt-bar"');
-    expect(vault).not.toContain('class="approval-cards approval-cards--chat"');
-    expect(vault).toContain('href="?conversation=4"');
-    expect(vault).toContain('href="?conversation=6"');
-    const older = render(["activity"], "?space=vault");
-    expect(older).not.toContain('class="vault-scroll"');
-    expect(older).toContain('class="prompt-bar"');
+  it("opens Chat from a retired Vault link even when the vault capability is available", () => {
+    const html = render(["activity", "vault"], "?space=vault");
+    expect(html).not.toContain('class="vault-scroll"');
+    expect(html).toContain('class="transcript"');
+    expect(html).toContain('class="prompt-bar"');
+    expect(html).toContain('href="?conversation=6"');
+    expect(html).not.toContain("space=vault");
   });
 
   it("leaves the open bot's new messages unread while its Workbench shows", () => {

@@ -3,7 +3,6 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { Vault } from "../src/agent/vault.ts";
 import { toBase64 } from "../src/lib/vault-key.ts";
-import { MAX_PERSONAL_CIPHERTEXT_BYTES } from "../src/lib/vault-personal.ts";
 import worker from "../src/worker/index.ts";
 import { PROVIDER_SETTINGS_CHANGED, type VaultItem, type VaultList } from "../src/protocol.ts";
 
@@ -17,18 +16,6 @@ const opaqueItem = {
   iv: toBase64(new Uint8Array(12)),
   keyVersion: 1,
 };
-const keyWrap = {
-  wrapped: toBase64(new Uint8Array(48)),
-  iv: toBase64(new Uint8Array(12)),
-  keyVersion: 1,
-};
-const keyPair = {
-  passphrase: {
-    ...keyWrap,
-    params: { kdf: "pbkdf2", salt: toBase64(new Uint8Array(16)), iterations: 600_000 },
-  },
-  recovery: keyWrap,
-};
 const ORIGIN = "https://mipi.example:8443";
 const ITEMS = "/api/vault/items";
 const VALUE = "test-value-only-for-the-vault";
@@ -40,6 +27,25 @@ const POLICY = {
   inject: { header: "Authorization", template: "Bearer {}" },
 };
 const INPUT = { value: VALUE, name: "Example token", category: "token", policy: POLICY };
+const MOVE_LOGIN = {
+  category: "site-login",
+  value: VALUE,
+  name: "Forum login",
+  policy: {
+    botAccess: "first-use",
+    bots: [1],
+    hosts: ["forum.example.com"],
+    methods: ["GET"],
+    inject: { header: "Cookie", template: "[site login session]" },
+    login: {
+      page: "https://forum.example.com/login",
+      action: "https://forum.example.com/login",
+      username: "owner",
+      usernameField: "username",
+      passwordField: "password",
+    },
+  },
+};
 
 function api(owner: string) {
   return async (
@@ -553,174 +559,222 @@ describe("the owner Vault API", () => {
     ).toEqual({ item: { ...item, name: "Renamed while locked", updatedAt: expect.any(Number) } });
   });
 
-  it("authenticates personal reads and validates mutations before the DO", async () => {
+  it("retires personal writes and keeps migration behind owner auth and same-origin checks", async () => {
     const request = api("personal-vault-validation");
+    const keys = PERSONAL + "/keys";
+    const item = PERSONAL_ITEMS + "/" + ID;
+    const body = "{}";
     expect((await request(PERSONAL + "/status", { token: "" })).status).toBe(401);
     expect((await request(PERSONAL_ITEMS, { token: "test-admin-token" })).status).toBe(401);
-    expect(
-      (await request(PERSONAL + "/setup", { method: "POST", site: "cross-site" })).status,
-    ).toBe(403);
-    expect((await request(PERSONAL + "/keys", { method: "PUT", origin: "" })).status).toBe(403);
-    expect(
-      (await request(PERSONAL_ITEMS + "/" + ID, { method: "DELETE", site: "same-site" })).status,
-    ).toBe(403);
-    expect(
-      (await request(PERSONAL_ITEMS, { method: "POST", body: "{}", media: "text/plain" })).status,
-    ).toBe(415);
-    expect(
-      (
-        await request(PERSONAL_ITEMS, {
-          method: "POST",
-          body: JSON.stringify("x".repeat(64 * 1024)),
-        })
-      ).status,
-    ).toBe(413);
-    for (const extra of [
-      { name: "plaintext" },
-      { hint: "plaintext" },
-      { policy: null },
-      { category: "token" },
-      { iv: "AAAA" },
-      { ciphertext: "!!!!" },
-      { keyVersion: 0 },
-      { id: "invalid" },
-    ]) {
-      expect(
-        (
-          await request(PERSONAL_ITEMS, {
-            method: "POST",
-            body: JSON.stringify({ ...opaqueItem, ...extra }),
-          })
-        ).status,
-      ).toBe(400);
-    }
-    expect(
-      (
-        await request(PERSONAL + "/setup", {
-          method: "POST",
-          body: JSON.stringify({
-            ...keyPair,
-            passphrase: {
-              ...keyPair.passphrase,
-              params: { ...keyPair.passphrase.params, iterations: 1 },
-            },
-          }),
-        })
-      ).status,
-    ).toBe(400);
+    expect((await request(keys, { method: "DELETE", token: "" })).status).toBe(401);
+    expect((await request(keys, { method: "DELETE", site: "cross-site" })).status).toBe(403);
+    expect((await request(item, { method: "DELETE", site: "same-site" })).status).toBe(403);
+    expect((await request(item + "/move", { method: "POST", body, origin: "" })).status).toBe(403);
+    expect((await request(item + "/move", { method: "POST", body })).status).toBe(400);
+    expect((await request(PERSONAL + "/setup", { method: "POST", body })).status).toBe(404);
+    expect((await request(keys, { method: "PUT", body })).status).toBe(405);
+    expect((await request(PERSONAL_ITEMS, { method: "POST", body })).status).toBe(405);
+    expect((await request(item, { method: "PATCH", body })).status).toBe(405);
   });
 
-  it("stores only opaque personal items, including when the bot vault is locked", async () => {
-    const owner = "personal-vault-crud";
+  it("keeps old encrypted rows accessible while locked and wipes only the personal keys when empty", async () => {
+    const owner = "personal-vault-cleanup";
     const request = api(owner);
-    const send = (path: string, method: string, input: unknown) =>
-      request(path, { method, body: JSON.stringify(input) });
-    const { item: bot } = await metadata<VaultItem>(await send(ITEMS, "POST", INPUT), 201);
+    const status = PERSONAL + "/status";
+    const keyPath = PERSONAL + "/keys";
     const agent = env.AGENT.getByName(owner);
+    const { item: bot } = await metadata<VaultItem>(
+      await request(ITEMS, { method: "POST", body: JSON.stringify(INPUT) }),
+      201,
+    );
     await runInDurableObject(agent, async (_instance, state) => {
-      const vault = new Vault(state.storage.sql);
+      const sql = state.storage.sql;
+      const vault = new Vault(sql);
       await vault.open({
         current: toBase64(new Uint8Array(32).fill(7)),
         previous: env.MIPI_VAULT_KEY,
       });
+      const wrapped = new Uint8Array(48);
+      const iv = new Uint8Array(12);
+      sql.exec(
+        "INSERT INTO app_vault_keys (id, wrapped, iv, params, key_version, created_at, updated_at) " +
+          "VALUES ('personal:passphrase', ?, ?, ?, 1, 0, 0), ('personal:recovery', ?, ?, NULL, 1, 0, 0)",
+        wrapped,
+        iv,
+        JSON.stringify({ kdf: "pbkdf2", salt: toBase64(new Uint8Array(16)), iterations: 600_000 }),
+        wrapped,
+        iv,
+      );
+      vault.putPersonal(
+        {
+          category: "login",
+          ciphertext: new Uint8Array(32),
+          iv,
+          keyVersion: 1,
+        },
+        ID,
+      );
     });
     await evictDurableObject(agent);
     expect((await metadata<VaultList>(await request(ITEMS), 200)).status.state).toBe("locked");
-    const status = PERSONAL + "/status";
-    const setup = PERSONAL + "/setup";
+    expect(await (await request(status)).json()).toMatchObject({
+      configured: true,
+      counts: { login: 1 },
+    });
+    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({
+      items: [expect.objectContaining(opaqueItem)],
+    });
     const itemPath = PERSONAL_ITEMS + "/" + ID;
-    const { id, ...changes } = opaqueItem;
+    expect(
+      (await request(itemPath + "/move", { method: "POST", body: JSON.stringify(MOVE_LOGIN) }))
+        .status,
+    ).toBe(409);
+    expect((await request(ITEMS + "/" + ID, { method: "DELETE" })).status).toBe(404);
+    expect((await request(PERSONAL_ITEMS + "/" + bot.id, { method: "DELETE" })).status).toBe(404);
+    expect((await request(keyPath, { method: "DELETE" })).status).toBe(409);
+    expect((await request(itemPath, { method: "DELETE" })).status).toBe(204);
+    expect(await (await request(status)).json()).toMatchObject({
+      configured: true,
+      counts: { login: 0 },
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1)
+      expect((await request(keyPath, { method: "DELETE" })).status).toBe(204);
     expect(await (await request(status)).json()).toEqual({
       configured: false,
       counts: { login: 0, payment: 0, contact: 0, note: 0 },
     });
-    expect((await send(PERSONAL_ITEMS, "POST", opaqueItem)).status).toBe(409);
-    expect((await send(setup, "POST", keyPair)).status).toBe(201);
-    expect((await send(setup, "POST", keyPair)).status).toBe(409);
-    const created = await send(PERSONAL_ITEMS, "POST", opaqueItem);
-    expect(created.status).toBe(201);
-    expect(await created.json()).toMatchObject({
-      item: { ...opaqueItem, createdAt: expect.any(Number) },
-    });
-    expect((await send(PERSONAL_ITEMS, "POST", opaqueItem)).status).toBe(409);
-    expect(await (await request(status)).json()).toMatchObject({
-      counts: { login: 1 },
-      keys: keyPair,
-    });
-    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({
-      items: [expect.objectContaining({ id })],
-    });
-
-    let row = await runInDurableObject(agent, (_instance, state) =>
-      state.storage.sql
-        .exec("SELECT name, hint, policy, tier, provider FROM app_vault_items WHERE id = ?", id)
-        .one(),
-    );
-    expect(row).toEqual({
-      name: null,
-      hint: null,
-      policy: null,
-      tier: "personal",
-      provider: "mipi",
-    });
-    expect((await send(PERSONAL_ITEMS + "/" + bot.id, "PATCH", changes)).status).toBe(404);
-    expect((await request(PERSONAL_ITEMS + "/" + bot.id, { method: "DELETE" })).status).toBe(404);
-    expect((await send(ITEMS + "/" + id, "PATCH", { name: "plaintext" })).status).toBe(404);
-    expect((await request(ITEMS + "/" + id, { method: "DELETE" })).status).toBe(404);
-    expect((await send(itemPath, "PATCH", { ...changes, name: "plaintext" })).status).toBe(400);
-    expect((await send(itemPath, "PATCH", { ...changes, category: "note" })).status).toBe(200);
-    row = await runInDurableObject(agent, (_instance, state) =>
-      state.storage.sql
-        .exec("SELECT name, hint, policy, category FROM app_vault_items WHERE id = ?", id)
-        .one(),
-    );
-    expect(row).toEqual({ name: null, hint: null, policy: null, category: "note" });
-    const passphrase = { ...keyPair.passphrase, iv: toBase64(new Uint8Array(12).fill(7)) };
-    expect((await send(PERSONAL + "/keys", "PUT", { passphrase })).status).toBe(200);
-    expect(await (await request(status)).json()).toMatchObject({
-      counts: { login: 0, note: 1 },
-      keys: { passphrase, recovery: keyWrap },
-    });
-    const rotatedRecovery = { ...keyWrap, wrapped: toBase64(new Uint8Array(48).fill(9)) };
-    const keysPath = PERSONAL + "/keys";
-    expect(
-      (
-        await send(keysPath, "PUT", {
-          passphrase,
-          recovery: { ...rotatedRecovery, keyVersion: 2 },
-        })
-      ).status,
-    ).toBe(400);
-    const rotated = await send(keysPath, "PUT", { passphrase, recovery: rotatedRecovery });
-    expect(rotated.status).toBe(200);
-    expect(await rotated.json()).toMatchObject({ keys: { passphrase, recovery: rotatedRecovery } });
-    expect((await request(itemPath, { method: "DELETE" })).status).toBe(204);
-    expect((await request(itemPath, { method: "DELETE" })).status).toBe(404);
-    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({ items: [] });
+    expect((await metadata<VaultList>(await request(ITEMS), 200)).items).toMatchObject([
+      { id: bot.id },
+    ]);
   });
 
-  it("leaves room in the request body for metadata at the ciphertext limit", async () => {
-    const request = api("personal-vault-size-limit");
+  it("moves a login atomically and recognizes a retry after the object restarts", async () => {
+    const owner = "personal-vault-move";
+    const request = api(owner);
+    await request(PERSONAL_ITEMS);
+    const agent = env.AGENT.getByName(owner);
+    const noteId = await runInDurableObject(agent, (_instance, state) => {
+      const vault = new Vault(state.storage.sql);
+      const content = { ciphertext: new Uint8Array(32), iv: new Uint8Array(12), keyVersion: 1 };
+      vault.putPersonal({ ...content, category: "login" }, ID);
+      return vault.putPersonal({ ...content, category: "note" });
+    });
+    const move = (id: string, input: unknown) =>
+      request(PERSONAL_ITEMS + "/" + id + "/move", { method: "POST", body: JSON.stringify(input) });
+    expect((await move(noteId, MOVE_LOGIN)).status).toBe(404);
+    expect((await move(ID, { ...MOVE_LOGIN, value: "" })).status).toBe(400);
+    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({
+      items: expect.arrayContaining([
+        expect.objectContaining({ id: ID }),
+        expect.objectContaining({ id: noteId }),
+      ]),
+    });
+    const first = await metadata<VaultItem>(await move(ID, MOVE_LOGIN), 201);
+    expect(first.item).toMatchObject({ id: ID, name: MOVE_LOGIN.name, policy: MOVE_LOGIN.policy });
+    await evictDurableObject(agent);
+    expect(
+      await metadata<VaultItem>(await move(ID, { ...MOVE_LOGIN, name: "Retry name" }), 201),
+    ).toEqual(first);
+    expect((await metadata<VaultList>(await request(ITEMS), 200)).items).toEqual([first.item]);
+    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({
+      items: [expect.objectContaining({ id: noteId })],
+    });
+    expect((await request(PERSONAL_ITEMS + "/" + ID, { method: "DELETE" })).status).toBe(404);
+    expect((await request(PERSONAL_ITEMS + "/" + noteId, { method: "DELETE" })).status).toBe(204);
+  });
+
+  it("refuses unsafe personal login moves without changing the source row", async () => {
+    const owner = "personal-vault-move-guards";
+    const request = api(owner);
+    const agent = env.AGENT.getByName(owner);
+    const connection = await agent.fetch(
+      new Request(ORIGIN, { headers: { Upgrade: "websocket" } }),
+    );
+    expect(connection.status).toBe(101);
+    connection.webSocket?.accept();
+    connection.webSocket?.close(1000);
+    await runInDurableObject(agent, (_instance, state) => {
+      new Vault(state.storage.sql).putPersonal(
+        {
+          category: "login",
+          ciphertext: new Uint8Array(32),
+          iv: new Uint8Array(12),
+          keyVersion: 1,
+        },
+        ID,
+      );
+    });
     const post = (path: string, body: unknown) =>
       request(path, { method: "POST", body: JSON.stringify(body) });
-    expect((await post(PERSONAL + "/setup", keyPair)).status).toBe(201);
-    const item = { ...opaqueItem, category: "payment" };
-    expect(
-      (
-        await post(PERSONAL_ITEMS, {
-          ...item,
-          ciphertext: toBase64(new Uint8Array(MAX_PERSONAL_CIPHERTEXT_BYTES + 1)),
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (
-        await post(PERSONAL_ITEMS, {
-          ...item,
-          ciphertext: toBase64(new Uint8Array(MAX_PERSONAL_CIPHERTEXT_BYTES)),
-        })
-      ).status,
-    ).toBe(201);
+    const route = PERSONAL_ITEMS + "/" + ID + "/move";
+    const siteLogin = MOVE_LOGIN.policy.login;
+    const ownSite = ORIGIN + "/login";
+    const own = {
+      ...MOVE_LOGIN,
+      policy: {
+        ...MOVE_LOGIN.policy,
+        hosts: [new URL(ORIGIN).hostname],
+        port: 8443,
+        login: { ...siteLogin, page: ownSite, action: ownSite },
+      },
+    };
+    expect(await metadata(await post(route, own), 400)).toMatchObject({
+      error: expect.stringMatching(/own address/),
+    });
+    for (const invalid of [
+      { ...MOVE_LOGIN, category: "token" },
+      { ...MOVE_LOGIN, policy: { ...MOVE_LOGIN.policy, bots: [] } },
+      { ...MOVE_LOGIN, provider: "bitwarden-login" },
+    ]) {
+      expect(await metadata(await post(route, invalid), 400)).toMatchObject({
+        error: "A move requires a login for MiPi.",
+      });
+    }
+
+    const siteVariant = "https://www.forum.example.com/login";
+    const existing = {
+      ...MOVE_LOGIN,
+      name: MOVE_LOGIN.name.toUpperCase(),
+      policy: {
+        ...MOVE_LOGIN.policy,
+        hosts: ["www.forum.example.com"],
+        login: { ...siteLogin, page: siteVariant, action: siteVariant },
+      },
+    };
+    expect((await post(ITEMS, existing)).status).toBe(201);
+    expect(await metadata(await post(route, MOVE_LOGIN), 400)).toMatchObject({
+      error: expect.stringMatching(/another login .* already named/i),
+    });
+    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({
+      items: [expect.objectContaining(opaqueItem)],
+    });
+  });
+
+  it("returns the saved login to two overlapping core moves of the same row", async () => {
+    const agent = env.AGENT.getByName("overlapping-personal-moves");
+    const results = await runInDurableObject(agent, async (_instance, state) => {
+      const vault = new Vault(state.storage.sql);
+      await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
+      vault.putPersonal(
+        {
+          category: "login",
+          ciphertext: new Uint8Array(32),
+          iv: new Uint8Array(12),
+          keyVersion: 1,
+        },
+        ID,
+      );
+      const calls = await Promise.all([
+        vault.movePersonalLogin(ID, MOVE_LOGIN),
+        vault.movePersonalLogin(ID, { ...MOVE_LOGIN, name: "Retry name" }),
+      ]);
+      return { calls, personal: vault.listPersonalItems(), logins: vault.listBotSecrets() };
+    });
+    const [first, second] = results.calls;
+    expect(first).toMatchObject({ ok: true, data: { item: { id: ID } } });
+    expect(second).toEqual(first);
+    expect(results.personal).toEqual([]);
+    expect(results.logins).toEqual([expect.objectContaining({ id: ID })]);
   });
 
   it("validates the store Connect route and passes only a provider's own safe reason", async () => {

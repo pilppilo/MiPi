@@ -2,8 +2,8 @@
 
 The Vault holds what MiPi may use for you, in **Settings → Vault**: **Logins** for websites MiPi signs in to, and
 **Secrets** for API keys and tokens. No bot ever sees a password or a secret: MiPi signs in or sends the key itself,
-asks you first, and shows only the name and settings after saving. Your own logins, cards and notes go in the
-**Vault** space instead, as Personal items that no bot can read ([Keep personal items](#keep-personal-items)).
+asks you first, and shows only the name and settings after saving. If you used the old passphrase vault, open
+[Move your old personal items](#move-your-old-personal-items) in Settings → Vault.
 
 The Vault works the same on Cloudflare and when MiPi runs locally, and needs nothing else: Bitwarden and other
 sources are optional extras, off until you turn them on.
@@ -216,20 +216,19 @@ so plainly instead of trying.
 Each card shows its latest use, or **Never used**. Choose **View audit** to see the calling bot, tool, HTTP method,
 destination, decision and status or reason. The audit lists newest entries first and omits URL query strings.
 
-## Keep personal items
+## Move your old personal items
 
-Open the **Vault** space for your own logins, payment cards, contacts and notes. Choose a passphrase of at least 12 characters and confirm it.
-Copy the recovery key somewhere safe before finishing setup. The browser shows it once.
+Open **Settings → Vault** and look for **Move your old personal items**. Use the old passphrase or recovery key.
+The browser opens the items locally and closes them when you leave or after 15 minutes of inactivity.
 
-Use your passphrase to unlock on any device signed in to MiPi. **Use recovery key** lets you set a new passphrase
-if you forget the old one. You can also change the passphrase while unlocked. Both flows keep your existing items.
-If you lose both the passphrase and the recovery key, your items cannot be recovered, even from a backup.
+- Choose **Move logins** to save eligible logins for MiPi with **Ask on first use**. Each successful move replaces the
+  old personal row with the encrypted Settings → Vault login. If a login can't move, the old item stays available.
+- Choose **Download** for the remaining readable items, including cards, contacts and notes. Download first if a
+  login's hint is too long for Settings → Vault. The JSON file is **unencrypted**. Confirm you saved it somewhere safe
+  before deleting old items, then delete the unencrypted copy when you no longer need it.
+- Choose **Delete the rest** once you have the download. If the remaining items are unreadable, you can explicitly
+  confirm deleting them. Unreadable items are excluded from the download and require separate confirmation even if you
+  downloaded other items. If only the old keys remain, choose **Remove old passphrase keys**.
 
-Your browser encrypts names, hints and fields before saving. The server syncs encrypted items, their categories
-and timestamps. Personal items are never available to MiPi's tools. You can search your items while the vault is
-unlocked, reveal or copy sensitive fields, and lock it at any time. The vault also locks after 15 minutes of
-inactivity or when you leave the page.
-
-MiPi serves the JavaScript that opens the vault. A compromised Worker could serve altered code that captures a
-passphrase or vault contents. The page's Content Security Policy limits injected scripts. Subresource Integrity
-cannot protect against a Worker that controls both the page and its integrity hashes.
+If Settings → Vault is locked, you can still download and delete old items. The move box disappears once the old
+items and keys are gone.

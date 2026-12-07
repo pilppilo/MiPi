@@ -342,8 +342,9 @@ describe("saving bot secrets", () => {
     expect(valueRefusal("pw", { login: true })).toBeUndefined();
     expect(valueRefusal("", { login: true })).toBe("the value is empty");
     expect(valueRefusal("p\nw", { login: true })).toMatch(/line breaks/);
-    for (const category of ["payment", "login", "contact"])
-      expect(categoryRefusal(category)).toMatch(/personal only/);
+    for (const category of ["payment", "contact"])
+      expect(categoryRefusal(category)).toMatch(/MiPi cannot use/);
+    expect(categoryRefusal("login")).toMatch(/Add a Login/);
     expect(categoryRefusal("token")).toBeUndefined();
 
     await withSql("vault-save-refusals", async (sql) => {

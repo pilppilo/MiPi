@@ -99,10 +99,6 @@ import type {
   PassphraseKdf,
   VaultChoice,
   NewBotSecret,
-  NewPersonalItem,
-  PersonalItemWrite,
-  PersonalKeyPatch,
-  PersonalKeys,
   SecretAuditQuery,
   VaultApprovalSubmission,
   VaultLoginResult,
@@ -112,10 +108,10 @@ import type {
   VaultList,
   VaultResult,
 } from "../lib/vault.ts";
+import { MAX_NAME } from "../lib/vault.ts";
 import {
   cardRunOf,
   liveRunFirst,
-  MAX_NAME,
   readVaultRows,
   resolveBotId,
   turnFacts,
@@ -1319,14 +1315,6 @@ export class MipiAgent extends DurableObject<Env> {
     return this.#withVault(async (vault) => ({ ok: true, data: vault.personalStatus() }));
   }
 
-  vaultSetupPersonal(keys: PersonalKeys) {
-    return this.#withVault(async (vault) => vault.setupPersonalKeys(keys));
-  }
-
-  vaultUpdatePersonalKeys(patch: PersonalKeyPatch) {
-    return this.#withVault(async (vault) => vault.updatePersonalKeys(patch));
-  }
-
   vaultListPersonal() {
     return this.#withVault(async (vault) => ({
       ok: true,
@@ -1334,12 +1322,22 @@ export class MipiAgent extends DurableObject<Env> {
     }));
   }
 
-  vaultCreatePersonal(input: NewPersonalItem) {
-    return this.#withVault(async (vault) => vault.createPersonalItem(input));
+  vaultWipePersonalKeys() {
+    return this.#withVault(async (vault) => vault.wipePersonalKeys());
   }
 
-  vaultUpdatePersonal(id: string, input: PersonalItemWrite) {
-    return this.#withVault(async (vault) => vault.updatePersonalItem(id, input));
+  vaultMovePersonalLogin(id: string, input: NewBotSecret): Promise<VaultResult<VaultItem>> {
+    return this.#withVault(async (vault) => {
+      const checked = checkPolicy(input.policy);
+      if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
+      const ownHosts = await this.#harness.commit(
+        async (tx) => [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
+        BACKGROUND_CONTEXT,
+      );
+      const site = loginSiteCheck(checked.policy.hosts[0] ?? "", ownHosts);
+      if (!site.ok) return { ok: false, kind: "invalid", reason: site.reason };
+      return vault.movePersonalLogin(id, input);
+    });
   }
 
   vaultDeletePersonal(id: string) {

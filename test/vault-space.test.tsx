@@ -1,7 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { BotSecretInfo, ConversationSummary } from "../src/protocol.ts";
-import { VaultSpace } from "../src/client/VaultSpace.tsx";
 import { makeLaneKey, VaultItemCard } from "../src/client/VaultItems.tsx";
 import {
   DEFAULT_INJECT,
@@ -28,13 +27,6 @@ import {
   movedLoginAddresses,
   siteLoginAddresses,
 } from "../src/client/vault-presets.ts";
-import {
-  PassphraseForm,
-  PersonalRecoveryKey,
-  PersonalUnlockForm,
-  PersonalVault,
-} from "../src/client/PersonalVault.tsx";
-import { UnlockedPersonalVault } from "../src/client/PersonalVaultItems.tsx";
 import { VaultProviderConnect } from "../src/client/VaultProviderConnect.tsx";
 import { SettingsPanel } from "../src/client/SettingsPanel.tsx";
 import { derivePassphraseKey } from "../src/client/passphrase-kdf.ts";
@@ -74,100 +66,6 @@ const secret: BotSecretInfo = {
     expiresAt: 60_000,
   },
 };
-
-describe("Personal Vault", () => {
-  it("renders its loading state and a locked view with category counts and recovery", () => {
-    expect(renderToStaticMarkup(<PersonalVault />)).toContain("Loading personal vault");
-    const args = {
-      counts: { login: 2, payment: 1, contact: 0, note: 4 },
-      busy: false,
-      unlock: () => {},
-      toggle: () => {},
-    };
-    const locked = renderToStaticMarkup(<PersonalUnlockForm {...args} recovery={false} />);
-    expect(locked).toContain("Personal vault locked");
-    expect(locked).toContain("2 login · 1 payment · 0 contact · 4 note");
-    expect(locked).toContain("Use recovery key");
-    expect(locked).not.toContain("minLength");
-    expect(locked).not.toContain("Search personal items");
-    const recovery = renderToStaticMarkup(<PersonalUnlockForm {...args} recovery />);
-    expect(recovery).toContain('type="password"');
-    expect(recovery).toContain("Recover vault");
-    expect(recovery).toContain("Use passphrase");
-  });
-
-  it("requires acknowledging the one-time recovery key before setup can finish", () => {
-    const html = renderToStaticMarkup(
-      <PersonalRecoveryKey value="MOCK-TEST-ONLY" busy={false} save={() => {}} />,
-    );
-    expect(html).toContain("shown once");
-    expect(html).toContain("MOCK-TEST-ONLY");
-    expect(html).toContain("I saved my recovery key");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Finish setup/);
-  });
-
-  it("requires a longer new passphrase and disables cancel while saving", () => {
-    const html = renderToStaticMarkup(
-      <PassphraseForm
-        title="Change passphrase"
-        submit="Save passphrase"
-        busy
-        save={() => {}}
-        cancel={() => {}}
-      />,
-    );
-    expect(html.match(/minLength="12"/gi)).toHaveLength(2);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Cancel/);
-  });
-
-  it("shows decrypted search headers while keeping item fields out of the list", async () => {
-    const passwordSentinel = "vault-test-only-password-sentinel";
-    const vaultKey = await crypto.subtle.importKey("raw", new Uint8Array(32), "AES-GCM", false, [
-      "encrypt",
-    ]);
-    const html = renderToStaticMarkup(
-      <UnlockedPersonalVault
-        vaultKey={vaultKey}
-        keyVersion={1}
-        unreadable={0}
-        initialItems={[
-          {
-            row: {
-              id: "sec_abcdefabcdefabcdefabcdef",
-              category: "login",
-              ciphertext: "",
-              iv: "",
-              keyVersion: 1,
-              createdAt: 1,
-              updatedAt: 1,
-            },
-            data: {
-              name: "Work login",
-              hint: "Work",
-              fields: { password: passwordSentinel },
-            },
-          },
-        ]}
-        passphraseBusy={false}
-        passphraseForm={() => null}
-        countChanged={() => {}}
-      />,
-    );
-    expect(html).toContain("Work login");
-    expect(html).toContain("Search personal items");
-    expect(html).toContain("Change passphrase");
-    expect(html).not.toContain(passwordSentinel);
-  });
-});
-
-describe("Vault space", () => {
-  it("holds only Personal items, and points to Settings → Vault for what MiPi may use", () => {
-    const html = renderToStaticMarkup(<VaultSpace />);
-    expect(html).toContain('aria-label="Vault"');
-    expect(html).toContain("The logins and secrets MiPi may use are in Settings → Vault.");
-    expect(html).toContain("Loading personal vault");
-  });
-});
 
 describe("Logins and Secrets (MIPI-116)", () => {
   const login: BotSecretInfo = {
