@@ -1,4 +1,5 @@
 import { type SubmitEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   decryptPersonalItem,
   unlockPersonalPassphrase,
@@ -36,7 +37,8 @@ function downloadPersonalFile(items: readonly ReadablePersonalItem[]): void {
     link.download = "mipi-personal-vault.json";
     link.click();
   } finally {
-    URL.revokeObjectURL(url);
+    // WebKit may still be opening the download after click() returns.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }
 }
 
@@ -81,7 +83,7 @@ export function PersonalMoveBox({
     return () => controller.abort();
   }, [revision]);
 
-  const close = useCallback(() => {
+  const clear = useCallback(() => {
     active.current?.abort();
     active.current = null;
     form.current?.reset();
@@ -93,33 +95,48 @@ export function PersonalMoveBox({
     setRecovery(false);
     setError(undefined);
     setBusy(false);
+  }, []);
+
+  const close = () => {
+    clear();
     reload();
-  }, [reload]);
+  };
 
   const reviewing = rows !== undefined;
   useEffect(() => {
-    window.addEventListener("pagehide", close);
+    const pageHide = () => flushSync(clear);
+    window.addEventListener("pagehide", pageHide);
     return () => {
-      window.removeEventListener("pagehide", close);
+      window.removeEventListener("pagehide", pageHide);
       active.current?.abort();
     };
-  }, [close]);
+  }, [clear]);
   useEffect(() => {
     if (!reviewing) return;
-    let timeout: number;
-    const reset = () => {
-      window.clearTimeout(timeout);
-      timeout = window.setTimeout(close, IDLE_MS);
+    let timer: number;
+    let lastActivity = Date.now();
+    const expire = () => {
+      window.clearTimeout(timer);
+      const remaining = IDLE_MS - (Date.now() - lastActivity);
+      if (remaining <= 0) clear();
+      else timer = window.setTimeout(expire, remaining);
     };
-    reset();
-    window.addEventListener("pointerdown", reset);
-    window.addEventListener("keydown", reset);
+    const activity = () => {
+      const now = Date.now();
+      if (now - lastActivity < IDLE_MS) lastActivity = now;
+      expire();
+    };
+    const events = ["pointerdown", "keydown", "scroll"] as const;
+    for (const event of events)
+      window.addEventListener(event, activity, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", expire);
+    expire();
     return () => {
-      window.clearTimeout(timeout);
-      window.removeEventListener("pointerdown", reset);
-      window.removeEventListener("keydown", reset);
+      window.clearTimeout(timer);
+      for (const event of events) window.removeEventListener(event, activity, true);
+      document.removeEventListener("visibilitychange", expire);
     };
-  }, [close, reviewing]);
+  }, [clear, reviewing]);
 
   const run = async (work: (signal: AbortSignal) => Promise<void>) => {
     if (active.current !== null) return;
@@ -237,7 +254,8 @@ export function PersonalMoveBox({
   const canDelete =
     rows !== undefined &&
     rows.length > 0 &&
-    (readable.length > 0 ? downloadSaved : confirmUnreadable);
+    (readable.length === 0 || downloadSaved) &&
+    (unreadable === 0 || confirmUnreadable);
   const moveRestriction =
     status.state === "locked"
       ? "Vault locked. " + status.reason
@@ -336,9 +354,6 @@ export function PersonalMoveBox({
               >
                 {recovery ? "Use passphrase" : "Use recovery key"}
               </button>
-              <button className="pill-button" type="button" onClick={close}>
-                Close
-              </button>
             </div>
           </form>
         ) : (
@@ -363,7 +378,8 @@ export function PersonalMoveBox({
           {moveRestriction === undefined ? null : <p className="vault-muted">{moveRestriction}</p>}
           {unreadable === 0 ? null : (
             <p className="vault-muted">
-              {unreadable} unreadable {unreadable === 1 ? "item" : "items"}.
+              {unreadable} unreadable {unreadable === 1 ? "item" : "items"}. The download cannot
+              include unreadable items.
             </p>
           )}
           {plans.length === 0 ? null : (
@@ -402,7 +418,7 @@ export function PersonalMoveBox({
               I saved the JSON file somewhere safe.
             </label>
           ) : null}
-          {readable.length === 0 && unreadable > 0 ? (
+          {unreadable > 0 ? (
             <label className="vault-check">
               <input
                 type="checkbox"

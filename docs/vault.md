@@ -227,7 +227,8 @@ The browser opens the items locally and closes them when you leave or after 15 m
   login's hint is too long for Settings → Vault. The JSON file is **unencrypted**. Confirm you saved it somewhere safe
   before deleting old items, then delete the unencrypted copy when you no longer need it.
 - Choose **Delete the rest** once you have the download. If the remaining items are unreadable, you can explicitly
-  confirm deleting them. If only the old keys remain, choose **Remove old passphrase keys**.
+  confirm deleting them. Unreadable items are excluded from the download and require separate confirmation even if you
+  downloaded other items. If only the old keys remain, choose **Remove old passphrase keys**.
 
 If Settings → Vault is locked, you can still download and delete old items. The move box disappears once the old
 items and keys are gone.

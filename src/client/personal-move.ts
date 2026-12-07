@@ -31,20 +31,18 @@ const PUBLIC_HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[
 const LOCAL_HOST = /(?:^|\.)(?:localhost|local|internal|home\.arpa|lan|intranet)$/;
 const IP_ADDRESS = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
-function publicSite(website: string): string | undefined {
+function publicSite(website: string): { host: string; port?: number } | undefined {
   const text = website.trim();
   if (text === "") return undefined;
-  const url = URL.parse(text.includes("://") ? text : "https://" + text);
-  if (
-    url === null ||
-    (url.protocol !== "http:" && url.protocol !== "https:") ||
-    url.username !== "" ||
-    url.password !== ""
-  )
+  // Parse as HTTPS so an explicit port is only dropped when it is the HTTPS default.
+  const url = URL.parse(
+    text.includes("://") ? text.replace(/^http:/i, "https:") : "https://" + text,
+  );
+  if (url === null || url.protocol !== "https:" || url.username !== "" || url.password !== "")
     return undefined;
   const host = siteHost(text).replace(/\.+$/, "");
   return PUBLIC_HOST.test(host) && !LOCAL_HOST.test(host) && !IP_ADDRESS.test(host)
-    ? host
+    ? { host, ...(url.port === "" ? {} : { port: Number(url.port) }) }
     : undefined;
 }
 
@@ -59,8 +57,9 @@ export function planPersonalMoves(
   return items.map((item) => {
     const download = (reason: string): PersonalMove => ({ kind: "download", item, reason });
     if (item.category !== "login") return download("Download this personal item.");
-    const host = publicSite(item.data.fields.website ?? "");
-    if (host === undefined) return download("The website needs a public host name.");
+    const site = publicSite(item.data.fields.website ?? "");
+    if (site === undefined) return download("The website needs a public host name.");
+    const { host, port } = site;
     const username = item.data.fields.username ?? "";
     const usernameError = usernameRefusal(username);
     if (usernameError !== undefined) return download(usernameError);
@@ -84,7 +83,7 @@ export function planPersonalMoves(
     names.push({ host, name });
     const hint = item.data.hint;
     const needsDownload = (hint?.length ?? 0) > MAX_HINT;
-    const page = defaultLoginPage(host);
+    const page = defaultLoginPage(host, port);
     const preset = SECRET_AUTH_TYPES["site-login"];
     return {
       kind: "move",
@@ -99,6 +98,7 @@ export function planPersonalMoves(
           botAccess: NEW_ITEM_ACCESS,
           bots,
           hosts: [host],
+          ...(port === undefined ? {} : { port }),
           methods: ["GET"],
           inject: preset.inject,
           login: { username, page, action: page, ...LOGIN_DEFAULTS },

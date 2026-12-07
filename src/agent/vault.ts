@@ -744,6 +744,15 @@ export class Vault implements AgentVault, EphemeralRows {
       policy: keptApprovals(undefined, checkedInput.policy, input.policy),
     };
     const provider = input.provider ?? MIPI_PROVIDER;
+    if (
+      personalId !== undefined &&
+      (input.category !== "site-login" ||
+        provider !== MIPI_PROVIDER ||
+        checked.policy.login?.username === undefined ||
+        checked.policy.bots.length === 0)
+    ) {
+      return { ok: false, kind: "invalid", reason: "A move requires a login for MiPi." };
+    }
     const refusedValue = this.#secretValueRefusal(
       provider,
       input.value,
@@ -754,15 +763,6 @@ export class Vault implements AgentVault, EphemeralRows {
     if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
     const clash = this.#loginNameClash(undefined, input.name, checked.policy);
     if (clash !== undefined) return { ok: false, kind: "invalid", reason: clash };
-    if (
-      personalId !== undefined &&
-      (input.category !== "site-login" ||
-        provider !== MIPI_PROVIDER ||
-        checked.policy.login?.username === undefined ||
-        checked.policy.bots.length === 0)
-    ) {
-      return { ok: false, kind: "invalid", reason: "A move requires a login for MiPi." };
-    }
     const id = personalId ?? newSecretId();
     const encrypted = await this.#encryptValue(id, "bot", provider, input.value);
     if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
@@ -1172,7 +1172,11 @@ export class Vault implements AgentVault, EphemeralRows {
     const row = this.#row(id);
     if (row?.tier === "personal" && row.category === "login") {
       const saved = await this.saveBotSecret(input, id);
+      const item = this.botSecret(id);
+      // Another move can commit while encryption is in flight. Return that login on a retry.
+      if (item?.policy.login !== undefined) return { ok: true, data: { item } };
       if (!saved.ok) return saved;
+      return { ok: false, kind: "unavailable", reason: "The saved login could not be read." };
     }
     const item = this.botSecret(id);
     return item?.policy.login === undefined ? missingPersonal() : { ok: true, data: { item } };

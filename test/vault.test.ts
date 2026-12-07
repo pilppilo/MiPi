@@ -343,7 +343,7 @@ describe("saving bot secrets", () => {
     expect(valueRefusal("", { login: true })).toBe("the value is empty");
     expect(valueRefusal("p\nw", { login: true })).toMatch(/line breaks/);
     for (const category of ["payment", "contact"])
-      expect(categoryRefusal(category)).toMatch(/personal only/);
+      expect(categoryRefusal(category)).toMatch(/MiPi cannot use/);
     expect(categoryRefusal("login")).toMatch(/Add a Login/);
     expect(categoryRefusal("token")).toBeUndefined();
 

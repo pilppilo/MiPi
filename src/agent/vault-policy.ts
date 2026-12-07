@@ -73,7 +73,7 @@ const HOST_LABELS = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9
 export function categoryRefusal(category: string): string | undefined {
   if (category === "login") return "Add a Login (site-login) in Settings → Vault.";
   if ((PERSONAL_ONLY_CATEGORIES as readonly string[]).includes(category)) {
-    return `"${category}" items are personal only; the assistant can never use them`;
+    return `MiPi cannot use "${category}" items.`;
   }
   if (!CATEGORY.test(category)) {
     return "a category is 1–32 lowercase letters, digits and dashes, starting with a letter";

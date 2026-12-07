@@ -683,6 +683,100 @@ describe("the owner Vault API", () => {
     expect((await request(PERSONAL_ITEMS + "/" + noteId, { method: "DELETE" })).status).toBe(204);
   });
 
+  it("refuses unsafe personal login moves without changing the source row", async () => {
+    const owner = "personal-vault-move-guards";
+    const request = api(owner);
+    const agent = env.AGENT.getByName(owner);
+    const connection = await agent.fetch(
+      new Request(ORIGIN, { headers: { Upgrade: "websocket" } }),
+    );
+    expect(connection.status).toBe(101);
+    connection.webSocket?.accept();
+    connection.webSocket?.close(1000);
+    await runInDurableObject(agent, (_instance, state) => {
+      new Vault(state.storage.sql).putPersonal(
+        {
+          category: "login",
+          ciphertext: new Uint8Array(32),
+          iv: new Uint8Array(12),
+          keyVersion: 1,
+        },
+        ID,
+      );
+    });
+    const post = (path: string, body: unknown) =>
+      request(path, { method: "POST", body: JSON.stringify(body) });
+    const route = PERSONAL_ITEMS + "/" + ID + "/move";
+    const siteLogin = MOVE_LOGIN.policy.login;
+    const ownSite = ORIGIN + "/login";
+    const own = {
+      ...MOVE_LOGIN,
+      policy: {
+        ...MOVE_LOGIN.policy,
+        hosts: [new URL(ORIGIN).hostname],
+        port: 8443,
+        login: { ...siteLogin, page: ownSite, action: ownSite },
+      },
+    };
+    expect(await metadata(await post(route, own), 400)).toMatchObject({
+      error: expect.stringMatching(/own address/),
+    });
+    for (const invalid of [
+      { ...MOVE_LOGIN, category: "token" },
+      { ...MOVE_LOGIN, policy: { ...MOVE_LOGIN.policy, bots: [] } },
+      { ...MOVE_LOGIN, provider: "bitwarden-login" },
+    ]) {
+      expect(await metadata(await post(route, invalid), 400)).toMatchObject({
+        error: "A move requires a login for MiPi.",
+      });
+    }
+
+    const siteVariant = "https://www.forum.example.com/login";
+    const existing = {
+      ...MOVE_LOGIN,
+      name: MOVE_LOGIN.name.toUpperCase(),
+      policy: {
+        ...MOVE_LOGIN.policy,
+        hosts: ["www.forum.example.com"],
+        login: { ...siteLogin, page: siteVariant, action: siteVariant },
+      },
+    };
+    expect((await post(ITEMS, existing)).status).toBe(201);
+    expect(await metadata(await post(route, MOVE_LOGIN), 400)).toMatchObject({
+      error: expect.stringMatching(/another login .* already named/i),
+    });
+    expect(await (await request(PERSONAL_ITEMS)).json()).toEqual({
+      items: [expect.objectContaining(opaqueItem)],
+    });
+  });
+
+  it("returns the saved login to two overlapping core moves of the same row", async () => {
+    const agent = env.AGENT.getByName("overlapping-personal-moves");
+    const results = await runInDurableObject(agent, async (_instance, state) => {
+      const vault = new Vault(state.storage.sql);
+      await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
+      vault.putPersonal(
+        {
+          category: "login",
+          ciphertext: new Uint8Array(32),
+          iv: new Uint8Array(12),
+          keyVersion: 1,
+        },
+        ID,
+      );
+      const calls = await Promise.all([
+        vault.movePersonalLogin(ID, MOVE_LOGIN),
+        vault.movePersonalLogin(ID, { ...MOVE_LOGIN, name: "Retry name" }),
+      ]);
+      return { calls, personal: vault.listPersonalItems(), logins: vault.listBotSecrets() };
+    });
+    const [first, second] = results.calls;
+    expect(first).toMatchObject({ ok: true, data: { item: { id: ID } } });
+    expect(second).toEqual(first);
+    expect(results.personal).toEqual([]);
+    expect(results.logins).toEqual([expect.objectContaining({ id: ID })]);
+  });
+
   it("validates the store Connect route and passes only a provider's own safe reason", async () => {
     const request = api("vault-http-store-setup");
     const setup = "/api/vault/stores/bitwarden-login/setup";

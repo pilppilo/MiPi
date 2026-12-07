@@ -47,9 +47,13 @@ const state = (
   )[],
   status: VaultLock = { state: "open" },
   conversations: readonly ConversationSummary[] = [miPi],
+  confirmations?: { readonly saved: boolean; readonly unreadable: boolean },
 ) => {
   seeded.index = 0;
-  seeded.state = [personal, rows];
+  seeded.state =
+    confirmations === undefined
+      ? [personal, rows]
+      : [personal, rows, undefined, new Map(), true, confirmations.saved, confirmations.unreadable];
   return renderToStaticMarkup(
     <PersonalMoveBox
       status={status}
@@ -73,6 +77,7 @@ describe("the old-vault move box", () => {
     const locked = state({ configured: true, counts: withLogin, keys });
     expect(locked).toContain('type="password"');
     expect(locked).toContain("Use recovery key");
+    expect(locked).not.toContain(">Close</button>");
     const orphaned = state({ configured: false, counts: withLogin });
     expect(orphaned).toContain("Review unreadable items");
     expect(orphaned).not.toContain("Unlock old vault");
@@ -93,6 +98,24 @@ describe("the old-vault move box", () => {
     expect(locked).toMatch(/<button class="pill-button" type="button">Download/);
     expect(locked).toMatch(/<button[^>]*disabled=""[^>]*>Delete the rest/);
     expect(state(personal, rows, { state: "open" }, [])).toContain("main bot is unavailable");
+  });
+
+  it("requires both confirmations when readable and unreadable items remain", () => {
+    const personal = { configured: true, counts: { ...withLogin, note: 1 }, keys } as const;
+    const rows = [
+      { kind: "readable", item },
+      { kind: "unreadable", id: "note" },
+    ] as const;
+    const reviewed = (saved: boolean, unreadable: boolean) =>
+      state(personal, rows, { state: "open" }, [miPi], { saved, unreadable });
+    const downloadOnly = reviewed(true, false);
+    expect(downloadOnly).toContain("The download cannot include unreadable items.");
+    expect(downloadOnly).toContain("Permanently delete the unreadable items.");
+    expect(downloadOnly).toMatch(/<button[^>]*disabled=""[^>]*>Delete the rest/);
+    expect(reviewed(false, true)).toMatch(/<button[^>]*disabled=""[^>]*>Delete the rest/);
+    expect(reviewed(true, true)).toMatch(
+      /<button class="pill-button vault-danger" type="button">Delete the rest/,
+    );
   });
 
   it("requires exporting an overflow hint and keeps passwords out of the review", () => {

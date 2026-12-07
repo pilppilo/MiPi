@@ -95,6 +95,25 @@ describe("planning personal vault moves", () => {
     expect(planPersonalMoves([login()], [], [])).toMatchObject([{ kind: "download" }]);
   });
 
+  it.each(["https://forum.example.com:8443/login", "forum.example.com:8443"])(
+    "keeps an explicit non-default HTTPS port (%s)",
+    (website) => {
+      expect(plan(login({ website }))).toMatchObject({
+        kind: "move",
+        login: {
+          policy: {
+            hosts: ["forum.example.com"],
+            port: 8443,
+            login: {
+              page: "https://forum.example.com:8443/login",
+              action: "https://forum.example.com:8443/login",
+            },
+          },
+        },
+      });
+    },
+  );
+
   it("makes names unique across site variants and the batch without clipping suffixes", () => {
     const base = "a".repeat(MAX_NAME);
     const existing: BotSecretInfo = {
