@@ -215,7 +215,7 @@ const MODEL_SEAM = "src/agent/pi/";
 /**
  * Providers live at the edge (MIPI-77): core code outside the model seam never names an optional extension, so a
  * provider's URLs, setting names and response shapes stay in its own folder. `optional` is the folder names under
- * `src/extensions/optional/`; the match ignores case (`bitwarden` catches `BITWARDEN_ACCESS_TOKEN` and
+ * `src/extensions/optional/`; the match ignores case (`bitwarden` catches `BITWARDEN_API_URL` and
  * `api.bitwarden.com`) and comments, where naming one as an example is fine.
  */
 export function coreProviderProblems(

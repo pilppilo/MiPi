@@ -175,7 +175,7 @@ describe("providers at the edge (MIPI-77)", () => {
   it("refuses core code naming an optional extension, outside comments and the model seam", () => {
     const files = [
       { path: "src/agent/a.ts", text: 'const url = "https://api.bitwarden.com";' },
-      { path: "src/agent/b.ts", text: 'readEnv("BITWARDEN_ACCESS_TOKEN");' },
+      { path: "src/agent/b.ts", text: 'readEnv("BITWARDEN_API_URL");' },
       { path: "src/agent/c.ts", text: "// such as Bitwarden\n/* or bitwarden */ const x = 1;" },
       {
         path: "src/agent/pi/models.ts",

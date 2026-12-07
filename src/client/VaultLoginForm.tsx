@@ -119,9 +119,7 @@ export function VaultLoginForm({
   const providerInfo = providers.find(({ id }) => id === provider);
   const builtIn = provider === "mipi";
   // A login provider gives the username with the password (MIPI-112): the username here is then only a label.
-  const loginProvider = providerInfo?.kind === "login";
-  const usernameOptional =
-    loginProvider || (!replacing && login !== undefined && login.username === undefined);
+  const usernameOptional = providerInfo?.logins === true;
   const entry = valueEntry(providerInfo);
   const picker = entry === "pick" ? providerInfo : undefined;
   const [choices, setChoices] = useState<

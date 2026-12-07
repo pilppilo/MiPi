@@ -66,6 +66,7 @@ import {
   type VaultProvider,
   VaultProviderError,
   type VaultProviderSetup,
+  type RegisteredVaultProvider,
   type VaultProviders,
   type VaultStatus,
 } from "./vault-connector.ts";
@@ -386,6 +387,7 @@ export interface VaultOptions {
 export class Vault implements AgentVault, EphemeralRows {
   readonly #sql: SqlStorage;
   readonly #providers: VaultProviders;
+  readonly #aliases = new Map<string, string>();
   readonly #diag: DiagSink;
   readonly #fetch: (request: Request) => Promise<Response>;
   readonly #now: () => number;
@@ -400,6 +402,9 @@ export class Vault implements AgentVault, EphemeralRows {
   constructor(sql: SqlStorage, options: VaultOptions = {}) {
     this.#sql = sql;
     this.#providers = options.providers ?? new Map();
+    for (const { provider, aliases = [] } of this.#providers.values()) {
+      for (const alias of aliases) this.#aliases.set(alias, provider);
+    }
     this.#diag = options.diag ?? NOOP_DIAG;
     this.#fetch = options.fetch ?? ((request) => fetch(request));
     this.#now = options.now ?? Date.now;
@@ -522,6 +527,7 @@ export class Vault implements AgentVault, EphemeralRows {
     this.#ensureTables();
     // Opening is one of the times expired temporary logins go (MIPI-117), whatever the key.
     this.purgeExpiredEphemeral();
+    this.#migrateEnabledStores();
     this.#seedEnabledStores();
     const current = parseVaultKey(keys.current, "MIPI_VAULT_KEY");
     const previous = parseVaultKey(keys.previous, "MIPI_VAULT_KEY_PREVIOUS");
@@ -743,7 +749,7 @@ export class Vault implements AgentVault, EphemeralRows {
       ok: true as const,
       policy: keptApprovals(undefined, checkedInput.policy, input.policy),
     };
-    const provider = input.provider ?? MIPI_PROVIDER;
+    const provider = this.#canonicalProvider(input.provider ?? MIPI_PROVIDER);
     if (
       personalId !== undefined &&
       (input.category !== "site-login" ||
@@ -853,61 +859,80 @@ export class Vault implements AgentVault, EphemeralRows {
     return this.#loginNameShared(id, read.info.name, read.info.policy.hosts[0] ?? "");
   }
 
-  /** Why a value can't be stored for `provider`: MiPi's own is checked as a value, a provider's as a reference. */
-  #secretValueRefusal(provider: string, value: string, login: boolean): string | undefined {
-    if (provider === MIPI_PROVIDER) return valueRefusal(value, { login });
-    if (!this.#providers.has(provider)) return `the provider "${provider}" isn't installed`;
-    // A new value or reference can't go to a source that is off (MIPI-116); metadata edits never reach this check.
-    if (!this.#enabledStores().has(provider)) {
-      return `${this.#providers.get(provider)?.label ?? provider} is turned off: turn it on in Settings → Vault, or choose Typed here`;
+  #canonicalProvider(id: string): string {
+    return this.#aliases.get(id) ?? id;
+  }
+
+  #provider(id: string): RegisteredVaultProvider | undefined {
+    return this.#providers.get(this.#canonicalProvider(id));
+  }
+
+  /** Why a value can't be stored for a source: a local value and an external reference have different rules. */
+  #secretValueRefusal(id: string, value: string, login: boolean): string | undefined {
+    if (id === MIPI_PROVIDER) return valueRefusal(value, { login });
+    const provider = this.#provider(id);
+    if (provider === undefined) return `the provider "${id}" isn't installed`;
+    if (!this.#enabledStores().has(provider.provider)) {
+      return `${provider.label} is turned off: turn it on in Settings → Vault, or choose Typed here`;
     }
     return value.length === 0 ? "a provider reference can't be empty" : undefined;
   }
 
-  /**
-   * Why `provider` can't back a secret with `policy` (MIPI-112): a login provider backs site logins only, and a site
-   * login with no stored username needs one. A provider that isn't installed passes: saving or replacing a value with it
-   * is refused by the value check, which names it, and using it is refused before this runs. So turning a provider off
-   * never locks its rows' metadata and policy edits, such as revoking a bot.
-   */
-  #providerFitRefusal(provider: string, policy: SecretPolicy): string | undefined {
-    if (provider !== MIPI_PROVIDER && !this.#providers.has(provider)) return undefined;
-    const kind = provider === MIPI_PROVIDER ? "secret" : this.#providers.get(provider)!.kind;
-    switch (kind) {
-      case "login":
-        return policy.login === undefined
-          ? `${this.#providers.get(provider)?.label ?? provider} holds site logins only`
-          : undefined;
-      case "secret":
-        return policy.login !== undefined && policy.login.username === undefined
-          ? "a site login needs a username unless its provider supplies one"
-          : undefined;
-      default: {
-        const _: never = kind;
-        return _;
+  #providerFitRefusal(id: string, policy: SecretPolicy): string | undefined {
+    const provider = this.#provider(id);
+    if (policy.login === undefined) {
+      if (provider !== undefined && provider.resolve === undefined) {
+        return `${provider.label} doesn't support secrets. Replace or delete this secret in Settings → Vault`;
       }
+    } else if (
+      policy.login.username === undefined &&
+      (id === MIPI_PROVIDER || (provider !== undefined && provider.resolveLogin === undefined))
+    ) {
+      return "a site login needs a username unless its provider supplies one";
     }
+    return undefined;
+  }
+
+  /** Canonical first. Keep the original key ID for decryption, since it is bound into the AAD. */
+  #storedStoreKey(provider: RegisteredVaultProvider): string | undefined {
+    for (const id of [provider.provider, ...(provider.aliases ?? [])]) {
+      const key = storeKeyId(id);
+      const row = this.#row(`provider:${key}`);
+      if (row?.tier === "provider" && row.provider === key) return key;
+    }
+    return undefined;
+  }
+
+  async #storeCredential(provider: RegisteredVaultProvider): Promise<string | undefined> {
+    if (provider.setup === undefined) return undefined;
+    const key = this.#storedStoreKey(provider);
+    return key === undefined ? undefined : this.providerKey(key);
   }
 
   installedProviders(): VaultProviderInfo[] {
+    const enabled = this.#enabledStores();
     return [
-      { id: MIPI_PROVIDER, label: "MiPi", kind: "secret" },
-      ...[...this.#providers.values()].map(({ provider, label, kind, setup }) => ({
-        id: provider,
-        label,
-        kind,
-        enabled: this.#enabledStores().has(provider),
-        ...(setup === undefined
-          ? {}
-          : {
-              setup: {
-                fields: setup.fields,
-                ...(setup.help === undefined ? {} : { help: setup.help }),
-                connected: this.#row(`provider:${storeKeyId(provider)}`)?.tier === "provider",
-                choices: setup.choices !== undefined,
-              },
-            }),
-      })),
+      { id: MIPI_PROVIDER, label: "MiPi", secrets: true, logins: false },
+      ...[...this.#providers.values()].map((provider) => {
+        const { label, setup } = provider;
+        return {
+          id: provider.provider,
+          label,
+          secrets: provider.resolve !== undefined,
+          logins: provider.resolveLogin !== undefined,
+          enabled: enabled.has(provider.provider),
+          ...(setup === undefined
+            ? {}
+            : {
+                setup: {
+                  fields: setup.fields,
+                  ...(setup.help === undefined ? {} : { help: setup.help }),
+                  connected: this.#storedStoreKey(provider) !== undefined,
+                  choices: setup.choices !== undefined,
+                },
+              }),
+        };
+      }),
     ];
   }
 
@@ -915,7 +940,7 @@ export class Vault implements AgentVault, EphemeralRows {
     const row = this.#row(id);
     if (row?.tier !== "bot") return undefined;
     const read = botInfo(row);
-    return read.kind === "ok" ? read.info : undefined;
+    return read.kind === "ok" ? this.#canonicalBotInfo(read.info) : undefined;
   }
 
   /** Edits metadata while locked, or replaces the value in place under the current data key. */
@@ -966,13 +991,16 @@ export class Vault implements AgentVault, EphemeralRows {
       | { provider: string; ciphertext: ArrayBuffer; iv: Uint8Array; version: number }
       | undefined;
     if (patch.value === undefined) {
-      if (patch.provider !== undefined && patch.provider !== row.provider) {
+      if (
+        patch.provider !== undefined &&
+        this.#canonicalProvider(patch.provider) !== this.#canonicalProvider(row.provider)
+      ) {
         return { ok: false, kind: "invalid", reason: "Changing provider requires a new value" };
       }
       const refusedFit = this.#providerFitRefusal(row.provider, finalPolicy);
       if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
     } else {
-      const provider = patch.provider ?? row.provider;
+      const provider = this.#canonicalProvider(patch.provider ?? row.provider);
       // The value first, so a provider that isn't installed is named as such (MIPI-112).
       const refusedValue = this.#secretValueRefusal(provider, patch.value, login);
       if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
@@ -1241,8 +1269,12 @@ export class Vault implements AgentVault, EphemeralRows {
       .toArray()
       .flatMap((row) => {
         const read = botInfo(row);
-        return read.kind === "ok" ? [read.info] : [];
+        return read.kind === "ok" ? [this.#canonicalBotInfo(read.info)] : [];
       });
+  }
+
+  #canonicalBotInfo(info: BotSecretInfo): BotSecretInfo {
+    return { ...info, provider: this.#canonicalProvider(info.provider) };
   }
 
   #row(id: string): ItemRow | undefined {
@@ -1610,22 +1642,21 @@ export class Vault implements AgentVault, EphemeralRows {
     if (policy.expiresAt !== undefined && this.#now() >= policy.expiresAt) {
       return refuse(`${info.name} has expired`);
     }
-    const provider =
-      info.provider === MIPI_PROVIDER ? undefined : this.#providers.get(info.provider);
+    const provider = info.provider === MIPI_PROVIDER ? undefined : this.#provider(info.provider);
     if (info.provider !== MIPI_PROVIDER && provider === undefined) {
       return refuse(`${info.name}'s provider "${info.provider}" isn't installed`);
     }
-    // Off in Settings: refused before anything is asked, approved or decrypted (MIPI-116).
-    if (provider !== undefined && !this.#enabledStores().has(provider.provider)) {
-      return refuse(
-        `${info.name} comes from ${provider.label}, which is turned off: the owner can turn it on in Settings → Vault`,
-      );
-    }
-    // A row saved before its provider changed kind, or written by hand: refused before anything is asked (MIPI-112).
+    // Reject unsupported uses before asking, decrypting or calling the provider.
     // A temporary login carries its username in its ciphertext, not its policy: nothing to fit.
     const misfit =
       temporary === undefined ? this.#providerFitRefusal(info.provider, policy) : undefined;
     if (misfit !== undefined) return refuse(`${info.name}: ${misfit}`);
+    // Off in Settings: refused before anything is asked, approved or decrypted (MIPI-116).
+    if (provider !== undefined && !this.#enabledStores().has(provider.provider)) {
+      return refuse(
+        `${info.name} comes from ${provider.label}, which is turned off. Turn it on or replace the item in Settings → Vault`,
+      );
+    }
     const methodRefused = methodRefusal(method, call.intent, policy);
     if (methodRefused !== undefined) return refuse(methodRefused);
     if (call.body !== undefined && READ_METHODS.includes(method as HttpMethod)) {
@@ -1739,7 +1770,7 @@ export class Vault implements AgentVault, EphemeralRows {
     let value = stored;
     if (provider !== undefined) {
       try {
-        const resolved = await this.#resolve(provider, stored);
+        const resolved = await this.#resolve(provider, stored, policy.login !== undefined);
         value = resolved.password;
         if (resolved.kind === "login") {
           // The item must be for this site, or a wrong reference sends its password elsewhere (MIPI-112 review).
@@ -1765,7 +1796,7 @@ export class Vault implements AgentVault, EphemeralRows {
           detail: { provider: provider.provider, secretId: info.id },
         });
         return refuse(
-          `${provider.label} couldn't resolve ${info.name}${reason === undefined ? "" : `: ${reason}`}`,
+          `${provider.label} couldn't resolve ${info.name}${reason === undefined ? "" : `: ${reason}`}. Check or replace the item in Settings → Vault`,
         );
       }
     }
@@ -1980,8 +2011,9 @@ export class Vault implements AgentVault, EphemeralRows {
 
   /** A provider's value for one call, within the request deadline: a provider that hangs refuses. */
   async #resolve(
-    provider: VaultProvider,
+    provider: RegisteredVaultProvider,
     reference: string,
+    login: boolean,
   ): Promise<
     | { readonly kind: "secret"; readonly password: string }
     | ({ readonly kind: "login" } & ProviderLogin)
@@ -1990,28 +2022,17 @@ export class Vault implements AgentVault, EphemeralRows {
     if (!this.#enabledStores().has(provider.provider)) {
       throw new VaultProviderError(`it's turned off: the owner can turn it on in Settings → Vault`);
     }
-    // A provider connected in the web Vault gets its stored credential (MIPI-112); undefined until it is connected.
-    const credential =
-      provider.setup === undefined
-        ? undefined
-        : await this.providerKey(storeKeyId(provider.provider));
+    const credential = await this.#storeCredential(provider);
     return this.#withDeadline(async (fetcher) => {
-      switch (provider.kind) {
-        case "secret":
-          return {
-            kind: "secret",
-            password: await provider.resolve(reference, fetcher, credential),
-          };
-        case "login":
-          return {
-            kind: "login",
-            ...(await provider.resolveLogin(reference, fetcher, credential)),
-          };
-        default: {
-          const _: never = provider;
-          throw new Error(`unknown provider kind in ${String(_)}`);
-        }
+      if (login && provider.resolveLogin !== undefined) {
+        return { kind: "login", ...(await provider.resolveLogin(reference, fetcher, credential)) };
       }
+      if (provider.resolve === undefined) {
+        throw new VaultProviderError(
+          "this source doesn't support secrets. Replace or delete this secret in Settings → Vault",
+        );
+      }
+      return { kind: "secret", password: await provider.resolve(reference, fetcher, credential) };
     });
   }
 
@@ -2047,12 +2068,12 @@ export class Vault implements AgentVault, EphemeralRows {
   ):
     | { readonly ok: true; readonly provider: VaultProvider; readonly setup: VaultProviderSetup }
     | { readonly ok: false; readonly kind: "missing" | "invalid"; readonly reason: string } {
-    const provider = this.#providers.get(id);
+    const provider = this.#provider(id);
     const setup = provider?.setup;
     if (provider === undefined || setup === undefined) {
       return { ok: false, kind: "missing", reason: "No such provider to connect" };
     }
-    if (!this.#enabledStores().has(id)) {
+    if (!this.#enabledStores().has(provider.provider)) {
       return {
         ok: false,
         kind: "invalid",
@@ -2074,8 +2095,31 @@ export class Vault implements AgentVault, EphemeralRows {
     return { ok: true, provider, setup };
   }
 
+  /** Carry forward explicit enables under aliases and clear the previous automatic enable for a source that now connects. */
+  #migrateEnabledStores(): void {
+    const migrated = new Set(parseIdList(readMeta(this.#sql).vault_stores_migrated ?? ""));
+    const enabled = new Set(this.#enabledStores());
+    let changed = false;
+    for (const provider of this.#providers.values()) {
+      const { provider: id, aliases = [], setup } = provider;
+      if (aliases.length === 0 || setup === undefined || migrated.has(id)) continue;
+      const aliasEnabled = aliases.some((alias) => enabled.has(alias));
+      for (const alias of aliases) enabled.delete(alias);
+      if (aliasEnabled) enabled.add(id);
+      else if (enabled.has(id) && this.#storedStoreKey(provider) === undefined) enabled.delete(id);
+      migrated.add(id);
+      changed = true;
+    }
+    if (changed) {
+      writeMeta(this.#sql, {
+        vault_stores_enabled: JSON.stringify([...enabled].sort()),
+        vault_stores_migrated: JSON.stringify([...migrated].sort()),
+      });
+    }
+  }
+
   /**
-   * Once per lane (MIPI-116): a provider without a setup, such as Bitwarden Secrets Manager, used to be on whenever it
+   * Once per lane (MIPI-116): a provider without a setup used to be on whenever it
    * was installed. Now every provider is off until the owner turns it on, so a lane whose bot secrets already use one
    * gets it turned on, and nothing that worked stops. Runs once, behind `vault_stores_seeded`, so turning it off later
    * sticks. A provider its rows use that isn't installed on that start waits in `vault_stores_seeded` for a later one. A provider with a setup was already off until turned on (MIPI-114), and is left as the owner set it.
@@ -2091,7 +2135,7 @@ export class Vault implements AgentVault, EphemeralRows {
         MIPI_PROVIDER,
       )
       .toArray()
-      .map(({ provider }) => provider)
+      .map(({ provider }) => this.#canonicalProvider(provider))
       // Only one without a connect step (an id that isn't installed has none we know of), and on a later start only
       // one still waiting, so a provider turned on once and then off by the owner stays off.
       .filter((id) => this.#providers.get(id)?.setup === undefined)
@@ -2118,14 +2162,14 @@ export class Vault implements AgentVault, EphemeralRows {
    * Connect. Works while locked.
    */
   setProviderEnabled(id: string, enabled: boolean): VaultResult<null> {
-    const provider = this.#providers.get(id);
+    const provider = this.#provider(id);
     if (provider === undefined) {
       return { ok: false, kind: "missing", reason: "No such provider to turn on" };
     }
     const next = new Set(this.#enabledStores());
-    if (enabled) next.add(id);
+    if (enabled) next.add(provider.provider);
     else {
-      next.delete(id);
+      next.delete(provider.provider);
       // Off means MiPi holds no login for it in memory either.
       provider.setup?.forget?.();
     }
@@ -2136,7 +2180,7 @@ export class Vault implements AgentVault, EphemeralRows {
       kind: enabled ? "vault.provider_enabled" : "vault.provider_disabled",
       outcome: "ok",
       summary: `${provider.label} was turned ${enabled ? "on" : "off"}`,
-      detail: { provider: id },
+      detail: { provider: provider.provider },
     });
     return { ok: true, data: null };
   }
@@ -2150,19 +2194,19 @@ export class Vault implements AgentVault, EphemeralRows {
   ): Promise<VaultResult<{ readonly choices: readonly VaultChoice[] }>> {
     if (this.#lock.state !== "open")
       return { ok: false, kind: "locked", reason: this.#lockReason() };
-    const provider = this.#providers.get(id);
+    const provider = this.#provider(id);
     const list = provider?.setup?.choices;
     if (provider === undefined || list === undefined) {
       return { ok: false, kind: "missing", reason: "This provider has nothing to pick from" };
     }
-    if (!this.#enabledStores().has(id)) {
+    if (!this.#enabledStores().has(provider.provider)) {
       return {
         ok: false,
         kind: "invalid",
         reason: `Turn ${provider.label} on in Settings → Vault first`,
       };
     }
-    const credential = await this.providerKey(storeKeyId(id));
+    const credential = await this.#storeCredential(provider);
     if (credential === undefined) {
       return { ok: false, kind: "invalid", reason: `Connect ${provider.label} in Vault first` };
     }
@@ -2240,19 +2284,21 @@ export class Vault implements AgentVault, EphemeralRows {
 
   /** Step two, the storage half: keeps a credential `connectProvider` checked, encrypted under the lane key. */
   async storeProviderCredential(id: string, credential: string): Promise<VaultResult<null>> {
-    const provider = this.#providers.get(id);
+    const provider = this.#provider(id);
     if (provider?.setup === undefined) {
       return { ok: false, kind: "missing", reason: "No such provider to connect" };
     }
-    const saved = await this.saveProviderKey(storeKeyId(id), credential);
+    const saved = await this.saveProviderKey(storeKeyId(provider.provider), credential);
     if (saved.ok) {
+      for (const alias of provider.aliases ?? []) this.removeProviderKey(storeKeyId(alias));
+      provider.setup.forget?.();
       this.#diag.emit({
         level: "info",
         source: "vault",
         kind: "vault.provider_connected",
         outcome: "ok",
         summary: `${provider.label} was connected`,
-        detail: { provider: id },
+        detail: { provider: provider.provider },
       });
     }
     return saved;
@@ -2274,24 +2320,24 @@ export class Vault implements AgentVault, EphemeralRows {
    * rows refuse until it is connected again. Works while locked. This doesn't revoke the credential at the provider.
    */
   disconnectProvider(id: string): VaultResult<null> {
-    const provider = this.#providers.get(id);
+    const provider = this.#provider(id);
     const setup = provider?.setup;
     if (provider === undefined || setup === undefined) {
       return { ok: false, kind: "missing", reason: "No such provider to connect" };
     }
     setup.forget?.();
-    const removed = this.removeProviderKey(storeKeyId(id));
-    if (removed.ok) {
-      this.#diag.emit({
-        level: "info",
-        source: "vault",
-        kind: "vault.provider_disconnected",
-        outcome: "ok",
-        summary: `${provider.label} was disconnected`,
-        detail: { provider: id },
-      });
+    for (const key of [provider.provider, ...(provider.aliases ?? [])]) {
+      this.removeProviderKey(storeKeyId(key));
     }
-    return removed;
+    this.#diag.emit({
+      level: "info",
+      source: "vault",
+      kind: "vault.provider_disconnected",
+      outcome: "ok",
+      summary: `${provider.label} was disconnected`,
+      detail: { provider: provider.provider },
+    });
+    return { ok: true, data: null };
   }
 
   /** Records the owner's no (or a timeout) to an asked call. */

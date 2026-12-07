@@ -2,15 +2,6 @@
  * Bitwarden's client-side crypto, in Web Crypto only, written from the protocol (Bitwarden's SDK is GPL-3.0 or its own
  * licence, so none of its code is used here).
  *
- * Secrets Manager (MIPI-77):
- *
- * - A machine account's access token is `0.<access token id>.<client secret>:<base64 16-byte seed>`.
- * - The seed derives a 64-byte key with HKDF-SHA-256 (salt `bitwarden-accesstoken`, info `sm-access-token`): bytes
- *   0–32 are the AES key, 32–64 the HMAC key. The seed is never sent.
- * - The login answer's `encrypted_payload`, and each secret's `value`, are EncStrings of type 2:
- *   `2.<iv>|<ciphertext>|<mac>`, AES-256-CBC (PKCS7) with HMAC-SHA-256 over `iv ‖ ciphertext`, checked first.
- * - The payload is `{ "encryptionKey": <base64 64-byte organization key> }`, split the same way.
- *
  * Password Manager (MIPI-112):
  *
  * - The owner connects the account in the web Vault. The browser derives the master key from the master password
@@ -25,21 +16,10 @@
  * - A login item's fields are type-2 EncStrings under its organization's key (or the user key for an item the account
  *   owns), or under the item's own key when it has one, itself a type-2 EncString under that key.
  *
- * No Pi imports and no core state: `client.ts` drives it. Errors say what was wrong, never with the bytes involved.
+ * No Pi imports and no core state: `login-client.ts` and `setup.ts` drive it. Errors say what was wrong, never with the bytes involved.
  */
 import { fromBase64, toBase64 } from "../../../lib/vault-key.ts";
 import { VaultProviderError } from "../../../agent/vault-connector.ts";
-
-/** A parsed access token. `seed` is the 16-byte key material; it never leaves this extension. */
-export interface AccessToken {
-  readonly id: string;
-  readonly secret: string;
-  readonly seed: Uint8Array<ArrayBuffer>;
-}
-
-export type ParsedToken =
-  | { readonly kind: "ok"; readonly token: AccessToken }
-  | { readonly kind: "bad"; readonly reason: string };
 
 /** A Web Crypto key, named through `crypto.subtle` so the type resolves under both the Worker's and Node's types. */
 export type WebCryptoKey = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
@@ -55,30 +35,9 @@ export const isUuid = (text: string): boolean => UUID.test(text);
 
 const te = new TextEncoder();
 
-/** Standard base64 with or without padding (Bitwarden accepts both for the seed). */
+/** Standard base64 with or without padding. */
 function base64(text: string): Uint8Array<ArrayBuffer> | undefined {
   return fromBase64(text + "=".repeat((4 - (text.length % 4)) % 4));
-}
-
-/** Reads an access token. The reason never repeats any part of it. */
-export function parseAccessToken(raw: string): ParsedToken {
-  const bad = (reason: string): ParsedToken => ({ kind: "bad", reason });
-  const text = raw.trim();
-  const colon = text.indexOf(":");
-  if (colon < 0) return bad("the access token has no key part");
-  const parts = text.slice(0, colon).split(".");
-  if (parts.length !== 3) return bad("the access token has the wrong number of parts");
-  const [version, id, secret] = parts as [string, string, string];
-  if (version !== "0") return bad("the access token is an unknown version");
-  if (!isUuid(id)) return bad("the access token's id isn't a UUID");
-  if (secret === "") return bad("the access token has no client secret");
-  const seed = base64(text.slice(colon + 1));
-  if (seed === undefined) return bad("the access token's key isn't base64");
-  if (seed.length !== 16) {
-    seed.fill(0);
-    return bad("the access token's key isn't 16 bytes");
-  }
-  return { kind: "ok", token: { id: id.toLowerCase(), secret, seed } };
 }
 
 /** Imports a 64-byte `enc ‖ mac` key and zeroes the bytes (views, not copies, so the one fill wipes them all). */
@@ -98,22 +57,6 @@ export async function importKeys(raw: Uint8Array<ArrayBuffer>): Promise<EncKeys>
   } finally {
     raw.fill(0);
   }
-}
-
-/** The access token's own key, from its seed. */
-export async function deriveAccessTokenKey(seed: Uint8Array<ArrayBuffer>): Promise<EncKeys> {
-  const material = await crypto.subtle.importKey("raw", seed, "HKDF", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: te.encode("bitwarden-accesstoken"),
-      info: te.encode("sm-access-token"),
-    },
-    material,
-    512,
-  );
-  return importKeys(new Uint8Array(bits));
 }
 
 /**
@@ -169,36 +112,6 @@ export async function decryptText(encString: string, keys: EncKeys): Promise<str
     bytes.fill(0);
   }
 }
-
-/** The organization's key, from the login answer's `encrypted_payload`. Only a 64-byte AES-CBC-HMAC key is taken. */
-export async function openEncryptedPayload(payload: string, keys: EncKeys): Promise<EncKeys> {
-  const bytes = await decryptEncString(payload, keys);
-  let encoded: unknown;
-  try {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    encoded =
-      typeof parsed === "object" && parsed !== null
-        ? (parsed as Record<string, unknown>).encryptionKey
-        : undefined;
-  } catch {
-    encoded = undefined;
-  } finally {
-    bytes.fill(0);
-  }
-  const raw = typeof encoded === "string" ? base64(encoded) : undefined;
-  if (raw === undefined) throw new VaultProviderError("Bitwarden's login answer has no key");
-  if (raw.length !== 64) {
-    raw.fill(0);
-    throw new VaultProviderError(
-      raw.length > 64
-        ? "Bitwarden used a newer key type (COSE) MiPi can't read yet"
-        : "Bitwarden's organization key has an unexpected length",
-    );
-  }
-  return importKeys(raw);
-}
-
-// ---- Password Manager (MIPI-112) ----
 
 /** A parsed login token. `userKey` is the 64-byte user key; it never leaves this extension. */
 export interface LoginToken {

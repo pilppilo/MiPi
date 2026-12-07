@@ -43,7 +43,7 @@ const names = {
 };
 const form = {
   ...names,
-  providers: [{ id: "mipi", label: "MiPi", kind: "secret" }],
+  providers: [{ id: "mipi", label: "MiPi", secrets: true, logins: false }],
   create: async () => {},
   update: async () => {},
   close: () => {},
@@ -209,30 +209,34 @@ describe("Logins and Secrets (MIPI-116)", () => {
 
   it("offers a provider only once it's turned on, and a login provider only for logins", () => {
     const providers = [
-      { id: "mipi", label: "MiPi", kind: "secret" },
-      { id: "bitwarden", label: "Bitwarden", kind: "secret", enabled: true },
+      { id: "mipi", label: "MiPi", secrets: true, logins: false },
+      { id: "secret-source", label: "Secrets", secrets: true, logins: false, enabled: true },
       {
-        id: "bitwarden-login",
-        label: "Bitwarden logins",
-        kind: "login",
+        id: "bitwarden",
+        label: "Bitwarden",
+        secrets: false,
+        logins: true,
         enabled: false,
         setup: { fields: [], connected: true, choices: true },
       },
     ] as const;
     expect(offeredProviders(providers, "secret").map(({ id }) => id)).toEqual([
       "mipi",
-      "bitwarden",
+      "secret-source",
     ]);
-    expect(offeredProviders(providers, "login").map(({ id }) => id)).toEqual(["mipi", "bitwarden"]);
+    expect(offeredProviders(providers, "login").map(({ id }) => id)).toEqual([
+      "mipi",
+      "secret-source",
+    ]);
     const on = providers.map((provider) =>
-      provider.id === "bitwarden-login" ? { ...provider, enabled: true } : provider,
+      provider.id === "bitwarden" ? { ...provider, enabled: true } : provider,
     );
     expect(offeredProviders(on, "login").map(({ id }) => id)).toEqual([
       "mipi",
+      "secret-source",
       "bitwarden",
-      "bitwarden-login",
     ]);
-    expect(offeredProviders(on, "secret").map(({ id }) => id)).toEqual(["mipi", "bitwarden"]);
+    expect(offeredProviders(on, "secret").map(({ id }) => id)).toEqual(["mipi", "secret-source"]);
     expect(valueEntry(on[2])).toBe("pick");
     expect(valueEntry({ ...on[2], setup: { ...on[2].setup, connected: false } })).toBe(
       "connect-first",
@@ -328,11 +332,18 @@ describe("Logins and Secrets (MIPI-116)", () => {
   });
 });
 
+it("requires a username for a login saved directly in MiPi", () => {
+  const html = renderToStaticMarkup(<VaultLoginForm {...form} locked={false} />);
+  const username = html.match(/<input[^>]*name="username"[^>]*>/)?.[0];
+  expect(username).toContain('required=""');
+});
+
 describe("connecting a vault provider (MIPI-112)", () => {
   const provider = (connected: boolean) => ({
-    id: "bitwarden-login",
-    label: "Bitwarden logins",
-    kind: "login" as const,
+    id: "bitwarden",
+    label: "Bitwarden",
+    secrets: false,
+    logins: true,
     enabled: true,
     setup: {
       connected,

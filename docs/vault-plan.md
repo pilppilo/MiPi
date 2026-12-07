@@ -1,5 +1,7 @@
 # MiPi Vault: plan and design
 
+**One Vault, optional external sources.** MiPi's Vault lives in Settings → Vault and works on its own. External password managers are optional plug-ins, off by default, with one toggle and one connection per provider. All credentials use the same core Vault policy, approval, scrubbing and `fetchWithSecret` path. The model and tools see the same interface for every source. Never add a second Vault, split one provider across multiple toggles, or duplicate credential delivery.
+
 > [!NOTE]
 > Linear is the source of truth for the vault: the parent issue COD-254 and its issues COD-255 to COD-261. This file is
 > the design they share, kept in the repo and updated in the same PR as each issue's code. Where the two disagree,
@@ -300,32 +302,25 @@ an upgrade doesn't break secrets that already use it.
 
 **The provider seam** (follows `providers.ts`; `src/agent/vault-connector.ts`)
 
-- Core defines `VaultProviderRegistration`: a provider id, a label, and `create(readEnv)`, which reads the lane's
-  bindings and returns the running `VaultProvider` (`resolve(reference, fetcher)`, the value for one request) or
-  `undefined` when the store isn't configured, so it is off. It names no provider (MIPI-77).
+- Core defines `VaultProviderRegistration` with a canonical ID, a label, optional aliases, and `create(readEnv)`.
+  The provider implements single-value resolution, full login resolution, or both. Site logins prefer the full login
+  resolver and check the returned sites. Header secrets require the single-value resolver.
 - A provider may throw `VaultProviderError` with a reason in its own words, never a token or a value; the refusal and
   the `vault.provider_failed` diagnostic carry it. Any other error is reported without its text.
-- A provider registers through `vaultProviders` on `MipiExtension`. One registered twice, or named `mipi`, refuses to
-  compose.
-- A bot row's `provider` is `mipi` (built in) or a registered id; its ciphertext then holds only the provider's
-  reference, encrypted like a value.
+- Providers register through `vaultProviders` on `MipiExtension`. IDs and aliases must be unique and cannot use `mipi`.
+- An external bot row's ciphertext holds its reference. The Vault recognizes stored aliases and decrypts with the
+  stored provider ID. It uses the canonical ID for new values and checks for connection credentials under the
+  canonical ID before checking aliases.
 - A row whose provider isn't installed or fails refuses with that reason (never the provider's error text). Values are
   never stored, only held in memory for one call.
 
-**Bitwarden, as `src/extensions/optional/bitwarden/`** (COD-260)
+**Bitwarden (MIPI-124)**
 
-- Bitwarden Secrets Manager with a machine-account access token limited to one Bitwarden project. The token is one more
-  lane secret (`BITWARDEN_ACCESS_TOKEN`); the extension is off when it's missing.
-- The free Secrets Manager plan covers 2 users, 3 projects and 3 machine accounts, enough for MiPi.
-- **Spike (done, 4 Dec 2026):** the HTTP API with Web Crypto works, so there is no Rust SDK (its licence is GPL-3.0 or
-  Bitwarden's own; MiPi's code is written from the protocol). The access token's seed derives a 64-byte key with one
-  HKDF-SHA-256 (salt `bitwarden-accesstoken`, info `sm-access-token`); the login answer and each secret's value are
-  AES-256-CBC with HMAC-SHA-256 (EncString type 2). A free organization's key is 64 bytes; a newer COSE key refuses
-  with a clear reason.
-- The login is cached in memory until a minute before it expires; values are read fresh each call. Optional
-  `BITWARDEN_IDENTITY_URL` / `BITWARDEN_API_URL` cover the EU cloud and self-hosted servers.
-- Personal items are not synced with Bitwarden's password manager: its vault API exists only through `bw serve`, a
-  local server that can't run in a Worker.
+- One optional source connects a dedicated Bitwarden Password Manager account in Settings → Vault. The Vault stores
+  the connection credential encrypted and resolves login items through Bitwarden's HTTP API and Web Crypto.
+- Optional `BITWARDEN_IDENTITY_URL` and `BITWARDEN_API_URL` cover the EU cloud and self-hosted servers.
+- The one-time enabled-source migration carries forward the previous login source and clears an obsolete automatic
+  enable when there is no connection. Existing encrypted references and credentials keep their original AAD.
 
 **Sandboxes (COD-191 / COD-261), once MiPi moves to Workers Paid**
 
@@ -347,7 +342,7 @@ build on them. Each PR carries a changeset and its docs, and updates this file.
 | 3 · COD-257  | Vault extension                     | `vault_list`, `secret_get`, `secret_request`, approval cards that name the secret, offered in `main` and `default`                                                                                                                             | 1             | Done    |
 | 4 · COD-258  | Personal items                      | `src/lib/vault-crypto.ts`, encrypted names and hints, unlock, recovery key, idle lock, CSP on `index.html`                                                                                                                                     | 2             | Done    |
 | 5 · COD-259  | Assistant asks for a missing secret | A masked input card with the policy pre-filled: Save & continue, Save locked, Deny                                                                                                                                                             | 2, 3          | Done    |
-| 6 · COD-260  | Bitwarden spike, then extension     | HTTP API with Web Crypto (MIPI-77); `optional/bitwarden/`                                                                                                                                                                                      | 1             | Done    |
+| 6 · COD-260  | Bitwarden spike, then extension     | HTTP API with Web Crypto; `optional/bitwarden/`                                                                                                                                                                                                | 1             | Done    |
 | 7 · COD-261  | Sandbox egress (COD-191)            | Outbound Worker handler using the same policy; only pre-approved grants or clean `auto` reads pass                                                                                                                                             | 1, containers | Planned |
 | 8 · MIPI-106 | Site logins                         | A generic form login: MiPi signs in with a username and password, keeps the session in memory, signs in again when signed out                                                                                                                  | 1, 2, 3       | Done    |
 | 9 · MIPI-116 | Logins and Secrets                  | Settings → Vault with two lists, write-only values, no kind switching, `first-use` default with `approvedHosts`, hostless secrets, optional sources off by default                                                                             | 1, 2, 8       | Done    |

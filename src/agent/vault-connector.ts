@@ -56,14 +56,8 @@ export interface LoginSite {
 /**
  * A running store for bot secrets' values. It only resolves a value: the policy, the ask and the audit stay in MiPi,
  * so removing a provider changes nothing about security. Values are never cached in storage.
- *
- * - A `secret` provider resolves one string: a header secret's value, or a site login's password.
- * - A `login` provider resolves a whole site login, username and password (MIPI-112). It backs site logins only, and
- *   a site login it backs needs no stored username: the one it resolves is used, fresh, on each sign-in.
  */
-export type VaultProvider = SecretVaultProvider | LoginVaultProvider;
-
-interface VaultProviderBase {
+export interface VaultProvider {
   /** The id a row names in `provider`; never `mipi`. */
   readonly provider: string;
   /** How a refusal names it. */
@@ -73,6 +67,10 @@ interface VaultProviderBase {
    * MiPi's vault, encrypted under the lane key like a model provider's key, and handed to each resolve.
    */
   readonly setup?: VaultProviderSetup;
+  /** A header secret's value or a password for a site login that stores its own username. */
+  resolve?(reference: string, fetcher: FetchLike, credential?: string): Promise<string>;
+  /** A site login's username, password and approved sites, resolved together. */
+  resolveLogin?(reference: string, fetcher: FetchLike, credential?: string): Promise<ProviderLogin>;
 }
 
 /**
@@ -100,24 +98,6 @@ export interface VaultProviderSetup {
   choices?(fetcher: FetchLike, credential: string): Promise<readonly VaultChoice[]>;
 }
 
-export interface SecretVaultProvider extends VaultProviderBase {
-  readonly kind: "secret";
-  /**
-   * The value for one request, from the reference the row holds, and the stored credential when the provider has a
-   * `setup` (undefined until it is connected). Throws with a short reason.
-   */
-  resolve(reference: string, fetcher: FetchLike, credential?: string): Promise<string>;
-}
-
-export interface LoginVaultProvider extends VaultProviderBase {
-  readonly kind: "login";
-  /**
-   * The username, password and websites for one sign-in, as `resolve` reads a value. Throws with a short reason. The
-   * vault refuses the sign-in unless the site login's host is among the websites.
-   */
-  resolveLogin(reference: string, fetcher: FetchLike, credential?: string): Promise<ProviderLogin>;
-}
-
 /**
  * Another store for bot secrets' values, as an extension registers it (`MipiExtension.vaultProviders`). The id and
  * label are checked when the agent composes, whatever the bindings say; `create` reads the lane's bindings (a Worker
@@ -127,11 +107,14 @@ export interface LoginVaultProvider extends VaultProviderBase {
 export interface VaultProviderRegistration {
   readonly provider: string;
   readonly label: string;
+  /** Previous IDs still found in stored items or connection credentials. */
+  readonly aliases?: readonly string[];
   create(readEnv: ReadEnv): VaultProvider | undefined;
 }
 
 /** The running vault providers, by id. */
-export type VaultProviders = ReadonlyMap<string, VaultProvider>;
+export type RegisteredVaultProvider = VaultProvider & Pick<VaultProviderRegistration, "aliases">;
+export type VaultProviders = ReadonlyMap<string, RegisteredVaultProvider>;
 
 /**
  * The registered vault providers that are configured. One registered twice, one named `mipi`, an invalid id, or a
@@ -144,26 +127,24 @@ export function createVaultProviders(
   }[],
   readEnv: ReadEnv = () => undefined,
 ): VaultProviders {
-  const providers = new Map<string, VaultProvider>();
+  const providers = new Map<string, RegisteredVaultProvider>();
   const owners = new Map<string, string>();
   for (const { owner, registration } of registrations) {
-    if (registration.provider === MIPI_PROVIDER) {
-      throw new Error(
-        `"${owner}" registers a vault provider named "${MIPI_PROVIDER}", which is built in`,
-      );
+    for (const id of [registration.provider, ...(registration.aliases ?? [])]) {
+      if (id === MIPI_PROVIDER) {
+        throw new Error(
+          `"${owner}" registers a vault provider named "${MIPI_PROVIDER}", which is built in`,
+        );
+      }
+      if (!/^[a-z][a-z0-9-]{0,31}$/.test(id)) {
+        throw new Error(`"${owner}" registers a vault provider with an invalid id "${id}"`);
+      }
+      const other = owners.get(id);
+      if (other !== undefined) {
+        throw new Error(`Vault provider "${id}" is registered by both "${other}" and "${owner}"`);
+      }
+      owners.set(id, owner);
     }
-    if (!/^[a-z][a-z0-9-]{0,31}$/.test(registration.provider)) {
-      throw new Error(
-        `"${owner}" registers a vault provider with an invalid id "${registration.provider}"`,
-      );
-    }
-    const other = owners.get(registration.provider);
-    if (other !== undefined) {
-      throw new Error(
-        `Vault provider "${registration.provider}" is registered by both "${other}" and "${owner}"`,
-      );
-    }
-    owners.set(registration.provider, owner);
   }
   for (const { owner, registration } of registrations) {
     const provider = registration.create(readEnv);
@@ -173,7 +154,13 @@ export function createVaultProviders(
         `"${owner}" registers vault provider "${registration.provider}" but creates "${provider.provider}"`,
       );
     }
-    providers.set(provider.provider, provider);
+    if (provider.resolve === undefined && provider.resolveLogin === undefined) {
+      throw new Error(`Vault provider "${provider.provider}" has no resolver`);
+    }
+    providers.set(provider.provider, {
+      ...provider,
+      ...(registration.aliases === undefined ? {} : { aliases: registration.aliases }),
+    });
   }
   return providers;
 }

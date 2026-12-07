@@ -12,7 +12,7 @@ Where MiPi runs, how it deploys, and how to back up, restore and roll back. The 
 
 Each lane has its own Durable Object storage. Every deploy backs up the target's agent first (a 30-day workflow artifact); if the backup can't be taken (a wrong token, a failing Worker), the deploy stops. Only a lane with no agent yet (404) deploys without one.
 
-Secrets: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository secrets; `OPENCODE_API_KEY`, `MIPI_SPIKE_TOKEN` and `ADMIN_TOKEN` (24+ random characters) per lane in the GitHub Environments `staging` and `production` (a repository secret of the same name is the fallback), and `MIPI_VAULT_KEY` per lane for the vault ([below](#the-vault-key)); optionally `BITWARDEN_ACCESS_TOKEN` per lane ([Bitwarden](#bitwarden-optional)). To rotate a lane's `ADMIN_TOKEN`, set the new one and put the old one in `ADMIN_TOKEN_PREVIOUS` for one deploy, then delete it.
+Secrets: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository secrets; `OPENCODE_API_KEY`, `MIPI_SPIKE_TOKEN` and `ADMIN_TOKEN` (24+ random characters) per lane in the GitHub Environments `staging` and `production` (a repository secret of the same name is the fallback), and `MIPI_VAULT_KEY` per lane for the vault ([below](#the-vault-key)). To rotate a lane's `ADMIN_TOKEN`, set the new one and put the old one in `ADMIN_TOKEN_PREVIOUS` for one deploy, then delete it.
 
 - **The vault key.** Each lane has its own `MIPI_VAULT_KEY`; see [The vault key](#the-vault-key).
 
@@ -56,36 +56,6 @@ row counts per tier. It never holds a key, a value or a secret's name.
 
 ## Bitwarden (optional)
 
-A secret can live in Bitwarden Secrets Manager instead of MiPi's own vault (MIPI-77, [using it](vault.md#keep-a-secret-in-bitwarden)).
-It is an optional extension: MiPi's own vault never depends on it. MiPi stores only the secret's UUID; policy, approvals
-and audit stay in MiPi. It is **off** until it has a token and you turn it on in **Settings → Vault → Optional sources**
-(MIPI-116). A lane that already had secrets in Bitwarden before MIPI-116 turns it on once by itself, so they keep
-working. Without a token, or switched off, nothing else changes.
-
-**Set it up** (once per lane; use a separate machine account per lane):
-
-1. In Bitwarden, open **Secrets Manager** → **Projects** → **New project** (one per lane, such as `mipi-staging`).
-2. **Machine accounts** → **New machine account**. On its **Projects** tab, give it **Can read** on that project.
-3. On its **Access tokens** tab, choose **Create access token** and copy it (Bitwarden shows it once).
-4. GitHub → the MiPi repo → **Settings** → **Environments** → **staging** → **Add environment secret**, name
-   `BITWARDEN_ACCESS_TOKEN`, paste the token. The same in **production** with that lane's own token.
-5. EU cloud or self-hosted only: add Environment **variables** `BITWARDEN_IDENTITY_URL` and `BITWARDEN_API_URL`
-   (EU: `https://identity.bitwarden.eu` and `https://api.bitwarden.eu`; self-hosted: `https://<host>/identity` and
-   `https://<host>/api`). Unset, MiPi uses Bitwarden's US cloud.
-
-**How it fails:**
-
-- The deploy always writes `BITWARDEN_ACCESS_TOKEN`, an unset one as `off`, so deleting the Environment secret turns the
-  provider off on the next deploy. The URL variables ride as `--var` only when set.
-- A malformed token or an unusable URL (not https, an IP address, a local host, a query) never stops the agent: every
-  Bitwarden secret refuses with that reason, and the vault logs `vault.provider_failed` in Diagnostics.
-- While the provider has no token or is switched off, rows that name it refuse with a clear reason; they work again once
-  the token is back and the switch is on.
-- MiPi keeps the login (a one-hour bearer token and the organization key) in memory only, and reads each secret fresh
-  on every call. A revoked token refuses on the next login.
-
-### Bitwarden Password Manager logins (optional)
-
 A site login can also take its username and password from a Bitwarden **Password Manager** login item (MIPI-112,
 [using it](vault.md#keep-a-login-in-bitwarden-password-manager)). MiPi stores only the item's UUID and reads the
 item fresh at each sign-in. It is optional and **off** until you turn it on in **Settings → Vault** (MIPI-114). You
@@ -107,8 +77,8 @@ Password Manager has no machine accounts: a personal API key reads the **whole**
    **Website** field (MiPi signs in only to a site the item names), and **Master password re-prompt** off.
 5. As the MiPi account: **Settings** → **Security** → **Keys** → **View API key**. Keep the `client_id` and
    `client_secret` at hand.
-6. In MiPi's web app: **Settings** → **Vault** → **Optional sources** → turn on **Bitwarden logins**.
-7. On the same page, the **Bitwarden logins** card → **Connect**. Enter the MiPi account's email, master
+6. In MiPi's web app: **Settings** → **Vault** → **Optional sources** → turn on **Bitwarden**.
+7. On the same page, the **Bitwarden** card → **Connect**. Enter the MiPi account's email, master
    password, `client_id` and `client_secret`, then **Connect**.
 
 Your browser turns the master password into the account's master key itself (PBKDF2, or Argon2id in a few seconds), so
@@ -116,8 +86,9 @@ the password never leaves the tab. MiPi checks the key and API key against Bitwa
 credential encrypted under the lane's vault key, like a provider API key. A wrong password or API key is refused on the
 spot and nothing is stored.
 
-The EU cloud or a self-hosted server uses the same `BITWARDEN_IDENTITY_URL` and `BITWARDEN_API_URL` variables as
-Secrets Manager.
+For the EU cloud or a self-hosted server, set the lane's Environment variables `BITWARDEN_IDENTITY_URL` and
+`BITWARDEN_API_URL`. For the EU cloud, use `https://identity.bitwarden.eu` and `https://api.bitwarden.eu`.
+For a self-hosted server, use its `/identity` and `/api` base URLs. Without overrides, MiPi uses the US cloud.
 
 **How it fails:**
 

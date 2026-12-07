@@ -468,11 +468,12 @@ describe("the owner Vault API", () => {
     const list = await metadata<VaultList>(await request(ITEMS), 200);
     expect(list.status).toEqual({ state: "open" });
     expect(list.providers).toEqual([
-      { id: "mipi", label: "MiPi", kind: "secret" },
+      { id: "mipi", label: "MiPi", secrets: true, logins: false },
       {
-        id: "bitwarden-login",
-        label: "Bitwarden logins",
-        kind: "login",
+        id: "bitwarden",
+        label: "Bitwarden",
+        secrets: false,
+        logins: true,
         enabled: false,
         setup: expect.objectContaining({ connected: false, choices: true }),
       },
@@ -724,7 +725,7 @@ describe("the owner Vault API", () => {
     for (const invalid of [
       { ...MOVE_LOGIN, category: "token" },
       { ...MOVE_LOGIN, policy: { ...MOVE_LOGIN.policy, bots: [] } },
-      { ...MOVE_LOGIN, provider: "bitwarden-login" },
+      { ...MOVE_LOGIN, provider: "bitwarden" },
     ]) {
       expect(await metadata(await post(route, invalid), 400)).toMatchObject({
         error: "A move requires a login for MiPi.",
@@ -779,7 +780,7 @@ describe("the owner Vault API", () => {
 
   it("validates the store Connect route and passes only a provider's own safe reason", async () => {
     const request = api("vault-http-store-setup");
-    const setup = "/api/vault/stores/bitwarden-login/setup";
+    const setup = "/api/vault/stores/bitwarden/setup";
     const fields = {
       email: "owner@example.com",
       clientId: "user.6f1c2a8e-0b4d-4c55-9a3e-2f7b1d9c8e01",
@@ -808,10 +809,10 @@ describe("the owner Vault API", () => {
     const off = await post({ step: "begin", fields });
     expect(off.status).toBe(400);
     expect(await off.json()).toEqual({
-      error: "Turn Bitwarden logins on in Settings → Vault first",
+      error: "Turn Bitwarden on in Settings → Vault first",
     });
-    const enabled = "/api/vault/stores/bitwarden-login/enabled";
-    const choices = "/api/vault/stores/bitwarden-login/choices";
+    const enabled = "/api/vault/stores/bitwarden/enabled";
+    const choices = "/api/vault/stores/bitwarden/choices";
     expect((await request(choices)).status).toBe(400);
     expect((await request(choices, { method: "POST", body: "{}" })).status).toBe(405);
     expect((await request(enabled, { method: "POST", body: "{}" })).status).toBe(405);
@@ -833,12 +834,12 @@ describe("the owner Vault API", () => {
       (await request(enabled, { method: "PUT", body: JSON.stringify({ enabled: true }) })).status,
     ).toBe(204);
     const listed = await metadata<VaultList>(await request(ITEMS), 200);
-    const listedLogin = listed.providers.find(({ id }) => id === "bitwarden-login");
+    const listedLogin = listed.providers.find(({ id }) => id === "bitwarden");
     expect(listedLogin?.enabled).toBe(true);
     expect(listedLogin?.setup).toMatchObject({ connected: false });
     // On but not connected: nothing to list yet.
     expect(await (await request(choices)).json()).toEqual({
-      error: "Connect Bitwarden logins in Vault first",
+      error: "Connect Bitwarden in Vault first",
     });
     // The provider refuses before any request to Bitwarden, and the reason quotes no field.
     const begun = await post({ step: "begin", fields: { ...fields, email: "not-an-email" } });
