@@ -1266,14 +1266,24 @@ describe("Bitwarden in the vault", () => {
         reason:
           "Legacy API key: Bitwarden doesn't support secrets. Replace or delete this secret in Settings → Vault",
       });
+      expect(await vault.updateBotSecret(saved.id, { name: "Old API key" })).toMatchObject({
+        ok: true,
+        data: { item: { name: "Old API key", provider: BITWARDEN_PROVIDER } },
+      });
+      const policy = vault.botSecret(saved.id)!.policy;
+      expect(vault.updatePolicy(saved.id, { ...policy, methods: ["HEAD"] })).toEqual({ ok: true });
       expect(vault.setProviderEnabled(BITWARDEN_PROVIDER, true)).toMatchObject({ ok: true });
       const reopened = await open();
       expect(reopened.installedProviders()[1]).toMatchObject({
         enabled: true,
         setup: { connected: false },
       });
-      expect(await reopened.fetchWithSecret(get(saved.id), caller())).toMatchObject({
+      expect(
+        await reopened.fetchWithSecret({ ...get(saved.id), method: "HEAD" }, caller()),
+      ).toEqual({
         kind: "refused",
+        reason:
+          "Old API key: Bitwarden doesn't support secrets. Replace or delete this secret in Settings → Vault",
       });
       expect(sent).toBe(0);
     });

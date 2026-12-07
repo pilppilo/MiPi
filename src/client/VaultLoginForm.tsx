@@ -119,7 +119,14 @@ export function VaultLoginForm({
   const providerInfo = providers.find(({ id }) => id === provider);
   const builtIn = provider === "mipi";
   // A login provider gives the username with the password (MIPI-112): the username here is then only a label.
-  const usernameOptional = providerInfo?.logins === true;
+  // An existing login from an uninstalled source can keep an empty account label during edits.
+  const usernameOptional =
+    providerInfo?.logins === true ||
+    (!replacing &&
+      !builtIn &&
+      providerInfo === undefined &&
+      login !== undefined &&
+      login.username === undefined);
   const entry = valueEntry(providerInfo);
   const picker = entry === "pick" ? providerInfo : undefined;
   const [choices, setChoices] = useState<
@@ -342,7 +349,9 @@ export function VaultLoginForm({
             <>
               Account label{" "}
               <span className="vault-muted">
-                (optional: {providerInfo?.label} gives the username)
+                {providerInfo === undefined
+                  ? "(optional)"
+                  : `(optional: ${providerInfo.label} gives the username)`}
               </span>
             </>
           ) : (

@@ -129,6 +129,20 @@ describe("Logins and Secrets (MIPI-116)", () => {
     expect(secretCategory(secret, { header: "X-Api-Key", template: "{}" })).toBe("token");
   });
 
+  it("allows metadata edits without a username for a login from an uninstalled source", () => {
+    const { username: _username, ...siteLogin } = login.policy.login!;
+    const item = {
+      ...login,
+      provider: "removed-source",
+      policy: { ...login.policy, login: siteLogin },
+    };
+    const html = renderToStaticMarkup(<VaultLoginForm {...form} item={item} locked={false} />);
+    const username = html.match(/<input[^>]*name="username"[^>]*>/)?.[0];
+    expect(username).toContain('value=""');
+    expect(username).not.toContain('required=""');
+    expect(html).toContain("Account label");
+  });
+
   it("edits a login or a secret without ever offering the other kind", () => {
     const editLogin = renderToStaticMarkup(
       <VaultLoginForm {...form} item={login} locked={false} />,

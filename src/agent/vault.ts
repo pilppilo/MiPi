@@ -997,8 +997,11 @@ export class Vault implements AgentVault, EphemeralRows {
       ) {
         return { ok: false, kind: "invalid", reason: "Changing provider requires a new value" };
       }
-      const refusedFit = this.#providerFitRefusal(row.provider, finalPolicy);
-      if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
+      // Header secrets from a retired source stay editable; sending still checks the provider's capabilities.
+      if (login) {
+        const refusedFit = this.#providerFitRefusal(row.provider, finalPolicy);
+        if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
+      }
     } else {
       const provider = this.#canonicalProvider(patch.provider ?? row.provider);
       // The value first, so a provider that isn't installed is named as such (MIPI-112).
@@ -1070,8 +1073,10 @@ export class Vault implements AgentVault, EphemeralRows {
     if (row?.tier !== "bot") return { ok: false, reason: "no such bot secret" };
     const kindChange = loginKindChange(row, checked.policy);
     if (kindChange !== undefined) return { ok: false, reason: kindChange };
-    const refusedFit = this.#providerFitRefusal(row.provider, checked.policy);
-    if (refusedFit !== undefined) return { ok: false, reason: refusedFit };
+    if (checked.policy.login !== undefined) {
+      const refusedFit = this.#providerFitRefusal(row.provider, checked.policy);
+      if (refusedFit !== undefined) return { ok: false, reason: refusedFit };
+    }
     const before = botInfo(row);
     if (before.kind === "ok" && before.info.policy.hosts[0] !== checked.policy.hosts[0]) {
       const clash = this.#loginNameClash(id, row.name ?? "", checked.policy);
