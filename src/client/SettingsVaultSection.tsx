@@ -15,6 +15,7 @@ import type {
 } from "../protocol.ts";
 import { storeSetupApi, vaultApi } from "./vault-api.ts";
 import { LaneKey, makeLaneKey, type BotNames, VaultItemCard } from "./VaultItems.tsx";
+import { PersonalMoveBox } from "./PersonalMoveBox.tsx";
 import { VaultLoginForm } from "./VaultLoginForm.tsx";
 import { VaultSecretForm } from "./VaultSecretForm.tsx";
 import { VaultProviderConnect } from "./VaultProviderConnect.tsx";
@@ -185,6 +186,13 @@ export function SettingsVaultSection({
             <LaneKey value={laneKey} close={() => setLaneKey(undefined)} />
           )}
 
+          <PersonalMoveBox
+            status={vault.status}
+            existing={vault.items}
+            conversations={conversations}
+            disabled={disabled}
+            onMoved={storeItem}
+          />
           <section className="vault-list" aria-labelledby="vault-logins-heading">
             <header className="vault-toolbar">
               <h4 id="vault-logins-heading">Logins</h4>

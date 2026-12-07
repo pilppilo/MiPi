@@ -1,9 +1,8 @@
-import { fromBase64, toBase64, VAULT_KEY_BYTES } from "./vault-key.ts";
+import { fromBase64, VAULT_KEY_BYTES } from "./vault-key.ts";
 import {
   PERSONAL_PBKDF2_ITERATIONS,
   PERSONAL_KDF_MAX_ITERATIONS,
-  type PersonalItemWrite,
-  type PersonalKeys,
+  type PersonalItem,
   type PersonalKdf,
   type WrappedPassphraseKey,
   type WrappedPersonalKey,
@@ -13,7 +12,6 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-type RandomBytes = (length: number) => Uint8Array<ArrayBuffer>;
 type KeyKind = "passphrase" | "recovery";
 
 export interface PersonalPayload {
@@ -70,24 +68,8 @@ async function derivePassphraseKey(subtle: SubtleCrypto, passphrase: string, par
     source,
     AES,
     false,
-    ["wrapKey", "unwrapKey"],
+    ["unwrapKey"],
   );
-}
-
-function encodeRecovery(bytes: Uint8Array): string {
-  let bits = 0;
-  let value = 0;
-  let text = "";
-  for (const byte of bytes) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      text += BASE32[(value >>> bits) & 31];
-    }
-  }
-  if (bits !== 0) text += BASE32[(value << (5 - bits)) & 31];
-  return text.match(/.{1,4}/g)?.join("-") ?? "";
 }
 
 function decodeRecovery(recovery: string): Uint8Array<ArrayBuffer> {
@@ -112,27 +94,10 @@ async function importRecovery(
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<CryptoKey> {
   try {
-    return await subtle.importKey("raw", bytes, AES, false, ["wrapKey", "unwrapKey"]);
+    return await subtle.importKey("raw", bytes, AES, false, ["unwrapKey"]);
   } finally {
     bytes.fill(0);
   }
-}
-
-async function wrap(
-  subtle: SubtleCrypto,
-  random: RandomBytes,
-  key: CryptoKey,
-  kek: CryptoKey,
-  kind: KeyKind,
-  keyVersion: number,
-): Promise<WrappedPersonalKey> {
-  const iv = random(12);
-  const wrapped = await subtle.wrapKey("raw", key, kek, {
-    name: "AES-GCM",
-    iv,
-    additionalData: keyAad(kind, keyVersion),
-  });
-  return { wrapped: toBase64(new Uint8Array(wrapped)), iv: toBase64(iv), keyVersion };
 }
 
 function unwrap(subtle: SubtleCrypto, key: WrappedPersonalKey, kek: CryptoKey, kind: KeyKind) {
@@ -142,46 +107,9 @@ function unwrap(subtle: SubtleCrypto, key: WrappedPersonalKey, kek: CryptoKey, k
     kek,
     { name: "AES-GCM", iv: decode(key.iv, 12), additionalData: keyAad(kind, key.keyVersion) },
     AES,
-    true,
-    ["encrypt", "decrypt"],
+    false,
+    ["decrypt"],
   );
-}
-
-export async function wrapPersonalPassphrase(
-  subtle: SubtleCrypto,
-  random: RandomBytes,
-  key: CryptoKey,
-  keyVersion: number,
-  passphrase: string,
-): Promise<WrappedPassphraseKey> {
-  const params = {
-    kdf: "pbkdf2",
-    salt: toBase64(random(16)),
-    iterations: PERSONAL_PBKDF2_ITERATIONS,
-  } as const;
-  const kek = await derivePassphraseKey(subtle, passphrase, params);
-  return { ...(await wrap(subtle, random, key, kek, "passphrase", keyVersion)), params };
-}
-
-export async function setupPersonalVault(
-  subtle: SubtleCrypto,
-  random: RandomBytes,
-  passphrase: string,
-): Promise<{ key: CryptoKey; keys: PersonalKeys; recoveryKey: string }> {
-  // The browser needs to rewrap this key when the owner changes the passphrase.
-  const rawKey = random(VAULT_KEY_BYTES);
-  let key: CryptoKey;
-  try {
-    key = await subtle.importKey("raw", rawKey, AES, true, ["encrypt", "decrypt"]);
-  } finally {
-    rawKey.fill(0);
-  }
-  const bytes = random(VAULT_KEY_BYTES);
-  const recoveryKey = encodeRecovery(bytes);
-  const recoveryKek = await importRecovery(subtle, bytes);
-  const passphraseKey = await wrapPersonalPassphrase(subtle, random, key, 1, passphrase);
-  const recovery = await wrap(subtle, random, key, recoveryKek, "recovery", 1);
-  return { key, keys: { passphrase: passphraseKey, recovery }, recoveryKey };
 }
 
 export async function unlockPersonalPassphrase(
@@ -210,34 +138,11 @@ export async function unlockPersonalRecovery(
   );
 }
 
-export async function encryptPersonalItem(
-  subtle: SubtleCrypto,
-  random: RandomBytes,
-  key: CryptoKey,
-  id: string,
-  category: PersonalItemWrite["category"],
-  keyVersion: number,
-  value: PersonalPayload,
-): Promise<PersonalItemWrite> {
-  const iv = random(12);
-  const plaintext = encoder.encode(JSON.stringify(value));
-  try {
-    const data = await subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: itemAad(id, keyVersion) },
-      key,
-      plaintext,
-    );
-    return { category, keyVersion, iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(data)) };
-  } finally {
-    plaintext.fill(0);
-  }
-}
-
 export async function decryptPersonalItem(
   subtle: SubtleCrypto,
   key: CryptoKey,
   id: string,
-  data: PersonalItemWrite,
+  data: Pick<PersonalItem, "category" | "ciphertext" | "iv" | "keyVersion">,
 ): Promise<PersonalPayload> {
   const plaintext = new Uint8Array(
     await subtle.decrypt(

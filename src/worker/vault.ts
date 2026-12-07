@@ -15,13 +15,6 @@ import {
   type SecretAuditQuery,
   type VaultLoginSubmission,
 } from "../protocol.ts";
-import {
-  PERSONAL_BODY_LIMIT,
-  newPersonalItem,
-  newPersonalKeys,
-  personalItemWrite,
-  personalKeyPatch,
-} from "../lib/vault-personal.ts";
 import type { VaultResult } from "../lib/vault.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { isSameOriginBrowserRequest } from "./auth.ts";
@@ -43,7 +36,7 @@ const STORE_CHOICES_PATH = /^\/api\/vault\/stores\/([^/]+)\/choices$/;
 const SETUP_FIELD_NAME = /^[a-zA-Z][a-zA-Z0-9]{0,31}$/;
 const PERSONAL = ROOT + "/personal";
 const PERSONAL_ITEMS = PERSONAL + "/items";
-const PERSONAL_ITEM_PATH = /^\/api\/vault\/personal\/items\/([^/]+)$/;
+const PERSONAL_ITEM_PATH = /^\/api\/vault\/personal\/items\/([^/]+)(\/move)?$/;
 const BODY_LIMIT = 32 * 1024;
 const JSON_METHODS = new Set(["POST", "PUT", "PATCH"]);
 const FAILURE_STATUS = { invalid: 400, missing: 404, locked: 409, unavailable: 503 } as const;
@@ -194,33 +187,28 @@ async function handlePersonal(
 ): Promise<Response> {
   if (path === PERSONAL + "/status")
     return method === "GET" ? result(await agent().vaultPersonalStatus()) : methodNotAllowed("GET");
-  if (path === PERSONAL + "/setup") {
-    if (method !== "POST") return methodNotAllowed("POST");
-    return newPersonalKeys(input)
-      ? result(await agent().vaultSetupPersonal(input), 201)
-      : error("Invalid encrypted personal keys", 400);
-  }
-  if (path === PERSONAL + "/keys") {
-    if (method !== "PUT") return methodNotAllowed("PUT");
-    return personalKeyPatch(input)
-      ? result(await agent().vaultUpdatePersonalKeys(input))
-      : error("Invalid encrypted personal keys", 400);
-  }
-  if (path === PERSONAL_ITEMS) {
-    if (method === "GET") return result(await agent().vaultListPersonal());
-    if (method !== "POST") return methodNotAllowed("GET, POST");
-    return newPersonalItem(input)
-      ? result(await agent().vaultCreatePersonal(input), 201)
-      : error("Invalid encrypted personal item", 400);
-  }
-  const id = PERSONAL_ITEM_PATH.exec(path)?.[1];
+  if (path === PERSONAL + "/keys")
+    return method === "DELETE"
+      ? result(await agent().vaultWipePersonalKeys(), 204)
+      : methodNotAllowed("DELETE");
+  if (path === PERSONAL_ITEMS)
+    return method === "GET" ? result(await agent().vaultListPersonal()) : methodNotAllowed("GET");
+
+  const match = PERSONAL_ITEM_PATH.exec(path);
+  const id = match?.[1];
   if (id === undefined) return error("Not found", 404);
   if (!SECRET_ID.test(id)) return error("Invalid item ID", 400);
-  if (method === "DELETE") return result(await agent().vaultDeletePersonal(id), 204);
-  if (method !== "PATCH") return methodNotAllowed("PATCH, DELETE");
-  return personalItemWrite(input)
-    ? result(await agent().vaultUpdatePersonal(id, input))
-    : error("Invalid encrypted personal item", 400);
+  if (match?.[2] !== undefined) {
+    if (method !== "POST") return methodNotAllowed("POST");
+    const patch = secretPatch(input);
+    if (patch === undefined || !newSecret(patch)) {
+      return error("Category, name, policy and value are required", 400);
+    }
+    return result(await agent().vaultMovePersonalLogin(id, patch), 201);
+  }
+  return method === "DELETE"
+    ? result(await agent().vaultDeletePersonal(id), 204)
+    : methodNotAllowed("DELETE");
 }
 
 export async function handleVault(
@@ -242,7 +230,7 @@ export async function handleVault(
     if (hasBody) {
       const type = request.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
       if (type !== "application/json") return error("Expected application/json", 415);
-      const bytes = await readBounded(request, personal ? PERSONAL_BODY_LIMIT : BODY_LIMIT);
+      const bytes = await readBounded(request, BODY_LIMIT);
       if (bytes === undefined) return error("Vault request is too large", 413);
       try {
         input = JSON.parse(

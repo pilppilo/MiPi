@@ -3036,31 +3036,6 @@ ul.diagnostics {
 }
 
 /* Vault (COD-256) */
-.conversation-view--vault {
-  grid-template-rows: auto minmax(0, 1fr) auto;
-}
-
-.vault-title {
-  margin: 0;
-  font-size: 1.25rem;
-}
-
-.vault-scroll {
-  min-block-size: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 0.75rem calc(1rem + var(--safe-right)) calc(1.25rem + var(--safe-bottom))
-    calc(1rem + var(--safe-left));
-}
-
-.vault-content {
-  display: grid;
-  gap: 1rem;
-  max-inline-size: 48rem;
-  margin-inline: auto;
-  overflow-wrap: anywhere;
-}
-
 .vault-toolbar,
 .vault-item-heading,
 .vault-audit-heading {

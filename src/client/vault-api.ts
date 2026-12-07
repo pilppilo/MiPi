@@ -3,11 +3,7 @@ import type {
   PassphraseKdf,
   VaultChoice,
   NewBotSecret,
-  NewPersonalItem,
   PersonalItem,
-  PersonalItemWrite,
-  PersonalKeyPatch,
-  PersonalKeys,
   PersonalStatus,
   ProviderDiscoverRequest,
   ProviderDiscoverResult,
@@ -45,16 +41,14 @@ async function request<T>(
     method = "GET",
     body,
     signal,
+    missingOk = false,
   }: {
     method?: string;
+    missingOk?: boolean;
     body?:
       | VaultApprovalSubmission
       | VaultLoginSubmission
       | BotSecretPatch
-      | NewPersonalItem
-      | PersonalItemWrite
-      | PersonalKeyPatch
-      | PersonalKeys
       | ProviderKeyBody
       | ProviderDiscoverRequest
       | StoreSetupBody
@@ -76,6 +70,7 @@ async function request<T>(
           body: JSON.stringify(body),
         }),
   });
+  if (response.status === 404 && missingOk) return undefined as T;
   if (!response.ok) {
     const failure: unknown = await response.json().catch(() => null);
     throw new Error(
@@ -96,17 +91,13 @@ const personalPath = (id: string) => `${PERSONAL_ITEMS}/${encodeURIComponent(id)
 
 export const personalVaultApi = {
   status: (signal?: AbortSignal) => request<PersonalStatus>(PERSONAL + "/status", { signal }),
-  setup: (body: PersonalKeys, signal: AbortSignal) =>
-    request<PersonalStatus>(PERSONAL + "/setup", { method: "POST", body, signal }),
-  changeKeys: (body: PersonalKeyPatch, signal: AbortSignal) =>
-    request<PersonalStatus>(PERSONAL + "/keys", { method: "PUT", body, signal }),
   list: (signal: AbortSignal) => request<{ items: PersonalItem[] }>(PERSONAL_ITEMS, { signal }),
-  create: (body: NewPersonalItem, signal: AbortSignal) =>
-    request<{ item: PersonalItem }>(PERSONAL_ITEMS, { method: "POST", body, signal }),
-  update: (id: string, body: PersonalItemWrite, signal: AbortSignal) =>
-    request<{ item: PersonalItem }>(personalPath(id), { method: "PATCH", body, signal }),
+  move: (id: string, body: NewBotSecret, signal: AbortSignal) =>
+    request<VaultItem>(personalPath(id) + "/move", { method: "POST", body, signal }),
+  wipeKeys: (signal: AbortSignal) =>
+    request<void>(PERSONAL + "/keys", { method: "DELETE", signal }),
   remove: (id: string, signal: AbortSignal) =>
-    request<void>(personalPath(id), { method: "DELETE", signal }),
+    request<void>(personalPath(id), { method: "DELETE", signal, missingOk: true }),
 };
 
 export const vaultApi = {

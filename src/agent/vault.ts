@@ -27,11 +27,10 @@ import {
   type PersonalCounts,
   type PersonalStatus,
   type PersonalKeys,
-  type PersonalKeyPatch,
   type PersonalItem,
-  type NewPersonalItem,
-  type PersonalItemWrite,
   MAX_SECRET_AUDIT_ROWS,
+  MAX_HINT,
+  MAX_NAME,
   MIN_SECRET_LENGTH,
   TEMPORARY_LOGIN_TTL_MS,
   type AuditDecision,
@@ -114,7 +113,7 @@ import {
   signedOut,
   signIn,
 } from "./vault-login.ts";
-import { fromBase64, parseVaultKey, toBase64, vaultKeyFingerprint } from "../lib/vault-key.ts";
+import { parseVaultKey, toBase64, vaultKeyFingerprint } from "../lib/vault-key.ts";
 import { isPersonalCategory, newPersonalKeys } from "../lib/vault-personal.ts";
 import { MIPI_VERSION } from "../version.ts";
 
@@ -139,12 +138,6 @@ const PERSONAL_RECOVERY = "personal:recovery";
 
 const missingPersonal = () =>
   ({ ok: false, kind: "missing", reason: "No such personal item" }) as const;
-
-function storedBytes(value: string): Uint8Array {
-  const bytes = fromBase64(value);
-  if (bytes === undefined) throw new Error("Invalid base64 vault data");
-  return bytes;
-}
 
 /** The previous hash of the first audit row. */
 export const AUDIT_GENESIS = "0".repeat(64);
@@ -212,9 +205,6 @@ export interface PersonalRow {
   readonly iv: Uint8Array;
   readonly keyVersion: number;
 }
-
-export const MAX_NAME = 80;
-const MAX_HINT = 120;
 
 type ItemRow = {
   id: string;
@@ -737,6 +727,7 @@ export class Vault implements AgentVault, EphemeralRows {
   /** Saves a new bot secret, checked: its category, name, policy, provider and value. Returns its id. */
   async saveBotSecret(
     input: NewBotSecret,
+    personalId?: string,
   ): Promise<
     | { readonly ok: true; readonly id: string }
     | { readonly ok: false; readonly kind: "invalid" | "locked"; readonly reason: string }
@@ -763,16 +754,21 @@ export class Vault implements AgentVault, EphemeralRows {
     if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
     const clash = this.#loginNameClash(undefined, input.name, checked.policy);
     if (clash !== undefined) return { ok: false, kind: "invalid", reason: clash };
-    const id = newSecretId();
+    if (
+      personalId !== undefined &&
+      (input.category !== "site-login" ||
+        provider !== MIPI_PROVIDER ||
+        checked.policy.login?.username === undefined ||
+        checked.policy.bots.length === 0)
+    ) {
+      return { ok: false, kind: "invalid", reason: "A move requires a login for MiPi." };
+    }
+    const id = personalId ?? newSecretId();
     const encrypted = await this.#encryptValue(id, "bot", provider, input.value);
     if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
     const { ciphertext, iv, version } = encrypted;
     const now = this.#now();
-    this.#sql.exec(
-      `INSERT INTO ${VAULT_ITEMS_TABLE}
-         (id, tier, category, name, hint, policy, provider, ciphertext, iv, key_version, created_at, updated_at)
-       VALUES (?, 'bot', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
+    const fields = [
       input.category,
       input.name.trim(),
       input.hint?.trim() || null,
@@ -782,6 +778,26 @@ export class Vault implements AgentVault, EphemeralRows {
       iv,
       version,
       now,
+    ] as const;
+    if (personalId !== undefined) {
+      const changed = this.#sql.exec(
+        `UPDATE ${VAULT_ITEMS_TABLE}
+         SET tier = 'bot', category = ?, name = ?, hint = ?, policy = ?, provider = ?,
+             ciphertext = ?, iv = ?, key_version = ?, updated_at = ?
+         WHERE id = ? AND tier = 'personal' AND category = 'login'`,
+        ...fields,
+        id,
+      ).rowsWritten;
+      return changed === 0
+        ? { ok: false, kind: "invalid", reason: "The personal login is no longer available." }
+        : { ok: true, id };
+    }
+    this.#sql.exec(
+      `INSERT INTO ${VAULT_ITEMS_TABLE}
+         (id, tier, category, name, hint, policy, provider, ciphertext, iv, key_version, created_at, updated_at)
+       VALUES (?, 'bot', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      ...fields,
       now,
     );
     return { ok: true, id };
@@ -1128,65 +1144,6 @@ export class Vault implements AgentVault, EphemeralRows {
     return keys === undefined ? { configured: false, counts } : { configured: true, counts, keys };
   }
 
-  setupPersonalKeys(keys: PersonalKeys): VaultResult<PersonalStatus> {
-    if (this.#personalKeys() !== undefined) {
-      return { ok: false, kind: "locked", reason: "The personal vault is already configured" };
-    }
-    const { passphrase, recovery } = keys;
-    const now = this.#now();
-    this.#sql.exec(
-      `INSERT INTO ${VAULT_KEYS_TABLE} (id, wrapped, iv, params, key_version, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?), (?, ?, ?, NULL, ?, ?, ?)`,
-      PERSONAL_PASSPHRASE,
-      storedBytes(passphrase.wrapped),
-      storedBytes(passphrase.iv),
-      JSON.stringify(passphrase.params),
-      passphrase.keyVersion,
-      now,
-      now,
-      PERSONAL_RECOVERY,
-      storedBytes(recovery.wrapped),
-      storedBytes(recovery.iv),
-      recovery.keyVersion,
-      now,
-      now,
-    );
-    return { ok: true, data: this.personalStatus() };
-  }
-
-  updatePersonalKeys(patch: PersonalKeyPatch): VaultResult<PersonalStatus> {
-    const keys = this.#personalKeys();
-    if (keys === undefined)
-      return { ok: false, kind: "missing", reason: "The personal vault is not configured" };
-    const { passphrase, recovery } = patch;
-    if (
-      passphrase.keyVersion !== keys.passphrase.keyVersion ||
-      (recovery !== undefined && recovery.keyVersion !== keys.recovery.keyVersion)
-    ) {
-      return { ok: false, kind: "invalid", reason: "Personal vault key versions must match" };
-    }
-    this.#sql.exec(
-      `UPDATE ${VAULT_KEYS_TABLE}
-       SET wrapped = CASE WHEN id = ? THEN ? ELSE ? END,
-           iv = CASE WHEN id = ? THEN ? ELSE ? END,
-           params = CASE WHEN id = ? THEN ? ELSE NULL END, updated_at = ?
-       WHERE id = ? OR (id = ? AND ?)`,
-      PERSONAL_PASSPHRASE,
-      storedBytes(passphrase.wrapped),
-      storedBytes((recovery ?? keys.recovery).wrapped),
-      PERSONAL_PASSPHRASE,
-      storedBytes(passphrase.iv),
-      storedBytes((recovery ?? keys.recovery).iv),
-      PERSONAL_PASSPHRASE,
-      JSON.stringify(passphrase.params),
-      this.#now(),
-      PERSONAL_PASSPHRASE,
-      PERSONAL_RECOVERY,
-      recovery === undefined ? 0 : 1,
-    );
-    return { ok: true, data: this.personalStatus() };
-  }
-
   listPersonalItems(): PersonalItem[] {
     return this.#sql
       .exec<ItemRow>(
@@ -1196,51 +1153,29 @@ export class Vault implements AgentVault, EphemeralRows {
       .map(personalItem);
   }
 
-  createPersonalItem(row: NewPersonalItem): VaultResult<{ item: PersonalItem }> {
-    if (row.keyVersion !== this.#personalKeys()?.passphrase.keyVersion)
-      return { ok: false, kind: "locked", reason: "The personal vault key is unavailable" };
-    const now = this.#now();
-    const stored = this.#sql
-      .exec<ItemRow>(
-        `INSERT INTO ${VAULT_ITEMS_TABLE}
-         (id, tier, category, name, hint, policy, provider, ciphertext, iv, key_version, created_at, updated_at)
-       VALUES (?, 'personal', ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO NOTHING RETURNING *`,
-        row.id,
-        row.category,
-        MIPI_PROVIDER,
-        storedBytes(row.ciphertext),
-        storedBytes(row.iv),
-        row.keyVersion,
-        now,
-        now,
-      )
+  wipePersonalKeys(): VaultResult<null> {
+    const row = this.#sql
+      .exec("SELECT 1 FROM " + VAULT_ITEMS_TABLE + " WHERE tier = 'personal' LIMIT 1")
       .toArray()[0];
-    return stored === undefined
-      ? { ok: false, kind: "locked", reason: "That item ID is already in use" }
-      : { ok: true, data: { item: personalItem(stored) } };
+    if (row !== undefined)
+      return { ok: false, kind: "locked", reason: "Old personal items still remain." };
+    this.#sql.exec(
+      "DELETE FROM " + VAULT_KEYS_TABLE + " WHERE id IN (?, ?)",
+      PERSONAL_PASSPHRASE,
+      PERSONAL_RECOVERY,
+    );
+    return { ok: true, data: null };
   }
 
-  updatePersonalItem(id: string, row: PersonalItemWrite): VaultResult<{ item: PersonalItem }> {
-    if (row.keyVersion !== this.#personalKeys()?.passphrase.keyVersion)
-      return { ok: false, kind: "locked", reason: "The personal vault key is unavailable" };
-    const stored = this.#sql
-      .exec<ItemRow>(
-        `UPDATE ${VAULT_ITEMS_TABLE}
-       SET category = ?, name = NULL, hint = NULL, policy = NULL, provider = ?, ciphertext = ?,
-           iv = ?, key_version = ?, updated_at = ? WHERE id = ? AND tier = 'personal' RETURNING *`,
-        row.category,
-        MIPI_PROVIDER,
-        storedBytes(row.ciphertext),
-        storedBytes(row.iv),
-        row.keyVersion,
-        this.#now(),
-        id,
-      )
-      .toArray()[0];
-    return stored === undefined
-      ? missingPersonal()
-      : { ok: true, data: { item: personalItem(stored) } };
+  /** Re-encrypts a personal login into the bot tier in one SQLite update. The same id makes a retry safe. */
+  async movePersonalLogin(id: string, input: NewBotSecret): Promise<VaultResult<VaultItem>> {
+    const row = this.#row(id);
+    if (row?.tier === "personal" && row.category === "login") {
+      const saved = await this.saveBotSecret(input, id);
+      if (!saved.ok) return saved;
+    }
+    const item = this.botSecret(id);
+    return item?.policy.login === undefined ? missingPersonal() : { ok: true, data: { item } };
   }
 
   removePersonalItem(id: string): VaultResult<null> {
