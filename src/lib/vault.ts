@@ -327,11 +327,10 @@ export interface VaultChoice {
 export interface VaultProviderInfo {
   readonly id: string;
   readonly label: string;
-  /**
-   * What it resolves: `secret`, one string (MiPi's own, Bitwarden Secrets Manager); `login`, a site login's username and
-   * password together (MIPI-112), so it backs site logins only and their username is optional.
-   */
-  readonly kind: "secret" | "login";
+  /** Supplies a single value for a header secret or a login password. */
+  readonly secrets: boolean;
+  /** Supplies a site's username, password and matching sites together. */
+  readonly logins: boolean;
   /**
    * Turned on by the owner in Settings → Vault (MIPI-114, MIPI-116). Absent for MiPi's own, which is always on. Off, a
    * provider isn't offered and its rows refuse.

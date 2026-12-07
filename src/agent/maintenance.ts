@@ -31,6 +31,8 @@ export type MetaKey =
   | "restoring"
   /** The vault providers the owner turned on in Settings (MIPI-114): a JSON array of provider ids. */
   | "vault_stores_enabled"
+  /** The canonical IDs whose enabled-source aliases have been migrated (MIPI-124), as a JSON array. */
+  | "vault_stores_migrated"
   /**
    * "1" once the lane's providers in use were turned on (MIPI-116), so it runs once; until then, a JSON array of the
    * ids still waiting for a start where they are installed.

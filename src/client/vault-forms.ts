@@ -58,8 +58,8 @@ export function offeredProviders(
   form: "login" | "secret",
 ): readonly VaultProviderInfo[] {
   return providers.filter(
-    ({ id, kind, enabled }) =>
-      (id === "mipi" || enabled === true) && (form === "login" || kind === "secret"),
+    ({ id, secrets, logins, enabled }) =>
+      id === "mipi" || (enabled === true && (secrets || (form === "login" && logins))),
   );
 }
 

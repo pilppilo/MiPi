@@ -11,19 +11,21 @@ import {
   createVaultProviders,
   type SecretCall,
   type SecretCaller,
+  storeKeyId,
+  VAULT_ITEMS_TABLE,
   Vault,
   VAULT_TABLES,
   type VaultProvider,
   VaultProviderError,
 } from "../src/agent/vault.ts";
 import type { ProviderLogin } from "../src/agent/vault-connector.ts";
+import { readMeta, writeMeta } from "../src/agent/maintenance.ts";
 import { loginSiteMatches } from "../src/agent/vault-policy.ts";
 import { fromBase64, toBase64 } from "../src/lib/vault-key.ts";
 import {
-  BITWARDEN_LOGIN_PROVIDER,
   BITWARDEN_PROVIDER,
   bitwardenExtension,
-  createBitwardenLoginProvider,
+  createBitwardenProvider,
 } from "../src/extensions/optional/bitwarden/index.ts";
 import { BitwardenLoginClient } from "../src/extensions/optional/bitwarden/login-client.ts";
 import {
@@ -516,7 +518,7 @@ describe("the Bitwarden Password Manager client", () => {
   });
 });
 
-describe("connecting Bitwarden logins", () => {
+describe("connecting Bitwarden", () => {
   const IDENTITY = "https://identity.bitwarden.com";
   const fields = (extra: Record<string, string> = {}) => ({
     email: ` ${EMAIL.toUpperCase()} `,
@@ -619,31 +621,33 @@ describe("connecting Bitwarden logins", () => {
   });
 });
 
-describe("the Bitwarden logins provider's settings", () => {
+describe("the Bitwarden provider's settings", () => {
   const readEnv = (values: Record<string, string>) => (name: string) => values[name];
 
   it("is always installed, with a Connect form whose password stays in the browser", () => {
-    const provider = createBitwardenLoginProvider(readEnv({}));
-    expect(provider).toMatchObject({ kind: "login", provider: BITWARDEN_LOGIN_PROVIDER });
+    const provider = createBitwardenProvider(readEnv({}));
+    expect(provider).toMatchObject({
+      provider: BITWARDEN_PROVIDER,
+      resolveLogin: expect.any(Function),
+    });
+    expect(provider.resolve).toBeUndefined();
     expect(provider.setup?.fields.filter((field) => field.local).map(({ name }) => name)).toEqual([
       "password",
     ]);
   });
 
   it("refuses until connected, a stored connection it can't read, and every call when a URL is unusable", async () => {
-    const provider = createBitwardenLoginProvider(readEnv({}));
-    await expect(provider.resolveLogin(OWN_ITEM, fakeBitwarden().fetcher)).rejects.toThrow(
-      /isn't connected yet: in Settings → Vault, connect Bitwarden logins/,
+    const provider = createBitwardenProvider(readEnv({}));
+    await expect(provider.resolveLogin!(OWN_ITEM, fakeBitwarden().fetcher)).rejects.toThrow(
+      /isn't connected yet: in Settings → Vault, connect Bitwarden/,
     );
     await expect(
-      provider.resolveLogin(OWN_ITEM, fakeBitwarden().fetcher, "pm1:nope"),
+      provider.resolveLogin!(OWN_ITEM, fakeBitwarden().fetcher, "pm1:nope"),
     ).rejects.toThrow(
       /the stored connection is unusable \(the login token has the wrong number of parts\)/,
     );
-    const url = createBitwardenLoginProvider(
-      readEnv({ BITWARDEN_API_URL: "http://api.bitwarden.eu" }),
-    );
-    await expect(url.resolveLogin(OWN_ITEM, fakeBitwarden().fetcher, token())).rejects.toThrow(
+    const url = createBitwardenProvider(readEnv({ BITWARDEN_API_URL: "http://api.bitwarden.eu" }));
+    await expect(url.resolveLogin!(OWN_ITEM, fakeBitwarden().fetcher, token())).rejects.toThrow(
       /BITWARDEN_API_URL is unusable/,
     );
     await expect(url.setup!.begin({ email: EMAIL }, fakeBitwarden().fetcher)).rejects.toThrow(
@@ -651,15 +655,10 @@ describe("the Bitwarden logins provider's settings", () => {
     );
   });
 
-  it("composes MiPi with the logins provider alone, and both with an access token", () => {
-    expect([...composeMipi({ readEnv: readEnv({}) }).vaultProviders.keys()]).toEqual([
-      BITWARDEN_LOGIN_PROVIDER,
-    ]);
-    const composition = composeMipi({ readEnv: readEnv({ BITWARDEN_ACCESS_TOKEN: "garbage" }) });
-    expect([...composition.vaultProviders.keys()]).toEqual([
-      BITWARDEN_PROVIDER,
-      BITWARDEN_LOGIN_PROVIDER,
-    ]);
+  it("composes MiPi with a single Bitwarden registration and a legacy alias", () => {
+    const { vaultProviders } = composeMipi({ readEnv: readEnv({}) });
+    expect([...vaultProviders.keys()]).toEqual([BITWARDEN_PROVIDER]);
+    expect(vaultProviders.get(BITWARDEN_PROVIDER)?.aliases).toEqual(["bitwarden-login"]);
   });
 });
 
@@ -741,7 +740,6 @@ describe("a site login from a login provider", () => {
     const site = forum(account);
     const resolved: string[] = [];
     const store: VaultProvider = {
-      kind: "login",
       provider: "logins",
       label: "Logins",
       resolveLogin: async (reference) => {
@@ -763,15 +761,15 @@ describe("a site login from a login provider", () => {
     return { vault, site, resolved };
   }
 
-  it("signs in with the resolved username and password, scrubs only the password, and lists the provider's kind", async () => {
+  it("signs in with the resolved username and password, scrubs only the password, and lists the provider's capabilities", async () => {
     await withSql("login-provider-seam", async (sql) => {
       const { vault, site, resolved } = await withLoginProvider(sql, () => ({
         username: "alice",
         password: "alice-secret-pw",
       }));
       expect(vault.installedProviders()).toEqual([
-        { id: "mipi", label: "MiPi", kind: "secret" },
-        { id: "logins", label: "Logins", kind: "login", enabled: true },
+        { id: "mipi", label: "MiPi", secrets: true, logins: false },
+        { id: "logins", label: "Logins", secrets: false, logins: true, enabled: true },
       ]);
       const saved = await vault.saveBotSecret({
         category: "site-login",
@@ -816,6 +814,75 @@ describe("a site login from a login provider", () => {
       account = { username: "alice2", password: "rotated-secret-pw" };
       await vault.fetchWithSecret(get(saved.id), caller());
       expect(site.posted).toHaveLength(3);
+    });
+  });
+
+  it("dispatches by the item policy when a source supports both resolutions", async () => {
+    await withSql("vault-dual-resolver", async (sql) => {
+      const resolved: string[] = [];
+      const site = forum(() => ({ username: "alice", password: "alice-password" }));
+      const store: VaultProvider = {
+        provider: "both",
+        label: "Both",
+        resolve: async (reference) => {
+          resolved.push(`secret:${reference}`);
+          return "header-secret-value";
+        },
+        resolveLogin: async (reference) => {
+          resolved.push(`login:${reference}`);
+          return {
+            username: "alice",
+            password: "alice-password",
+            sites: [{ host: HOST, subdomains: false }],
+          };
+        },
+      };
+      const vault = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "both",
+            registration: { provider: "both", label: "Both", create: () => store },
+          },
+        ]),
+        fetch: (request) =>
+          new URL(request.url).pathname === "/api"
+            ? Promise.resolve(new Response(request.headers.get("Authorization")))
+            : site.fetch(request),
+      });
+      await vault.open({ current: KEY, previous: undefined });
+      enableProviders(vault);
+      const login = await vault.saveBotSecret({
+        category: "site-login",
+        name: "Website",
+        policy: { ...POLICY, login: { ...LOGIN, username: "display label" } },
+        value: "login-ref",
+        provider: "both",
+      });
+      const header = await vault.saveBotSecret({
+        category: "token",
+        name: "API key",
+        policy: {
+          botAccess: "auto",
+          bots: [BOT],
+          hosts: [HOST],
+          methods: ["GET"],
+          inject: { header: "Authorization", template: "Bearer {}" },
+        },
+        value: "header-ref",
+        provider: "both",
+      });
+      if (!login.ok) throw new Error(login.reason);
+      if (!header.ok) throw new Error(header.reason);
+      expect(await vault.fetchWithSecret(get(login.id), caller())).toMatchObject({
+        kind: "response",
+      });
+      expect(
+        await vault.fetchWithSecret({ ...get(header.id), url: `https://${HOST}/api` }, caller()),
+      ).toMatchObject({
+        kind: "response",
+        body: `Bearer [REDACTED:${header.id}]`,
+      });
+      expect(resolved).toEqual(["login:login-ref", "secret:header-ref"]);
     });
   });
 
@@ -893,7 +960,11 @@ describe("a site login from a login provider", () => {
           value: "item-ref",
           provider: "logins",
         }),
-      ).toEqual({ ok: false, kind: "invalid", reason: "Logins holds site logins only" });
+      ).toEqual({
+        ok: false,
+        kind: "invalid",
+        reason: "Logins doesn't support secrets. Replace or delete this secret in Settings → Vault",
+      });
       expect(
         await vault.saveBotSecret({
           category: "site-login",
@@ -979,7 +1050,6 @@ describe("a login provider's item must be for the site", () => {
     await withSql("login-provider-wrong-site", async (sql) => {
       const site = forum(() => ({ username: "alice", password: "alice-secret-pw" }));
       const store: VaultProvider = {
-        kind: "login",
         provider: "logins",
         label: "Logins",
         resolveLogin: async () => ({
@@ -1018,9 +1088,9 @@ describe("a login provider's item must be for the site", () => {
   });
 });
 
-describe("Bitwarden logins in the vault", () => {
+describe("Bitwarden in the vault", () => {
   /** A vault with the Bitwarden providers (no env), a forum and a fake Bitwarden behind its fetch. */
-  async function bitwardenVault(sql: SqlStorage, account: () => Account) {
+  async function bitwardenVault(sql: SqlStorage, account: () => Account, enable = true) {
     const bw = fakeBitwarden({ orgItem: account });
     const site = forum(account);
     const providers = createVaultProviders(
@@ -1038,8 +1108,7 @@ describe("Bitwarden logins in the vault", () => {
           : bw.fetcher(request.url, request),
     });
     await vault.open({ current: KEY, previous: undefined });
-    enableProviders(vault);
-    expect(vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, true)).toMatchObject({ ok: true });
+    if (enable) enableProviders(vault);
     return { vault, bw, site };
   }
 
@@ -1047,34 +1116,197 @@ describe("Bitwarden logins in the vault", () => {
 
   /** What the web Vault does: begin, derive the key from the password in the browser, finish. */
   async function connect(vault: Vault, password = PASSWORD) {
-    const begun = await vault.beginProviderSetup(BITWARDEN_LOGIN_PROVIDER, FIELDS);
+    const begun = await vault.beginProviderSetup(BITWARDEN_PROVIDER, FIELDS);
     if (!begun.ok) throw new Error(begun.reason);
     const { kdf } = begun.data;
     if (kdf.kind !== "pbkdf2-sha256") throw new Error(`unexpected ${kdf.kind}`);
     const salt = new TextDecoder().decode(fromBase64(kdf.salt)!);
     return vault.finishProviderSetup(
-      BITWARDEN_LOGIN_PROVIDER,
+      BITWARDEN_PROVIDER,
       FIELDS,
       await masterKeyFor(password, salt, kdf.iterations),
     );
   }
+
+  it("keeps old login rows and credentials readable, and canonicalizes replacements and reconnects", async () => {
+    await withSql("bitwarden-legacy-login", async (sql) => {
+      writeMeta(sql, { vault_stores_migrated: undefined });
+      const alias = "bitwarden-login";
+      const old = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "legacy",
+            registration: {
+              provider: alias,
+              label: "Legacy",
+              create: (readEnv) => ({ ...createBitwardenProvider(readEnv), provider: alias }),
+            },
+          },
+        ]),
+      });
+      await old.open({ current: KEY, previous: undefined });
+      old.setProviderEnabled(alias, true);
+      const saved = await old.saveBotSecret({
+        category: "site-login",
+        name: "Forum",
+        policy: POLICY,
+        provider: alias,
+        value: ORG_ITEM,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      const aliasKey = storeKeyId(alias);
+      const canonicalKey = storeKeyId(BITWARDEN_PROVIDER);
+      expect(await old.saveProviderKey(aliasKey, token())).toMatchObject({ ok: true });
+
+      const storedProvider = () =>
+        sql
+          .exec<{ provider: string }>(
+            `SELECT provider FROM ${VAULT_ITEMS_TABLE} WHERE id = ?`,
+            saved.id,
+          )
+          .one().provider;
+      const { vault } = await bitwardenVault(
+        sql,
+        () => ({
+          username: "alice",
+          password: "test-password",
+        }),
+        false,
+      );
+      expect(readMeta(sql).vault_stores_enabled).toBe('["bitwarden"]');
+      expect(vault.installedProviders()[1]).toMatchObject({
+        id: BITWARDEN_PROVIDER,
+        enabled: true,
+        setup: { connected: true },
+      });
+      expect(storedProvider()).toBe(alias);
+      expect(vault.listBotSecrets()).toEqual([
+        expect.objectContaining({ provider: BITWARDEN_PROVIDER }),
+      ]);
+      expect(await vault.providerChoices(BITWARDEN_PROVIDER)).toMatchObject({ ok: true });
+      expect(await vault.fetchWithSecret(get(saved.id), caller())).toMatchObject({
+        kind: "response",
+        body: `hello alice, your password is [REDACTED:${saved.id}]`,
+      });
+      expect(
+        await vault.updateBotSecret(saved.id, { provider: BITWARDEN_PROVIDER, name: "Work" }),
+      ).toMatchObject({ ok: true });
+      expect(storedProvider()).toBe(alias);
+      expect(await vault.updateBotSecret(saved.id, { value: ORG_ITEM })).toMatchObject({
+        ok: true,
+      });
+      expect(storedProvider()).toBe(BITWARDEN_PROVIDER);
+
+      expect(await vault.saveProviderKey(canonicalKey, token())).toMatchObject({ ok: true });
+      expect(await vault.saveProviderKey(aliasKey, "unusable-legacy-credential")).toMatchObject({
+        ok: true,
+      });
+      expect(await vault.providerChoices(BITWARDEN_PROVIDER)).toMatchObject({ ok: true });
+      expect(await connect(vault)).toMatchObject({ ok: true });
+      expect(await vault.providerKey(canonicalKey)).toBe(token());
+      expect(await vault.providerKey(aliasKey)).toBeUndefined();
+
+      expect(await vault.saveProviderKey(aliasKey, token())).toMatchObject({ ok: true });
+      expect(vault.disconnectProvider(BITWARDEN_PROVIDER)).toMatchObject({ ok: true });
+      expect(await vault.providerKey(canonicalKey)).toBeUndefined();
+      expect(await vault.providerKey(aliasKey)).toBeUndefined();
+    });
+  });
+
+  it("clears a stale automatic enable once and refuses retired header secrets before fetching", async () => {
+    await withSql("bitwarden-retired-header", async (sql) => {
+      writeMeta(sql, { vault_stores_migrated: undefined });
+      const legacy = new Vault(sql, {
+        providers: createVaultProviders([
+          {
+            owner: "legacy",
+            registration: {
+              provider: BITWARDEN_PROVIDER,
+              label: "Bitwarden",
+              create: () => ({
+                provider: BITWARDEN_PROVIDER,
+                label: "Bitwarden",
+                resolve: async () => "legacy-secret",
+              }),
+            },
+          },
+        ]),
+      });
+      await legacy.open({ current: KEY, previous: undefined });
+      writeMeta(sql, { vault_stores_enabled: '["bitwarden","unrelated"]' });
+      const { login: _login, ...basePolicy } = POLICY;
+      const saved = await legacy.saveBotSecret({
+        category: "token",
+        name: "Legacy API key",
+        policy: { ...basePolicy, inject: { header: "Authorization", template: "Bearer {}" } },
+        provider: BITWARDEN_PROVIDER,
+        value: NOTE_ITEM,
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      let sent = 0;
+      const open = async () => {
+        const vault = new Vault(sql, {
+          providers: composeMipi().vaultProviders,
+          fetch: async () => {
+            sent++;
+            return new Response("unexpected request");
+          },
+        });
+        await vault.open({ current: KEY, previous: undefined });
+        return vault;
+      };
+      const vault = await open();
+      expect(readMeta(sql).vault_stores_enabled).toBe('["unrelated"]');
+      expect(vault.installedProviders()[1]).toMatchObject({
+        enabled: false,
+        setup: { connected: false },
+      });
+      expect(await vault.fetchWithSecret(get(saved.id), caller())).toEqual({
+        kind: "refused",
+        reason:
+          "Legacy API key: Bitwarden doesn't support secrets. Replace or delete this secret in Settings → Vault",
+      });
+      expect(await vault.updateBotSecret(saved.id, { name: "Old API key" })).toMatchObject({
+        ok: true,
+        data: { item: { name: "Old API key", provider: BITWARDEN_PROVIDER } },
+      });
+      const policy = vault.botSecret(saved.id)!.policy;
+      expect(vault.updatePolicy(saved.id, { ...policy, methods: ["HEAD"] })).toEqual({ ok: true });
+      expect(vault.setProviderEnabled(BITWARDEN_PROVIDER, true)).toMatchObject({ ok: true });
+      const reopened = await open();
+      expect(reopened.installedProviders()[1]).toMatchObject({
+        enabled: true,
+        setup: { connected: false },
+      });
+      expect(
+        await reopened.fetchWithSecret({ ...get(saved.id), method: "HEAD" }, caller()),
+      ).toEqual({
+        kind: "refused",
+        reason:
+          "Old API key: Bitwarden doesn't support secrets. Replace or delete this secret in Settings → Vault",
+      });
+      expect(sent).toBe(0);
+    });
+  });
 
   it("connects from the Vault, then signs in to a site with an organization item's login, read fresh each sign-in", async () => {
     await withSql("bitwarden-login-vault", async (sql) => {
       let account: Account = { username: "alice", password: "alice-pw-123456" };
       const { vault, bw, site } = await bitwardenVault(sql, () => account);
       const listed = () =>
-        vault.installedProviders().map(({ id, kind, setup }) => [id, kind, setup?.connected]);
+        vault
+          .installedProviders()
+          .map(({ id, secrets, logins, setup }) => [id, secrets, logins, setup?.connected]);
       expect(listed()).toEqual([
-        ["mipi", "secret", undefined],
-        [BITWARDEN_LOGIN_PROVIDER, "login", false],
+        ["mipi", true, false, undefined],
+        [BITWARDEN_PROVIDER, false, true, false],
       ]);
       const saved = await vault.saveBotSecret({
         category: "site-login",
         name: "Reddit (alice)",
         policy: POLICY,
         value: ORG_ITEM,
-        provider: BITWARDEN_LOGIN_PROVIDER,
+        provider: BITWARDEN_PROVIDER,
       });
       if (!saved.ok) throw new Error(saved.reason);
       const before = await vault.fetchWithSecret(get(saved.id), caller());
@@ -1086,7 +1318,7 @@ describe("Bitwarden logins in the vault", () => {
         reason: "the master password or email is wrong",
       });
       expect(await connect(vault)).toMatchObject({ ok: true });
-      expect(listed()[1]).toEqual([BITWARDEN_LOGIN_PROVIDER, "login", true]);
+      expect(listed()[1]).toEqual([BITWARDEN_PROVIDER, false, true, true]);
       expect(JSON.stringify(vault.readAudit())).not.toContain(CLIENT_SECRET);
 
       expect(await vault.fetchWithSecret(get(saved.id), caller())).toMatchObject({
@@ -1101,8 +1333,8 @@ describe("Bitwarden logins in the vault", () => {
       await vault.fetchWithSecret(get(saved.id), caller());
       expect(site.posted).toHaveLength(2);
 
-      expect(vault.disconnectProvider(BITWARDEN_LOGIN_PROVIDER)).toMatchObject({ ok: true });
-      expect(listed()[1]).toEqual([BITWARDEN_LOGIN_PROVIDER, "login", false]);
+      expect(vault.disconnectProvider(BITWARDEN_PROVIDER)).toMatchObject({ ok: true });
+      expect(listed()[1]).toEqual([BITWARDEN_PROVIDER, false, true, false]);
       account = { username: "alice", password: "changed-again" };
       const after = await vault.fetchWithSecret(get(saved.id), caller());
       expect(after).toMatchObject({ kind: "refused" });
@@ -1136,36 +1368,36 @@ describe("Bitwarden logins in the vault", () => {
       });
       await vault.open({ current: KEY, previous: undefined });
       enableProviders(vault);
-      vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, true);
+      vault.setProviderEnabled(BITWARDEN_PROVIDER, true);
       expect(await connect(vault)).toMatchObject({ ok: true });
       const saved = await vault.saveBotSecret({
         category: "site-login",
         name: "Forum",
         policy: POLICY,
         value: ORG_ITEM,
-        provider: BITWARDEN_LOGIN_PROVIDER,
+        provider: BITWARDEN_PROVIDER,
       });
       if (!saved.ok) throw new Error(saved.reason);
       expect(await vault.fetchWithSecret(get(saved.id), caller())).toMatchObject({
         kind: "refused",
-        reason: `Bitwarden logins's login item for Forum isn't for ${HOST}: add https://${HOST} to the item's websites`,
+        reason: `Bitwarden's login item for Forum isn't for ${HOST}: add https://${HOST} to the item's websites`,
       });
       expect(site.posted).toHaveLength(0);
     });
   });
 
   it("forgets its login on Disconnect, so a later use logs in again", async () => {
-    const provider = createBitwardenLoginProvider(() => undefined);
+    const provider = createBitwardenProvider(() => undefined);
     const bw = fakeBitwarden();
-    await provider.resolveLogin(OWN_ITEM, bw.fetcher, token());
-    await provider.resolveLogin(OWN_ITEM, bw.fetcher, token());
+    await provider.resolveLogin!(OWN_ITEM, bw.fetcher, token());
+    await provider.resolveLogin!(OWN_ITEM, bw.fetcher, token());
     expect(bw.calls.login).toBe(1);
     provider.setup?.forget?.();
-    await provider.resolveLogin(OWN_ITEM, bw.fetcher, token());
+    await provider.resolveLogin!(OWN_ITEM, bw.fetcher, token());
     expect(bw.calls.login).toBe(2);
     // No stored credential drops the cached login too.
-    await expect(provider.resolveLogin(OWN_ITEM, bw.fetcher)).rejects.toThrow(/isn't connected/);
-    await provider.resolveLogin(OWN_ITEM, bw.fetcher, token());
+    await expect(provider.resolveLogin!(OWN_ITEM, bw.fetcher)).rejects.toThrow(/isn't connected/);
+    await provider.resolveLogin!(OWN_ITEM, bw.fetcher, token());
     expect(bw.calls.login).toBe(3);
   });
 
@@ -1173,25 +1405,23 @@ describe("Bitwarden logins in the vault", () => {
     await withSql("bitwarden-login-connect-refusals", async (sql) => {
       const { vault, bw } = await bitwardenVault(sql, () => ({ username: "a", password: "b" }));
       expect(
-        await vault.beginProviderSetup(BITWARDEN_LOGIN_PROVIDER, {
+        await vault.beginProviderSetup(BITWARDEN_PROVIDER, {
           email: EMAIL,
           clientId: CLIENT_ID,
         }),
       ).toMatchObject({ ok: false, kind: "invalid" });
       expect(
-        await vault.beginProviderSetup(BITWARDEN_LOGIN_PROVIDER, { ...FIELDS, password: PASSWORD }),
+        await vault.beginProviderSetup(BITWARDEN_PROVIDER, { ...FIELDS, password: PASSWORD }),
       ).toMatchObject({ ok: false, kind: "invalid" });
       expect(await vault.beginProviderSetup("mipi", {})).toMatchObject({ ok: false });
       expect(vault.disconnectProvider("nope")).toMatchObject({ ok: false, kind: "missing" });
       expect(bw.calls.prelogin).toBe(0);
       const locked = new Vault(sql, {});
       const key = new Uint8Array(32).fill(1);
-      expect(await locked.finishProviderSetup(BITWARDEN_LOGIN_PROVIDER, FIELDS, key)).toMatchObject(
-        {
-          ok: false,
-          kind: "locked",
-        },
-      );
+      expect(await locked.finishProviderSetup(BITWARDEN_PROVIDER, FIELDS, key)).toMatchObject({
+        ok: false,
+        kind: "locked",
+      });
       expect(key.every((byte) => byte === 0)).toBe(true);
     });
   });
@@ -1212,14 +1442,12 @@ describe("Bitwarden logins in the vault", () => {
           login: { ...LOGIN, action: "https://www.reddit.com/login" },
         },
         value: ORG_ITEM,
-        provider: BITWARDEN_LOGIN_PROVIDER,
+        provider: BITWARDEN_PROVIDER,
       });
       if (!saved.ok) throw new Error(saved.reason);
-      expect(vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, false)).toMatchObject({ ok: true });
+      expect(vault.setProviderEnabled(BITWARDEN_PROVIDER, false)).toMatchObject({ ok: true });
       const info = () => {
-        const provider = vault
-          .installedProviders()
-          .find(({ id }) => id === BITWARDEN_LOGIN_PROVIDER);
+        const provider = vault.installedProviders().find(({ id }) => id === BITWARDEN_PROVIDER);
         return { enabled: provider?.enabled, ...provider?.setup };
       };
       // Off keeps the stored connection, so turning it back on needs no new Connect.
@@ -1229,17 +1457,19 @@ describe("Bitwarden logins in the vault", () => {
         caller(),
       );
       expect(refused).toMatchObject({ kind: "refused" });
-      expect(JSON.stringify(refused)).toMatch(/turned off: the owner can turn it on in Settings/);
-      expect(await vault.beginProviderSetup(BITWARDEN_LOGIN_PROVIDER, FIELDS)).toMatchObject({
+      expect(JSON.stringify(refused)).toMatch(
+        /turned off. Turn it on or replace the item in Settings/,
+      );
+      expect(await vault.beginProviderSetup(BITWARDEN_PROVIDER, FIELDS)).toMatchObject({
         ok: false,
-        reason: "Turn Bitwarden logins on in Settings → Vault first",
+        reason: "Turn Bitwarden on in Settings → Vault first",
       });
-      expect(await vault.providerChoices(BITWARDEN_LOGIN_PROVIDER)).toMatchObject({ ok: false });
+      expect(await vault.providerChoices(BITWARDEN_PROVIDER)).toMatchObject({ ok: false });
       const logins = bw.calls.login;
-      expect(vault.setProviderEnabled(BITWARDEN_LOGIN_PROVIDER, true)).toMatchObject({ ok: true });
+      expect(vault.setProviderEnabled(BITWARDEN_PROVIDER, true)).toMatchObject({ ok: true });
       expect(info()).toMatchObject({ enabled: true, connected: true });
       // Turning it off dropped the login held in memory: the next use logs in again.
-      await vault.providerChoices(BITWARDEN_LOGIN_PROVIDER);
+      await vault.providerChoices(BITWARDEN_PROVIDER);
       expect(bw.calls.login).toBe(logins + 1);
       expect(vault.setProviderEnabled("mipi", true)).toMatchObject({ ok: false, kind: "missing" });
     });
@@ -1251,12 +1481,12 @@ describe("Bitwarden logins in the vault", () => {
         username: "alice",
         password: "alice-pw-123456",
       }));
-      expect(await vault.providerChoices(BITWARDEN_LOGIN_PROVIDER)).toMatchObject({
+      expect(await vault.providerChoices(BITWARDEN_PROVIDER)).toMatchObject({
         ok: false,
-        reason: "Connect Bitwarden logins in Vault first",
+        reason: "Connect Bitwarden in Vault first",
       });
       expect(await connect(vault)).toMatchObject({ ok: true });
-      const listed = await vault.providerChoices(BITWARDEN_LOGIN_PROVIDER);
+      const listed = await vault.providerChoices(BITWARDEN_PROVIDER);
       expect(listed).toEqual({
         ok: true,
         data: {

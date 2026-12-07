@@ -629,7 +629,6 @@ describe("fetchWithSecret with a site login", () => {
       const site = forum();
       let password = PASSWORD;
       const store: VaultProvider = {
-        kind: "secret",
         provider: "store",
         label: "Store",
         resolve: async () => password,
@@ -778,7 +777,6 @@ describe("a provider's value MiPi can't scrub", () => {
   it("names the rule it broke, never the value", async () => {
     await withSql("login-provider-rule", async (sql) => {
       const multiline: VaultProvider = {
-        kind: "secret",
         provider: "store",
         label: "Store",
         resolve: async () => "line-one-value\nline-two-value",
@@ -832,7 +830,6 @@ describe("a short site-login password (MIPI-109)", () => {
   /** A provider that answers whatever `value` holds now. */
   function storeVault(sql: SqlStorage, site: ReturnType<typeof forum>, value: { now: string }) {
     const store: VaultProvider = {
-      kind: "secret",
       provider: "store",
       label: "Store",
       resolve: async () => value.now,

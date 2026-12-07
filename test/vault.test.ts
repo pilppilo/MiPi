@@ -657,7 +657,6 @@ describe("remembering an approved site (MIPI-116)", () => {
           {
             owner: "short",
             registration: running({
-              kind: "secret",
               provider: "short",
               label: "Short",
               resolve: async () => "abc",
@@ -722,7 +721,7 @@ describe("remembering an approved site (MIPI-116)", () => {
 
 describe("turning providers on (MIPI-116)", () => {
   const store = (provider: string): VaultProviderRegistration =>
-    running({ kind: "secret", provider, label: provider, resolve: async () => SECRET });
+    running({ provider, label: provider, resolve: async () => SECRET });
 
   it("turns on, once, a provider the lane's secrets already use, and leaves the owner's choice alone after", async () => {
     await withSql("vault-seed-providers", async (sql) => {
@@ -818,7 +817,6 @@ describe("a provider that is turned off (MIPI-116)", () => {
           {
             owner: "store",
             registration: running({
-              kind: "secret",
               provider: "store",
               label: "Store",
               resolve: async (reference) => {
@@ -844,7 +842,7 @@ describe("a provider that is turned off (MIPI-116)", () => {
       const refused = {
         kind: "refused",
         reason:
-          "Stored comes from Store, which is turned off: the owner can turn it on in Settings → Vault",
+          "Stored comes from Store, which is turned off. Turn it on or replace the item in Settings → Vault",
       };
       expect(await vault.fetchWithSecret(call, caller())).toEqual(refused);
       expect(await vault.fetchWithSecret(call, caller(), { approved: true })).toEqual(refused);
@@ -860,7 +858,6 @@ describe("a provider that is turned off (MIPI-116)", () => {
           {
             owner: "store",
             registration: running({
-              kind: "secret",
               provider: "store",
               label: "Store",
               resolve: async () => SECRET,
@@ -921,7 +918,7 @@ describe("a provider that is turned off (MIPI-116)", () => {
       const meta = Object.fromEntries(
         sql
           .exec<{ key: string; value: string }>(
-            "SELECT key, value FROM app_meta WHERE key LIKE 'vault_stores_%'",
+            "SELECT key, value FROM app_meta WHERE key IN ('vault_stores_enabled', 'vault_stores_seeded')",
           )
           .toArray()
           .map(({ key, value }) => [key, value]),
@@ -1303,7 +1300,6 @@ describe("fetchWithSecret", () => {
         {
           owner: "test-store",
           registration: running({
-            kind: "secret",
             provider: "test-store",
             label: "Test store",
             resolve: async (reference) => {
@@ -1350,7 +1346,6 @@ describe("fetchWithSecret", () => {
         {
           owner: "slow",
           registration: running({
-            kind: "secret",
             provider: "slow",
             label: "Slow store",
             resolve: () => new Promise(() => {}),
@@ -1381,7 +1376,10 @@ describe("fetchWithSecret", () => {
           get(saved.id, "https://api.github.com/repos/pilppilo/x"),
           caller(),
         ),
-      ).toEqual({ kind: "refused", reason: "Slow store couldn't resolve Slow" });
+      ).toEqual({
+        kind: "refused",
+        reason: "Slow store couldn't resolve Slow. Check or replace the item in Settings → Vault",
+      });
       expect(sent).toEqual([]);
     });
   });
@@ -1400,10 +1398,33 @@ describe("fetchWithSecret", () => {
     expect(() =>
       createVaultProviders([{ owner: "a", registration: { ...off, provider: "Bad Id" } }]),
     ).toThrow(/invalid id/);
-    const liar = running({ kind: "secret", provider: "y", label: "Y", resolve: async () => "" });
+    const liar = running({ provider: "y", label: "Y", resolve: async () => "" });
     expect(() =>
       createVaultProviders([{ owner: "a", registration: { ...liar, provider: "x" } }]),
     ).toThrow(/creates "y"/);
+  });
+
+  it("validates aliases even when disabled, and requires at least one resolver", () => {
+    const off = { provider: "external", label: "External", create: () => undefined };
+    for (const [alias, reason] of [
+      ["mipi", /built in/],
+      ["Bad Id", /invalid id/],
+      ["external", /registered by both/],
+    ] as const) {
+      expect(() =>
+        createVaultProviders([{ owner: "a", registration: { ...off, aliases: [alias] } }]),
+      ).toThrow(reason);
+    }
+    expect(() =>
+      createVaultProviders([
+        { owner: "a", registration: { ...off, aliases: ["prior"] } },
+        { owner: "b", registration: { ...off, provider: "prior" } },
+      ]),
+    ).toThrow(/registered by both/);
+    const withoutResolver = running({ provider: "external", label: "External" });
+    expect(() => createVaultProviders([{ owner: "a", registration: withoutResolver }])).toThrow(
+      /no resolver/,
+    );
   });
 
   it("creates a provider from the lane's bindings, and leaves it off when they don't configure it", async () => {
@@ -1416,7 +1437,6 @@ describe("fetchWithSecret", () => {
         return readEnv("ENV_STORE_TOKEN") === undefined
           ? undefined
           : {
-              kind: "secret",
               provider: "env-store",
               label: "Env store",
               resolve: async () => SECRET,
@@ -1435,7 +1455,9 @@ describe("fetchWithSecret", () => {
       const vault = new Vault(sql, { providers: off });
       await vault.open({ current: KEY_A, previous: undefined });
       enableProviders(vault);
-      expect(vault.installedProviders()).toEqual([{ id: "mipi", label: "MiPi", kind: "secret" }]);
+      expect(vault.installedProviders()).toEqual([
+        { id: "mipi", label: "MiPi", secrets: true, logins: false },
+      ]);
       const saved = await vault.saveBotSecret({
         category: "token",
         name: "Elsewhere",
@@ -1454,7 +1476,6 @@ describe("fetchWithSecret", () => {
         {
           owner: "broken",
           registration: running({
-            kind: "secret",
             provider: "broken",
             label: "Broken store",
             resolve: async () => {
@@ -1483,7 +1504,11 @@ describe("fetchWithSecret", () => {
           get(saved.id, "https://api.github.com/repos/pilppilo/x"),
           caller(),
         ),
-      ).toEqual({ kind: "refused", reason: "Broken store couldn't resolve Broken" });
+      ).toEqual({
+        kind: "refused",
+        reason:
+          "Broken store couldn't resolve Broken. Check or replace the item in Settings → Vault",
+      });
       const failed = events.filter((event) => event.kind === "vault.provider_failed");
       expect(failed).toEqual([
         expect.objectContaining({
@@ -1505,7 +1530,6 @@ describe("fetchWithSecret", () => {
         {
           owner: "picky",
           registration: running({
-            kind: "secret",
             provider: "picky",
             label: "Picky store",
             resolve: async () => {
@@ -1535,7 +1559,8 @@ describe("fetchWithSecret", () => {
         ),
       ).toEqual({
         kind: "refused",
-        reason: "Picky store couldn't resolve Picky: the access token is malformed",
+        reason:
+          "Picky store couldn't resolve Picky: the access token is malformed. Check or replace the item in Settings → Vault",
       });
       expect(events.find((event) => event.kind === "vault.provider_failed")?.summary).toBe(
         "Picky store couldn't resolve a bot secret: the access token is malformed",
@@ -1546,7 +1571,6 @@ describe("fetchWithSecret", () => {
           {
             owner: "picky",
             registration: running({
-              kind: "secret",
               provider: "picky",
               label: "Picky store",
               resolve: async () => {
@@ -1563,7 +1587,10 @@ describe("fetchWithSecret", () => {
           get(saved.id, "https://api.github.com/repos/pilppilo/x"),
           caller(),
         ),
-      ).toEqual({ kind: "refused", reason: "Picky store couldn't resolve Picky" });
+      ).toEqual({
+        kind: "refused",
+        reason: "Picky store couldn't resolve Picky. Check or replace the item in Settings → Vault",
+      });
     });
   });
 });

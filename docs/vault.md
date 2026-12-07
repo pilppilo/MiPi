@@ -111,27 +111,12 @@ reminder, the relay or another bot, or after MiPi read untrusted content such as
 leave it unanswered for 24 hours, MiPi skips it. MiPi checks the current settings again after you approve. An optional
 **Expires** time stops the item working from then on.
 
-## Keep a secret in Bitwarden
-
-This is optional. Once Bitwarden Secrets Manager is set up for the lane ([setup](deployment.md#bitwarden-optional)) and
-turned on in **Settings → Vault → Optional sources**, **Add secret** shows **Comes from**. Pick **Bitwarden** and
-enter the secret's UUID as its reference (in Bitwarden, the secret's **⋮ → Copy secret UUID**). The machine account
-must be able to read the project that holds it.
-
-MiPi stores only the UUID. Each time a bot uses the secret, after its settings and any approval, MiPi reads the value
-from Bitwarden for that one request, then forgets it. Rotate the value in Bitwarden; nothing changes in MiPi. If
-Bitwarden can't answer, the request refuses with the reason and never falls back to anything else. Turned off, every
-item that comes from it refuses, before anything is asked, until you turn it back on. You can still edit such an
-item, and **Replace** moves it to a value typed here. A lane that already used Bitwarden Secrets Manager before
-MIPI-116 had it turned on once, automatically, so nothing stopped working.
-
 ## Keep a login in Bitwarden Password Manager
 
-This is optional: MiPi's own Vault keeps a username and password too. Once **Bitwarden logins** is turned on in
+This is optional: MiPi's own Vault keeps a username and password too. Once **Bitwarden** is turned on in
 **Settings → Vault → Optional sources** and connected there
-([setup](deployment.md#bitwarden-password-manager-logins-optional)), a login can take both its username and its
-password from a login in Bitwarden **Password Manager** (MIPI-112). In **Add login**, set **Comes from** to **Bitwarden
-logins** and choose the login from the list (MIPI-114). The list shows each login the MiPi Bitwarden account can see by
+([setup](deployment.md#bitwarden-optional)), a login can take both its username and its
+password from a login in Bitwarden **Password Manager** (MIPI-112). In **Add login**, set **Comes from** to **Bitwarden** and choose the login from the list (MIPI-114). The list shows each login the MiPi Bitwarden account can see by
 its name and username, never a password. Picking one fills in the site and the name when they are empty. There is no
 ID to copy, and you don't need to type the username: the **Account label** is only for telling accounts apart.
 
@@ -141,7 +126,7 @@ or has no username or password, the sign-in refuses with that reason.
 
 **Disconnect** deletes MiPi's stored connection and clears it from memory, but it doesn't revoke it: the backups taken
 before each deploy still hold it, encrypted under the lane key. To revoke MiPi's access, rotate the MiPi account's API
-key in Bitwarden too ([details](deployment.md#bitwarden-password-manager-logins-optional)).
+key in Bitwarden too ([details](deployment.md#bitwarden-optional)).
 
 MiPi signs in only to a site the item is for: one of the item's **Website** entries must be the login's site, or a
 parent of it (an item for `reddit.com` also covers `www.reddit.com` and `old.reddit.com`, unless its match detection
@@ -151,7 +136,7 @@ a list of public suffixes MiPi doesn't carry, and guessing without that list cou
 as `co.uk`. Add the site's own address, or the bare domain, to the item's **Website** entries. Entries set to
 **Regular expression** or **Never** don't count. Otherwise the sign-in refuses and says which address to add, so a
 wrong item never sends one site's password to another. An item with **Master password re-prompt** on refuses too,
-since MiPi can't answer that prompt. **Bitwarden logins** holds logins only, so it isn't offered for secrets.
+since MiPi can't answer that prompt. **Bitwarden** is available in **Add login**.
 
 ## How the assistant uses them
 
