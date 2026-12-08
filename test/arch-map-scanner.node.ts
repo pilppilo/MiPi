@@ -26,7 +26,10 @@ function fixture(t: TestContext): { repo: string; outside: string } {
 }
 
 function generate(repo: string): string {
-  execFileSync(process.execPath, [script], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync(process.execPath, [script, "--partial"], {
+    cwd: repo,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   return readFileSync(join(repo, ".arch-map", "index.html"), "utf8");
 }
 

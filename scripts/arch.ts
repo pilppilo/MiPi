@@ -3,21 +3,28 @@
  * the files' text and returns data or HTML, so tests run it on made-up files. `scripts/arch-map.ts` reads the repo and
  * writes the page.
  *
- * Nothing here is a list to keep up by hand. Areas come from folder names, edges from import statements, tools from
- * the profile table and the `name` they are registered under, routes and Durable Object calls from the Worker's own
- * code, ledger entries from `docs/pi-durable-ledger.md`. The prose (`docs/architecture.md`) is the one part written by
+ * Nothing here is a list to keep up by hand. Areas come from folder names; everything read from the code (imports,
+ * the door and extension lists, the `ToolRegistration` objects, `MipiAgent`'s methods, routes, the wire unions and
+ * their `case` handlers, ledger comments) comes from the TypeScript compiler through `extract` (`scripts/ts-extract.ts`);
+ * ledger entries come from `docs/pi-durable-ledger.md`. The prose (`docs/architecture.md`) is the one part written by
  * hand. The output depends only on the input, so running it twice gives the same page.
  */
-import { dirname, join, normalize } from "node:path";
 import {
   boundaryProblems,
-  importSpecifiers,
   redirectErrorProblems,
   sessionCoreProblems,
   type BoundaryProblem,
-  type SourceFile,
 } from "./boundaries.ts";
-import { findMarkers, parseLedger, type LedgerEntry, type LedgerMarker } from "./ledger.ts";
+import { parseLedger, type LedgerEntry, type LedgerMarker } from "./ledger.ts";
+import {
+  formatDiagnostic,
+  type Extraction,
+  type FileFacts,
+  type ListedItem,
+  type Place,
+} from "./ts-extract.ts";
+
+export type { Place } from "./ts-extract.ts";
 
 export const AREA_KINDS = [
   "worker",
@@ -85,85 +92,9 @@ export function areaOf(path: string): Area | undefined {
   }
 }
 
-/** The repo path an import resolves to, or the package name for a bare specifier. */
-export function resolveImport(
-  from: string,
-  specifier: string,
-  exists: (path: string) => boolean,
-):
-  | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "package"; readonly name: string } {
-  if (!specifier.startsWith(".")) {
-    const parts = specifier.split("/");
-    const name = specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
-    return { kind: "package", name };
-  }
-  const target = normalize(join(dirname(from), specifier))
-    .split("\\")
-    .join("/");
-  for (const candidate of [
-    target,
-    `${target}.ts`,
-    `${target}.tsx`,
-    `${target}/index.ts`,
-    target.replace(/\.js$/, ".ts"),
-  ]) {
-    if (exists(candidate)) return { kind: "file", path: candidate };
-  }
-  return { kind: "file", path: target };
-}
-
-/** The leading doc comment of a file (`/** … *\/` before any code), as plain paragraphs. */
-export function docComment(text: string): string {
-  const match = /^\s*(?:\/\/[^\n]*\n\s*)*\/\*\*([\s\S]*?)\*\//.exec(text);
-  if (match === null) return "";
-  return match[1]!
-    .split("\n")
-    .map((line) => line.replace(/^\s*\* ?/, "").trimEnd())
-    .join("\n")
-    .trim();
-}
-
 /** The first paragraph of a doc comment, on one line. */
 export const firstParagraph = (doc: string): string =>
   (doc.split(/\n\s*\n/)[0] ?? "").replace(/\s*\n\s*/g, " ").trim();
-
-const lineOf = (text: string, index: number): number => text.slice(0, index).split("\n").length;
-
-/** The string-literal members of a union's `type` field: `export type Name = | { type: "a" } | …`. */
-export function unionTypes(text: string, typeName: string): string[] {
-  const start = text.indexOf(`export type ${typeName} =`);
-  if (start < 0) return [];
-  const end = text.indexOf("\nexport ", start + 1);
-  const body = text.slice(start, end < 0 ? undefined : end);
-  const found = new Set<string>();
-  for (const match of body.matchAll(/\btype:\s*"([^"]+)"/g)) found.add(match[1]!);
-  return [...found];
-}
-
-export interface Place {
-  readonly file: string;
-  readonly line: number;
-}
-
-/** Where `case "value"` appears, in files that pass `filter`. */
-function casesOf(
-  files: readonly SourceFile[],
-  value: string,
-  filter: (path: string) => boolean,
-): Place[] {
-  const places: Place[] = [];
-  const needle = `case "${value}"`;
-  for (const file of files) {
-    if (!filter(file.path)) continue;
-    let index = file.text.indexOf(needle);
-    while (index >= 0) {
-      places.push({ file: file.path, line: lineOf(file.text, index) });
-      index = file.text.indexOf(needle, index + needle.length);
-    }
-  }
-  return places;
-}
 
 export interface FileInfo {
   readonly path: string;
@@ -249,8 +180,8 @@ export interface ArchModel {
 }
 
 export interface ArchInput {
-  /** Every file under `src/`, `scripts/` and `test/`, paths from the repo root with `/`. */
-  readonly files: readonly SourceFile[];
+  /** Every file under `src/`, `scripts/` and `test/`, read by `extract` (`scripts/ts-extract.ts`). */
+  readonly extraction: Extraction;
   readonly ledgerMarkdown: string;
   readonly profiles: Readonly<
     Record<
@@ -265,6 +196,11 @@ export interface ArchInput {
   >;
   readonly version: string;
   readonly piVersion: string;
+  /**
+   * A made-up subset of the repo (a test): what it doesn't hold isn't an error. Without it, an extraction diagnostic
+   * or a profile tool no `ToolRegistration` names throws, with `file:line`.
+   */
+  readonly partial?: boolean;
 }
 
 /** Why an edge between two areas breaks the tier rules (`.oxlintrc.json`, `scripts/check-boundaries.ts`), if it does. */
@@ -311,45 +247,16 @@ export function edgeProblem(from: Area, to: Area): string | undefined {
   }
 }
 
-const TOOL_NAME = /(?:\bname:\s*|_TOOL_NAME\s*=\s*)"([a-z][a-z0-9_]*)"/g;
-
 const byPath = <T extends { readonly path: string }>(a: T, b: T): number =>
   a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 
-/** Imports named in a list file (`builtins.ts`, `optional.ts`, `doors/index.ts`), in the order the list holds them. */
-function listedFolders(
-  file: SourceFile | undefined,
-  exportName: string,
-): { name: string; folder: string }[] {
-  if (file === undefined) return [];
-  const folderOf = new Map<string, string>();
-  for (const match of file.text.matchAll(
-    /import\s*\{\s*(\w+)\s*\}\s*from\s*"\.\/([^"]+)\/index\.ts"/g,
-  ))
-    folderOf.set(match[1]!, match[2]!);
-  const list = new RegExp(`${exportName}[^=]*=\\s*\\[([^\\]]*)\\]`).exec(file.text)?.[1] ?? "";
-  return list
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => folderOf.has(item))
-    .map((item) => ({ name: item, folder: `${dirname(file.path)}/${folderOf.get(item)!}` }));
-}
-
 export function buildModel(input: ArchInput): ArchModel {
-  const all = [...input.files].sort(byPath);
+  const { extraction } = input;
+  const all = [...extraction.files.values()].sort(byPath);
   const byFilePath = new Map(all.map((file) => [file.path, file]));
-  const exists = (path: string): boolean => byFilePath.has(path);
   const src = all.filter((file) => file.path.startsWith("src/") && /\.(ts|tsx)$/.test(file.path));
 
-  const markers = all
-    .filter(
-      (file) =>
-        !file.path.startsWith("scripts/ledger") &&
-        !file.path.startsWith("scripts/arch") &&
-        file.path !== "test/ledger.test.ts" &&
-        file.path !== "test/arch-map.test.ts",
-    )
-    .flatMap((file) => findMarkers(file.path, file.text));
+  const markers = all.flatMap((file) => file.markers);
 
   const profileTools = new Map<string, string[]>();
   for (const [name, profile] of Object.entries(input.profiles)) {
@@ -362,28 +269,40 @@ export function buildModel(input: ArchInput): ArchModel {
 
   const toolsByFile = new Map<string, string[]>();
   const toolPlaces = new Map<string, Place[]>();
-  for (const file of src) {
-    if (file.path === "src/extensions/profiles.ts" || file.path.startsWith("src/client/")) continue;
-    for (const match of file.text.matchAll(TOOL_NAME)) {
-      const name = match[1]!;
-      if (!profileTools.has(name)) continue;
-      const places = toolPlaces.get(name) ?? [];
-      places.push({ file: file.path, line: lineOf(file.text, match.index) });
-      toolPlaces.set(name, places);
-      const list = toolsByFile.get(file.path) ?? [];
-      if (!list.includes(name)) list.push(name);
-      toolsByFile.set(file.path, list);
+  for (const tool of extraction.tools) {
+    if (!profileTools.has(tool.name)) continue;
+    toolPlaces.set(tool.name, [
+      ...(toolPlaces.get(tool.name) ?? []),
+      { file: tool.file, line: tool.line },
+    ]);
+    const list = toolsByFile.get(tool.file) ?? [];
+    if (!list.includes(tool.name)) list.push(tool.name);
+    toolsByFile.set(tool.file, list);
+  }
+
+  if (input.partial !== true) {
+    const failures = extraction.diagnostics.map(formatDiagnostic);
+    const profilesFile = byFilePath.get("src/extensions/profiles.ts");
+    for (const name of [...profileTools.keys()].sort()) {
+      if (toolPlaces.has(name)) continue;
+      const line = profilesFile?.literals.find((literal) => literal.value === name)?.line ?? 1;
+      failures.push(
+        `src/extensions/profiles.ts:${line}: the profile tool "${name}" has no ToolRegistration that names it`,
+      );
     }
+    if (failures.length > 0)
+      throw new Error(
+        `The architecture map can't read the source:\n${failures.map((f) => `  - ${f}`).join("\n")}`,
+      );
   }
 
   const resolved = new Map<string, { files: string[]; packages: string[] }>();
   for (const file of src) {
     const files = new Set<string>();
     const packages = new Set<string>();
-    for (const specifier of importSpecifiers(file.text)) {
-      const target = resolveImport(file.path, specifier, exists);
-      if (target.kind === "file") files.add(target.path);
-      else packages.add(target.name);
+    for (const ref of file.imports) {
+      if (ref.target.kind === "package") packages.add(ref.target.name);
+      else files.add(ref.target.path);
     }
     resolved.set(file.path, { files: [...files].sort(), packages: [...packages].sort() });
   }
@@ -414,12 +333,12 @@ export function buildModel(input: ArchInput): ArchModel {
     return {
       path: file.path,
       area,
-      lines: file.text.split("\n").length,
-      doc: docComment(file.text),
+      lines: file.lines,
+      doc: file.doc,
       imports,
       importedBy: [...(importedBy.get(file.path) ?? [])].sort(),
       packages,
-      markers: markers.filter((marker) => marker.file === file.path),
+      markers: file.markers,
       tools: toolsByFile.get(file.path) ?? [],
     };
   });
@@ -438,32 +357,20 @@ export function buildModel(input: ArchInput): ArchModel {
       .flatMap(([, names]) => names)
       .filter((name, index, list) => list.indexOf(name) === index)
       .sort();
-  const listed = (folder: string, name: string): Listed => {
-    const index = byFilePath.get(`${folder}/index.ts`);
-    return {
-      name,
-      folder,
-      area: areaOf(`${folder}/index.ts`)!.id,
-      doc: index === undefined ? "" : docComment(index.text),
-      tools: toolsIn(folder),
-    };
-  };
-  const doors = listedFolders(byFilePath.get("src/doors/index.ts"), "DOORS").map(({ folder }) =>
-    listed(folder, folder.split("/").pop()!),
-  );
+  const listed = ({ folder }: ListedItem): Listed => ({
+    name: folder.split("/").pop()!,
+    folder,
+    area: areaOf(`${folder}/index.ts`)!.id,
+    doc: byFilePath.get(`${folder}/index.ts`)?.doc ?? "",
+    tools: toolsIn(folder),
+  });
+  const doors = extraction.doors.map(listed);
   const extensions = [
-    ...listedFolders(byFilePath.get("src/extensions/builtins.ts"), "BUILT_IN_EXTENSIONS").map(
-      ({ folder }) => ({
-        ...listed(folder, folder.split("/").pop()!),
-        tier: "built-in" as const,
-      }),
-    ),
-    ...listedFolders(byFilePath.get("src/extensions/optional.ts"), "OPTIONAL_EXTENSIONS").map(
-      ({ folder }) => ({
-        ...listed(folder, folder.split("/").pop()!),
-        tier: "optional" as const,
-      }),
-    ),
+    ...extraction.builtInExtensions.map((item) => ({ ...listed(item), tier: "built-in" as const })),
+    ...extraction.optionalExtensions.map((item) => ({
+      ...listed(item),
+      tier: "optional" as const,
+    })),
   ];
 
   const profiles: Profile[] = Object.entries(input.profiles).map(([name, profile]) => ({
@@ -477,53 +384,34 @@ export function buildModel(input: ArchInput): ArchModel {
     .map(([name, names]) => ({ name, profiles: names, definedIn: toolPlaces.get(name) ?? [] }))
     .sort((a, b) => (a.name < b.name ? -1 : 1));
 
-  const agentDo = byFilePath.get("src/agent/agent-do.ts");
-  const methodNames: { name: string; line: number }[] = [];
-  if (agentDo !== undefined) {
-    for (const match of agentDo.text.matchAll(
-      /^ {2}(?:override )?(?:async )?([a-zA-Z]\w*)\s*\(/gm,
-    )) {
-      const name = match[1]!;
-      if (["constructor", "if", "for", "while", "switch", "return"].includes(name)) continue;
-      if (!methodNames.some((method) => method.name === name))
-        methodNames.push({ name, line: lineOf(agentDo.text, match.index) });
-    }
-  }
-  const workerSrc = src.filter((file) => file.path.startsWith("src/worker/"));
-  const agentMethods: AgentMethod[] = methodNames.map(({ name, line }) => ({
-    name,
-    line,
-    calledFrom: workerSrc
-      .filter((file) => new RegExp(`\\.${name}\\(`).test(file.text))
-      .map((file) => file.path),
-  }));
-  const workerFiles: WorkerFile[] = workerSrc.map((file) => {
-    const paths = new Set<string>();
-    for (const match of file.text.matchAll(/["'`](\/api(?:\/[^"'`\s]*)?)["'`]/g))
-      paths.add(match[1]!);
-    for (const match of file.text.matchAll(/case\s+"((?:GET|POST|PUT|PATCH|DELETE) \/api[^"]*)"/g))
-      paths.add(match[1]!);
-    return {
+  const agentMethods: AgentMethod[] = extraction.agentMethods.map((method) => ({ ...method }));
+  const workerFiles: WorkerFile[] = src
+    .filter((file) => file.path.startsWith("src/worker/"))
+    .map((file) => ({
       path: file.path,
-      doc: docComment(file.text),
-      paths: [...paths].sort(),
+      doc: file.doc,
+      paths: file.routes,
       calls: agentMethods
         .filter((method) => method.calledFrom.includes(file.path))
         .map((method) => method.name),
-    };
-  });
+    }));
 
-  const protocol = byFilePath.get("src/protocol.ts")?.text ?? "";
+  const casesOf = (value: string, filter: (path: string) => boolean): Place[] =>
+    src
+      .filter((file) => filter(file.path))
+      .flatMap((file: FileFacts) =>
+        file.cases.filter((c) => c.value === value).map((c) => ({ file: file.path, line: c.line })),
+      );
   const notClient = (path: string): boolean =>
     path.startsWith("src/") && !path.startsWith("src/client/") && path !== "src/protocol.ts";
   const inClient = (path: string): boolean => path.startsWith("src/client/");
-  const commands = unionTypes(protocol, "ClientCommand").map((type) => ({
+  const commands = extraction.clientCommands.map((type) => ({
     type,
-    handledIn: casesOf(src, type, notClient),
+    handledIn: casesOf(type, notClient),
   }));
-  const events = unionTypes(protocol, "ServerEvent").map((type) => ({
+  const events = extraction.serverEvents.map((type) => ({
     type,
-    handledIn: casesOf(src, type, inClient),
+    handledIn: casesOf(type, inClient),
   }));
 
   const ledger = parseLedger(input.ledgerMarkdown).map((entry) => ({

@@ -1,8 +1,13 @@
 /**
  * The Pi Durable ledger (`docs/pi-durable-ledger.md`): where MiPi departs from, works around, or depends on the inside
  * of Pi Durable, and what upstream is doing about it. Code that belongs to an entry carries a `pi-ledger L<n>` comment.
- * Parsing and checks only; `scripts/ledger-cli.ts` reads the files.
+ * Parsing and checks only; `scripts/ledger-cli.ts` reads the files, and the markers come from the code's comments
+ * (`extract` in `scripts/ts-extract.ts`), so a string that spells one is never read as one.
  */
+import type { LedgerMarker } from "./ts-extract.ts";
+
+export type { LedgerMarker } from "./ts-extract.ts";
+
 export const LEDGER_PATH = "docs/pi-durable-ledger.md";
 export const KINDS = ["workaround", "internals", "choice", "watch"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -17,15 +22,6 @@ export interface LedgerEntry {
   /** The entry's text, heading included. */
   readonly text: string;
 }
-
-/** A `pi-ledger L<n>` comment in the code. */
-export interface LedgerMarker {
-  readonly id: string;
-  readonly file: string;
-  readonly line: number;
-}
-
-const MARKER = /pi-ledger (L\d+)/g;
 
 /** Entries under `## Open` and `## Closed`, in order. */
 export function parseLedger(markdown: string): LedgerEntry[] {
@@ -51,17 +47,6 @@ export function parseLedger(markdown: string): LedgerEntry[] {
     });
   }
   return entries;
-}
-
-/** Every `pi-ledger L<n>` comment in one file's text. */
-export function findMarkers(file: string, text: string): LedgerMarker[] {
-  const markers: LedgerMarker[] = [];
-  text.split("\n").forEach((line, index) => {
-    for (const match of line.matchAll(MARKER)) {
-      markers.push({ id: match[1]!, file, line: index + 1 });
-    }
-  });
-  return markers;
 }
 
 /** What is wrong between the ledger and the code's comments; empty when they agree. */

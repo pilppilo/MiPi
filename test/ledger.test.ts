@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findMarkers, ledgerProblems, parseLedger } from "../scripts/ledger.ts";
+import { ledgerProblems, parseLedger } from "../scripts/ledger.ts";
 
 const ledger = `# Pi Durable ledger
 
@@ -40,12 +40,6 @@ describe("Pi Durable ledger", () => {
       },
       { id: "L2", title: "Waiting on compaction", kind: "watch", open: true, links: [] },
       { id: "L3", title: "Old thing", kind: "workaround", open: false, links: [] },
-    ]);
-  });
-
-  it("finds marker comments with their line", () => {
-    expect(findMarkers("a.ts", "x\n// pi-ledger L1: why\n")).toEqual([
-      { id: "L1", file: "a.ts", line: 2 },
     ]);
   });
 
