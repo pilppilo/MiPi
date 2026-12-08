@@ -22,9 +22,9 @@ import {
   type FileFacts,
   type ListedItem,
   type Place,
-} from "./ts-extract.ts";
+} from "./ts-facts.ts";
 
-export type { Place } from "./ts-extract.ts";
+export type { Place } from "./ts-facts.ts";
 
 export const AREA_KINDS = [
   "worker",

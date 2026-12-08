@@ -7,9 +7,9 @@
  * `src/lib/` and their own folder, never another extension's folder or the lists beside them (`src/extensions/*.ts`).
  */
 import { relative, sep } from "node:path";
-import type { FileFacts, ImportRef } from "./ts-extract.ts";
+import type { FileFacts, ImportRef } from "./ts-facts.ts";
 
-export type { SourceFile } from "./ts-extract.ts";
+export type { SourceFile } from "./ts-facts.ts";
 
 export type BoundaryProblem = {
   readonly file: string;

@@ -4,9 +4,9 @@
  * Parsing and checks only; `scripts/ledger-cli.ts` reads the files, and the markers come from the code's comments
  * (`extract` in `scripts/ts-extract.ts`), so a string that spells one is never read as one.
  */
-import type { LedgerMarker } from "./ts-extract.ts";
+import type { LedgerMarker } from "./ts-facts.ts";
 
-export type { LedgerMarker } from "./ts-extract.ts";
+export type { LedgerMarker } from "./ts-facts.ts";
 
 export const LEDGER_PATH = "docs/pi-durable-ledger.md";
 export const KINDS = ["workaround", "internals", "choice", "watch"] as const;

@@ -32,6 +32,7 @@ import {
   isExportDeclaration,
   isIdentifier,
   isImportDeclaration,
+  isJsxText,
   isImportTypeNode,
   isLiteralTypeNode,
   isMethodDeclaration,
@@ -40,131 +41,60 @@ import {
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyAssignment,
+  isRegularExpressionLiteral,
   isShorthandPropertyAssignment,
   isSpreadElement,
   isStringLiteral,
   isTemplateExpression,
+  isTemplateHead,
+  isTemplateMiddle,
+  isTemplateTail,
   isTypeAliasDeclaration,
   isUnionTypeNode,
   isVariableDeclaration,
   skipOuterExpressions,
 } from "typescript/unstable/ast/is";
-import { getLeadingCommentRanges, getTrailingCommentRanges } from "typescript/unstable/ast/scanner";
+import { createScanner, getLeadingCommentRanges } from "typescript/unstable/ast/scanner";
 import type { FileSystem } from "typescript/unstable/fs";
 import {
   API,
   type Checker,
   type Project,
   type Symbol as TsSymbol,
+  SymbolFlags,
   type Type,
+  TypeFlags,
 } from "typescript/unstable/sync";
 
-/** One source file: its path from the repo root (`/` separators) and its text. */
-export type SourceFile = { readonly path: string; readonly text: string };
+import {
+  type AgentMethodFacts,
+  type Diagnostic,
+  type Extraction,
+  type ExtractOptions,
+  type FileFacts,
+  type ImportRef,
+  type ImportTarget,
+  type LedgerMarker,
+  type ListedItem,
+  type SourceFile,
+  type ToolDefinition,
+} from "./ts-facts.ts";
 
-/** Something the extractor could not read, at `file:line`. */
-export interface Diagnostic {
-  readonly file: string;
-  readonly line: number;
-  readonly message: string;
-}
-
-export const formatDiagnostic = (diagnostic: Diagnostic): string =>
-  `${diagnostic.file}:${diagnostic.line}: ${diagnostic.message}`;
-
-/** Where an import leads: a repo file, a package (by name), or a file the compiler doesn't read (a stylesheet). */
-export type ImportTarget =
-  | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "package"; readonly name: string }
-  | { readonly kind: "asset"; readonly path: string };
-
-export interface ImportRef {
-  readonly specifier: string;
-  readonly line: number;
-  /** `import`/`export … from`, a dynamic `import("…")`, or an `import("…").Type` in a type. */
-  readonly form: "static" | "dynamic" | "type";
-  /**
-   * True when Node's type stripping removes it: `import type …`, `export type … from`, `import("…").Type`. An inline
-   * `{ type X }` still loads its module, so it is not type-only.
-   */
-  readonly typeOnly: boolean;
-  readonly target: ImportTarget;
-}
-
-/** A `pi-ledger L<n>` comment in the code. */
-export interface LedgerMarker {
-  readonly id: string;
-  readonly file: string;
-  readonly line: number;
-}
-
-export interface Place {
-  readonly file: string;
-  readonly line: number;
-}
-
-/** What one file holds, read from its syntax tree and comments. */
-export interface FileFacts {
-  readonly path: string;
-  readonly lines: number;
-  /** The leading doc comment (`/** … *\/` before any code), as plain paragraphs. */
-  readonly doc: string;
-  readonly imports: readonly ImportRef[];
-  readonly markers: readonly LedgerMarker[];
-  /** Lines of object properties `redirect: "error"` (through parentheses, `as` and `satisfies`). */
-  readonly redirectError: readonly number[];
-  /** Identifier names, string literals and template text outside comments, for the provider-name check. */
-  readonly words: readonly string[];
-  /** String literals (and templates without substitutions), with their lines. */
-  readonly literals: readonly { readonly value: string; readonly line: number }[];
-  /** `case` labels whose value is a string, with their lines. */
-  readonly cases: readonly { readonly value: string; readonly line: number }[];
-  /** String and template literals that start with `/api`, or `case "GET /api…"` labels. */
-  readonly routes: readonly string[];
-}
-
-export interface ToolDefinition {
-  readonly name: string;
-  readonly file: string;
-  readonly line: number;
-}
-
-export interface ListedItem {
-  /** The exported name in the list (`memoryExtension`). */
-  readonly symbol: string;
-  /** The folder of the file that declares it (`src/extensions/builtin/memory`). */
-  readonly folder: string;
-}
-
-export interface AgentMethodFacts {
-  readonly name: string;
-  readonly line: number;
-  /** Worker files (`src/worker/`) that call it. */
-  readonly calledFrom: readonly string[];
-}
-
-export interface Extraction {
-  readonly files: ReadonlyMap<string, FileFacts>;
-  readonly diagnostics: readonly Diagnostic[];
-  readonly doors: readonly ListedItem[];
-  readonly builtInExtensions: readonly ListedItem[];
-  readonly optionalExtensions: readonly ListedItem[];
-  /** Every object a `ToolRegistration` is built from, by the `name` it registers. */
-  readonly tools: readonly ToolDefinition[];
-  /** `MipiAgent`'s methods (`src/agent/agent-do.ts`), in source order, without `#private` and `private` ones. */
-  readonly agentMethods: readonly AgentMethodFacts[];
-  /** The `type` of each member of `ClientCommand` and `ServerEvent` (`src/protocol.ts`), in source order. */
-  readonly clientCommands: readonly string[];
-  readonly serverEvents: readonly string[];
-}
-
-export interface ExtractOptions {
-  /**
-   * The directory the paths are relative to. On the real repo, the checkout: its `tsconfig.json` and `node_modules`
-   * are read from disk. Fixtures leave it out and get a root that doesn't exist, with strict defaults.
-   */
-  readonly root?: string;
-}
+export { formatDiagnostic } from "./ts-facts.ts";
+export type {
+  AgentMethodFacts,
+  Diagnostic,
+  Extraction,
+  ExtractOptions,
+  FileFacts,
+  ImportRef,
+  ImportTarget,
+  LedgerMarker,
+  ListedItem,
+  Place,
+  SourceFile,
+  ToolDefinition,
+} from "./ts-facts.ts";
 
 const byString = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -206,37 +136,65 @@ const FIXTURE_ROOT = "/__mipi_extract__";
 const TS_FILE = /\.(ts|tsx|mts|cts)$/;
 const MARKER_PREFIX = "pi-ledger L";
 
+/** Windows disks ignore case, and the compiler may ask for `c:/…` where the overlay holds `C:/…`. */
+const fold = (path: string): string => (process.platform === "win32" ? path.toLowerCase() : path);
+
+/** `C:` or `C:/`, `/`, `.`: where walking up a path stops. */
+const isRoot = (path: string): boolean =>
+  path === "/" || path === "." || /^[A-Za-z]:\/?$/.test(path);
+
 /**
- * The files laid over the disk: `readFile`, `fileExists`, `directoryExists` and listings answer from `overlay` first
- * and fall back to the real filesystem (`undefined`) for everything else.
+ * The files laid over the disk: `readFile`, `fileExists`, `directoryExists`, listings and `realpath` answer from
+ * `overlay` first (keys compared case-insensitively on Windows) and fall back to the real filesystem (`undefined`)
+ * for everything else. A listing of a folder that also exists on disk merges the two.
  */
-function overlayFileSystem(overlay: ReadonlyMap<string, string>): FileSystem {
+export function overlayFileSystem(overlay: ReadonlyMap<string, string>): FileSystem {
+  const content = new Map<string, string>();
   const directories = new Map<string, Set<string>>();
   const files = new Map<string, Set<string>>();
-  for (const path of overlay.keys()) {
+  const spelled = new Map<string, string>();
+  const add = (map: Map<string, Set<string>>, parent: string, name: string): void => {
+    const key = fold(parent);
+    map.set(key, (map.get(key) ?? new Set()).add(name));
+  };
+  for (const [path, text] of overlay) {
+    content.set(fold(path), text);
+    spelled.set(fold(path), path);
     let child = path;
     let parent = posix.dirname(path);
-    files.set(parent, (files.get(parent) ?? new Set()).add(posix.basename(path)));
-    while (parent !== child) {
+    add(files, parent, posix.basename(path));
+    while (!isRoot(parent)) {
+      spelled.set(fold(parent), parent);
       child = parent;
       parent = posix.dirname(child);
       if (child === parent) break;
-      directories.set(parent, (directories.get(parent) ?? new Set()).add(posix.basename(child)));
+      add(directories, parent, posix.basename(child));
     }
   }
-  const isDirectory = (path: string): boolean => files.has(path) || directories.has(path);
+  const isDirectory = (path: string): boolean =>
+    files.has(fold(path)) || directories.has(fold(path));
   return {
-    readFile: (path) => overlay.get(path),
-    fileExists: (path) => (overlay.has(path) ? true : undefined),
+    readFile: (path) => content.get(fold(path)),
+    fileExists: (path) => (content.has(fold(path)) ? true : undefined),
     directoryExists: (path) => (isDirectory(path) ? true : undefined),
     getAccessibleEntries: (path) => {
-      if (!isDirectory(path) || existsSync(path)) return undefined;
+      if (!isDirectory(path)) return undefined;
+      const entries = {
+        files: new Set(files.get(fold(path))),
+        directories: new Set(directories.get(fold(path))),
+      };
+      if (existsSync(path)) {
+        for (const entry of readdirSync(path, { withFileTypes: true })) {
+          if (entry.isDirectory()) entries.directories.add(entry.name);
+          else if (entry.isFile()) entries.files.add(entry.name);
+        }
+      }
       return {
-        files: [...(files.get(path) ?? [])].sort(byString),
-        directories: [...(directories.get(path) ?? [])].sort(byString),
+        files: [...entries.files].sort(byString),
+        directories: [...entries.directories].sort(byString),
       };
     },
-    realpath: (path) => (overlay.has(path) || isDirectory(path) ? path : undefined),
+    realpath: (path) => spelled.get(fold(path)),
   };
 }
 
@@ -245,7 +203,8 @@ function docOf(text: string): string {
   for (const range of getLeadingCommentRanges(text, 0) ?? []) {
     const comment = text.slice(range.pos, range.end);
     if (range.kind === SyntaxKind.SingleLineCommentTrivia) continue;
-    if (!comment.startsWith("/**")) return "";
+    // `/**/` is an empty block comment, not a doc comment.
+    if (!comment.startsWith("/**") || comment.length < 5) return "";
     return comment
       .slice(3, -2)
       .split("\n")
@@ -260,24 +219,60 @@ function docOf(text: string): string {
   return "";
 }
 
-/** Every comment in the file, from the scanner's trivia before and after each node, each once. */
-function commentsOf(sourceFile: TsSourceFile): { pos: number; end: number }[] {
-  const text = sourceFile.text;
-  const seen = new Map<number, number>();
-  const add = (ranges: readonly { pos: number; end: number }[] | undefined): void => {
-    for (const range of ranges ?? []) seen.set(range.pos, range.end);
-  };
+/**
+ * Where the parsed file holds text that isn't code: string, template and regular-expression literals and JSX text.
+ * The scanner alone can't tell `/[/*]/` or `<a>http://x</a>` from a comment; the syntax tree can.
+ */
+function literalRanges(sourceFile: TsSourceFile): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
   const visit = (node: Node): void => {
-    add(getLeadingCommentRanges(text, node.pos));
-    add(getTrailingCommentRanges(text, node.end));
+    if (isJsxText(node)) ranges.push({ start: node.pos, end: node.end });
+    else if (
+      isStringLiteral(node) ||
+      isNoSubstitutionTemplateLiteral(node) ||
+      isTemplateHead(node) ||
+      isTemplateMiddle(node) ||
+      isTemplateTail(node) ||
+      isRegularExpressionLiteral(node)
+    )
+      ranges.push({ start: node.getStart(), end: node.end });
     node.forEachChild(visit, (nodes) => {
       for (const child of nodes) visit(child);
       return undefined;
     });
   };
   visit(sourceFile);
-  add(getLeadingCommentRanges(text, sourceFile.endOfFileToken.pos));
-  return [...seen].sort((a, b) => a[0] - b[0]).map(([pos, end]) => ({ pos, end }));
+  return ranges.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Every comment in the file: the TypeScript scanner reads the whole text with its trivia, and steps over the literal
+ * ranges the syntax tree marks, so a comment before a closing `}`, `]` or `)`, in an empty block, or between a
+ * keyword and its `(` is found, and a string or template that spells one is not.
+ */
+function commentsOf(sourceFile: TsSourceFile): { pos: number; end: number }[] {
+  const text = sourceFile.text;
+  const literals = literalRanges(sourceFile);
+  let next = 0;
+  /** The end of the literal `pos` falls in, if it falls in one. Positions only grow, so one pass suffices. */
+  const literalAt = (pos: number): number | undefined => {
+    while (next < literals.length && literals[next]!.end <= pos) next++;
+    const range = literals[next];
+    return range !== undefined && range.start <= pos ? range.end : undefined;
+  };
+  const scanner = createScanner(false, sourceFile.languageVariant, text);
+  const comments: { pos: number; end: number }[] = [];
+  for (let token = scanner.scan(); token !== SyntaxKind.EndOfFile; token = scanner.scan()) {
+    const start = scanner.getTokenStart();
+    const skipTo = literalAt(start);
+    if (skipTo !== undefined) {
+      scanner.resetTokenState(skipTo);
+      continue;
+    }
+    if (token === SyntaxKind.SingleLineCommentTrivia || token === SyntaxKind.MultiLineCommentTrivia)
+      comments.push({ pos: start, end: scanner.getTokenEnd() });
+  }
+  return comments;
 }
 
 /** `pi-ledger L<n>` in the comments only, so a string or a template that spells one is never a marker. */
@@ -313,6 +308,10 @@ function templateText(node: Node): string | undefined {
   return node.getText().slice(1, -1);
 }
 
+/** A `case` label that names a Worker route (`case "GET /api/health":`). */
+const isRouteLabel = (value: string): boolean =>
+  /^(GET|POST|PUT|PATCH|DELETE) \/api(\/|$)/.test(value);
+
 const packageName = (specifier: string): string => {
   const parts = specifier.split("/");
   return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
@@ -336,7 +335,6 @@ export function extract(files: readonly SourceFile[], options: ExtractOptions = 
     .replace(/\/+$/, "");
   const absolute = (path: string): string => `${root}/${path}`;
   // A node handle's path is the compiler's canonical form, which is lower case on Windows' case-insensitive disks.
-  const fold = (path: string): string => (process.platform === "win32" ? path.toLowerCase() : path);
   const prefix = fold(`${root}/`);
 
   const sorted = [...files]
@@ -368,7 +366,9 @@ export function extract(files: readonly SourceFile[], options: ExtractOptions = 
         target: "ES2022",
         ...(realConfig ? {} : { lib: ["ES2024"], types: [] }),
       },
+      // `files` alone would add to the `include` it inherits from tsconfig.json; this program is exactly the files given.
       files: sorted.map((file) => absolute(file.path)),
+      include: [],
     }),
   );
 
@@ -412,15 +412,19 @@ function read(
   const partial = new Map<string, Omit<FileFacts, "imports">>();
   const objectLiterals: { file: string; object: ObjectLiteralExpression; name?: Node }[] = [];
   const caseExpressions: { file: string; node: Expression }[] = [];
+  const caseLists = new Map<string, { value: string; line: number; pos: number }[]>();
+  const routeSets = new Map<string, Set<string>>();
   const workerCalls: { file: string; call: CallExpression; name: string; nameNode: Node }[] = [];
 
   for (const [path, sourceFile] of parsed) {
     const lineOf = lineIn(sourceFile);
     const redirectError: number[] = [];
     const words: string[] = [];
-    const cases: { value: string; line: number }[] = [];
+    const cases: { value: string; line: number; pos: number }[] = [];
+    caseLists.set(path, cases);
     const literals: { value: string; line: number }[] = [];
     const routes = new Set<string>();
+    routeSets.set(path, routes);
     const inWorker = path.startsWith("src/worker/");
     const visit = (node: Node): void => {
       if (isImportDeclaration(node) && isStringy(node.moduleSpecifier)) {
@@ -444,8 +448,9 @@ function read(
           });
         }
       } else if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
-        const argument = node.arguments[0];
-        if (argument !== undefined && isStringy(argument)) {
+        const first = node.arguments[0];
+        const argument = first === undefined ? undefined : skipOuterExpressions(first);
+        if (first !== undefined && argument === first && isStringy(argument)) {
           pending.push({
             file: path,
             specifier: argument.text,
@@ -455,11 +460,14 @@ function read(
             node: argument,
           });
         } else {
+          // TypeScript resolves only a bare string argument: `import(("./b.ts"))` is `Promise<any>` to it too.
+          const wrapped = argument !== undefined && isStringy(argument);
           diagnostics.push({
             file: path,
             line: lineOf(node.getStart()),
-            message:
-              "import() of something that isn't a string literal: the import graph can't follow it",
+            message: wrapped
+              ? `import() of a wrapped string: TypeScript doesn't resolve it; write import("${argument.text}")`
+              : "import() of something that isn't a string literal: the import graph can't follow it",
           });
         }
       } else if (
@@ -485,28 +493,21 @@ function read(
           redirectError.push(lineOf(node.getStart()));
       }
       if (isObjectLiteralExpression(node)) {
+        // The object's own `name`, unless a spread after it may override it: then the checker's type decides.
         let name: Node | undefined;
         let spreads = false;
         for (const property of node.properties) {
-          if (
-            isPropertyAssignment(property) &&
-            isIdentifier(property.name) &&
-            property.name.text === "name"
-          )
-            name = property.initializer;
-          else if (
-            isShorthandPropertyAssignment(property) &&
-            isIdentifier(property.name) &&
-            property.name.text === "name"
-          )
-            name = property.name;
-          else if (property.kind === SyntaxKind.SpreadAssignment) spreads = true;
+          const own = ownNameValue(property);
+          if (own !== undefined) {
+            name = own;
+            spreads = false;
+          } else if (property.kind === SyntaxKind.SpreadAssignment) spreads = true;
         }
         if (name !== undefined || spreads)
           objectLiterals.push({
             file: path,
             object: node,
-            ...(name === undefined ? {} : { name }),
+            ...(name === undefined || spreads ? {} : { name }),
           });
       }
       if (isIdentifier(node) || isPrivateIdentifier(node)) words.push(node.text);
@@ -520,8 +521,8 @@ function read(
       if (isCaseClause(node)) {
         const value = skipOuterExpressions(node.expression);
         if (isStringy(value)) {
-          cases.push({ value: value.text, line: lineOf(node.getStart()) });
-          if (/^(GET|POST|PUT|PATCH|DELETE) \/api/.test(value.text)) routes.add(value.text);
+          cases.push({ value: value.text, line: lineOf(node.getStart()), pos: node.getStart() });
+          if (inWorker && isRouteLabel(value.text)) routes.add(value.text);
         } else caseExpressions.push({ file: path, node: value });
       }
       if (inWorker) {
@@ -548,8 +549,8 @@ function read(
       redirectError,
       words,
       literals,
-      cases,
-      routes: [...routes].sort(byString),
+      cases: [],
+      routes: [],
     });
   }
 
@@ -558,16 +559,23 @@ function read(
     const types = checker.getTypeAtLocation(caseExpressions.map((entry) => entry.node));
     caseExpressions.forEach((entry, index) => {
       const type = types[index];
-      if (type !== undefined && type.isStringLiteralType()) {
-        const facts = partial.get(entry.file)!;
-        (facts.cases as { value: string; line: number }[]).push({
-          value: String(type.value),
-          line: lineOfNode(entry.node),
-        });
-      }
+      if (type === undefined || !type.isStringLiteralType()) return;
+      const value = String(type.value);
+      const pos = entry.node.getStart();
+      caseLists.get(entry.file)!.push({ value, line: lineOfNode(entry.node), pos });
+      if (entry.file.startsWith("src/worker/") && isRouteLabel(value))
+        routeSets.get(entry.file)!.add(value);
     });
-    for (const facts of partial.values())
-      (facts.cases as { value: string; line: number }[]).sort((a, b) => a.line - b.line);
+  }
+  for (const [path, rest] of partial) {
+    partial.set(path, {
+      ...rest,
+      cases: caseLists
+        .get(path)!
+        .sort((a, b) => a.pos - b.pos)
+        .map(({ value, line }) => ({ value, line })),
+      routes: [...routeSets.get(path)!].sort(byString),
+    });
   }
 
   // ── Module resolution: the checker's module symbol for each relative specifier ─────────────────────────────
@@ -586,18 +594,22 @@ function read(
       target = { kind: "package", name: packageName(entry.specifier) };
     } else {
       const path = resolvedPath.get(entry);
-      const normalized = normalize(join(dirname(entry.file), entry.specifier))
+      // Vite's `?raw`, `?url` and the like name the same file.
+      const bare = entry.specifier.replace(/[?#].*$/, "");
+      const normalized = normalize(join(dirname(entry.file), bare))
         .split("\\")
         .join("/");
       if (path !== undefined && known.has(path)) target = { kind: "file", path };
-      // A stylesheet or image: no source file, or only an ambient `declare module "*.css"` (vite/client) answers it.
+      // A stylesheet, font or image: no source file, or only an ambient `declare module "*.css"` (vite/client).
       else if (
         !TS_FILE.test(normalized) &&
-        /\.[a-z]+$/i.test(normalized) &&
+        /\.[a-z0-9]+$/i.test(normalized) &&
         !/\.(js|jsx|mjs|cjs)$/.test(normalized)
       )
         target = { kind: "asset", path: normalized };
-      else if (path !== undefined) target = { kind: "file", path };
+      // A file in the checkout the walk doesn't read (`worker-configuration.d.ts`); never one in node_modules.
+      else if (path !== undefined && !path.split("/").includes("node_modules"))
+        target = { kind: "file", path };
       else {
         diagnostics.push({
           file: entry.file,
@@ -642,8 +654,9 @@ function read(
     const type = checker.getTypeAtLocation(entry.object);
     const property = type === undefined ? undefined : checker.getPropertyOfType(type, "name");
     const declaration = property?.valueDeclaration?.resolve();
-    if (declaration !== undefined && isPropertyAssignment(declaration)) {
-      nameNodes.push({ file: pathOfNode(declaration), node: declaration.initializer });
+    const value = declaration === undefined ? undefined : ownNameValue(declaration);
+    if (declaration !== undefined && value !== undefined) {
+      nameNodes.push({ file: pathOfNode(declaration), node: value });
     } else {
       diagnostics.push({
         file: entry.file,
@@ -697,7 +710,15 @@ function read(
   const methods: { name: string; line: number; node: Node }[] = [];
   for (const member of agentClass?.members ?? []) {
     if (!isMethodDeclaration(member) || !isIdentifier(member.name)) continue;
-    if (member.modifiers?.some((modifier) => modifier.kind === SyntaxKind.PrivateKeyword)) continue;
+    // Only public instance methods are RPC endpoints of the Durable Object.
+    if (
+      member.modifiers?.some((modifier) =>
+        [SyntaxKind.PrivateKeyword, SyntaxKind.ProtectedKeyword, SyntaxKind.StaticKeyword].includes(
+          modifier.kind,
+        ),
+      )
+    )
+      continue;
     const name = member.name.text;
     if (methods.some((method) => method.name === name)) continue;
     methods.push({ name, line: lineOfNode(member.name), node: member });
@@ -707,13 +728,17 @@ function read(
   // interface MipiAgent satisfies (a port like `RelayAgent`). A fixture without stub types falls back to the name.
   const agentType =
     agentClass?.name === undefined ? undefined : checker.getTypeAtLocation(agentClass.name);
+  // Without the Workers types (a fixture) a stub's methods don't resolve; only then does the name alone decide.
+  const stubTypes =
+    checker.resolveName("DurableObjectStub", SymbolFlags.Type, undefined, false) !== undefined;
+  const methodNames = new Set(methods.map((method) => method.name));
   const named = workerCalls.filter((call) => methods.some((method) => method.name === call.name));
   const callSymbols =
     named.length === 0 ? [] : checker.getSymbolAtLocation(named.map((c) => c.nameNode));
   const callers = new Map<string, Set<string>>();
   named.forEach((call, index) => {
     const symbol = callSymbols[index];
-    if (reachesAgent(checker, call.call, symbol, agentType, relativeOf))
+    if (reachesAgent(checker, call.call, symbol, { agentType, stubTypes, methodNames, relativeOf }))
       callers.set(call.name, (callers.get(call.name) ?? new Set()).add(call.file));
   });
   for (const method of methods) {
@@ -744,14 +769,25 @@ function read(
   };
 }
 
+/**
+ * Whether a Worker call reaches `MipiAgent`, by the checker: the method is MipiAgent's own (an RPC stub keeps its
+ * declaration); the receiver is a `DurableObjectStub<MipiAgent>`, also through `?.` (its `fetch`); or the receiver is a
+ * port declared in `src/` (an interface or a type alias, like `RelayAgent`) whose every member is a public MipiAgent
+ * method and which MipiAgent satisfies. The name alone decides only in a fixture without the Workers types.
+ */
 function reachesAgent(
   checker: Checker,
   call: CallExpression,
   symbol: TsSymbol | undefined,
-  agentType: Type | undefined,
-  relativeOf: (path: string) => string | undefined,
+  context: {
+    readonly agentType: Type | undefined;
+    readonly stubTypes: boolean;
+    readonly methodNames: ReadonlySet<string>;
+    readonly relativeOf: (path: string) => string | undefined;
+  },
 ): boolean {
-  if (symbol === undefined || symbol.declarations.length === 0) return true;
+  const { agentType, stubTypes, methodNames, relativeOf } = context;
+  if (symbol === undefined || symbol.declarations.length === 0) return !stubTypes;
   if (
     symbol.declarations.some(
       (declaration) => relativeOf(declaration.path) === "src/agent/agent-do.ts",
@@ -761,17 +797,54 @@ function reachesAgent(
   if (agentType === undefined || !isPropertyAccessExpression(call.expression)) return false;
   const receiver = checker.getTypeAtLocation(call.expression.expression);
   if (receiver === undefined) return false;
-  const stubOf = (type: Type): boolean =>
-    type.getAliasSymbol()?.name === "DurableObjectStub" &&
-    type.getAliasTypeArguments().some((argument) => argument.getSymbol()?.name === "MipiAgent");
-  if (stubOf(receiver)) return true;
-  const owner = symbol.getParent();
-  if (owner === undefined || (owner.flags & SYMBOL_INTERFACE) === 0) return false;
-  return checker.isTypeAssignableTo(agentType, checker.getDeclaredTypeOfSymbol(owner));
+  // `stub?.fetch()`: the receiver is `DurableObjectStub<MipiAgent> | undefined`; read the parts that aren't nullish.
+  const parts = (receiver.isUnionType() ? (receiver.getTypes() ?? []) : [receiver]).filter(
+    (part) => (part.flags & (TypeFlags.Undefined | TypeFlags.Null)) === 0,
+  );
+  if (parts.length === 0) return false;
+  const isAgent = (type: Type): boolean => type.getSymbol()?.name === "MipiAgent";
+  const stubOf = (type: Type): boolean => {
+    if (type.getAliasSymbol()?.name === "DurableObjectStub")
+      return type.getAliasTypeArguments().some(isAgent);
+    return (
+      type.getSymbol()?.name === "DurableObjectStub" &&
+      type.isTypeReference() &&
+      checker.getTypeArguments(type).some(isAgent)
+    );
+  };
+  if (parts.every(stubOf)) return true;
+  const isPort = (type: Type): boolean => {
+    // A named port only: an interface or a type alias, never the type of some object value.
+    const alias = type.getAliasSymbol();
+    const named =
+      alias !== undefined && (alias.flags & SymbolFlags.TypeAlias) !== 0
+        ? alias
+        : (type.getSymbol()?.flags ?? 0) & SymbolFlags.Interface
+          ? type.getSymbol()
+          : undefined;
+    const declared = named?.declarations ?? [];
+    if (!declared.some((declaration) => relativeOf(declaration.path)?.startsWith("src/") === true))
+      return false;
+    const members = checker.getPropertiesOfType(type);
+    return (
+      members.length > 0 &&
+      members.every((member) => methodNames.has(member.name)) &&
+      checker.isTypeAssignableTo(agentType, type)
+    );
+  };
+  return parts.every(isPort);
 }
 
-/** SymbolFlags.Interface. */
-const SYMBOL_INTERFACE = 64;
+/** The value of a `name` property: `name: x`, `"name": x` or shorthand `name`; undefined for anything else. */
+function ownNameValue(node: Node): Node | undefined {
+  if (isPropertyAssignment(node)) {
+    const key = isIdentifier(node.name) || isStringy(node.name) ? node.name.text : undefined;
+    return key === "name" ? node.initializer : undefined;
+  }
+  if (isShorthandPropertyAssignment(node) && isIdentifier(node.name) && node.name.text === "name")
+    return node.name;
+  return undefined;
+}
 
 /** A contextual type that is MiPi's (or Pi's) `ToolRegistration`, or an intersection or union holding it. */
 function isToolRegistration(type: ReturnType<Checker["getContextualType"]>): boolean {
@@ -853,7 +926,10 @@ function listItems(
   }
   const items: ListedItem[] = [];
   for (const element of (initializer as ArrayLiteralExpression).elements) {
-    const expression = isSpreadElement(element) ? element.expression : element;
+    // `[webDoor as DoorRegistration]`, `[...(CORE_SET as const)]`: the name inside the assertion.
+    const expression = skipOuterExpressions(
+      isSpreadElement(element) ? element.expression : element,
+    );
     const symbol = resolved(checker, expression);
     const target = symbol?.valueDeclaration?.resolve();
     if (symbol === undefined || target === undefined) {
@@ -886,17 +962,36 @@ function listItems(
       }
       continue;
     }
-    items.push({ symbol: symbol.name, folder: posix.dirname(pathOfNode(target)) });
+    items.push({ symbol: symbol.name, folder: folderOf(pathOfNode(target)) });
   }
   return items;
+}
+
+/**
+ * The door or extension folder a declaration lives in: `src/doors/<name>`, `src/extensions/builtin/<name>` or
+ * `src/extensions/optional/<name>`, however deep inside it the registration is built.
+ */
+function folderOf(path: string): string {
+  const parts = path.split("/");
+  if (parts[0] === "src" && parts[1] === "doors" && parts.length > 3)
+    return parts.slice(0, 3).join("/");
+  if (
+    parts[0] === "src" &&
+    parts[1] === "extensions" &&
+    (parts[2] === "builtin" || parts[2] === "optional") &&
+    parts.length > 4
+  )
+    return parts.slice(0, 4).join("/");
+  return posix.dirname(path);
 }
 
 /** The symbol an expression names, through imports and re-exports. */
 function resolved(checker: Checker, expression: Expression): TsSymbol | undefined {
   const symbol = checker.getSymbolAtLocation(expression);
   if (symbol === undefined) return undefined;
-  // SymbolFlags.Alias: an import or re-export, followed to what it names.
-  const aliased = (symbol.flags & 2097152) !== 0 ? checker.getAliasedSymbol(symbol) : symbol;
+  // An import or re-export, followed to what it names.
+  const aliased =
+    (symbol.flags & SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(symbol) : symbol;
   return checker.isUnknownSymbol(aliased) ? undefined : aliased;
 }
 
