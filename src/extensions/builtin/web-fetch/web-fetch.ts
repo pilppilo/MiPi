@@ -11,7 +11,7 @@ import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { clip } from "../../../lib/fence.ts";
 import { htmlToText, tidyText } from "../../../lib/html-text.ts";
 import { MIPI_VERSION } from "../../../version.ts";
-import { AgentSettings, normalHost } from "../../../agent/settings.ts";
+import { AgentSettings } from "../../../agent/settings.ts";
 import { ApprovalSummaryDoc, awaitApproval, clipForCard } from "../../../agent/approvals.ts";
 import { describeOrigins, readOrigins } from "../../../agent/egress-lock.ts";
 import {
@@ -57,10 +57,10 @@ export interface WebFetchOptions {
   /** Hostnames refused besides the local ones: MiPi's own. */
   readonly ownHosts?: readonly string[];
   /**
-   * The one host the owner approved (MIPI-119, the egress lock): every hop must stay on it, so a redirect can't carry
-   * the address, and what it holds, to another site.
+   * The one origin (scheme, host and port) the owner approved (MIPI-119, the egress lock): every hop must stay on it,
+   * so a redirect can't carry the address, and what it holds, to another site, to plain http, or to another port.
    */
-  readonly allowedHost?: string;
+  readonly allowedOrigin?: string;
 }
 
 /** The address as given, parsed, or the reason it is never fetched: the length, a bad URL, the core rules. */
@@ -94,9 +94,9 @@ export async function fetchPage(address: string, options: WebFetchOptions): Prom
             : `Not fetched: it redirects to ${url.host}, and ${refused}.`,
         );
       }
-      if (options.allowedHost !== undefined && normalHost(url.hostname) !== options.allowedHost) {
+      if (options.allowedOrigin !== undefined && url.origin !== options.allowedOrigin) {
         throw new Error(
-          `Not fetched: it redirects to ${normalHost(url.hostname)}, and the owner approved only ${options.allowedHost}.`,
+          `Not fetched: it redirects to ${url.origin}, and the owner approved only ${options.allowedOrigin}.`,
         );
       }
       const response = await options.fetch(
@@ -189,13 +189,13 @@ export function createWebFetchTool(options: WebFetchOptions): ToolRegistration {
         ...(options.ownHosts ?? []),
         ...((await api.snapshot(AgentSettings, context))?.ownHosts ?? []),
       ];
-      let allowedHost: string | undefined;
+      let allowedOrigin: string | undefined;
       if (api.wake !== undefined) {
         // Woken from the park below: the owner answered this call, or the time ran out.
         const step = await awaitApproval(api, context);
         switch (step.kind) {
           case "approved":
-            allowedHost = normalHost(checkAddress(address, ownHosts).hostname);
+            allowedOrigin = checkAddress(address, ownHosts).origin;
             break;
           case "refused":
             return step.result;
@@ -225,7 +225,7 @@ export function createWebFetchTool(options: WebFetchOptions): ToolRegistration {
       const page = await fetchPage(address, {
         ...options,
         ownHosts,
-        ...(allowedHost === undefined ? {} : { allowedHost }),
+        ...(allowedOrigin === undefined ? {} : { allowedOrigin }),
       });
       return {
         output: [{ type: "text", text: fencedPage(page) }],

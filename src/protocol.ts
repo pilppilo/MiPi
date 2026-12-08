@@ -2,6 +2,7 @@ import {
   HTTP_METHODS,
   type HttpMethod,
   type LoginRequest,
+  MAX_LOGIN_REQUEST_PATHS as MAX_READ_PATHS,
   type MissingSecretRequest,
   type SecretRequest,
 } from "./lib/vault.ts";
@@ -743,6 +744,7 @@ export {
   valueRefusal,
   SECRET_ID,
   TEMPORARY_LOGIN_TTL_MS,
+  MAX_LOGIN_REQUEST_PATHS,
 } from "./lib/vault.ts";
 export type {
   AuditDecision,
@@ -2265,6 +2267,7 @@ function parseLoginRequest(value: Record<string, unknown>): LoginRequest {
     typeof value.site !== "string" ||
     !isMethodList(value.methods) ||
     (value.name !== undefined && typeof value.name !== "string") ||
+    (value.readPaths !== undefined && !isReadPathList(value.readPaths)) ||
     typeof value.untrustedRun !== "boolean" ||
     typeof value.notFromOwner !== "boolean"
   ) {
@@ -2277,9 +2280,20 @@ function parseLoginRequest(value: Record<string, unknown>): LoginRequest {
     site: value.site,
     methods: value.methods,
     ...(value.name === undefined ? {} : { name: value.name }),
+    ...(value.readPaths === undefined ? {} : { readPaths: value.readPaths }),
     untrustedRun: value.untrustedRun,
     notFromOwner: value.notFromOwner,
   };
+}
+
+/** A login card's read paths as the wire carries them (MIPI-119): the agent checked their grammar before asking. */
+function isReadPathList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= MAX_READ_PATHS &&
+    value.every((path) => typeof path === "string" && path.startsWith("/") && path.length <= 2048)
+  );
 }
 
 function parseMissingSecretRequest(value: Record<string, unknown>): MissingSecretRequest {

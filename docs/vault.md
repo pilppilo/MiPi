@@ -167,8 +167,8 @@ which sites that data came from, for as long as the assistant can see it: across
 chat (`/new`). While it does, MiPi asks you before anything that could carry the data somewhere else (MIPI-119):
 
 - **Every web page fetch**, the same site too, since an address can hold the data in its query. The card names the page
-  (host and path, and whether it has a query) and the sites the chat holds data from. A redirect to another host than
-  the one you approved is refused.
+  (host and path, and whether it has a query) and the sites the chat holds data from. A redirect that leaves the
+  address you approved (another host, plain `http`, or another port) is refused.
 - **A secret or login on another site** than the ones the chat holds data from, even one set to **Allow reads without
   asking** or a site you approved.
 - **Scheduling, messaging another bot and forgetting a lesson**, with the sites named on the card. In a turn that came
@@ -212,8 +212,14 @@ to MiPi on the web; never send a password in Telegram.
   content (such as a web page) in between. Every later read asks, since a page it read could try to steer it, and so
   does every change (`POST` and other writes). If the card warns you (the chat read outside content before asking, or
   the request came from a reminder, the relay or another bot), signing in approves no read: the first read asks too.
-  You can untick any change the bot asked for. Scoped reads and a lock on sending logged-in data elsewhere are planned
-  next.
+  You can untick any change the bot asked for. Once the bot read data with a login, sending it anywhere else asks
+  you first (see [When a chat holds private data](#when-a-chat-holds-private-data)).
+- **Allowed read paths (MIPI-119):** the bot can name up to 8 paths it needs, such as `/inbox` or `/messages/*` (a path
+  ending in `/*` covers everything under it, on whole path segments). The card lists them under **Allowed read paths**,
+  and signing in on an unwarned card then lets the bot read those paths for this task without asking again, until it
+  reads anything else (a web page, or a path outside the list). A read outside the paths asks, every change asks, and a
+  redirect that leaves the paths is refused. The paths belong to this task only: a saved login never keeps them. A card
+  with no paths approves just the first read, as above.
 - **Deny** ends the request without saving anything.
 
 If the site needs a real browser to sign in (a CAPTCHA or a script-only form) and no browser is turned on, the bot says

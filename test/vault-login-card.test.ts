@@ -135,7 +135,11 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
     throw new Error("No approval became pending");
   };
   /** What the Durable Object does with a login card's answer (`vaultAnswerLoginRequest`), minus the HTTP part. */
-  const answerCard = async (save: boolean, coversFirstRead = true) => {
+  const answerCard = async (
+    save: boolean,
+    coversFirstRead = true,
+    readPaths?: readonly string[],
+  ) => {
     const { graph, ref } = await pending();
     const run = await harness.commit((tx) => cardRunOf(tx, botId), ctx);
     if (run === undefined) throw new Error("No run is live");
@@ -156,7 +160,14 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
       });
       if (!saved.ok) throw new Error(saved.reason);
       if (coversFirstRead) {
-        vault.putCardGrant({ secretId: saved.id, conversationId: botId, botId, host: site, run });
+        vault.putCardGrant({
+          secretId: saved.id,
+          conversationId: botId,
+          botId,
+          host: site,
+          run,
+          readPaths,
+        });
       }
       id = saved.id;
     } else {
@@ -170,6 +181,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
         password,
         run,
         coversFirstRead,
+        readPaths,
       });
       if (!kept.ok) throw new Error(kept.reason);
       id = kept.id;
@@ -1040,6 +1052,49 @@ describe("the login card endpoint", () => {
     expect(listed.map(({ policy }) => policy.methods)).toEqual([["GET", "DELETE"]]);
   });
 
+  it.each([false, true])(
+    "keeps a card's read paths with the task, never in the saved login (save %s, MIPI-119)",
+    async (save) => {
+      const sessionId = `login-card-endpoint-paths-${save}`;
+      const { stub } = await seedLoginRequest(sessionId, { paths: ["/inbox", "/messages/*"] });
+      // The task's rows end with its run, so keep a copy of each as it is written.
+      await runInDurableObject(stub, (_instance, state) => {
+        const sql = state.storage.sql;
+        sql.exec("CREATE TABLE test_ephemeral_rows (kind TEXT, read_paths TEXT)");
+        sql.exec(`CREATE TRIGGER test_capture_ephemeral AFTER INSERT ON ${VAULT_EPHEMERAL_TABLE}
+          BEGIN INSERT INTO test_ephemeral_rows VALUES (NEW.kind, NEW.read_paths); END`);
+      });
+      const [approval] = await cardsOf(sessionId);
+      expect(approval?.secretRequest).toMatchObject({
+        kind: "login",
+        readPaths: ["/inbox", "/messages/*"],
+      });
+      const reply = await post(sessionId, approval!.id, {
+        action: "sign_in",
+        login: { username, password, save },
+      });
+      expect(reply.status).toBe(201);
+      const items = await worker.fetch(withSpikeToken("https://example.com/api/vault/items"), {
+        ...env,
+        MIPI_OWNER: sessionId,
+      } as Env);
+      const listed = ((await items.json()) as VaultList).items;
+      expect(listed).toHaveLength(save ? 1 : 0);
+      if (save) expect(listed[0]!.policy.paths).toBeUndefined();
+      await runInDurableObject(stub, (_instance, state) => {
+        const rows = state.storage.sql
+          .exec<{ kind: string; read_paths: string | null }>(
+            "SELECT kind, read_paths FROM test_ephemeral_rows",
+          )
+          .toArray();
+        // The card's grant (and a temporary login) carries the paths for this task only.
+        expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows)
+          expect(JSON.parse(row.read_paths!)).toEqual(["/inbox", "/messages/*"]);
+      });
+    },
+  );
+
   it("names a temporary login after a site longer than a name may be", async () => {
     const sessionId = "login-card-endpoint-long-site";
     const long = `${"a".repeat(60)}.${"b".repeat(60)}.example.com`;
@@ -1145,5 +1200,217 @@ describe("the temporary-login sweeper (MIPI-117 review)", () => {
     fail = false;
     await sweeper.sweep();
     expect(rows).toEqual([]);
+  });
+});
+
+/** The forum, with an inbox that redirects to an export page when asked (MIPI-119). */
+function redirectingForum(request: Request): Response {
+  const url = new URL(request.url);
+  if (url.pathname === "/messages/old") {
+    return new Response(null, { status: 302, headers: { Location: "/account/export" } });
+  }
+  return forum(request);
+}
+
+describe("a login card's read paths (MIPI-119)", () => {
+  /** Runs the bot through a card with read paths, then `reads`, returning each tool result and the approvals asked. */
+  const readThrough = async (
+    { botId, faux, harness, answerCard, pending }: Agent,
+    save: boolean,
+    reads: readonly (readonly [string, string])[],
+    decideAsked: "approve" | "deny" = "deny",
+  ) => {
+    const chat = (await harness.conversation(botId, ctx))!;
+    const results: { text: string; isError: boolean }[] = [];
+    let loginId = "";
+    faux.setResponses([
+      fauxAssistantMessage([requestLogin({ paths: ["/inbox", "/messages/*", "/inbox/"] })], {
+        stopReason: "toolUse",
+      }),
+      ...reads.map(
+        ([tool, path], index) =>
+          ({ messages }: { messages: readonly { role: string }[] }) => {
+            const result = lastResult(messages);
+            results.push(result);
+            if (index === 0) loginId = (JSON.parse(result.text) as VaultLoginResult).id;
+            return fauxAssistantMessage(
+              [
+                tool === "web_fetch"
+                  ? call("web_fetch", { url: `https://news.example${path}` })
+                  : call("secret_get", { secretId: loginId, url: `https://${site}${path}` }),
+              ],
+              { stopReason: "toolUse" },
+            );
+          },
+      ),
+      ({ messages }) => {
+        results.push(lastResult(messages));
+        return fauxAssistantMessage([fauxText("Done.")]);
+      },
+    ]);
+    const submission = await chat.submit(
+      { type: "input", content: "read my forum inbox", requestId: `web:paths-${save}` },
+      ctx,
+    );
+    const id = await answerCard(save, true, ["/inbox", "/messages/*"]);
+    const asked: unknown[] = [];
+    for (;;) {
+      const settled = await Promise.race([
+        submission.wait(ctx).then(() => "done" as const),
+        pending().then((request) => request),
+      ]);
+      if (settled === "done") break;
+      asked.push(settled.ref.taskId);
+      await resolveApproval(
+        harness,
+        settled.graph,
+        settled.ref.id,
+        { decision: decideAsked, decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+    }
+    expect((await submission.wait(ctx)).status).toBe("done");
+    return { id, results: results.slice(1), asked };
+  };
+
+  it.each([false, true])(
+    "reads inside the declared paths without asking, and asks outside them (save %s)",
+    (save) =>
+      withAgent(`paths-in-${save}`, async (agent) => {
+        const { id, results, asked } = await readThrough(agent, save, [
+          ["secret_get", "/inbox"],
+          ["secret_get", "/messages/12"],
+          ["secret_get", "/messages"],
+          ["secret_get", "/inbox/"],
+          ["secret_get", "/messages-export"],
+        ]);
+        expect(results.slice(0, 3)).toMatchObject([
+          { isError: false, text: expect.stringContaining("your inbox") },
+          { isError: false },
+          { isError: false },
+        ]);
+        // `/inbox/` is not `/inbox`, and `/messages-export` is not under `/messages`: both ask.
+        expect(results.slice(3)).toMatchObject([
+          { isError: true, text: "Denied by the owner." },
+          { isError: true, text: "Denied by the owner." },
+        ]);
+        expect(asked).toHaveLength(2);
+        // Kept for the task only: a saved login's own policy has no paths.
+        if (save) expect(agent.vault.botSecret(id)?.policy.paths).toBeUndefined();
+      }),
+  );
+
+  it("asks for a read inside the paths once a web page was read after the card", () =>
+    withAgent("paths-after-page", async (agent) => {
+      const { results, asked } = await readThrough(
+        agent,
+        false,
+        [
+          ["secret_get", "/inbox"],
+          ["web_fetch", "/today"],
+          ["secret_get", "/messages/1"],
+        ],
+        "approve",
+      );
+      // The page asks (the chat holds the inbox), and so does the read after it.
+      expect(asked).toHaveLength(2);
+      expect(results).toMatchObject([{ isError: false }, { isError: false }, { isError: false }]);
+    }));
+
+  it("refuses a redirect out of the declared paths", () =>
+    withAgent(
+      "paths-redirect",
+      async (agent) => {
+        const { results, asked } = await readThrough(agent, false, [
+          ["secret_get", "/messages/old"],
+        ]);
+        expect(asked).toEqual([]);
+        expect(results).toMatchObject([
+          {
+            isError: true,
+            text: expect.stringContaining(
+              "it redirects to /account/export, outside the paths the owner approved on the login card",
+            ),
+          },
+        ]);
+        expect(agent.sent.some(({ url }) => url.endsWith("/account/export"))).toBe(false);
+      },
+      redirectingForum,
+    ));
+
+  it("refuses bad read paths before the owner is asked", () =>
+    withAgent("paths-bad", async ({ botId, faux, harness }) => {
+      const chat = (await harness.conversation(botId, ctx))!;
+      const results: { text: string; isError: boolean }[] = [];
+      const bad: unknown[][] = [
+        ["/"],
+        ["/*"],
+        ["inbox"],
+        ["/a/../b"],
+        ["/a%2Fb"],
+        ["/a%2e%2e/b"],
+        ["/inbox?folder=all"],
+        ["/inbox#top"],
+        ["/a*/b"],
+        Array.from({ length: 9 }, (_, index) => `/p${index}`),
+      ];
+      faux.setResponses([
+        ...bad.map((paths, index) =>
+          index === 0
+            ? fauxAssistantMessage([requestLogin({ paths })], { stopReason: "toolUse" })
+            : ({ messages }: { messages: readonly { role: string }[] }) => {
+                results.push(lastResult(messages));
+                return fauxAssistantMessage([requestLogin({ paths })], { stopReason: "toolUse" });
+              },
+        ),
+        ({ messages }) => {
+          results.push(lastResult(messages));
+          return fauxAssistantMessage([fauxText("Done.")]);
+        },
+      ]);
+      const submission = await chat.submit(
+        { type: "input", content: "sign in", requestId: "web:paths-bad" },
+        ctx,
+      );
+      expect((await submission.wait(ctx)).status).toBe("done");
+      expect(results).toHaveLength(bad.length);
+      for (const result of results) {
+        expect(result.isError).toBe(true);
+      }
+    }));
+});
+
+describe("the Vault's task table from an older build (MIPI-119)", () => {
+  it("gains the read_paths column once, keeping its rows", async () => {
+    const stub = env.AGENT.getByName("vault-ephemeral-read-paths-column");
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      const sql = state.storage.sql;
+      // The table as the build before MIPI-119 made it, with a row in it.
+      sql.exec(`DROP TABLE IF EXISTS ${VAULT_EPHEMERAL_TABLE}`);
+      sql.exec(`CREATE TABLE ${VAULT_EPHEMERAL_TABLE} (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, secret_id TEXT NOT NULL,
+        conversation_id INTEGER NOT NULL, bot_id INTEGER NOT NULL, host TEXT NOT NULL,
+        run_first INTEGER, since_entry INTEGER, name TEXT, methods TEXT, ciphertext BLOB, iv BLOB,
+        key_version INTEGER, covers_first_read INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`);
+      sql.exec(
+        `INSERT INTO ${VAULT_EPHEMERAL_TABLE} (id, kind, secret_id, conversation_id, bot_id, host, created_at, expires_at)
+         VALUES ('old', 'grant', 's', 1, 1, 'forum.example.com', 0, 9999999999999)`,
+      );
+      for (let open = 0; open < 2; open++) {
+        const vault = new Vault(sql);
+        await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
+      }
+      const columns = sql
+        .exec<{ name: string }>(`PRAGMA table_info(${VAULT_EPHEMERAL_TABLE})`)
+        .toArray()
+        .map(({ name }) => name);
+      expect(columns.filter((name) => name === "read_paths")).toHaveLength(1);
+      expect(sql.exec(`SELECT id, read_paths FROM ${VAULT_EPHEMERAL_TABLE}`).toArray()).toEqual([
+        { id: "old", read_paths: null },
+      ]);
+    });
   });
 });

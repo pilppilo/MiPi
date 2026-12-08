@@ -82,7 +82,9 @@ import {
   addressRefusal,
   type AskFacts,
   askDecision,
+  checkLoginReadPaths,
   crossHost,
+  inReadPaths,
   categoryRefusal,
   checkPolicy,
   defaultSiteLogin,
@@ -492,9 +494,17 @@ export class Vault implements AgentVault, EphemeralRows {
          key_version INTEGER,
          covers_first_read INTEGER NOT NULL DEFAULT 1,
          created_at INTEGER NOT NULL,
-         expires_at INTEGER NOT NULL
+         expires_at INTEGER NOT NULL,
+         read_paths TEXT
        )`,
     );
+    // A table an older build made has no `read_paths` (MIPI-119): added once. An older build reading it again ignores
+    // the column, and its rows last one task.
+    try {
+      this.#sql.exec(`SELECT read_paths FROM ${VAULT_EPHEMERAL_TABLE} LIMIT 0`);
+    } catch {
+      this.#sql.exec(`ALTER TABLE ${VAULT_EPHEMERAL_TABLE} ADD COLUMN read_paths TEXT`);
+    }
   }
 
   #locked(reason: string): void {
@@ -1314,6 +1324,8 @@ export class Vault implements AgentVault, EphemeralRows {
     readonly run: CardRun;
     /** Whether the card approves the first read (MIPI-117): not when it warned the owner. */
     readonly coversFirstRead: boolean;
+    /** The read paths the card showed (MIPI-119), checked. */
+    readonly readPaths?: readonly string[] | undefined;
   }): Promise<
     | { readonly ok: true; readonly id: string; readonly expiresAt: number }
     | { readonly ok: false; readonly kind: "invalid" | "locked"; readonly reason: string }
@@ -1353,8 +1365,8 @@ export class Vault implements AgentVault, EphemeralRows {
     this.#sql.exec(
       `INSERT INTO ${VAULT_EPHEMERAL_TABLE}
          (id, kind, secret_id, conversation_id, bot_id, host, run_first, since_entry, name, methods, ciphertext, iv,
-          key_version, covers_first_read, created_at, expires_at)
-       VALUES (?, 'login', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          key_version, covers_first_read, created_at, expires_at, read_paths)
+       VALUES (?, 'login', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       id,
       input.conversationId,
@@ -1370,6 +1382,7 @@ export class Vault implements AgentVault, EphemeralRows {
       input.coversFirstRead ? 1 : 0,
       now,
       expiresAt,
+      input.readPaths === undefined ? null : JSON.stringify(input.readPaths),
     );
     this.#diag.emit({
       level: "info",
@@ -1392,14 +1405,17 @@ export class Vault implements AgentVault, EphemeralRows {
     readonly botId: number;
     readonly host: string;
     readonly run: CardRun;
+    /** The read paths the card showed (MIPI-119), checked: kept for the task only, never on the saved login. */
+    readonly readPaths?: readonly string[] | undefined;
   }): void {
     const now = this.#now();
     this.#sql.exec(
       `INSERT INTO ${VAULT_EPHEMERAL_TABLE}
-         (id, kind, secret_id, conversation_id, bot_id, host, run_first, since_entry, created_at, expires_at)
-       VALUES (?, 'grant', ?, ?, ?, ?, ?, ?, ?, ?)
+         (id, kind, secret_id, conversation_id, bot_id, host, run_first, since_entry, created_at, expires_at, read_paths)
+       VALUES (?, 'grant', ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET host = excluded.host, run_first = excluded.run_first,
-         since_entry = excluded.since_entry, created_at = excluded.created_at, expires_at = excluded.expires_at`,
+         since_entry = excluded.since_entry, created_at = excluded.created_at, expires_at = excluded.expires_at,
+         read_paths = excluded.read_paths`,
       `grant:${input.secretId}:${input.conversationId}`,
       input.secretId,
       input.conversationId,
@@ -1409,6 +1425,7 @@ export class Vault implements AgentVault, EphemeralRows {
       input.run.sinceEntry,
       now,
       now + TEMPORARY_LOGIN_TTL_MS,
+      input.readPaths === undefined ? null : JSON.stringify(input.readPaths),
     );
   }
 
@@ -1425,8 +1442,9 @@ export class Vault implements AgentVault, EphemeralRows {
         run_first: number | null;
         since_entry: number | null;
         covers_first_read: number;
+        read_paths: string | null;
       }>(
-        `SELECT kind, host, run_first, since_entry, covers_first_read FROM ${VAULT_EPHEMERAL_TABLE}
+        `SELECT kind, host, run_first, since_entry, covers_first_read, read_paths FROM ${VAULT_EPHEMERAL_TABLE}
          WHERE secret_id = ? AND conversation_id = ? AND expires_at > ? LIMIT 1`,
         secretId,
         conversationId,
@@ -1439,6 +1457,7 @@ export class Vault implements AgentVault, EphemeralRows {
       temporary: row.kind === "login",
       coversFirstRead: row.covers_first_read === 1,
       run: { runFirst: row.run_first, sinceEntry: row.since_entry },
+      ...readPathsOf(row.read_paths),
     };
   }
 
@@ -1702,10 +1721,13 @@ export class Vault implements AgentVault, EphemeralRows {
     // that warned the owner (the run read outside content, or didn't start with them) approves no read: signing in on
     // it is not consent to what the bot does next. Nor is it consent to input that joined the run after it: a relay
     // or bot message, or a reminder (MIPI-117 review).
+    // A card with read paths (MIPI-119) covers every read inside them for its run, not just the first, while nothing
+    // else untrusted was read since (`cardFacts` leaves those reads out); a read outside them asks.
     const cardCovers =
       !sharedName &&
       grant !== undefined &&
       grant.coversFirstRead &&
+      (grant.readPaths === undefined || inReadPaths(checked.url.pathname, grant.readPaths)) &&
       caller.card?.sameRun === true &&
       caller.card.cleanSinceCard &&
       !caller.facts.nonOwnerInput &&
@@ -1724,6 +1746,11 @@ export class Vault implements AgentVault, EphemeralRows {
       };
     }
     const allowed: AuditDecision = decision === "ask" ? "approved" : "allowed";
+    // A read that goes only because the card's read paths cover it (MIPI-119) stays inside them on every redirect hop.
+    const readScope =
+      decision === "ask" && options.approved !== true && grant?.readPaths !== undefined
+        ? grant.readPaths
+        : undefined;
 
     // Every check passed: only now is the value decrypted.
     let stored: string;
@@ -1859,8 +1886,16 @@ export class Vault implements AgentVault, EphemeralRows {
     };
     const pattern = scrubPattern(value);
     if (policy.login === undefined) {
-      const result = await this.#send(call, method, checked.url, bound, ownHosts, value, (text) =>
-        scrub(text, pattern, info.id),
+      const result = await this.#send(
+        call,
+        method,
+        checked.url,
+        bound,
+        ownHosts,
+        value,
+        (text) => scrub(text, pattern, info.id),
+        undefined,
+        readScope,
       );
       // Only a login's session can be signed out; a header secret never gets here.
       return settle(
@@ -1946,13 +1981,23 @@ export class Vault implements AgentVault, EphemeralRows {
       } else {
         session = kept;
       }
-      const result = await this.#send(call, method, checked.url, bound, ownHosts, value, clean, {
-        login,
-        session,
-        // A 401 (or a read's 403) on a kept session may mean it ended; after a fresh sign-in, on a cold start or a
-        // retry, it is the site's answer, and is returned as it is (a change is never sent twice for it).
-        statusMeansSignedOut: kept !== undefined,
-      });
+      const result = await this.#send(
+        call,
+        method,
+        checked.url,
+        bound,
+        ownHosts,
+        value,
+        clean,
+        {
+          login,
+          session,
+          // A 401 (or a read's 403) on a kept session may mean it ended; after a fresh sign-in, on a cold start or a
+          // retry, it is the site's answer, and is returned as it is (a change is never sent twice for it).
+          statusMeansSignedOut: kept !== undefined,
+        },
+        readScope,
+      );
       if (result.kind !== "signed-out") return settle(result);
       this.#sessions.drop(info.id);
       // Sent back to the login page by a session just made: signing in again would only repeat it.
@@ -2384,6 +2429,8 @@ export class Vault implements AgentVault, EphemeralRows {
       readonly session: LoginSession;
       readonly statusMeansSignedOut: boolean;
     },
+    /** A login card's read paths, when they are why this read goes unasked (MIPI-119): every hop stays inside them. */
+    readScope?: readonly string[],
   ): Promise<
     Extract<SecretFetchResult, { kind: "response" | "failed" }> | { readonly kind: "signed-out" }
   > {
@@ -2452,6 +2499,10 @@ export class Vault implements AgentVault, EphemeralRows {
           const checked = urlRefusal(next.toString(), policy, ownHosts);
           if (checked.kind === "refused")
             return failed(`it redirects where the secret can't go: ${checked.reason}`);
+          if (readScope !== undefined && !inReadPaths(checked.url.pathname, readScope))
+            return failed(
+              `it redirects to ${checked.url.pathname}, outside the paths the owner approved on the login card`,
+            );
           url = checked.url;
           continue;
         }
@@ -2608,7 +2659,22 @@ export type CardGrant = {
   /** Whether the card approved the first read: not a card that warned the owner (MIPI-117). */
   readonly coversFirstRead: boolean;
   readonly run: CardRun;
+  /** The read paths the card showed (MIPI-119): reads there go unasked for the task, while nothing else is read. */
+  readonly readPaths?: readonly string[];
 };
+
+/** Stored read paths, read back as data: anything the grammar refuses reads as none, so the card covers less. */
+function readPathsOf(stored: string | null): { readonly readPaths?: readonly string[] } {
+  if (stored === null) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored);
+  } catch {
+    return {};
+  }
+  const checked = checkLoginReadPaths(parsed);
+  return checked.ok && checked.paths !== undefined ? { readPaths: checked.paths } : {};
+}
 
 type EphemeralKey = { id: string; kind: string; secret_id: string };
 
@@ -2842,6 +2908,8 @@ export async function cardFacts(
   conversationId: ConversationId,
   grant: CardGrant,
   callId?: string,
+  /** Calls that don't count against the card: its own reads inside its read paths (MIPI-119). */
+  ignoreCall?: Parameters<typeof runTouched>[5],
 ): Promise<{ readonly sameRun: boolean; readonly cleanSinceCard: boolean }> {
   const live = await liveRunFirst(tx, conversationId);
   if (live === undefined || live !== grant.run.runFirst)
@@ -2855,6 +2923,7 @@ export async function cardFacts(
       untrustedToolNames(registry),
       callId,
       since,
+      ignoreCall,
     )),
   };
 }

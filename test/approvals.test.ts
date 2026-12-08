@@ -1115,5 +1115,25 @@ describe("the approval protocol", () => {
         }),
       ),
     ).toThrow("Login request is invalid");
+    // Read paths cross the wire as given, and a bad list is refused (MIPI-119).
+    const scoped = { ...login, readPaths: ["/inbox", "/messages/*"] };
+    expect(
+      parseServerEventEnvelope(
+        JSON.stringify({
+          type: "approvals.list",
+          approvals: [{ ...wire, loginRequest: scoped }],
+        }),
+      ),
+    ).toMatchObject({ approvals: [{ secretRequest: scoped }] });
+    for (const readPaths of [[], ["inbox"], Array.from({ length: 9 }, (_, i) => `/p${i}`)]) {
+      expect(() =>
+        parseServerEventEnvelope(
+          JSON.stringify({
+            type: "approvals.list",
+            approvals: [{ ...wire, loginRequest: { ...login, readPaths } }],
+          }),
+        ),
+      ).toThrow("Login request is invalid");
+    }
   });
 });

@@ -267,6 +267,44 @@ describe("Workbench", () => {
     expect(writesOnly).not.toContain("first read");
   });
 
+  it("lists a login card's read paths and says the sign-in covers only them (MIPI-119)", () => {
+    const card = (untrustedRun: boolean) =>
+      render(6, {
+        approvals: [
+          {
+            id: "103",
+            conversationId: 7,
+            tool: "vault_request_login",
+            summary: "Sign in to forum.example.com",
+            reason: "Enter the username and password in this card.",
+            arguments: "{}",
+            secretRequest: {
+              kind: "login",
+              purpose: "Read my forum inbox",
+              botId: 6,
+              site: "forum.example.com",
+              methods: ["GET"],
+              readPaths: ["/inbox", "/messages/*"],
+              untrustedRun,
+              notFromOwner: false,
+            },
+          },
+        ],
+      });
+    const html = card(false);
+    expect(html).toContain("Allowed read paths");
+    expect(html).toContain('<code translate="no">/inbox</code>');
+    expect(html).toContain('<code translate="no">/messages/*</code>');
+    expect(html).toContain("lets the bot read the paths above");
+    expect(html).toContain("Any other read and every change asks you first.");
+    expect(html).not.toContain("first read on this site");
+    // A warned card still lists the paths, but approves no read.
+    const warned = card(true);
+    expect(warned).toContain("Allowed read paths");
+    expect(warned).toContain("signing in here approves no read");
+    expect(warned).not.toContain("lets the bot read the paths above");
+  });
+
   it("shows what it waits on, with when it wakes", () => {
     const html = render(6);
     const waiting = html.match(/aria-labelledby="workbench-waiting">(.*?)<\/section>/)?.[1] ?? "";
