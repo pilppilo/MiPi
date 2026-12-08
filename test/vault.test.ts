@@ -1776,7 +1776,7 @@ describe("the deploy's vault check", () => {
 });
 
 describe("the turn the ask decision reads", () => {
-  it("reads untrusted runs, non-owner authority and automated origin from the running turn", async () => {
+  it("reads untrusted content in the chat, non-owner authority and automated origin from the running turn", async () => {
     const seen: unknown[] = [];
     const probeTool: ToolRegistration = {
       name: "probe",
@@ -1834,13 +1834,22 @@ describe("the turn the ask decision reads", () => {
         automated: false,
       });
       expect(await turn("web:2", ["taint", "probe"])).toMatchObject({ untrustedRun: true });
+      // The page from the last turn is still in the chat's context (MIPI-122).
       expect(await turn("relay:3", ["probe"])).toMatchObject({
         nonOwnerInput: true,
-        untrustedRun: false,
+        untrustedRun: true,
       });
+      // A plain reset starts a fresh context.
+      await conversation.reset(undefined, ctx);
       expect(await turn("sched:4", ["probe"])).toMatchObject({
         automated: true,
         nonOwnerInput: true,
+        untrustedRun: false,
+      });
+      expect(await turn("web:5", ["probe"])).toEqual({
+        untrustedRun: false,
+        nonOwnerInput: false,
+        automated: false,
       });
     } finally {
       await harness.close(ctx);

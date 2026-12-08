@@ -401,6 +401,73 @@ describe("vault tools", () => {
       expect(vault.readAudit()).toMatchObject([{ decision: "allowed" }, { decision: "approved" }]);
     }));
 
+  it("asks for an auto read on a later turn after a page, until a fresh chat (MIPI-122)", () =>
+    withAgent(
+      "later-turn-page",
+      async ({ bot, decide, harness, pending, save, sent, turn, vault }) => {
+        const reader = await bot("Reader");
+        const id = await save(reader);
+        await (
+          await turn(reader, "web", [call("web_fetch", { url: "https://example.com/p" })])
+        )();
+        // A clean owner turn, but the page from the last one is still in the chat's context.
+        const done = await turn(reader, "web", [get(id)]);
+        const request = await pending();
+        expect(sent).toHaveLength(0);
+        await decide(request, "approve");
+        expect(await done()).toMatchObject([{ isError: false }]);
+        // A plain reset starts a fresh context: the next read goes without asking.
+        await (await harness.conversation(reader, ctx))!.reset(undefined, ctx);
+        expect(await (await turn(reader, "web", [get(id)]))()).toMatchObject([{ isError: false }]);
+        expect(sent).toHaveLength(2);
+        expect(vault.readAudit()).toMatchObject([
+          { decision: "approved" },
+          { decision: "allowed" },
+        ]);
+      },
+    ));
+
+  it("asks for an auto read on a later turn after an earlier secret read (MIPI-122)", () =>
+    withAgent("later-turn-secret", async ({ bot, decide, pending, save, sent, turn, vault }) => {
+      const reader = await bot("Reader");
+      const id = await save(reader);
+      expect(await (await turn(reader, "web", [get(id)]))()).toMatchObject([{ isError: false }]);
+      const done = await turn(reader, "web", [get(id)]);
+      const request = await pending();
+      expect(sent).toHaveLength(1);
+      await decide(request, "approve");
+      expect(await done()).toMatchObject([{ isError: false }]);
+      expect(vault.readAudit()).toMatchObject([{ decision: "allowed" }, { decision: "approved" }]);
+    }));
+
+  it("asks for a first-use read on an approved site on a later turn after a page (MIPI-122)", () =>
+    withAgent(
+      "later-turn-first-use",
+      async ({ bot, decide, harness, pending, save, sent, turn }) => {
+        const reader = await bot("Reader");
+        const id = await save(reader, { botAccess: "first-use" });
+        const fresh = async () => (await harness.conversation(reader, ctx))!.reset(undefined, ctx);
+        // The first clean read asks, and approving it remembers the site.
+        let done = await turn(reader, "web", [get(id)]);
+        await decide(await pending(), "approve");
+        expect(await done()).toMatchObject([{ isError: false }]);
+        await fresh();
+        expect(await (await turn(reader, "web", [get(id)]))()).toMatchObject([{ isError: false }]);
+        expect(sent).toHaveLength(2);
+        // In a fresh chat, a page read in one turn makes a read on the approved site ask in the next.
+        await fresh();
+        await (
+          await turn(reader, "web", [call("web_fetch", { url: "https://example.com/p" })])
+        )();
+        done = await turn(reader, "web", [get(id)]);
+        const request = await pending();
+        expect(sent).toHaveLength(2);
+        await decide(request, "approve");
+        expect(await done()).toMatchObject([{ isError: false }]);
+        expect(sent).toHaveLength(3);
+      },
+    ));
+
   it("requires approval even during a clean turn when the policy says to ask", () =>
     withAgent("approve-read", async ({ bot, decide, pending, save, sent, turn }) => {
       const reader = await bot("Reader");

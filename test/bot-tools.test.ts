@@ -21,7 +21,7 @@ import { AnswerSettlement } from "../src/agent/answers.ts";
 import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
 import { webFetchExtension } from "../src/extensions/builtin/web-fetch/index.ts";
-import { contextTouched } from "../src/agent/untrusted.ts";
+import { contextTouched, UntrustedMark } from "../src/agent/untrusted.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
 import {
@@ -599,6 +599,54 @@ describe("main bot tools", () => {
       expect(await touched(main.id)).toBe(false);
       // A fork from before the reset still has the page in its context, so it is tainted.
       expect(await touched(await fork(afterPage))).toBe(true);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("skips the asking call itself, and keeps the mark before its entry (MIPI-122)", async () => {
+    const { harness, main } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      const last = JSON.stringify([...messages].reverse().find((m) => m.role === "user")?.content);
+      return last.includes("Summarise")
+        ? tool("web_fetch", { url: "file:///test.txt" })
+        : say("Ok.");
+    });
+    const tools: ReadonlySet<string> = new Set(["web_fetch"]);
+    try {
+      await send(main, "web:hello", "hello");
+      await send(main, "web:read", "Summarise the page");
+      const entries = (await main.entries({ order: "ascending" }, 50, undefined, ctx)).items;
+      const asking = entries.find((entry) =>
+        (entry.model ?? []).some(
+          (message) =>
+            message.role === "assistant" &&
+            message.content.some((part) => part.type === "toolCall" && part.name === "web_fetch"),
+        ),
+      )!;
+      const callId = (asking.model ?? [])
+        .flatMap((message) => (message.role === "assistant" ? message.content : []))
+        .find((part) => part.type === "toolCall")!.id as string;
+      const before = Math.max(
+        ...entries.map(({ id }) => Number(id)).filter((id) => id < Number(asking.id)),
+      );
+      // Its own call doesn't count; its result, written since, does.
+      expect(
+        await harness.commit(async (tx) => {
+          const touched = await contextTouched(tx, main.id, tools, callId);
+          const mark = await tx.doc(UntrustedMark, main.id);
+          return { touched, scannedTo: mark.scannedTo, taintedAt: mark.taintedAt };
+        }, ctx),
+      ).toEqual({ touched: true, scannedTo: before });
+      // The mark stopped before the asking entry, so a later check still reads that call.
+      const newest = Number(entries.at(-1)!.id);
+      expect(
+        await harness.commit(async (tx) => {
+          const touched = await contextTouched(tx, main.id, tools);
+          const mark = await tx.doc(UntrustedMark, main.id);
+          return { touched, scannedTo: mark.scannedTo };
+        }, ctx),
+      ).toEqual({ touched: true, scannedTo: newest });
     } finally {
       await harness.close(ctx);
     }

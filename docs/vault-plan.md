@@ -33,7 +33,8 @@ Day to day:
   names which of your bots may use it: none by default, and a bot's side chats (cobots) share their bot's access.
 - **You can ask for a yes every time.** For each bot secret: never usable, ask each time, or allowed for reading.
   Anything that changes data on the other site always asks. Even an allowed read asks when the request came from
-  someone other than you (the relay, another bot), from a reminder, or after the assistant read a web page in that run.
+  someone other than you (the relay, another bot), from a reminder, or while the chat can still see a web page or a
+  secret's response the assistant read earlier (until a fresh chat, MIPI-122).
 - **Every use is recorded:** when, by which tool and conversation, for which site, and whether it was allowed.
 - **Backups stay safe.** Backups contain only encrypted secrets. The key to bot secrets is kept apart from your data,
   and only you hold the key to your personal items.

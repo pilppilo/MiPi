@@ -56,6 +56,15 @@ export function entryTouches(
   );
 }
 
+/** Whether an entry is the answer that made the call `callId`. */
+function holdsCall(entry: EntryRecord, callId: string): boolean {
+  return (entry.model ?? []).some(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some((part) => part.type === "toolCall" && part.id === callId),
+  );
+}
+
 const PAGE = 100;
 
 type ScanTx = Parameters<Parameters<Parameters<ToolRegistration["execute"]>[1]["commit"]>[0]>[0];
@@ -132,6 +141,12 @@ export async function contextTouched(
   tx: ScanTx,
   conversationId: ConversationId,
   tools: ReadonlySet<string>,
+  /**
+   * The asking tool's own call (MIPI-122): it doesn't count against itself, as with `runTouched`. Another call in the
+   * same answer still does. The mark is kept from before that answer, so once the call's result is written, the next
+   * check reads it.
+   */
+  exceptCallId?: string,
 ): Promise<boolean> {
   if (tools.size === 0) return false;
   const mark = await tx.doc(UntrustedMark, conversationId);
@@ -144,26 +159,32 @@ export async function contextTouched(
     scannedTo === undefined
       ? { conversationId, order: "ascending" as const }
       : { conversationId, minEntryId: (scannedTo + 1) as EntryId, order: "ascending" as const };
+  // What the mark keeps: frozen just before the entry holding the asking call (MIPI-122). That entry was read without
+  // its own call, so keeping it would skip that call for every later check.
+  let kept: { scannedTo?: number; taintedAt?: number } | undefined;
   let cursor: Cursor | undefined;
   do {
     const page = await tx.scanEntries(query, PAGE, cursor);
     for (const entry of page.items) {
       const id = Number(entry.id);
+      if (kept === undefined && exceptCallId !== undefined && holdsCall(entry, exceptCallId))
+        kept = { scannedTo, taintedAt };
       // A plain reset starts a fresh context; a handoff carries text the model wrote, so it keeps the mark.
       if (ResetEntry.is(entry) && entry.model === undefined) taintedAt = undefined;
-      if (entryTouches(entry, tools)) taintedAt = id;
+      if (entryTouches(entry, tools, exceptCallId)) taintedAt = id;
       scannedTo = id;
     }
     cursor = page.next;
   } while (cursor !== undefined);
+  const keep = kept ?? { scannedTo, taintedAt };
   // Written only when it moved, so gated calls in one answer that find nothing new don't all write the same doc
   // (MIPI-120 review).
-  if (fresh || scannedTo !== mark.scannedTo || taintedAt !== mark.taintedAt) {
+  if (fresh || keep.scannedTo !== mark.scannedTo || keep.taintedAt !== mark.taintedAt) {
     mark.tools = key;
-    if (scannedTo === undefined) delete mark.scannedTo;
-    else mark.scannedTo = scannedTo;
-    if (taintedAt === undefined) delete mark.taintedAt;
-    else mark.taintedAt = taintedAt;
+    if (keep.scannedTo === undefined) delete mark.scannedTo;
+    else mark.scannedTo = keep.scannedTo;
+    if (keep.taintedAt === undefined) delete mark.taintedAt;
+    else mark.taintedAt = keep.taintedAt;
   }
   return taintedAt !== undefined;
 }

@@ -107,7 +107,11 @@ grants) and when MiPi asks you:
 - **No bot access**: nobody may use it until you allow a bot.
 
 Whatever you choose, changes (POST, PUT, PATCH and DELETE) always ask, and so does any use in a turn that came from a
-reminder, the relay or another bot, or after MiPi read untrusted content such as a web page. If you deny a request or
+reminder, the relay or another bot, or in a chat where MiPi can still see untrusted content: a web page, or the
+response to an earlier secret request, read in this turn or an earlier one. That lasts until a fresh chat (`/new`), not
+just until the turn ends, and compaction doesn't clear it, since the summary is written from that content. So with
+**Allow reads without asking** or an approved site, the first read in a chat goes without asking and later reads in that
+chat ask. If you deny a request or
 leave it unanswered for 24 hours, MiPi skips it. MiPi checks the current settings again after you approve. An optional
 **Expires** time stops the item working from then on.
 

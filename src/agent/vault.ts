@@ -73,7 +73,7 @@ import {
 import { ConversationMeta } from "./conversations.ts";
 import { connectorsOf } from "./connectors.ts";
 import type { Origins } from "./origin.ts";
-import { runTouched, untrustedToolNames } from "./untrusted.ts";
+import { contextTouched, runTouched, untrustedToolNames } from "./untrusted.ts";
 import { FETCH_TIMEOUT_MS, MAX_RAW_BYTES, MAX_REDIRECTS, readCapped } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
@@ -2761,7 +2761,8 @@ export async function resolveBotId(
 }
 
 /**
- * What the ask decision needs to know about the running turn: whether it read untrusted content, whether any input
+ * What the ask decision needs to know about the running turn: whether the chat can still see untrusted content (since
+ * its last plain reset, MIPI-122), whether any input
  * has authority other than the owner's (or there is none), and whether any is automated. Read in the tool's commit.
  */
 export async function askFacts(
@@ -2789,7 +2790,9 @@ export async function turnFacts(
 ): Promise<AskFacts> {
   const inputs = await origins.runInputs(tx, conversationId);
   return {
-    untrustedRun: await runTouched(tx, conversationId, untrustedTools, callId),
+    // The chat, not just this run (MIPI-122): a page or a secret's response read in an earlier turn is still in the
+    // model's context until a plain reset, and can steer this call as well.
+    untrustedRun: await contextTouched(tx, conversationId, untrustedTools, callId),
     nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
     automated: inputs.some(({ origin }) => origin.automated),
   };
