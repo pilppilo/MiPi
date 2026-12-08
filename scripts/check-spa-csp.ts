@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 const built = (name: string) =>
   readFileSync(new URL(`../dist/client/${name}`, import.meta.url), "utf8");
@@ -37,3 +37,15 @@ assert.doesNotMatch(
   /<style\b|\son\w+\s*=/i,
   "The built SPA must not use inline styles or handlers",
 );
+
+const styles = readdirSync(new URL("../dist/client/assets/", import.meta.url)).filter((name) =>
+  name.endsWith(".css"),
+);
+assert.ok(styles.length > 0, "The built SPA must have a stylesheet");
+for (const name of styles) {
+  assert.doesNotMatch(
+    built(`assets/${name}`),
+    /url\(\s*["']?data:(?:application\/(?:x-)?)?font/i,
+    `${name} inlines a font, which the CSP blocks (assetsInlineLimit in vite.config.ts)`,
+  );
+}
