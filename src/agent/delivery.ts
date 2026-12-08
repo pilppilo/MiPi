@@ -29,6 +29,12 @@ export type DeliveryMessage = {
   /** Highest hop of the turn that answered, for bot follow-ups. */
   readonly botHop?: number;
   readonly ownerReply?: DeliveryDestination;
+  /**
+   * A bot's answer to another bot (MIPI-119): the replying bot's chat could still see untrusted content, and the hosts
+   * it holds private data from. Both go on with the answer, so the receiving bot treats it as it would the content.
+   */
+  readonly tainted?: true;
+  readonly privateOrigins?: readonly string[];
 };
 
 type AdapterBase = {

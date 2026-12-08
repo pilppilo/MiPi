@@ -63,7 +63,7 @@ const caller = (tool = "secret_get"): SecretCaller => ({
   conversationId: BOT,
   botId: BOT,
   tool,
-  facts: { untrustedRun: false, nonOwnerInput: false, automated: false },
+  facts: { untrustedRun: false, nonOwnerInput: false, automated: false, privateOrigins: [] },
 });
 const get = (id: string, path = "/me"): SecretCall => ({
   secretId: id,
@@ -1132,7 +1132,7 @@ describe("a Login stays a Login and a Secret a Secret (MIPI-116)", () => {
 describe("ask on first use (MIPI-116)", () => {
   const untrusted = (): SecretCaller => ({
     ...caller(),
-    facts: { untrustedRun: true, nonOwnerInput: false, automated: false },
+    facts: { untrustedRun: true, nonOwnerInput: false, automated: false, privateOrigins: [] },
   });
 
   it("asks before the first read on the login's site, remembers the approval, and still asks for changes and untrusted runs", async () => {
@@ -1219,8 +1219,14 @@ describe("a login card's cover (MIPI-117 review)", () => {
         run: { runFirst: 1, sinceEntry: null },
       });
       const card = { sameRun: true, cleanSinceCard: true };
-      for (const joined of [{ nonOwnerInput: true }, { automated: true }]) {
-        const facts = { untrustedRun: false, nonOwnerInput: false, automated: false, ...joined };
+      for (const joined of [{ nonOwnerInput: true }, { automated: true, privateOrigins: [] }]) {
+        const facts = {
+          untrustedRun: false,
+          nonOwnerInput: false,
+          automated: false,
+          privateOrigins: [],
+          ...joined,
+        };
         expect(await vault.fetchWithSecret(get(id), { ...caller(), card, facts })).toMatchObject({
           kind: "ask",
         });

@@ -26,6 +26,7 @@ import { type Context } from "./pi/context.ts";
 import { obj, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
 import { contextTouched, untrustedToolNames } from "./untrusted.ts";
+import { readOrigins } from "./egress-lock.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
@@ -270,7 +271,11 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         // it up again, since the bot may have gone while the card waited (MIPI-120 review).
         const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
         if (!sent) {
-          const gate = await untrustedGate(api, context, { external: "allow", arguments: args });
+          const gate = await untrustedGate(api, context, {
+            external: "allow",
+            arguments: args,
+            baseSummary: () => `Message ${clipForCard(name)}: ${JSON.stringify(clipForCard(text))}`,
+          });
           if (gate.kind === "return") return gate.value;
         }
         const target = checked ?? (await resolveTarget());
@@ -317,6 +322,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
                 name: receiver.name,
                 hop,
               },
+              // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
+              privateOrigins: await readOrigins(tx, api.conversationId),
             },
             now,
           );

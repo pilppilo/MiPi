@@ -114,6 +114,14 @@ type UntrustedMarkState = {
   scannedTo?: number;
   taintedAt?: number;
   tools?: string;
+  /**
+   * Inputs that carry untrusted content of their own (MIPI-119: a bot's answer when its chat could still see a page),
+   * by request id, until they are placed. An entry carries no request id (pi-ledger L8), so each is looked up by its
+   * submission and moved to `taintEntries`.
+   */
+  taintRequests?: string[];
+  /** The entries those inputs were placed as: each taints like a call to an untrusted tool. */
+  taintEntries?: number[];
 };
 
 export const UntrustedMark = defineDoc<UntrustedMarkState>({
@@ -127,6 +135,55 @@ export const UntrustedMark = defineDoc<UntrustedMarkState>({
   initial: () => ({}),
   checkpointWhen: () => true,
 });
+
+/**
+ * Marks an input as untrusted in its conversation, in the commit that admits it (MIPI-119): a bot's answer whose own
+ * chat could still see untrusted content. From the entry it is placed as, `contextTouched` counts it like a page.
+ */
+export async function markInputUntrusted(
+  tx: ScanTx,
+  conversationId: ConversationId,
+  requestId: string,
+): Promise<void> {
+  const mark = await tx.doc(UntrustedMark, conversationId);
+  const pending = mark.taintRequests ?? [];
+  if (!pending.includes(requestId)) mark.taintRequests = [...pending, requestId];
+}
+
+/**
+ * The entries marked inputs were placed as, looking up those placed since the last check. One no longer waiting with
+ * no entry (never placed) is dropped. Stored data an older build may have written is read as data.
+ */
+async function placedTaints(
+  tx: ScanTx,
+  conversationId: ConversationId,
+  mark: UntrustedMarkState,
+): Promise<ReadonlySet<number>> {
+  const entries = new Set(
+    Array.isArray(mark.taintEntries)
+      ? mark.taintEntries.filter((id): id is number => typeof id === "number")
+      : [],
+  );
+  const requests = Array.isArray(mark.taintRequests)
+    ? mark.taintRequests.filter((id): id is string => typeof id === "string")
+    : [];
+  if (requests.length === 0) return entries;
+  const waiting: string[] = [];
+  for (const requestId of requests) {
+    const submission = await tx.submissionByRequest(conversationId, requestId);
+    if (submission?.status === "queued") waiting.push(requestId);
+    else if (submission?.entry !== undefined) entries.add(Number(submission.entry));
+  }
+  if (waiting.length !== requests.length) {
+    if (waiting.length === 0) delete mark.taintRequests;
+    else mark.taintRequests = waiting;
+    mark.taintEntries = [...entries].sort((a, b) => a - b);
+    // An entry placed before the last check was read without its mark: read the conversation again.
+    const scannedTo = mark.scannedTo;
+    if (scannedTo !== undefined && [...entries].some((id) => id <= scannedTo)) delete mark.tools;
+  }
+  return entries;
+}
 
 /**
  * Whether the model can still see untrusted content in this conversation (MIPI-120): a call to one of `tools`, or its
@@ -148,10 +205,17 @@ export async function contextTouched(
    */
   exceptCallId?: string,
 ): Promise<boolean> {
-  if (tools.size === 0) return false;
   const mark = await tx.doc(UntrustedMark, conversationId);
+  if (
+    tools.size === 0 &&
+    (mark.taintRequests ?? []).length === 0 &&
+    (mark.taintEntries ?? []).length === 0
+  )
+    return false;
+  const taintEntries = await placedTaints(tx, conversationId, mark);
   const key = [...tools].sort().join("\0");
   const fresh = mark.tools !== key;
+  let resetAt: number | undefined;
   let scannedTo = fresh ? undefined : mark.scannedTo;
   let taintedAt = fresh ? undefined : mark.taintedAt;
   // One query for every page: a cursor continues the scan it came from (MIPI-120 review).
@@ -170,13 +234,26 @@ export async function contextTouched(
       if (kept === undefined && exceptCallId !== undefined && holdsCall(entry, exceptCallId))
         kept = { scannedTo, taintedAt };
       // A plain reset starts a fresh context; a handoff carries text the model wrote, so it keeps the mark.
-      if (ResetEntry.is(entry) && entry.model === undefined) taintedAt = undefined;
-      if (entryTouches(entry, tools, exceptCallId)) taintedAt = id;
+      if (ResetEntry.is(entry) && entry.model === undefined) {
+        taintedAt = undefined;
+        resetAt = id;
+      }
+      if (entryTouches(entry, tools, exceptCallId) || taintEntries.has(id)) taintedAt = id;
       scannedTo = id;
     }
     cursor = page.next;
   } while (cursor !== undefined);
   const keep = kept ?? { scannedTo, taintedAt };
+  // A marked input before a plain reset can never count again: dropped, so the list stays short.
+  if (
+    resetAt !== undefined &&
+    kept === undefined &&
+    (mark.taintEntries ?? []).some((id) => id < resetAt!)
+  ) {
+    const left = (mark.taintEntries ?? []).filter((id) => id > resetAt!);
+    if (left.length === 0) delete mark.taintEntries;
+    else mark.taintEntries = left;
+  }
   // Written only when it moved, so gated calls in one answer that find nothing new don't all write the same doc
   // (MIPI-120 review).
   if (fresh || keep.scannedTo !== mark.scannedTo || keep.taintedAt !== mark.taintedAt) {

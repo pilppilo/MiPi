@@ -23,6 +23,8 @@ import { composeMipi } from "../src/agent/composition.ts";
 import { MAX_TEXT } from "../src/agent/outbound.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import { Vault } from "../src/agent/vault.ts";
+import { ApprovalSummaryDoc } from "../src/agent/approvals.ts";
+import { mergeOrigins, PrivateOrigins, readOrigins } from "../src/agent/egress-lock.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import {
   ACCOUNT_CHOICE,
@@ -60,8 +62,12 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
+  const fetched: string[] = [];
   const webFetch = createWebFetchTool({
-    fetch: async () => new Response("page text", { headers: { "Content-Type": "text/plain" } }),
+    fetch: async (request) => {
+      fetched.push(request.url);
+      return new Response("page text", { headers: { "Content-Type": "text/plain" } });
+    },
   });
   const composition = composeMipi({
     vault: () => vault,
@@ -162,7 +168,21 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
       ),
     ).toEqual({ kind: "resolved" });
   };
-  return { bot, clock, composition, decide, faux, harness, pending, save, sent, sql, turn, vault };
+  return {
+    bot,
+    clock,
+    composition,
+    decide,
+    faux,
+    fetched,
+    harness,
+    pending,
+    save,
+    sent,
+    sql,
+    turn,
+    vault,
+  };
 }
 
 type Agent = Awaited<ReturnType<typeof openAgent>>;
@@ -783,4 +803,116 @@ describe("several accounts for one site (MIPI-111)", () => {
       expect(tool.description).toContain(ACCOUNT_CHOICE);
     }
   });
+});
+
+describe("the egress lock (MIPI-119)", () => {
+  const page = (address = "https://news.example/today?q=1") => call("web_fetch", { url: address });
+
+  it("fetches without asking in a chat that read no secret", () =>
+    withAgent("lock-clean", async ({ bot, fetched, harness, turn }) => {
+      const reader = await bot("Reader");
+      expect(await (await turn(reader, "web", [page()]))()).toMatchObject([{ isError: false }]);
+      expect(fetched).toEqual(["https://news.example/today?q=1"]);
+      expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([]);
+    }));
+
+  it("records the hosts of a secret's response, and nothing for a refused call", () =>
+    withAgent("lock-record", async ({ bot, decide, harness, pending, save, turn }) => {
+      const reader = await bot("Reader");
+      const id = await save(reader);
+      // Refused before it is sent (a path the secret isn't for): nothing recorded.
+      await (
+        await turn(reader, "web", [get(id, { url: `https://${host}/admin` })])
+      )();
+      expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([]);
+      // A response: recorded, before the model sees it. (It asks: the refused call is in the chat's context.)
+      const done = await turn(reader, "web", [get(id)]);
+      await decide(await pending(), "approve");
+      await done();
+      expect(await harness.snapshot(PrivateOrigins, reader, ctx)).toMatchObject({ hosts: [host] });
+    }));
+
+  it("asks before every fetch once the chat read a secret, the same host too, until a fresh chat", () =>
+    withAgent("lock-fetch", async ({ bot, decide, fetched, harness, pending, save, turn }) => {
+      const reader = await bot("Reader");
+      const id = await save(reader);
+      expect(await (await turn(reader, "web", [get(id)]))()).toMatchObject([{ isError: false }]);
+      expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([host]);
+      // A later turn, the same host: still asks, and a denial fetches nothing.
+      let done = await turn(reader, "web", [page(`https://${host}/projects/list`)]);
+      let request = await pending();
+      expect((await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary).toBe(
+        `Fetch ${host}/projects/list. This chat holds private data from ${host}.`,
+      );
+      await decide(request, "deny");
+      expect(await done()).toMatchObject([{ isError: true }]);
+      expect(fetched).toEqual([]);
+      // Another host, approved: fetched.
+      done = await turn(reader, "web", [page()]);
+      request = await pending();
+      expect((await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary).toBe(
+        `Fetch news.example/today (with a query). This chat holds private data from ${host}.`,
+      );
+      await decide(request, "approve");
+      expect(await done()).toMatchObject([{ isError: false }]);
+      expect(fetched).toEqual(["https://news.example/today?q=1"]);
+      // A handoff reset carries text the model wrote: still locked.
+      await (await harness.conversation(reader, ctx))!.reset("Carry on with the projects.", ctx);
+      expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([host]);
+      // A plain reset starts a fresh context: no longer asks.
+      await (await harness.conversation(reader, ctx))!.reset(undefined, ctx);
+      expect(await (await turn(reader, "web", [page()]))()).toMatchObject([{ isError: false }]);
+      expect(fetched).toHaveLength(2);
+      expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([]);
+    }));
+
+  it("refuses an address that can't be fetched without asking", () =>
+    withAgent("lock-refused", async ({ bot, harness, turn }) => {
+      const reader = await bot("Reader");
+      await harness.commit((tx) => mergeOrigins(tx, reader, [host]), ctx);
+      expect(await (await turn(reader, "web", [page("http://127.0.0.1/")]))()).toMatchObject([
+        { isError: true, text: expect.stringContaining("Not fetched") },
+      ]);
+    }));
+
+  it("asks for an auto read on another host than the one the chat holds data from", () =>
+    withAgent("lock-cross-host", async ({ bot, decide, harness, pending, save, sent, turn }) => {
+      const reader = await bot("Reader");
+      const id = await save(reader);
+      // Data from another site, carried in without any untrusted content in this chat (a bot's reply, a search).
+      await harness.commit((tx) => mergeOrigins(tx, reader, ["mail.example"]), ctx);
+      const done = await turn(reader, "web", [get(id)]);
+      const request = await pending();
+      expect(sent).toHaveLength(0);
+      await decide(request, "approve");
+      expect(await done()).toMatchObject([{ isError: false }]);
+      // The same host it holds data from asks nothing more than before.
+      await (await harness.conversation(reader, ctx))!.reset(undefined, ctx);
+      await harness.commit((tx) => mergeOrigins(tx, reader, [host]), ctx);
+      expect(await (await turn(reader, "web", [get(id)]))()).toMatchObject([{ isError: false }]);
+      expect(sent).toHaveLength(2);
+    }));
+
+  it("starts a fork with its parent's set", () =>
+    withAgent("lock-fork", async ({ bot, harness, turn }) => {
+      const reader = await bot("Reader");
+      await (
+        await turn(reader, "web", [page()])
+      )();
+      await harness.commit((tx) => mergeOrigins(tx, reader, [host]), ctx);
+      const newest = (
+        await (await harness.conversation(reader, ctx))!.entries(
+          { order: "descending" },
+          1,
+          undefined,
+          ctx,
+        )
+      ).items[0]!.id;
+      const fork = await harness.commit(
+        async (tx) =>
+          (await tx.forkConversation(reader, newest, { ownership: { kind: "ownerless" } })).id,
+        ctx,
+      );
+      expect(await harness.commit((tx) => readOrigins(tx, fork), ctx)).toEqual([host]);
+    }));
 });

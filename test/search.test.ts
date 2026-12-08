@@ -15,6 +15,7 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
 import {
   SEARCH_HISTORY_TOOL_NAME,
   conversationSearchExtension,
@@ -191,6 +192,48 @@ describe("history search subagent", () => {
         truncated: false,
         matches,
       });
+    } finally {
+      await harness.close(context);
+    }
+  });
+});
+
+describe("history search and the egress lock (MIPI-119)", () => {
+  it("takes on the private-data hosts of each conversation it matched, and only those", async () => {
+    const harness = await openHarness([
+      fauxAssistantMessage([fauxText("Your inbox has a Postgres invoice.")]),
+      fauxAssistantMessage([fauxText("Weather looks fine.")]),
+      fauxAssistantMessage(
+        [fauxToolCall(SEARCH_HISTORY_TOOL_NAME, { question: "Any postgres invoice?" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxToolCall("search_conversations", { term: "postgres" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Yes, one invoice.")]),
+      fauxAssistantMessage([fauxText("Yes, there is one.")]),
+    ]);
+    try {
+      const root = await harness.root(context);
+      await root.configure({ model }, context);
+      await ask(root, "Read my inbox.");
+      const other = await harness.createConversation({ ownership: { kind: "ownerless" } }, context);
+      await other.configure({ model }, context);
+      await ask(other, "How is the weather?");
+      // The inbox chat holds data from a signed-in site; the weather chat holds some too, but never matches.
+      await harness.commit(async (tx) => {
+        await mergeOrigins(tx, root.id, ["mail.example"]);
+        await mergeOrigins(tx, other.id, ["bank.example"]);
+      }, context);
+      const asking = await harness.createConversation(
+        { ownership: { kind: "ownerless" } },
+        context,
+      );
+      await asking.configure({ model, tools: [searchHistoryTool] }, context);
+      await ask(asking, "Any postgres invoice?");
+      expect(await harness.commit((tx) => readOrigins(tx, asking.id), context)).toEqual([
+        "mail.example",
+      ]);
     } finally {
       await harness.close(context);
     }

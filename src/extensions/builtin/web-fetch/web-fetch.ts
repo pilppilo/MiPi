@@ -11,7 +11,9 @@ import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { clip } from "../../../lib/fence.ts";
 import { htmlToText, tidyText } from "../../../lib/html-text.ts";
 import { MIPI_VERSION } from "../../../version.ts";
-import { AgentSettings } from "../../../agent/settings.ts";
+import { AgentSettings, normalHost } from "../../../agent/settings.ts";
+import { ApprovalSummaryDoc, awaitApproval, clipForCard } from "../../../agent/approvals.ts";
+import { describeOrigins, readOrigins } from "../../../agent/egress-lock.ts";
 import {
   FETCH_TIMEOUT_MS,
   MAX_RAW_BYTES,
@@ -54,10 +56,15 @@ export interface WebFetchOptions {
   readonly maxRawBytes?: number;
   /** Hostnames refused besides the local ones: MiPi's own. */
   readonly ownHosts?: readonly string[];
+  /**
+   * The one host the owner approved (MIPI-119, the egress lock): every hop must stay on it, so a redirect can't carry
+   * the address, and what it holds, to another site.
+   */
+  readonly allowedHost?: string;
 }
 
-/** Fetches a page by the rules: checked hosts, manual redirects, one deadline, capped body, text only. */
-export async function fetchPage(address: string, options: WebFetchOptions): Promise<FetchedPage> {
+/** The address as given, parsed, or the reason it is never fetched: the length, a bad URL, the core rules. */
+export function checkAddress(address: string, ownHosts?: readonly string[]): URL {
   if (address.length > MAX_URL_LENGTH)
     throw new Error(`The URL is longer than ${MAX_URL_LENGTH} characters.`);
   let url: URL;
@@ -66,6 +73,14 @@ export async function fetchPage(address: string, options: WebFetchOptions): Prom
   } catch {
     throw new Error("That is not a URL. Give a full address, like https://example.com/page.");
   }
+  const refused = refusedUrl(url, ownHosts);
+  if (refused !== undefined) throw new Error(`Not fetched: ${refused}.`);
+  return url;
+}
+
+/** Fetches a page by the rules: checked hosts, manual redirects, one deadline, capped body, text only. */
+export async function fetchPage(address: string, options: WebFetchOptions): Promise<FetchedPage> {
+  let url = checkAddress(address, options.ownHosts);
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
@@ -77,6 +92,11 @@ export async function fetchPage(address: string, options: WebFetchOptions): Prom
           hop === 0
             ? `Not fetched: ${refused}.`
             : `Not fetched: it redirects to ${url.host}, and ${refused}.`,
+        );
+      }
+      if (options.allowedHost !== undefined && normalHost(url.hostname) !== options.allowedHost) {
+        throw new Error(
+          `Not fetched: it redirects to ${normalHost(url.hostname)}, and the owner approved only ${options.allowedHost}.`,
         );
       }
       const response = await options.fetch(
@@ -139,18 +159,73 @@ export async function fetchPage(address: string, options: WebFetchOptions): Prom
   }
 }
 
+/** Why a fetch asks while the chat holds private data (MIPI-119). */
+export const EGRESS_LOCK_REASON =
+  "This chat holds data read with a vault secret or site login. A web address can carry that data out, even to the same site. Approve only if you expected this page.";
+
+/** What the card names: the host and path, never the query, which is where data would ride. */
+function describeFetch(url: unknown): string {
+  const parsed = typeof url === "string" ? URL.parse(url.trim()) : null;
+  return parsed === null
+    ? "Fetch a web page"
+    : `Fetch ${clipForCard(parsed.host + parsed.pathname)}${parsed.search === "" ? "" : " (with a query)"}`;
+}
+
 export function createWebFetchTool(options: WebFetchOptions): ToolRegistration {
   return {
     ...webFetchDefinition,
     label: "Web pages",
     // A GET changes nothing, so a rerun after a restart fetches again.
     replay: "safe",
+    // The egress lock (MIPI-119): asks only while the chat holds private data; otherwise a fetch goes as before.
+    approval: {
+      kind: "self",
+      describe: (args) => ({ summary: describeFetch(args["url"]), reason: EGRESS_LOCK_REASON }),
+    },
     execute: async (args, api, context) => {
       const { url } = args as { url: string };
-      const ownHosts = (await api.snapshot(AgentSettings, context))?.ownHosts ?? [];
-      const page = await fetchPage(url.trim(), {
+      const address = url.trim();
+      const ownHosts = [
+        ...(options.ownHosts ?? []),
+        ...((await api.snapshot(AgentSettings, context))?.ownHosts ?? []),
+      ];
+      let allowedHost: string | undefined;
+      if (api.wake !== undefined) {
+        // Woken from the park below: the owner answered this call, or the time ran out.
+        const step = await awaitApproval(api, context);
+        switch (step.kind) {
+          case "approved":
+            allowedHost = normalHost(checkAddress(address, ownHosts).hostname);
+            break;
+          case "refused":
+            return step.result;
+          case "park":
+            return step.park;
+          default: {
+            const _: never = step;
+            throw new Error("Unknown approval step");
+          }
+        }
+      } else {
+        // Refused before any card: the owner is never asked about an address that can't be fetched.
+        checkAddress(address, ownHosts);
+        const locked = await api.commit(async (tx) => {
+          const origins = await readOrigins(tx, api.conversationId);
+          if (origins.length === 0) return false;
+          (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
+            `${describeFetch(address)}. This chat holds private data from ${describeOrigins(origins)}.`;
+          return true;
+        }, context);
+        if (locked) {
+          const step = await awaitApproval(api, context);
+          if (step.kind === "park") return step.park;
+          throw new Error("Not fetched: the owner's approval could not be asked for.");
+        }
+      }
+      const page = await fetchPage(address, {
         ...options,
-        ownHosts: [...(options.ownHosts ?? []), ...ownHosts],
+        ownHosts,
+        ...(allowedHost === undefined ? {} : { allowedHost }),
       });
       return {
         output: [{ type: "text", text: fencedPage(page) }],

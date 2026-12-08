@@ -654,12 +654,22 @@ export type AskFacts = {
   readonly nonOwnerInput: boolean;
   /** An input of the turn is automated (a reminder). */
   readonly automated: boolean;
+  /**
+   * The hosts this chat holds private data from (`egress-lock.ts`, MIPI-119): a secret's response read before. A read
+   * on any other host asks, so a secret can't carry data from one site to another in its URL.
+   */
+  readonly privateOrigins: readonly string[];
 };
+
+/** Whether the chat holds private data from a host other than `target` (MIPI-119). */
+export const crossHost = (facts: Pick<AskFacts, "privateOrigins">, target: string): boolean =>
+  facts.privateOrigins.some((host) => host !== target);
 
 /**
  * Whether a call that passed every check may go now or must ask the owner. A change always asks. A read asks under
  * `approve`; under `first-use` on a host the owner hasn't approved yet (MIPI-116); and under `auto` and `first-use`
- * too when the chat can still see untrusted content, answers a non-owner input, or is automated. `none` never gets here: it is
+ * too when the chat can still see untrusted content, holds private data from another host (MIPI-119), answers a
+ * non-owner input, or is automated. `none` never gets here: it is
  * refused before.
  */
 export function askDecision(
@@ -667,9 +677,12 @@ export function askDecision(
   intent: SecretIntent,
   facts: AskFacts,
   hostApproved: boolean,
+  /** The call's destination host, normalized. */
+  target: string,
 ): "allow" | "ask" {
   if (intent === "change") return "ask";
-  const clean = !facts.untrustedRun && !facts.nonOwnerInput && !facts.automated;
+  const clean =
+    !facts.untrustedRun && !facts.nonOwnerInput && !facts.automated && !crossHost(facts, target);
   switch (botAccess) {
     case "approve":
       return "ask";

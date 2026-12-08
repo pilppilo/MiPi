@@ -20,6 +20,7 @@
  */
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
+  type ConversationId,
   defineDoc,
   defineExtension,
   defineTask,
@@ -46,6 +47,8 @@ import {
   TRANSIENT_REMINDER_COOLDOWN_MS,
 } from "./limits.ts";
 import type { Providers } from "./providers.ts";
+import { contextTouched } from "./untrusted.ts";
+import { readOrigins } from "./egress-lock.ts";
 import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, maxBotHop } from "./bot-hops.ts";
 
 export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
@@ -514,6 +517,15 @@ export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promis
  * - A stopped run sends today's cap notice (`daily-cap`, `spend-cap`) or a notice for that reminder (`run-limit`).
  * - Inputs that ended without an answer get one notice per destination and conversation.
  */
+/** A conversation's private-data hosts as a message field: none when it holds none (MIPI-119). */
+async function carriedOrigins(
+  tx: Tx,
+  conversationId: ConversationId,
+): Promise<{ readonly privateOrigins?: readonly string[] }> {
+  const hosts = await readOrigins(tx, conversationId);
+  return hosts.length === 0 ? {} : { privateOrigins: hosts };
+}
+
 export async function reconcileAnswers(
   tx: Tx,
   now: number,
@@ -521,6 +533,8 @@ export async function reconcileAnswers(
   providers?: Providers,
   /** Collects a `proactive.settled` event per settled reminder, for the caller to emit once the commit stands. */
   events?: DiagInput[],
+  /** The composition's untrusted tools: a bot's answer carries whether its chat could still see them (MIPI-119). */
+  untrustedTools: ReadonlySet<string> = new Set(),
 ): Promise<boolean> {
   const { delivery, origins } = connectors;
   const sources: Array<{
@@ -704,6 +718,11 @@ export async function reconcileAnswers(
               : `${notice}\n\n${text}`,
           botHop: await maxBotHop(tx, run?.inputs ?? group.map(({ input }) => input)),
           ...(input.ownerReply === undefined ? {} : { ownerReply: input.ownerReply }),
+          // What the answering bot's chat holds goes with its answer (MIPI-119): read now, as it answered.
+          ...((await contextTouched(tx, input.conversationId as ConversationId, untrustedTools))
+            ? { tainted: true as const }
+            : {}),
+          ...(await carriedOrigins(tx, input.conversationId as ConversationId)),
         });
         continue;
       }

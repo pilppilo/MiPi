@@ -160,6 +160,25 @@ in. Under **Ask on first use**, for a site not yet approved, the card says that 
 without asking. For a secret that lists no sites, a site you haven't approved for it opens the card with **New site for
 <name>: <host>**, so a look-alike address such as `api.github.com.evil.example` stands out.
 
+## When a chat holds private data
+
+Once a chat has read a response through a secret or a login (a saved one, or one entered on a card), MiPi remembers
+which sites that data came from, for as long as the assistant can see it: across turns and compaction, until a fresh
+chat (`/new`). While it does, MiPi asks you before anything that could carry the data somewhere else (MIPI-119):
+
+- **Every web page fetch**, the same site too, since an address can hold the data in its query. The card names the page
+  (host and path, and whether it has a query) and the sites the chat holds data from. A redirect to another host than
+  the one you approved is refused.
+- **A secret or login on another site** than the ones the chat holds data from, even one set to **Allow reads without
+  asking** or a site you approved.
+- **Scheduling, messaging another bot and forgetting a lesson**, with the sites named on the card. In a turn that came
+  from the relay or another bot these are refused outright.
+
+The data travels with the text: a bot you message holds what the sending chat holds, a bot's answer brings back what
+its chat holds (and whether it read a web page, which then counts as one read in the receiving chat), a history search
+takes on what each chat it matched holds, and a fork starts with its parent's. A chat that never read a secret's
+response fetches pages without asking, as before.
+
 ## When a bot needs a secret
 
 A bot can ask for a missing API key or token. Open the request in Chat or Workbench and enter the value in the masked

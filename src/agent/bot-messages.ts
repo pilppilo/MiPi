@@ -16,6 +16,8 @@ import type { RunInput } from "./origin.ts";
 import { BOT_ORIGIN } from "./bot-hops.ts";
 import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
+import { mergeOrigins } from "./egress-lock.ts";
+import { markInputUntrusted } from "./untrusted.ts";
 
 export function botInput(
   name: string,
@@ -34,6 +36,10 @@ type BotReply = {
   text: string;
   hop: number;
   ownerReply?: DeliveryDestination;
+  /** The answering bot's chat could still see untrusted content (MIPI-119). Optional: older builds wrote none. */
+  tainted?: true;
+  /** The hosts the answering bot's chat holds private data from (MIPI-119). */
+  privateOrigins?: string[];
 };
 
 // pi-ledger L12: settlement queues replies durably. Each admission is a separate transaction.
@@ -79,6 +85,10 @@ export const botReplyDelivery: DeliveryAdapter = {
         text: message.text,
         hop: Math.max(hop, message.botHop ?? 0),
         ...(message.ownerReply === undefined ? {} : { ownerReply: { ...message.ownerReply } }),
+        ...(message.tainted === true ? { tainted: true as const } : {}),
+        ...(message.privateOrigins === undefined || message.privateOrigins.length === 0
+          ? {}
+          : { privateOrigins: [...message.privateOrigins] }),
       },
     ];
   },
@@ -95,11 +105,20 @@ export async function admitBotInput(
     readonly destination: DeliveryDestination;
     readonly hop: number;
     readonly ownerReply?: DeliveryDestination | undefined;
+    /**
+     * What the text may carry (MIPI-119): the hosts the sender holds private data from, which the target then holds
+     * too, and whether the sender's chat could still see untrusted content, which the target then counts as its own.
+     */
+    readonly privateOrigins?: readonly string[] | undefined;
+    readonly tainted?: boolean | undefined;
   },
   now: number,
 ) {
   const { requestId, sender, text, destination, hop } = input;
   const zone = (await tx.doc(AgentSettings)).timeZone;
+  // Before the admission: a transaction reads entries only before its first table write.
+  await mergeOrigins(tx, conversation.id, input.privateOrigins ?? []);
+  if (input.tainted === true) await markInputUntrusted(tx, conversation.id, requestId);
   const submissionId = await conversation.admit(tx, {
     type: "input",
     requestId,
@@ -160,6 +179,11 @@ export async function deliverBotReplies(
             destination: reply.ownerReply ?? delivery.transcriptOf(conversation.id),
             ownerReply: reply.ownerReply,
             hop: Math.min(reply.hop, BOT_HOP_LIMIT),
+            // Stored data an older build may have written: read as data.
+            privateOrigins: Array.isArray(reply.privateOrigins)
+              ? reply.privateOrigins.filter((host): host is string => typeof host === "string")
+              : [],
+            tainted: reply.tainted === true,
           },
           now,
         );

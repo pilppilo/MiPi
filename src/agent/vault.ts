@@ -74,6 +74,7 @@ import { ConversationMeta } from "./conversations.ts";
 import { connectorsOf } from "./connectors.ts";
 import type { Origins } from "./origin.ts";
 import { contextTouched, runTouched, untrustedToolNames } from "./untrusted.ts";
+import { readOrigins } from "./egress-lock.ts";
 import { FETCH_TIMEOUT_MS, MAX_RAW_BYTES, MAX_REDIRECTS, readCapped } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
@@ -81,6 +82,7 @@ import {
   addressRefusal,
   type AskFacts,
   askDecision,
+  crossHost,
   categoryRefusal,
   checkPolicy,
   defaultSiteLogin,
@@ -1693,6 +1695,7 @@ export class Vault implements AgentVault, EphemeralRows {
           call.intent,
           caller.facts,
           policy.approvedHosts?.includes(target) === true,
+          target,
         );
     // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go
     // without a second card, unless something untrusted was read after the owner answered. Changes still ask. A card
@@ -1708,7 +1711,9 @@ export class Vault implements AgentVault, EphemeralRows {
       !caller.facts.nonOwnerInput &&
       !caller.facts.automated &&
       call.intent === "read" &&
-      grant.host === target;
+      grant.host === target &&
+      // Nor does it let a read carry data from another site to this one (MIPI-119).
+      !crossHost(caller.facts, target);
     if (decision === "ask" && options.approved !== true && !cardCovers) {
       return {
         kind: "ask",
@@ -1840,7 +1845,8 @@ export class Vault implements AgentVault, EphemeralRows {
       call.intent === "read" &&
       !facts.untrustedRun &&
       !facts.nonOwnerInput &&
-      !facts.automated;
+      !facts.automated &&
+      !crossHost(facts, target);
     // Remembered only once any sign-in and the read worked (MIPI-116, MIPI-117): a site that refuses, or needs a
     // browser, is never remembered. A temporary login is never remembered at all.
     const settle = async (
@@ -2795,6 +2801,7 @@ export async function turnFacts(
     untrustedRun: await contextTouched(tx, conversationId, untrustedTools, callId),
     nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
     automated: inputs.some(({ origin }) => origin.automated),
+    privateOrigins: await readOrigins(tx, conversationId),
   };
 }
 
