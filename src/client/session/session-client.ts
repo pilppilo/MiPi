@@ -448,9 +448,12 @@ export class SessionClient {
       this.#update({
         ...this.#state,
         usageLoading: false,
-        ...(parsed.ok
-          ? { usage: parsed.usage, usageError: undefined }
-          : { usageError: parsed.error.message }),
+        // The wire lets `usage` be absent: an answer without one is a failed read, and the last readout stays.
+        ...(!parsed.ok
+          ? { usageError: parsed.error.message }
+          : parsed.usage === undefined
+            ? { usageError: "The agent sent no usage." }
+            : { usage: parsed.usage, usageError: undefined }),
       });
       return;
     }
@@ -831,6 +834,11 @@ export class SessionClient {
     else if (this.#connection?.conversationOpened === false) this.#usageWanted = true;
     else return;
     this.#update({ ...this.#state, usageLoading: true, usageError: undefined });
+  };
+
+  /** The view that wanted usage is gone: a read still waiting for a snapshot isn't sent. One in flight still lands. */
+  readonly leaveUsage = (): void => {
+    if (this.#usageWanted) this.#cancelUsage();
   };
 
   /**

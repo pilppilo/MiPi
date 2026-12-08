@@ -69,6 +69,7 @@ const props = (more: Partial<UsageProps & { disabled: boolean }> = {}) => ({
   error: undefined,
   options,
   onRefresh: () => {},
+  onLeave: () => {},
   disabled: false,
   ...more,
 });
@@ -271,8 +272,14 @@ describe("when Settings → Usage reads", () => {
     expect(offline.deps).toEqual([true]);
     offline.run();
     expect(onRefresh).toHaveBeenCalledTimes(1);
-    mount(false).run();
+    const onLeave = vi.fn();
+    SettingsUsageSection(props({ onRefresh, onLeave }));
+    const cleanup = hooks.effects.at(-1)!.run();
     expect(onRefresh).toHaveBeenCalledTimes(2);
+    // Another section, or Settings closing, unmounts it.
+    expect(onLeave).not.toHaveBeenCalled();
+    (cleanup as () => void)();
+    expect(onLeave).toHaveBeenCalledTimes(1);
   });
 
   const panel = (initialSection: SettingsSection, withUsage = true): string =>

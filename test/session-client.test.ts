@@ -381,6 +381,14 @@ describe("usage reads (MIPI-82)", () => {
 
     client.refreshUsage();
     expect(client.getState()).toMatchObject({ usageLoading: true, usageError: undefined });
+    // An answer with no usage in it is a failed read too.
+    const { usage: _, ...empty } = answer("id-4", 1);
+    transport.receive(empty);
+    expect(client.getState()).toMatchObject({
+      usage: { spent: 1 },
+      usageLoading: false,
+      usageError: "The agent sent no usage.",
+    });
   });
 
   it("drops an older read's answer, whichever order they come in", () => {
@@ -415,6 +423,18 @@ describe("usage reads (MIPI-82)", () => {
     expect(client.getState().usageLoading).toBe(true);
     transport.receive(snapshot(["usage"]));
     expect(transport.types()).toEqual(["options.list", "usage.read"]);
+
+    // The view left before the snapshot came: nothing is sent. A read in flight still lands.
+    client.leaveUsage();
+    transport.receive(answer(transport.sent.at(-1)!.requestId, 4));
+    expect(client.getState()).toMatchObject({ usage: { spent: 4 }, usageLoading: false });
+    transport.drop();
+    transport.clear();
+    client.refreshUsage();
+    client.leaveUsage();
+    expect(client.getState().usageLoading).toBe(false);
+    transport.receive(snapshot(["usage"]));
+    expect(transport.types()).toEqual(["options.list"]);
 
     // Once only, and never to an agent rolled back to a build without usage.
     transport.drop();

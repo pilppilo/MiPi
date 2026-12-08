@@ -55,6 +55,8 @@ export interface PiSession {
   readonly usageError: string | undefined;
   /** Reads the usage now. Nothing else does: the session never reads it by itself. */
   refreshUsage(): void;
+  /** Settings → Usage closed: a read not sent yet is dropped. */
+  leaveUsage(): void;
   readonly approvals: readonly ApprovalSummary[];
   decideApproval(
     approvalId: string,
@@ -152,6 +154,7 @@ export function usePiSession(
     usageLoading,
     usageError,
     refreshUsage: client.refreshUsage,
+    leaveUsage: client.leaveUsage,
     approvals,
     decideApproval: client.decideApproval,
     diag,

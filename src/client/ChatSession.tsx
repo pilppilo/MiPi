@@ -1330,6 +1330,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                     error: session.usageError,
                     options: session.options,
                     onRefresh: session.refreshUsage,
+                    onLeave: session.leaveUsage,
                   }
                 : undefined
             }

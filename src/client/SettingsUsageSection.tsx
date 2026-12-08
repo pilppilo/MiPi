@@ -19,21 +19,24 @@ export interface UsageProps {
   readonly error: string | undefined;
   readonly options: Options | undefined;
   readonly onRefresh: () => void;
+  /** The section closed: a read not sent yet isn't wanted any more. */
+  readonly onLeave: () => void;
 }
 
-type UsageViewProps = UsageProps & { readonly disabled: boolean };
+type UsageSectionProps = UsageProps & { readonly disabled: boolean };
 
 /**
  * Settings → Usage (MIPI-82). The usage is read when the section mounts, when the connection comes back while it is
  * open, and on Refresh; never otherwise, since a read can ask providers over HTTP.
  */
-export function SettingsUsageSection(props: UsageViewProps) {
-  const { disabled, onRefresh } = props;
+export function SettingsUsageSection({ onLeave, ...view }: UsageSectionProps) {
+  const { disabled, onRefresh } = view;
   useEffect(() => {
     if (!disabled) onRefresh();
-    // Only the connection: `onRefresh` is stable (`usePiSession`), and a read per render would flood.
+    return () => onLeave();
+    // Only the connection: the callbacks are stable (`usePiSession`), and a read per render would flood.
   }, [disabled]);
-  return <SettingsUsageView {...props} />;
+  return <SettingsUsageView {...view} />;
 }
 
 /** The section as its state draws it. No hooks: tests render it, and call its handlers, directly. */
@@ -44,7 +47,7 @@ export function SettingsUsageView({
   options,
   disabled,
   onRefresh,
-}: UsageViewProps) {
+}: Omit<UsageSectionProps, "onLeave">) {
   return (
     <section aria-labelledby="usage-heading" aria-busy={loading} className="settings-section">
       <header className="usage-head">
