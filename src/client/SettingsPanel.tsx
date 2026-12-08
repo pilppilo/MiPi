@@ -5,18 +5,21 @@ import type { DiagState } from "./session/diag-buffer.ts";
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
+import { SettingsUsageSection, type UsageProps } from "./SettingsUsageSection.tsx";
 import { SettingsVaultSection } from "./SettingsVaultSection.tsx";
 
 /**
  * Settings (COD-201): a wide panel over the conversation and activity columns, with a section list: Archived, Models &
- * Providers (COD-273), Vault (MIPI-114) and Diagnostics (COD-236). Later sections (Telegram and relay, usage) slot in beside them.
+ * Providers (COD-273), Vault (MIPI-114), Usage (MIPI-82) and Diagnostics (COD-236). Later sections (Telegram and relay)
+ * slot in beside them.
  */
-export type SettingsSection = "archived" | "models" | "vault" | "diagnostics";
+export type SettingsSection = "archived" | "models" | "vault" | "usage" | "diagnostics";
 
 const SECTIONS: readonly { readonly id: SettingsSection; readonly label: string }[] = [
   { id: "archived", label: "Archived" },
   { id: "models", label: "Models & Providers" },
   { id: "vault", label: "Vault" },
+  { id: "usage", label: "Usage" },
   { id: "diagnostics", label: "Diagnostics" },
 ];
 
@@ -50,6 +53,7 @@ export function SettingsPanel({
   diagnostics,
   models,
   vault = false,
+  usage,
   label = defaultLabel,
   initialSection = "archived",
 }: {
@@ -66,6 +70,8 @@ export function SettingsPanel({
   readonly models?: ModelsProps;
   /** Whether the agent has a vault: then Settings has a Vault section (MIPI-114). */
   readonly vault?: boolean;
+  /** Without it, Settings has no Usage section. */
+  readonly usage?: UsageProps;
   /** How a bot is named in the Vault's access lists. */
   readonly label?: (conversation: ConversationSummary) => string;
   readonly initialSection?: SettingsSection;
@@ -75,7 +81,8 @@ export function SettingsPanel({
     ({ id }) =>
       (id !== "diagnostics" || diagnostics !== undefined) &&
       (id !== "models" || models !== undefined) &&
-      (id !== "vault" || vault),
+      (id !== "vault" || vault) &&
+      (id !== "usage" || usage !== undefined),
   );
   // A section that went away while shown (an agent without diagnostics, COD-246) falls back to the first one.
   const section = sections.some(({ id }) => id === chosen) ? chosen : sections[0]!.id;
@@ -129,6 +136,10 @@ export function SettingsPanel({
           ) : null}
           {section === "vault" && vault ? (
             <SettingsVaultSection disabled={disabled} conversations={conversations} label={label} />
+          ) : null}
+          {/* Mounted only while shown: mounting it reads the usage, which asks providers over HTTP. */}
+          {section === "usage" && usage !== undefined ? (
+            <SettingsUsageSection {...usage} disabled={disabled} />
           ) : null}
           {/* Mounted only while shown: leaving it (Archived, Close) unsubscribes the live tail. */}
           {section === "diagnostics" && diagnostics !== undefined ? (

@@ -10,7 +10,7 @@ import {
   mergeDiagEvents,
 } from "../src/client/session/diag-buffer.ts";
 import type { Platform, TimerHandle, Visibility } from "../src/client/session/platform.ts";
-import { SessionClient, USAGE_REFRESH_MS } from "../src/client/session/session-client.ts";
+import { SessionClient } from "../src/client/session/session-client.ts";
 import type {
   Transport,
   TransportEvent,
@@ -162,7 +162,7 @@ describe("the session client's connection", () => {
     expect(client.getState()).toBe(after);
   });
 
-  it("asks for options and usage when the session opens, and opens the conversation it was asked for", () => {
+  it("asks for options when the session opens, and opens the conversation it was asked for", () => {
     const { client, transport } = setup({ initialConversationId: 6 });
     transport.connected();
     transport.receive(
@@ -173,8 +173,7 @@ describe("the session client's connection", () => {
     );
     expect(transport.sent).toEqual([
       { type: "options.list", requestId: "id-1" },
-      { type: "usage.read", requestId: "id-2" },
-      { type: "conversation.open", requestId: "id-3", conversationId: 6 },
+      { type: "conversation.open", requestId: "id-2", conversationId: 6 },
     ]);
     expect(client.getState().session.activeConversationId).toBe(6);
     // A snapshot later in the same connection (a bot made elsewhere) asks for nothing again.
@@ -190,7 +189,7 @@ describe("the session client's connection", () => {
     transport.clear();
     const accepted = client.submitPrompt(1, "hello");
     expect(transport.sent).toEqual([
-      { type: "prompt.submit", requestId: "id-3", conversationId: 1, content: "hello" },
+      { type: "prompt.submit", requestId: "id-2", conversationId: 1, content: "hello" },
     ]);
     // A second prompt while one is pending is a mistake in the view.
     expect(() => client.submitPrompt(1, "again")).toThrow("already pending");
@@ -200,12 +199,12 @@ describe("the session client's connection", () => {
     transport.clear();
     transport.receive(snapshot(ALL));
     expect(transport.sent.filter(({ type }) => type === "prompt.submit")).toEqual([
-      { type: "prompt.submit", requestId: "id-3", conversationId: 1, content: "hello" },
+      { type: "prompt.submit", requestId: "id-2", conversationId: 1, content: "hello" },
     ]);
     transport.receive({
       type: "command.result",
       command: "prompt.submit",
-      requestId: "id-3",
+      requestId: "id-2",
       ok: true,
       conversationId: 1,
       submissionId: 4,
@@ -295,65 +294,210 @@ describe("the session client's connection", () => {
   });
 });
 
-describe("the usage line's reads", () => {
-  it("reads on the session opening and the owner's message, at most every 30 s, with one trailing read", () => {
-    const { host, transport } = setup();
-    transport.connected();
-    transport.receive(snapshot(["usage"]));
-    expect(transport.types()).toEqual(["options.list", "usage.read"]);
-    transport.clear();
-    // Work runs right away: one trailing read is scheduled, not a read per event.
-    transport.receive({ type: "session.activity", activity: { tasks: {} } });
-    transport.receive({ type: "session.activity", activity: { tasks: {} } });
-    expect(transport.sent).toEqual([]);
-    expect(host.timers.size).toBe(1);
-    vi.setSystemTime(1_000_000 + USAGE_REFRESH_MS);
-    host.runTimers();
-    expect(transport.types()).toEqual(["usage.read"]);
-    // Coming back into view reads again once the 30 s have passed; going away doesn't.
-    transport.clear();
-    vi.setSystemTime(1_000_000 + 2 * USAGE_REFRESH_MS);
-    host.setVisibility("hidden");
-    expect(transport.sent).toEqual([]);
-    host.setVisibility("visible");
-    expect(transport.types()).toEqual(["usage.read"]);
+describe("usage reads (MIPI-82)", () => {
+  const readout = (spent: number) => ({
+    day: "2026-12-08",
+    spent,
+    runs: { used: 0, cap: 50 },
+    providers: [],
+    models: [],
   });
+  const answer = (requestId: unknown, spent: number) => ({
+    type: "command.result",
+    command: "usage.read",
+    requestId,
+    ok: true,
+    usage: readout(spent),
+  });
+  const refusal = (requestId: unknown) => ({
+    type: "command.result",
+    command: "usage.read",
+    requestId,
+    ok: false,
+    error: { code: "internal", message: "Usage is busy" },
+  });
+  const opened = (capabilities: readonly string[] = ["usage"]) => {
+    const all = setup();
+    all.transport.connected();
+    all.transport.receive(snapshot(capabilities));
+    return all;
+  };
 
-  it("forces a read only when a live update changes the run failure", () => {
-    const { transport } = setup();
-    transport.connected();
-    transport.receive(snapshot(["usage"]));
-    transport.clear();
-    const failure = { taskId: 9, inputs: [3], reason: "model_error", detail: "401 Unauthorized" };
-    const view = {
+  it("never reads by itself: not on connect, activity, a prompt, visibility or a run failure", () => {
+    const { client, host, transport } = opened();
+    transport.receive({ type: "session.activity", activity: { tasks: {} } });
+    void client.submitPrompt(1, "hello");
+    transport.receive({
+      type: "command.result",
+      command: "prompt.submit",
+      requestId: transport.sent.at(-1)!.requestId,
+      ok: true,
+      conversationId: 1,
+      submissionId: 4,
+    });
+    host.setVisibility("hidden");
+    host.setVisibility("visible");
+    transport.receive({
       type: "conversation.view",
       conversationId: 1,
-      view: { conversation: { id: 1 }, entries: [], docs: { "pi.live": { runFailure: failure } } },
-    };
-    const patch = (operation: unknown[]) =>
-      transport.receive({ type: "conversation.ops", conversationId: 1, ops: [operation] });
-    const failurePath = ["docs", "pi.live", "runFailure"];
-    transport.receive(view);
-    patch(["s", failurePath, failure]);
-    expect(transport.sent).toEqual([]);
-    patch(["s", failurePath, { ...failure, taskId: 10 }]);
-    patch(["s", failurePath, { ...failure, taskId: 11 }]);
-    expect(transport.types()).toEqual(["usage.read", "usage.read"]);
-    patch(["d", failurePath]);
-    transport.receive(view);
-    expect(transport.sent).toHaveLength(2);
-  });
-
-  it("stops its timer and visibility listener when stopped", () => {
-    const { client, host, transport } = setup();
-    transport.connected();
+      view: { conversation: { id: 1 }, entries: [], docs: { "pi.live": {} } },
+    });
+    transport.receive({
+      type: "conversation.ops",
+      conversationId: 1,
+      ops: [
+        [
+          "s",
+          ["docs", "pi.live", "runFailure"],
+          { taskId: 9, inputs: [3], reason: "model_error", detail: "401 Unauthorized" },
+        ],
+      ],
+    });
+    expect(client.getState().session.snapshots[1]?.failure?.taskId).toBe(9);
+    transport.drop();
     transport.receive(snapshot(["usage"]));
-    transport.receive({ type: "session.activity", activity: { tasks: {} } });
-    expect(host.timers.size).toBe(1);
-    expect(host.visibilityListeners.size).toBe(1);
-    client.stop();
+    expect(transport.types()).toEqual(["options.list", "prompt.submit", "options.list"]);
     expect(host.timers.size).toBe(0);
     expect(host.visibilityListeners.size).toBe(0);
+  });
+
+  it("reads on request, and keeps the last readout and the session's error line on a failure", () => {
+    const { client, transport } = opened();
+    transport.clear();
+    client.refreshUsage();
+    expect(transport.sent).toEqual([{ type: "usage.read", requestId: "id-2" }]);
+    expect(client.getState()).toMatchObject({ usage: undefined, usageLoading: true });
+    transport.receive(answer("id-2", 1));
+    expect(client.getState()).toMatchObject({ usage: { spent: 1 }, usageLoading: false });
+
+    client.refreshUsage();
+    transport.receive(refusal("id-3"));
+    expect(client.getState()).toMatchObject({
+      usage: { spent: 1 },
+      usageLoading: false,
+      usageError: "Usage is busy",
+    });
+    expect(client.getState().session.error).toBeUndefined();
+
+    client.refreshUsage();
+    expect(client.getState()).toMatchObject({ usageLoading: true, usageError: undefined });
+    // An answer with no usage in it is a failed read too.
+    const { usage: _, ...empty } = answer("id-4", 1);
+    transport.receive(empty);
+    expect(client.getState()).toMatchObject({
+      usage: { spent: 1 },
+      usageLoading: false,
+      usageError: "The agent sent no usage.",
+    });
+  });
+
+  it("drops an older read's answer, whichever order they come in", () => {
+    const { client, transport } = opened();
+    client.refreshUsage();
+    client.refreshUsage();
+    transport.receive(refusal("id-2"));
+    expect(client.getState()).toMatchObject({ usageLoading: true, usageError: undefined });
+    transport.receive(answer("id-3", 3));
+    transport.receive(answer("id-2", 2));
+    expect(client.getState()).toMatchObject({ usage: { spent: 3 }, usageLoading: false });
+  });
+
+  it("does nothing while disconnected or on an agent without usage", () => {
+    const { client, transport } = setup();
+    client.refreshUsage();
+    transport.connected();
+    transport.receive(snapshot([]));
+    transport.clear();
+    client.refreshUsage();
+    expect(transport.sent).toEqual([]);
+    expect(client.getState().usageLoading).toBe(false);
+  });
+
+  it("holds a read asked for between a socket's open and its snapshot, as a reconnect's is", () => {
+    const { client, transport } = opened();
+    transport.drop();
+    transport.clear();
+    // The view sees "connected" here, before the agent said what it can do.
+    client.refreshUsage();
+    expect(transport.sent).toEqual([]);
+    expect(client.getState().usageLoading).toBe(true);
+    transport.receive(snapshot(["usage"]));
+    expect(transport.types()).toEqual(["options.list", "usage.read"]);
+
+    // The view left before the snapshot came: nothing is sent. A read in flight still lands.
+    client.leaveUsage();
+    transport.receive(answer(transport.sent.at(-1)!.requestId, 4));
+    expect(client.getState()).toMatchObject({ usage: { spent: 4 }, usageLoading: false });
+    transport.drop();
+    transport.clear();
+    client.refreshUsage();
+    client.leaveUsage();
+    expect(client.getState().usageLoading).toBe(false);
+    transport.receive(snapshot(["usage"]));
+    expect(transport.types()).toEqual(["options.list"]);
+
+    // Once only, and never to an agent rolled back to a build without usage.
+    transport.drop();
+    transport.clear();
+    transport.receive(snapshot(["usage"]));
+    expect(transport.types()).toEqual(["options.list"]);
+    transport.drop();
+    transport.clear();
+    client.refreshUsage();
+    transport.receive(snapshot([]));
+    expect(transport.types()).toEqual(["options.list"]);
+    expect(client.getState().usageLoading).toBe(false);
+  });
+
+  it("stops loading on a close or stop, and forgets the readout when the agent lost usage", () => {
+    const { client, transport } = opened();
+    client.refreshUsage();
+    transport.receive(answer("id-2", 1));
+    client.refreshUsage();
+    transport.drop();
+    expect(client.getState()).toMatchObject({ usage: { spent: 1 }, usageLoading: false });
+    transport.receive(snapshot(["usage"]));
+    client.refreshUsage();
+    transport.receive(refusal(transport.sent.at(-1)!.requestId));
+    expect(client.getState().usageError).toBe("Usage is busy");
+    transport.drop();
+    transport.receive(snapshot([]));
+    expect(client.getState()).toMatchObject({ usage: undefined, usageError: undefined });
+
+    const stopped = opened();
+    stopped.client.refreshUsage();
+    stopped.client.stop();
+    expect(stopped.client.getState().usageLoading).toBe(false);
+  });
+});
+
+describe("what holds MiPi (MIPI-82)", () => {
+  const held = (holds?: object) => ({
+    type: "session.snapshot",
+    session: {
+      conversations: [{ id: 1, kind: "main" }],
+      ...(holds === undefined ? {} : { holds }),
+    },
+  });
+
+  it("follows each snapshot, and is forgotten on a disconnect", () => {
+    const { client, transport } = setup();
+    const holds = () => client.getState().session.holds;
+    transport.connected();
+    transport.receive(held({ held: "paused" }));
+    expect(holds()).toEqual({ held: "paused" });
+    const limits = [{ provider: "go", label: "Go", text: "Go's limit is reached" }];
+    transport.receive(held({ held: "provider-limit", limits }));
+    expect(holds()).toEqual({ held: "provider-limit", limits });
+    transport.receive(held());
+    expect(holds()).toBeUndefined();
+
+    transport.receive(held({ held: "spend-cap" }));
+    transport.emit({ type: "close", code: 1006, reason: "" });
+    expect(client.getState().session.status).toBe("connecting");
+    expect(holds()).toBeUndefined();
+    transport.connected();
+    expect(holds()).toBeUndefined();
   });
 });
 
@@ -474,6 +618,7 @@ describe("capabilities and version skew", () => {
     transport.receive({ type: "session.activity", activity: { tasks: {} } });
     client.subscribeDiag();
     client.unsubscribeDiag();
+    client.refreshUsage();
     host.setVisibility("visible");
     expect(transport.types()).toEqual(["options.list"]);
     expect(host.timers.size).toBe(0);
@@ -500,7 +645,6 @@ describe("capabilities and version skew", () => {
     // A dropped connection: the next agent may be a rolled-back build.
     transport.drop();
     transport.clear();
-    vi.setSystemTime(1_000_000 + USAGE_REFRESH_MS);
     client.subscribeDiag();
     host.setVisibility("visible");
     expect(transport.sent).toEqual([]);
