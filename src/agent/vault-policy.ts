@@ -645,7 +645,10 @@ export function headerRefusal(
 
 /** The facts the ask decision reads about the running turn (`askFacts` in `vault.ts`). */
 export type AskFacts = {
-  /** The run called a tool whose output is untrusted (a fetched page). */
+  /**
+   * The chat can still see a call to a tool whose output is untrusted (a fetched page, a secret's response): any since
+   * its last plain reset, not just this run (MIPI-122). The field keeps its name: the wire and the cards use it.
+   */
   readonly untrustedRun: boolean;
   /** An input of the turn has authority other than `owner` (the relay, a bot hop), or there is none. */
   readonly nonOwnerInput: boolean;
@@ -656,7 +659,7 @@ export type AskFacts = {
 /**
  * Whether a call that passed every check may go now or must ask the owner. A change always asks. A read asks under
  * `approve`; under `first-use` on a host the owner hasn't approved yet (MIPI-116); and under `auto` and `first-use`
- * too when the run read untrusted content, answers a non-owner input, or is automated. `none` never gets here: it is
+ * too when the chat can still see untrusted content, answers a non-owner input, or is automated. `none` never gets here: it is
  * refused before.
  */
 export function askDecision(

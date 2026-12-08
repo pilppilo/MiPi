@@ -189,6 +189,8 @@ describe("Workbench", () => {
       });
     const tainted = card(true, false);
     expect(tainted).toContain("This chat read outside content");
+    // The chat, not the turn (MIPI-122): the bot sees the content until a fresh chat.
+    expect(tainted).toContain("the bot can still see it until a fresh chat");
     // A warned card approves the one call, so it doesn't promise to remember the site.
     expect(tainted).not.toContain("counts as approving this site");
     expect(card(false, false)).toContain("counts as approving this site");
@@ -247,6 +249,7 @@ describe("Workbench", () => {
     expect(html).not.toContain("didn&#x27;t start with a message from you");
     const warned = card(true, true, "xn--bcher-kva.example");
     expect(warned).toContain("This chat read outside content");
+    expect(warned).toContain("the bot can still see it until a fresh chat");
     expect(warned).toContain("didn&#x27;t start with a message from you");
     expect(warned).toContain("international characters");
     expect(warned).toContain("signing in here approves no read");
