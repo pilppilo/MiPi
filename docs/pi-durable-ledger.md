@@ -77,7 +77,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** watch
 - **Since:** 0.1.0-beta.2
 - **Upstream:** Pi Durable 1.6.0 links an input one way: its submission record names the entry it was placed as (`submission.entry`), but a `pi.user` entry carries no submission id or request id, and there is no submission scan. So nothing can ask "which input, from which door, wrote this entry?"
-- **MiPi:** nothing yet. The memory pass still leaves reminders' deliveries out of what it reads by recognising their text (`passLines`, `parseScheduledInstruction`), where it would rather use their origin (automated, `src/agent/origin.ts`). When upstream exposes the link (a request id on the entry, or a submission scan by conversation), `passLines` uses origin and keeps the text check only for entries whose origin is unknown (COD-211).
+- **MiPi:** nothing yet. The memory pass still leaves reminders' deliveries out of what it reads by recognising their text (`passLines`, `parseScheduledInstruction`), where it would rather use their origin (automated, `src/agent/origin.ts`). When upstream exposes the link (a request id on the entry, or a submission scan by conversation), `passLines` uses origin and keeps the text check only for entries whose origin is unknown (COD-211). The untrusted mark (MIPI-119) keeps a tainted bot reply by its request id until it is placed, then reads the entry from its submission (`submissionByRequest`, public API); the link from the entry would let it skip that step.
 
 ### L9 · Record provider limits before a failed input settles
 

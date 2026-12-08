@@ -2,6 +2,7 @@
  * History search: `search_history` hands a question about earlier conversations to a subagent, which searches with
  * `search_conversations` and answers. Which conversations count is core's (`visibility.ts`).
  */
+import { inheritOrigins } from "../../../agent/egress-lock.ts";
 import type { Context } from "../../../agent/pi/context.ts";
 import type { AssistantMessage, Message } from "../../../agent/pi/ai.ts";
 import { obj, str } from "../../../agent/pi/schema.ts";
@@ -139,6 +140,11 @@ export const searchConversationsTool: ToolRegistration = {
   execute: async (args, api, context) => {
     const { term } = args as { term: string };
     const result = await searchConversations(api, term, context);
+    // The egress lock (MIPI-119): a match can quote private data, so this chat holds what each matched chat holds.
+    const matched = new Set(
+      result.matches.map(({ conversationId }) => conversationId as ConversationId),
+    );
+    await api.commit((tx) => inheritOrigins(tx, api.conversationId, matched), context);
     return { output: [{ type: "text", text: JSON.stringify(result) }] };
   },
 };
@@ -197,7 +203,12 @@ export const searchHistoryTool: ToolRegistration = {
     if (settled.status !== "done" || settled.type !== "input") {
       throw new Error(`History search did not answer: ${settled.status}`);
     }
-    const answer = await api.commit((tx) => tx.entry(AssistantEntry, settled.answer), context);
+    // The answer can quote what the search read: the parent takes on what its search chat holds (MIPI-119), in the
+    // commit that reads the answer, before the model sees it.
+    const answer = await api.commit(async (tx) => {
+      await inheritOrigins(tx, api.conversationId, [childId]);
+      return tx.entry(AssistantEntry, settled.answer);
+    }, context);
     const text = messageText(answer?.model?.[0] as AssistantMessage | undefined);
     return {
       output: [{ type: "text", text }],

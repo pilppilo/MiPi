@@ -29,6 +29,7 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { contextTouched, untrustedToolNames } from "./untrusted.ts";
+import { describeOrigins, readOrigins } from "./egress-lock.ts";
 
 /** Go ahead, or return `value` from `execute()` (the park that asks, the refusal, or the owner's denial). */
 export type UntrustedGate =
@@ -39,7 +40,8 @@ export type UntrustedGateOptions = {
   /**
    * A turn with a relay or bot input: `refuse` it outright (`forget`, as `remember`: what is kept comes from the owner's
    * own message), or `allow` it like an owner turn (it still asks once the turn read untrusted content). A bot's reply
-   * is fenced and its hops are capped; carrying a bot's untrusted reads across the hop is MIPI-119's taint work.
+   * is fenced and its hops are capped, and carries its chat's untrusted reads and private-data hosts across the hop
+   * (MIPI-119). Under the egress lock a relay or bot turn is refused either way.
    */
   readonly external: "allow" | "refuse";
   /**
@@ -64,11 +66,17 @@ export type UntrustedGateOptions = {
    * timing its card shows). A call that goes straight through writes nothing.
    */
   readonly beforeAsking?: (tx: Tx) => Promise<void>;
+  /**
+   * The card's summary as the tool's `describe` words it. Under the egress lock (MIPI-119) the card adds the hosts the
+   * chat holds private data from, after `summary` when there is one, or after this.
+   */
+  readonly baseSummary?: () => string;
   readonly ttlMs?: number;
 };
 
 type Check =
   | { readonly kind: "clean" | "ask" | "refuse" | "too-long" }
+  | { readonly kind: "locked"; readonly origins: readonly string[] }
   | { readonly kind: "stop"; readonly result: ToolExecutionResult };
 
 export async function untrustedGate(
@@ -95,15 +103,26 @@ export async function untrustedGate(
   }
   const check = await api.commit(async (tx): Promise<Check> => {
     const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
-    if (options.external === "refuse" && inputs.some(({ authority }) => authority === "external"))
-      return { kind: "refuse" };
+    const external = inputs.some(({ authority }) => authority === "external");
+    if (options.external === "refuse" && external) return { kind: "refuse" };
+    // The egress lock (MIPI-119): while the chat holds private data, a relay or bot turn can't move it on at all, and
+    // an owner turn asks, even when nothing in this chat's own context is untrusted (the data came with a bot's reply).
+    const origins = await readOrigins(tx, api.conversationId);
+    if (origins.length > 0 && external) return { kind: "locked", origins };
     const stop = await options.stopBeforeAsking?.(tx);
     if (stop !== undefined) return { kind: "stop", result: stop };
-    if (!(await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry))))
+    if (
+      origins.length === 0 &&
+      !(await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
+    )
       return { kind: "clean" };
     if (cardArguments(options.arguments).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS)
       return { kind: "too-long" };
-    const summary = await options.summary?.(tx);
+    const own = await options.summary?.(tx);
+    const summary =
+      origins.length === 0
+        ? own
+        : `${own ?? options.baseSummary?.() ?? "Run this call"}. This chat holds private data from ${describeOrigins(origins)}.`;
     if (summary !== undefined) (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary = summary;
     await options.beforeAsking?.(tx);
     return { kind: "ask" };
@@ -124,6 +143,19 @@ export async function untrustedGate(
               text:
                 options.refusal ??
                 "This can't be done in a turn that includes a relay or bot message. Ask the owner to send it directly.",
+            },
+          ],
+        },
+      };
+    case "locked":
+      return {
+        kind: "return",
+        value: {
+          isError: true,
+          output: [
+            {
+              type: "text",
+              text: `Not done: this chat holds private data from ${describeOrigins(check.origins)}, and a turn that includes a relay or bot message can't pass it on. Ask the owner to send it directly.`,
             },
           ],
         },

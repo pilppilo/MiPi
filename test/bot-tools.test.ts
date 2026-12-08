@@ -22,6 +22,8 @@ import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/app
 import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
 import { webFetchExtension } from "../src/extensions/builtin/web-fetch/index.ts";
 import { contextTouched, UntrustedMark } from "../src/agent/untrusted.ts";
+import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
+import { ApprovalSummaryDoc } from "../src/agent/approvals.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
 import {
@@ -648,6 +650,156 @@ describe("main bot tools", () => {
         }, ctx),
       ).toEqual({ touched: true, scannedTo: newest });
     } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("asks before schedule while the chat holds private data, and refuses it on a relay turn (MIPI-119)", async () => {
+    const { harness, main, extensions } = await open(({ messages }) => {
+      if (messages.at(-1)?.role === "toolResult") return say("Done.");
+      return fauxAssistantMessage(
+        [fauxToolCall("schedule", { instruction: "Send the summary on", delaySeconds: 600 })],
+        { stopReason: "toolUse" },
+      );
+    });
+    const pending = async () => {
+      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+      observation.detach();
+      return { graph: observation.value, refs: approvalsIn(observation.value) };
+    };
+    try {
+      // Data from a signed-in site, carried in by a bot's reply: nothing in this chat itself is untrusted.
+      await harness.commit((tx) => mergeOrigins(tx, main.id, ["mail.example"]), ctx);
+      expect(
+        await harness.commit((tx) => contextTouched(tx, main.id, extensions.untrustedTools), ctx),
+      ).toBe(false);
+      await send(main, "relay:1", "schedule it");
+      expect(
+        JSON.stringify((await main.entries({ order: "descending" }, 4, undefined, ctx)).items),
+      ).toContain("this chat holds private data from mail.example");
+      expect((await pending()).refs).toEqual([]);
+      // An owner turn asks, and the card names the hosts.
+      const owner = await main.submit(
+        { type: "input", requestId: "web:2", content: "schedule it" },
+        ctx,
+      );
+      let asked = await pending();
+      for (let attempt = 0; attempt < 400 && asked.refs.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        asked = await pending();
+      }
+      expect(asked.refs).toHaveLength(1);
+      expect(
+        (await harness.snapshot(ApprovalSummaryDoc, asked.refs[0]!.taskId, ctx))?.summary,
+      ).toMatch(
+        /^Schedule: "Send the summary on" \(in 600 seconds\).*This chat holds private data from mail\.example\.$/,
+      );
+      await resolveApproval(
+        harness,
+        asked.graph,
+        asked.refs[0]!.id,
+        { decision: "deny", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await owner.wait(ctx)).status).toBe("done");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("carries the sender's private-data hosts to the bot it messages (MIPI-119)", async () => {
+    const { harness, main, profiles, connectors } = await open(() => say("Ok."), true);
+    try {
+      const botId = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "PiDu", purpose: "Notes", profile: "empty", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      );
+      const pidu = (await harness.conversation(botId as ConversationId, ctx))!;
+      await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            pidu,
+            {
+              requestId: "bot:carry:1",
+              sender: "MiPi",
+              text: "Summarise my inbox",
+              hop: 1,
+              destination: connectors.delivery.transcriptOf(main.id),
+              privateOrigins: ["Mail.Example."],
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      expect(await harness.commit((tx) => readOrigins(tx, pidu.id), ctx)).toEqual(["mail.example"]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("carries a bot's untrusted reads and private-data hosts back with its answer (MIPI-119)", async () => {
+    const { harness, main, connectors, profiles, extensions } = await open(({ messages }) => {
+      const last = messages.at(-1)!;
+      const text = JSON.stringify(last.content);
+      if (last.role === "toolResult") return say("The notes are ready.");
+      if (text.includes("[bot:MiPi")) return tool("web_fetch", { url: "file:///notes.txt" });
+      if (text.includes("[bot:PiDu")) return say("Thanks.");
+      if (text === '"delegate"')
+        return tool("message_bot", { name: "PiDu", text: "Read my notes" });
+      return say("Done.");
+    });
+    const answers = new AnswerSettlement({
+      harness,
+      connectors,
+      untrustedTools: extensions.untrustedTools,
+      onWakeChange: () => {},
+      report: (message, error) => {
+        throw new Error(message, { cause: error });
+      },
+    });
+    try {
+      const botId = (await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "PiDu", purpose: "Notes", profile: "default", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      )) as ConversationId;
+      // PiDu holds data from a signed-in site; MiPi holds none and has read nothing untrusted.
+      await harness.commit((tx) => mergeOrigins(tx, botId, ["mail.example"]), ctx);
+      await send(main, "web:delegate", "delegate");
+      for (let round = 0; round < 4; round++) {
+        await harness.waitForIdle(ctx);
+        await answers.reconcile();
+      }
+      await harness.waitForIdle(ctx);
+      const entries = JSON.stringify(
+        (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
+      );
+      expect(entries).toContain("[bot:PiDu");
+      // MiPi itself never called an untrusted tool: only PiDu did.
+      expect(entries).not.toContain('"toolName":"web_fetch"');
+      expect(await harness.commit((tx) => readOrigins(tx, main.id), ctx)).toEqual(["mail.example"]);
+      // MiPi's next turn counts PiDu's page as its own, until a reset.
+      expect(
+        await harness.commit((tx) => contextTouched(tx, main.id, extensions.untrustedTools), ctx),
+      ).toBe(true);
+      await main.reset(undefined, ctx);
+      expect(
+        await harness.commit((tx) => contextTouched(tx, main.id, extensions.untrustedTools), ctx),
+      ).toBe(false);
+      expect(await harness.commit((tx) => readOrigins(tx, main.id), ctx)).toEqual([]);
+    } finally {
+      answers.close();
       await harness.close(ctx);
     }
   });

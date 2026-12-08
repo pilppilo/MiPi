@@ -84,7 +84,12 @@ const POLICY = {
   inject: { header: "Authorization", template: "Bearer {}" },
 } as const;
 
-const OWNER_FACTS = { untrustedRun: false, nonOwnerInput: false, automated: false };
+const OWNER_FACTS = {
+  untrustedRun: false,
+  nonOwnerInput: false,
+  automated: false,
+  privateOrigins: [],
+};
 const caller = (overrides: Partial<SecretCaller> = {}): SecretCaller => ({
   conversationId: BOT,
   botId: BOT,
@@ -513,27 +518,59 @@ describe("request checks before decrypting", () => {
 
 describe("the ask decision", () => {
   it("always asks for a change, asks under approve, and under auto only for untrusted, non-owner or automated runs", () => {
-    expect(askDecision("auto", "change", OWNER_FACTS, false)).toBe("ask");
-    expect(askDecision("approve", "read", OWNER_FACTS, false)).toBe("ask");
-    expect(askDecision("auto", "read", OWNER_FACTS, false)).toBe("allow");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, untrustedRun: true }, false)).toBe("ask");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, nonOwnerInput: true }, false)).toBe("ask");
-    expect(askDecision("auto", "read", { ...OWNER_FACTS, automated: true }, false)).toBe("ask");
+    expect(askDecision("auto", "change", OWNER_FACTS, false, "api.example.com")).toBe("ask");
+    expect(askDecision("approve", "read", OWNER_FACTS, false, "api.example.com")).toBe("ask");
+    expect(askDecision("auto", "read", OWNER_FACTS, false, "api.example.com")).toBe("allow");
+    expect(
+      askDecision("auto", "read", { ...OWNER_FACTS, untrustedRun: true }, false, "api.example.com"),
+    ).toBe("ask");
+    expect(
+      askDecision(
+        "auto",
+        "read",
+        { ...OWNER_FACTS, nonOwnerInput: true },
+        false,
+        "api.example.com",
+      ),
+    ).toBe("ask");
+    expect(
+      askDecision("auto", "read", { ...OWNER_FACTS, automated: true }, false, "api.example.com"),
+    ).toBe("ask");
   });
 
   it("asks once per host under first-use, then lets clean owner reads go (MIPI-116)", () => {
-    expect(askDecision("first-use", "read", OWNER_FACTS, false)).toBe("ask");
-    expect(askDecision("first-use", "read", OWNER_FACTS, true)).toBe("allow");
-    expect(askDecision("first-use", "change", OWNER_FACTS, true)).toBe("ask");
-    expect(askDecision("first-use", "read", { ...OWNER_FACTS, untrustedRun: true }, true)).toBe(
-      "ask",
-    );
-    expect(askDecision("first-use", "read", { ...OWNER_FACTS, nonOwnerInput: true }, true)).toBe(
-      "ask",
-    );
-    expect(askDecision("first-use", "read", { ...OWNER_FACTS, automated: true }, true)).toBe("ask");
+    expect(askDecision("first-use", "read", OWNER_FACTS, false, "api.example.com")).toBe("ask");
+    expect(askDecision("first-use", "read", OWNER_FACTS, true, "api.example.com")).toBe("allow");
+    expect(askDecision("first-use", "change", OWNER_FACTS, true, "api.example.com")).toBe("ask");
+    expect(
+      askDecision(
+        "first-use",
+        "read",
+        { ...OWNER_FACTS, untrustedRun: true },
+        true,
+        "api.example.com",
+      ),
+    ).toBe("ask");
+    expect(
+      askDecision(
+        "first-use",
+        "read",
+        { ...OWNER_FACTS, nonOwnerInput: true },
+        true,
+        "api.example.com",
+      ),
+    ).toBe("ask");
+    expect(
+      askDecision(
+        "first-use",
+        "read",
+        { ...OWNER_FACTS, automated: true },
+        true,
+        "api.example.com",
+      ),
+    ).toBe("ask");
     // "Ask every time" stays: an approved host changes nothing.
-    expect(askDecision("approve", "read", OWNER_FACTS, true)).toBe("ask");
+    expect(askDecision("approve", "read", OWNER_FACTS, true, "api.example.com")).toBe("ask");
   });
 });
 
@@ -1832,6 +1869,7 @@ describe("the turn the ask decision reads", () => {
         untrustedRun: false,
         nonOwnerInput: false,
         automated: false,
+        privateOrigins: [],
       });
       expect(await turn("web:2", ["taint", "probe"])).toMatchObject({ untrustedRun: true });
       // The page from the last turn is still in the chat's context (MIPI-122).
@@ -1850,6 +1888,7 @@ describe("the turn the ask decision reads", () => {
         untrustedRun: false,
         nonOwnerInput: false,
         automated: false,
+        privateOrigins: [],
       });
     } finally {
       await harness.close(ctx);

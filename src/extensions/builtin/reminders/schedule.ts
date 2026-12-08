@@ -334,6 +334,8 @@ export const scheduleTool: ToolRegistration = {
       const gate = await untrustedGate(api, context, {
         external: "allow",
         arguments: args,
+        baseSummary: () =>
+          `Schedule: ${JSON.stringify(clipForCard(args.instruction))} ${scheduleTiming(args)}`.trimEnd(),
         // Only when it asks: the timing the card shows, kept for the answer (MIPI-120 review).
         beforeAsking: async (tx) => {
           if (asked !== undefined) (await tx.doc(ScheduleIntent, api.taskId)).timing = asked;

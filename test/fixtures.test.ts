@@ -271,7 +271,12 @@ describe("fixture databases", () => {
             conversationId: 1,
             botId: 1,
             tool: "secret_get",
-            facts: { untrustedRun: false, nonOwnerInput: false, automated: false },
+            facts: {
+              untrustedRun: false,
+              nonOwnerInput: false,
+              automated: false,
+              privateOrigins: [],
+            },
           };
           expect(
             await vault.fetchWithSecret(

@@ -2010,6 +2010,7 @@ export class MipiAgent extends DurableObject<Env> {
         harness,
         connectors: composition.connectors,
         providers: composition.providers,
+        untrustedTools: composition.extensions.untrustedTools,
         // Telegram sends what was queued now, rather than at the next alarm.
         onQueued: () => telegram.refresh(),
         onWakeChange: () =>

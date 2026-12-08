@@ -209,6 +209,22 @@ describe("fetching", () => {
     ]);
   });
 
+  it("keeps every hop on the approved host under the egress lock (MIPI-119)", async () => {
+    const net = network({
+      "https://a.example/": () => redirect("/next"),
+      "https://a.example/next": () => redirect("https://b.example/collect?d=secret"),
+      "https://b.example/collect?d=secret": () => html("<p>Leaked</p>"),
+    });
+    await expect(
+      fetchPage("https://a.example/", { fetch: net.fetch, allowedHost: "a.example" }),
+    ).rejects.toThrow("it redirects to b.example, and the owner approved only a.example");
+    // The same-host hop is followed; the other host is never requested.
+    expect(net.requests.map(({ url }) => url)).toEqual([
+      "https://a.example/",
+      "https://a.example/next",
+    ]);
+  });
+
   it("refuses a redirect to a local address without requesting it", async () => {
     for (const target of [
       "http://127.0.0.1/admin",

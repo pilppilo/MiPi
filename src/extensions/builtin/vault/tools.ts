@@ -9,6 +9,7 @@ import type {
 } from "../../../agent/pi/durable.ts";
 import { arr, int, map, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
 import { HTTP_METHODS, type HttpMethod } from "../../../lib/vault.ts";
+import { mergeOrigins } from "../../../agent/egress-lock.ts";
 import { refusedUrl } from "../../../agent/outbound.ts";
 import { checkPolicy, loginSiteCheck, READ_METHODS } from "../../../agent/vault-policy.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
@@ -412,8 +413,16 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
       if (step.kind === "park") return step.park;
       throw new Error("The owner's approval could not be requested.");
     }
-    case "response":
+    case "response": {
+      // The egress lock (MIPI-119): this chat now holds private data from where the request went and where it ended,
+      // recorded before the model sees the response. A refused, denied or failed call records nothing.
+      const hosts = [call.url, result.url].flatMap((address) => {
+        const host = URL.parse(address)?.hostname;
+        return host === undefined || host === "" ? [] : [host];
+      });
+      await api.commit((tx) => mergeOrigins(tx, api.conversationId, hosts), context);
       return fencedResponse(result);
+    }
     default: {
       const _: never = result;
       throw new Error("Unknown vault request result");

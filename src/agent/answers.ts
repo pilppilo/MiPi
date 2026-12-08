@@ -24,6 +24,8 @@ export interface AnswerSettlementOptions {
   readonly harness: Harness;
   readonly connectors: Connectors;
   readonly providers?: Providers;
+  /** The composition's untrusted tools: a bot's answer carries whether its chat could still see them (MIPI-119). */
+  readonly untrustedTools?: ReadonlySet<string>;
   /** Messages were enqueued: the doors may send them now rather than at the next alarm. */
   readonly onQueued?: () => void;
   /** Persists the alarm for the settlement's current `wake()`. */
@@ -118,7 +120,14 @@ export class AnswerSettlement implements WakeSource {
       const queued = await this.#commit((tx) => {
         // Collected afresh on each try of the commit, and emitted only once it stands.
         events = [];
-        return reconcileAnswers(tx, now, this.#options.connectors, this.#options.providers, events);
+        return reconcileAnswers(
+          tx,
+          now,
+          this.#options.connectors,
+          this.#options.providers,
+          events,
+          this.#options.untrustedTools,
+        );
       });
       for (const event of events) this.#options.connectors.diag.emit(event);
       if (this.#closed) return;
