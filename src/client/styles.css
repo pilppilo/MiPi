@@ -2922,6 +2922,19 @@ ul.diagnostics {
   gap: 0.125rem;
 }
 
+.login-request-paths ul {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.login-request-paths code {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
 .login-request-site code {
   font-family: var(--mono);
   font-size: 1.05rem;

@@ -368,6 +368,11 @@ Resolved on 28 Nov 2026 and recorded on COD-254.
   and the untrusted-turn gate asks on owner turns and refuses relay and bot turns. The set travels with `message_bot`,
   bot replies (with the replier's untrusted mark), `search_history` and forks. Plain core functions, not a connector:
   nothing registers into it.
+- **Login read paths (MIPI-119, Dec 2026):** `vault_request_login` may declare up to 8 read paths (exact, or `/prefix/*`
+  on whole segments; no query, fragment, wildcard elsewhere or whole site). An unwarned card's grant then covers
+  `GET`/`HEAD` on those paths for the task, and those reads don't count as untrusted for the card's run check; any other
+  read ends the cover. Redirects are checked per hop. The paths live in `app_vault_ephemeral.read_paths` (an additive
+  column on a table that is never exported) and never in a saved `SecretPolicy.paths`.
 - **Missing-secret card:** policy is set on the card itself, with Save & continue or Save locked.
 - **Bitwarden:** HTTP API with Web Crypto first.
 - **Audit log:** kept for good, with no trimming. A later cap must store a pruning anchor (the last pruned id and its

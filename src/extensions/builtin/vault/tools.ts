@@ -8,14 +8,21 @@ import type {
   ToolRegistration,
 } from "../../../agent/pi/durable.ts";
 import { arr, int, map, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
-import { HTTP_METHODS, type HttpMethod } from "../../../lib/vault.ts";
+import { HTTP_METHODS, type HttpMethod, MAX_LOGIN_REQUEST_PATHS } from "../../../lib/vault.ts";
 import { mergeOrigins } from "../../../agent/egress-lock.ts";
 import { refusedUrl } from "../../../agent/outbound.ts";
-import { checkPolicy, loginSiteCheck, READ_METHODS } from "../../../agent/vault-policy.ts";
-import { AgentSettings } from "../../../agent/settings.ts";
+import {
+  checkLoginReadPaths,
+  checkPolicy,
+  inReadPaths,
+  loginSiteCheck,
+  READ_METHODS,
+} from "../../../agent/vault-policy.ts";
+import { AgentSettings, normalHost } from "../../../agent/settings.ts";
 import {
   askFacts,
   cardFacts,
+  type CardGrant,
   MAX_REQUEST_BODY,
   resolveBotId,
   type SecretCall,
@@ -260,6 +267,14 @@ const loginRequestParameters = obj({
   site: str({ minLength: 1, maxLength: 253 }),
   name: opt(str({ minLength: 1, maxLength: 80 })),
   methods: opt(arr(oneOf(HTTP_METHODS), { minItems: 1, maxItems: HTTP_METHODS.length })),
+  paths: opt(
+    arr(str({ minLength: 1, maxLength: 2048 }), {
+      minItems: 1,
+      maxItems: MAX_LOGIN_REQUEST_PATHS,
+      description:
+        "The pages you will read on the site, declared before signing in: exact paths such as /inbox, or /messages/* for a path and everything under it. Not the whole site, no query strings.",
+    }),
+  ),
 });
 
 type LoginRequestArguments = {
@@ -267,6 +282,7 @@ type LoginRequestArguments = {
   readonly site: string;
   readonly name?: string;
   readonly methods?: readonly HttpMethod[];
+  readonly paths?: readonly string[];
 };
 
 /** A login card's methods: what the bot asked for, GET by default, as Add login does. In `HTTP_METHODS` order. */
@@ -282,7 +298,9 @@ function describeLoginRequest(args: CallArguments, context?: ApprovalDescribeCon
   const botId = context?.botId;
   // The tool checked the site before it asked (with MiPi's own hosts too); a site that fails here shows no form.
   const site = typeof request.site === "string" ? loginSiteCheck(request.site, []) : undefined;
-  if (botId === undefined || site === undefined || !site.ok) return ask;
+  // The tool checked the paths before it asked too: a call whose paths fail here shows no form.
+  const paths = checkLoginReadPaths(request.paths);
+  if (botId === undefined || site === undefined || !site.ok || !paths.ok) return ask;
   return {
     summary: `Sign in to ${site.host}`,
     reason: ask.reason,
@@ -293,6 +311,7 @@ function describeLoginRequest(args: CallArguments, context?: ApprovalDescribeCon
       site: site.host,
       methods: loginMethods(request.methods),
       ...(request.name === undefined ? {} : { name: request.name }),
+      ...(paths.paths === undefined ? {} : { readPaths: paths.paths }),
       // Unknown facts warn: a card that can't tell must not look safer than it is.
       untrustedRun: context?.turn?.untrustedRun ?? true,
       notFromOwner: context?.turn?.notFromOwner ?? true,
@@ -308,7 +327,7 @@ function describeLoginRequest(args: CallArguments, context?: ApprovalDescribeCon
 export const vaultRequestLoginTool: ToolRegistration = {
   name: "vault_request_login",
   description:
-    "Ask the owner, in a secure card on the web, for a username and password for a website MiPi should sign in to. First call vault_list: if a site login for that site is there, use it instead, and if several are, ask the owner which one by name. Give the site as one host name (such as forum.example.com) and say what you need it for. Never ask for a password or a cookie in chat. The owner may save the login in the Vault or allow it for this task only; either way you get its ID for secret_get and secret_request. The owner's sign-in approves only your first read on that site, and none if the card warned the owner (outside content read first, or a turn the owner didn't start); each later read and every change asks the owner again, and the owner may untick changes you asked for. If the site needs a real browser to sign in, MiPi says so: report that, don't work around it.",
+    "Ask the owner, in a secure card on the web, for a username and password for a website MiPi should sign in to. First call vault_list: if a site login for that site is there, use it instead, and if several are, ask the owner which one by name. Give the site as one host name (such as forum.example.com) and say what you need it for. Never ask for a password or a cookie in chat. The owner may save the login in the Vault or allow it for this task only; either way you get its ID for secret_get and secret_request. Declare in paths the pages you will read (exact paths such as /inbox, or /messages/* for a section), so the owner approves them on the card: reads there then go without asking for this task, until you read outside content (a web page) or anything outside them. Without paths, the owner's sign-in approves only your first read. It approves none if the card warned the owner (outside content read first, or a turn the owner didn't start). Every other read and every change asks the owner, and the owner may untick changes you asked for. If the site needs a real browser to sign in, MiPi says so: report that, don't work around it.",
   parameters: loginRequestParameters,
   replay: "safe",
   approval: { kind: "self", describe: describeLoginRequest, hideArguments: true },
@@ -332,6 +351,8 @@ export const vaultRequestLoginTool: ToolRegistration = {
       if (request.purpose.trim() === "") return toolText("Say what the login is for.", true);
       const site = loginSiteCheck(request.site, ownHosts);
       if (!site.ok) return toolText(`Login request refused: ${site.reason}`, true);
+      const paths = checkLoginReadPaths(request.paths);
+      if (!paths.ok) return toolText(`Login request refused: ${paths.reason}`, true);
     }
     const step = await awaitApproval(api, context);
     switch (step.kind) {
@@ -360,6 +381,31 @@ export const vaultRequestLoginTool: ToolRegistration = {
 };
 
 type RequestArguments = Omit<SecretCall, "intent" | "method"> & { readonly method?: string };
+
+/**
+ * The calls that don't count against a login card with read paths (MIPI-119): reads with its own secret, on its site,
+ * inside its paths. What they return is what the owner approved reading; anything else read since makes the next read
+ * ask. A card without paths leaves nothing out.
+ */
+function grantReads(
+  secretId: string,
+  grant: CardGrant,
+): ((call: { readonly name: string; readonly arguments: unknown }) => boolean) | undefined {
+  const { readPaths } = grant;
+  if (readPaths === undefined) return undefined;
+  return ({ name, arguments: args }) => {
+    if (name !== secretGetTool.name || typeof args !== "object" || args === null) return false;
+    const { secretId: id, url, method } = args as Record<string, unknown>;
+    if (id !== secretId || typeof url !== "string") return false;
+    if (method !== undefined && method !== "GET" && method !== "HEAD") return false;
+    const parsed = URL.parse(url);
+    return (
+      parsed !== null &&
+      normalHost(parsed.hostname) === grant.host &&
+      inReadPaths(parsed.pathname, readPaths)
+    );
+  };
+}
 
 async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, context: Context) {
   const vault = vaultOf(api.registry);
@@ -397,7 +443,14 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
       ...(grant === undefined
         ? {}
         : {
-            card: await cardFacts(tx, api.registry, api.conversationId, grant, api.callId),
+            card: await cardFacts(
+              tx,
+              api.registry,
+              api.conversationId,
+              grant,
+              api.callId,
+              grantReads(call.secretId, grant),
+            ),
           }),
     }),
     context,

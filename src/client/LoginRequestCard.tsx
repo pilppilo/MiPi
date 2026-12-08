@@ -118,6 +118,18 @@ export function LoginRequestCard({
         <span className="approval-reason">Sign in to</span>
         <code translate="no">{request.site}</code>
       </p>
+      {request.readPaths === undefined ? null : (
+        <div className="login-request-paths">
+          <span className="approval-reason">Allowed read paths</span>
+          <ul>
+            {request.readPaths.map((path) => (
+              <li key={path}>
+                <code translate="no">{path}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {isPunycode(request.site) ? (
         <p className="vault-warning">
           This address uses international characters, shown in their plain form (xn--). Check that
@@ -237,7 +249,9 @@ export function LoginRequestCard({
               ? "It can't read with this login, so signing in here approves nothing yet: every change asks you first."
               : warned
                 ? "Because of the warning above, signing in here approves no read: every read and every change asks you first."
-                : "Signing in here approves the bot's first read on this site. Each later read and every change asks you first."}
+                : request.readPaths !== undefined
+                  ? "Signing in here lets the bot read the paths above (a path ending in /* includes everything under it) for this task, until it reads anything else. Any other read and every change asks you first."
+                  : "Signing in here approves the bot's first read on this site. Each later read and every change asks you first."}
           </p>
           <div className="approval-actions">
             <button type="submit">Sign in</button>

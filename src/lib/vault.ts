@@ -109,9 +109,18 @@ export interface LoginRequest {
   readonly methods: readonly HttpMethod[];
   /** The name the bot suggested; bots see a login's name, never its username. */
   readonly name?: string;
+  /**
+   * The paths the bot declared it will read on the site (MIPI-119), checked before the card: exact paths (`/inbox`) and
+   * prefixes on whole segments (`/messages/*`). Signing in approves reads there for the task, until outside content is
+   * read. None: the card approves the first read only (MIPI-117).
+   */
+  readonly readPaths?: readonly string[];
   readonly untrustedRun: boolean;
   readonly notFromOwner: boolean;
 }
+
+/** The most read paths a login card may declare (MIPI-119): few enough to check each one on a phone. */
+export const MAX_LOGIN_REQUEST_PATHS = 8;
 
 /** A secure card a bot asked for: a missing secret, or a missing site login (MIPI-117). */
 export type SecretRequest = MissingSecretRequest | LoginRequest;

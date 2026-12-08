@@ -82,11 +82,33 @@ export async function runTouched(
   exceptCallId?: string,
   /** Count only entries from this one on (the login card's answer, MIPI-117), when it is later than `run.first`. */
   since?: EntryId,
+  /**
+   * Calls that don't count, with their results (MIPI-119: reads inside a login card's declared paths). Read in entry
+   * order, so only when the run has a first entry to read from; otherwise every call counts.
+   */
+  ignoreCall?: (call: { readonly name: string; readonly arguments: unknown }) => boolean,
 ): Promise<boolean> {
   if (tools.size === 0) return false;
   const runFirst = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
   const first =
     since === undefined ? runFirst : runFirst === undefined || since > runFirst ? since : runFirst;
+  const ignored = new Set<string>();
+  const counts = (entry: EntryRecord): boolean => {
+    if (ignoreCall === undefined || first === undefined)
+      return entryTouches(entry, tools, exceptCallId);
+    return (entry.model ?? []).some((message) => {
+      if (message.role === "toolResult")
+        return tools.has(message.toolName) && !ignored.has(message.toolCallId);
+      if (message.role !== "assistant") return false;
+      let touches = false;
+      for (const part of message.content) {
+        if (part.type !== "toolCall" || part.id === exceptCallId || !tools.has(part.name)) continue;
+        if (ignoreCall({ name: part.name, arguments: part.arguments })) ignored.add(part.id);
+        else touches = true;
+      }
+      return touches;
+    });
+  };
   let cursor: Cursor | undefined;
   do {
     const page = await tx.scanEntries(
@@ -97,7 +119,7 @@ export async function runTouched(
       cursor,
     );
     for (const entry of page.items) {
-      if (entryTouches(entry, tools, exceptCallId)) return true;
+      if (counts(entry)) return true;
       if (first === undefined && UserEntry.is(entry)) return false;
     }
     cursor = page.next;

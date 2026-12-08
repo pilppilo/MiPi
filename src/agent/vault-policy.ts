@@ -7,6 +7,7 @@
 import {
   BOT_ACCESS,
   HTTP_METHODS,
+  MAX_LOGIN_REQUEST_PATHS,
   PERSONAL_ONLY_CATEGORIES,
   usernameRefusal,
   type BotAccess,
@@ -558,6 +559,51 @@ export function rawPathRefusal(path: string): string | undefined {
 export function pathMatches(path: string, prefix: string): boolean {
   if (prefix === "/") return true;
   return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+/**
+ * A login card's declared read paths (MIPI-119), checked and normalized, or why they are refused. Absent is fine (the
+ * card then covers the first read only). Each is an exact path (`/inbox`, matching only `/inbox`) or a prefix on whole
+ * segments (`/messages/*`, matching `/messages` and under it, never `/messages-export`). Refused: more than
+ * `MAX_LOGIN_REQUEST_PATHS`, a path not starting with `/`, the whole site (`/`, `/*`), a query or fragment, spaces or
+ * control characters, dot segments, backslashes, encoded separators and dots, and a `*` anywhere but a final `/*`.
+ * Trailing slashes are trimmed and duplicates dropped.
+ */
+export function checkLoginReadPaths(
+  input: unknown,
+):
+  | { readonly ok: true; readonly paths: readonly string[] | undefined }
+  | { readonly ok: false; readonly reason: string } {
+  const refuse = (reason: string) => ({ ok: false as const, reason });
+  if (input === undefined) return { ok: true, paths: undefined };
+  if (!Array.isArray(input) || input.length === 0)
+    return refuse("paths must be a list of 1 or more paths");
+  if (input.length > MAX_LOGIN_REQUEST_PATHS)
+    return refuse(`at most ${MAX_LOGIN_REQUEST_PATHS} paths`);
+  const paths: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== "string" || raw.length === 0) return refuse("each path must be text");
+    if (raw.length > 2048) return refuse("a path is at most 2,048 characters");
+    if (!raw.startsWith("/")) return refuse(`${JSON.stringify(raw)} must start with /`);
+    if (/[?#]/.test(raw)) return refuse(`${raw}: a query or fragment can't scope a read`);
+    const unsafe = rawPathRefusal(raw);
+    if (unsafe !== undefined) return refuse(`${raw}: ${unsafe}`);
+    const prefix = raw.endsWith("/*");
+    const body = (prefix ? raw.slice(0, -2) : raw).replace(/\/+$/, "");
+    if (body.includes("*")) return refuse(`${raw}: * may only end a path, as /prefix/*`);
+    if (body === "") return refuse(`${raw} would cover the whole site: name the paths you need`);
+    if (body.includes("//")) return refuse(`${raw}: empty path segments are refused`);
+    const path = prefix ? `${body}/*` : body;
+    if (!paths.includes(path)) paths.push(path);
+  }
+  return { ok: true, paths };
+}
+
+/** Whether a pathname is inside a login card's read paths (MIPI-119): an exact path, or a prefix on whole segments. */
+export function inReadPaths(pathname: string, readPaths: readonly string[]): boolean {
+  return readPaths.some((path) =>
+    path.endsWith("/*") ? pathMatches(pathname, path.slice(0, -2)) : pathname === path,
+  );
 }
 
 /** What a call asks for: a read (`secret_get`) or a change (`secret_request`). */

@@ -123,6 +123,7 @@ import {
   checkPolicy,
   defaultSiteLogin,
   LOGIN_INJECT,
+  checkLoginReadPaths,
   loginSiteCheck,
   READ_METHODS,
   savedApproval,
@@ -1105,6 +1106,10 @@ export class MipiAgent extends DurableObject<Env> {
       const { methods } = chosen;
       // Signing in approves the first read only on a card with no warning (MIPI-117), as the card says.
       const coversFirstRead = !request.untrustedRun && !request.notFromOwner;
+      // The read paths the card showed (MIPI-119), checked again: for this task only, never on a saved login's policy.
+      const paths = checkLoginReadPaths(request.readPaths);
+      if (!paths.ok) return { ok: false, kind: "invalid", reason: paths.reason };
+      const readPaths = paths.paths;
       if (run === undefined)
         return { ...ended, reason: "The task that asked for this login has ended." };
       // A site name can be longer than a name may be: the fallback is cut to fit, as the card cuts it.
@@ -1138,6 +1143,7 @@ export class MipiAgent extends DurableObject<Env> {
             botId: request.botId,
             host: site.host,
             run,
+            readPaths,
           });
         }
         made = { id: created.id, name, site: site.host, saved: true };
@@ -1156,6 +1162,7 @@ export class MipiAgent extends DurableObject<Env> {
           password: login.password,
           run,
           coversFirstRead,
+          readPaths,
         });
         if (!kept.ok) return kept;
         made = { id: kept.id, name, site: site.host, saved: false, expiresAt: kept.expiresAt };
