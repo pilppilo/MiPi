@@ -1,24 +1,31 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatSession } from "../src/client/ChatSession.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
+import type { SessionHolds } from "../src/protocol.ts";
+
+const mocked = vi.hoisted(() => ({
+  holds: undefined as SessionHolds | undefined,
+  capabilities: new Set<string>(),
+}));
+
+const counters = {
+  input: 1_000,
+  output: 500,
+  cacheRead: 3_000,
+  cacheWrite: 0,
+  totalTokens: 4_500,
+  cost: { input: 0.1, output: 0.2, cacheRead: 0.12, cacheWrite: 0, total: 0.42 },
+};
 
 vi.mock("../src/client/usePiSession.ts", () => ({
-  usePiSession: (): Pick<
-    PiSession,
-    | "status"
-    | "capabilities"
-    | "marks"
-    | "conversations"
-    | "activeConversationId"
-    | "activeConversation"
-    | "usage"
-  > => ({
+  usePiSession: (): Partial<PiSession> => ({
     status: "connected",
     marks: new Map(),
-    capabilities: new Set(["activity", "diagnostics", "usage"]),
-    conversations: [{ id: 1 }],
+    capabilities: mocked.capabilities,
+    conversations: [{ id: 1, kind: "main", name: "MiPi" }],
+    approvals: [],
     activeConversationId: 1,
     activeConversation: {
       id: 1,
@@ -30,28 +37,73 @@ vi.mock("../src/client/usePiSession.ts", () => ({
       compactions: [],
       queued: [],
       typing: [],
+      usage: { models: { "go/kimi": counters }, tools: {} } as never,
       failure: { taskId: 9, kind: "Run", message: "The model request failed: 401 Unauthorized" },
     },
+    holds: mocked.holds,
+    // A readout Settings → Usage loaded earlier: the chat shows none of it.
     usage: {
       day: "2026-11-24",
-      spent: 0,
-      runs: { used: 0, cap: 50 },
-      providers: [],
-      held: "provider-limit",
-      limits: [{ provider: "faux", label: "OpenCode Go", text: "OpenCode Go usage limit reached" }],
+      spent: 0.5,
+      cap: 2,
+      runs: { used: 7, cap: 50 },
+      providers: [
+        {
+          provider: "go",
+          label: "OpenCode Go",
+          status: "ok",
+          windows: [{ name: "weekly", percent: 61, limited: false, resetsAt: 1 }],
+        },
+      ],
+      models: [],
     },
   }),
 }));
 
-it("renders the provider hold alongside the original turn failure", () => {
+const render = (holds?: SessionHolds, capabilities: readonly string[] = ["usage"]): string => {
+  mocked.holds = holds;
+  mocked.capabilities = new Set(capabilities);
   vi.stubGlobal("window", { location: { search: "" } });
-  try {
-    const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
-    expect(html).toContain('role="status">OpenCode Go usage limit reached</p>');
+  return renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
+};
+const alerts = (html: string): string[] =>
+  [...html.matchAll(/<p class="hold-alert" role="status">(.*?)<\/p>/g)].map(([, text]) => text!);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("what holds MiPi, in the chat header (MIPI-82)", () => {
+  const limit = { provider: "go", label: "OpenCode Go", text: "OpenCode Go usage limit reached" };
+
+  it("renders the provider hold alongside the original turn failure", () => {
+    const html = render({ held: "provider-limit", limits: [limit] });
+    expect(alerts(html)).toEqual([limit.text]);
     expect(html).toContain(
       'role="alert">Run failed: The model request failed: 401 Unauthorized</p>',
     );
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  });
+
+  it("says why MiPi is held, with or without the usage capability", () => {
+    for (const capabilities of [["usage"], []]) {
+      const shown = (holds?: SessionHolds) => alerts(render(holds, capabilities));
+      expect(shown()).toEqual([]);
+      expect(shown({ held: "paused" })).toEqual(["MiPi is paused."]);
+      expect(shown({ held: "spend-cap", limits: [limit] })).toEqual([
+        "Daily spend cap reached; scheduled runs wait until tomorrow.",
+        limit.text,
+      ]);
+      expect(shown({ held: "provider-limit" })).toEqual([
+        "A provider&#x27;s usage limit is reached.",
+      ]);
+    }
+  });
+
+  it("shows no meters, tokens, cache share or cost in the header or the bot's details", () => {
+    const html = render({ held: "spend-cap" });
+    expect(html).toContain('class="runtime-information"');
+    expect(html).not.toMatch(/\$\d|\d%|tokens|cached|4,500|rounds|role="meter"/);
+    // This agent has no effort settings, so its effort stays, as text.
+    expect(html).toContain('<p class="detail-stats">Thinking: Off</p>');
+  });
 });

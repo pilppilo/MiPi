@@ -1,6 +1,6 @@
 /**
  * The React side of the web session (COD-245): a `SessionClient` (`session/session-client.ts`) on the web's
- * transport and platform, read with `useSyncExternalStore`. The connection, outbox, paging, usage throttle and
+ * transport and platform, read with `useSyncExternalStore`. The connection, outbox, paging, usage reads and
  * diagnostics tail all live in the client; this only binds it to a component's lifetime.
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
@@ -14,6 +14,7 @@ import type {
   ModelSetting,
   Options,
   ProviderSetting,
+  SessionHolds,
   TaskGraph,
   UsageReadout,
 } from "../protocol.ts";
@@ -43,11 +44,17 @@ export interface PiSession {
   readonly activeConversationId: number | undefined;
   readonly activeConversation: ConversationSnapshot | undefined;
   readonly activity: TaskGraph | undefined;
+  /** What holds MiPi now (paused, the spend cap, a provider's limit), from the session snapshot alone. */
+  readonly holds: SessionHolds | undefined;
   readonly error: string | undefined;
   /** The models and profiles the pickers offer; undefined until the server sent them. */
   readonly options: Options | undefined;
-  /** Today's spend and usage (M9); undefined until the server sent it. Refreshed when the agent is awake anyway. */
+  /** The last usage readout (M9), for Settings → Usage; undefined until `refreshUsage` brought one. */
   readonly usage: UsageReadout | undefined;
+  readonly usageLoading: boolean;
+  readonly usageError: string | undefined;
+  /** Reads the usage now. Nothing else does: the session never reads it by itself. */
+  refreshUsage(): void;
   readonly approvals: readonly ApprovalSummary[];
   decideApproval(
     approvalId: string,
@@ -124,11 +131,8 @@ export function usePiSession(
     client.start();
     return () => client.stop();
   }, [client]);
-  const { session, options, usage, diag, approvals } = useSyncExternalStore(
-    client.subscribe,
-    client.getState,
-    client.getState,
-  );
+  const { session, options, usage, usageLoading, usageError, diag, approvals } =
+    useSyncExternalStore(client.subscribe, client.getState, client.getState);
 
   return {
     status: session.status,
@@ -141,9 +145,13 @@ export function usePiSession(
         ? undefined
         : session.snapshots[session.activeConversationId],
     activity: session.activity,
+    holds: session.holds,
     error: session.error,
     options,
     usage,
+    usageLoading,
+    usageError,
+    refreshUsage: client.refreshUsage,
     approvals,
     decideApproval: client.decideApproval,
     diag,

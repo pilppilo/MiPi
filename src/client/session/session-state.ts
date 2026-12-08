@@ -21,6 +21,7 @@ import {
   type QueuedInput,
   type Stamp,
   type RunFailure,
+  type SessionHolds,
   type ReceivedServerEvent,
   type TaskGraph,
   type ToolDiagnostic,
@@ -132,6 +133,8 @@ export interface SessionState {
   readonly capabilities: ReadonlySet<string>;
   /** Each bot's look in the web door (MIPI-39), by conversation id: none until the agent sends them, or for an older one. */
   readonly marks: ReadonlyMap<number, BotLook>;
+  /** What holds MiPi now, as the last snapshot said. None while disconnected, or from an older agent. */
+  readonly holds?: SessionHolds;
   readonly error?: string;
 }
 
@@ -168,7 +171,8 @@ function nextCapabilities(
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
   switch (action.type) {
     case "connection":
-      return { ...state, status: action.status };
+      // Any change of connection, a new socket's open included: only its own snapshot says what holds MiPi.
+      return { ...state, status: action.status, holds: undefined };
     case "select":
       return { ...state, activeConversationId: action.conversationId, error: undefined };
     case "error":
@@ -222,6 +226,7 @@ function reduceServerEvent(state: SessionState, event: ReceivedServerEvent): Ses
         conversations,
         activeConversationId,
         capabilities: nextCapabilities(state.capabilities, event.session.capabilities),
+        holds: event.session.holds,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
       };
     }

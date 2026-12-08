@@ -20,7 +20,6 @@ import {
   type CompactionPolicy,
   type Options,
   ROOT_CONVERSATION_ID,
-  type UsageReadout,
 } from "../protocol.ts";
 import type { ConversationSnapshot } from "./session/session-state.ts";
 import {
@@ -93,6 +92,7 @@ import {
 import { webPlatform } from "./platform/web.ts";
 import { Markdown } from "./Markdown.tsx";
 import { MessageStamp, MessageText, TranscriptList } from "./Transcript.tsx";
+import { holdNotices } from "./usage.ts";
 import { usePiSession } from "./usePiSession.ts";
 
 interface ChatSessionProps {
@@ -134,72 +134,6 @@ const statusLabel = {
 } as const;
 
 const TYPING_IDLE_MS = 1_500;
-
-const dollars = (amount: number): string => `$${amount.toFixed(2)}`;
-
-/**
- * Today's spend by MiPi's own estimate, against its cap, then each provider's busiest window (all of them on hover).
- * Marked when background work is held: paused, or over the spend cap.
- */
-function UsageLine({ usage }: { readonly usage: UsageReadout }) {
-  const spend =
-    usage.cap === undefined
-      ? `Today ~${dollars(usage.spent)}`
-      : `Today ~${dollars(usage.spent)} of ${dollars(usage.cap)}`;
-  const providers = usage.providers.map((provider) => {
-    switch (provider.status) {
-      case "unavailable":
-        return `${provider.label}: unavailable`;
-      case "ok": {
-        const busiest = [...provider.windows].sort(
-          (left, right) => right.percent - left.percent,
-        )[0];
-        return busiest === undefined
-          ? provider.label
-          : `${provider.label} ${Math.round(busiest.percent)}% ${busiest.name}`;
-      }
-      default: {
-        const _: never = provider;
-        throw new Error("Unknown provider usage");
-      }
-    }
-  });
-  const held =
-    usage.held === "paused"
-      ? "paused"
-      : usage.held === "spend-cap"
-        ? "over the cap"
-        : usage.held === "provider-limit"
-          ? "provider limit"
-          : undefined;
-  const details = usage.providers.flatMap((provider) => {
-    switch (provider.status) {
-      case "unavailable":
-        return [`${provider.label}: ${provider.reason}`];
-      case "ok":
-        return provider.windows.map(
-          (window) =>
-            `${provider.label} ${window.name}: ${Math.round(window.percent)}%${window.limited ? " (limit reached)" : ""}, resets ${new Date(window.resetsAt).toLocaleString()}`,
-        );
-      default: {
-        const _: never = provider;
-        throw new Error("Unknown provider usage");
-      }
-    }
-  });
-  return (
-    <p
-      className={`usage-line${held === undefined ? "" : " usage-line--held"}`}
-      title={[
-        "MiPi's own estimate at list prices",
-        `Scheduled runs: ${usage.runs.used} of ${usage.runs.cap} rounds`,
-        ...details,
-      ].join("\n")}
-    >
-      {[spend, ...providers, ...(held === undefined ? [] : [held])].join(" · ")}
-    </p>
-  );
-}
 
 const typingLabel = (usernames: readonly string[]): string => {
   if (usernames.length === 1) return `${usernames[0]} is typing…`;
@@ -266,7 +200,6 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const hasVault = session.capabilities.has("vault");
   const hasMarks = session.capabilities.has(BOT_MARKS_CAPABILITY);
   const activityGraph = hasActivity ? session.activity : undefined;
-  const usage = hasUsage ? session.usage : undefined;
   const listed = listedBots(session.conversations);
   const spaces = availableSpaces(session.capabilities);
   const space = shownSpace(chosenSpace, spaces);
@@ -708,10 +641,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             />
             {statusLabel[session.status]}
           </p>
-          {usage === undefined ? null : <UsageLine usage={usage} />}
-          {usage?.limits?.map((limit) => (
-            <p key={limit.provider} className="usage-line usage-line--held" role="status">
-              {limit.text}
+          {/* What holds MiPi, from the session's snapshot: shown whether or not the agent has usage (MIPI-82). */}
+          {holdNotices(session.holds).map(({ key, text }) => (
+            <p key={key} className="hold-alert" role="status">
+              {text}
             </p>
           ))}
         </header>
@@ -1389,6 +1322,17 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 : undefined
             }
             vault={hasVault}
+            usage={
+              hasUsage
+                ? {
+                    usage: session.usage,
+                    loading: session.usageLoading,
+                    error: session.usageError,
+                    options: session.options,
+                    onRefresh: session.refreshUsage,
+                  }
+                : undefined
+            }
           />
         ) : null}
       </div>
@@ -1612,7 +1556,6 @@ function ConversationDetails({
   readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
 }) {
   const agent = conversation.agent;
-  const totals = usageTotals(conversation.usage);
   const defaultModel = options?.defaultModel;
   const modelId =
     agent?.model?.modelId ??
@@ -1776,13 +1719,10 @@ function ConversationDetails({
         )}
       </div>
 
-      <p className="detail-stats">
-        {totals.tokens.toLocaleString()} tokens · {formatCached(totals)} cached ·{" "}
-        {formatCost(totals.cost)}
-        {configurable && providerAware !== undefined
-          ? null
-          : ` · Thinking: ${thinkingName(agent?.thinkingLevel ?? "off")}`}
-      </p>
+      {/* An agent without effort settings: its effort as text, since there is no picker for it above. */}
+      {configurable && providerAware !== undefined ? null : (
+        <p className="detail-stats">Thinking: {thinkingName(agent?.thinkingLevel ?? "off")}</p>
+      )}
     </section>
   );
 }
@@ -1914,48 +1854,6 @@ function ownCompaction(
     ...(backgroundTokens === undefined ? {} : { backgroundTokens }),
   };
 }
-
-interface UsageTotals {
-  readonly tokens: number;
-  readonly cost: number;
-  /** Prompt tokens served from the provider's cache, and all prompt tokens (cached, written, and uncached). */
-  readonly cacheRead: number;
-  readonly prompt: number;
-}
-
-function usageTotals(usage: ConversationSnapshot["usage"]): UsageTotals {
-  let tokens = 0;
-  let cost = 0;
-  let cacheRead = 0;
-  let prompt = 0;
-  for (const bucket of [usage?.models ?? {}, usage?.tools ?? {}]) {
-    for (const value of Object.values(bucket)) {
-      tokens += value.totalTokens;
-      cost += value.cost.total;
-      cacheRead += value.cacheRead;
-      prompt += value.input + value.cacheRead + value.cacheWrite;
-    }
-  }
-  return { tokens, cost, cacheRead, prompt };
-}
-
-/** `1,536 (62%)`: how much of the prompt came from the provider's cache, the measure COD-166 keeps high. */
-export function formatCached({
-  cacheRead,
-  prompt,
-}: Pick<UsageTotals, "cacheRead" | "prompt">): string {
-  if (prompt === 0) return "0";
-  return `${cacheRead.toLocaleString()} (${Math.round((cacheRead / prompt) * 100)}%)`;
-}
-
-const costFormatter = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 6,
-});
-
-const formatCost = (cost: number): string => costFormatter.format(cost);
 
 function compactionStatusText(compactions: ConversationSnapshot["compactions"]): string {
   return compactions.some(({ blocking }) => blocking)

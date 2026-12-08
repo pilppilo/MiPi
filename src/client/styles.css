@@ -371,14 +371,10 @@ textarea {
   background: var(--danger);
 }
 
-.usage-line {
+.hold-alert {
   margin: 0;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.usage-line--held {
   color: var(--ink);
+  font-size: 0.8125rem;
   font-weight: 600;
 }
 
@@ -2040,6 +2036,158 @@ ul.diagnostics {
 
 .diag-row td {
   border-block-end-color: var(--line);
+}
+
+/* Usage (MIPI-82): provider windows, today, and the all-time tables. */
+.usage-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.usage-card {
+  display: grid;
+  gap: 0.875rem;
+  min-inline-size: 0;
+}
+
+.usage-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.625rem;
+}
+
+.usage-card-head h4 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.usage-quiet {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.usage-error {
+  margin: 0;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.875rem;
+  background: color-mix(in srgb, var(--danger) 12%, var(--card));
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.usage-provider {
+  display: grid;
+  gap: 0.625rem;
+}
+
+.usage-provider h5 {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.usage-window {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.25rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.usage-window .usage-meter,
+.usage-window .usage-quiet {
+  grid-column: 1 / -1;
+}
+
+.usage-meter {
+  block-size: 0.5rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--soft-strong);
+}
+
+.usage-meter span {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.usage-window--limited .usage-meter span {
+  background: var(--danger);
+}
+
+.usage-today {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.5rem 1.25rem;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.usage-today dt {
+  color: var(--muted);
+}
+
+.usage-today dd {
+  margin: 0;
+}
+
+.usage-today dd p {
+  margin: 0;
+}
+
+.usage-table-scroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.usage-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table th,
+.usage-table td {
+  padding: 0.5rem;
+  border-block-end: 1px solid var(--line);
+  text-align: end;
+  white-space: nowrap;
+}
+
+.usage-table th:first-child {
+  padding-inline-start: 0;
+  text-align: start;
+}
+
+.usage-table th:last-child,
+.usage-table td:last-child {
+  padding-inline-end: 0;
+}
+
+.usage-table thead th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.usage-table tbody th {
+  font-weight: 400;
+}
+
+.usage-table tbody .usage-name {
+  min-inline-size: 9rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.usage-table .usage-group > * {
+  padding-block-start: 0.875rem;
+  font-weight: 600;
 }
 
 /* ── The New bot sheet ───────────────────────────────────────────────────────────────────────────────────── */

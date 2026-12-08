@@ -1,6 +1,6 @@
 /**
  * The web session's core (COD-245): the chat connection, protocol framing, the outbox and its replay, transcript
- * paging, the usage line's throttle and the diagnostics live tail. Plain TypeScript with no DOM and no React: the host
+ * paging, on-demand usage reads and the diagnostics live tail. Plain TypeScript with no DOM and no React: the host
  * gives it a `Transport` and a `Platform`, and a view subscribes to its state (`usePiSession.ts` for React). It
  * compiles under `tsconfig.session.json` and is tested in Vitest with fakes.
  */
@@ -40,7 +40,7 @@ import {
   initialDiagState,
   lastDiagId,
 } from "./diag-buffer.ts";
-import type { Platform, TimerHandle } from "./platform.ts";
+import type { Platform } from "./platform.ts";
 import {
   conversationAfterSnapshot,
   initialSessionState,
@@ -106,20 +106,16 @@ const terminalProtocolClose = (code: number): boolean => code === 1002 || code =
 
 const CONNECTION_FAILED = "The session connection failed.";
 
-/**
- * The header's usage line is read again at most this often, and only when the agent is awake anyway: the session
- * opening, the owner's own message, work running (`session.activity`), or the app coming back into view. Never on a
- * timer of its own, which would wake a hibernated agent every minute for every open tab.
- */
-export const USAGE_REFRESH_MS = 30_000;
-
 /** Everything a view draws of the session. A new object on every change, the same one otherwise. */
 export interface SessionClientState {
   readonly session: SessionState;
   /** The models and profiles the pickers offer; undefined until the agent sent them. */
   readonly options: Options | undefined;
-  /** Today's spend and usage (M9); undefined until the agent sent it. */
+  /** The last usage readout (M9), read only when a view asks (`refreshUsage`); a failed read keeps it. */
   readonly usage: UsageReadout | undefined;
+  readonly usageLoading: boolean;
+  /** Why the last usage read failed, if it did. Never on the session's error line. */
+  readonly usageError: string | undefined;
   /** The diagnostic events and health Settings → Diagnostics shows (COD-236), apart from the transcript's state. */
   readonly diag: DiagState;
   readonly approvals: readonly ApprovalSummary[];
@@ -141,9 +137,6 @@ interface Connection {
   /** This socket's session opened (its first snapshot arrived) since it last connected. */
   conversationOpened: boolean;
   failureMessage: string;
-  usageReadAt: number;
-  usageLater: TimerHandle | undefined;
-  stopVisibility: () => void;
   disposed: boolean;
 }
 
@@ -156,6 +149,8 @@ export class SessionClient {
     session: initialSessionState,
     options: undefined,
     usage: undefined,
+    usageLoading: false,
+    usageError: undefined,
     diag: initialDiagState,
     approvals: NO_APPROVALS,
   };
@@ -174,6 +169,10 @@ export class SessionClient {
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
   // Settings and configure commands waiting for their results, by request id.
   readonly #mutations = new Map<string, (result: MutationResult, options?: Options) => void>();
+  // The newest `usage.read` in flight: an older one's answer is dropped.
+  #usageRequest: string | undefined;
+  // A view asked for usage on an open socket whose first snapshot hasn't arrived: that snapshot decides.
+  #usageWanted = false;
   // Whether Diagnostics wants the tail (asked again after a reconnect), and the newest event id held.
   #diagWanted = false;
   #diagLastId: number | undefined;
@@ -220,7 +219,6 @@ export class SessionClient {
   /** Connects; the transport reconnects by itself until `stop()` or a terminal protocol error. */
   start(): void {
     if (this.#connection !== undefined && !this.#connection.disposed) return;
-    const platform = this.#platform;
     let connection: Connection | undefined;
     const transport = this.#connect({
       channel: "chat",
@@ -235,11 +233,6 @@ export class SessionClient {
       terminal: false,
       conversationOpened: false,
       failureMessage: CONNECTION_FAILED,
-      usageReadAt: 0,
-      usageLater: undefined,
-      stopVisibility: platform.visibility.subscribe((visibility) => {
-        if (visibility === "visible" && connection !== undefined) this.#requestUsage(connection);
-      }),
       disposed: false,
     };
     this.#connection = connection;
@@ -250,10 +243,9 @@ export class SessionClient {
     const connection = this.#connection;
     if (connection === undefined || connection.disposed) return;
     connection.disposed = true;
-    if (connection.usageLater !== undefined) this.#platform.clearTimeout(connection.usageLater);
-    connection.stopVisibility();
     this.#outbox.clear();
     this.#closePages();
+    this.#cancelUsage();
     this.#settleMutations(SETTINGS_CONNECTION_CLOSED);
     this.#capabilities = initialSessionState.capabilities;
     this.#resetApprovals(APPROVAL_CONNECTION_CLOSED);
@@ -313,6 +305,7 @@ export class SessionClient {
 
   #onClose(connection: Connection, code: number, reason: string): void {
     this.#closePages();
+    this.#cancelUsage();
     this.#settleMutations(SETTINGS_CONNECTION_CLOSED);
     // The new socket subscribes again (`#resubscribeDiag`); until then nothing streams.
     this.#diagLive = false;
@@ -329,8 +322,6 @@ export class SessionClient {
     if (connection.terminal) {
       if (this.#connection === connection) this.#connection = undefined;
       connection.disposed = true;
-      if (connection.usageLater !== undefined) this.#platform.clearTimeout(connection.usageLater);
-      connection.stopVisibility();
       this.#outbox.clear();
       this.#dispatch({ type: "connection", status: "failed" });
       this.#dispatch({ type: "error", message: connection.failureMessage });
@@ -352,21 +343,17 @@ export class SessionClient {
     }
   }
 
-  /** Reads the usage now, or once `USAGE_REFRESH_MS` has passed since the last read (`force`: now regardless). */
-  #requestUsage(connection: Connection, force = false): void {
-    const transport = connection.transport;
-    if (connection.disposed || !transport.isOpen() || !this.#capabilities.has("usage")) return;
-    const wait = connection.usageReadAt + USAGE_REFRESH_MS - Date.now();
-    if (!force && wait > 0) {
-      // One trailing read, so the line catches up with the work that just ran.
-      connection.usageLater ??= this.#platform.setTimeout(() => {
-        connection.usageLater = undefined;
-        this.#requestUsage(connection);
-      }, wait);
-      return;
-    }
-    connection.usageReadAt = Date.now();
-    this.#sendOn(transport, { type: "usage.read", requestId: this.#platform.randomId() });
+  /** No usage read is in flight or waiting any more; the last readout and error stay. */
+  #cancelUsage(): void {
+    this.#usageRequest = undefined;
+    this.#usageWanted = false;
+    if (this.#state.usageLoading) this.#update({ ...this.#state, usageLoading: false });
+  }
+
+  #requestUsage(transport: Transport): void {
+    const requestId = this.#platform.randomId();
+    this.#usageRequest = requestId;
+    this.#sendOn(transport, { type: "usage.read", requestId });
   }
 
   /** The tail again on a new socket: from the newest event held, so nothing comes twice. */
@@ -450,28 +437,21 @@ export class SessionClient {
     if (parsed.type === "conversation.ops") {
       const view = this.#views.get(parsed.conversationId);
       if (view !== undefined) {
-        const next = applyImmutable(view, parsed.ops);
-        const failure = next.docs["pi.live"]?.runFailure;
-        if (
-          failure !== undefined &&
-          JSON.stringify(failure) !== JSON.stringify(view.docs["pi.live"]?.runFailure)
-        ) {
-          this.#requestUsage(connection, true);
-        }
-        this.#showView(parsed.conversationId, next);
+        this.#showView(parsed.conversationId, applyImmutable(view, parsed.ops));
       }
       return;
     }
-    // Work ran, or the owner's message was admitted: the agent is awake, so the usage line can catch up.
-    if (
-      parsed.type === "session.activity" ||
-      (parsed.type === "command.result" && parsed.command === "prompt.submit" && parsed.ok)
-    ) {
-      this.#requestUsage(connection);
-    }
     if (parsed.type === "command.result" && parsed.command === "usage.read") {
-      // A readout that couldn't be read leaves the last one; the line is a glance, not a control.
-      if (parsed.ok) this.#update({ ...this.#state, usage: parsed.usage });
+      // Refreshed again since, or no longer wanted.
+      if (parsed.requestId !== this.#usageRequest) return;
+      this.#usageRequest = undefined;
+      this.#update({
+        ...this.#state,
+        usageLoading: false,
+        ...(parsed.ok
+          ? { usage: parsed.usage, usageError: undefined }
+          : { usageError: parsed.error.message }),
+      });
       return;
     }
     if (parsed.type === "options.updated") {
@@ -512,12 +492,21 @@ export class SessionClient {
       this.#conversations = parsed.session.conversations;
       this.#capabilities = new Set(parsed.session.capabilities ?? []);
       if (!this.#capabilities.has("approvals")) this.#resetApprovals(APPROVALS_UNAVAILABLE);
+      if (!this.#capabilities.has("usage")) {
+        this.#cancelUsage();
+        if (this.#state.usage !== undefined || this.#state.usageError !== undefined) {
+          this.#update({ ...this.#state, usage: undefined, usageError: undefined });
+        }
+      }
     }
     this.#dispatch({ type: "event", event: parsed });
     if (parsed.type === "session.snapshot" && !connection.conversationOpened) {
       connection.conversationOpened = true;
       this.#sendOn(transport, { type: "options.list", requestId: this.#platform.randomId() });
-      this.#requestUsage(connection, true);
+      if (this.#usageWanted) {
+        this.#usageWanted = false;
+        this.#requestUsage(transport);
+      }
       const desired = this.#selectedConversation;
       const selectedStillExists = parsed.session.conversations.some(({ id }) => id === desired);
       const main = mainConversationId(parsed.session.conversations);
@@ -828,6 +817,20 @@ export class SessionClient {
         resolve({ ok: false, message: APPROVAL_CONNECTION_CLOSED });
       }
     });
+  };
+
+  /**
+   * Reads the usage (`usage.read`), which can ask providers over HTTP: only when a view wants it, never by itself. Does
+   * nothing while disconnected or on an agent without usage. On a socket that just opened, the agent's capabilities
+   * aren't known yet, so the read waits for its first snapshot.
+   */
+  readonly refreshUsage = (): void => {
+    const transport = this.#open();
+    if (transport === undefined) return;
+    if (this.#capabilities.has("usage")) this.#requestUsage(transport);
+    else if (this.#connection?.conversationOpened === false) this.#usageWanted = true;
+    else return;
+    this.#update({ ...this.#state, usageLoading: true, usageError: undefined });
   };
 
   /**
