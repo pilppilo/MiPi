@@ -66,8 +66,18 @@ const render = (holds?: SessionHolds, capabilities: readonly string[] = ["usage"
   vi.stubGlobal("window", { location: { search: "" } });
   return renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
 };
-const alerts = (html: string): string[] =>
-  [...html.matchAll(/<p class="hold-alert" role="status">(.*?)<\/p>/g)].map(([, text]) => text!);
+/** The alerts, the same in the sidebar (wide) and the conversation header (a phone, MIPI-126); CSS shows one. */
+const alerts = (html: string): string[] => {
+  const [, sidebar, chat] = html.match(/<aside(.*?)<\/aside>.*?<main(.*?)<\/main>/s)!;
+  const shown = (part: string, place: string) =>
+    [
+      ...part.matchAll(
+        new RegExp(`<p class="hold-alert hold-alert--${place}" role="status">(.*?)</p>`, "g"),
+      ),
+    ].map(([, text]) => text!);
+  expect(shown(chat!, "chat")).toEqual(shown(sidebar!, "sidebar"));
+  return shown(chat!, "chat");
+};
 
 afterEach(() => {
   vi.unstubAllGlobals();

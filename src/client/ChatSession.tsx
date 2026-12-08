@@ -20,6 +20,7 @@ import {
   type CompactionPolicy,
   type Options,
   ROOT_CONVERSATION_ID,
+  type SessionHolds,
 } from "../protocol.ts";
 import type { ConversationSnapshot } from "./session/session-state.ts";
 import {
@@ -642,11 +643,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             {statusLabel[session.status]}
           </p>
           {/* What holds MiPi, from the session's snapshot: shown whether or not the agent has usage (MIPI-82). */}
-          {holdNotices(session.holds).map(({ key, text }) => (
-            <p key={key} className="hold-alert" role="status">
-              {text}
-            </p>
-          ))}
+          <HoldAlerts holds={session.holds} place="sidebar" />
         </header>
 
         {session.error === undefined ? null : (
@@ -1006,6 +1003,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               {/* Reserved for voice (D · Spaces): empty until the agent advertises it. */}
               <span className="titlebar-slot" aria-hidden="true" />
             </div>
+            {/* The sidebar is a closed drawer on a phone, so what holds MiPi shows here instead (MIPI-126). */}
+            <HoldAlerts holds={session.holds} place="chat" />
             {!readOnly ? null : (
               <div className="read-only-banner" role="status">
                 <p>
@@ -1341,6 +1340,21 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   );
   // Each bot's look in the web door (MIPI-39): every mark in the view draws it.
   return <BotMarksContext value={session.marks}>{view}</BotMarksContext>;
+}
+
+/** What holds MiPi now. Drawn in both places; the layout shows one, and the other is `display: none`. */
+function HoldAlerts({
+  holds,
+  place,
+}: {
+  readonly holds: SessionHolds | undefined;
+  readonly place: "sidebar" | "chat";
+}) {
+  return holdNotices(holds).map(({ key, text }) => (
+    <p key={key} className={`hold-alert hold-alert--${place}`} role="status">
+      {text}
+    </p>
+  ));
 }
 
 /** A bot's dots for pending approvals, activity and unread messages. */
