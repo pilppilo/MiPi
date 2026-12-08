@@ -14,6 +14,11 @@ MIPI-119 (part 2 of 2): a login card can name the paths the bot may read for the
 - The paths belong to the task only. They are kept with the card's grant and a temporary login, and never written to a saved login's policy.
 - The untrusted-run check behind a card's grant skips the grant's own in-scope reads, so a bot can read several approved paths in a row. Anything else it reads still ends the cover.
 
+**Fixed**
+
+- Under the egress lock, an approved `web_fetch` now keeps every redirect on the approved origin (scheme, host and port), not just the host, so a hop to plain `http` or another port on the same site is refused.
+- A secret card for a read on another site than the ones the chat holds private data from names those sites, and no longer promises that approving lets later reads go unasked (it remembers nothing there).
+
 **Pi Durable**
 
 - No version change and no ledger change.

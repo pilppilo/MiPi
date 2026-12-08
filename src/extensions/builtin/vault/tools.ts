@@ -9,7 +9,7 @@ import type {
 } from "../../../agent/pi/durable.ts";
 import { arr, int, map, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
 import { HTTP_METHODS, type HttpMethod, MAX_LOGIN_REQUEST_PATHS } from "../../../lib/vault.ts";
-import { mergeOrigins } from "../../../agent/egress-lock.ts";
+import { describeOrigins, mergeOrigins } from "../../../agent/egress-lock.ts";
 import { refusedUrl } from "../../../agent/outbound.ts";
 import {
   checkLoginReadPaths,
@@ -108,7 +108,18 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
   // Only when approving would add the host: not one already approved (asked again for a tainted turn).
   // A login sharing its name with another for its site asks every time until renamed, so it promises nothing either.
   const shared = typeof id === "string" && context?.secretNameShared?.(id) === true;
+  // A chat holding private data from another host (MIPI-119): the read asks whatever the access, and approving it
+  // remembers nothing, so the card names the hosts instead of promising later reads.
+  const elsewhere =
+    url === null
+      ? []
+      : (context?.privateOrigins ?? []).filter((host) => host !== normalHost(url.hostname));
+  const locked =
+    elsewhere.length === 0
+      ? ""
+      : ` This chat holds private data from ${describeOrigins(elsewhere)}, so a request to another site always asks, and approving it remembers nothing.`;
   const remembers =
+    elsewhere.length === 0 &&
     typeof id === "string" &&
     !shared &&
     context?.secretAccess?.(id) === "first-use" &&
@@ -136,7 +147,7 @@ function describeRequest(args: CallArguments, context?: ApprovalDescribeContext)
     summary: `Use ${name}${account === undefined ? "" : ` (${account})`} for ${method} ${url === null ? "the requested address" : url.host + url.pathname}`,
     reason: remembers
       ? `${newSite}This request needs your approval to use a vault secret.${sent} If you started this request and nothing untrusted was read, approving also lets ${name} read from ${url.host} later without asking.`
-      : `${newSite}This request needs your approval to use a vault secret.${sent}`,
+      : `${newSite}This request needs your approval to use a vault secret.${sent}${locked}`,
   };
 }
 

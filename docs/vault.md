@@ -167,8 +167,8 @@ which sites that data came from, for as long as the assistant can see it: across
 chat (`/new`). While it does, MiPi asks you before anything that could carry the data somewhere else (MIPI-119):
 
 - **Every web page fetch**, the same site too, since an address can hold the data in its query. The card names the page
-  (host and path, and whether it has a query) and the sites the chat holds data from. A redirect to another host than
-  the one you approved is refused.
+  (host and path, and whether it has a query) and the sites the chat holds data from. A redirect that leaves the
+  address you approved (another host, plain `http`, or another port) is refused.
 - **A secret or login on another site** than the ones the chat holds data from, even one set to **Allow reads without
   asking** or a site you approved.
 - **Scheduling, messaging another bot and forgetting a lesson**, with the sites named on the card. In a turn that came

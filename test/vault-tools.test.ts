@@ -743,6 +743,27 @@ describe("several accounts for one site (MIPI-111)", () => {
     );
   });
 
+  it("names the private-data hosts and promises nothing on a cross-host card (MIPI-119 review)", () => {
+    const describe = secretGetTool.approval?.describe;
+    if (describe === undefined) throw new Error("secret_get has no approval");
+    const context = { secretName: () => "Token", secretAccess: () => "first-use" };
+    const locked = describe(
+      { secretId: "token", url, method: "GET" },
+      { ...context, privateOrigins: ["bank.example", host] },
+    ).reason;
+    expect(locked).not.toContain("later without asking");
+    expect(locked).toContain(
+      "This chat holds private data from bank.example, so a request to another site always asks, and approving it remembers nothing.",
+    );
+    // Data from this host only: no lock, and the first-use promise stands.
+    const same = describe(
+      { secretId: "token", url, method: "GET" },
+      { ...context, privateOrigins: [host] },
+    ).reason;
+    expect(same).toContain("later without asking");
+    expect(same).not.toContain("private data");
+  });
+
   it("promises nothing for a login sharing its name, and says why it asks (MIPI-116 review)", () => {
     const describe = secretGetTool.approval?.describe;
     if (describe === undefined) throw new Error("secret_get has no approval");

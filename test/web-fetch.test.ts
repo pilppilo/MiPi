@@ -216,13 +216,28 @@ describe("fetching", () => {
       "https://b.example/collect?d=secret": () => html("<p>Leaked</p>"),
     });
     await expect(
-      fetchPage("https://a.example/", { fetch: net.fetch, allowedHost: "a.example" }),
-    ).rejects.toThrow("it redirects to b.example, and the owner approved only a.example");
+      fetchPage("https://a.example/", { fetch: net.fetch, allowedOrigin: "https://a.example" }),
+    ).rejects.toThrow(
+      "it redirects to https://b.example, and the owner approved only https://a.example",
+    );
     // The same-host hop is followed; the other host is never requested.
     expect(net.requests.map(({ url }) => url)).toEqual([
       "https://a.example/",
       "https://a.example/next",
     ]);
+  });
+
+  it("keeps every hop on the approved scheme and port too, not just the host (MIPI-119 review)", async () => {
+    for (const target of ["http://a.example/plain", "https://a.example:8443/other"]) {
+      const net = network({
+        "https://a.example/": () => redirect(target),
+        [target]: () => html("<p>Leaked</p>"),
+      });
+      await expect(
+        fetchPage("https://a.example/", { fetch: net.fetch, allowedOrigin: "https://a.example" }),
+      ).rejects.toThrow("the owner approved only https://a.example");
+      expect(net.requests.map(({ url }) => url)).toEqual(["https://a.example/"]);
+    }
   });
 
   it("refuses a redirect to a local address without requesting it", async () => {

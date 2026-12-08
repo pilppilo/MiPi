@@ -1831,8 +1831,9 @@ export class MipiAgent extends DurableObject<Env> {
             secretHostless: (id) => composition.vault?.secretHostless(id) === true,
             secretNameShared: (id) => composition.vault?.loginNameShared(id) === true,
             ...(botId === undefined ? {} : { botId }),
-            // What the turn is, so a secret or login card can warn (MIPI-116, MIPI-117).
-            turn: await harness.commit(async (tx) => {
+            // What the turn is, so a secret or login card can warn (MIPI-116, MIPI-117), and the hosts the chat holds
+            // private data from (MIPI-119).
+            ...(await harness.commit(async (tx) => {
               const facts = await turnFacts(
                 tx,
                 composition.connectors.origins,
@@ -1840,10 +1841,13 @@ export class MipiAgent extends DurableObject<Env> {
                 conversationId,
               );
               return {
-                untrustedRun: facts.untrustedRun,
-                notFromOwner: facts.nonOwnerInput || facts.automated,
+                turn: {
+                  untrustedRun: facts.untrustedRun,
+                  notFromOwner: facts.nonOwnerInput || facts.automated,
+                },
+                privateOrigins: facts.privateOrigins,
               };
-            }, BACKGROUND_CONTEXT),
+            }, BACKGROUND_CONTEXT)),
           };
         },
         diag: this.#diag,

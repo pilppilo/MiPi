@@ -44,6 +44,11 @@ export type ApprovalDescribeContext = {
    * didn't start with a message from the owner (a reminder, the relay or another bot).
    */
   readonly turn?: { readonly untrustedRun: boolean; readonly notFromOwner: boolean };
+  /**
+   * The hosts the chat holds private data from (MIPI-119, the egress lock), so a secret card can say a read elsewhere
+   * asks and is never remembered.
+   */
+  readonly privateOrigins?: readonly string[];
 };
 
 /**
