@@ -994,18 +994,8 @@ textarea {
   padding-inline-start: 0.5rem;
 }
 
-.prompt-picker select {
-  min-inline-size: 0;
+.prompt-picker .choice-trigger {
   max-inline-size: 12rem;
-  min-block-size: 2rem;
-  padding: 0 1.375rem 0 0.5rem;
-  overflow: hidden;
-  border: 0;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")
-    right 0.375rem center / 0.875rem no-repeat;
-  appearance: none;
-  text-overflow: ellipsis;
-  field-sizing: content;
 }
 
 .prompt-picker label + select {
@@ -1337,8 +1327,6 @@ textarea {
 /* Touch screens: every control at least 44 px tall (COD-244), and fields at 16 px, so a phone doesn't zoom in. */
 @media (pointer: coarse), (width < 44rem) {
   button:not(.text-button, .drawer-scrim),
-  select,
-  .prompt-picker select,
   .side-row,
   .bot-link,
   .bot-profile > summary,
@@ -3124,8 +3112,8 @@ kbd {
   font-weight: 600;
 }
 
-.vault-card input:not([type="checkbox"]),
-.vault-card select,
+.vault-card input:not([type="checkbox"], [type="hidden"]),
+.vault-card .choice-trigger--field,
 .vault-card textarea {
   display: block;
   inline-size: 100%;
@@ -3138,6 +3126,10 @@ kbd {
   background: var(--bg);
   font-size: 1rem;
   font-weight: 400;
+}
+
+.vault-card .choice-trigger--field {
+  display: flex;
 }
 
 .vault-advanced {
@@ -3205,10 +3197,6 @@ kbd {
 }
 
 /* ── Settings → Models & Providers (COD-273) ─────────────────────────────────────────────────────────── */
-
-.models-settings .vault-card label:not(.vault-check) select {
-  max-inline-size: 100%;
-}
 
 /* A bot's own context options, under its details. */
 .bot-context summary {

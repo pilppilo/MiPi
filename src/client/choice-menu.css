@@ -1,0 +1,137 @@
+.choice-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-inline-size: 0;
+  min-block-size: 34px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.choice-trigger--compact {
+  border: 0;
+  background: transparent;
+}
+
+.choice-trigger--field {
+  justify-content: space-between;
+  text-align: start;
+}
+
+.choice-trigger--row {
+  inline-size: 100%;
+  text-align: start;
+  background: transparent;
+  border: 0;
+}
+
+.choice-trigger--row .choice-value {
+  margin-inline-start: auto;
+  max-inline-size: 60%;
+  color: var(--muted);
+}
+
+.choice-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.choice-trigger:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.choice-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+}
+
+.choice-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.choice-list {
+  position: fixed;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  outline: none;
+  background: var(--bg);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
+  color: var(--ink);
+  pointer-events: auto;
+}
+
+.choice-list[data-placement] {
+  transform-origin: top right;
+  animation: choice-enter 140ms ease-out both;
+}
+
+.choice-list[data-placement="above"] {
+  transform-origin: bottom right;
+}
+
+@keyframes choice-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+.choice-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 34px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.choice-option small {
+  display: block;
+  color: var(--muted);
+}
+
+.choice-option[data-active],
+.choice-option:not([aria-disabled]):hover {
+  background: var(--sel);
+}
+
+.choice-option[aria-disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.choice-check {
+  flex: 0 0 1em;
+  color: var(--accent);
+}
+
+.choice-heading {
+  padding: 6px 8px 2px;
+  color: var(--muted);
+  font-size: 0.8em;
+}
+
+@media (pointer: coarse), (width < 44rem) {
+  .choice-trigger,
+  .choice-option {
+    min-block-size: var(--touch);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .choice-list[data-placement] {
+    animation: none;
+  }
+}

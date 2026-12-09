@@ -100,11 +100,11 @@ describe("Settings → General", () => {
     expect(html).toContain("Each device keeps its own theme.");
   });
 
-  it("is a choice row on a phone, so the phone shows its own menu", () => {
+  it("opens the in-app choice menu from a row on a phone", () => {
     const html = renderToStaticMarkup(
       createElement(GeneralSection, { status: "connected", phone: true }),
     );
     expect(html).not.toContain('role="radiogroup"');
-    expect(html).toContain('<option value="dark">Dark</option>');
+    expect(html).toContain('class="choice-value">System</span>');
   });
 });

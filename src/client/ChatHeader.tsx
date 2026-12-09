@@ -90,7 +90,12 @@ export function ChatHeader({
   useEffect(() => {
     const onPress = (event: PointerEvent): void => {
       const details = detailsRef.current;
-      if (details?.open && event.target instanceof Node && !details.contains(event.target)) {
+      if (
+        details?.open &&
+        event.target instanceof Node &&
+        !details.contains(event.target) &&
+        !(event.target instanceof Element && event.target.closest("[data-choice-menu]"))
+      ) {
         details.open = false;
       }
     };

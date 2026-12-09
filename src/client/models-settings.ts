@@ -29,7 +29,7 @@ export const modelOptions = (options: Options | undefined): ModelOptions | undef
     ? undefined
     : (options as ModelOptions);
 
-/** A model ref as one `<select>` value. JSON, since a model id can hold a slash. */
+/** A model ref as one choice value. JSON, since a model id can hold a slash. */
 export const modelKey = ({ provider, modelId }: ModelRef): string =>
   JSON.stringify([provider, modelId]);
 

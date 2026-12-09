@@ -5,7 +5,7 @@
  * Reset drops the bot's look, so it goes back to the default (MiPi's logo too). There is no Save.
  */
 import { type CSSProperties, type KeyboardEvent, useContext, useId, useRef, useState } from "react";
-import { ChoiceMark } from "./settings-ui.tsx";
+import { ChoiceRow } from "./settings-ui.tsx";
 import {
   BOT_MARK_SHAPES,
   type BotLook,
@@ -226,33 +226,26 @@ export function LookEditor({
           </span>
         </div>
 
-        <label className="ui-row ui-row--plain ui-row--choice look-row">
-          <span className="ui-row-title">Letters</span>
-          <span className="ui-choice">
-            <select
-              className="ui-select"
-              aria-label="Letters"
-              value={letters}
-              disabled={disabled}
-              onChange={(event) => {
-                const next = event.currentTarget.value as LettersChoice;
-                setOwnOpen(next === "own");
-                if (next === "initial") pickText({ kind: "initial" });
-                else if (next === "none") pickText({ kind: "none" });
-                else if (next === "initials" && initials !== undefined)
-                  pickText({ kind: "letters", text: initials });
-              }}
-            >
-              <option value="initial">
-                {summary.kind === "main" ? "Mi logo" : "First letter"}
-              </option>
-              {initials === undefined ? null : <option value="initials">{initials}</option>}
-              <option value="none">None</option>
-              <option value="own">Two letters or an emoji…</option>
-            </select>
-            <ChoiceMark />
-          </span>
-        </label>
+        <ChoiceRow
+          title="Letters"
+          className="look-row"
+          value={letters}
+          disabled={disabled}
+          onChange={(choiceValue) => {
+            const next = choiceValue as LettersChoice;
+            setOwnOpen(next === "own");
+            if (next === "initial") pickText({ kind: "initial" });
+            else if (next === "none") pickText({ kind: "none" });
+            else if (next === "initials" && initials !== undefined)
+              pickText({ kind: "letters", text: initials });
+          }}
+          options={[
+            { value: "initial", label: summary.kind === "main" ? "Mi logo" : "First letter" },
+            ...(initials === undefined ? [] : [{ value: "initials", label: initials }]),
+            { value: "none", label: "None" },
+            { value: "own", label: "Two letters or an emoji…" },
+          ]}
+        />
         {letters !== "own" ? null : (
           <label className="ui-row ui-row--plain ui-field look-row" htmlFor={fieldId}>
             <span className="ui-key">Your own</span>

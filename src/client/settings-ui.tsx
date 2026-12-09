@@ -8,10 +8,10 @@ import {
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
-  type SelectHTMLAttributes,
   useId,
   useState,
 } from "react";
+import { ChoiceMenu, type ChoiceMenuProps } from "./ChoiceMenu.tsx";
 
 const icon = {
   viewBox: "0 0 24 24",
@@ -58,24 +58,6 @@ export function ChevronBackIcon() {
   return (
     <svg {...icon} strokeWidth={2} className="ui-back-icon">
       <path d="M15 5l-7 7 7 7" />
-    </svg>
-  );
-}
-
-/** `⌃⌄`: the row is a choice. */
-export function ChoiceMark() {
-  return (
-    <svg
-      viewBox="0 0 12 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.8}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="ui-choice-mark"
-    >
-      <path d="M3 6l3-3 3 3M3 10l3 3 3-3" />
     </svg>
   );
 }
@@ -262,50 +244,31 @@ export function NavRow({
   );
 }
 
-/**
- * A choice: a native `<select>` styled as the row's value, so a phone and a screen reader get their own menu. The
- * label is the row's title; `⌃⌄` marks it.
- */
+/** A Settings row that opens the shared choice list. */
 export function ChoiceRow({
   icon,
   title,
   detail,
-  children,
-  ...select
-}: Omit<RowLook, "value" | "valueTone"> &
-  Omit<SelectHTMLAttributes<HTMLSelectElement>, "title"> & { readonly children: ReactNode }) {
-  return (
-    <label className={rowClass(icon, "ui-row--choice")}>
-      {icon === undefined ? null : <RowIcon d={icon} />}
-      <RowText title={title} detail={detail} />
-      <span className="ui-choice">
-        <select className="ui-select" {...select}>
-          {children}
-        </select>
-        <ChoiceMark />
-      </span>
-    </label>
-  );
-}
-
-/** A choice row around a select made elsewhere (a model picker): the select takes `ui-select`. */
-export function ChoiceShell({
-  title,
-  htmlFor,
-  children,
-}: {
-  readonly title: ReactNode;
-  readonly htmlFor?: string;
-  readonly children: ReactNode;
+  className,
+  ...menu
+}: Omit<ChoiceMenuProps, "title" | "leading" | "variant"> & {
+  readonly icon?: string;
+  readonly title: string;
+  readonly detail?: ReactNode;
 }) {
   return (
-    <label className="ui-row ui-row--plain ui-row--choice" htmlFor={htmlFor}>
-      <span className="ui-row-title">{title}</span>
-      <span className="ui-choice">
-        {children}
-        <ChoiceMark />
-      </span>
-    </label>
+    <ChoiceMenu
+      {...menu}
+      title={title}
+      variant="row"
+      className={rowClass(icon, ["ui-row--choice", className].filter(Boolean).join(" "))}
+      leading={
+        <>
+          {icon === undefined ? null : <RowIcon d={icon} />}
+          <RowText title={title} detail={detail} />
+        </>
+      }
+    />
   );
 }
 

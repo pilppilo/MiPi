@@ -7,6 +7,7 @@
  * alone (`providerKeyApi`), from a password field the browser doesn't fill or keep.
  */
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import {
   MODEL_THINKING_LEVELS,
   PROVIDER_APIS,
@@ -76,7 +77,7 @@ import {
   ActionRow,
   Caption,
   CheckRow,
-  ChoiceShell,
+  ChoiceRow,
   DeleteRow,
   Dot,
   FieldRow,
@@ -305,6 +306,7 @@ export function ModelPicker({
   onChange,
   label,
   className,
+  rowTitle,
 }: {
   readonly id: string;
   readonly options: ModelOptions;
@@ -313,6 +315,7 @@ export function ModelPicker({
   readonly onChange: (key: string) => void;
   readonly label?: string;
   readonly className?: string;
+  readonly rowTitle?: string;
 }) {
   const groups = groupModels(options);
   const known = options.models.some(
@@ -320,32 +323,31 @@ export function ModelPicker({
   );
   const ref = parseModelKey(value);
   return (
-    <select
-      id={id}
+    <ChoiceMenu
       className={className}
+      leading={
+        rowTitle === undefined ? undefined : <span className="ui-row-title">{rowTitle}</span>
+      }
+      variant={rowTitle === undefined ? "compact" : "row"}
+      title={rowTitle}
+      id={id}
       value={value}
       disabled={disabled}
       aria-label={label}
-      onChange={(event) => onChange(event.currentTarget.value)}
-    >
-      {known || ref === undefined ? null : (
-        <option value={value}>
-          {ref.provider}/{ref.modelId} (not available)
-        </option>
-      )}
-      {groups.map((group) => (
-        <optgroup key={group.provider} label={group.name}>
-          {group.models.map((model) => (
-            <option
-              key={model.id}
-              value={modelKey({ provider: model.provider, modelId: model.id })}
-            >
-              {model.name}
-            </option>
-          ))}
-        </optgroup>
-      ))}
-    </select>
+      onChange={onChange}
+      options={
+        known || ref === undefined
+          ? []
+          : [{ value, label: `${ref.provider}/${ref.modelId} (not available)` }]
+      }
+      groups={groups.map((group) => ({
+        label: group.name,
+        options: group.models.map((model) => ({
+          value: modelKey({ provider: model.provider, modelId: model.id }),
+          label: model.name,
+        })),
+      }))}
+    />
   );
 }
 
@@ -357,6 +359,7 @@ export function EffortPicker({
   disabled,
   onChange,
   className,
+  rowTitle,
   label,
 }: {
   readonly id: string;
@@ -365,24 +368,25 @@ export function EffortPicker({
   readonly disabled: boolean;
   readonly onChange: (level: ModelThinkingLevel) => void;
   readonly className?: string;
+  readonly rowTitle?: string;
   readonly label?: string;
 }) {
   const levels = effortLevels(model);
   return (
-    <select
-      id={id}
+    <ChoiceMenu
       className={className}
+      leading={
+        rowTitle === undefined ? undefined : <span className="ui-row-title">{rowTitle}</span>
+      }
+      variant={rowTitle === undefined ? "compact" : "row"}
+      title={rowTitle}
+      id={id}
       aria-label={label}
       value={clampEffort(model, value)}
       disabled={disabled || levels.length < 2}
-      onChange={(event) => onChange(event.currentTarget.value as ModelThinkingLevel)}
-    >
-      {levels.map((level) => (
-        <option key={level} value={level}>
-          {effortName(level)}
-        </option>
-      ))}
-    </select>
+      onChange={(choiceValue) => onChange(choiceValue as ModelThinkingLevel)}
+      options={levels.map((level) => ({ value: level, label: effortName(level) }))}
+    />
   );
 }
 
@@ -479,26 +483,24 @@ function AgentDefaults({
     <section aria-labelledby="models-defaults-heading">
       <Caption id="models-defaults-heading">Defaults</Caption>
       <div className="ui-group" role="group" aria-labelledby="models-defaults-heading">
-        <ChoiceShell title="Model" htmlFor="models-default-model">
-          <ModelPicker
-            id="models-default-model"
-            className="ui-select"
-            options={options}
-            value={key}
-            disabled={disabled || busy}
-            onChange={(next) => apply(next, effort)}
-          />
-        </ChoiceShell>
-        <ChoiceShell title="Thinking" htmlFor="models-default-effort">
-          <EffortPicker
-            id="models-default-effort"
-            className="ui-select"
-            model={model}
-            value={effort}
-            disabled={disabled || busy}
-            onChange={(next) => apply(key, next)}
-          />
-        </ChoiceShell>
+        <ModelPicker
+          rowTitle="Model"
+          id="models-default-model"
+          className="ui-row ui-row--plain ui-row--choice"
+          options={options}
+          value={key}
+          disabled={disabled || busy}
+          onChange={(next) => apply(next, effort)}
+        />
+        <EffortPicker
+          rowTitle="Thinking"
+          id="models-default-effort"
+          className="ui-row ui-row--plain ui-row--choice"
+          model={model}
+          value={effort}
+          disabled={disabled || busy}
+          onChange={(next) => apply(key, next)}
+        />
         <ActionRow
           disabled={disabled || busy}
           onClick={() =>
@@ -1236,32 +1238,25 @@ export function ProviderEditor({
         <fieldset className="ui-fieldset" disabled={editingDisabled}>
           <Group label={title}>
             {row === undefined ? (
-              <ChoiceShell title="Provider" htmlFor="provider-editor-choice">
-                <select
-                  id="provider-editor-choice"
-                  className="ui-select"
-                  value={custom ? "custom" : stale ? "" : choice}
-                  onChange={(event) => {
-                    setTouched(true);
-                    selectProvider(event.currentTarget.value);
-                  }}
-                >
-                  <option value="" disabled>
-                    Choose a provider
-                  </option>
-                  {addable.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                  {(attempted || waitingForRollback) &&
+              <ChoiceRow
+                title="Provider"
+                id="provider-editor-choice"
+                value={custom ? "custom" : stale ? "" : choice}
+                onChange={(choiceValue) => {
+                  setTouched(true);
+                  selectProvider(choiceValue);
+                }}
+                options={[
+                  { value: "", label: "Choose a provider", disabled: true },
+                  ...addable.map((item) => ({ value: item.id, label: item.name })),
+                  ...((attempted || waitingForRollback) &&
                   !custom &&
-                  !canSubmitBuiltin(addable, choice) ? (
-                    <option value={choice}>{builtin?.name ?? choice}</option>
-                  ) : null}
-                  <option value="custom">Custom API</option>
-                </select>
-              </ChoiceShell>
+                  !canSubmitBuiltin(addable, choice)
+                    ? [{ value: choice, label: builtin?.name ?? choice }]
+                    : []),
+                  { value: "custom", label: "Custom API" },
+                ]}
+              />
             ) : null}
             {custom ? (
               <>
@@ -1521,24 +1516,17 @@ export function ProviderEditor({
             />
           </FieldRow>
           {custom ? (
-            <ChoiceShell title="API" htmlFor="provider-editor-api">
-              <select
-                id="provider-editor-api"
-                className="ui-select"
-                value={api}
-                onChange={(event) => {
-                  setTouched(true);
-                  setApi(event.currentTarget.value as typeof api);
-                  resetDiscovery();
-                }}
-              >
-                {PROVIDER_APIS.map((value) => (
-                  <option key={value} value={value}>
-                    {API_NAMES[value]}
-                  </option>
-                ))}
-              </select>
-            </ChoiceShell>
+            <ChoiceRow
+              title="API"
+              id="provider-editor-api"
+              value={api}
+              onChange={(choiceValue) => {
+                setTouched(true);
+                setApi(choiceValue as typeof api);
+                resetDiscovery();
+              }}
+              options={PROVIDER_APIS.map((value) => ({ value, label: API_NAMES[value] }))}
+            />
           ) : null}
         </Group>
       </fieldset>
@@ -1839,21 +1827,16 @@ function InsertModel({
           <Group label="Model">
             {input("id", "ID", "Model id")}
             {input("name", "Name", "Display name")}
-            <ChoiceShell title="API" htmlFor="insert-model-api">
-              <select
-                id="insert-model-api"
-                className="ui-select"
-                value={form.api}
-                onChange={(event) => set("api", event.currentTarget.value)}
-              >
-                <option value="">The provider's own</option>
-                {PROVIDER_APIS.map((api) => (
-                  <option key={api} value={api}>
-                    {API_NAMES[api]}
-                  </option>
-                ))}
-              </select>
-            </ChoiceShell>
+            <ChoiceRow
+              title="API"
+              id="insert-model-api"
+              value={form.api}
+              onChange={(choiceValue) => set("api", choiceValue)}
+              options={[
+                { value: "", label: "The provider's own" },
+                ...PROVIDER_APIS.map((api) => ({ value: api, label: API_NAMES[api] })),
+              ]}
+            />
           </Group>
           <Group caption="Limits">
             {input("contextWindow", "Context", "Context window (tokens)", true)}

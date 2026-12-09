@@ -15,11 +15,9 @@ const render = (summary: ConversationSummary, looks: ReadonlyMap<number, BotLook
   );
 
 describe("the Look editor (MIPI-39)", () => {
-  it("offers a bot's initials, the default letter and None, with today's look picked", () => {
+  it("shows a bot's current letter choice and default look", () => {
     const html = render(groceries);
-    expect(html).toContain('<option value="initial" selected="">First letter</option>');
-    expect(html).toContain('<option value="initials">Gr</option>');
-    expect(html).toContain('<option value="none">None</option>');
+    expect(html).toContain('class="choice-value">First letter</span>');
     expect(html).toContain("How Groceries looks everywhere");
     expect(html).toContain("Each pick saves at once.");
     // The squircle is the default shape; Reset has nothing to undo yet.
@@ -34,14 +32,14 @@ describe("the Look editor (MIPI-39)", () => {
   });
 
   it("calls MiPi's default its logo, and shows a saved look picked with its own text in the field", () => {
-    expect(render(mipi)).toContain('<option value="initial" selected="">Mi logo</option>');
+    expect(render(mipi)).toContain('class="choice-value">Mi logo</span>');
     const saved: BotLook = { shape: "hexagon", hue: 311, text: { kind: "letters", text: "WL" } };
     const html = render(groceries, new Map([[6, saved]]));
     expect(html).toMatch(
       /aria-pressed="true" aria-label="Hexagon"[^>]*><span[^>]*><span class="bot-mark-face bot-mark-face--hexagon/,
     );
     // The owner's own letters: the choice says so, and the field shows them.
-    expect(html).toContain('<option value="own" selected="">Two letters or an emoji…</option>');
+    expect(html).toContain('class="choice-value">Two letters or an emoji…</span>');
     expect(html).toContain('value="WL"');
     expect(html).toContain('value="311"');
     expect(html).toMatch(/<button class="ui-link" type="button">Reset to default<\/button>/);
@@ -50,7 +48,7 @@ describe("the Look editor (MIPI-39)", () => {
   it("offers no initials chip for a name whose initials couldn't be a mark (PR #97 review)", () => {
     const html = render({ id: 9, kind: "bot", name: "🦊 Cook" });
     expect(html).not.toContain("🦊C");
-    expect(html).toMatch(/>First letter<\/option><option value="none">/);
+    expect(html).toMatch(/class="choice-value">First letter<\/span>/);
   });
 
   it("finds two letters for a name", () => {

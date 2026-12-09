@@ -332,7 +332,11 @@ export function VaultLoginForm({
       key={picker.id}
       provider={picker}
       kind={picker.logins ? "login" : "secret"}
-      picked={picked}
+      invalid={error === "Choose the login."}
+      picked={(choice) => {
+        if (error === "Choose the login.") setError(undefined);
+        picked(choice);
+      }}
     />
   ) : entry === "connect-first" && providerInfo !== undefined ? null : (
     <FieldRow label={builtIn ? "Password" : "Reference"}>
@@ -400,22 +404,20 @@ export function VaultLoginForm({
           <ChoiceRow
             title="Comes from"
             value={provider}
-            onChange={(event) => {
-              setProvider(event.currentTarget.value);
+            onChange={(choiceValue) => {
+              setProvider(choiceValue);
               setValueLength(0);
             }}
-          >
-            {offered.some(({ id }) => id === provider) ? null : (
-              <option value={provider} disabled>
-                {provider} (turned off)
-              </option>
-            )}
-            {offered.map(({ id, label: providerLabel }) => (
-              <option key={id} value={id}>
-                {id === "mipi" ? "Typed here" : providerLabel}
-              </option>
-            ))}
-          </ChoiceRow>
+            options={[
+              ...(offered.some(({ id }) => id === provider)
+                ? []
+                : [{ value: provider, label: `${provider} (turned off)`, disabled: true }]),
+              ...offered.map(({ id, label: providerLabel }) => ({
+                value: id,
+                label: id === "mipi" ? "Typed here" : providerLabel,
+              })),
+            ]}
+          />
         ) : null}
         <FieldRow label={usernameOptional ? "Account label" : "Username"}>
           <input
@@ -558,15 +560,16 @@ export function VaultLoginForm({
           title="Read from"
           value={csrfFrom}
           aria-label="CSRF token from"
-          onChange={(event) => {
-            const next = event.currentTarget.value;
+          onChange={(choiceValue) => {
+            const next = choiceValue;
             setCsrfFrom(next === "cookie" || next === "input" ? next : "none");
           }}
-        >
-          <option value="none">None</option>
-          <option value="input">A hidden input on the login page</option>
-          <option value="cookie">A cookie</option>
-        </ChoiceRow>
+          options={[
+            { value: "none", label: "None" },
+            { value: "input", label: "A hidden input on the login page" },
+            { value: "cookie", label: "A cookie" },
+          ]}
+        />
         {csrfFrom === "none" ? null : (
           <>
             <FieldRow label="Its name">
@@ -579,13 +582,12 @@ export function VaultLoginForm({
             <ChoiceRow
               title="Sent back as"
               value={csrfTo}
-              onChange={(event) =>
-                setCsrfTo(event.currentTarget.value === "header" ? "header" : "field")
-              }
-            >
-              <option value="field">A form field</option>
-              <option value="header">A header</option>
-            </ChoiceRow>
+              onChange={(choiceValue) => setCsrfTo(choiceValue === "header" ? "header" : "field")}
+              options={[
+                { value: "field", label: "A form field" },
+                { value: "header", label: "A header" },
+              ]}
+            />
             <FieldRow label="Named">
               <input
                 value={csrfAs}
@@ -659,6 +661,7 @@ export function VaultLoginForm({
       aria-label={item === undefined ? "Add login" : `Edit ${item.name}`}
       onSubmit={save}
       onChange={() => setDirty(true)}
+      onInput={() => setDirty(true)}
     >
       <fieldset className="ui-fieldset" disabled={busy}>
         <SubPages

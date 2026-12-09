@@ -1,3 +1,4 @@
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import { Fragment, useEffect, useState } from "react";
 import type { DiagEvent } from "../protocol.ts";
 import type { DiagState } from "./session/diag-buffer.ts";
@@ -17,7 +18,7 @@ import {
   sourcesOf,
 } from "./diagnostics.ts";
 import { Page } from "./settings-nav.tsx";
-import { ChoiceMark, Dot, Footnote, Pill, Segmented } from "./settings-ui.tsx";
+import { Dot, Footnote, Pill, Segmented } from "./settings-ui.tsx";
 
 /**
  * Settings → Diagnostics (COD-236): the agent's diagnostic events, live while the section is open. It subscribes on
@@ -162,25 +163,16 @@ export function DiagnosticsView({
             options={LEVEL_FILTERS}
             onChange={(level) => onFilters({ ...filters, level })}
           />
-          <label className="diag-source">
-            <span className="visually-hidden">Source</span>
-            <select
-              className="ui-select"
-              aria-label="Source"
-              value={filters.source ?? ""}
-              onChange={(event) =>
-                onFilters({ ...filters, source: event.currentTarget.value || undefined })
-              }
-            >
-              <option value="">All sources</option>
-              {sources.map((source) => (
-                <option key={source} value={source}>
-                  {source}
-                </option>
-              ))}
-            </select>
-            <ChoiceMark />
-          </label>
+          <ChoiceMenu
+            className="diag-source"
+            aria-label="Source"
+            value={filters.source ?? ""}
+            onChange={(choiceValue) => onFilters({ ...filters, source: choiceValue || undefined })}
+            options={[
+              { value: "", label: "All sources" },
+              ...sources.map((source) => ({ value: source, label: source })),
+            ]}
+          />
           <span className="diag-live-status" role="group" aria-label="Summary">
             <Dot state={diag.subscribed ? "live" : "off"} />
             <span className={`diag-live${diag.subscribed ? " diag-live--on" : ""}`}>{live}</span>

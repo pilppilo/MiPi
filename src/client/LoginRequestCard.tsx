@@ -1,3 +1,4 @@
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 /**
  * The login card (MIPI-117): a bot needs a website login the Vault doesn't have. The owner enters a username and a
  * password for the site the bot asked for, which is fixed and shown in full (ASCII, so an international name shows as
@@ -209,10 +210,16 @@ export function LoginRequestCard({
                 <summary>Advanced</summary>
                 <label>
                   When MiPi asks you
-                  <select name="access" defaultValue="first-use">
-                    <option value="first-use">{accessLabel["first-use"]}</option>
-                    <option value="approve">{accessLabel.approve}</option>
-                  </select>
+                  <ChoiceMenu
+                    aria-label="When MiPi asks you"
+                    variant="field"
+                    name="access"
+                    defaultValue="first-use"
+                    options={[
+                      { value: "first-use", label: accessLabel["first-use"] },
+                      { value: "approve", label: accessLabel.approve },
+                    ]}
+                  />
                 </label>
               </details>
             </>

@@ -516,8 +516,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     const otherField =
       target !== promptRef.current &&
       target instanceof Element &&
-      target.matches("input, select, textarea") &&
-      !(target.closest("#settings-panel") !== null && target.matches("input, textarea"));
+      target.matches("input, textarea") &&
+      target.closest("#settings-panel") === null;
     const details = detailsRef.current?.open === true;
     const compact = compactActivityLayout();
     type Layer = "switcher" | "new-bot" | "drawer" | "settings" | "activity" | "details";

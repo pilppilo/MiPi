@@ -234,18 +234,12 @@ describe("Settings → Models & Providers", () => {
 
   it("picks the default model grouped by provider, with the model's own efforts", () => {
     const html = section();
-    const picker = html.match(
-      /<select id="models-default-model" class="ui-select">(.*?)<\/select>/,
-    )?.[1];
-    expect(picker).toMatch(
-      /<optgroup label="OpenCode Go"><option value="\[&quot;opencode-go&quot;,&quot;deepseek&quot;\]" selected="">DeepSeek<\/option><\/optgroup><optgroup label="Gateway"><option value="\[&quot;gateway&quot;,&quot;big\/model&quot;\]">Big Model<\/option><\/optgroup>/,
+    expect(html).toMatch(
+      /<button[^>]*id="models-default-model"[^>]*aria-haspopup="listbox"[^>]*>.*?class="choice-value">DeepSeek</,
     );
     // Extra high isn't one DeepSeek takes: the picker shows High, the strongest below it.
-    const effort = html.match(
-      /<select id="models-default-effort" class="ui-select">(.*?)<\/select>/,
-    )?.[1];
-    expect(effort).toBe(
-      '<option value="off">Off</option><option value="low">Low</option><option value="high" selected="">High</option>',
+    expect(html).toMatch(
+      /<button[^>]*id="models-default-effort"[^>]*aria-haspopup="listbox"[^>]*>.*?class="choice-value">High</,
     );
     expect(html).toContain("128,000 context");
     expect(html).toContain("Effort: Off, Low, High");

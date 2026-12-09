@@ -83,10 +83,9 @@ it("shows a bot's tools and toolkit by plain name, with the ids only in titles",
   expect(details).toMatch(/<li title="Open and read a web page">Web pages<\/li>/);
   // A tool this client has no name for reads as words, with its id as the title.
   expect(details).toMatch(/<li title="brand_new_tool">Brand new tool<\/li>/);
-  expect(details).toMatch(/<option value="default" title="[^"]*" selected="">Everyday<\/option>/);
-  expect(details).toMatch(/<option value="empty"[^>]*>Just chat<\/option>/);
+  expect(details).toMatch(/class="choice-value">Everyday<\/span>/);
   expect(details).toContain("Everyday tools: scheduling, history search, memory and web pages");
-  expect(details).toMatch(/<option value="deepseek-v4.1-flash" selected="">DeepSeek V4.1 Flash/);
+  expect(details).toMatch(/class="choice-value">DeepSeek V4.1 Flash/);
   expect(details).toContain("Thinking: Light");
   // No raw ids as visible text.
   expect(details).not.toMatch(/>[^<]*(web_fetch|schedule|brand_new_tool)[^<]*</);
