@@ -52,15 +52,17 @@ export async function readJson(response: Response, what: string): Promise<Record
 /**
  * Bitwarden's own reason for refusing a login (MIPI-125 follow-up): "invalid_client" alone said nothing, and a valid
  * key refused for another reason (the account's region, a new-device check) looked like a wrong one. Only its known
- * error fields are read, cut short, kept to plain text, and dropped if they hold any of `secrets`.
+ * error fields are read, dropped if they hold any of `secrets`, then cut short and kept to plain text.
  */
 export async function refusalReason(
   response: Response,
   secrets: readonly string[],
 ): Promise<string | undefined> {
-  const { bytes } = await readCapped(response, 16 * 1024);
   let parsed: unknown;
   try {
+    // A body cut short or a stream that fails while read gives no reason: the refusal still reads cleanly.
+    const { bytes, cut } = await readCapped(response, 16 * 1024);
+    if (cut) return undefined;
     parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return undefined;
@@ -74,6 +76,9 @@ export async function refusalReason(
   ];
   for (const candidate of candidates) {
     if (typeof candidate !== "string") continue;
+    // Checked before it's cleaned and cut: a secret with a character the cleaning drops, or one cut in half at the
+    // end, would no longer match afterwards (MIPI-125 review).
+    if (secrets.some((secret) => secret !== "" && candidate.includes(secret))) continue;
     const text = candidate
       .replace(/[^\p{L}\p{N} .,:;'()_\-/?!]/gu, " ")
       .replace(/\s+/g, " ")

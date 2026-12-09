@@ -148,7 +148,6 @@ export async function finishSetup(
       await response.body?.cancel().catch(() => undefined);
       throw new VaultProviderError(`Bitwarden's login failed (${response.status})`);
     }
-    masterKey.fill(0);
     throw new VaultProviderError(
       refusedKey(identityUrl, await refusalReason(response, [clientSecret, clientId])),
     );

@@ -38,6 +38,7 @@ import {
   unwrapUserKey,
 } from "../src/extensions/optional/bitwarden/crypto.ts";
 import { beginSetup, finishSetup } from "../src/extensions/optional/bitwarden/setup.ts";
+import { refusalReason } from "../src/extensions/optional/bitwarden/client.ts";
 
 /** Turns on every installed provider, as the owner does in Settings → Vault (MIPI-116: all providers start off). */
 function enableProviders(vault: Vault): void {
@@ -548,6 +549,36 @@ describe("the Bitwarden Password Manager client", () => {
       .catch((caught: unknown) => caught);
     expect(String(error)).toMatch(/\(invalid_client\)/);
     expect(String(error)).not.toContain(CLIENT_SECRET);
+  });
+});
+
+describe("Bitwarden's reason for a refusal (MIPI-125 review)", () => {
+  const reason = (body: unknown, secrets: readonly string[]) =>
+    refusalReason(new Response(JSON.stringify(body), { status: 400 }), secrets);
+
+  it("drops a reason holding a secret that cleaning would change or cutting would split", async () => {
+    // Its symbols are stripped by the cleaning: the cleaned text no longer holds it whole.
+    expect(await reason({ error_description: "bad key a@b$c+d=e" }, ["a@b$c+d=e"])).toBeUndefined();
+    // It starts near the end of what's kept: the cut leaves half of it.
+    const secret = "Zq8xY7wV6uT5sR4p";
+    expect(
+      await reason({ error_description: `${"x".repeat(150)} ${secret}` }, [secret]),
+    ).toBeUndefined();
+    // A later field without it is still used.
+    expect(
+      await reason({ error_description: `echo ${secret}`, error: "invalid_client" }, [secret]),
+    ).toBe("invalid_client");
+  });
+
+  it("gives no reason, rather than failing, when the body breaks or is cut", async () => {
+    const broken = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("connection reset"));
+      },
+    });
+    expect(await refusalReason(new Response(broken, { status: 400 }), [])).toBeUndefined();
+    const huge = JSON.stringify({ error: "invalid_client", pad: "x".repeat(32 * 1024) });
+    expect(await refusalReason(new Response(huge, { status: 400 }), [])).toBeUndefined();
   });
 });
 
