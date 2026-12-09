@@ -177,7 +177,9 @@ export function ChatHeader({
                 ? { role: "tabpanel", "aria-labelledby": "bot-profile-details-tab" }
                 : {})}
             >
-              {activeSummary?.kind !== "bot" || activeSummary.purpose === undefined ? null : (
+              {/* A purpose bot's purpose, or the one a bot gave its cobot (MIPI-136). */}
+              {(activeSummary?.kind !== "bot" && activeSummary?.kind !== "cobot") ||
+              activeSummary.purpose === undefined ? null : (
                 <p className="bot-purpose">{activeSummary.purpose}</p>
               )}
               {activeConversation === undefined ? null : (

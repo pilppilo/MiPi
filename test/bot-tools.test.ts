@@ -1993,3 +1993,103 @@ describe("cobot tools (MIPI-136)", () => {
     }
   });
 });
+
+describe("create_cobot with a task that can't go on (MIPI-136 review)", () => {
+  it("gives the cobot the private-data hosts even when its task is held by a gate", async () => {
+    const toolResults: string[] = [];
+    const { harness, main } = await open(({ messages }) => {
+      const last = messages.at(-1)!;
+      if (last.role === "toolResult") {
+        toolResults.push(JSON.stringify(last.content));
+        return say("Done.");
+      }
+      return tool("create_cobot", {
+        name: "Mail",
+        purpose: "Sort the inbox.",
+        profile: "empty",
+        task: "Sort it now.",
+      });
+    }, true);
+    try {
+      await harness.commit(async (tx) => {
+        await mergeOrigins(tx, main.id, ["mail.example"]);
+        // The run cap at 0: bot work is held today.
+        (await tx.doc(Proactive)).limit = 0;
+      }, ctx);
+      // The chat holds private data, so the owner is asked first: approve it.
+      const submission = await main.submit(
+        { type: "input", requestId: "web:held", content: "make" },
+        ctx,
+      );
+      let graph;
+      let refs: ReturnType<typeof approvalsIn> = [];
+      for (let attempt = 0; attempt < 400 && refs.length === 0; attempt++) {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        graph = observation.value;
+        refs = approvalsIn(graph);
+        if (refs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(refs).toHaveLength(1);
+      await resolveApproval(
+        harness,
+        graph!,
+        refs[0]!.id,
+        { decision: "approve", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await submission.wait(ctx)).status).toBe("done");
+      expect(toolResults[0]).toContain("its task wasn't sent: bot work is on hold (run-cap)");
+      const [mail] = await harness.commit((tx) => liveCobots(tx, main.id), ctx);
+      expect(mail?.name).toBe("Mail");
+      // Made, never sent its task, and still holding what MiPi holds.
+      expect(await harness.commit((tx) => readOrigins(tx, mail!.id), ctx)).toEqual([
+        "mail.example",
+      ]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("refuses at the hop limit before making a cobot, so none is left behind", async () => {
+    const toolResults: string[] = [];
+    const { harness, main, connectors } = await open(({ messages }) => {
+      const last = messages.at(-1)!;
+      if (last.role === "toolResult") {
+        toolResults.push(JSON.stringify(last.content));
+        return say("Done.");
+      }
+      return tool("create_cobot", {
+        name: "Deep",
+        purpose: "Go deeper.",
+        profile: "empty",
+        task: "Keep going.",
+      });
+    }, true);
+    try {
+      // MiPi's turn already carries work at the last hop: its task would be one more.
+      await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            main,
+            {
+              requestId: "bot:deep:1",
+              sender: "PiDu",
+              text: "Hand this on.",
+              hop: BOT_HOP_LIMIT,
+              destination: connectors.delivery.transcriptOf(main.id),
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await harness.waitForIdle(ctx);
+      expect(toolResults[0]).toContain(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
+      expect(await harness.commit((tx) => liveCobots(tx, main.id), ctx)).toEqual([]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+});

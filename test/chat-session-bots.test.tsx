@@ -38,7 +38,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
         purpose: "Keep the shopping list.",
         profile: "default",
       },
-      { id: 7, kind: "cobot", bot: 6, name: "Dinner" },
+      { id: 7, kind: "cobot", bot: 6, name: "Dinner", purpose: "Plan the week's dinners." },
       { id: 8, owner: { conversationId: 7 } },
       { id: 10, owner: { conversationId: 1 } },
       { id: 11, kind: "chat", name: "Notes" },
@@ -138,6 +138,13 @@ it.each([
         /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose">Keep the shopping list.<\/p>/,
       );
     }
+    // So does a cobot's: the purpose its bot gave it (MIPI-136).
+    if (id === 7) {
+      expect(html).toMatch(
+        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose">Plan the week&#x27;s dinners.<\/p>/,
+      );
+    }
+    if (id === 11) expect(html).not.toContain('class="bot-purpose"');
   } finally {
     open.id = 4;
     vi.unstubAllGlobals();

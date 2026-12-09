@@ -296,7 +296,7 @@ export type ArchivedEntry = {
   readonly summary: ConversationSummary;
   /** What it is: a purpose bot, one of its cobots, a side chat, or a chat from before bots. */
   readonly kind: "bot" | "cobot" | "chat" | "earlier";
-  /** What the row shows under its name: a bot's purpose, or a chat's first line (its title). */
+  /** What the row shows under its name: a bot's or cobot's purpose, or a chat's first line (its title). */
   readonly detail: string | undefined;
   /** Why Restore is off, when it is: a cobot comes back only with its bot. */
   readonly restoreHint: string | undefined;
@@ -319,7 +319,8 @@ export function archivedEntries(
   const cobotEntry = (summary: ConversationSummary): ArchivedEntry => ({
     summary,
     kind: "cobot",
-    detail: summary.title,
+    // What its bot made it for (MIPI-136); a cobot has no title.
+    detail: summary.purpose ?? summary.title,
     restoreHint: restoreHintFor(summary, conversations),
   });
   const entries: ArchivedEntry[] = [];

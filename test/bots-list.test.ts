@@ -230,7 +230,14 @@ describe("Settings → Archived (COD-201)", () => {
     { id: 2, title: "Second chat", archivedAt: 10 },
     { id: 3, owner: { conversationId: 1 }, archivedAt: 10 },
     { id: 20, kind: "bot", name: "Garden", purpose: "Look after it.", archivedAt: 30 },
-    { id: 21, kind: "cobot", bot: 20, name: "Seedlings", title: "Tomatoes", archivedAt: 30 },
+    {
+      id: 21,
+      kind: "cobot",
+      bot: 20,
+      name: "Seedlings",
+      purpose: "Raise tomatoes.",
+      archivedAt: 30,
+    },
     { id: 22, kind: "bot", name: "Travel", purpose: "Plan trips.", archivedAt: 50 },
     { id: 23, kind: "cobot", bot: 9, name: "Dinner", archivedAt: 40 },
     { id: 24, kind: "cobot", bot: 9, name: "Lunch" },
@@ -252,6 +259,8 @@ describe("Settings → Archived (COD-201)", () => {
       [1, "earlier"],
     ]);
     expect(entries.find(({ summary }) => summary.id === 20)?.detail).toBe("Look after it.");
+    // A cobot shows the purpose its bot gave it (MIPI-136).
+    expect(entries.find(({ summary }) => summary.id === 21)?.detail).toBe("Raise tomatoes.");
     expect(entries.find(({ summary }) => summary.id === 1)?.detail).toBe("First chat");
     // A side chat comes back on its own (MIPI-136): never waits for a bot.
     expect(entries.find(({ summary }) => summary.id === 25)?.restoreHint).toBeUndefined();

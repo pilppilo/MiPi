@@ -494,12 +494,20 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id as ConversationId | undefined,
           context,
         );
+        // A task goes on as bot work, one hop further: past the limit, refuse before any cobot is made (MIPI-136 review).
+        const hopRefusal = async (tx: Tx): Promise<void> => {
+          if (task === undefined) return;
+          const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
+          if (1 + (await maxBotHop(tx, inputs)) > BOT_HOP_LIMIT)
+            throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
+        };
         if (made === undefined) {
           // A fresh call is checked before it asks, so the owner never approves one that can only fail.
           if (api.wake === undefined) {
             await api.commit(async (tx) => {
               const checked = await cobotRefusal(tx, api.conversationId, name);
               if (checked.kind === "refused") throw new Error(checked.reason);
+              await hopRefusal(tx);
             }, context);
           }
           const gate = await untrustedGate(api, context, {
@@ -514,6 +522,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           (await api.commit(async (tx) => {
             const receipt = await tx.doc(BotToolReceipt, api.taskId);
             if (receipt.id === undefined) {
+              // Again here: an approved call made no pre-check, and the turn may have moved on while the card waited.
+              await hopRefusal(tx);
               receipt.id = await createCobot(
                 tx,
                 api.conversationId,
@@ -524,12 +534,14 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             }
             return receipt.id as ConversationId;
           }, context));
+        // The egress lock goes with it before it ever runs (MIPI-119), task or not: its purpose may carry private data,
+        // and a task held by a gate or refused later must not leave it without the hosts. A commit of its own, since the
+        // one that made it has written; a replay merges again, which changes nothing.
+        await api.commit(
+          async (tx) => mergeOrigins(tx, id, await readOrigins(tx, api.conversationId)),
+          context,
+        );
         if (task === undefined) {
-          // Nothing to admit: the egress lock alone goes with it (MIPI-119), before it ever runs.
-          await api.commit(
-            async (tx) => mergeOrigins(tx, id, await readOrigins(tx, api.conversationId)),
-            context,
-          );
           return result(`Made the cobot ${name}. Send it work with message_cobot.`);
         }
         const sent = await sendBotWork(api, context, {
