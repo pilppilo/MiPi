@@ -205,19 +205,21 @@ const MODEL_SEAM = "src/agent/pi/";
  * Providers live at the edge (MIPI-77): core code outside the model seam never names an optional extension, so a
  * provider's URLs, setting names and response shapes stay in its own folder. `optional` is the folder names under
  * `src/extensions/optional/`; the match ignores case (`bitwarden` catches `BITWARDEN_API_URL` and
- * `api.bitwarden.com`) and reads only identifiers, strings and template text, never comments, where naming one as
- * an example is fine.
+ * `api.bitwarden.com`) and reads only identifiers and string, template and regular-expression text, never comments,
+ * where naming one as an example is fine. A problem points at the first line that names the extension.
  */
 export function coreProviderProblems(files: Facts, optional: readonly string[]): BoundaryProblem[] {
   const problems: BoundaryProblem[] = [];
   for (const file of files) {
     if (!file.path.startsWith(CORE) || file.path.startsWith(MODEL_SEAM)) continue;
-    const words = file.words.map((word) => word.toLowerCase());
+    const words = file.words.map(({ value, line }) => ({ value: value.toLowerCase(), line }));
     for (const name of optional) {
       const needle = name.toLowerCase();
-      if (!words.some((word) => word.includes(needle))) continue;
+      const hits = words.filter((word) => word.value.includes(needle));
+      if (hits.length === 0) continue;
       problems.push({
         file: file.path,
+        line: Math.min(...hits.map((hit) => hit.line)),
         specifier: name,
         reason: `core names the optional extension "${name}": its URLs, settings and shapes belong in src/extensions/optional/${name}/`,
       });

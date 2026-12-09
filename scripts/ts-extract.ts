@@ -10,7 +10,7 @@
  * Whatever it can't read is a diagnostic with `file:line`, never a silent gap. Every list comes back sorted, so the
  * same tree gives the same output.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize, posix, relative, resolve, sep } from "node:path";
 import { SyntaxKind } from "typescript/unstable/ast";
 import type {
@@ -183,11 +183,16 @@ export function overlayFileSystem(overlay: ReadonlyMap<string, string>): FileSys
         files: new Set(files.get(fold(path))),
         directories: new Set(directories.get(fold(path))),
       };
-      if (existsSync(path)) {
-        for (const entry of readdirSync(path, { withFileTypes: true })) {
-          if (entry.isDirectory()) entries.directories.add(entry.name);
-          else if (entry.isFile()) entries.files.add(entry.name);
-        }
+      // Only a real folder on disk is merged: a file (or a link) at the same path is left out, never a throw.
+      let disk: Dirent[] = [];
+      try {
+        if (lstatSync(path).isDirectory()) disk = readdirSync(path, { withFileTypes: true });
+      } catch {
+        // Missing or unreadable: the overlay alone answers.
+      }
+      for (const entry of disk) {
+        if (entry.isDirectory()) entries.directories.add(entry.name);
+        else if (entry.isFile()) entries.files.add(entry.name);
       }
       return {
         files: [...entries.files].sort(byString),
@@ -419,7 +424,10 @@ function read(
   for (const [path, sourceFile] of parsed) {
     const lineOf = lineIn(sourceFile);
     const redirectError: number[] = [];
-    const words: string[] = [];
+    const words: { value: string; line: number }[] = [];
+    const word = (value: string, node: Node): void => {
+      words.push({ value, line: lineOf(node.getStart()) });
+    };
     const cases: { value: string; line: number; pos: number }[] = [];
     caseLists.set(path, cases);
     const literals: { value: string; line: number }[] = [];
@@ -510,14 +518,17 @@ function read(
             ...(name === undefined || spreads ? {} : { name }),
           });
       }
-      if (isIdentifier(node) || isPrivateIdentifier(node)) words.push(node.text);
+      if (isIdentifier(node) || isPrivateIdentifier(node)) word(node.text, node);
       if (isStringy(node)) {
-        words.push(node.text);
+        word(node.text, node);
         literals.push({ value: node.text, line: lineOf(node.getStart()) });
       }
       if (isTemplateExpression(node)) {
-        words.push(node.head.text, ...node.templateSpans.map((span) => span.literal.text));
+        word(node.head.text, node.head);
+        for (const span of node.templateSpans) word(span.literal.text, span.literal);
       }
+      // `/api\.bitwarden\.com/` names a provider as surely as a string does; escapes don't hide it.
+      if (isRegularExpressionLiteral(node)) word(node.text.replace(/\\/g, ""), node);
       if (isCaseClause(node)) {
         const value = skipOuterExpressions(node.expression);
         if (isStringy(value)) {
@@ -646,6 +657,9 @@ function read(
     isToolRegistration(checker.getContextualType(entry.object)),
   );
   const nameNodes: { file: string; node: Node }[] = [];
+  // A spread whose `name` is declared by a type (`const def: { readonly name: "x" } = …`), not an object property:
+  // the property symbol's own type decides, placed at that declaration.
+  const typedNames: { file: string; line: number; property: TsSymbol }[] = [];
   for (const entry of registrations) {
     if (entry.name !== undefined) {
       nameNodes.push({ file: entry.file, node: entry.name });
@@ -657,6 +671,14 @@ function read(
     const value = declaration === undefined ? undefined : ownNameValue(declaration);
     if (declaration !== undefined && value !== undefined) {
       nameNodes.push({ file: pathOfNode(declaration), node: value });
+    } else if (property !== undefined) {
+      // A type's member has no value declaration; its first declaration is where the name is written.
+      const declared = declaration ?? property.declarations[0]?.resolve();
+      typedNames.push(
+        declared === undefined
+          ? { file: entry.file, line: lineOfNode(entry.object), property }
+          : { file: pathOfNode(declared), line: lineOfNode(declared), property },
+      );
     } else {
       diagnostics.push({
         file: entry.file,
@@ -667,6 +689,26 @@ function read(
     }
   }
   const tools: ToolDefinition[] = [];
+  const addTool = (tool: ToolDefinition): void => {
+    if (!tools.some((t) => t.name === tool.name && t.file === tool.file && t.line === tool.line))
+      tools.push(tool);
+  };
+  const typedNameTypes =
+    typedNames.length === 0
+      ? []
+      : checker.getTypeOfSymbol(typedNames.map((entry) => entry.property));
+  typedNames.forEach((entry, index) => {
+    const type = typedNameTypes[index];
+    if (type === undefined || !type.isStringLiteralType()) {
+      diagnostics.push({
+        file: entry.file,
+        line: entry.line,
+        message: "a ToolRegistration whose name isn't a string constant: the tool can't be listed",
+      });
+      return;
+    }
+    addTool({ name: String(type.value), file: entry.file, line: entry.line });
+  });
   const nameTypes =
     nameNodes.length === 0 ? [] : checker.getTypeAtLocation(nameNodes.map((entry) => entry.node));
   nameNodes.forEach((entry, index) => {
@@ -679,9 +721,7 @@ function read(
       });
       return;
     }
-    const tool = { name: String(type.value), file: entry.file, line: lineOfNode(entry.node) };
-    if (!tools.some((t) => t.name === tool.name && t.file === tool.file && t.line === tool.line))
-      tools.push(tool);
+    addTool({ name: String(type.value), file: entry.file, line: lineOfNode(entry.node) });
   });
   tools.sort((a, b) => byString(a.name, b.name) || byString(a.file, b.file) || a.line - b.line);
 

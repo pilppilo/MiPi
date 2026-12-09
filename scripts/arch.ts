@@ -24,6 +24,8 @@ import {
   type Place,
 } from "./ts-facts.ts";
 
+const byString = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 export type { Place } from "./ts-facts.ts";
 
 export const AREA_KINDS = [
@@ -349,7 +351,8 @@ export function buildModel(input: ArchInput): ArchModel {
       const problem = edgeProblem(areas.get(from)!, areas.get(to)!);
       return problem === undefined ? { from, to, count } : { from, to, count, problem };
     })
-    .sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1));
+    // Field by field: joined strings mis-order `a`+`bc` against `ab`+`c`, and a comparator must return 0 for ties.
+    .sort((a, b) => byString(a.from, b.from) || byString(a.to, b.to));
 
   const toolsIn = (folder: string): string[] =>
     [...toolsByFile]

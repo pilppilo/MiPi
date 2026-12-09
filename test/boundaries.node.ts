@@ -241,6 +241,7 @@ describe("providers at the edge (MIPI-77)", () => {
       },
       { path: "src/agent/d.ts", text: "const provider = `opencode-go`;" },
       { path: "src/agent/e.ts", text: "const bitwardenClient = 1;" },
+      { path: "src/agent/f.ts", text: "const x = 1;\nconst host = /api\\.bitwarden\\.com/i;" },
       {
         path: "src/extensions/optional/bitwarden/client.ts",
         text: 'const u = "https://api.bitwarden.com";',
@@ -251,6 +252,16 @@ describe("providers at the edge (MIPI-77)", () => {
       ["src/agent/b.ts", "bitwarden"],
       ["src/agent/d.ts", "opencode-go"],
       ["src/agent/e.ts", "bitwarden"],
+      ["src/agent/f.ts", "bitwarden"],
     ]);
+    deepEqual(
+      coreProviderProblems(files, ["bitwarden"]).map(({ file, line }) => [file, line]),
+      [
+        ["src/agent/a.ts", 1],
+        ["src/agent/b.ts", 1],
+        ["src/agent/e.ts", 1],
+        ["src/agent/f.ts", 2],
+      ],
+    );
   });
 });

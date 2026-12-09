@@ -58,8 +58,11 @@ export interface FileFacts {
   readonly markers: readonly LedgerMarker[];
   /** Lines of object properties `redirect: "error"` (through parentheses, `as` and `satisfies`). */
   readonly redirectError: readonly number[];
-  /** Identifier names, string literals and template text outside comments, for the provider-name check. */
-  readonly words: readonly string[];
+  /**
+   * Identifier names, string, template and regular-expression literal text outside comments, with their lines, for
+   * the provider-name check.
+   */
+  readonly words: readonly { readonly value: string; readonly line: number }[];
   /** String literals (and templates without substitutions), with their lines. */
   readonly literals: readonly { readonly value: string; readonly line: number }[];
   /** `case` labels whose value is a string, with their lines. */

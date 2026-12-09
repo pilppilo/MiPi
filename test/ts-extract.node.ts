@@ -299,11 +299,34 @@ describe("review fixes (PR 113)", () => {
     equal(fs.directoryExists!("C:/__fixture__/src"), true);
     equal(fs.realpath!("."), undefined);
     deepEqual(fs.getAccessibleEntries!(root)?.files, ["on-disk.ts", "virtual.ts"]);
+    // An overlay folder whose path is a file on disk lists the overlay alone, and never throws ENOTDIR.
+    const clash = overlayFileSystem(new Map([[`${root}/on-disk.ts/inner.ts`, "export {};"]]));
+    deepEqual(clash.getAccessibleEntries!(`${root}/on-disk.ts`)?.files, ["inner.ts"]);
     // Windows asks for any spelling of a path; elsewhere case matters.
     equal(
       fs.readFile!("c:/__FIXTURE__/src/a.ts"),
       process.platform === "win32" ? "export {};" : undefined,
     );
+  });
+
+  test("reads a spread name that only a type declares, and refuses one that isn't a constant", () => {
+    const extraction = read({
+      "src/agent/pi/durable.ts": "export type ToolRegistration = { readonly name: string };",
+      "src/agent/tools.ts": [
+        'import type { ToolRegistration } from "./pi/durable.ts";',
+        'declare const typed: { readonly name: "typed" };',
+        "export const a: ToolRegistration = { ...typed };",
+        "declare const loose: { readonly name: string };",
+        "export const b: ToolRegistration = { ...loose };",
+      ].join("\n"),
+    });
+    deepEqual(
+      extraction.tools.map((tool) => [tool.name, tool.file, tool.line]),
+      [["typed", "src/agent/tools.ts", 2]],
+    );
+    deepEqual(extraction.diagnostics.map(formatDiagnostic), [
+      "src/agent/tools.ts:4: a ToolRegistration whose name isn't a string constant: the tool can't be listed",
+    ]);
   });
 
   test("reads a name from a spread with shorthand or a string key, and lets a later spread override it", () => {
