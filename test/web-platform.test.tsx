@@ -65,3 +65,25 @@ it("sets and clears the icon's number, and ignores a browser that has none or re
   // A refusal left unhandled would fail this test run.
   await Promise.resolve();
 });
+
+it("clears with setAppBadge(0) where clearAppBadge is missing, and never throws", () => {
+  const setAppBadge = vi.fn(() => Promise.resolve());
+  vi.stubGlobal("navigator", { setAppBadge });
+  webPlatform.setBadge!(0);
+  expect(setAppBadge).toHaveBeenCalledExactlyOnceWith(0);
+
+  vi.stubGlobal("navigator", {
+    setAppBadge: () => {
+      throw new Error("NotAllowedError");
+    },
+    clearAppBadge: () => {
+      throw new Error("NotAllowedError");
+    },
+  });
+  expect(() => webPlatform.setBadge!(3)).not.toThrow();
+  expect(() => webPlatform.setBadge!(0)).not.toThrow();
+
+  vi.stubGlobal("navigator", { setAppBadge: () => undefined, clearAppBadge: () => undefined });
+  expect(() => webPlatform.setBadge!(3)).not.toThrow();
+  expect(() => webPlatform.setBadge!(0)).not.toThrow();
+});

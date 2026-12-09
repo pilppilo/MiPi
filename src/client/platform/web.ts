@@ -68,11 +68,22 @@ async function notify({ title, body }: Notice): Promise<boolean> {
   return true;
 }
 
-/** Only an installed app has an icon to count on: elsewhere the browser lacks this, ignores it or refuses. */
+/**
+ * Only an installed app has an icon to count on: elsewhere the browser lacks this, ignores it or refuses. Never throws
+ * (`Platform.setBadge`): a browser may have `setAppBadge` without `clearAppBadge`, throw synchronously, or return
+ * something that isn't a promise, so each of those is checked here.
+ */
 function setBadge(count: number): void {
   if (typeof navigator.setAppBadge !== "function") return;
-  const done = count === 0 ? navigator.clearAppBadge() : navigator.setAppBadge(count);
-  done.catch(() => {});
+  try {
+    const done: unknown =
+      count === 0 && typeof navigator.clearAppBadge === "function"
+        ? navigator.clearAppBadge()
+        : navigator.setAppBadge(count);
+    if (done instanceof Promise) done.catch(() => {});
+  } catch {
+    // Refused outright (not installed, no permission): the icon just keeps its old number.
+  }
 }
 
 export const webPlatform: Platform = {
