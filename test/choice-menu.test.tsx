@@ -23,6 +23,9 @@ describe("choice list navigation", () => {
     expect(matchTypeahead(options, "apri", 3)).toBe(-1);
     expect(matchTypeahead(options, "AA", 0)).toBe(2);
     expect(matchTypeahead(options, "aa", 2)).toBe(0);
+    // Nothing highlighted and a second letter typed: the search starts before the first option and still
+    // reaches the last.
+    expect(matchTypeahead(options, "ba", -2)).toBe(3);
   });
 });
 
@@ -52,7 +55,7 @@ it("draws a non-submitting listbox trigger and a named value for forms", () => {
   expect(html).toContain('type="button"');
   expect(html).toContain('aria-haspopup="listbox"');
   expect(html).toContain('aria-expanded="false"');
-  expect(html).toContain('aria-label="Fruit"');
+  expect(html).toContain('aria-label="Fruit, Avocado"');
   expect(html).toContain('class="choice-value">Avocado');
   expect(html).toMatch(/<input type="hidden" name="fruit" value="avocado"\/>/);
 });

@@ -14,8 +14,13 @@
   background: transparent;
 }
 
+/* A form field's choice looks like the inputs beside it (the base `input` rule); cards restyle both together. */
 .choice-trigger--field {
   justify-content: space-between;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--bg);
   text-align: start;
 }
 

@@ -24,6 +24,8 @@ export interface ChoiceMenuProps {
   readonly variant?: "row" | "compact" | "field";
   readonly "aria-label"?: string;
   readonly "aria-invalid"?: boolean;
+  /** Ids of text that describes the choice (a Settings row's detail line). */
+  readonly "aria-describedby"?: string;
   readonly title?: string;
   readonly leading?: ReactNode;
   readonly value?: string;
@@ -36,6 +38,13 @@ export interface ChoiceMenuProps {
 }
 
 let closeOpenMenu: (() => void) | undefined;
+
+/** A `<label>`'s own words: its text without the control inside it. */
+function labelWords(node: Node, control: Node): string {
+  if (node === control) return "";
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+  return [...node.childNodes].map((child) => labelWords(child, control)).join("");
+}
 
 export function ChoiceMenu({
   id,
@@ -52,6 +61,7 @@ export function ChoiceMenu({
   onChange,
   "aria-label": label,
   "aria-invalid": invalid,
+  "aria-describedby": describedBy,
 }: ChoiceMenuProps) {
   const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -63,15 +73,33 @@ export function ChoiceMenu({
   const [shown, setShown] = useState(false);
   const [active, setActive] = useState(-1);
   const [position, setPosition] = useState<ReturnType<typeof menuPosition>>();
+  const [labelText, setLabelText] = useState<string>();
   const all = [...options, ...groups.flatMap((group) => group.options)];
+  const optionKey = all
+    .map((option) => `${option.value}\u0000${option.disabled ? 1 : 0}`)
+    .join("\u0001");
   const currentValue = value ?? localValue ?? all[0]?.value ?? "";
   const selected = all.find((option) => option.value === currentValue);
   const open = shown && !disabled && typeof document !== "undefined";
   const available = all.some((option) => !option.disabled);
+  // The button's name carries its value, as a native select's does: `aria-label` (or a `<label for>`) would
+  // otherwise replace the text inside the button, and screen readers would never say what is chosen.
+  const spokenName = label ?? title ?? labelText;
+  const shownValue = selected?.label ?? currentValue;
+  const accessibleName =
+    spokenName === undefined
+      ? undefined
+      : shownValue === ""
+        ? spokenName
+        : `${spokenName}, ${shownValue}`;
+  // The latest reset target, read by the form's `reset` listener without re-attaching it on every render.
+  const resetTo = useRef({ value: defaultValue, field: defaultValue ?? all[0]?.value ?? "" });
+  resetTo.current = { value: defaultValue, field: defaultValue ?? all[0]?.value ?? "" };
 
+  /** Closes the menu. Focus goes back to the trigger without scrolling to it: the page stays where it is. */
   function dismiss(restoreFocus: boolean) {
     setShown(false);
-    if (restoreFocus) trigger.current?.focus();
+    if (restoreFocus) trigger.current?.focus({ preventScroll: true });
   }
 
   function show(direction: 1 | -1 = 1) {
@@ -98,6 +126,19 @@ export function ChoiceMenu({
     input?.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
+  // A `<label for>` names the trigger: read its words once mounted, to put the value after them.
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    if (!button || label !== undefined || title !== undefined) return;
+    const words = [...(button.labels ?? [])]
+      .map((element) => labelWords(element, button))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+    setLabelText(words === "" ? undefined : words);
+  }, [label, title]);
+
+  // Placed on open, and again when the choices change under an open menu (`options.updated`).
   useLayoutEffect(() => {
     const button = trigger.current;
     const list = popup.current;
@@ -110,7 +151,21 @@ export function ChoiceMenu({
         list.scrollHeight,
       ),
     );
-  }, [open]);
+  }, [open, optionKey]);
+
+  // New choices under an open menu: keep the highlight on an enabled one, or close if none is left.
+  useEffect(() => {
+    if (!open) return;
+    if (!available) {
+      dismiss(true);
+      return;
+    }
+    const current = all[active];
+    if (current === undefined || current.disabled) {
+      const index = all.findIndex((option) => option.value === currentValue && !option.disabled);
+      setActive(index < 0 ? nextEnabledIndex(all, -1, 1) : index);
+    }
+  }, [optionKey]);
 
   useLayoutEffect(() => {
     if (open && position) popup.current?.focus({ preventScroll: true });
@@ -130,8 +185,10 @@ export function ChoiceMenu({
     if (disabled) setShown(false);
     if (!open) return;
     const close = () => dismiss(false);
-    const scroll = (event: Event) => {
-      if (event.target !== popup.current) dismiss(true);
+    // The page scrolled or resized under the menu: close it, and hand focus back only if the menu had it.
+    const external = (event: Event) => {
+      if (event.target instanceof Node && popup.current?.contains(event.target)) return;
+      dismiss(popup.current?.contains(document.activeElement) ?? false);
     };
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
@@ -141,37 +198,39 @@ export function ChoiceMenu({
     };
     closeOpenMenu = close;
     window.addEventListener("keydown", escape, true);
-    window.addEventListener("resize", scroll);
-    window.addEventListener("scroll", scroll, true);
+    window.addEventListener("resize", external);
+    window.addEventListener("scroll", external, true);
     return () => {
       if (closeOpenMenu === close) closeOpenMenu = undefined;
       window.removeEventListener("keydown", escape, true);
-      window.removeEventListener("resize", scroll);
-      window.removeEventListener("scroll", scroll, true);
+      window.removeEventListener("resize", external);
+      window.removeEventListener("scroll", external, true);
     };
   }, [open, disabled]);
 
+  const controlled = value !== undefined;
   useEffect(() => {
     const form = trigger.current?.form;
-    if (!form || value !== undefined) return;
+    if (!form || controlled) return;
     const reset = (event: Event) => {
       queueMicrotask(() => {
         if (!event.defaultPrevented) {
           const input = field.current;
-          if (input)
-            input.value = defaultValue ?? options[0]?.value ?? groups[0]?.options[0]?.value ?? "";
-          setLocalValue(defaultValue);
+          if (input) input.value = resetTo.current.field;
+          setLocalValue(resetTo.current.value);
           dismiss(false);
         }
       });
     };
     form.addEventListener("reset", reset);
     return () => form.removeEventListener("reset", reset);
-  }, [defaultValue, groups, options, value]);
+  }, [controlled]);
 
   function onListKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Tab") {
+      // Focus is on the trigger before the browser moves it, so Tab and Shift+Tab step on from the trigger,
+      // as from a native select. No preventDefault: that would keep focus on the trigger.
       dismiss(true);
       return;
     }
@@ -237,8 +296,8 @@ export function ChoiceMenu({
         className={`choice-trigger choice-trigger--${variant}${className ? ` ${className}` : ""}`}
         disabled={disabled}
         aria-disabled={!available || undefined}
-        aria-label={label ?? title}
-        aria-description={label === undefined && title === undefined ? undefined : selected?.label}
+        aria-label={accessibleName}
+        aria-describedby={describedBy}
         aria-invalid={invalid}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -252,7 +311,7 @@ export function ChoiceMenu({
         }}
       >
         {leading}
-        <span className="choice-value">{selected?.label ?? currentValue}</span>
+        <span className="choice-value">{shownValue}</span>
         <svg
           viewBox="0 0 12 16"
           fill="none"
@@ -276,8 +335,8 @@ export function ChoiceMenu({
                 id={listId}
                 role="listbox"
                 tabIndex={-1}
-                aria-label={label ?? title}
-                aria-labelledby={label === undefined && title === undefined ? id : undefined}
+                aria-label={spokenName}
+                aria-labelledby={spokenName === undefined ? id : undefined}
                 aria-activedescendant={all[active] ? optionId(active) : undefined}
                 className="choice-list"
                 data-placement={position?.placement}

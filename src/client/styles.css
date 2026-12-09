@@ -91,7 +91,6 @@ a:hover {
 
 button,
 input,
-select,
 textarea {
   font: inherit;
   color: inherit;
@@ -123,7 +122,6 @@ button:disabled {
 }
 
 input,
-select,
 textarea {
   border: 1px solid var(--line);
   border-radius: 0.75rem;
@@ -998,14 +996,8 @@ textarea {
   max-inline-size: 12rem;
 }
 
-.prompt-picker label + select {
+.prompt-picker label + .choice-trigger {
   padding-inline-start: 0.25rem;
-}
-
-.prompt-picker option,
-.prompt-picker optgroup {
-  background: var(--bg);
-  color: var(--ink);
 }
 
 .typing-indicator {
@@ -1509,11 +1501,6 @@ textarea {
   margin-inline-start: 0.5rem;
 }
 
-.runtime-information select {
-  font: inherit;
-  max-inline-size: 16rem;
-}
-
 .system-toggle {
   display: inline-block;
   margin-block-start: 0.25rem;
@@ -1930,7 +1917,7 @@ ul.diagnostics {
   .tool-output > summary,
   .bot-context > summary,
   .bot-profile-panel .bot-profile-tabs [role="tab"],
-  .bot-profile-panel .detail-row select {
+  .bot-profile-panel .detail-row .choice-trigger {
     min-block-size: var(--touch);
   }
 
@@ -2332,10 +2319,16 @@ kbd {
   font-weight: 600;
 }
 
-.detail-row select {
+/* The bot's model, thinking and toolkit: a field-like trigger across the row, as the selects were. */
+.detail-row .choice-trigger {
   inline-size: 100%;
-  max-inline-size: none;
   min-block-size: 2.5rem;
+  justify-content: space-between;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--bg);
+  text-align: start;
 }
 
 .detail-value {
@@ -3003,8 +2996,8 @@ kbd {
   font-weight: 600;
 }
 
-.login-request-card input:not([type="checkbox"]),
-.login-request-card select {
+.login-request-card input:not([type="checkbox"], [type="hidden"]),
+.login-request-card .choice-trigger--field {
   display: block;
   inline-size: 100%;
   min-inline-size: 0;
@@ -3018,6 +3011,10 @@ kbd {
   /* 16px or more, so phones don't zoom into the field. */
   font-size: 1rem;
   font-weight: 400;
+}
+
+.login-request-card .choice-trigger--field {
+  display: flex;
 }
 
 .login-request-card .vault-check {

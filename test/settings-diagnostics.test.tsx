@@ -1,6 +1,6 @@
-import { ChoiceMenu } from "../src/client/ChoiceMenu.tsx";
 import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ChoiceMenu } from "../src/client/ChoiceMenu.tsx";
 import { describe, expect, it, vi } from "vitest";
 import { sanitizeDiag } from "../src/agent/diag.ts";
 import { DiagnosticsView } from "../src/client/DiagnosticsSection.tsx";

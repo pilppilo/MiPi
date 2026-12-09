@@ -294,7 +294,8 @@ describe("Logins and Secrets (MIPI-116)", () => {
       renderToStaticMarkup(
         <VaultSecretForm {...form} providers={bitwarden(enabled, connected)} locked={false} />,
       );
-    expect(render(true, true)).toContain('aria-label="Comes from"');
+    // Which sources it offers is read from the open menu in choice-lists.dom.test.tsx.
+    expect(render(true, true)).toContain('aria-label="Comes from, Typed here"');
     expect(render(false, true)).not.toContain("Bitwarden");
     const picker = renderToStaticMarkup(
       <VaultChoicePicker

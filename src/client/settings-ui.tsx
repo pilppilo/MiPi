@@ -149,10 +149,12 @@ function RowText({
   title,
   detail,
   detailTone,
+  detailId,
 }: {
   readonly title: ReactNode;
   readonly detail?: ReactNode;
   readonly detailTone?: Tone;
+  readonly detailId?: string;
 }) {
   if (detail === undefined || detail === null || detail === "") {
     return <span className="ui-row-title">{title}</span>;
@@ -160,7 +162,9 @@ function RowText({
   return (
     <span className="ui-row-text">
       <span className="ui-row-title">{title}</span>
-      <small className={toneClass("ui-row-detail", detailTone)}>{detail}</small>
+      <small id={detailId} className={toneClass("ui-row-detail", detailTone)}>
+        {detail}
+      </small>
     </span>
   );
 }
@@ -244,28 +248,34 @@ export function NavRow({
   );
 }
 
-/** A Settings row that opens the shared choice list. */
+/**
+ * A Settings row that opens the shared choice menu. The row's title names it, its value follows, and its detail line
+ * (a loading or error note) describes it.
+ */
 export function ChoiceRow({
   icon,
   title,
   detail,
   className,
   ...menu
-}: Omit<ChoiceMenuProps, "title" | "leading" | "variant"> & {
+}: Omit<ChoiceMenuProps, "title" | "leading" | "variant" | "aria-describedby"> & {
   readonly icon?: string;
   readonly title: string;
   readonly detail?: ReactNode;
 }) {
+  const detailId = useId();
+  const described = detail !== undefined && detail !== null && detail !== "";
   return (
     <ChoiceMenu
       {...menu}
       title={title}
+      aria-describedby={described ? detailId : undefined}
       variant="row"
       className={rowClass(icon, ["ui-row--choice", className].filter(Boolean).join(" "))}
       leading={
         <>
           {icon === undefined ? null : <RowIcon d={icon} />}
-          <RowText title={title} detail={detail} />
+          <RowText title={title} detail={detail} detailId={detailId} />
         </>
       }
     />

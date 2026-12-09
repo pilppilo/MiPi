@@ -1,4 +1,3 @@
-import { ChoiceMenu } from "./ChoiceMenu.tsx";
 /**
  * The login card (MIPI-117): a bot needs a website login the Vault doesn't have. The owner enters a username and a
  * password for the site the bot asked for, which is fixed and shown in full (ASCII, so an international name shows as
@@ -10,6 +9,7 @@ import { ChoiceMenu } from "./ChoiceMenu.tsx";
  * it asked for stays.
  */
 import { type SubmitEvent, useId, useState } from "react";
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import {
   HTTP_METHODS,
   type HttpMethod,

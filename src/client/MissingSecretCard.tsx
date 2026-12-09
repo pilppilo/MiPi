@@ -1,5 +1,5 @@
-import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import { type SubmitEvent, useId, useState } from "react";
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import {
   HTTP_METHODS,
   MAX_SECRET_LENGTH,
@@ -202,7 +202,7 @@ export function MissingSecretCard({
                   setHost(selected.host);
                   setInject(selected.inject);
                 }}
-                options={SECRET_PRESETS.map(({ id, label }) => ({ value: id, label: label }))}
+                options={SECRET_PRESETS.map(({ id, label }) => ({ value: id, label }))}
               />
             </label>
             <label>
