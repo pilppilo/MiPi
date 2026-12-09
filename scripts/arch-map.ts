@@ -4,34 +4,21 @@
  *
  *   pnpm arch:map              writes .arch-map/index.html
  *   pnpm arch:map <file>       writes <file>
+ *   --partial                  maps a made-up subset of a repo (a test): unread code isn't an error
  *
  * Publish the file as a Claude artifact, or open it in a browser. It reads only; it changes nothing in the repo.
  */
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import { buildModel, renderPage } from "./arch.ts";
-import type { SourceFile } from "./boundaries.ts";
 import { LEDGER_PATH } from "./ledger.ts";
+import { extractRepo } from "./ts-extract.ts";
 
-const OUTPUT = process.argv[2] ?? join(".arch-map", "index.html");
-
-function sourceFiles(directory: string): string[] {
-  let entries;
-  try {
-    if (!lstatSync(directory).isDirectory()) return [];
-    entries = readdirSync(directory, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  return entries.flatMap((entry) => {
-    if (entry.isSymbolicLink()) return [];
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) return entry.name === "fixtures" ? [] : sourceFiles(path);
-    return entry.isFile() && /\.(ts|tsx)$/.test(entry.name) ? [path] : [];
-  });
-}
+const args = process.argv.slice(2);
+const PARTIAL = args.includes("--partial");
+const OUTPUT = args.find((arg) => !arg.startsWith("--")) ?? join(".arch-map", "index.html");
 
 /** `https://github.com/<owner>/<repo>` from the origin remote, whether it is SSH or HTTPS; undefined without one. */
 function repoUrl(): string | undefined {
@@ -45,26 +32,28 @@ function repoUrl(): string | undefined {
   return match === null ? undefined : `https://github.com/${match[1]}/${match[2]}`;
 }
 
-const files: SourceFile[] = ["src", "scripts", "test"]
-  .flatMap((dir) => sourceFiles(dir))
-  .map((path) => ({
-    path: relative(".", path).split(sep).join("/"),
-    // LF only, so a Windows checkout writes the same page.
-    text: readFileSync(path, "utf8").replace(/\r\n/g, "\n"),
-  }));
+// Source text is read with LF only (`readSourceFiles`), so a Windows checkout writes the same page.
+const extraction = extractRepo(".");
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
   version: string;
   dependencies: Record<string, string>;
 };
 
-const model = buildModel({
-  files,
-  ledgerMarkdown: readFileSync(LEDGER_PATH, "utf8").replace(/\r\n/g, "\n"),
-  profiles: PROFILE_TABLE,
-  version: pkg.version,
-  piVersion: pkg.dependencies["@earendil-works/pi-durable"] ?? "unknown",
-});
+let model;
+try {
+  model = buildModel({
+    extraction,
+    ledgerMarkdown: readFileSync(LEDGER_PATH, "utf8").replace(/\r\n/g, "\n"),
+    profiles: PROFILE_TABLE,
+    version: pkg.version,
+    piVersion: pkg.dependencies["@earendil-works/pi-durable"] ?? "unknown",
+    partial: PARTIAL,
+  });
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+}
 
 const html = renderPage(model, {
   repoUrl: repoUrl(),
