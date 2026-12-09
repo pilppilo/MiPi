@@ -1,0 +1,364 @@
+/**
+ * Stop and steer (MIPI-71) on MiPi's real harness options, a faux model and Durable Object SQLite: what a Stop gives
+ * back, what it keeps and starts again, and that "Send now" moves one message, once.
+ */
+import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { type Conversation, type Harness, InboxDoc } from "@earendil-works/pi-durable";
+import { describe, expect, it } from "vitest";
+import { abortArchived, archiveBot } from "../src/agent/archive.ts";
+import { createBot } from "../src/agent/bots.ts";
+import { Bots } from "../src/agent/conversations.ts";
+import { Origins } from "../src/agent/origin.ts";
+import { expectProactive, Proactive } from "../src/agent/proactive.ts";
+import { RunControl, RunControlDoc } from "../src/agent/run-control.ts";
+import { Spend } from "../src/agent/spend.ts";
+import { stampInput } from "../src/agent/stamp.ts";
+import { webDoor } from "../src/doors/web/index.ts";
+import { queuedInputs } from "../src/protocol.ts";
+import { PROFILES } from "./mipi.ts";
+import {
+  type Agent,
+  CHAT,
+  clock,
+  ctx,
+  inObject,
+  openAgent,
+  said,
+  text,
+  userTexts,
+  ZONE,
+} from "./reminder-agent.ts";
+
+/** A model request that hangs until the run is aborted. */
+function hanging() {
+  const started = Promise.withResolvers<void>();
+  const step: FauxResponseStep = (_request, options) => {
+    started.resolve();
+    return new Promise((_resolve, reject) => {
+      const abort = () => reject(new DOMException("Request interrupted", "AbortError"));
+      if (options?.signal?.aborted) abort();
+      else options?.signal?.addEventListener("abort", abort, { once: true });
+    });
+  };
+  return { started: started.promise, step };
+}
+
+/** A model request that answers once released. */
+function held(answer: ReturnType<typeof fauxAssistantMessage>) {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const step: FauxResponseStep = async () => {
+    started.resolve();
+    await release.promise;
+    return answer;
+  };
+  return { started: started.promise, release: () => release.resolve(), step };
+}
+
+const control = (harness: Harness) =>
+  new RunControl({
+    harness,
+    origins: new Origins(webDoor.origins ?? []),
+    arm: async () => {},
+    now: () => clock.now,
+  });
+
+const main = async (harness: Harness): Promise<Conversation> =>
+  (await harness.conversation((await harness.snapshot(Bots, ctx))!.mainId as never, ctx))!;
+
+const stamp = (message: string) => stampInput("jerome", message, ZONE, clock.now);
+
+/** A web message, as `prompt.submit` admits one. */
+const web = (chat: Conversation, key: string, whenBusy: "followUp" | "steer" = "followUp") =>
+  chat.submit({ type: "input", content: stamp(key), requestId: `web:${key}`, whenBusy }, ctx);
+
+const queued = async ({ harness }: Agent, chat: Conversation) =>
+  queuedInputs(await harness.snapshot(InboxDoc, chat.id, ctx));
+
+const texts = async ({ harness }: Agent, chat: Conversation) =>
+  (await userTexts(harness, chat.id)).map((message) => message.replace(/^\[[^\]\n]*\]\n/, ""));
+
+const withAgent = (responses: FauxResponseStep[], test: (agent: Agent) => Promise<void>) =>
+  inObject(async (storage) => {
+    const agent = await openAgent(storage, responses);
+    try {
+      await test(agent);
+    } finally {
+      await agent.close();
+    }
+  });
+
+describe("Stop (MIPI-71)", () => {
+  it("returns queued web messages, keeps Telegram's, and answers those next", async () => {
+    const run = hanging();
+    await withAgent([run.step, ...said("From Telegram.")], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      const first = await web(chat, "long");
+      await run.started;
+      await web(chat, "one");
+      await agent.channel.admit(text(1, "Phone question"));
+      await web(chat, "two");
+      expect(
+        (await queued(agent, chat)).map(({ text, withdrawable }) => [text, withdrawable]),
+      ).toEqual([
+        ["one", true],
+        ["Phone question", false],
+        ["two", true],
+      ]);
+
+      const runs = control(harness);
+      expect(await runs.stop(chat, "stop-1")).toEqual(["one", "two"]);
+      expect(await first.status(ctx)).toMatchObject({ status: "unanswered", reason: "aborted" });
+      await agent.settle();
+      expect(await texts(agent, chat)).toEqual(["long", "Phone question"]);
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: "From Telegram." }]);
+    });
+  });
+
+  it("stops nothing again when the command is retried", async () => {
+    const run = hanging();
+    const next = held(fauxAssistantMessage([fauxText("Newer.")]));
+    await withAgent([run.step, next.step], async (agent) => {
+      const chat = await main(agent.harness);
+      await web(chat, "long");
+      await run.started;
+      await web(chat, "one");
+      const runs = control(agent.harness);
+      await runs.stop(chat, "stop-1");
+      const newer = await web(chat, "newer");
+      await next.started;
+      expect(await runs.stop(chat, "stop-1")).toEqual(["one"]);
+      next.release();
+      expect(await newer.wait(ctx)).toMatchObject({ status: "done" });
+    });
+  });
+
+  it("does nothing to an idle conversation", () =>
+    withAgent([], async (agent) => {
+      const chat = await main(agent.harness);
+      expect(await control(agent.harness).stop(chat, "stop-1")).toEqual([]);
+      const page = await chat.entries({}, 10, undefined, ctx);
+      expect(page.items.map(({ kind }) => kind)).not.toContain("app.queue-resumed");
+    }));
+
+  it("keeps a reminder's run counted as a reminder's when it starts after the Stop", async () => {
+    const run = hanging();
+    // A round with a refused call: only in a reminder-only run is it charged to the day and reported as the reminder's.
+    const tool = fauxAssistantMessage([fauxToolCall("schedule", {})], {
+      stopReason: "toolUse",
+    });
+    await withAgent([run.step, tool, ...said("NO_SEND")], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      await web(chat, "long");
+      await run.started;
+      await harness.commit(async (tx) => {
+        const submissionId = await chat.admit(tx, {
+          type: "input",
+          content: stamp("Check the soil"),
+          requestId: "sched:soil",
+          whenBusy: "followUp",
+          onAbort: "keep",
+        });
+        await expectProactive(
+          tx,
+          {
+            submissionId,
+            sourceId: "sched:soil",
+            instruction: "Check the soil",
+            conversationId: chat.id,
+            destination: { kind: "telegram", chatId: CHAT },
+          },
+          clock.now,
+        );
+      }, ctx);
+      const count = async () => (await harness.snapshot(Proactive, ctx))!.cap!.count;
+      const before = await count();
+      await control(harness).stop(chat, "stop-1");
+      await agent.settle();
+      expect(await count()).toBe(before + 1);
+      expect(agent.sent).toEqual([
+        {
+          chatId: CHAT,
+          text: expect.stringMatching(/^The reminder "Check the soil" hit a failed/),
+        },
+      ]);
+    });
+  });
+
+  it("holds the queue while paused, and the next start without the pause runs it", async () => {
+    const run = hanging();
+    await withAgent([run.step, ...said("Later.")], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      await web(chat, "long");
+      await run.started;
+      await agent.channel.admit(text(1, "Phone question"));
+      const pause = (paused: boolean) =>
+        harness.commit(async (tx) => {
+          (await tx.doc(Spend)).paused = paused;
+        }, ctx);
+      await pause(true);
+      await control(harness).stop(chat, "stop-1");
+      expect(await queued(agent, chat)).toHaveLength(1);
+      await pause(false);
+      await control(harness).resume();
+      await agent.settle();
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: "Later." }]);
+      expect((await harness.snapshot(RunControlDoc, ctx))!.stops[0]!.phase).toBe("done");
+    });
+  });
+
+  it("finishes a Stop that a restart cut short", async () => {
+    const run = hanging();
+    await withAgent([run.step], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      const first = await web(chat, "long");
+      await run.started;
+      // As stored by the first commit of a Stop whose instance then died.
+      await harness.commit(async (tx) => {
+        (await tx.doc(RunControlDoc)).stops = [
+          {
+            requestId: "stop-1",
+            conversationId: chat.id,
+            at: clock.now,
+            withdrawn: ["one"],
+            phase: "stopping",
+          },
+        ];
+      }, ctx);
+      const runs = control(harness);
+      await runs.resume();
+      expect(await first.status(ctx)).toMatchObject({ status: "unanswered", reason: "aborted" });
+      expect(await runs.stop(chat, "stop-1")).toEqual(["one"]);
+    });
+  });
+});
+
+describe("steering (MIPI-71)", () => {
+  const toolRound = () =>
+    held(
+      fauxAssistantMessage([fauxToolCall("schedule", {})], {
+        stopReason: "toolUse",
+      }),
+    );
+
+  it("sends a queued web message into the running turn, once", async () => {
+    const round = toolRound();
+    await withAgent([round.step, ...said("Both answered.", "The other one.")], async (agent) => {
+      const chat = await main(agent.harness);
+      const first = await web(chat, "long");
+      await round.started;
+      const waiting = await web(chat, "now please");
+      const other = await web(chat, "can wait");
+      const runs = control(agent.harness);
+      const id = await runs.steer(chat, waiting.id, "web:steer-1", stamp);
+      expect(await runs.steer(chat, waiting.id, "web:steer-1", stamp)).toBe(id);
+      expect((await queued(agent, chat)).map(({ text, mode }) => [text, mode])).toEqual([
+        ["can wait", "followUp"],
+        ["now please", "steer"],
+      ]);
+      round.release();
+      const answered = await first.wait(ctx);
+      const steered = await (await agent.harness.submission(id, ctx))!.wait(ctx);
+      expect(answered).toMatchObject({ status: "done" });
+      // The same answer: it joined the run, and the one still queued got its own.
+      expect(steered).toMatchObject({ answer: (answered as { answer: number }).answer });
+      expect((await other.wait(ctx)) as object).not.toMatchObject({
+        answer: (answered as { answer: number }).answer,
+      });
+      expect(await texts(agent, chat)).toEqual(["long", "now please", "can wait"]);
+    });
+  });
+
+  it("answers a steer next when the run is only writing its answer", async () => {
+    const writing = held(fauxAssistantMessage([fauxText("First.")]));
+    await withAgent([writing.step, ...said("Second.")], async (agent) => {
+      const chat = await main(agent.harness);
+      const first = await web(chat, "long");
+      await writing.started;
+      const steered = await web(chat, "also this", "steer");
+      writing.release();
+      const [one, two] = [await first.wait(ctx), await steered.wait(ctx)];
+      expect([one.status, two.status]).toEqual(["done", "done"]);
+      expect((one as { answer: number }).answer).not.toBe((two as { answer: number }).answer);
+    });
+  });
+
+  it("still answers Telegram when a web steer joins a run Telegram started", async () => {
+    const round = toolRound();
+    await withAgent([round.step, ...said("For both.")], async (agent) => {
+      const chat = await main(agent.harness);
+      await agent.channel.admit(text(1, "Phone question"));
+      const settled = agent.settle();
+      await round.started;
+      await web(chat, "and this", "steer");
+      round.release();
+      await settled;
+      await agent.settle();
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: "For both." }]);
+    });
+  });
+
+  it("refuses another door's message, and one a run already took", async () => {
+    const run = hanging();
+    await withAgent([run.step], async (agent) => {
+      const chat = await main(agent.harness);
+      const first = await web(chat, "long");
+      await run.started;
+      await agent.channel.admit(text(1, "Phone question"));
+      const [phone] = await queued(agent, chat);
+      const runs = control(agent.harness);
+      await expect(runs.steer(chat, phone!.submissionId, "web:s1", stamp)).rejects.toThrow(
+        "Only a message you sent from the web",
+      );
+      await expect(runs.steer(chat, first.id, "web:s2", stamp)).rejects.toThrow(
+        "no longer waiting",
+      );
+      expect(await queued(agent, chat)).toEqual([phone]);
+      await chat.abort(ctx);
+    });
+  });
+});
+
+describe("archiving with kept inputs (MIPI-71)", () => {
+  it("withdraws them, and refuses to stop or steer the archived bot", async () => {
+    const run = hanging();
+    await withAgent([run.step], async (agent) => {
+      const { harness } = agent;
+      const id = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "Garden",
+              purpose: "Grow.",
+              profile: "default",
+              createdBy: "owner",
+            },
+            PROFILES,
+          ),
+        ctx,
+      );
+      const bot = (await harness.conversation(id, ctx))!;
+      await bot.configure({ model: { provider: "faux", modelId: "faux-1" } }, ctx);
+      await web(bot, "long");
+      await run.started;
+      const kept = await bot.submit(
+        { type: "input", content: "Kept", requestId: "relay:1", onAbort: "keep" },
+        ctx,
+      );
+      const archived = await harness.commit((tx) => archiveBot(tx, id, clock.now), ctx);
+      expect(await kept.status(ctx)).toMatchObject({ status: "unanswered", reason: "aborted" });
+      expect(await queued(agent, bot)).toEqual([]);
+      await abortArchived(harness, archived, ctx);
+      const runs = control(harness);
+      await expect(runs.stop(bot, "stop-1")).rejects.toThrow("archived");
+      await expect(runs.steer(bot, kept.id, "web:s1", stamp)).rejects.toThrow("archived");
+    });
+  });
+});

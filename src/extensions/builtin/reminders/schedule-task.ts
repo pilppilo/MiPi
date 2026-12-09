@@ -354,6 +354,8 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
               content: formatScheduledInstruction(task.input, localTime(Date.now(), timeZone)),
               requestId: task.input.id,
               whenBusy: "followUp",
+              // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+              onAbort: "keep",
             },
             context,
           );

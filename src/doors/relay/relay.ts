@@ -331,6 +331,8 @@ export class RelayRuntime {
         requestId,
         // Busy: queue behind the running turn, which `followUpMode: "all"` answers together with the rest.
         whenBusy: "followUp",
+        // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+        onAbort: "keep",
       });
       state.admitted = [...recent, now];
       addRelayReceipt(

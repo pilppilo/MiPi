@@ -18,6 +18,7 @@ import {
   type ApprovalSummary,
   type BotLook,
   type ClientCommand,
+  type CommandResult,
   type CompactionPolicy,
   type ConversationSummary,
   type ConversationView,
@@ -29,6 +30,7 @@ import {
   type ModelThinkingLevel,
   type Options,
   type Page,
+  type PromptMode,
   type ProviderSetting,
   type UsageReadout,
 } from "../../protocol.ts";
@@ -59,6 +61,19 @@ export type DecisionResult =
 export type MutationResult =
   | { readonly ok: true; readonly providerSetting?: ProviderSetting }
   | Extract<DecisionResult, { readonly ok: false }>;
+
+/** How a Stop ended (MIPI-71): the queued web messages it withdrew, oldest first, to put back in a draft. */
+export type StopResult =
+  | { readonly ok: true; readonly withdrawn: readonly string[] }
+  | Extract<DecisionResult, { readonly ok: false }>;
+
+/** Sent only to an agent with `run.control`: an older one would refuse the frame and close the socket. */
+const RUN_CONTROL_COMMANDS: ReadonlySet<RetriableCommand["type"]> = new Set([
+  "conversation.stop",
+  "queued.steer",
+]);
+const RUN_CONTROL_UNAVAILABLE = "This agent can't stop or steer a run.";
+const RUN_CONTROL_CLOSED = "The connection closed before the agent answered.";
 
 /** A conversation's own settings (`conversation.configure`). Null goes back to the agent's default. */
 export type ConversationChange = {
@@ -528,6 +543,8 @@ export class SessionClient {
       }
       // Restore the previous watch first. Replayed create/fork commands then leave the server
       // watching the newest acknowledged conversation rather than the pre-disconnect one.
+      // Another build may answer now (a rollback): what it doesn't know would close the socket.
+      if (!this.#capabilities.has("run.control")) this.#outbox.drop(RUN_CONTROL_COMMANDS);
       this.#outbox.replay((command) => this.#sendOn(transport, command));
       this.#resubscribeDiag(transport);
     }
@@ -603,7 +620,10 @@ export class SessionClient {
     return true;
   }
 
-  #sendRetriable(command: RetriableCommand, complete?: (accepted: boolean) => void): boolean {
+  #sendRetriable(
+    command: RetriableCommand,
+    complete?: (accepted: boolean, result?: CommandResult) => void,
+  ): boolean {
     this.#outbox.enqueue(command, complete);
     if (this.#send(command)) return true;
     this.#outbox.cancel(command.requestId);
@@ -765,7 +785,11 @@ export class SessionClient {
     this.#sendOn(transport, { type: "presence.typing", conversationId, typing });
   };
 
-  readonly submitPrompt = (conversationId: number, content: string): Promise<boolean> => {
+  readonly submitPrompt = (
+    conversationId: number,
+    content: string,
+    { mode = "followUp" }: { readonly mode?: PromptMode } = {},
+  ): Promise<boolean> => {
     if (content.trim().length === 0) {
       this.#dispatch({ type: "error", message: "A prompt must contain text" });
       return Promise.resolve(false);
@@ -785,11 +809,59 @@ export class SessionClient {
       requestId: this.#platform.randomId(),
       conversationId,
       content,
+      // An agent without run control would queue it anyway: send it the frame it knows.
+      ...(mode === "steer" && this.#capabilities.has("run.control") ? { mode } : {}),
     } satisfies Extract<ClientCommand, { readonly type: "prompt.submit" }>;
     return new Promise((resolve) => {
-      this.#sendRetriable(command, resolve);
+      this.#sendRetriable(command, (accepted) => resolve(accepted));
     });
   };
+
+  /**
+   * Stops a conversation's run (MIPI-71). Retried after a reconnect under the same request id, so the withdrawn messages
+   * aren't lost with the connection and a newer run isn't stopped. The caller puts them back in that conversation's
+   * draft, beside what is typed there.
+   */
+  readonly stopConversation = async (conversationId: number): Promise<StopResult> => {
+    const result = await this.#runControl({
+      type: "conversation.stop",
+      requestId: this.#platform.randomId(),
+      conversationId,
+    });
+    return result.ok ? { ok: true, withdrawn: result.result.withdrawn ?? [] } : result;
+  };
+
+  /** Sends a queued web message now, as a steer (MIPI-71): for a `QueuedInput` that is `withdrawable`. */
+  readonly steerQueued = async (
+    conversationId: number,
+    submissionId: number,
+  ): Promise<DecisionResult> => {
+    const result = await this.#runControl({
+      type: "queued.steer",
+      requestId: this.#platform.randomId(),
+      conversationId,
+      submissionId,
+    });
+    return result.ok ? { ok: true } : result;
+  };
+
+  #runControl(
+    command: Extract<RetriableCommand, { readonly type: "conversation.stop" | "queued.steer" }>,
+  ): Promise<
+    | { readonly ok: true; readonly result: Extract<CommandResult, { readonly ok: true }> }
+    | Extract<DecisionResult, { readonly ok: false }>
+  > {
+    if (this.#open() !== undefined && !this.#capabilities.has("run.control")) {
+      return Promise.resolve({ ok: false, message: RUN_CONTROL_UNAVAILABLE });
+    }
+    return new Promise((resolve) => {
+      this.#sendRetriable(command, (_accepted, result) => {
+        if (result === undefined) resolve({ ok: false, message: RUN_CONTROL_CLOSED });
+        else if (result.ok) resolve({ ok: true, result });
+        else resolve({ ok: false, message: result.error.message });
+      });
+    });
+  }
 
   readonly decideApproval = (
     approvalId: string,

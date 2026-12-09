@@ -24,7 +24,9 @@ const transcript = (conversationId: number): DeliveryDestination => ({
 
 export const webDoor: DoorRegistration = {
   name: "web",
-  origins: [{ prefix: "web", source: "web", automated: false, authority: "owner" }],
+  origins: [
+    { prefix: "web", source: "web", automated: false, authority: "owner", takesBack: true },
+  ],
   delivery: {
     kind: WEB_DESTINATION,
     canPush: false,
