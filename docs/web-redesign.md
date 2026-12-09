@@ -286,6 +286,20 @@ A popover from the bot's name in the header: `380px`, `--bg`, radius `18px`, sha
 - `system | light | dark`, kept **per device** in `Platform.storage` (a UI convenience, allowed by invariant 3), default `system`.
 - The resolved theme sets the colour scheme on `<html>`; `system` follows `prefers-color-scheme` live. `<meta name="theme-color">` follows the resolved theme (`#ffffff` / `#1d1d21`), so the installed app's title bar (MIPI-133) matches.
 
+#### As built (MIPI-130)
+
+Decided during the build, where the drawings or this section left a choice:
+
+- **General** says "Connected · <version>" without the lane: the lane isn't sent to the web door, and adding it is a protocol change for its own issue.
+- **Esc in a Settings text field** goes back a page too (a page with changes asks first); a select keeps Esc for its own menu. Outside Settings, Esc is still left to the field.
+- **Leaving Settings** by a bot in the sidebar or by a space asks "Discard changes?" too.
+- **Pages within an edit page** (each a history entry that never asks on its own): a secret's Bots, Sites (with its approved sites), "How it's sent" (header, HTTP methods, paths, port) and Audit; a new secret's "More options" (expiry, methods, paths, port); a login's Bots, Approved sites, "How the site signs in" (every sign-in field, methods, paths, port and the note) and Audit; a provider's Connection, Available models and each model's page. They stay mounted, so the form still reads every field.
+- **Ask me** reads On first use, Every time, Only for changes, or No bot may use it; the list rows keep the long names.
+- **A provider's key** shows "In the Vault" or "Set for this lane" with Replace; with no key, the field itself.
+- **Look panel**: five swatches; the four emoji picks give way to "Two letters or an emoji…", which opens a field.
+- **Workbench**: a card's time counts from when the screen first saw the task (the graph carries no start time).
+- **Not rebuilt into rows**: the personal-vault move box and the login and missing-secret cards in chat take the new look (group fill, soft fields, pills) by style alone.
+
 ### Baseline `D · Spaces` reference (`src/client/styles.css` before MIPI-129)
 
 Kept for diffing MIPI-129 against the existing tokens:

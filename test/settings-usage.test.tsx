@@ -142,7 +142,7 @@ describe("Settings → Usage", () => {
     expect(render({ usage: undefined, loading: true })).toContain("Loading usage…");
     expect(render({ usage: undefined, disabled: true })).toContain("once MiPi is connected");
     const failed = render({ usage: undefined, error: "Busy" });
-    expect(failed).toContain('role="alert">Usage couldn&#x27;t be read: Busy</p>');
+    expect(failed).toMatch(/role="alert">.*Usage couldn&#x27;t be read: Busy<\/span>/);
     expect(failed).not.toContain("Loading usage…");
     const stale = render({ error: "Busy" });
     expect(stale).toContain("Busy");
@@ -152,7 +152,9 @@ describe("Settings → Usage", () => {
   it("refreshes by hand, except while offline or already loading", () => {
     const button = (more?: Parameters<typeof props>[0]) =>
       render(more)
-        .match(/<button type="button"( disabled="")?>(.*?)<\/button>/)
+        .match(
+          /<button type="button" class="ui-pill ui-pill--has-icon"( disabled="")?>.*?<span class="ui-pill-text">(.*?)<\/span><\/button>/,
+        )
         ?.slice(1);
     expect(button()).toEqual([undefined, "Refresh"]);
     expect(button({ disabled: true })).toEqual([' disabled=""', "Refresh"]);
@@ -312,18 +314,19 @@ describe("when Settings → Usage reads", () => {
 
   it("sits between Vault and Diagnostics, and is absent without the capability", () => {
     const tabs = (html: string) =>
-      [...html.matchAll(/<button type="button" class="text-button"[^>]*>(.*?)<\/button>/g)]
-        .map(([, label]) => label)
-        .slice(0, 5);
+      [
+        ...html.matchAll(/class="settings-section-link"[^>]*>.*?<span>(.*?)<\/span><\/button>/g),
+      ].map(([, label]) => label);
     expect(tabs(panel("archived"))).toEqual([
-      "Archived",
+      "General",
       "Models &amp; Providers",
       "Vault",
       "Usage",
       "Diagnostics",
+      "Archived",
     ]);
     const without = panel("usage", false);
     expect(without).not.toContain(">Usage<");
-    expect(without).toContain('id="archived-heading"');
+    expect(without).toMatch(/aria-current="page"><svg[^]*?<span>General</);
   });
 });

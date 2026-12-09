@@ -36,7 +36,13 @@ import {
 } from "./session/bots-list.ts";
 import { conversationProvider } from "./session/switcher.ts";
 import { readVaultLock } from "./SettingsModelsSection.tsx";
-import { SettingsPanel } from "./SettingsPanel.tsx";
+import {
+  openSettingsEntry,
+  SettingsPanel,
+  type SettingsHandle,
+  settingsDepth,
+} from "./SettingsPanel.tsx";
+import { settingsHistory } from "./settings-history.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import {
   availableSpaces,
@@ -88,6 +94,22 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [activityOpen, setActivityOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The phone's sheet slides away after it closes (MIPI-130): it stays drawn, inert, for its 420 ms.
+  const [settingsLeaving, setSettingsLeaving] = useState(false);
+  const [settingsWasOpen, setSettingsWasOpen] = useState(settingsOpen);
+  if (settingsWasOpen !== settingsOpen) {
+    setSettingsWasOpen(settingsOpen);
+    setSettingsLeaving(
+      !settingsOpen &&
+        !window.matchMedia(WIDE_LAYOUT).matches &&
+        !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
+  }
+  useEffect(() => {
+    if (!settingsLeaving) return;
+    const timer = window.setTimeout(() => setSettingsLeaving(false), 420);
+    return () => window.clearTimeout(timer);
+  }, [settingsLeaving]);
   // The quick switcher (MIPI-131), and what had focus before it opened, to give it back.
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherReturnRef = useRef<HTMLElement | null>(null);
@@ -106,6 +128,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const newBotToggleRef = useRef<HTMLButtonElement | null>(null);
   const settingsToggleRef = useRef<HTMLButtonElement | null>(null);
   const settingsCloseRef = useRef<HTMLButtonElement | null>(null);
+  const settingsRef = useRef<SettingsHandle | null>(null);
   const activityToggleRef = useRef<HTMLButtonElement | null>(null);
   const activityCloseRef = useRef<HTMLButtonElement | null>(null);
   const conversationHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -164,6 +187,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const readOnly = activeSummary?.archivedAt !== undefined;
 
   const openLinkedConversation = useEffectEvent(() => {
+    // Settings' entries being taken off as it closes: where it lands is handled by what closed it.
+    if (settingsHistory.unwinding) return;
+    // Back or forward between Settings' own pages: Settings takes them (MIPI-130).
+    if (settingsOpen && settingsDepth(window.history.state) !== undefined) return;
     const conversationId =
       conversationIdFromLocation() ?? mainConversationId(session.conversations);
     if (
@@ -228,15 +255,23 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       return;
     }
     event.preventDefault();
-    // Settings covers the conversation: picking one from the sidebar shows it.
-    setSettingsOpen(false);
+    const href = event.currentTarget.href;
+    // Settings covers the conversation: picking one from the sidebar shows it, once its changes are settled.
+    leaveSettings(() => showLinkedConversation(href, conversationId));
+  };
+
+  const showLinkedConversation = (href: string, conversationId: number): void => {
+    const fromDrawer = drawer.open;
     pickedFromDrawer();
-    if (conversationId !== session.activeConversationId) {
-      window.history.pushState(null, "", event.currentTarget.href);
-    }
-    if (conversationId !== session.activeConversationId) session.openConversation(conversationId);
+    // Settings' entries come off first: the conversation's link goes where Settings was opened, not above it.
+    exitSettings(() => {
+      if (conversationId !== session.activeConversationId) {
+        window.history.pushState(null, "", href);
+        session.openConversation(conversationId);
+      }
+    });
     // With a real keyboard, the next thing typed is a message. A screen keyboard would cover the chat.
-    if (!drawer.open && !window.matchMedia(TOUCH_INPUT).matches) {
+    if (!fromDrawer && !window.matchMedia(TOUCH_INPUT).matches) {
       requestAnimationFrame(() => promptRef.current?.focus());
     }
   };
@@ -279,15 +314,57 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     );
   };
 
+  /** Runs `then` now, or once an open Settings page's unsaved changes are discarded. */
+  const leaveSettings = (then: () => void): void => {
+    if (settingsOpen && settingsRef.current !== null) settingsRef.current.guard(then);
+    else then();
+  };
+
+  /**
+   * For what opens over Settings and leaves it open (New bot, New side chat): runs `then` now, or once the open page's
+   * changes are discarded, and then Settings closes. A discarded page left open would still show its edits, no longer
+   * guarded: a Cancel and more typing, and they'd be dropped without asking (MIPI-130 review).
+   */
+  const settleSettings = (then: () => void): void => {
+    if (!settingsOpen || settingsRef.current === null) {
+      then();
+      return;
+    }
+    settingsRef.current.guard((discarded) => {
+      if (discarded) exitSettings();
+      then();
+    });
+  };
+
   const toggleSettings = (): void => {
-    const opening = !settingsOpen;
-    setSettingsOpen(opening);
-    if (opening) dispatchDrawer({ type: "settings" });
-    requestAnimationFrame(() => (opening ? settingsCloseRef : settingsToggleRef).current?.focus());
+    if (settingsOpen) {
+      if (settingsRef.current === null) closeSettings();
+      else settingsRef.current.guard(closeSettings);
+      return;
+    }
+    // Its first history entry: Back from its root closes it, as on a phone's own Settings. Reopened while its last
+    // entries are still coming off, it waits for them.
+    settingsHistory.after(openSettingsEntry);
+    setSettingsOpen(true);
+    dispatchDrawer({ type: "settings" });
+    requestAnimationFrame(() => settingsCloseRef.current?.focus());
+  };
+
+  /**
+   * Closes Settings and takes its history entries off, its pages' and its own (MIPI-130 review); `then` runs on the
+   * entry Settings was opened over, so a link it pushes or replaces is the conversation's, not a Settings page's.
+   */
+  const exitSettings = (then: () => void = () => undefined): void => {
+    const open = settingsOpen;
+    setSettingsOpen(false);
+    settingsHistory.back(() => {
+      const depth = open ? settingsDepth(window.history.state) : undefined;
+      return depth === undefined ? 0 : depth + 1;
+    }, then);
   };
 
   const closeSettings = (): void => {
-    setSettingsOpen(false);
+    exitSettings();
     // Settings was opened from the drawer: on a narrow screen its toggle is hidden with it, so the drawer's goes.
     requestAnimationFrame(() =>
       (window.matchMedia(WIDE_LAYOUT).matches
@@ -298,19 +375,23 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   };
 
   /** Shows a space, from the drawer, the sidebar or the tabs; the page's link says which, so a reload keeps it. */
-  const pickSpace = (id: SpaceId): void => {
+  const pickSpace = (id: SpaceId): void => leaveSettings(() => showSpace(id));
+
+  const showSpace = (id: SpaceId): void => {
     setChosenSpace(id);
-    setSettingsOpen(false);
-    const params = new URLSearchParams(window.location.search);
-    if (id === "chat") params.delete("space");
-    else params.set("space", id);
-    const query = params.toString();
-    window.history.replaceState(
-      null,
-      "",
-      query.length === 0 ? window.location.pathname : `?${query}`,
-    );
     pickedFromDrawer();
+    // The link is the conversation's entry, once Settings' entries are off it.
+    exitSettings(() => {
+      const params = new URLSearchParams(window.location.search);
+      if (id === "chat") params.delete("space");
+      else params.set("space", id);
+      const query = params.toString();
+      window.history.replaceState(
+        null,
+        "",
+        query.length === 0 ? window.location.pathname : `?${query}`,
+      );
+    });
   };
 
   /** Workbench's Other bots: the bot opens, still in Workbench. */
@@ -334,16 +415,23 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   };
 
   const openFromSettings = (conversationId: number): void => {
-    if (conversationId !== session.activeConversationId) {
-      window.history.pushState(null, "", conversationHref(conversationId, space));
-      session.openConversation(conversationId);
-    }
-    setSettingsOpen(false);
+    exitSettings(() => {
+      if (conversationId !== session.activeConversationId) {
+        window.history.pushState(null, "", conversationHref(conversationId, space));
+        session.openConversation(conversationId);
+      }
+    });
     requestAnimationFrame(() => conversationHeadingRef.current?.focus());
   };
 
   /** Ask MiPi (COD-236): MiPi opens with the diagnostics in its composer. Nothing is sent until the owner sends it. */
   const askMiPiFromSettings = (prompt: string): void => {
+    // No MiPi to ask yet: Settings stays as it is.
+    if (mainConversationId(session.conversations) === undefined) return;
+    exitSettings(() => askMiPiNow(prompt));
+  };
+
+  const askMiPiNow = (prompt: string): void => {
     askMiPi(prompt, {
       conversations: session.conversations,
       open: (conversationId) => {
@@ -358,7 +446,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       },
       // Beside anything typed to MiPi already; no typing presence, since the owner didn't type it.
       addDraft: session.addToDraft,
-      closeSettings: () => setSettingsOpen(false),
+      // Closed already, with its history entries (`askMiPiFromSettings`).
+      closeSettings: () => undefined,
       // After the render that shows the conversation (and enables the composer).
       focusComposer: () => requestAnimationFrame(() => promptRef.current?.focus()),
     });
@@ -390,19 +479,25 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const pickFromSwitcher = (conversationId: number): void => {
     setSwitcherOpen(false);
     switcherReturnRef.current = null;
-    setSettingsOpen(false);
-    if (conversationId !== session.activeConversationId) {
-      window.history.pushState(null, "", conversationHref(conversationId, space));
-      session.openConversation(conversationId);
-    }
-    // After the render that shows it. A screen keyboard would cover the chat, and an archived chat's composer is off.
-    requestAnimationFrame(() => {
-      const prompt = promptRef.current;
-      if (!window.matchMedia(TOUCH_INPUT).matches && prompt !== null && !prompt.disabled) {
-        prompt.focus();
-      } else {
-        conversationHeadingRef.current?.focus();
-      }
+    // Over Settings: a page with changes asks first, and Settings' history entries come off before the
+    // conversation's link goes on (MIPI-130).
+    leaveSettings(() => {
+      exitSettings(() => {
+        if (conversationId !== session.activeConversationId) {
+          window.history.pushState(null, "", conversationHref(conversationId, space));
+          session.openConversation(conversationId);
+        }
+      });
+      // After the render that shows it. A screen keyboard would cover the chat, and an archived chat's composer is
+      // off.
+      requestAnimationFrame(() => {
+        const prompt = promptRef.current;
+        if (!window.matchMedia(TOUCH_INPUT).matches && prompt !== null && !prompt.disabled) {
+          prompt.focus();
+        } else {
+          conversationHeadingRef.current?.focus();
+        }
+      });
     });
   };
 
@@ -417,10 +512,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
   const onEscape = useEffectEvent((event: globalThis.KeyboardEvent) => {
     const target = event.target;
+    // In Settings a field gives Esc back: it goes back a page, and a page with changes asks first (MIPI-130).
     const otherField =
       target !== promptRef.current &&
       target instanceof Element &&
-      target.matches("input, select, textarea");
+      target.matches("input, select, textarea") &&
+      !(target.closest("#settings-panel") !== null && target.matches("input, textarea"));
     const details = detailsRef.current?.open === true;
     const compact = compactActivityLayout();
     type Layer = "switcher" | "new-bot" | "drawer" | "settings" | "activity" | "details";
@@ -449,7 +546,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         dispatchDrawer({ type: "close" });
         return;
       case "settings":
-        closeSettings();
+        // Back one page; from Settings' root, it closes (MIPI-130).
+        if (settingsRef.current === null) closeSettings();
+        else settingsRef.current.back();
         return;
       case "activity":
         closeActivity();
@@ -514,13 +613,19 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         settingsToggleRef={settingsToggleRef}
         onCloseDrawer={() => dispatchDrawer({ type: "close" })}
         onHide={hideSidebar}
+        onStartCobot={settleSettings}
         onCobotCreated={() => {
-          setSettingsOpen(false);
+          // Asked before naming it already; asked again if a Settings page took changes meanwhile (MIPI-130 review).
+          leaveSettings(() => exitSettings());
           pickedFromDrawer();
         }}
         onPickSpace={pickSpace}
         onFollowLink={followConversationLink}
-        onToggleNewBot={() => setNewBotOpen((open) => !open)}
+        onToggleNewBot={() => {
+          // Opening New bot over a Settings page with changes asks first: creating the bot closes Settings.
+          if (newBotOpen) setNewBotOpen(false);
+          else settleSettings(() => setNewBotOpen(true));
+        }}
         onToggleSettings={toggleSettings}
         onOpenSwitcher={openSwitcher}
       />
@@ -566,6 +671,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 canDecideApproval={isConnected && !readOnly}
                 onDecideApproval={session.decideApproval}
                 onOpenBot={openInWorkbench}
+                // Stop on a running card (MIPI-130): only with `run.control`, and never on a read-only chat.
+                {...(session.capabilities.has("run.control") && isConnected && !readOnly
+                  ? { onStop: (conversationId: number) => session.stopRun(conversationId) }
+                  : {})}
               />
             </div>
           ) : (
@@ -650,7 +759,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               const created = await session.createBot(bot);
               if (created) {
                 setNewBotOpen(false);
-                setSettingsOpen(false);
+                leaveSettings(() => exitSettings());
                 pickedFromDrawer();
               }
               return created;
@@ -681,10 +790,16 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             onClose={closeActivity}
             closeButtonRef={activityCloseRef}
             onOpenConversation={(conversationId) => {
-              if (conversationId !== session.activeConversationId) {
-                window.history.pushState(null, "", conversationHref(conversationId, space));
-                session.openConversation(conversationId);
-              }
+              // Beside Settings on a wide screen: the conversation shows once Settings is settled and its history
+              // entries are off, so its link goes where Settings was opened (MIPI-130 review).
+              leaveSettings(() =>
+                exitSettings(() => {
+                  if (conversationId !== session.activeConversationId) {
+                    window.history.pushState(null, "", conversationHref(conversationId, space));
+                    session.openConversation(conversationId);
+                  }
+                }),
+              );
               if (compactActivityLayout()) {
                 setActivityOpen(false);
                 requestAnimationFrame(() => conversationHeadingRef.current?.focus());
@@ -693,11 +808,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           />
         ) : null}
 
-        {settingsOpen ? (
+        {settingsOpen || settingsLeaving ? (
           <SettingsPanel
             conversations={session.conversations}
             label={conversationLabel}
             disabled={!isConnected}
+            status={session.status}
+            leaving={!settingsOpen}
+            handleRef={settingsRef}
             onOpen={openFromSettings}
             onRestore={(conversationId) => session.restoreBot(conversationId)}
             onClose={closeSettings}

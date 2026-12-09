@@ -2,6 +2,17 @@ import { type ReactNode, useEffect } from "react";
 import type { Options, ProviderUsage, UsageCounters, UsageReadout } from "../protocol.ts";
 import { localTime } from "./diagnostics.ts";
 import { readable, toolName } from "./names.ts";
+import { Page } from "./settings-nav.tsx";
+import {
+  Caption,
+  Footnote,
+  Group,
+  InfoRow,
+  Meter,
+  Notice,
+  Pill,
+  PILL_ICONS,
+} from "./settings-ui.tsx";
 import {
   formatCacheHit,
   formatCost,
@@ -49,42 +60,60 @@ export function SettingsUsageView({
   onRefresh,
 }: Omit<UsageSectionProps, "onLeave">) {
   return (
-    <section aria-labelledby="usage-heading" aria-busy={loading} className="settings-section">
-      <header className="usage-head">
-        <div className="settings-section-head">
-          <h3 id="usage-heading">Usage</h3>
-          <p className="settings-note">
-            What providers allow, and MiPi's own estimate of what it used. Estimates are at list
-            prices, whatever the provider bills.
-          </p>
-        </div>
-        <button type="button" disabled={disabled || loading} onClick={onRefresh}>
+    <Page
+      title="Usage"
+      actions={
+        <Pill icon={PILL_ICONS.refresh} disabled={disabled || loading} onClick={onRefresh}>
           {loading ? "Refreshing…" : "Refresh"}
-        </button>
-      </header>
-      {error === undefined ? null : (
-        <p className="usage-error" role="alert">
-          Usage couldn't be read: {error}
-        </p>
-      )}
-      {usage === undefined ? (
-        error !== undefined && !loading ? null : (
-          <p className="settings-card settings-empty" role="status">
-            {disabled ? "Usage loads once MiPi is connected." : "Loading usage…"}
-          </p>
-        )
-      ) : (
-        <>
-          <ProviderWindows providers={usage.providers} />
-          <Today usage={usage} />
-          <ModelUsage usage={usage} options={options} />
-          <ToolUsage usage={usage} options={options} />
-        </>
-      )}
-    </section>
+        </Pill>
+      }
+    >
+      <section aria-labelledby="usage-heading" aria-busy={loading} className="usage">
+        <h3 id="usage-heading" className="visually-hidden">
+          Usage
+        </h3>
+        <Footnote>
+          What providers allow, and MiPi's own estimate of what it used. Estimates are at list
+          prices, whatever the provider bills.
+        </Footnote>
+        {error === undefined ? null : (
+          <Notice tone="danger" role="alert">
+            Usage couldn't be read: {error}
+          </Notice>
+        )}
+        {usage === undefined ? (
+          error !== undefined && !loading ? null : (
+            <div className="ui-group ui-group--plain settings-empty" role="status">
+              {disabled ? "Usage loads once MiPi is connected." : "Loading usage…"}
+            </div>
+          )
+        ) : (
+          <>
+            <Summary usage={usage} />
+            <ProviderWindows providers={usage.providers} />
+            <Today usage={usage} />
+            <ModelUsage usage={usage} options={options} />
+            <ToolUsage usage={usage} options={options} />
+          </>
+        )}
+      </section>
+    </Page>
   );
 }
 
+/** The one line that says whether MiPi is within today's cap. */
+function Summary({ usage }: { readonly usage: UsageReadout }) {
+  const runs = `${usage.runs.used} of ${usage.runs.cap} scheduled runs used`;
+  const text =
+    usage.cap === undefined
+      ? `No daily cap: ${formatCost(usage.spent)} so far today, with ${runs}.`
+      : usage.spent >= usage.cap
+        ? `Today's cap is reached: ${formatCost(usage.spent)} of ${formatCost(usage.cap)}, with ${runs}.`
+        : `Under today's cap: ${formatCost(usage.spent)} of ${formatCost(usage.cap)}, with ${runs}.`;
+  return <div className="ui-group ui-group--plain usage-summary">{text}</div>;
+}
+
+/** A caption naming what the figures cover, then the figures in a group. */
 function UsageCard({
   id,
   title,
@@ -98,67 +127,60 @@ function UsageCard({
   readonly children: ReactNode;
 }) {
   return (
-    <section className="settings-card usage-card" aria-labelledby={id}>
-      <header className="usage-card-head">
-        <h4 id={id}>{title}</h4>
-        <span className="usage-quiet">{scope}</span>
-      </header>
-      {children}
+    <section aria-labelledby={id}>
+      <h3 id={id} className="ui-caption">
+        {title} · {scope}
+      </h3>
+      <div className="ui-group">{children}</div>
     </section>
   );
 }
 
 function ProviderWindows({ providers }: { readonly providers: readonly ProviderUsage[] }) {
   return (
-    <UsageCard
-      id="usage-providers-heading"
-      title="Provider allowances"
-      scope="Live provider windows"
-    >
+    <section aria-labelledby="usage-providers-heading">
+      <h3 id="usage-providers-heading" className="visually-hidden">
+        Provider allowances · Live provider windows
+      </h3>
       {providers.length === 0 ? (
-        <p className="usage-quiet">No provider in use reports its allowance.</p>
+        <Footnote>No provider in use reports its allowance.</Footnote>
       ) : (
         providers.map((provider) => (
           <div key={provider.provider} className="usage-provider">
-            <h5>{provider.label}</h5>
+            <Caption>{provider.label}</Caption>
             <ProviderFigures provider={provider} />
           </div>
         ))
       )}
-    </UsageCard>
+    </section>
   );
 }
 
 function ProviderFigures({ provider }: { readonly provider: ProviderUsage }) {
   switch (provider.status) {
     case "unavailable":
-      return <p className="usage-quiet">Unavailable: {provider.reason}</p>;
+      return (
+        <div className="ui-group ui-group--plain ui-muted">Unavailable: {provider.reason}</div>
+      );
     case "ok":
       return provider.windows.length === 0 ? (
-        <p className="usage-quiet">No windows reported.</p>
+        <div className="ui-group ui-group--plain ui-muted">No windows reported.</div>
       ) : (
-        provider.windows.map(({ name, percent, limited, resetsAt }) => {
-          const filled = Math.min(100, Math.max(0, percent));
-          return (
-            <div key={name} className={`usage-window${limited ? " usage-window--limited" : ""}`}>
+        provider.windows.map(({ name, percent, limited, resetsAt }) => (
+          <div
+            key={name}
+            className={`ui-group ui-group--plain usage-window${limited ? " usage-window--limited" : ""}`}
+          >
+            <div className="usage-window-head">
               <span>{readable(name)}</span>
               <span>
                 {formatPercent(percent)} used{limited ? " · limit reached" : ""}
               </span>
-              <div
-                className="usage-meter"
-                role="meter"
-                aria-label={`${provider.label} ${name}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(filled)}
-              >
-                <span style={{ inlineSize: `${filled}%` }} />
-              </div>
-              <p className="usage-quiet">Resets {localTime(resetsAt)}</p>
             </div>
-          );
-        })
+            <Meter label={`${provider.label} ${name}`} percent={percent} />
+            <div className="usage-resets">Resets {localTime(resetsAt)}</div>
+          </div>
+        ))
       );
     default: {
       const _: never = provider;
@@ -170,30 +192,33 @@ function ProviderFigures({ provider }: { readonly provider: ProviderUsage }) {
 function Today({ usage }: { readonly usage: UsageReadout }) {
   const holds = holdNotices(usage);
   return (
-    <UsageCard
-      id="usage-today-heading"
-      title={`Today (${usage.day}, Chicago)`}
-      scope="list-price estimate"
+    <Group
+      caption={`Today (${usage.day}, Chicago)`}
+      footnote="A list-price estimate."
+      className="usage-today"
     >
-      <dl className="usage-today">
-        <dt>Spend</dt>
-        <dd>
-          {usage.cap === undefined
+      <InfoRow
+        title="Spend"
+        value={
+          usage.cap === undefined
             ? `${formatCost(usage.spent)} · no daily cap`
-            : `${formatCost(usage.spent)} of ${formatCost(usage.cap)} daily cap`}
-        </dd>
-        <dt>Scheduled runs</dt>
-        <dd>
-          {usage.runs.used} of {usage.runs.cap} rounds
-        </dd>
-        <dt>Status</dt>
-        <dd>
-          {holds.length === 0
-            ? "Nothing on hold"
-            : holds.map(({ key, text }) => <p key={key}>{text}</p>)}
-        </dd>
-      </dl>
-    </UsageCard>
+            : `${formatCost(usage.spent)} of ${formatCost(usage.cap)} daily cap`
+        }
+      />
+      <InfoRow title="Scheduled runs" value={`${usage.runs.used} of ${usage.runs.cap} rounds`} />
+      {holds.length === 0 ? (
+        <InfoRow title="On hold" value="Nothing on hold" />
+      ) : (
+        holds.map(({ key, text }, index) => (
+          <InfoRow
+            key={key}
+            title={index === 0 ? "On hold" : ""}
+            detail={text}
+            detailTone="waiting"
+          />
+        ))
+      )}
+    </Group>
   );
 }
 
@@ -247,7 +272,9 @@ function ModelUsage({ usage, options }: TableProps) {
   return (
     <UsageCard id="usage-models-heading" title="Model usage" scope="All-time · this lane">
       {usage.models.length === 0 ? (
-        <p className="usage-quiet">No model usage recorded yet.</p>
+        <div className="ui-row ui-row--plain">
+          <span className="ui-row-title ui-muted">No model usage recorded yet.</span>
+        </div>
       ) : (
         // Scrolls on its own on a narrow screen, as the Diagnostics table does.
         <div
@@ -256,7 +283,7 @@ function ModelUsage({ usage, options }: TableProps) {
           role="region"
           aria-labelledby="usage-models-heading"
         >
-          <table className="usage-table">
+          <table className="ui-table usage-table">
             <thead>
               <tr>
                 <th scope="col">Model</th>
@@ -305,7 +332,7 @@ function ToolUsage({ usage, options }: TableProps) {
         role="region"
         aria-labelledby="usage-tools-heading"
       >
-        <table className="usage-table">
+        <table className="ui-table usage-table">
           <thead>
             <tr>
               <th scope="col">Tool</th>

@@ -3,7 +3,7 @@
  * and how the other bots are. Plain names throughout (`names.ts`). Built from what the session already has: the
  * activity graph, pending approvals, the open conversation's live tools, and the bots list.
  */
-import type { MouseEvent } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 import type {
   ApprovalSummary,
   ConversationSummary,
@@ -16,6 +16,7 @@ import type { SessionClient } from "./session/session-client.ts";
 import type { ToolProgress } from "./session/session-state.ts";
 import { BotMark, botStatusLabel } from "./marks.tsx";
 import { taskName, toolName } from "./names.ts";
+import { Pill } from "./settings-ui.tsx";
 
 export interface WorkbenchProps {
   readonly bot: ConversationSummary;
@@ -33,6 +34,11 @@ export interface WorkbenchProps {
   readonly canDecideApproval: boolean;
   readonly onDecideApproval: SessionClient["decideApproval"];
   readonly onOpenBot: (conversationId: number) => void;
+  /**
+   * Stop (MIPI-71), when the agent advertises `run.control` and this screen may use it: stops a conversation's run.
+   * True once the agent took the stop.
+   */
+  readonly onStop?: (conversationId: number) => Promise<boolean>;
 }
 
 type Group = "running" | "waiting";
@@ -69,6 +75,49 @@ function wakeText(task: TaskGraphNode): string {
   }
 }
 
+/**
+ * Whether Stop is offered on a task: only in one of the owner's own conversations that this screen lists, a bot or a
+ * side chat, never a helper's (a subagent's) and never an archived one. A conversation the list doesn't have is
+ * someone else's until shown otherwise (MIPI-130 review).
+ */
+export function canStop(
+  conversations: readonly ConversationSummary[],
+  task: TaskGraphNode,
+): boolean {
+  const where = conversations.find(({ id }) => id === task.conversationId);
+  return where !== undefined && where.owner === undefined && where.archivedAt === undefined;
+}
+
+/** How long a task has run, from when this screen first saw it: "12s", "3m", "1h 5m". */
+export function durationText(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** When this screen first saw each running task: the graph carries no start time. */
+function useFirstSeen(ids: readonly string[]): ReadonlyMap<string, number> {
+  const [seen, setSeen] = useState<ReadonlyMap<string, number>>(new Map());
+  const [, setTick] = useState(0);
+  const key = ids.join(",");
+  useEffect(() => {
+    setSeen((current) => {
+      const now = Date.now();
+      const next = new Map(ids.map((id) => [id, current.get(id) ?? now] as const));
+      return next;
+    });
+    if (ids.length === 0) return;
+    const timer = window.setInterval(() => setTick((tick) => tick + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [key]);
+  return seen;
+}
+
+const without = (set: ReadonlySet<number>, value: number): ReadonlySet<number> =>
+  new Set([...set].filter((entry) => entry !== value));
+
 const stepMark: Record<ToolProgress["status"], string> = {
   pending: "Queued",
   running: "Running",
@@ -91,6 +140,7 @@ export function Workbench({
   canDecideApproval,
   onDecideApproval,
   onOpenBot,
+  onStop,
 }: WorkbenchProps) {
   const waitingOnOwner = approvalsForBot(conversations, approvals, bot.id);
   const tasks = tasksOfBot(conversations, graph, bot.id);
@@ -101,6 +151,27 @@ export function Workbench({
     task.kind === "pi.generation" && task.conversationId === bot.id ? tools : [];
   const others = bots.filter(({ id }) => id !== bot.id);
   const name = label(bot);
+  const firstSeen = useFirstSeen(running.map(({ id }) => String(id)));
+  // Stop pressed: the card says "Stopping…" until its run ends.
+  const [stopping, setStopping] = useState<ReadonlySet<number>>(new Set());
+  const runningIn = new Set<number>(running.map(({ conversationId }) => conversationId));
+  if ([...stopping].some((id) => !runningIn.has(id))) {
+    setStopping(new Set([...stopping].filter((id) => runningIn.has(id))));
+  }
+  /** Stop is for the owner's own runs: the bot's and its side chats', never a helper's (MIPI-130). */
+  const stoppable = (task: TaskGraphNode): boolean =>
+    onStop !== undefined && canStop(conversations, task);
+  const stop = (conversationId: number): void => {
+    if (onStop === undefined) return;
+    setStopping((current) => new Set([...current, conversationId]));
+    // Refused or lost: the card offers Stop again, and the session's error line says why.
+    void onStop(conversationId).then(
+      (taken) => {
+        if (!taken) setStopping((current) => without(current, conversationId));
+      },
+      () => setStopping((current) => without(current, conversationId)),
+    );
+  };
 
   /** A task run in a conversation of this bot other than its own: says which kind. */
   const whereText = (conversationId: number) => {
@@ -169,11 +240,30 @@ export function Workbench({
               const steps = stepsFor(task);
               return (
                 <li key={task.id} className="workbench-card workbench-card--running">
-                  <p className="workbench-card-title">
-                    <span className="workbench-pulse" aria-hidden="true" />
-                    {taskName(task.kind)}
-                    {taskWhere(task)}
-                  </p>
+                  <div className="workbench-card-head">
+                    <p className="workbench-card-title">
+                      <span className="workbench-pulse" aria-hidden="true" />
+                      {taskName(task.kind)}
+                      {taskWhere(task)}
+                      <span className="workbench-card-time">
+                        {durationText(Date.now() - (firstSeen.get(String(task.id)) ?? Date.now()))}
+                      </span>
+                    </p>
+                    {!stoppable(task) ? null : stopping.has(task.conversationId) ||
+                      task.abortRequested ? (
+                      <span className="workbench-stopping" role="status">
+                        Stopping…
+                      </span>
+                    ) : (
+                      <Pill
+                        className="workbench-stop"
+                        aria-label={`Stop ${taskName(task.kind).toLowerCase()}`}
+                        onClick={() => stop(task.conversationId)}
+                      >
+                        Stop
+                      </Pill>
+                    )}
+                  </div>
                   {steps.length === 0 ? null : (
                     <ol className="workbench-steps" aria-label="Steps">
                       {steps.map((step) => (
@@ -200,14 +290,28 @@ export function Workbench({
           <h3 id="workbench-waiting" className="section-label">
             Waiting
           </h3>
-          <ul className="workbench-cards">
+          <ul className="ui-group workbench-waiting-list">
             {waiting.map((task) => (
-              <li key={task.id} className="workbench-card">
-                <p className="workbench-card-title">
-                  {taskName(task.kind)}
-                  {taskWhere(task)}
-                </p>
-                <p className="workbench-card-note">{wakeText(task)}</p>
+              <li key={task.id} className="ui-row workbench-card">
+                <svg
+                  className="ui-icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={1.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM12 8v4l3 2" />
+                </svg>
+                <span className="ui-row-text">
+                  <span className="ui-row-title workbench-card-title">
+                    {taskName(task.kind)}
+                    {taskWhere(task)}
+                  </span>
+                </span>
+                <span className="ui-value workbench-card-note">{wakeText(task)}</span>
               </li>
             ))}
           </ul>

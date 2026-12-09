@@ -115,7 +115,7 @@ export interface PiSession {
   /** Sends the conversation's draft; false when there is nothing to send or it can't be sent. */
   sendDraft(conversationId: number): boolean;
   /** Stop and Send now (MIPI-71), behind `run.control`. Failures show on the error line. */
-  stopRun(conversationId: number): Promise<void>;
+  stopRun(conversationId: number): Promise<boolean>;
   sendNow(conversationId: number, submissionId: number): Promise<void>;
   clearError(): void;
   /** Loads the page of the transcript before the oldest entry loaded. */

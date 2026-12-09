@@ -1,0 +1,1780 @@
+/*
+ * Settings, the Workbench and the forms (MIPI-130, `docs/web-redesign.md` "MIPI-130: Settings, Workbench and forms").
+ * The reference is the Claude app's own Settings: plain rows in soft filled groups, values on the right, editing on
+ * its own page, no outlined boxes. First the building blocks (`settings-ui.tsx`), then the shell, then each screen.
+ */
+
+/* ── The building blocks ─────────────────────────────────────────────────────────────────────────────────── */
+
+.ui-caption {
+  margin: 26px 14px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.ui-footnote {
+  margin: 8px 14px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.ui-footnote--danger {
+  color: var(--danger);
+}
+
+.ui-group {
+  margin-block-start: 12px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--group);
+}
+
+.ui-caption + .ui-group {
+  margin-block-start: 0;
+}
+
+.ui-group--plain {
+  padding: 14px;
+}
+
+.ui-group--danger {
+  margin-block-start: 28px;
+}
+
+.ui-row {
+  --row-indent: 14px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  inline-size: 100%;
+  min-block-size: 48px;
+  margin: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.35;
+  text-align: start;
+  transition: background 0.1s;
+}
+
+.ui-row:has(> .ui-icon) {
+  --row-indent: 44px;
+}
+
+/* The divider: at the top of every row after the first, starting where the text starts. Never full width. */
+.ui-row + .ui-row::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: var(--row-indent) 0;
+  border-block-start: 1px solid var(--line);
+}
+
+button.ui-row:hover:not(:disabled),
+.ui-row--choice:hover {
+  background: var(--hover);
+}
+
+button.ui-row:active:not(:disabled) {
+  transform: none;
+  background: var(--sel);
+}
+
+button.ui-row:disabled {
+  opacity: 0.45;
+}
+
+.ui-row:focus-visible,
+.ui-row:has(> .ui-choice select:focus-visible),
+.ui-field:has(> :is(input, textarea):focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ui-icon {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.ui-row-title {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  padding: 9px 0;
+}
+
+.ui-row-text > .ui-row-title {
+  flex: none;
+}
+
+.ui-row-detail {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-value {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 55%;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-row-detail--danger,
+.ui-value--danger {
+  color: var(--danger);
+}
+
+.ui-row-detail--waiting,
+.ui-value--waiting {
+  color: var(--waiting);
+}
+
+.ui-chevron {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.ui-choice-mark {
+  flex: none;
+  inline-size: 10px;
+  block-size: 13px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.ui-row--action {
+  color: var(--link);
+}
+
+.ui-row--action:disabled {
+  color: var(--muted);
+}
+
+.ui-row--danger,
+.ui-row--confirm {
+  color: var(--danger);
+}
+
+.ui-row--confirm .ui-row-title {
+  white-space: normal;
+  padding: 10px 0;
+}
+
+.ui-row-pills {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+/* A choice: the native select, dressed as the row's value. */
+.ui-choice {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 60%;
+}
+
+.ui-select {
+  appearance: none;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-align: end;
+  text-align-last: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ui-select:focus-visible {
+  outline: 0;
+}
+
+.ui-select:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* A switch: the whole row is the control. */
+.ui-switch {
+  position: relative;
+  flex: none;
+  inline-size: 40px;
+  block-size: 24px;
+  border-radius: 12px;
+  background: var(--sel);
+  transition: background 0.2s;
+}
+
+.ui-switch::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+  transition: transform 0.2s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+.ui-switch--on {
+  background: var(--switch-on);
+}
+
+.ui-switch--on::after {
+  transform: translateX(16px);
+}
+
+/* A field: a short key, then a borderless control filling the rest. */
+.ui-field {
+  cursor: text;
+}
+
+.ui-key {
+  flex: none;
+  inline-size: 120px;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-field > input,
+.ui-field > textarea {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 12px 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  box-shadow: none;
+}
+
+.ui-field > textarea {
+  resize: vertical;
+  min-block-size: 3em;
+  line-height: 1.45;
+}
+
+.ui-field > input::placeholder,
+.ui-field > textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+.ui-field > input:disabled,
+.ui-field > textarea:disabled {
+  opacity: 0.6;
+}
+
+.ui-masked {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-link {
+  flex: none;
+  min-block-size: 0;
+  padding: 0;
+  background: none;
+  color: var(--link);
+}
+
+.ui-link:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+
+/* A pill. */
+.ui-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  block-size: 30px;
+  min-block-size: 0;
+  padding: 0 14px;
+  border-radius: 15px;
+  background: var(--sel);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    transform 0.08s,
+    background 0.12s,
+    opacity 0.12s;
+}
+
+.ui-pill:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ui-pill:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.ui-pill:disabled {
+  opacity: 0.4;
+}
+
+.ui-pill--primary,
+.ui-pill--primary:hover:not(:disabled) {
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+}
+
+.ui-pill--danger {
+  color: var(--danger);
+}
+
+.ui-pill-icon {
+  display: none;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+/* A segmented control. */
+.ui-segmented {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--group);
+}
+
+.ui-segmented > button {
+  block-size: 28px;
+  min-block-size: 0;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.ui-segmented > button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ui-segmented > [aria-checked="true"],
+.ui-segmented > [aria-checked="true"]:hover:not(:disabled) {
+  background: var(--sel);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* On a group, the segment's own fill would vanish: it takes the page's. */
+.ui-group .ui-segmented {
+  background: var(--bg);
+}
+
+/* Dots and the meter. */
+.ui-dot {
+  display: inline-block;
+  flex: none;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.ui-dot--ok,
+.ui-dot--live {
+  background: var(--switch-on);
+}
+
+.ui-dot--error {
+  background: var(--danger);
+}
+
+.ui-dot--waiting {
+  background: var(--waiting);
+}
+
+.ui-dot--off {
+  background: var(--line);
+}
+
+.ui-meter {
+  block-size: 6px;
+  margin: 8px 0 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.ui-meter-fill {
+  display: block;
+  block-size: 100%;
+  border-radius: 3px;
+  background: var(--meter);
+}
+
+.ui-meter-fill--high {
+  background: var(--meter-high);
+}
+
+/* A table inside a group (Usage, Diagnostics). */
+.ui-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.ui-table th {
+  padding: 10px 14px;
+  color: var(--muted);
+  font-weight: 500;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.ui-table td {
+  padding: 10px 14px;
+  border-block-start: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.ui-mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+/* Phone and touch: bigger rows and controls, 16px text so iOS doesn't zoom into a field. */
+@media (pointer: coarse), (width < 44rem) {
+  .ui-caption {
+    margin: 22px 16px 8px;
+  }
+
+  .ui-footnote {
+    margin: 8px 16px 0;
+  }
+
+  .ui-group {
+    margin-block-start: 14px;
+    border-radius: 16px;
+  }
+
+  .ui-row {
+    --row-indent: 16px;
+    gap: 14px;
+    min-block-size: 52px;
+    padding: 0 16px;
+    font-size: 16px;
+  }
+
+  .ui-row:has(> .ui-icon) {
+    --row-indent: 52px;
+  }
+
+  .ui-row-text {
+    padding: 10px 0;
+  }
+
+  .ui-icon {
+    inline-size: 22px;
+    block-size: 22px;
+  }
+
+  .ui-chevron {
+    inline-size: 16px;
+    block-size: 16px;
+  }
+
+  .ui-key {
+    inline-size: 96px;
+  }
+
+  .ui-field > input,
+  .ui-field > textarea {
+    padding: 14px 0;
+    font-size: 16px;
+  }
+
+  .ui-switch {
+    inline-size: 51px;
+    block-size: 31px;
+    border-radius: 16px;
+  }
+
+  .ui-switch::after {
+    inline-size: 27px;
+    block-size: 27px;
+    box-shadow: 0 2px 4px rgb(0 0 0 / 25%);
+  }
+
+  .ui-switch--on::after {
+    transform: translateX(20px);
+  }
+
+  .ui-pill {
+    block-size: var(--touch);
+    padding: 0 18px;
+    border-radius: calc(var(--touch) / 2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-row,
+  .ui-switch,
+  .ui-switch::after,
+  .ui-pill {
+    transition: none;
+  }
+}
+
+/* ── The Settings shell ──────────────────────────────────────────────────────────────────────────────────── */
+
+.settings-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  block-size: 52px;
+  padding: 0 12px 0 20px;
+  border-block-end: 1px solid var(--line);
+}
+
+.settings-header h2 {
+  flex: 1;
+  margin: 0;
+  font-family: var(--font-names);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.settings-close {
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  min-block-size: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+}
+
+.settings-close:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.settings-close svg {
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.settings-body {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-block-size: 0;
+}
+
+.settings-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-block-size: 0;
+  padding: 20px 12px;
+  overflow-y: auto;
+}
+
+.settings-section-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  inline-size: 100%;
+  block-size: 34px;
+  min-block-size: 0;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font-size: 14px;
+  text-align: start;
+  white-space: nowrap;
+  transition: background 0.12s;
+}
+
+.settings-section-link > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-section-link > svg {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.settings-section-link:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.settings-section-link:active:not(:disabled) {
+  transform: none;
+}
+
+.settings-section-link[aria-current="page"],
+.settings-section-link[aria-current="page"]:hover {
+  background: var(--sel);
+  font-weight: 500;
+}
+
+.settings-content {
+  position: relative;
+  min-block-size: 0;
+  padding: 32px 40px 64px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* A page: its head (back, title, actions), then its body. */
+.ui-page {
+  max-inline-size: 640px;
+}
+
+.ui-page--wide {
+  max-inline-size: 880px;
+}
+
+.ui-page-head {
+  display: grid;
+  grid-template-areas:
+    "back back"
+    "title actions";
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.ui-back {
+  grid-area: back;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  block-size: 30px;
+  min-block-size: 0;
+  margin: 0 0 6px -6px;
+  padding: 0 8px 0 2px;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.ui-back:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.ui-back-icon {
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.ui-page-title {
+  grid-area: title;
+  min-inline-size: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-page-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ui-page-close {
+  display: none;
+}
+
+.ui-page-body {
+  padding-block-start: 8px;
+}
+
+.ui-page-body > .ui-group:first-child,
+.ui-page-body > .ui-footnote:first-child + .ui-group {
+  margin-block-start: 20px;
+}
+
+.ui-page-body > .ui-footnote:first-child {
+  margin: 0;
+}
+
+/* The page stack on a desktop: only the top page shows, and it slides in. */
+.settings-page.is-under,
+.settings-page.is-leaving {
+  display: none;
+}
+
+.settings-page.is-pushed {
+  animation: settings-push 0.26s cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+.settings-page.is-returned {
+  animation: settings-return 0.26s cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+@keyframes settings-push {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+}
+
+@keyframes settings-return {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
+}
+
+/* MiPi itself, in General and at the top of the phone's list. */
+.settings-app-row {
+  min-block-size: 64px;
+}
+
+.settings-app-mark {
+  display: block;
+  flex: none;
+}
+
+.settings-app-mark > .mipi-logo {
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: 10px;
+}
+
+.settings-app-name {
+  font-weight: 500;
+}
+
+/* "Discard changes?": over Settings, until the owner answers. */
+.settings-confirm-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 30%);
+  animation: settings-fade 0.14s ease-out;
+}
+
+.settings-confirm {
+  inline-size: min(340px, 100%);
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--bg);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 30%);
+  animation: settings-pop-in 0.14s ease-out;
+}
+
+.settings-confirm h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.settings-confirm p {
+  margin: 6px 0 18px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.settings-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@keyframes settings-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes settings-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+/* Wide: Settings takes the chat's place beside the sidebar. */
+@media (width >= 44rem) {
+  .settings-panel {
+    position: relative;
+    grid-column: 2 / -1;
+    grid-row: 1;
+    z-index: auto;
+  }
+}
+
+/* The installed app's title bar (MIPI-133): Settings' header is it while Settings is open. */
+@media (display-mode: window-controls-overlay) and (width >= 44rem) {
+  .settings-header {
+    padding-inline-end: calc(
+      100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px
+    );
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+
+  .settings-header button {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+}
+
+/* ── A phone: Settings is a sheet over the screen, and each page pushes over the last ─────────────────────── */
+
+@media (width < 44rem) {
+  .session-main {
+    transform-origin: 50% 0;
+    transition:
+      transform 0.42s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.42s cubic-bezier(0.32, 0.72, 0, 1),
+      filter 0.42s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .session-workspace--settings-open {
+    background: #000000;
+  }
+
+  .session-workspace--settings-open .session-main {
+    overflow: hidden;
+    border-radius: 16px;
+    transform: translateY(10px) scale(0.93);
+    filter: brightness(0.55);
+  }
+
+  .settings-panel {
+    position: fixed;
+    inset: calc(14px + var(--safe-top)) 0 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -4px 30px rgb(0 0 0 / 25%);
+    animation: settings-sheet-up 0.42s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .settings-panel--leaving {
+    animation: settings-sheet-down 0.42s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+  }
+
+  .settings-header,
+  .settings-sections {
+    display: none;
+  }
+
+  .settings-body,
+  .settings-content {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .settings-stack {
+    position: relative;
+    flex: 1;
+    min-block-size: 0;
+    overflow: hidden;
+  }
+
+  .settings-page {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    transition: transform 0.3s cubic-bezier(0.25, 0.9, 0.3, 1);
+  }
+
+  .settings-page::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: #000000;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s cubic-bezier(0.25, 0.9, 0.3, 1);
+  }
+
+  .settings-page.is-under,
+  .settings-page.is-leaving {
+    display: flex;
+  }
+
+  .settings-page.is-under {
+    transform: translateX(-30%);
+  }
+
+  .settings-page.is-under::after {
+    opacity: 0.35;
+  }
+
+  .settings-page.is-pushed {
+    animation: settings-phone-push 0.3s cubic-bezier(0.25, 0.9, 0.3, 1);
+  }
+
+  .settings-page.is-returned {
+    animation: none;
+  }
+
+  .settings-page.is-leaving {
+    z-index: 1;
+    animation: settings-phone-leave 0.3s cubic-bezier(0.25, 0.9, 0.3, 1) forwards;
+  }
+
+  .settings-page > .ui-page,
+  .settings-page > .ui-page--wide {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 0;
+    max-inline-size: none;
+  }
+
+  /* A page's bar: Back or ✕ on the left, the title centred, its action on the right. */
+  .ui-page-head {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    block-size: 60px;
+    padding: 0 14px;
+  }
+
+  .ui-page-title {
+    position: absolute;
+    inset-inline: 64px;
+    font-size: 16px;
+    letter-spacing: 0;
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .ui-page-head .ui-back,
+  .ui-page-head .ui-bar-button,
+  .ui-page-actions .ui-pill.ui-pill--has-icon {
+    display: grid;
+    place-items: center;
+    inline-size: 40px;
+    block-size: 40px;
+    min-block-size: 0;
+    margin: 0;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--glass);
+    color: var(--ink);
+  }
+
+  .ui-back-label,
+  .ui-page-actions .ui-pill--has-icon .ui-pill-text {
+    display: none;
+  }
+
+  .ui-back-icon,
+  .ui-bar-button svg {
+    inline-size: 18px;
+    block-size: 18px;
+  }
+
+  .ui-page-actions {
+    margin-inline-start: auto;
+  }
+
+  .ui-page-actions .ui-pill--has-icon .ui-pill-icon {
+    display: block;
+  }
+
+  /* ✓ stays dim until something changes, then fills. */
+  .ui-page-actions .ui-pill--has-icon:disabled {
+    opacity: 0.45;
+  }
+
+  .ui-page-actions .ui-pill--primary.ui-pill--has-icon:not(:disabled) {
+    background: var(--accent-fill);
+    color: var(--accent-ink);
+  }
+
+  .ui-page-actions .ui-pill:not(.ui-pill--has-icon) {
+    block-size: 36px;
+    min-block-size: 0;
+    padding: 0 14px;
+    border-radius: 18px;
+  }
+
+  .ui-page-body {
+    flex: 1;
+    min-block-size: 0;
+    padding: 4px calc(16px + var(--safe-right)) calc(40px + var(--safe-bottom))
+      calc(16px + var(--safe-left));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ui-page-body > .ui-group:first-child,
+  .ui-page-body > .ui-footnote:first-child + .ui-group {
+    margin-block-start: 4px;
+  }
+
+  .ui-page-body > .ui-footnote:first-child {
+    margin: 0 16px 14px;
+  }
+
+  .ui-page-close {
+    display: grid;
+  }
+}
+
+:root {
+  --glass: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 9%));
+}
+
+@keyframes settings-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes settings-sheet-down {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes settings-phone-push {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes settings-phone-leave {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-page,
+  .settings-page::after,
+  .settings-panel,
+  .session-main,
+  .settings-confirm-layer,
+  .settings-confirm {
+    transition: none;
+    animation: none;
+  }
+
+  .settings-page.is-pushed,
+  .settings-page.is-returned,
+  .settings-page.is-leaving,
+  .settings-panel--leaving {
+    animation: none;
+  }
+}
+
+/* A tick row: the checkbox is the row's label; the tick shows while checked. */
+.ui-row--check {
+  cursor: pointer;
+}
+
+.ui-row--check:hover {
+  background: var(--hover);
+}
+
+.ui-check-input {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ui-check-mark {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--accent);
+  visibility: hidden;
+}
+
+.ui-check-input:checked + .ui-check-mark {
+  visibility: visible;
+}
+
+.ui-row--check:has(.ui-check-input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ui-row--check:has(.ui-check-input:disabled) {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* A strip in a group: a dot, what happened, and what to do. */
+.ui-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.ui-notice-text {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* An edit page's own pages, and a form that is a page: they fill the page on a phone. */
+.settings-stack > .settings-page[hidden] {
+  display: none;
+}
+
+@media (width < 44rem) {
+  .settings-fill,
+  .settings-page > form,
+  .settings-page > .settings-form {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+
+  .settings-fill > .settings-page {
+    background: var(--bg);
+  }
+}
+
+.ui-fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ui-muted {
+  color: var(--muted);
+}
+
+.ui-footnote-list {
+  padding-inline-start: 18px;
+}
+
+.ui-pill-row {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-block-start: 12px;
+}
+
+.ui-field > input[type="datetime-local"] {
+  color: var(--muted);
+}
+
+.ui-field > input[type="datetime-local"]:focus,
+.ui-field > input[type="datetime-local"]:valid:not([value=""]) {
+  color: var(--ink);
+}
+
+/* ── Vault ───────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.vault-audit-row {
+  align-items: flex-start;
+}
+
+.vault-audit-when {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 9px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@media (width < 44rem) {
+  .ui-fieldset {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+}
+
+.ui-field > textarea {
+  resize: none;
+  field-sizing: content;
+  max-block-size: 8lh;
+}
+
+/* ── Models & Providers ──────────────────────────────────────────────────────────────────────────────────── */
+
+.models-row + .models-row > .ui-row::before,
+.models-row + .ui-row::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: var(--row-indent) 0;
+  border-block-start: 1px solid var(--line);
+}
+
+.models-facts {
+  color: var(--muted);
+}
+
+.ui-masked--dots {
+  letter-spacing: 2px;
+}
+
+/* ── Usage ───────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.usage-summary {
+  margin-block-start: 20px;
+}
+
+.usage-window-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.usage-window-head > :last-child,
+.usage-resets {
+  color: var(--muted);
+}
+
+.usage-resets {
+  font-size: 13px;
+}
+
+.usage-window--limited .usage-window-head > :last-child {
+  color: var(--danger);
+}
+
+.usage-table-scroll {
+  overflow-x: auto;
+}
+
+.usage-table th:not(:first-child),
+.usage-table td {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.usage-table .usage-group th,
+.usage-table .usage-group td {
+  font-weight: 600;
+}
+
+.usage-table .usage-name {
+  font-weight: 400;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+/* ── Diagnostics ─────────────────────────────────────────────────────────────────────────────────────────── */
+
+.diag-banner {
+  margin-block-start: 20px;
+}
+
+.diag-banner .ui-notice + .ui-notice {
+  border-block-start: 1px solid var(--line);
+}
+
+.diag-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0 8px;
+}
+
+.diag-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+}
+
+.diag-live-status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.diag-live--on {
+  color: var(--ink);
+}
+
+.diag-count--error {
+  color: var(--danger);
+}
+
+.diag-health {
+  margin: 0 0 12px;
+}
+
+.diag-health .ui-link {
+  font-size: 13px;
+}
+
+.diag-table-scroll {
+  overflow-x: auto;
+}
+
+.diag-time {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.diag-row--warn .diag-time {
+  color: var(--waiting);
+}
+
+.diag-row--error .diag-time {
+  color: var(--danger);
+}
+
+.diag-event {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.diag-code {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.diag-code .ui-link {
+  font-size: 12.5px;
+}
+
+.diag-source-cell {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.diag-outcome--error,
+.diag-outcome--failed {
+  color: var(--danger);
+}
+
+.diag-outcome--held {
+  color: var(--waiting);
+}
+
+.diag-detail-row pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* On a phone the table is two-line rows: the event, then its code; the time as the value. */
+@media (width < 44rem) {
+  .diag-table thead {
+    display: none;
+  }
+
+  .diag-table,
+  .diag-table tbody {
+    display: block;
+  }
+
+  .diag-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 2px;
+    padding: 10px 16px;
+    line-height: 1.4;
+  }
+
+  .diag-row + .diag-row,
+  .diag-detail-row + .diag-row {
+    border-block-start: 1px solid var(--line);
+  }
+
+  .diag-table td {
+    padding: 0;
+    border: 0;
+  }
+
+  .diag-row .diag-event {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .diag-row .diag-time {
+    grid-column: 2;
+    grid-row: 1;
+    padding-inline-start: 12px;
+  }
+
+  .diag-row .diag-source-cell {
+    grid-column: 1;
+    font-size: 13px;
+  }
+
+  .diag-detail-row:not([hidden]) {
+    display: block;
+    padding: 0 16px 10px;
+  }
+
+  .diag-live-status {
+    margin-inline-start: 0;
+  }
+}
+
+/* ── Archived ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.archived-list {
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.archived-open {
+  display: flex;
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+}
+
+.archived-open:hover:not(:disabled) {
+  background: none;
+}
+
+.archived-open:active:not(:disabled) {
+  transform: none;
+}
+
+.archived-entry:has(.archived-open:hover) {
+  background: var(--hover);
+}
+
+.archived-open:focus-visible {
+  outline: 0;
+}
+
+.archived-entry:has(.archived-open:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.settings-empty {
+  color: var(--muted);
+}
+
+/* Shown on one layout only: a page bar on a phone holds a single action. */
+@media (width < 44rem) {
+  .ui-page-actions .ui-wide-only {
+    display: none;
+  }
+}
+
+@media (width >= 44rem) {
+  .ui-narrow-only {
+    display: none;
+  }
+}
+
+/* ── The approval card (chat and Workbench) ──────────────────────────────────────────────────────────────── */
+
+.approval-card h3,
+.approval-card p {
+  margin: 0;
+}
+
+.approval-card > header,
+.approval-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.approval-head h3,
+.approval-card > header h3 {
+  flex: 1;
+  min-inline-size: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.approval-expiry,
+.approval-reason,
+.approval-tool {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.approval-summary {
+  font-size: 16px;
+}
+
+.approval-rows {
+  margin: 6px -16px 0;
+  border-block-start: 1px solid var(--line);
+}
+
+.approval-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  inline-size: 100%;
+  min-block-size: 44px;
+  margin: 0;
+  padding: 0 16px;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 15px;
+  text-align: start;
+}
+
+button.approval-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+button.approval-row:active:not(:disabled) {
+  transform: none;
+}
+
+.approval-row-title {
+  flex: 1;
+}
+
+.approval-row-value {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.approval-row-value .approval-tool {
+  font-size: inherit;
+}
+
+.approval-chevron--open {
+  transform: rotate(90deg);
+}
+
+.approval-arguments {
+  max-block-size: 10rem;
+  margin: 0 16px 8px;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+.approval-form {
+  position: relative;
+}
+
+.approval-form::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 16px 0;
+  border-block-start: 1px solid var(--line);
+}
+
+.approval-note {
+  inline-size: 100%;
+  min-block-size: 44px;
+  margin: 0;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+}
+
+.approval-note::placeholder {
+  color: var(--muted);
+}
+
+.approval-form:has(.approval-note:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-start: 4px;
+}
+
+/* The login and missing-secret cards keep their own buttons: they take the pill's look. */
+.approval-actions > button:not(.ui-pill) {
+  block-size: 32px;
+  min-block-size: 0;
+  padding: 0 14px;
+  border-radius: 16px;
+  background: var(--sel);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.approval-actions > button[type="submit"]:not(.ui-pill) {
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+}
+
+.approval-actions .ui-pill {
+  block-size: 32px;
+}
+
+.approval-error {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+@media (pointer: coarse), (width < 44rem) {
+  .approval-actions > * {
+    flex: 1;
+  }
+
+  .approval-actions .ui-pill,
+  .approval-actions > button:not(.ui-pill) {
+    block-size: var(--touch);
+  }
+}
+
+/* Keys a provider names itself ("Master password"): as wide as they need, up to half the row. */
+.ui-group--wide-keys .ui-key {
+  inline-size: auto;
+  min-inline-size: 120px;
+  max-inline-size: 50%;
+}
+
+@media (pointer: coarse), (width < 44rem) {
+  .ui-group--wide-keys .ui-key {
+    min-inline-size: 96px;
+  }
+}

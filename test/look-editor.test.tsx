@@ -17,32 +17,40 @@ const render = (summary: ConversationSummary, looks: ReadonlyMap<number, BotLook
 describe("the Look editor (MIPI-39)", () => {
   it("offers a bot's initials, the default letter and None, with today's look picked", () => {
     const html = render(groceries);
-    expect(html).toMatch(/aria-pressed="true"[^>]*>First letter</);
-    expect(html).toContain(">Gr<");
-    expect(html).toContain(">None<");
+    expect(html).toContain('<option value="initial" selected="">First letter</option>');
+    expect(html).toContain('<option value="initials">Gr</option>');
+    expect(html).toContain('<option value="none">None</option>');
+    expect(html).toContain("How Groceries looks everywhere");
+    expect(html).toContain("Each pick saves at once.");
     // The squircle is the default shape; Reset has nothing to undo yet.
     expect(html).toMatch(
-      /aria-pressed="true"[^>]*><span class="bot-mark[^"]*"[^>]*><span class="bot-mark-face bot-mark-face--squircle"/,
+      /aria-pressed="true" aria-label="Squircle"[^>]*><span class="bot-mark[^"]*"[^>]*><span class="bot-mark-face bot-mark-face--squircle"/,
     );
-    expect(html).toMatch(/<button class="text-button" type="button" disabled="">Reset<\/button>/);
+    expect(html).toMatch(
+      /<button class="ui-link" type="button" disabled="">Reset to default<\/button>/,
+    );
+    // Five quick colours, MiPi's indigo first; the slider takes any other.
+    expect(html.match(/aria-label="Hue \d+"/g)).toHaveLength(5);
   });
 
   it("calls MiPi's default its logo, and shows a saved look picked with its own text in the field", () => {
-    expect(render(mipi)).toMatch(/aria-pressed="true"[^>]*>Mi logo</);
+    expect(render(mipi)).toContain('<option value="initial" selected="">Mi logo</option>');
     const saved: BotLook = { shape: "hexagon", hue: 311, text: { kind: "letters", text: "WL" } };
     const html = render(groceries, new Map([[6, saved]]));
     expect(html).toMatch(
-      /aria-pressed="true"[^>]*><span[^>]*><span class="bot-mark-face bot-mark-face--hexagon/,
+      /aria-pressed="true" aria-label="Hexagon"[^>]*><span[^>]*><span class="bot-mark-face bot-mark-face--hexagon/,
     );
+    // The owner's own letters: the choice says so, and the field shows them.
+    expect(html).toContain('<option value="own" selected="">Two letters or an emoji…</option>');
     expect(html).toContain('value="WL"');
     expect(html).toContain('value="311"');
-    expect(html).toMatch(/<button class="text-button" type="button">Reset<\/button>/);
+    expect(html).toMatch(/<button class="ui-link" type="button">Reset to default<\/button>/);
   });
 
   it("offers no initials chip for a name whose initials couldn't be a mark (PR #97 review)", () => {
     const html = render({ id: 9, kind: "bot", name: "🦊 Cook" });
     expect(html).not.toContain("🦊C");
-    expect(html).toMatch(/>First letter<\/button><button type="button" aria-pressed="false">🦊</);
+    expect(html).toMatch(/>First letter<\/option><option value="none">/);
   });
 
   it("finds two letters for a name", () => {
