@@ -407,10 +407,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
   const onEscape = useEffectEvent((event: globalThis.KeyboardEvent) => {
     const target = event.target;
+    // In Settings a field gives Esc back: it goes back a page, and a page with changes asks first (MIPI-130).
     const otherField =
       target !== promptRef.current &&
       target instanceof Element &&
-      target.matches("input, select, textarea");
+      target.matches("input, select, textarea") &&
+      !(target.closest("#settings-panel") !== null && target.matches("input, textarea"));
     const details = detailsRef.current?.open === true;
     const compact = compactActivityLayout();
     type Layer = "new-bot" | "drawer" | "settings" | "activity" | "details";

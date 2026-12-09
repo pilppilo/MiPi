@@ -1,112 +1,222 @@
 /**
- * Who may use a Login or a Secret, and when (MIPI-116): the access mode, the bots, the sites already approved under
- * "Ask on first use", and an expiry. Shared by both forms, inside their Advanced section. The checkboxes are read from
- * the form's data (`botAccess`, `bots`, `approvedHosts`); the expiry is controlled by the form, which checks it.
+ * Who may use a Login or a Secret, and when (MIPI-116, redrawn on MIPI-130): Ask me, the bots (on their own page), the
+ * sites already approved under "Ask on first use", and an expiry. Shared by both forms. The ticks are real checkboxes
+ * the form reads by name (`botAccess`, `bots`, `approvedHosts`, `expiresAt`), kept by the form so their pages can
+ * name what is ticked.
  */
+import { useState } from "react";
 import type { BotAccess, ConversationSummary, SecretPolicy } from "../protocol.ts";
+import { CheckRow, ChoiceRow, FieldRow, Footnote, Group, NavRow } from "./settings-ui.tsx";
 import { accessChoices, accessHelp, accessLabel } from "./vault-forms.ts";
 
-export function VaultAccessFields({
-  policy,
-  bots,
-  access,
-  setAccess,
-  hostless,
-  expiry,
-  setExpiry,
+/** "Ask me": the access modes as the row's value reads them. */
+export const askLabel: Record<BotAccess, string> = {
+  "first-use": "On first use",
+  approve: "Every time",
+  auto: "Only for changes",
+  none: "No bot may use it",
+};
+
+/** The bots a form offers: MiPi and the bots, archived ones only when already ticked, and any grant no longer listed. */
+function offeredBots(
+  conversations: readonly ConversationSummary[],
+  initial: readonly number[],
+): { readonly eligible: readonly ConversationSummary[]; readonly missing: readonly number[] } {
+  const eligible = conversations.filter(
+    ({ kind, archivedAt, id }) =>
+      (kind === "main" || kind === "bot") && (archivedAt === undefined || initial.includes(id)),
+  );
+  return { eligible, missing: initial.filter((id) => !eligible.some((bot) => bot.id === id)) };
+}
+
+/** What the access pages tick, kept while the form is open. */
+export function useAccessTicks(policy: SecretPolicy | undefined, bots: readonly number[]) {
+  const [ticked, setTicked] = useState<readonly number[]>(bots);
+  const [approved, setApproved] = useState<readonly string[]>(policy?.approvedHosts ?? []);
+  return {
+    ticked,
+    tickBot: (id: number, on: boolean) =>
+      setTicked((current) => (on ? [...current, id] : current.filter((bot) => bot !== id))),
+    approved,
+    tickSite: (host: string, on: boolean) =>
+      setApproved((current) => (on ? [...current, host] : current.filter((site) => site !== host))),
+  };
+}
+
+export type AccessTicks = ReturnType<typeof useAccessTicks>;
+
+/** The bots' names as the Bots row says them. */
+export function botsSummary(
+  ticked: readonly number[],
+  conversations: readonly ConversationSummary[],
+  label: (conversation: ConversationSummary) => string,
+): string {
+  if (ticked.length === 0) return "None";
+  return ticked
+    .map((id) => {
+      const bot = conversations.find((conversation) => conversation.id === id);
+      return bot === undefined ? `#${id}` : label(bot);
+    })
+    .join(", ");
+}
+
+/** The Bots row: who is ticked, opening the page that ticks them. */
+export function BotsRow({
+  ticks,
+  conversations,
+  label,
+  onOpen,
+}: {
+  readonly ticks: AccessTicks;
+  readonly conversations: readonly ConversationSummary[];
+  readonly label: (conversation: ConversationSummary) => string;
+  readonly onOpen: () => void;
+}) {
+  return (
+    <NavRow title="Bots" value={botsSummary(ticks.ticked, conversations, label)} onClick={onOpen} />
+  );
+}
+
+/** The bots that may use it, each a tick. */
+export function BotsPicker({
+  initial,
+  ticks,
   conversations,
   label,
 }: {
-  /** The stored policy when editing: its approved sites and any grants to bots no longer listed. */
-  readonly policy: SecretPolicy | undefined;
-  /** The bots ticked when the form opens. */
-  readonly bots: readonly number[];
-  readonly access: BotAccess;
-  readonly setAccess: (access: BotAccess) => void;
-  readonly hostless: boolean;
-  readonly expiry: string;
-  readonly setExpiry: (expiry: string) => void;
+  /** The bots ticked when the form opened: an archived one stays offered only then. */
+  readonly initial: readonly number[];
+  readonly ticks: AccessTicks;
   readonly conversations: readonly ConversationSummary[];
   readonly label: (conversation: ConversationSummary) => string;
 }) {
-  const eligible = conversations.filter(
-    ({ kind, archivedAt, id }) =>
-      (kind === "main" || kind === "bot") && (archivedAt === undefined || bots.includes(id)),
-  );
-  const missing = bots.filter((id) => !eligible.some((bot) => bot.id === id));
-  const choices = accessChoices(hostless);
-  const approved = policy?.approvedHosts ?? [];
+  const { eligible, missing } = offeredBots(conversations, initial);
   return (
     <>
-      <label>
-        Bot access
-        <select
-          name="botAccess"
-          value={access}
-          onChange={(event) => {
-            const next = choices.find((choice) => choice === event.currentTarget.value);
-            if (next !== undefined) setAccess(next);
-          }}
-        >
-          {choices.includes(access) ? null : (
-            <option value={access} disabled>
-              {accessLabel[access]} (needs listed sites)
-            </option>
-          )}
-          {choices.map((choice) => (
-            <option key={choice} value={choice}>
-              {accessLabel[choice]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p className="vault-muted">{accessHelp[access]}</p>
-      {access === "first-use" && approved.length > 0 ? (
-        <fieldset className="vault-choices">
-          <legend>Approved sites</legend>
-          <p className="vault-muted">Untick a site to be asked again the next time.</p>
-          {approved.map((host) => (
-            <label key={host} className="vault-check">
-              <input type="checkbox" name="approvedHosts" value={host} defaultChecked />
-              {host}
-            </label>
-          ))}
-        </fieldset>
-      ) : null}
-      <fieldset className="vault-choices">
-        <legend>Bots that may use it</legend>
+      <Group caption="Bots that may use it">
         {eligible.length === 0 && missing.length === 0 ? (
-          <p className="vault-muted">No bots available.</p>
+          <div className="ui-row ui-row--plain">
+            <span className="ui-row-title ui-muted">No bots available.</span>
+          </div>
         ) : null}
         {eligible.map((bot) => (
-          <label key={bot.id} className="vault-check">
-            <input
-              type="checkbox"
-              name="bots"
-              value={bot.id}
-              defaultChecked={bots.includes(bot.id)}
-            />
-            {label(bot)}
-            {bot.archivedAt === undefined ? "" : " (archived)"}
-          </label>
+          <CheckRow
+            key={bot.id}
+            name="bots"
+            value={bot.id}
+            title={label(bot) + (bot.archivedAt === undefined ? "" : " (archived)")}
+            checked={ticks.ticked.includes(bot.id)}
+            onChange={(event) => ticks.tickBot(bot.id, event.currentTarget.checked)}
+          />
         ))}
         {missing.map((id) => (
-          <label key={id} className="vault-check">
-            <input type="checkbox" name="bots" value={id} defaultChecked />#{id} (unavailable)
-          </label>
+          <CheckRow
+            key={id}
+            name="bots"
+            value={id}
+            title={`#${id} (unavailable)`}
+            checked={ticks.ticked.includes(id)}
+            onChange={(event) => ticks.tickBot(id, event.currentTarget.checked)}
+          />
         ))}
-      </fieldset>
-      <label>
-        Expires <span className="vault-muted">(optional, local time)</span>
-        <input
-          name="expiresAt"
-          type="datetime-local"
-          step="0.001"
-          value={expiry}
-          onChange={(event) => setExpiry(event.currentTarget.value)}
-        />
-      </label>
+      </Group>
+      <Footnote>A bot not ticked here can't use it, whatever it asks.</Footnote>
     </>
+  );
+}
+
+/** "Ask me": when MiPi asks before a bot uses it. */
+export function AskRow({
+  access,
+  setAccess,
+  hostless,
+}: {
+  readonly access: BotAccess;
+  readonly setAccess: (access: BotAccess) => void;
+  readonly hostless: boolean;
+}) {
+  const choices = accessChoices(hostless);
+  return (
+    <ChoiceRow
+      title="Ask me"
+      name="botAccess"
+      value={access}
+      aria-label="Bot access"
+      onChange={(event) => {
+        const next = choices.find((choice) => choice === event.currentTarget.value);
+        if (next !== undefined) setAccess(next);
+      }}
+    >
+      {choices.includes(access) ? null : (
+        <option value={access} disabled>
+          {askLabel[access]} (needs listed sites)
+        </option>
+      )}
+      {choices.map((choice) => (
+        <option key={choice} value={choice}>
+          {askLabel[choice]}
+        </option>
+      ))}
+    </ChoiceRow>
+  );
+}
+
+/** What the chosen mode does, under the group. */
+export const accessNote = (access: BotAccess): string => accessHelp[access];
+
+/** The list rows' value for an item's access mode. */
+export const accessValue = (access: BotAccess): string => accessLabel[access];
+
+/** The sites already approved under "Ask on first use": untick one to be asked again. */
+export function ApprovedSites({
+  policy,
+  access,
+  ticks,
+}: {
+  readonly policy: SecretPolicy | undefined;
+  readonly access: BotAccess;
+  readonly ticks: AccessTicks;
+}) {
+  const stored = policy?.approvedHosts ?? [];
+  if (access !== "first-use" || stored.length === 0) return null;
+  return (
+    <>
+      <Group caption="Approved sites">
+        {stored.map((host) => (
+          <CheckRow
+            key={host}
+            name="approvedHosts"
+            value={host}
+            title={host}
+            checked={ticks.approved.includes(host)}
+            onChange={(event) => ticks.tickSite(host, event.currentTarget.checked)}
+          />
+        ))}
+      </Group>
+      <Footnote>Untick a site to be asked again the next time.</Footnote>
+    </>
+  );
+}
+
+/** When it stops working: local time, or never. */
+export function ExpiresRow({
+  expiry,
+  setExpiry,
+}: {
+  readonly expiry: string;
+  readonly setExpiry: (expiry: string) => void;
+}) {
+  return (
+    <FieldRow label="Expires">
+      <input
+        name="expiresAt"
+        type="datetime-local"
+        step="0.001"
+        aria-label="Expires (optional, local time)"
+        value={expiry}
+        onChange={(event) => setExpiry(event.currentTarget.value)}
+      />
+    </FieldRow>
   );
 }
 

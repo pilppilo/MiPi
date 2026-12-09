@@ -1,9 +1,9 @@
 /**
- * Settings → Vault (MIPI-116): the Logins and Secrets MiPi may use, as two plain lists, like a password manager. A
- * Login is a site, a username and a password; a Secret is an API key with a name and a description. Values are never
- * shown back. Below them, the optional places a value can come from (such as a password manager), each off until
- * turned on here (MIPI-114): off, it isn't offered, has no Connect card, and items that use it refuse. No provider is
- * named here: the list comes from the vault.
+ * Settings → Vault (MIPI-116, redrawn on MIPI-130): the Logins and Secrets MiPi may use, as two groups of rows, like a
+ * password manager. A Login is a site, a username and a password; a Secret is an API key with a name and what it's
+ * for. Each opens on a page of its own. Values are never shown back. Below them, the optional places a value can come
+ * from (such as a password manager), each a switch that is off until turned on here (MIPI-114): off, it isn't offered,
+ * has no Connect page, and items that use it refuse. No provider is named here: the list comes from the vault.
  */
 import { useEffect, useState } from "react";
 import type {
@@ -13,17 +13,27 @@ import type {
   VaultList,
   VaultProviderInfo,
 } from "../protocol.ts";
+import { Page, PageStack, usePages } from "./settings-nav.tsx";
+import { ActionRow, Footnote, Group, NavRow, Notice, Pill, SwitchRow } from "./settings-ui.tsx";
 import { storeSetupApi, vaultApi } from "./vault-api.ts";
-import { LaneKey, makeLaneKey, type BotNames, VaultItemCard } from "./VaultItems.tsx";
+import {
+  type BotNames,
+  itemValue,
+  LaneKey,
+  loginDetail,
+  makeLaneKey,
+  secretDetail,
+} from "./VaultItems.tsx";
 import { PersonalMoveBox } from "./PersonalMoveBox.tsx";
 import { VaultLoginForm } from "./VaultLoginForm.tsx";
 import { VaultSecretForm } from "./VaultSecretForm.tsx";
 import { VaultProviderConnect } from "./VaultProviderConnect.tsx";
 
-type Editor =
+type VaultPage =
   | { readonly kind: "add-login" }
   | { readonly kind: "add-secret" }
-  | { readonly kind: "edit"; readonly id: string };
+  | { readonly kind: "item"; readonly id: string }
+  | { readonly kind: "connect"; readonly provider: string };
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Vault request failed.";
@@ -40,6 +50,24 @@ export function vaultLists(items: readonly BotSecretInfo[]): {
   };
 }
 
+/** What an optional source's switch says under its name. */
+export function sourceDetail(provider: VaultProviderInfo): string {
+  if (provider.enabled !== true) return "Off";
+  if (provider.setup === undefined) return "On";
+  return provider.setup.connected ? "On, connected" : "On, not connected yet";
+}
+
+/** The footnote under the optional sources: what each does meanwhile. */
+function sourcesNote(optional: readonly VaultProviderInfo[]): string {
+  const waiting = optional.find(
+    ({ enabled, setup }) => enabled === true && setup !== undefined && !setup.connected,
+  );
+  if (waiting !== undefined) {
+    return `${waiting.label} isn't connected yet. Secrets that use it refuse until you connect it.`;
+  }
+  return "Places a login or secret can come from instead of being typed here. Each is off until you turn it on, and MiPi works without them.";
+}
+
 export function SettingsVaultSection({
   disabled,
   conversations,
@@ -53,10 +81,10 @@ export function SettingsVaultSection({
   const [vault, setVault] = useState<VaultList>();
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
-  const [editor, setEditor] = useState<Editor>();
   const [laneKey, setLaneKey] = useState<string>();
   const [switching, setSwitching] = useState<string>();
   const [switchError, setSwitchError] = useState<string>();
+  const { pages, open, back } = usePages<VaultPage>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -89,7 +117,6 @@ export function SettingsVaultSection({
   };
   const remove = async (id: string) => {
     await vaultApi.remove(id);
-    setEditor((current) => (current?.kind === "edit" && current.id === id ? undefined : current));
     setVault((current) =>
       current === undefined
         ? current
@@ -110,8 +137,6 @@ export function SettingsVaultSection({
   };
 
   const locked = vault?.status.state === "locked";
-  const edited =
-    editor?.kind === "edit" ? vault?.items.find(({ id }) => id === editor.id) : undefined;
   const lists = vaultLists(vault?.items ?? []);
   const optional = (vault?.providers ?? []).filter(({ id }) => id !== "mipi");
   const providerLabel = (id: string) => vault?.providers.find((entry) => entry.id === id)?.label;
@@ -127,169 +152,190 @@ export function SettingsVaultSection({
             storeItem(await vaultApi.create(input)),
           update: async (id: string, patch: Parameters<typeof vaultApi.update>[1]) =>
             storeItem(await vaultApi.update(id, patch)),
-          close: () => setEditor(undefined),
+          remove,
+          close: () => back({ discard: true }),
         };
-  const card = (item: BotSecretInfo) => (
-    <VaultItemCard
+  const row = (item: BotSecretInfo) => (
+    <NavRow
       key={item.id}
-      item={item}
-      names={names}
-      {...(item.provider === "mipi"
-        ? {}
-        : { providerLabel: providerLabel(item.provider) ?? item.provider })}
-      edit={() => setEditor({ kind: "edit", id: item.id })}
-      remove={() => remove(item.id)}
+      title={item.name}
+      detail={
+        item.policy.login === undefined
+          ? secretDetail(item, names, providerLabel(item.provider))
+          : loginDetail(item)
+      }
+      value={itemValue(item)}
+      label={`${item.name}: ${itemValue(item)}`}
+      onClick={() => open({ kind: "item", id: item.id })}
     />
   );
 
-  return (
-    <section className="settings-section vault-settings" aria-labelledby="vault-settings-heading">
-      <header className="settings-section-head">
-        <h3 id="vault-settings-heading">Vault</h3>
-      </header>
-      <p className="vault-muted">
-        The logins and secrets MiPi may use for you. No bot ever sees a password or a secret: MiPi
-        signs in or sends the key itself, and asks you first.
-      </p>
-      {error === undefined ? null : (
-        <div className="vault-card">
-          <p className="vault-error" role="alert">
+  const list = (
+    <Page title="Vault">
+      <section className="vault-settings" aria-labelledby="vault-settings-heading">
+        <h3 id="vault-settings-heading" className="visually-hidden">
+          Vault
+        </h3>
+        <Footnote>
+          The logins and secrets MiPi may use for you. No bot ever sees a password or a secret: MiPi
+          signs in or sends the key itself, and asks you first.
+        </Footnote>
+        {error === undefined ? null : (
+          <Notice tone="danger" role="alert" action={<Pill onClick={refresh}>Retry</Pill>}>
             {error}
-          </p>
-          <button className="pill-button" type="button" onClick={refresh}>
-            Retry
-          </button>
-        </div>
-      )}
-      {vault === undefined || formProps === undefined ? (
-        error === undefined ? (
-          <p role="status">Loading Vault…</p>
-        ) : null
-      ) : (
-        <>
-          {vault.status.state === "locked" ? (
-            <div className="vault-card vault-locked" role="status">
-              <p>
+          </Notice>
+        )}
+        {vault === undefined || formProps === undefined ? (
+          error === undefined ? (
+            <Footnote role="status">Loading Vault…</Footnote>
+          ) : null
+        ) : (
+          <>
+            {vault.status.state === "locked" ? (
+              <Notice
+                tone="waiting"
+                role="status"
+                action={
+                  <Pill disabled={laneKey !== undefined} onClick={() => setLaneKey(makeLaneKey())}>
+                    Make a lane key
+                  </Pill>
+                }
+              >
                 <strong>Vault locked.</strong> {vault.status.reason}.
-              </p>
-              <button
-                className="pill-button"
-                type="button"
-                disabled={laneKey !== undefined}
-                onClick={() => setLaneKey(makeLaneKey())}
-              >
-                Make a lane key
-              </button>
-            </div>
-          ) : null}
-          {laneKey === undefined ? null : (
-            <LaneKey value={laneKey} close={() => setLaneKey(undefined)} />
-          )}
+              </Notice>
+            ) : null}
+            {laneKey === undefined ? null : (
+              <LaneKey value={laneKey} close={() => setLaneKey(undefined)} />
+            )}
 
-          <PersonalMoveBox
-            status={vault.status}
-            existing={vault.items}
-            conversations={conversations}
-            disabled={disabled}
-            onMoved={storeItem}
-          />
-          <section className="vault-list" aria-labelledby="vault-logins-heading">
-            <header className="vault-toolbar">
-              <h4 id="vault-logins-heading">Logins</h4>
-              <button
-                className="primary-button"
-                type="button"
-                disabled={disabled || locked || editor !== undefined}
-                onClick={() => setEditor({ kind: "add-login" })}
-              >
+            <PersonalMoveBox
+              status={vault.status}
+              existing={vault.items}
+              conversations={conversations}
+              disabled={disabled}
+              onMoved={storeItem}
+            />
+
+            <Group
+              caption="Logins"
+              footnote={
+                lists.logins.length === 0
+                  ? "No logins yet. Add one for a website MiPi should sign in to."
+                  : undefined
+              }
+            >
+              {lists.logins.map(row)}
+              <ActionRow disabled={disabled || locked} onClick={() => open({ kind: "add-login" })}>
                 Add login
-              </button>
-            </header>
-            {editor?.kind === "add-login" ? <VaultLoginForm {...formProps} /> : null}
-            {edited?.policy.login !== undefined ? (
-              <VaultLoginForm key={edited.id} item={edited} {...formProps} />
-            ) : null}
-            {lists.logins.length === 0 ? (
-              <p className="vault-muted">
-                No logins yet. Add one for a website MiPi should sign in to.
-              </p>
-            ) : (
-              <div className="vault-items">{lists.logins.map(card)}</div>
-            )}
-          </section>
+              </ActionRow>
+            </Group>
 
-          <section className="vault-list" aria-labelledby="vault-secrets-heading">
-            <header className="vault-toolbar">
-              <h4 id="vault-secrets-heading">Secrets</h4>
-              <button
-                className="primary-button"
-                type="button"
-                disabled={disabled || locked || editor !== undefined}
-                onClick={() => setEditor({ kind: "add-secret" })}
-              >
+            <Group
+              caption="Secrets"
+              footnote={
+                lists.secrets.length === 0
+                  ? "No secrets yet. Add an API key or token MiPi should use."
+                  : undefined
+              }
+            >
+              {lists.secrets.map(row)}
+              <ActionRow disabled={disabled || locked} onClick={() => open({ kind: "add-secret" })}>
                 Add secret
-              </button>
-            </header>
-            {editor?.kind === "add-secret" ? <VaultSecretForm {...formProps} /> : null}
-            {edited !== undefined && edited.policy.login === undefined ? (
-              <VaultSecretForm key={edited.id} item={edited} {...formProps} />
-            ) : null}
-            {lists.secrets.length === 0 ? (
-              <p className="vault-muted">
-                No secrets yet. Add an API key or token MiPi should use.
-              </p>
-            ) : (
-              <div className="vault-items">{lists.secrets.map(card)}</div>
-            )}
-          </section>
+              </ActionRow>
+            </Group>
 
-          {optional.length === 0 ? null : (
-            <section className="vault-list" aria-labelledby="vault-sources-heading">
-              <header className="vault-toolbar">
-                <h4 id="vault-sources-heading">Optional sources</h4>
-              </header>
-              <p className="vault-muted">
-                Places a login or secret can come from instead of being typed here. Each is off
-                until you turn it on, and MiPi works without them.
-              </p>
-              {switchError === undefined ? null : (
-                <p className="vault-error" role="alert">
-                  {switchError}
-                </p>
-              )}
-              {optional.map((provider) => (
-                <div key={provider.id} className="vault-source">
-                  <label className="vault-check">
-                    <input
-                      type="checkbox"
-                      checked={provider.enabled === true}
-                      disabled={disabled || switching !== undefined}
-                      onChange={(event) => void toggle(provider, event.currentTarget.checked)}
-                    />
-                    {provider.label}
-                    <span className="vault-muted">
-                      {provider.enabled !== true
-                        ? " (off)"
-                        : provider.setup === undefined
-                          ? " (on)"
-                          : provider.setup.connected
-                            ? " (on, connected)"
-                            : " (on, not connected yet)"}
-                    </span>
-                  </label>
-                  {provider.enabled === true && provider.setup !== undefined ? (
-                    <VaultProviderConnect
-                      provider={{ ...provider, setup: provider.setup }}
-                      locked={locked}
-                      changed={refresh}
-                    />
-                  ) : null}
-                </div>
-              ))}
-            </section>
-          )}
-        </>
-      )}
-    </section>
+            {optional.length === 0 ? null : (
+              <Group caption="Optional sources" footnote={sourcesNote(optional)}>
+                {optional.map((provider) => (
+                  <SourceRows
+                    key={provider.id}
+                    provider={provider}
+                    disabled={disabled || switching !== undefined}
+                    onToggle={(enabled) => void toggle(provider, enabled)}
+                    onConnect={() => open({ kind: "connect", provider: provider.id })}
+                  />
+                ))}
+              </Group>
+            )}
+            {switchError === undefined ? null : (
+              <Footnote tone="danger" role="alert">
+                {switchError}
+              </Footnote>
+            )}
+          </>
+        )}
+      </section>
+    </Page>
+  );
+
+  const pageFor = (page: VaultPage) => {
+    if (vault === undefined || formProps === undefined) return null;
+    switch (page.kind) {
+      case "add-login":
+        return <VaultLoginForm key="add-login" {...formProps} />;
+      case "add-secret":
+        return <VaultSecretForm key="add-secret" {...formProps} />;
+      case "item": {
+        const item = vault.items.find(({ id }) => id === page.id);
+        // Deleted, or gone in a reload: the page has nothing left to show.
+        if (item === undefined) return null;
+        return item.policy.login === undefined ? (
+          <VaultSecretForm key={item.id} item={item} {...formProps} />
+        ) : (
+          <VaultLoginForm key={item.id} item={item} {...formProps} />
+        );
+      }
+      case "connect": {
+        const provider = vault.providers.find(({ id }) => id === page.provider);
+        if (provider?.setup === undefined) return null;
+        return (
+          <VaultProviderConnect
+            key={provider.id}
+            provider={{ ...provider, setup: provider.setup }}
+            locked={locked}
+            changed={refresh}
+          />
+        );
+      }
+      default: {
+        const _: never = page;
+        return _;
+      }
+    }
+  };
+
+  return <PageStack>{[list, ...pages.map(pageFor)]}</PageStack>;
+}
+
+/** An optional source: its switch, and a way to connect it while it is on. */
+function SourceRows({
+  provider,
+  disabled,
+  onToggle,
+  onConnect,
+}: {
+  readonly provider: VaultProviderInfo;
+  readonly disabled: boolean;
+  readonly onToggle: (enabled: boolean) => void;
+  readonly onConnect: () => void;
+}) {
+  const on = provider.enabled === true;
+  return (
+    <>
+      <SwitchRow
+        title={provider.label}
+        detail={sourceDetail(provider)}
+        checked={on}
+        disabled={disabled}
+        onChange={onToggle}
+      />
+      {on && provider.setup !== undefined ? (
+        provider.setup.connected ? (
+          <NavRow title={`${provider.label} account`} value="Connected" onClick={onConnect} />
+        ) : (
+          <ActionRow onClick={onConnect}>Connect {provider.label}</ActionRow>
+        )
+      ) : null}
+    </>
   );
 }

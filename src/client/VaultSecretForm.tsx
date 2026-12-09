@@ -1,10 +1,11 @@
 /**
- * Add or edit a Secret (MIPI-116): an API key or token with a name, a description and its value. MiPi sends it in a
- * request header (by default `Authorization: Bearer …`), never in the URL, and no bot ever sees it. With no sites
- * listed, MiPi asks before its first use on each site. The header, sites, methods, paths, port, expiry and who may use
- * it wait under Advanced. A Secret stays a Secret: it never becomes a Login.
+ * Add or edit a Secret (MIPI-116, redrawn on MIPI-130): an API key or token with a name, what it's for and its value,
+ * on a page of its own. MiPi sends it in a request header (by default `Authorization: Bearer …`), never in the URL,
+ * and no bot ever sees it. With no sites listed, MiPi asks before its first use on each site. Who may use it sits on
+ * the page; the header, methods, paths and port on pages of their own. A Secret stays a Secret: it never becomes a
+ * Login.
  */
-import { type SubmitEvent, useEffect, useRef, useState } from "react";
+import { type SubmitEvent, useEffect, useId, useState } from "react";
 import {
   HTTP_METHODS,
   MAX_SECRET_LENGTH,
@@ -17,6 +18,19 @@ import {
   type SecretPolicy,
   type VaultProviderInfo,
 } from "../protocol.ts";
+import { Page, SubPages, useDirty, useSubPage } from "./settings-nav.tsx";
+import {
+  ChoiceRow,
+  DeleteRow,
+  FieldRow,
+  Footnote,
+  Group,
+  MaskedRow,
+  NavRow,
+  Pill,
+  PILL_ICONS,
+  SwitchRow,
+} from "./settings-ui.tsx";
 import { HEADER_NAME, SECRET_AUTH_TYPES } from "./vault-presets.ts";
 import {
   defaultBots,
@@ -28,12 +42,22 @@ import {
   offeredProviders,
   siteHost,
 } from "./vault-forms.ts";
-import { accessFromForm, VaultAccessFields } from "./VaultAccessFields.tsx";
+import {
+  accessFromForm,
+  accessNote,
+  ApprovedSites,
+  AskRow,
+  BotsPicker,
+  BotsRow,
+  ExpiresRow,
+  useAccessTicks,
+} from "./VaultAccessFields.tsx";
+import { type BotNames, lastUsedText, SecretAudit } from "./VaultItems.tsx";
 
 /** The header a new Secret goes in. */
 export const DEFAULT_INJECT: SecretPolicy["inject"] = SECRET_AUTH_TYPES.bearer.inject;
 
-/** Whether a saved Secret has settings beyond the defaults, so its Advanced section opens. */
+/** Whether a saved Secret has settings beyond the defaults (its header, sites, methods, paths, port, expiry). */
 export function secretHasAdvanced(item: BotSecretInfo): boolean {
   const { port, paths, expiresAt, methods, inject, hosts } = item.policy;
   return (
@@ -59,6 +83,19 @@ export function secretCategory(
     : SECRET_AUTH_TYPES["api-key"].category;
 }
 
+type HeaderKind = "bearer" | "api-key" | "custom";
+
+/** Which of the header choices a header is: a bearer token, an API key header, or one of its own. */
+export function headerKind(inject: SecretPolicy["inject"]): HeaderKind {
+  for (const kind of ["bearer", "api-key"] as const) {
+    const preset = SECRET_AUTH_TYPES[kind].inject;
+    if (preset.header === inject.header && preset.template === inject.template) return kind;
+  }
+  return "custom";
+}
+
+type SecretPage = "bots" | "sites" | "sending" | "audit";
+
 export function VaultSecretForm({
   item,
   providers,
@@ -67,6 +104,7 @@ export function VaultSecretForm({
   locked,
   create,
   update,
+  remove,
   close,
 }: {
   readonly item?: BotSecretInfo;
@@ -76,23 +114,31 @@ export function VaultSecretForm({
   readonly locked: boolean;
   readonly create: (input: NewBotSecret) => Promise<void>;
   readonly update: (id: string, patch: BotSecretPatch) => Promise<void>;
+  /** Deletes the item (an edit page's red row). */
+  readonly remove?: (id: string) => Promise<void>;
+  /** Back to the Vault: after a save, a delete or Cancel. */
   readonly close: () => void;
 }) {
+  const formId = useId();
   const policy = item?.policy;
+  const names: BotNames = { conversations, label };
   const [name, setName] = useState(item?.name ?? "");
   const [provider, setProvider] = useState(item?.provider ?? "mipi");
   const [replace, setReplace] = useState(false);
   const replacing = item === undefined || (replace && !locked);
   const [inject, setInject] = useState(policy?.inject ?? DEFAULT_INJECT);
+  const [custom, setCustom] = useState(headerKind(policy?.inject ?? DEFAULT_INJECT) === "custom");
   const [hosts, setHosts] = useState(policy?.hosts.join("\n") ?? "");
   const [methods, setMethods] = useState<readonly HttpMethod[]>(policy?.methods ?? ["GET"]);
   const [paths, setPaths] = useState(policy?.paths?.join("\n") ?? "");
   const [port, setPort] = useState(policy?.port?.toString() ?? "");
   const [access, setAccess] = useState<BotAccess>(policy?.botAccess ?? NEW_ITEM_ACCESS);
   const [expiry, setExpiry] = useState(localDateTime(policy?.expiresAt));
-  const [advancedOpen, setAdvancedOpen] = useState(item !== undefined && secretHasAdvanced(item));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [dirty, setDirty] = useState(false);
+  const { page, stack, open, back } = useSubPage<SecretPage>();
+  useDirty(dirty);
 
   const offered = offeredProviders(providers, "secret");
   const providerInfo = providers.find(({ id }) => id === provider);
@@ -104,8 +150,8 @@ export function VaultSecretForm({
   useEffect(() => {
     if (hostless && access === "auto") setAccess(NEW_ITEM_ACCESS);
   }, [hostless]);
-  // Unticking Replace value (or the vault locking under the form) puts the saved provider back, and a lock clears the
-  // tick so unlocking doesn't re-open Replace. Ticking it on an item whose source is off moves it to Typed here.
+  // Leaving Replace (or the vault locking under the form) puts the saved provider back, and a lock clears it, so
+  // unlocking doesn't re-open Replace. Replacing an item whose source is off moves it to Typed here.
   useEffect(() => {
     if (item === undefined) return;
     if (!replacing) {
@@ -116,8 +162,10 @@ export function VaultSecretForm({
     }
   }, [replacing]);
   const bots = policy?.bots ?? defaultBots(conversations);
+  const ticks = useAccessTicks(policy, bots);
   const pathPrefixes = lines(paths);
   const setMethod = (method: HttpMethod, checked: boolean): void => {
+    setDirty(true);
     setMethods((current) =>
       HTTP_METHODS.filter((candidate) =>
         candidate === method ? checked : current.includes(candidate),
@@ -140,28 +188,27 @@ export function VaultSecretForm({
     }
     const header = inject.header.trim();
     if (!HEADER_NAME.test(header)) {
-      setAdvancedOpen(true);
-      setError("Enter a valid header name under Advanced.");
+      open("sending");
+      setError("Enter a valid header name.");
       return;
     }
     if (inject.template.split("{}").length !== 2) {
-      setAdvancedOpen(true);
+      open("sending");
       setError("Use {} exactly once in the header template, where the value goes.");
       return;
     }
     if (methods.length === 0) {
-      setAdvancedOpen(true);
-      setError("Select at least one HTTP method under Advanced.");
+      open("sending");
+      setError("Select at least one HTTP method.");
       return;
     }
     if (pathPrefixes.some((path) => !path.startsWith("/"))) {
-      setAdvancedOpen(true);
+      open("sending");
       setError("Start each path prefix with /.");
       return;
     }
     const expires = expiryOf(expiry, policy?.expiresAt);
     if (!expires.ok) {
-      setAdvancedOpen(true);
       setError("Enter a valid expiry.");
       return;
     }
@@ -185,6 +232,7 @@ export function VaultSecretForm({
     try {
       if (item === undefined) await create({ ...change, provider, value });
       else await update(item.id, { ...change, ...(replacing ? { provider, value } : {}) });
+      setDirty(false);
       close();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn't save the secret.");
@@ -193,192 +241,348 @@ export function VaultSecretForm({
     }
   };
 
-  // The form opens above the list, often off screen when Edit is pressed on a card below: bring it into view.
-  const formRef = useRef<HTMLFormElement>(null);
-  useEffect(() => {
-    formRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-  }, []);
+  const title = item === undefined ? "New secret" : item.name;
+  const kind = custom ? "custom" : headerKind(inject);
+  const saveLabel = busy ? "Saving…" : item === undefined ? "Add" : "Save";
+  const sentIn = `MiPi sends it in the ${inject.header.trim() || "request"} header. No bot ever sees it.`;
 
-  return (
-    <form
-      ref={formRef}
-      className="vault-card vault-form"
-      aria-label={item === undefined ? "Add secret" : `Edit ${item.name}`}
-      onSubmit={save}
+  const valueRows = (
+    <>
+      {replacing && offered.length > 1 ? (
+        <ChoiceRow
+          title="Comes from"
+          value={provider}
+          onChange={(event) => setProvider(event.currentTarget.value)}
+        >
+          {offered.some(({ id }) => id === provider) ? null : (
+            <option value={provider} disabled>
+              {provider} (turned off)
+            </option>
+          )}
+          {offered.map(({ id, label: providerLabel }) => (
+            <option key={id} value={id}>
+              {id === "mipi" ? "Typed here" : providerLabel}
+            </option>
+          ))}
+        </ChoiceRow>
+      ) : null}
+      {replacing ? (
+        <FieldRow label={builtIn ? "Value" : "Reference"}>
+          <input
+            key={provider}
+            name="value"
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            minLength={minValue}
+            maxLength={MAX_SECRET_LENGTH}
+            placeholder={
+              builtIn ? "Paste it here" : `Its reference in ${providerInfo?.label ?? provider}`
+            }
+            aria-label={builtIn ? "Value" : `Reference in ${providerInfo?.label ?? provider}`}
+            required
+          />
+        </FieldRow>
+      ) : (
+        <MaskedRow
+          label="Value"
+          value={
+            item !== undefined && item.provider !== "mipi"
+              ? `From ${providerInfo?.label ?? item.provider}`
+              : "••••••••••"
+          }
+          action="Replace"
+          disabled={locked}
+          onAction={() => {
+            setDirty(true);
+            setReplace(true);
+          }}
+        />
+      )}
+    </>
+  );
+
+  const sitesField = (
+    <FieldRow label="Sites">
+      <textarea
+        name="hosts"
+        rows={1}
+        value={hosts}
+        aria-label="Sites (optional, comma or line separated)"
+        placeholder="Any site: MiPi asks before the first use on each"
+        onChange={(event) => setHosts(event.currentTarget.value)}
+      />
+    </FieldRow>
+  );
+
+  const main = (
+    <Page
+      title={title}
+      backLabel="Vault"
+      actions={
+        <Pill
+          primary
+          type="submit"
+          form={formId}
+          icon={PILL_ICONS.save}
+          disabled={busy || !dirty || (locked && item === undefined)}
+        >
+          {saveLabel}
+        </Pill>
+      }
     >
-      <h3>{item === undefined ? "Add secret" : `Edit ${item.name}`}</h3>
-      <p className="vault-muted">
-        An API key or token. MiPi sends it in a request header and no bot ever sees it. For a
-        website you sign in to with a password, add a Login instead.
-      </p>
-      <fieldset className="vault-fields" disabled={busy}>
-        <label>
-          Name
+      {item === undefined ? (
+        <Footnote>
+          An API key or token. MiPi sends it in a request header and no bot ever sees it. For a
+          website you sign in to with a password, add a login instead.
+        </Footnote>
+      ) : null}
+      <Group label={title}>
+        <FieldRow label="Name">
           <input
             name="name"
             value={name}
+            placeholder="GitHub token"
             onChange={(event) => setName(event.currentTarget.value)}
             maxLength={80}
             required
           />
-        </label>
-        <label>
-          Description <span className="vault-muted">(optional, what it's for)</span>
-          <input name="hint" defaultValue={item?.hint} maxLength={120} />
-        </label>
-        {replacing && offered.length > 1 ? (
-          <label>
-            Comes from
-            <select value={provider} onChange={(event) => setProvider(event.currentTarget.value)}>
-              {offered.some(({ id }) => id === provider) ? null : (
-                <option value={provider} disabled>
-                  {provider} (turned off)
-                </option>
-              )}
-              {offered.map(({ id, label: providerLabel }) => (
-                <option key={id} value={id}>
-                  {id === "mipi" ? "Typed here" : providerLabel}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
+        </FieldRow>
+        <FieldRow label="For">
+          <input
+            name="hint"
+            defaultValue={item?.hint}
+            maxLength={120}
+            aria-label="Description (optional, what it's for)"
+            placeholder="What it's for (optional)"
+          />
+        </FieldRow>
+        {valueRows}
+      </Group>
+      {item === undefined ? null : <Footnote>{sentIn}</Footnote>}
+      {item === undefined ? (
+        <Group caption="How it's sent">
+          <HeaderRows kind={kind} inject={inject} setInject={setInject} setCustom={setCustom} />
+          {sitesField}
+        </Group>
+      ) : null}
+      <Group caption="Who may use it" footnote={accessNote(access)}>
+        <BotsRow
+          ticks={ticks}
+          conversations={conversations}
+          label={label}
+          onOpen={() => open("bots")}
+        />
         {item === undefined ? null : (
-          <label className="vault-check">
-            <input
-              type="checkbox"
-              checked={replace && !locked}
-              disabled={locked}
-              onChange={(event) => setReplace(event.currentTarget.checked)}
-            />
-            Replace value
-          </label>
+          <NavRow
+            title="Sites"
+            value={hostless ? "Any, asked first" : allowedHosts.join(", ")}
+            onClick={() => open("sites")}
+          />
         )}
-        {replacing ? (
-          <label>
-            {builtIn ? "Value" : `Reference in ${providerInfo?.label ?? provider}`}
+        <AskRow access={access} setAccess={setAccess} hostless={hostless} />
+        {item === undefined ? null : <ExpiresRow expiry={expiry} setExpiry={setExpiry} />}
+      </Group>
+      <Group label="More">
+        <NavRow
+          title={item === undefined ? "More options" : "How it's sent"}
+          value={
+            item === undefined
+              ? undefined
+              : `${inject.header}${methods.length === 1 && methods[0] === "GET" ? "" : ` · ${methods.join(", ")}`}`
+          }
+          onClick={() => open("sending")}
+        />
+        {item === undefined ? null : (
+          <NavRow title="Audit" value={lastUsedText(item)} onClick={() => open("audit")} />
+        )}
+      </Group>
+      {error === undefined ? null : (
+        <Footnote tone="danger" role="alert">
+          {error}
+        </Footnote>
+      )}
+      {item === undefined || remove === undefined ? null : (
+        <DeleteRow
+          label="Delete secret"
+          name={item.name}
+          note="The audit stays."
+          disabled={busy}
+          onDelete={async () => {
+            await remove(item.id);
+            setDirty(false);
+            close();
+          }}
+        />
+      )}
+    </Page>
+  );
+
+  return (
+    <form
+      id={formId}
+      className="settings-form"
+      aria-label={item === undefined ? "Add secret" : `Edit ${item.name}`}
+      onSubmit={save}
+      onChange={() => setDirty(true)}
+    >
+      <fieldset className="ui-fieldset" disabled={busy}>
+        <SubPages
+          stack={stack}
+          main={main}
+          onReveal={open}
+          pages={[
+            [
+              "bots",
+              <Page title="Bots" backLabel={title} onBack={back}>
+                <BotsPicker
+                  initial={bots}
+                  ticks={ticks}
+                  conversations={conversations}
+                  label={label}
+                />
+              </Page>,
+            ],
+            [
+              "sending",
+              <Page
+                title={item === undefined ? "More options" : "How it's sent"}
+                backLabel={title}
+                onBack={back}
+              >
+                {item === undefined ? null : (
+                  <Group label="Header">
+                    <HeaderRows
+                      kind={kind}
+                      inject={inject}
+                      setInject={setInject}
+                      setCustom={setCustom}
+                    />
+                  </Group>
+                )}
+                {item === undefined ? (
+                  <Group label="Expiry">
+                    <ExpiresRow expiry={expiry} setExpiry={setExpiry} />
+                  </Group>
+                ) : null}
+                <Group caption="HTTP methods">
+                  {HTTP_METHODS.map((method) => (
+                    <SwitchRow
+                      key={method}
+                      title={method}
+                      checked={methods.includes(method)}
+                      onChange={(checked) => setMethod(method, checked)}
+                    />
+                  ))}
+                </Group>
+                <Group caption="Where on the site">
+                  <FieldRow label="Paths">
+                    <textarea
+                      name="paths"
+                      rows={1}
+                      value={paths}
+                      aria-label="Path prefixes (optional, comma or line separated)"
+                      placeholder="Any path (or /v1, /repos)"
+                      onChange={(event) => setPaths(event.currentTarget.value)}
+                    />
+                  </FieldRow>
+                  <FieldRow label="Port">
+                    <input
+                      name="port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      placeholder="443"
+                      aria-label="Port (optional)"
+                      value={port}
+                      onChange={(event) => setPort(event.currentTarget.value)}
+                    />
+                  </FieldRow>
+                </Group>
+              </Page>,
+            ],
+            ...(item === undefined
+              ? []
+              : ([
+                  [
+                    "sites",
+                    <Page title="Sites" backLabel={title} onBack={back}>
+                      <Group
+                        label="Sites"
+                        footnote="With no sites listed, MiPi asks before its first use on each site."
+                      >
+                        {sitesField}
+                      </Group>
+                      <ApprovedSites policy={policy} access={access} ticks={ticks} />
+                    </Page>,
+                  ],
+                  [
+                    "audit",
+                    <Page title="Audit" backLabel={title} onBack={back}>
+                      {page === "audit" ? <SecretAudit id={item.id} names={names} /> : null}
+                    </Page>,
+                  ],
+                ] as const)),
+          ]}
+        />
+      </fieldset>
+    </form>
+  );
+}
+
+/** The header the value goes in: a bearer token, an API key header, or one of its own (its name and template). */
+function HeaderRows({
+  kind,
+  inject,
+  setInject,
+  setCustom,
+}: {
+  readonly kind: HeaderKind;
+  readonly inject: SecretPolicy["inject"];
+  readonly setInject: (inject: SecretPolicy["inject"]) => void;
+  readonly setCustom: (custom: boolean) => void;
+}) {
+  return (
+    <>
+      <ChoiceRow
+        title="Header"
+        value={kind}
+        onChange={(event) => {
+          const next = event.currentTarget.value;
+          if (next === "bearer" || next === "api-key") {
+            setCustom(false);
+            setInject(SECRET_AUTH_TYPES[next].inject);
+          } else {
+            setCustom(true);
+          }
+        }}
+      >
+        <option value="bearer">{SECRET_AUTH_TYPES.bearer.label}</option>
+        <option value="api-key">{SECRET_AUTH_TYPES["api-key"].label}</option>
+        <option value="custom">{SECRET_AUTH_TYPES.custom.label}</option>
+      </ChoiceRow>
+      {kind === "custom" ? (
+        <>
+          <FieldRow label="Name">
             <input
-              key={provider}
-              name="value"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              minLength={minValue}
-              maxLength={MAX_SECRET_LENGTH}
+              name="header"
+              value={inject.header}
+              aria-label="Header"
+              onChange={(event) => setInject({ ...inject, header: event.currentTarget.value })}
               required
             />
-          </label>
-        ) : null}
-        <details
-          className="vault-advanced"
-          open={advancedOpen}
-          onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
-          onInvalid={(event) => {
-            event.currentTarget.open = true;
-            setAdvancedOpen(true);
-          }}
-        >
-          <summary>Advanced</summary>
-          <div className="vault-fields">
-            <label>
-              Sites <span className="vault-muted">(optional, comma or line separated)</span>
-              <textarea
-                name="hosts"
-                rows={2}
-                value={hosts}
-                placeholder="Any site: MiPi asks before the first use on each"
-                onChange={(event) => setHosts(event.currentTarget.value)}
-              />
-            </label>
-            <VaultAccessFields
-              policy={policy}
-              bots={bots}
-              access={access}
-              setAccess={setAccess}
-              hostless={hostless}
-              expiry={expiry}
-              setExpiry={setExpiry}
-              conversations={conversations}
-              label={label}
+          </FieldRow>
+          <FieldRow label="Template">
+            <input
+              name="template"
+              value={inject.template}
+              aria-label="Header template ({} is the value)"
+              onChange={(event) => setInject({ ...inject, template: event.currentTarget.value })}
+              required
             />
-            <div className="vault-field-grid">
-              <label>
-                Header
-                <input
-                  name="header"
-                  value={inject.header}
-                  onChange={(event) => setInject({ ...inject, header: event.currentTarget.value })}
-                  required
-                />
-              </label>
-              <label>
-                Header template <span className="vault-muted">({"{}"} is the value)</span>
-                <input
-                  name="template"
-                  value={inject.template}
-                  onChange={(event) =>
-                    setInject({ ...inject, template: event.currentTarget.value })
-                  }
-                  required
-                />
-              </label>
-            </div>
-            <fieldset className="vault-choices">
-              <legend>HTTP methods</legend>
-              {HTTP_METHODS.map((method) => (
-                <label key={method} className="vault-check">
-                  <input
-                    type="checkbox"
-                    name="methods"
-                    value={method}
-                    checked={methods.includes(method)}
-                    onChange={(event) => setMethod(method, event.currentTarget.checked)}
-                  />
-                  {method}
-                </label>
-              ))}
-            </fieldset>
-            <label>
-              Path prefixes <span className="vault-muted">(optional, comma or line separated)</span>
-              <textarea
-                name="paths"
-                rows={2}
-                value={paths}
-                onChange={(event) => setPaths(event.currentTarget.value)}
-              />
-            </label>
-            <label>
-              Port <span className="vault-muted">(optional)</span>
-              <input
-                name="port"
-                type="number"
-                min={1}
-                max={65535}
-                placeholder="443"
-                value={port}
-                onChange={(event) => setPort(event.currentTarget.value)}
-              />
-            </label>
-          </div>
-        </details>
-      </fieldset>
-      {error === undefined ? null : (
-        <p className="vault-error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="vault-actions">
-        <button
-          className="primary-button"
-          type="submit"
-          disabled={busy || (locked && item === undefined)}
-        >
-          {busy ? "Saving…" : "Save secret"}
-        </button>
-        <button className="pill-button" type="button" onClick={close} disabled={busy}>
-          Cancel
-        </button>
-      </div>
-    </form>
+          </FieldRow>
+        </>
+      ) : null}
+    </>
   );
 }

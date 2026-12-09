@@ -144,7 +144,7 @@ export function SettingsPanel({
   const [chosen, setChosen] = useState<SettingsSection | undefined>(initialSection);
   const [asking, setAsking] = useState<(() => void) | undefined>();
   const [vaultCount, setVaultCount] = useState<number>();
-  const levels = useRef<(() => void)[]>([]);
+  const levels = useRef<{ readonly pop: () => void; readonly within: boolean }[]>([]);
   const dirty = useRef(false);
 
   const sections = SECTIONS.filter(
@@ -174,8 +174,8 @@ export function SettingsPanel({
 
   const nav: SettingsNav = {
     phone,
-    push(pop) {
-      levels.current.push(pop);
+    push(pop, options) {
+      levels.current.push({ pop, within: options?.within === true });
       pushSettingsEntry(levels.current.length);
     },
     back(options) {
@@ -201,7 +201,8 @@ export function SettingsPanel({
       const depth = settingsDepth(window.history.state);
       // Off Settings' entries altogether: the chat screen closes it.
       if (depth === undefined || depth >= levels.current.length) return;
-      if (dirty.current) {
+      // Only leaving the edit page itself asks; its own pages (Bots, Connection) share its changes.
+      if (dirty.current && levels.current.slice(depth).some(({ within }) => !within)) {
         // Put the page's entry back while the owner decides.
         pushSettingsEntry(levels.current.length);
         setAsking(() => () => {
@@ -210,7 +211,7 @@ export function SettingsPanel({
         });
         return;
       }
-      while (levels.current.length > depth) levels.current.pop()?.();
+      while (levels.current.length > depth) levels.current.pop()?.pop();
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -237,7 +238,7 @@ export function SettingsPanel({
       if (above > 0) window.history.go(-above);
       setChosen(id);
       if (phone) {
-        levels.current.push(() => setChosen(undefined));
+        levels.current.push({ pop: () => setChosen(undefined), within: false });
         pushSettingsEntry(1);
       }
     });
@@ -398,20 +399,16 @@ function SectionPage({
       return <GeneralSection status={status} phone={phone} />;
     case "models":
       return models === undefined ? null : (
-        <Page title="Models & Providers">
-          <SettingsModelsSection
-            options={models.options}
-            disabled={disabled}
-            actions={models.actions}
-            {...(models.readLock === undefined ? {} : { readLock: models.readLock })}
-          />
-        </Page>
+        <SettingsModelsSection
+          options={models.options}
+          disabled={disabled}
+          actions={models.actions}
+          {...(models.readLock === undefined ? {} : { readLock: models.readLock })}
+        />
       );
     case "vault":
       return vault ? (
-        <Page title="Vault">
-          <SettingsVaultSection disabled={disabled} conversations={conversations} label={label} />
-        </Page>
+        <SettingsVaultSection disabled={disabled} conversations={conversations} label={label} />
       ) : null;
     case "usage":
       // Mounted only while shown: mounting it reads the usage, which asks providers over HTTP.

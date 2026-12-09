@@ -1,13 +1,16 @@
 /**
- * Connecting a vault provider from the Vault (MIPI-112): one card per provider that has a setup, with its Connect form.
- * The form is built from the fields the provider names, so no provider is named here. A `local` field (a master
- * password) never leaves the browser: the provider says how to derive a key from it, the browser derives it
- * (`passphrase-kdf.ts`) and only that key is sent. Secret fields are masked and cleared after each try.
+ * Connecting a vault provider from the Vault (MIPI-112, redrawn on MIPI-130): a page per provider that has a setup,
+ * with its fields as rows. The form is built from the fields the provider names, so no provider is named here. A
+ * `local` field (a master password) never leaves the browser: the provider says how to derive a key from it, the
+ * browser derives it (`passphrase-kdf.ts`) and only that key is sent. Secret fields are masked and cleared after each
+ * try. The server it talks to is chosen per lane, never here.
  */
-import { useState, type SubmitEvent } from "react";
+import { useId, useState, type SubmitEvent } from "react";
 import type { VaultProviderInfo } from "../protocol.ts";
 import { toBase64 } from "../lib/vault-key.ts";
 import { derivePassphraseKey } from "./passphrase-kdf.ts";
+import { Page } from "./settings-nav.tsx";
+import { ActionRow, DeleteRow, FieldRow, Footnote, Group, InfoRow, Pill } from "./settings-ui.tsx";
 import { storeSetupApi } from "./vault-api.ts";
 
 const errorText = (error: unknown) =>
@@ -25,9 +28,10 @@ export function VaultProviderConnect({
   /** Called after connecting or disconnecting, so the list reloads. */
   readonly changed: () => void;
 }) {
+  const formId = useId();
   const { setup } = provider;
-  const [open, setOpen] = useState(false);
-  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  // Not connected: the fields at once. Connected: Reconnect shows them again.
+  const [open, setOpen] = useState(!setup.connected);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string>();
   const [error, setError] = useState<string>();
@@ -86,130 +90,85 @@ export function VaultProviderConnect({
     setError(undefined);
     try {
       await storeSetupApi.disconnect(provider.id);
-      setConfirmDisconnect(false);
       changed();
-    } catch (failure) {
-      setError(errorText(failure));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <section className="vault-card" aria-label={provider.label}>
-      <h3>{provider.label}</h3>
-      <p className="vault-muted">
-        {setup.connected
-          ? "Connected. Its credential is kept encrypted in this Vault."
-          : "Not connected. Secrets that use it refuse until you connect it."}
-      </p>
-      {open ? (
-        <form className="vault-form" aria-label={`Connect ${provider.label}`} onSubmit={connect}>
-          {setup.help === undefined ? null : (
-            <ul className="vault-muted">
-              {setup.help.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          )}
-          <fieldset className="vault-fields" disabled={busy}>
-            {setup.fields.map((field) => (
-              <label key={field.name}>
-                {field.label}
-                {field.local ? <span className="vault-muted"> (stays in this browser)</span> : null}
-                <input
-                  name={field.name}
-                  type={field.secret ? "password" : "text"}
-                  autoComplete="off"
-                  spellCheck={false}
-                  maxLength={1024}
-                  required
-                />
-              </label>
-            ))}
-          </fieldset>
-          {status === undefined ? null : <p role="status">{status}</p>}
-          {error === undefined ? null : (
-            <p className="vault-error" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="vault-actions">
-            <button className="primary-button" type="submit" disabled={busy || locked}>
-              Connect
-            </button>
-            <button
-              className="pill-button"
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setOpen(false);
-                setError(undefined);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      ) : (
-        <>
-          {error === undefined ? null : (
-            <p className="vault-error" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="vault-actions">
-            <button
-              className={setup.connected ? "pill-button" : "primary-button"}
-              type="button"
-              disabled={busy || locked}
-              onClick={() => setOpen(true)}
-            >
-              {setup.connected ? "Reconnect" : "Connect"}
-            </button>
-            {setup.connected && !confirmDisconnect ? (
-              <button
-                className="pill-button"
-                type="button"
-                disabled={busy}
-                onClick={() => setConfirmDisconnect(true)}
-              >
-                Disconnect
-              </button>
-            ) : null}
-          </div>
-          {setup.connected && confirmDisconnect ? (
-            <div className="vault-delete" role="group" aria-label="Confirm disconnect">
-              <p>
-                Disconnect {provider.label}? Secrets that use it refuse until you connect it again.
-                Backups taken before now still hold the connection, encrypted under the lane key. To
-                revoke MiPi's access, rotate the account's API key at the provider too.
-              </p>
-              <div className="vault-actions">
-                <button
-                  type="button"
-                  className="pill-button vault-danger"
-                  disabled={busy}
-                  onClick={disconnect}
-                >
-                  {busy ? "Disconnecting…" : "Disconnect"}
-                </button>
-                <button
-                  type="button"
-                  className="pill-button"
-                  disabled={busy}
-                  onClick={() => {
-                    setConfirmDisconnect(false);
-                    setError(undefined);
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </>
-      )}
-    </section>
+    <Page
+      title={setup.connected ? provider.label : `Connect ${provider.label}`}
+      backLabel="Vault"
+      actions={
+        open ? (
+          <Pill primary type="submit" form={formId} disabled={busy || locked}>
+            {setup.connected ? "Reconnect" : "Connect"}
+          </Pill>
+        ) : undefined
+      }
+    >
+      <section aria-label={provider.label}>
+        <Footnote>
+          {setup.connected
+            ? "Connected. Its credential is kept encrypted in this Vault."
+            : "Not connected. Secrets that use it refuse until you connect it."}
+        </Footnote>
+        {open ? (
+          <form id={formId} aria-label={`Connect ${provider.label}`} onSubmit={connect}>
+            <fieldset className="ui-fieldset" disabled={busy}>
+              <Group label={`${provider.label} account`}>
+                {setup.fields.map((field) => (
+                  <FieldRow key={field.name} label={field.label}>
+                    <input
+                      name={field.name}
+                      type={field.secret ? "password" : "text"}
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={1024}
+                      aria-label={
+                        field.local ? `${field.label} (stays in this browser)` : field.label
+                      }
+                      placeholder={field.local ? "Stays in this browser" : "Required"}
+                      required
+                    />
+                  </FieldRow>
+                ))}
+              </Group>
+            </fieldset>
+            {setup.help === undefined ? null : (
+              <ul className="ui-footnote ui-footnote-list">
+                {setup.help.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            )}
+            {status === undefined ? null : <Footnote role="status">{status}</Footnote>}
+          </form>
+        ) : (
+          <Group label="Connection">
+            <InfoRow title="Status" value="Connected" />
+            <ActionRow disabled={busy || locked} onClick={() => setOpen(true)}>
+              Reconnect
+            </ActionRow>
+          </Group>
+        )}
+        {error === undefined ? null : (
+          <Footnote tone="danger" role="alert">
+            {error}
+          </Footnote>
+        )}
+        {setup.connected ? (
+          <DeleteRow
+            label="Disconnect"
+            verb="Disconnect"
+            name={provider.label}
+            note="Secrets that use it refuse until you connect it again. Backups taken before now still hold the connection, encrypted under the lane key. To revoke MiPi's access, rotate the account's API key at the provider too."
+            disabled={busy}
+            onDelete={disconnect}
+          />
+        ) : null}
+      </section>
+    </Page>
   );
 }

@@ -14,8 +14,11 @@ import { ChevronBackIcon } from "./settings-ui.tsx";
 export interface SettingsNav {
   /** A phone's sheet: every page has a bar, and a section's root page has Back to the Settings list. */
   readonly phone: boolean;
-  /** A page opened above the current one: one history entry, which `pop` takes off again. */
-  push(pop: () => void): void;
+  /**
+   * A page opened above the current one: one history entry, which `pop` takes off again. A page `within` an edit page
+   * (its Bots, its Connection) shares that page's changes: going back from it never asks about them.
+   */
+  push(pop: () => void, options?: { readonly within?: boolean }): void;
   /** Back one page, through history. `discard` skips the question (after a save, a cancel). */
   back(options?: { readonly discard?: boolean }): void;
   /** The open page holds unsaved changes (or no longer does). */
@@ -48,6 +51,86 @@ export function usePages<Page>(): {
     },
     back: (options) => (nav === undefined ? pop() : nav.back(options)),
   };
+}
+
+/**
+ * An edit page's own pages (Bots, Sites, Connection), which may open pages of their own: each is a history entry within
+ * the edit page, so Back from one returns to the page beneath without asking about the edit page's changes.
+ */
+export function useSubPage<Key extends string>(): {
+  /** The page shown, if any. */
+  readonly page: Key | undefined;
+  /** Every page open, bottom first. */
+  readonly stack: readonly Key[];
+  readonly open: (page: Key) => void;
+  readonly back: () => void;
+} {
+  const nav = useSettingsNav();
+  const [stack, setStack] = useState<readonly Key[]>([]);
+  const pop = (): void => setStack((current) => current.slice(0, -1));
+  return {
+    page: stack.at(-1),
+    stack,
+    open: (next) => {
+      setStack((current) => [...current, next]);
+      nav?.push(pop, { within: true });
+    },
+    back: () => (nav === undefined ? pop() : nav.back()),
+  };
+}
+
+/**
+ * An edit page and its own pages, all kept mounted: the fields on a page not shown still belong to the form (a
+ * `FormData` read, a check). A field that fails its check on a page not shown brings that page up.
+ */
+export function SubPages<Key extends string>({
+  stack,
+  main,
+  pages,
+  onReveal,
+}: {
+  readonly stack: readonly Key[];
+  readonly main: ReactNode;
+  readonly pages: readonly (readonly [Key, ReactNode])[];
+  /** A field on `page` failed its check while hidden. */
+  readonly onReveal?: (page: Key) => void;
+}) {
+  const top = stack.at(-1);
+  const [depth, setDepth] = useState(stack.length);
+  const [returned, setReturned] = useState(false);
+  if (depth !== stack.length) {
+    setDepth(stack.length);
+    setReturned(stack.length < depth);
+  }
+  const state = (key: Key | undefined): string => {
+    if (key === top) {
+      if (returned) return "is-top is-returned";
+      return key === undefined ? "is-top" : "is-top is-pushed";
+    }
+    return key === undefined || stack.includes(key) ? "is-under" : "";
+  };
+  return (
+    <div className="settings-stack settings-fill">
+      <div className={`settings-page ${state(undefined)}`} inert={top !== undefined}>
+        {main}
+      </div>
+      {pages.map(([key, node]) => (
+        <div
+          key={key}
+          className={["settings-page", state(key)].filter(Boolean).join(" ")}
+          hidden={!stack.includes(key)}
+          inert={top !== key}
+          onInvalidCapture={(event) => {
+            if (top === key) return;
+            event.currentTarget.hidden = false;
+            onReveal?.(key);
+          }}
+        >
+          {node}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 /** Reports the page's unsaved changes to the shell while it is open. */

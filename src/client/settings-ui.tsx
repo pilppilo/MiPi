@@ -6,6 +6,7 @@
  */
 import {
   type ButtonHTMLAttributes,
+  type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
   useId,
@@ -287,6 +288,27 @@ export function ChoiceRow({
   );
 }
 
+/** A choice row around a select made elsewhere (a model picker): the select takes `ui-select`. */
+export function ChoiceShell({
+  title,
+  htmlFor,
+  children,
+}: {
+  readonly title: ReactNode;
+  readonly htmlFor?: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <label className="ui-row ui-row--plain ui-row--choice" htmlFor={htmlFor}>
+      <span className="ui-row-title">{title}</span>
+      <span className="ui-choice">
+        {children}
+        <ChoiceMark />
+      </span>
+    </label>
+  );
+}
+
 /** A switch: the whole row toggles it (`role="switch"` on the row). */
 export function SwitchRow({
   icon,
@@ -338,6 +360,53 @@ export function FieldRow({
   );
 }
 
+/**
+ * A tick in a list (the bots that may use a secret, the sites already approved): the row is the checkbox's label, and
+ * the tick shows on the right while it is checked. A real checkbox, so the form reads it by name.
+ */
+export function CheckRow({
+  title,
+  detail,
+  ...input
+}: {
+  readonly title: ReactNode;
+  readonly detail?: ReactNode;
+} & Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "title">) {
+  return (
+    <label className="ui-row ui-row--plain ui-row--check">
+      <RowText title={title} detail={detail} />
+      <input type="checkbox" className="ui-check-input" {...input} />
+      <svg {...icon} strokeWidth={2.2} className="ui-check-mark">
+        <path d="M5 12l5 5 9-10" />
+      </svg>
+    </label>
+  );
+}
+
+/**
+ * A strip in a group: something went wrong (the model list failed, the Vault is locked) or needs saying, with the one
+ * thing to do about it.
+ */
+export function Notice({
+  tone,
+  role,
+  action,
+  children,
+}: {
+  readonly tone?: "danger" | "waiting";
+  readonly role?: "alert" | "status";
+  readonly action?: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="ui-group ui-notice" role={role}>
+      {tone === undefined ? null : <Dot state={tone === "danger" ? "error" : "waiting"} />}
+      <span className="ui-notice-text">{children}</span>
+      {action}
+    </div>
+  );
+}
+
 /** A field that shows a value it won't give back (a key, a password), with a link to replace it. */
 export function MaskedRow({
   label,
@@ -355,7 +424,15 @@ export function MaskedRow({
   return (
     <div className="ui-row ui-row--plain ui-field">
       <span className="ui-key">{label}</span>
-      <span className="ui-masked">{value}</span>
+      <span
+        className={
+          typeof value === "string" && /^•+$/.test(value)
+            ? "ui-masked ui-masked--dots"
+            : "ui-masked"
+        }
+      >
+        {value}
+      </span>
       <button type="button" className="ui-link" disabled={disabled} onClick={onAction}>
         {action}
       </button>
@@ -386,6 +463,7 @@ export function ActionRow({
 export function DeleteRow({
   label,
   name,
+  verb = "Delete",
   note = "This can't be undone.",
   disabled,
   onDelete,
@@ -393,6 +471,8 @@ export function DeleteRow({
   /** "Delete secret", "Delete provider". */
   readonly label: string;
   readonly name: string;
+  /** What the confirming pill says: Delete, or Disconnect. */
+  readonly verb?: string;
   readonly note?: string;
   readonly disabled?: boolean;
   /** Resolves once deleted; a thrown error is shown and the row keeps asking. */
@@ -420,7 +500,7 @@ export function DeleteRow({
           <div className="ui-row ui-row--confirm" role="alertdialog" aria-label={`${label}?`}>
             <RowIcon d={ICONS.trash} />
             <span className="ui-row-title">
-              Delete {name}? {note}
+              {verb} {name}? {note}
             </span>
             <span className="ui-row-pills">
               <Pill
@@ -433,7 +513,7 @@ export function DeleteRow({
                 Cancel
               </Pill>
               <Pill tone="danger" disabled={busy || disabled} onClick={() => void confirm()}>
-                {busy ? "Deleting…" : "Delete"}
+                {busy ? `${verb}…` : verb}
               </Pill>
             </span>
           </div>

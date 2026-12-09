@@ -11,7 +11,6 @@ import {
   type ModelsActions,
   type ProviderKeys,
   ProviderApplyProgress,
-  ProviderDeleteConfirmation,
   ProviderEditor,
   SettingsModelsSection,
 } from "../src/client/SettingsModelsSection.tsx";
@@ -133,15 +132,18 @@ function editor(id: string, props: Partial<Parameters<typeof ProviderEditor>[0]>
 }
 
 describe("provider editor and deletion", () => {
-  it("masks key entry, shows the env hint and keeps default advanced fields collapsed", () => {
+  it("masks key entry, shows the env hint and keeps the connection on its own page", () => {
     const html = editor("opencode-go");
+    // A key set for the lane shows as such, with Replace; the field itself never shows a key.
     expect(html).toMatch(
-      /id="provider-editor-key" type="password" autoComplete="off" spellCheck="false"/,
+      /<span class="ui-key">Key<\/span><span class="ui-masked">Set for this lane<\/span><button type="button" class="ui-link">Replace</,
     );
     expect(html).toContain("Env key active. Paste a key to override it in the Vault.");
-    expect(html).toContain('<details class="vault-advanced">');
+    expect(html).toMatch(/<div class="settings-page" hidden="" inert="">.*?Base URL/);
     expect(html).not.toContain("Remove key on Apply");
     expect(html).toContain("128,000 context");
+    // Nothing to save before a change.
+    expect(html).toMatch(/ui-pill--has-icon" disabled=""><svg[^]*?>Save<\/span>/);
   });
 
   it("shows existing headers read-only, chosen-model IDs and specs, and Vault recovery while locked", () => {
@@ -153,14 +155,17 @@ describe("provider editor and deletion", () => {
     };
     const html = editor("gateway", { row });
     expect(html).toContain("Saved in Vault. Paste a key to replace it.");
-    expect(html).toContain('<details class="vault-advanced" open="">');
-    expect(html).toContain("<dt>X-Account</dt><dd>owner</dd>");
+    expect(html).toContain('<span class="ui-masked">In the Vault</span>');
+    expect(html).toContain(
+      '<span class="ui-row-title"><span class="ui-mono">X-Account</span></span><span class="ui-value">owner</span>',
+    );
+    expect(html).toContain(">Delete provider</span>");
     expect(html).not.toContain("opencode-go/deepseek");
     expect(html).toContain(">big/model</span>");
     expect(html).toContain("200,000 context · 16,000 max output · Vision");
     const locked = editor("gateway", { locked: true, row: { ...row, authSource: "none" } });
     expect(locked).toMatch(/id="provider-editor-key"[^>]*disabled=""/);
-    expect(locked).toMatch(/<input type="checkbox"\/> Remove key on Apply/);
+    expect(locked).toMatch(/role="switch" aria-checked="false"[^>]*>.*?Remove key on Apply/);
   });
 
   it("explains that an endpoint override needs Vault auth even with a shipped env key", () => {
@@ -179,21 +184,14 @@ describe("provider editor and deletion", () => {
     expect(html).not.toContain("Env key active.");
   });
 
-  it("names the provider, credentials and model settings in Delete confirmation", () => {
-    const html = renderToStaticMarkup(
-      createElement(ProviderDeleteConfirmation, {
-        name: "Gateway",
-        disabled: false,
-        busy: false,
-        error: "Choose a different default model first.",
-        onCancel: () => {},
-        onDelete: () => {},
-      }),
+  it("deletes a provider from its own page, and only after asking in place", () => {
+    const html = editor("gateway");
+    expect(html).toContain(
+      'class="ui-group ui-group--danger" role="group" aria-label="Delete provider"',
     );
-    expect(html).toContain("Delete Gateway?");
-    expect(html).toContain("stored Vault key, chosen models, custom models and limit overrides");
-    expect(html).toContain("Worker environment key stays configured.");
-    expect(html).toContain("Choose a different default model first.");
+    // The first tap only asks: what it removes is said then.
+    expect(html).not.toContain("Delete Gateway?");
+    expect(editor("opencode-go", { row: undefined })).not.toContain("Delete provider");
   });
 
   it("offers to discard an outstanding model removal after partial Apply", () => {
@@ -205,8 +203,10 @@ describe("provider editor and deletion", () => {
         onDiscard: () => {},
       }),
     );
-    expect(html).toContain('<button type="button">Discard removal of big/model</button>');
-    expect(html).toContain('role="status" class="vault-muted">Completed: save enabled provider.');
+    expect(html).toMatch(
+      /ui-row--action"><span class="ui-row-title">Discard removal of big\/model</,
+    );
+    expect(html).toContain('class="ui-footnote" role="status">Completed: save enabled provider.');
   });
 });
 
@@ -234,12 +234,16 @@ describe("Settings → Models & Providers", () => {
 
   it("picks the default model grouped by provider, with the model's own efforts", () => {
     const html = section();
-    const picker = html.match(/<select id="models-default-model">(.*?)<\/select>/)?.[1];
+    const picker = html.match(
+      /<select id="models-default-model" class="ui-select">(.*?)<\/select>/,
+    )?.[1];
     expect(picker).toMatch(
       /<optgroup label="OpenCode Go"><option value="\[&quot;opencode-go&quot;,&quot;deepseek&quot;\]" selected="">DeepSeek<\/option><\/optgroup><optgroup label="Gateway"><option value="\[&quot;gateway&quot;,&quot;big\/model&quot;\]">Big Model<\/option><\/optgroup>/,
     );
     // Extra high isn't one DeepSeek takes: the picker shows High, the strongest below it.
-    const effort = html.match(/<select id="models-default-effort">(.*?)<\/select>/)?.[1];
+    const effort = html.match(
+      /<select id="models-default-effort" class="ui-select">(.*?)<\/select>/,
+    )?.[1];
     expect(effort).toBe(
       '<option value="off">Off</option><option value="low">Low</option><option value="high" selected="">High</option>',
     );
@@ -247,13 +251,13 @@ describe("Settings → Models & Providers", () => {
     expect(html).toContain("Effort: Off, Low, High");
   });
 
-  it("shows compaction with the default model's context window", () => {
+  it("shows compaction as a switch, with its numbers on their own page", () => {
     const html = section();
     expect(html).toMatch(
-      /<input id="models-compaction-reserveTokens" inputMode="numeric" value="16384"\/>/,
+      /role="switch" aria-checked="true"[^>]*>.*?Summarise when the context fills up/,
     );
     expect(html).toContain(
-      "The model&#x27;s context window: 128,000 tokens. Summarising starts at 111,616.",
+      '<span class="ui-row-title">Fine-tune</span><span class="ui-value">Reserve 16,384 · keep 20,000</span>',
     );
   });
 
@@ -271,22 +275,26 @@ describe("Settings → Models & Providers", () => {
     const html = section({ options: current });
     const go = entry(html, 'data-provider="opencode-go"');
     const gateway = entry(html, 'data-provider="gateway"');
-    expect(go).toContain("Connected");
+    expect(go).toContain("Working");
     expect(go).toContain("Env key");
-    expect(gateway).toContain("Gateway answered 401");
-    expect(gateway).toContain("Vault key");
+    // A failing provider says why instead of its models, in red.
+    expect(gateway).toContain(
+      '<small class="ui-row-detail ui-row-detail--danger">Gateway answered 401</small>',
+    );
+    expect(gateway).toContain('class="ui-value ui-value--danger"');
     for (const row of [go, gateway]) {
-      expect(row).toContain(">Edit<");
-      expect(row).toContain(">Delete<");
+      // The whole row opens the provider's page; deleting is on that page.
+      expect(row).toContain('class="ui-chevron"');
+      expect(row).not.toContain(">Delete<");
       expect(row).not.toContain('type="password"');
     }
+    expect(html).toContain(">Add provider</span>");
   });
 
-  it("renders tabs and keeps the locked-Vault banner in the Providers panel", () => {
+  it("groups providers, defaults and long chats, and keeps the locked-Vault note", () => {
     const html = section({ initialLock: { state: "locked", reason: "Key mismatch" } });
-    expect(html).toContain('role="tablist"');
-    expect(html.match(/role="tabpanel"/g)).toHaveLength(3);
-    expect(html).toMatch(/aria-selected="true"[^>]*>Providers</);
+    const captions = [...html.matchAll(/class="ui-caption">(.*?)<\/h3>/g)].map(([, text]) => text);
+    expect(captions).toEqual(["Providers", "Defaults", "Long chats"]);
     expect(html).toContain("You can still remove stored keys.");
   });
 

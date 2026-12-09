@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { BotSecretInfo, ConversationSummary } from "../src/protocol.ts";
-import { makeLaneKey, VaultItemCard } from "../src/client/VaultItems.tsx";
+import { loginDetail, makeLaneKey, secretDetail } from "../src/client/VaultItems.tsx";
 import {
   DEFAULT_INJECT,
   secretCategory,
@@ -88,21 +88,27 @@ describe("Logins and Secrets (MIPI-116)", () => {
     },
   };
 
-  it("adds a login with just a site, a username and a password, with everything else in closed Advanced", () => {
+  it("adds a login with just a site, a username and a password, with the sign-in form on a page of its own", () => {
     const html = renderToStaticMarkup(<VaultLoginForm {...form} locked={false} />);
-    expect(html).toContain("Add login");
+    expect(html).toContain('aria-label="Add login"');
+    expect(html).toContain('<h2 class="ui-page-title">New login</h2>');
     expect(html).toContain('name="site"');
     expect(html).toContain('name="username"');
     const value = html.match(/<input(?=[^>]*name="value")[^>]*>/)?.[0]?.toLowerCase();
     expect(value).toContain('type="password"');
     expect(value).toContain('minlength="1"');
-    expect(html).toContain('<details class="vault-advanced">');
+    // How the site signs in waits on its own page, hidden until opened.
+    expect(html).toContain(">How the site signs in</span>");
+    expect(html).toMatch(/<div class="settings-page" hidden="" inert="">.*Login page/);
+    // Nothing to save until something is typed.
+    expect(html).toMatch(/ui-pill--has-icon" form="[^"]+" disabled=""><svg[^]*?>Add<\/span>/);
     // No type to pick, no provider list while MiPi's own is the only one.
     expect(html).not.toContain("Type");
     expect(html).not.toContain("Comes from");
     // MiPi only, asked on first use.
-    expect(html).toMatch(/<option value="first-use" selected="">Ask on first use<\/option>/);
-    expect(html).toContain('<option value="approve">Ask every time</option>');
+    expect(html).toMatch(/<option value="first-use" selected="">On first use<\/option>/);
+    expect(html).toContain('<option value="approve">Every time</option>');
+    expect(html).toMatch(/>Bots<\/span><span class="ui-value">MiPi</);
     expect(html.match(/<input[^>]*name="bots"[^>]*checked[^>]*>/g)).toEqual([
       expect.stringContaining('value="1"'),
     ]);
@@ -111,15 +117,16 @@ describe("Logins and Secrets (MIPI-116)", () => {
 
   it("adds a secret with a name, a description and a value, sent as a bearer token to any site, asked first", () => {
     const html = renderToStaticMarkup(<VaultSecretForm {...form} locked={false} />);
-    expect(html).toContain("Add secret");
+    expect(html).toContain('aria-label="Add secret"');
+    expect(html).toContain('<h2 class="ui-page-title">New secret</h2>');
     expect(html).toContain('name="name"');
     expect(html).toContain('name="hint"');
     const value = html.match(/<input(?=[^>]*name="value")[^>]*>/)?.[0]?.toLowerCase();
     expect(value).toContain('type="password"');
     expect(value).toContain('minlength="8"');
-    expect(html).toContain('<details class="vault-advanced">');
-    expect(html).toContain('value="Authorization"');
-    expect(html).toContain('value="Bearer {}"');
+    // Sent as a bearer token: the header's own fields wait for Custom header.
+    expect(html).toContain('<option value="bearer" selected="">Bearer token</option>');
+    expect(html).not.toContain('name="header"');
     expect(html).toContain("Any site: MiPi asks before the first use on each");
     // With no sites listed, reads can't go unasked.
     expect(html).not.toContain('value="auto"');
@@ -145,38 +152,38 @@ describe("Logins and Secrets (MIPI-116)", () => {
 
   it("edits a login or a secret without ever offering the other kind", () => {
     const editLogin = renderToStaticMarkup(
-      <VaultLoginForm {...form} item={login} locked={false} />,
+      <VaultLoginForm {...form} item={login} locked={false} remove={async () => {}} />,
     );
-    expect(editLogin).toContain("Replace password");
+    expect(editLogin).toMatch(
+      /<span class="ui-key">Password<\/span><span class="ui-masked ui-masked--dots">[^<]*<\/span><button type="button" class="ui-link">Replace</,
+    );
+    expect(editLogin).toContain(">Delete login</span>");
+    expect(editLogin).toContain(">Audit</span>");
     expect(editLogin).toContain('value="jerome"');
     expect(editLogin).toContain('value="forum.example.com"');
     expect(editLogin).not.toContain('name="value"');
     expect(editLogin).not.toContain('name="header"');
     expect(editLogin).not.toContain("Site login");
     const editSecret = renderToStaticMarkup(
-      <VaultSecretForm {...form} item={secret} locked={false} />,
+      <VaultSecretForm {...form} item={secret} locked={false} remove={async () => {}} />,
     );
-    expect(editSecret).toContain("Replace value");
+    expect(editSecret).toMatch(/<span class="ui-key">Value<\/span>.*?>Replace</);
     expect(editSecret).not.toContain('name="username"');
     expect(editSecret).not.toContain("Site login");
-    // A saved secret with settings beyond the defaults opens Advanced.
-    expect(editSecret).toContain('<details class="vault-advanced" open="">');
+    expect(editSecret).toContain("MiPi sends it in the Authorization header. No bot ever sees it.");
+    expect(editSecret).toContain(">Delete secret</span>");
     expect(secretHasAdvanced(secret)).toBe(true);
     expect(loginHasAdvanced(login)).toBe(false);
   });
 
   it("leaves the site out of a login's subtitle when its name already says it, whatever the case", () => {
-    const card = (name: string) =>
-      renderToStaticMarkup(
-        <VaultItemCard
-          item={{ ...login, name }}
-          names={{ conversations: [], label: () => "" }}
-          edit={() => {}}
-          remove={async () => {}}
-        />,
-      );
-    expect(card("Forum.Example.com")).not.toContain("jerome · forum.example.com");
-    expect(card("Forum")).toContain("jerome · forum.example.com");
+    expect(loginDetail({ ...login, name: "Forum.Example.com" })).toBe("jerome");
+    expect(loginDetail({ ...login, name: "Forum" })).toBe("jerome · forum.example.com");
+    // A secret's row names who may use it and where it goes.
+    expect(secretDetail(secret, names)).toBe("Reader (archived) · api.example.com:8080");
+    expect(secretDetail({ ...secret, provider: "bitwarden" }, names, "Bitwarden")).toBe(
+      "Reader (archived) · from Bitwarden",
+    );
   });
 
   it("lists the sites approved under Ask on first use, each one able to be forgotten", () => {
@@ -187,7 +194,7 @@ describe("Logins and Secrets (MIPI-116)", () => {
     const html = renderToStaticMarkup(<VaultLoginForm {...form} item={approved} locked={false} />);
     expect(html).toContain("Approved sites");
     expect(html).toContain(
-      '<input type="checkbox" name="approvedHosts" checked="" value="forum.example.com"/>',
+      '<input type="checkbox" class="ui-check-input" name="approvedHosts" checked="" value="forum.example.com"/>',
     );
     const data = (entries: [string, string][]) => {
       const form = new FormData();
@@ -332,7 +339,7 @@ describe("Logins and Secrets (MIPI-116)", () => {
     const html = renderToStaticMarkup(<VaultSecretForm {...form} item={secret} locked />);
     expect(html).toContain("Reader (archived)");
     expect(html).not.toContain('name="value"');
-    expect(html).toMatch(/disabled="">Replace value|type="checkbox" disabled=""/);
+    expect(html).toMatch(/class="ui-link" disabled="">Replace</);
   });
 
   it("makes a fresh 32-byte base64 lane key without fetching", () => {
@@ -375,7 +382,8 @@ describe("connecting a vault provider (MIPI-112)", () => {
       <VaultProviderConnect provider={provider(false)} locked={false} changed={() => {}} />,
     );
     expect(off).toContain("Not connected");
-    expect(off).toContain(">Connect<");
+    expect(off).toContain(">Connect</span></button>");
+    expect(off).toContain('aria-label="Master password (stays in this browser)"');
     expect(off).not.toContain("Disconnect");
     const on = renderToStaticMarkup(
       <VaultProviderConnect provider={provider(true)} locked={false} changed={() => {}} />,
@@ -386,7 +394,7 @@ describe("connecting a vault provider (MIPI-112)", () => {
     const locked = renderToStaticMarkup(
       <VaultProviderConnect provider={provider(false)} locked changed={() => {}} />,
     );
-    expect(locked).toMatch(/disabled="">Connect</);
+    expect(locked).toMatch(/disabled=""><span class="ui-pill-text">Connect</);
   });
 
   it("derives the key in the browser with PBKDF2 and with Argon2id", async () => {
