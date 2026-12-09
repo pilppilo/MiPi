@@ -196,6 +196,7 @@ import {
   type UsageReadout,
 } from "../protocol.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
+import { RunControl } from "./run-control.ts";
 import type { TelegramInbound } from "../doors/telegram/update.ts";
 import type { TelegramAdmission } from "../worker/telegram.ts";
 import {
@@ -476,6 +477,8 @@ export class MipiAgent extends DurableObject<Env> {
   #providerConfig: ProviderConfig = EMPTY_PROVIDER_CONFIG;
   /** What MiPi last learned of each provider's connection (MIPI-93), in memory only: a restart starts unchecked. */
   readonly #providerStatus = new Map<string, ProviderConnectionStatus>();
+  /** Stop and steer (MIPI-71), set while the harness is open. */
+  #runControl: RunControl | undefined;
   readonly #settingsUpdates = new KeyedSerialQueue<"defaults">();
   #state: AgentState = { kind: "refused", reason: "Starting" };
   #pendingAlarmLost: number | undefined;
@@ -675,6 +678,7 @@ export class MipiAgent extends DurableObject<Env> {
     this.#telegram = undefined;
     this.#relay?.close();
     this.#relay = undefined;
+    this.#runControl = undefined;
     await this.#activity.stop();
     // No frame comes after the stop; the notices already queued finish before the harness closes.
     await this.#approvals?.settled();
@@ -2082,6 +2086,12 @@ export class MipiAgent extends DurableObject<Env> {
           if (prepare !== undefined) prepares.push(() => prepare.call(source));
         }
       }
+      const runControl = new RunControl({
+        harness,
+        origins: composition.connectors.origins,
+        arm: () => this.#alarm.schedule({ ...harness.wake(), active: true }),
+      });
+      this.#runControl = runControl;
       this.#relay = new RelayRuntime({
         harness,
         providers: composition.providers,
@@ -2113,6 +2123,8 @@ export class MipiAgent extends DurableObject<Env> {
       void telegram
         .start()
         .catch((error) => reportError("Starting the Telegram door failed", error));
+      // A Stop a lost instance left halfway, or whose queue a pause held (MIPI-71).
+      void runControl.resume().catch((error) => reportError("Finishing a Stop failed", error));
       // Held reminders a restore left (cut short, or paused then): sent now, if MiPi isn't paused (COD-198).
       void replayHeld(harness, undefined, Date.now(), BACKGROUND_CONTEXT, () =>
         this.#alarm.schedule({ ...harness.wake(), active: true }),
@@ -2127,6 +2139,7 @@ export class MipiAgent extends DurableObject<Env> {
       this.#telegram = undefined;
       this.#relay?.close();
       this.#relay = undefined;
+      this.#runControl = undefined;
       await activity?.stop();
       await harness.close(BACKGROUND_CONTEXT);
       throw error;
@@ -2781,20 +2794,30 @@ export class MipiAgent extends DurableObject<Env> {
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
         await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
-        const submission = await conversation.submit(
-          {
-            type: "input",
-            content: stampInput(
-              ownerName(this.env.MIPI_OWNER),
-              command.content,
-              this.env.MIPI_TIMEZONE,
-            ),
-            requestId,
-            // Queue behind a running turn instead of rejecting; the inbox places it after the current answer.
-            whenBusy: "followUp",
-          },
-          BACKGROUND_CONTEXT,
-        );
+        // In step with a Stop of the same conversation, so none is withdrawn halfway through one (MIPI-71).
+        const submission = await this.#runControl!.exclusive(conversation.id, async () => {
+          // Asked again: a Stop before it can have taken a while, and an archive may have come meanwhile.
+          const refused = await this.#harness.commit(
+            (tx) => archivedRefusal(tx, conversation.id),
+            BACKGROUND_CONTEXT,
+          );
+          if (refused !== undefined) throw new Error(refused);
+          return conversation.submit(
+            {
+              type: "input",
+              content: stampInput(
+                ownerName(this.env.MIPI_OWNER),
+                command.content,
+                this.env.MIPI_TIMEZONE,
+              ),
+              requestId,
+              // Queue behind a running turn instead of rejecting; the inbox places it after the current answer, or a
+              // steer after the current tool round.
+              whenBusy: command.mode ?? "followUp",
+            },
+            BACKGROUND_CONTEXT,
+          );
+        });
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2804,6 +2827,41 @@ export class MipiAgent extends DurableObject<Env> {
           submissionId: submission.id,
         });
         await this.#nameConversation(conversation.id, command.content);
+        return;
+      }
+      case "conversation.stop": {
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        const withdrawn = await this.#runControl!.stop(conversation, command.requestId);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+          withdrawn,
+        });
+        return;
+      }
+      case "queued.steer": {
+        const conversation = await this.#requireConversation(
+          command.conversationId as ConversationId,
+        );
+        const submissionId = await this.#runControl!.steer(
+          conversation,
+          command.submissionId,
+          webRequest(command.requestId),
+          (text) => stampInput(ownerName(this.env.MIPI_OWNER), text, this.env.MIPI_TIMEZONE),
+        );
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: conversation.id,
+          submissionId,
+        });
         return;
       }
       case "usage.read": {

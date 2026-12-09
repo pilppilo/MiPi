@@ -286,6 +286,8 @@ export const ScheduledReminder = defineTask<ReminderInput, ReminderState, null>(
               requestId,
               // Behind whatever runs now, as every door's input; it joins that turn's follow-ups.
               whenBusy: "followUp",
+              // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+              onAbort: "keep",
             }));
           if (existing === undefined) {
             // Its answer is judged and delivered when it settles, and its first round is charged now (core).

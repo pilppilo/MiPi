@@ -2102,6 +2102,7 @@ describe("chat application", () => {
           "bot.marks",
           "diagnostics",
           "models.configure",
+          "run.control",
           "usage",
           "vault",
         ],
@@ -2151,6 +2152,31 @@ describe("chat application", () => {
     });
 
     socket!.close(1000, "test complete");
+  });
+
+  it("answers Stop and Send now over the socket (MIPI-71)", async () => {
+    const sessionId = "websocket-run-control";
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "run-control"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const main = await messages.skipConnectFrames();
+    const run = (command: object, requestId: string) => {
+      socket.send(JSON.stringify({ ...command, requestId, conversationId: main }));
+      return messages.nextMatching<{ type: string; requestId?: string }>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+    };
+    expect(await run({ type: "conversation.stop" }, "stop-idle")).toMatchObject({
+      ok: true,
+      conversationId: main,
+      withdrawn: [],
+    });
+    expect(await run({ type: "queued.steer", submissionId: 9_999 }, "steer-none")).toMatchObject({
+      ok: false,
+      error: { message: "That message is no longer waiting." },
+    });
+    socket.close(1000, "test complete");
   });
 
   it("restores participant and conversation state after Durable Object eviction", async () => {

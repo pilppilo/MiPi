@@ -192,7 +192,7 @@ export function parseScheduledInstruction(content: string): string | undefined {
 }
 
 /** Display text of queued user input content: a string or text/image parts. */
-function userInputText(content: unknown): string {
+export function userInputText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
@@ -213,6 +213,11 @@ export interface QueuedInput {
   /** Without its stamp (COD-248). */
   readonly text: string;
   readonly stamp?: Stamp;
+  /**
+   * The owner can take it back or send it now (MIPI-71): not kept through a Stop, so from the web. A hint for the view;
+   * the agent checks the input's origin itself.
+   */
+  readonly withdrawable: boolean;
 }
 
 /** Queued user inputs of a conversation's `pi.inbox` document; passive writes are not user messages. */
@@ -226,6 +231,7 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
       mode: item.mode,
       text,
       ...(stamp === undefined ? {} : { stamp }),
+      withdrawable: item.onAbort !== "keep",
     });
   }
   return items;
@@ -790,6 +796,7 @@ export const CORE_CAPABILITIES = [
   "approvals",
   "diagnostics",
   "models.configure",
+  "run.control",
   "usage",
   "vault",
 ] as const;
@@ -958,6 +965,9 @@ export interface ApprovalSummary {
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
 
+/** What a message does while a run is going: wait for its answer, or join it after the current tool round. */
+export type PromptMode = "followUp" | "steer";
+
 export type ClientCommand =
   | {
       readonly type: "presence.typing";
@@ -1034,6 +1044,8 @@ export type ClientCommand =
       readonly requestId: string;
       readonly conversationId: number;
       readonly content: string;
+      /** While a run is going. Default `followUp`. `steer` needs `run.control`. */
+      readonly mode?: PromptMode;
     }
   | {
       /** The models and tool profiles a conversation can switch to. */
@@ -1109,6 +1121,22 @@ export type ClientCommand =
       readonly look: BotLook | null;
     }
   | {
+      /**
+       * Stops a conversation's run (MIPI-71, `run.control`). Queued web messages come back in the result (`withdrawn`);
+       * other doors' stay queued and run next. A retry with the same request id stops nothing again.
+       */
+      readonly type: "conversation.stop";
+      readonly requestId: string;
+      readonly conversationId: number;
+    }
+  | {
+      /** Sends a queued web message now (MIPI-71, `run.control`): it steers the running turn instead of waiting for it. */
+      readonly type: "queued.steer";
+      readonly requestId: string;
+      readonly conversationId: number;
+      readonly submissionId: number;
+    }
+  | {
       /** The owner's answer to a pending approval (COD-173): the call runs, or the model is told it was denied. */
       readonly type: "approval.decide";
       readonly requestId: string;
@@ -1134,6 +1162,8 @@ export type CommandResult =
       readonly usage?: UsageReadout;
       /** For `diag.subscribe`. */
       readonly diag?: DiagSnapshot;
+      /** For `conversation.stop`: the queued web messages it withdrew, oldest first, without their stamps. */
+      readonly withdrawn?: readonly string[];
     }
   | {
       readonly type: "command.result";
@@ -1247,6 +1277,13 @@ const requireRequestId = (value: unknown): string => {
     throw new InvalidClientCommand(
       "requestId must be well-formed Unicode and contain no NUL characters",
     );
+  }
+  return value;
+};
+
+const requirePromptMode = (value: unknown): PromptMode => {
+  if (value !== "followUp" && value !== "steer") {
+    throw new InvalidClientCommand("mode must be followUp or steer");
   }
   return value;
 };
@@ -1970,6 +2007,8 @@ const commandTypes = new Set<ClientCommandType>([
   "bot.mark",
   "conversation.fork",
   "prompt.submit",
+  "conversation.stop",
+  "queued.steer",
   "options.list",
   "settings.update",
   "provider.save",
@@ -2485,8 +2524,22 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         content: value.content,
+        ...(value.mode === undefined ? {} : { mode: requirePromptMode(value.mode) }),
       };
     }
+    case "conversation.stop":
+      return {
+        type: value.type,
+        requestId,
+        conversationId: requireId(value.conversationId, "conversationId"),
+      };
+    case "queued.steer":
+      return {
+        type: value.type,
+        requestId,
+        conversationId: requireId(value.conversationId, "conversationId"),
+        submissionId: requireId(value.submissionId, "submissionId"),
+      };
     case "options.list":
     case "usage.read":
     case "diag.unsubscribe":
@@ -2758,6 +2811,13 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
         ) {
           throw new Error("Entries page is invalid");
         }
+        if (
+          value.withdrawn !== undefined &&
+          (!Array.isArray(value.withdrawn) ||
+            !value.withdrawn.every((text) => typeof text === "string"))
+        ) {
+          throw new Error("Withdrawn messages are invalid");
+        }
         return {
           type: value.type,
           command,
@@ -2771,6 +2831,7 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
           ...(value.options === undefined ? {} : { options: parseOptions(value.options) }),
           ...(value.usage === undefined ? {} : { usage: parseUsageReadout(value.usage) }),
           ...(value.diag === undefined ? {} : { diag: parseDiagSnapshot(value.diag) }),
+          ...(value.withdrawn === undefined ? {} : { withdrawn: value.withdrawn as string[] }),
         };
       }
       if (value.ok === false) {

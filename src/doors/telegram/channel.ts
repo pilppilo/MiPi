@@ -529,6 +529,8 @@ export class TelegramChannelRuntime {
             requestId,
             // Busy: queue behind the running turn, which `followUpMode: "all"` answers together with the rest.
             whenBusy: "followUp",
+            // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+            onAbort: "keep",
             // Idle: rejected before anything is written, so the message can wait for the window instead.
             whenIdle: "reject",
           });
@@ -598,6 +600,8 @@ export class TelegramChannelRuntime {
       requestId,
       // Web or scheduled work may have started during the wait: then the batch is its follow-up.
       whenBusy: "followUp",
+      // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+      onAbort: "keep",
     });
   }
 

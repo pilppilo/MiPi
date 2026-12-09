@@ -212,6 +212,45 @@ describe("the session client's connection", () => {
     await expect(accepted).resolves.toBe(true);
   });
 
+  it("retries a Stop under the same request id, and returns the withdrawn messages (MIPI-71)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot([...ALL, "run.control"]));
+    const stopped = client.stopConversation(1);
+    const stop = { type: "conversation.stop", requestId: "id-2", conversationId: 1 };
+    expect(transport.sent.at(-1)).toEqual(stop);
+    transport.drop();
+    transport.clear();
+    transport.receive(snapshot([...ALL, "run.control"]));
+    expect(transport.sent).toContainEqual(stop);
+    transport.receive({
+      type: "command.result",
+      command: "conversation.stop",
+      requestId: "id-2",
+      ok: true,
+      conversationId: 1,
+      withdrawn: ["one", "two"],
+    });
+    await expect(stopped).resolves.toEqual({ ok: true, withdrawn: ["one", "two"] });
+  });
+
+  it("never sends run control to an agent without it, not even a waiting command (MIPI-71)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot([...ALL, "run.control"]));
+    const steered = client.steerQueued(1, 7);
+    expect(transport.sent.at(-1)).toMatchObject({ type: "queued.steer", submissionId: 7 });
+    transport.drop();
+    transport.clear();
+    // Rolled back meanwhile.
+    transport.receive(snapshot(ALL));
+    await expect(steered).resolves.toMatchObject({ ok: false });
+    await expect(client.stopConversation(1)).resolves.toMatchObject({ ok: false });
+    void client.submitPrompt(1, "hello", { mode: "steer" });
+    expect(transport.types()).toEqual(["options.list", "prompt.submit"]);
+    expect(transport.sent.at(-1)).not.toHaveProperty("mode");
+  });
+
   it("refuses commands while not connected, and drops waiting ones when stopped", async () => {
     const { client, transport } = setup();
     await expect(client.createBot({ name: "x", purpose: "y", profile: "default" })).resolves.toBe(

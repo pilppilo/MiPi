@@ -277,6 +277,8 @@ describe("Pi seam contract", () => {
       "hook",
       "hookTask",
       "section",
+      "settleWithdrawn",
+      "takeQueuedInputs",
     ]);
     expect(runtimeNames(shared)).toEqual([
       "BACKGROUND_CONTEXT",
@@ -1035,6 +1037,7 @@ describe("Pi seam contract", () => {
         "bot.marks",
         "diagnostics",
         "models.configure",
+        "run.control",
         "usage",
         "vault",
       ]);
