@@ -150,9 +150,9 @@ describe("Settings → Diagnostics", () => {
         },
       }),
     );
-    expect(html).toMatch(/>Archived<\/button>/);
-    expect(html).toMatch(/aria-current="page"[^>]*>Diagnostics</);
-    expect(html).toContain(">Diagnostics</h3>");
+    expect(html).toMatch(/>Archived<\/span><\/button>/);
+    expect(html).toMatch(/aria-current="page"><svg[^]*?<span>Diagnostics</);
+    expect(html).toContain('<h2 class="ui-page-title">Diagnostics</h2>');
     expect(html).toContain("No events yet.");
     // Without the session's diagnostics, there is no section to pick.
     const bare = renderToStaticMarkup(
@@ -165,7 +165,7 @@ describe("Settings → Diagnostics", () => {
       }),
     );
     expect(bare).not.toContain("Diagnostics");
-    // Shown when the agent lost diagnostics (a rollback, COD-246): Archived, not a blank pane.
+    // Shown when the agent lost diagnostics (a rollback, COD-246): General, not a blank pane.
     const lost = renderToStaticMarkup(
       createElement(SettingsPanel, {
         conversations: [],
@@ -177,8 +177,8 @@ describe("Settings → Diagnostics", () => {
       }),
     );
     expect(lost).not.toContain("Diagnostics");
-    expect(lost).toMatch(/aria-current="page"[^>]*>Archived</);
-    expect(lost).toContain('id="archived-heading"');
+    expect(lost).toMatch(/aria-current="page"><svg[^]*?<span>General</);
+    expect(lost).toContain('<h2 class="ui-page-title">Settings</h2>');
   });
 
   it("shows the summary strip, the banner and every event, without secrets or message text", () => {

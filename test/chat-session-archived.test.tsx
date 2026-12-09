@@ -99,10 +99,11 @@ it("lists archived bots, cobots and earlier chats in Settings, each to open or r
       onOpen: () => {},
       onRestore: () => {},
       onClose: () => {},
+      initialSection: "archived",
     }),
   );
   expect(html).toContain(">Settings</h2>");
-  expect(html).toMatch(/aria-current="page"[^>]*>Archived</);
+  expect(html).toMatch(/aria-current="page"><svg[^]*?<span>Archived</);
   expect(html.indexOf(">Garden<")).toBeLessThan(html.indexOf(">Seedlings<"));
   expect(html.indexOf(">Seedlings<")).toBeLessThan(html.indexOf(">Plan the trip<"));
   expect(html).toContain("Chat from before bots");
@@ -112,7 +113,8 @@ it("lists archived bots, cobots and earlier chats in Settings, each to open or r
     /disabled=""[^>]*aria-label="Restore Seedlings" title="Restore Garden first."/,
   );
   expect(html).not.toContain(">Delete<");
-  expect(html).not.toContain(">MiPi<");
+  // MiPi itself is never archived: only the app's own card names it.
+  expect(html.slice(html.indexOf('aria-labelledby="archived-heading"'))).not.toContain(">MiPi<");
 });
 
 it("shows an archived chat's own profile, even one no picker offers (COD-201)", () => {

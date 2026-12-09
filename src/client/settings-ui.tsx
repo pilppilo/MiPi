@@ -52,6 +52,15 @@ export function Chevron() {
   );
 }
 
+/** `‹`: back one page. */
+export function ChevronBackIcon() {
+  return (
+    <svg {...icon} strokeWidth={2} className="ui-back-icon">
+      <path d="M15 5l-7 7 7 7" />
+    </svg>
+  );
+}
+
 /** `⌃⌄`: the row is a choice. */
 export function ChoiceMark() {
   return (

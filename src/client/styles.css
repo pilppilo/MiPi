@@ -1,10 +1,11 @@
 /*
  * MiPi's web door (MIPI-129, `docs/web-redesign.md`): a flat sidebar, a slim header and a narrow reading column. On a
- * narrow screen the sidebar is a drawer over the chat. Light and dark follow the system. Layout first, then the
+ * narrow screen the sidebar is a drawer over the chat. Light and dark follow the theme chosen in Settings. Layout first, then the
  * shell's parts, then each panel's own rules.
  */
 
 :root {
+  /* Light, dark, or the device's own (MIPI-130): `theme.ts` sets `data-theme`, and every colour is a `light-dark()`. */
   color-scheme: light dark;
   /* Both bundled and served from MiPi's own origin (`main.tsx`): the CSP blocks other font hosts. */
   --font: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -12,27 +13,27 @@
   /* The wordmark and bot names (COD-274). */
   --font-names: "Manrope Variable", var(--font);
 
-  --side: #f4f4f6;
-  --bg: #ffffff;
-  --ink: #1a1a1f;
-  --muted: #65646e;
-  --line: #e6e5ea;
-  --soft: #f1f0f4;
-  --sel: #e7e6ec;
-  --accent: #4a41c4;
+  --side: light-dark(#f4f4f6, #161619);
+  --bg: light-dark(#ffffff, #1d1d21);
+  --ink: light-dark(#1a1a1f, #ececf0);
+  --muted: light-dark(#65646e, #a2a1ab);
+  --line: light-dark(#e6e5ea, #303036);
+  --soft: light-dark(#f1f0f4, #27272c);
+  --sel: light-dark(#e7e6ec, #2e2e34);
+  --accent: light-dark(#4a41c4, #8078ee);
   /* Filled buttons: in the dark, white on `--accent` would be too faint. */
-  --accent-fill: #4a41c4;
+  --accent-fill: light-dark(#4a41c4, #5b50e8);
   --accent-ink: #ffffff;
-  --link: #4a41c4;
-  --link-hover: #332b9e;
-  --warn: #fdf6e7;
-  --warnline: #ead9ac;
-  --danger: #b4261f;
+  --link: light-dark(#4a41c4, #a9a2ff);
+  --link-hover: light-dark(#332b9e, #c4bfff);
+  --warn: light-dark(#fdf6e7, #2b261a);
+  --warnline: light-dark(#ead9ac, #514526);
+  --danger: light-dark(#b4261f, #ff8a80);
   --shadow-menu: 0 10px 30px rgb(0 0 0 / 18%);
   /* Settings, the Workbench and the forms (MIPI-130): group fills, row hover, and their marks. */
-  --group: #f4f4f6;
-  --hover: #ececf0;
-  --waiting: #c98a00;
+  --group: light-dark(#f4f4f6, #26262b);
+  --hover: light-dark(#ececf0, #2c2c32);
+  --waiting: light-dark(#c98a00, #e0a100);
   --switch-on: #34c759;
   --meter: #3478f6;
   --meter-high: #f5a524;
@@ -41,7 +42,7 @@
   /* The names Settings, Workbench and the forms still use, until they are redrawn (MIPI-130). */
   --backdrop: var(--side);
   --surface: var(--bg);
-  --card: #ffffff;
+  --card: light-dark(#ffffff, #232328);
   --soft-strong: var(--sel);
   --shadow-float: 0 0 0 1px var(--line), 0 2px 8px rgb(0 0 0 / 4%);
   --shadow-button: 0 0 0 1px var(--line);
@@ -57,27 +58,12 @@
   --safe-right: env(safe-area-inset-right, 0px);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --side: #161619;
-    --bg: #1d1d21;
-    --ink: #ececf0;
-    --muted: #a2a1ab;
-    --line: #303036;
-    --soft: #27272c;
-    --sel: #2e2e34;
-    --accent: #8078ee;
-    --accent-fill: #5b50e8;
-    --link: #a9a2ff;
-    --link-hover: #c4bfff;
-    --warn: #2b261a;
-    --warnline: #514526;
-    --danger: #ff8a80;
-    --group: #26262b;
-    --hover: #2c2c32;
-    --waiting: #e0a100;
-    --card: #232328;
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 *,
@@ -274,7 +260,11 @@ textarea {
 .message-actions,
 .activity-header,
 .settings-header,
-.settings-sections {
+.settings-sections,
+.ui-page-head,
+.ui-row:not(.ui-field),
+.ui-pill,
+.ui-segmented {
   -webkit-user-select: none;
   user-select: none;
 }
@@ -1128,8 +1118,7 @@ textarea {
 }
 
 /* Activity and Settings: sheets over the main screen on a narrow one. */
-.activity-panel,
-.settings-panel {
+.activity-panel {
   position: absolute;
   inset: 0;
   z-index: 10;
@@ -1149,8 +1138,7 @@ textarea {
   display: grid;
 }
 
-.activity-header,
-.settings-header {
+.activity-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1159,14 +1147,12 @@ textarea {
     calc(1rem + var(--safe-left));
 }
 
-.activity-header h2,
-.settings-header h2 {
+.activity-header h2 {
   margin: 0;
   font-size: 1.375rem;
 }
 
-.activity-header button,
-.settings-header button {
+.activity-header button {
   min-block-size: var(--touch);
   border-radius: calc(var(--touch) / 2);
   background: var(--card);
@@ -1179,59 +1165,6 @@ textarea {
   overscroll-behavior: contain;
   padding: 0 calc(1rem + var(--safe-right)) calc(1rem + var(--safe-bottom))
     calc(1rem + var(--safe-left));
-}
-
-.settings-body {
-  display: grid;
-  /* One column that may shrink below its content, so the section tabs scroll instead of widening the sheet. */
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  min-block-size: 0;
-}
-
-.settings-sections {
-  min-inline-size: 0;
-  padding: 0 calc(1rem + var(--safe-right)) 0.5rem calc(1rem + var(--safe-left));
-}
-
-.settings-sections ul {
-  display: flex;
-  gap: 0.375rem;
-  margin: 0;
-  padding: 0;
-  overflow-x: auto;
-  list-style: none;
-}
-
-.settings-sections button {
-  min-block-size: 2.5rem;
-  padding: 0 1rem;
-  border-radius: 1.25rem;
-  background: transparent;
-  color: var(--ink);
-  white-space: nowrap;
-}
-
-.settings-sections button:hover:not(:disabled) {
-  background: var(--soft);
-  text-decoration: none;
-}
-
-.settings-sections [aria-current="page"] {
-  background: var(--soft-strong);
-  font-weight: 600;
-}
-
-.settings-content {
-  min-block-size: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 0.5rem calc(1rem + var(--safe-right)) calc(1rem + var(--safe-bottom))
-    calc(1rem + var(--safe-left));
-}
-
-.settings-content h3 {
-  margin-block-start: 0;
 }
 
 /* Wide: the sidebar beside the chat. */
@@ -1309,35 +1242,16 @@ textarea {
     margin-block-end: calc(1.25rem + var(--safe-bottom));
   }
 
-  .activity-panel,
-  .settings-panel {
+  .activity-panel {
     position: relative;
     grid-column: 2;
     grid-row: 1;
-  }
-
-  .settings-panel {
-    grid-column: 2 / -1;
   }
 
   .session-workspace--activity-open .session-main,
   .session-workspace--settings-open .session-main,
   .session-workspace--settings-open .activity-panel {
     display: none;
-  }
-
-  .settings-body {
-    grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr);
-    grid-template-rows: none;
-  }
-
-  .settings-sections ul {
-    flex-direction: column;
-  }
-
-  .settings-sections button {
-    inline-size: 100%;
-    text-align: start;
   }
 }
 
@@ -1435,7 +1349,6 @@ textarea {
   button:not(.text-button, .drawer-scrim),
   select,
   .prompt-picker select,
-  .settings-sections button,
   .side-row,
   .bot-link,
   .bot-profile > summary,
@@ -2263,10 +2176,6 @@ ul.diagnostics {
 }
 
 /* ── Settings, tidied (COD-244): a section head, then cards ──────────────────────────────────────────────── */
-
-.settings-content > * {
-  max-inline-size: 54rem;
-}
 
 .settings-section {
   display: grid;
@@ -3768,13 +3677,6 @@ ul.diagnostics {
 .models-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
   align-items: end;
-}
-
-/* Wide: a long section name (Models & Providers) wraps in the section column instead of being cut off. */
-@media (width >= 44rem) {
-  .settings-sections button {
-    white-space: normal;
-  }
 }
 
 .models-settings .vault-card label:not(.vault-check) select {

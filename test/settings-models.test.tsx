@@ -225,10 +225,10 @@ describe("Settings → Models & Providers", () => {
         }),
       );
     expect(panel()).not.toContain("Models &amp; Providers");
-    // Without the section, Settings falls back to the first one.
-    expect(panel()).toContain('id="archived-heading"');
+    // Without the section, Settings falls back to General.
+    expect(panel()).toMatch(/aria-current="page"><svg[^]*?<span>General</);
     const html = panel({ options, actions });
-    expect(html).toMatch(/aria-current="page">Models &amp; Providers</);
+    expect(html).toMatch(/aria-current="page"><svg[^]*?<span>Models &amp; Providers</);
     expect(html).toContain('id="models-heading"');
   });
 

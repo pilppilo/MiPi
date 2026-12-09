@@ -34,7 +34,12 @@ import {
   waitingCount,
 } from "./session/bots-list.ts";
 import { readVaultLock } from "./SettingsModelsSection.tsx";
-import { SettingsPanel } from "./SettingsPanel.tsx";
+import {
+  openSettingsEntry,
+  SettingsPanel,
+  type SettingsHandle,
+  settingsDepth,
+} from "./SettingsPanel.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import {
   availableSpaces,
@@ -86,6 +91,22 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [activityOpen, setActivityOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The phone's sheet slides away after it closes (MIPI-130): it stays drawn, inert, for its 420 ms.
+  const [settingsLeaving, setSettingsLeaving] = useState(false);
+  const [settingsWasOpen, setSettingsWasOpen] = useState(settingsOpen);
+  if (settingsWasOpen !== settingsOpen) {
+    setSettingsWasOpen(settingsOpen);
+    setSettingsLeaving(
+      !settingsOpen &&
+        !window.matchMedia(WIDE_LAYOUT).matches &&
+        !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
+  }
+  useEffect(() => {
+    if (!settingsLeaving) return;
+    const timer = window.setTimeout(() => setSettingsLeaving(false), 420);
+    return () => window.clearTimeout(timer);
+  }, [settingsLeaving]);
   // The sidebar on a wide screen, remembered on this device.
   const [sidebar, setSidebar] = useState<"shown" | "hidden">(() =>
     webPlatform.storage.get(SIDEBAR_KEY) === "hidden" ? "hidden" : "shown",
@@ -101,6 +122,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const newBotToggleRef = useRef<HTMLButtonElement | null>(null);
   const settingsToggleRef = useRef<HTMLButtonElement | null>(null);
   const settingsCloseRef = useRef<HTMLButtonElement | null>(null);
+  const settingsRef = useRef<SettingsHandle | null>(null);
   const activityToggleRef = useRef<HTMLButtonElement | null>(null);
   const activityCloseRef = useRef<HTMLButtonElement | null>(null);
   const conversationHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -159,6 +181,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const readOnly = activeSummary?.archivedAt !== undefined;
 
   const openLinkedConversation = useEffectEvent(() => {
+    // Back or forward between Settings' own pages: Settings takes them (MIPI-130).
+    if (settingsOpen && settingsDepth(window.history.state) !== undefined) return;
     const conversationId =
       conversationIdFromLocation() ?? mainConversationId(session.conversations);
     if (
@@ -223,11 +247,16 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       return;
     }
     event.preventDefault();
-    // Settings covers the conversation: picking one from the sidebar shows it.
+    const href = event.currentTarget.href;
+    // Settings covers the conversation: picking one from the sidebar shows it, once its changes are settled.
+    leaveSettings(() => showLinkedConversation(href, conversationId));
+  };
+
+  const showLinkedConversation = (href: string, conversationId: number): void => {
     setSettingsOpen(false);
     pickedFromDrawer();
     if (conversationId !== session.activeConversationId) {
-      window.history.pushState(null, "", event.currentTarget.href);
+      window.history.pushState(null, "", href);
     }
     if (conversationId !== session.activeConversationId) session.openConversation(conversationId);
     // With a real keyboard, the next thing typed is a message. A screen keyboard would cover the chat.
@@ -274,15 +303,30 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     );
   };
 
+  /** Runs `then` now, or once an open Settings page's unsaved changes are discarded. */
+  const leaveSettings = (then: () => void): void => {
+    if (settingsOpen && settingsRef.current !== null) settingsRef.current.guard(then);
+    else then();
+  };
+
   const toggleSettings = (): void => {
-    const opening = !settingsOpen;
-    setSettingsOpen(opening);
-    if (opening) dispatchDrawer({ type: "settings" });
-    requestAnimationFrame(() => (opening ? settingsCloseRef : settingsToggleRef).current?.focus());
+    if (settingsOpen) {
+      if (settingsRef.current === null) closeSettings();
+      else settingsRef.current.guard(closeSettings);
+      return;
+    }
+    // Its first history entry: Back from its root closes it, as on a phone's own Settings.
+    openSettingsEntry();
+    setSettingsOpen(true);
+    dispatchDrawer({ type: "settings" });
+    requestAnimationFrame(() => settingsCloseRef.current?.focus());
   };
 
   const closeSettings = (): void => {
     setSettingsOpen(false);
+    // Its pages' history entries go with it.
+    const depth = settingsDepth(window.history.state);
+    if (depth !== undefined) window.history.go(-(depth + 1));
     // Settings was opened from the drawer: on a narrow screen its toggle is hidden with it, so the drawer's goes.
     requestAnimationFrame(() =>
       (window.matchMedia(WIDE_LAYOUT).matches
@@ -293,7 +337,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   };
 
   /** Shows a space, from the drawer, the sidebar or the tabs; the page's link says which, so a reload keeps it. */
-  const pickSpace = (id: SpaceId): void => {
+  const pickSpace = (id: SpaceId): void => leaveSettings(() => showSpace(id));
+
+  const showSpace = (id: SpaceId): void => {
     setChosenSpace(id);
     setSettingsOpen(false);
     const params = new URLSearchParams(window.location.search);
@@ -389,7 +435,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         dispatchDrawer({ type: "close" });
         return;
       case "settings":
-        closeSettings();
+        // Back one page; from Settings' root, it closes (MIPI-130).
+        if (settingsRef.current === null) closeSettings();
+        else settingsRef.current.back();
         return;
       case "activity":
         closeActivity();
@@ -616,11 +664,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           />
         ) : null}
 
-        {settingsOpen ? (
+        {settingsOpen || settingsLeaving ? (
           <SettingsPanel
             conversations={session.conversations}
             label={conversationLabel}
             disabled={!isConnected}
+            status={session.status}
+            leaving={!settingsOpen}
+            handleRef={settingsRef}
             onOpen={openFromSettings}
             onRestore={(conversationId) => session.restoreBot(conversationId)}
             onClose={closeSettings}
