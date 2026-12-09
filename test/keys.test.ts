@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { escapeTarget, sendsMessage } from "../src/client/keys.ts";
+import {
+  escapeTarget,
+  sendsMessage,
+  switcherShortcut,
+  togglesSwitcher,
+} from "../src/client/keys.ts";
 
 const key = (name: string, more: object = {}) => ({
   key: name,
@@ -52,5 +57,34 @@ describe("Escape (MIPI-129)", () => {
     }
     expect(escapeTarget(key("Escape"), true, ["settings"])).toBeUndefined();
     expect(escapeTarget(key("Enter"), false, [])).toBeUndefined();
+  });
+});
+
+describe("the quick switcher's shortcut (MIPI-131)", () => {
+  it("toggles on Ctrl+K or Cmd+K, either case", () => {
+    expect(togglesSwitcher(key("k", { ctrlKey: true }))).toBe(true);
+    expect(togglesSwitcher(key("k", { metaKey: true }))).toBe(true);
+    expect(togglesSwitcher(key("K", { ctrlKey: true }))).toBe(true);
+  });
+
+  it("leaves a plain K, other shortcuts, composing and held keys alone", () => {
+    expect(togglesSwitcher(key("k"))).toBe(false);
+    expect(togglesSwitcher(key("j", { ctrlKey: true }))).toBe(false);
+    for (const more of [
+      { shiftKey: true },
+      { altKey: true },
+      { isComposing: true },
+      { keyCode: 229 },
+      { repeat: true },
+    ]) {
+      expect(togglesSwitcher(key("k", { ctrlKey: true, ...more }))).toBe(false);
+    }
+  });
+
+  it("shows ⌘K on Apple's systems and Ctrl K elsewhere", () => {
+    expect(switcherShortcut("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe("⌘K");
+    expect(switcherShortcut("Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)")).toBe("⌘K");
+    expect(switcherShortcut("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("Ctrl K");
+    expect(switcherShortcut("")).toBe("Ctrl K");
   });
 });

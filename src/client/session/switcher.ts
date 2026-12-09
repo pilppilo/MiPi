@@ -65,8 +65,7 @@ export function matchScore(query: string, text: string): number | undefined {
 
 /** The conversations the switcher can open: bots and side chats, never a bot's own helpers (subagents). */
 const switchable = (summary: ConversationSummary): boolean =>
-  summary.owner === undefined &&
-  (summary.kind !== undefined || summary.archivedAt !== undefined);
+  summary.owner === undefined && (summary.kind !== undefined || summary.archivedAt !== undefined);
 
 /**
  * Bots & chats: MiPi, the purpose bots and their side chats, matched by name; a side chat also by its bot's name, a

@@ -124,6 +124,14 @@ describe("the spaces drawer on the page (COD-244)", () => {
     );
   });
 
+  it("offers Search first in the sidebar, its shortcut beside it, and no switcher until it opens (MIPI-131)", () => {
+    const html = render(DRAWER_CLOSED);
+    expect(html).toMatch(
+      /<nav class="space-navigation" aria-label="Spaces"><button class="side-row search-row" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control\+K Meta\+K"><svg[^>]*>.*?<\/svg><span class="bot-name">Search<\/span><kbd class="side-row-hint" aria-hidden="true">Ctrl K<\/kbd><\/button>/,
+    );
+    expect(html).not.toContain("switcher-layer");
+  });
+
   it("names the bot in a slim header, with its details behind the name and its state beside it", () => {
     const html = render(DRAWER_CLOSED);
     expect(html).toMatch(

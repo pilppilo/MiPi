@@ -44,6 +44,10 @@ export function togglesSwitcher(
   return (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey;
 }
 
+/** The quick switcher's shortcut as a hint shows it: ⌘K on Apple's systems, Ctrl K elsewhere. */
+export const switcherShortcut = (userAgent: string): "⌘K" | "Ctrl K" =>
+  /Mac|iPhone|iPad|iPod/.test(userAgent) ? "⌘K" : "Ctrl K";
+
 /**
  * What Escape does: closes the topmost open layer, or stops the reply when nothing is open. Nothing while composing,
  * once something else handled the key, while it is held down (one press would close a panel, then stop the reply), or
