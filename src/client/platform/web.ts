@@ -68,6 +68,13 @@ async function notify({ title, body }: Notice): Promise<boolean> {
   return true;
 }
 
+/** Only an installed app has an icon to count on: elsewhere the browser lacks this, ignores it or refuses. */
+function setBadge(count: number): void {
+  if (typeof navigator.setAppBadge !== "function") return;
+  const done = count === 0 ? navigator.clearAppBadge() : navigator.setAppBadge(count);
+  done.catch(() => {});
+}
+
 export const webPlatform: Platform = {
   visibility: {
     current: visibility,
@@ -83,6 +90,10 @@ export const webPlatform: Platform = {
   },
   share,
   notify,
+  setBadge,
+  setTitle(title) {
+    document.title = title;
+  },
   randomId: () => crypto.randomUUID(),
   setTimeout: (callback, ms) => window.setTimeout(callback, ms),
   clearTimeout: (handle: TimerHandle) => window.clearTimeout(handle as number),

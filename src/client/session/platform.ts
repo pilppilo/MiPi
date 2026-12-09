@@ -53,6 +53,10 @@ export interface Platform {
   share(data: ShareData): Promise<boolean>;
   /** A system notification, where the host has them: check before relying on it. Resolves whether it was shown. */
   readonly notify?: (notice: Notice) => Promise<boolean>;
+  /** The number on the app's icon, where the host has one; 0 clears it. Best effort, never throws. */
+  readonly setBadge?: (count: number) => void;
+  /** The window's title. */
+  readonly setTitle?: (title: string) => void;
   /** A random UUID, for request ids. */
   randomId(): string;
   setTimeout(callback: () => void, ms: number): TimerHandle;
