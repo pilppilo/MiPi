@@ -500,17 +500,12 @@ function ThemeChoiceRow() {
       icon={ICONS.theme}
       title="Theme"
       value={theme}
-      onChange={(event) => {
-        const next = THEME_CHOICES.find((choice) => choice === event.currentTarget.value);
+      onChange={(choiceValue) => {
+        const next = THEME_CHOICES.find((choice) => choice === choiceValue);
         if (next !== undefined) setTheme(next);
       }}
-    >
-      {THEME_CHOICES.map((choice) => (
-        <option key={choice} value={choice}>
-          {THEME_LABELS[choice]}
-        </option>
-      ))}
-    </ChoiceRow>
+      options={THEME_CHOICES.map((choice) => ({ value: choice, label: THEME_LABELS[choice] }))}
+    />
   );
 }
 

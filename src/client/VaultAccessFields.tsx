@@ -142,22 +142,17 @@ export function AskRow({
       name="botAccess"
       value={access}
       aria-label="Bot access"
-      onChange={(event) => {
-        const next = choices.find((choice) => choice === event.currentTarget.value);
+      onChange={(choiceValue) => {
+        const next = choices.find((choice) => choice === choiceValue);
         if (next !== undefined) setAccess(next);
       }}
-    >
-      {choices.includes(access) ? null : (
-        <option value={access} disabled>
-          {askLabel[access]} (needs listed sites)
-        </option>
-      )}
-      {choices.map((choice) => (
-        <option key={choice} value={choice}>
-          {askLabel[choice]}
-        </option>
-      ))}
-    </ChoiceRow>
+      options={[
+        ...(choices.includes(access)
+          ? []
+          : [{ value: access, label: `${askLabel[access]} (needs listed sites)`, disabled: true }]),
+        ...choices.map((choice) => ({ value: choice, label: askLabel[choice] })),
+      ]}
+    />
   );
 }
 

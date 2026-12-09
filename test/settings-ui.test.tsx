@@ -57,14 +57,16 @@ describe("settings building blocks", () => {
     );
   });
 
-  it("dresses a native select as the value of a choice row", () => {
+  it("opens the shared listbox from a choice row", () => {
     const html = renderToStaticMarkup(
-      <ChoiceRow title="Thinking" value="medium" onChange={() => {}}>
-        <option value="medium">Medium</option>
-      </ChoiceRow>,
+      <ChoiceRow
+        title="Thinking"
+        value="medium"
+        options={[{ value: "medium", label: "Medium" }]}
+      />,
     );
-    expect(html).toMatch(/^<label class="ui-row ui-row--plain ui-row--choice">/);
-    expect(html).toContain('<select class="ui-select">');
+    expect(html).toMatch(/^<button[^>]*ui-row--plain ui-row--choice[^>]*aria-haspopup="listbox"/);
+    expect(html).toContain('class="choice-value">Medium</span>');
     expect(html).toContain('class="ui-choice-mark"');
   });
 

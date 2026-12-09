@@ -12,9 +12,11 @@ export function VaultChoicePicker({
   provider,
   kind,
   picked,
+  invalid,
 }: {
   readonly provider: Pick<VaultProviderInfo, "id" | "label">;
   readonly kind: VaultChoiceKind;
+  readonly invalid?: boolean;
   readonly picked: (choice: VaultChoice) => void;
 }) {
   const [choices, setChoices] = useState<
@@ -42,6 +44,7 @@ export function VaultChoicePicker({
   const listed = choices.kind === "ready" ? choices.choices : [];
   return (
     <ChoiceRow
+      aria-invalid={invalid}
       title={`${kind === "login" ? "Login" : "Secret"} in ${provider.label}`}
       detail={
         choices.kind === "loading"
@@ -52,22 +55,26 @@ export function VaultChoicePicker({
       }
       name="value"
       defaultValue=""
-      required
       disabled={choices.kind !== "ready"}
-      onChange={(event) => {
-        const reference = event.currentTarget.value;
+      onChange={(reference) => {
         const choice = listed.find((entry) => entry.reference === reference);
         if (choice !== undefined) picked(choice);
       }}
-    >
-      <option value="" disabled>
-        {choices.kind === "ready" && listed.length === 0 ? `No ${kind}s found` : `Choose a ${kind}`}
-      </option>
-      {listed.map((choice) => (
-        <option key={choice.reference} value={choice.reference}>
-          {choice.detail === undefined ? choice.label : `${choice.label} · ${choice.detail}`}
-        </option>
-      ))}
-    </ChoiceRow>
+      options={[
+        {
+          value: "",
+          label:
+            choices.kind === "ready" && listed.length === 0
+              ? `No ${kind}s found`
+              : `Choose a ${kind}`,
+          disabled: true,
+        },
+        ...listed.map((choice) => ({
+          value: choice.reference,
+          label: choice.label,
+          detail: choice.detail,
+        })),
+      ]}
+    />
   );
 }

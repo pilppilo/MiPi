@@ -188,9 +188,9 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 - **Archived:** a strip under the header with Restore; the composer is off. **Offline:** the header says "Connecting", typing works and Send is off. **Errors:** one dismissible note over whichever screen is open. A Stop shows as a quiet "Stopped".
 - **Bots and cobots (MIPI-136):** each bot's cobots, the workers it made with `create_cobot`, branch under it in the bot list. Conversations a bot's own tools made (helpers) aren't in the sidebar: the Workbench shows their work, and their activity, unread and approval dots roll up to their bot.
 - **Side chats (MIPI-136):** the owner's own chats, under no bot, in a **Side chats** list after the bots. **New side chat** asks for a name. A side chat gets everyday tools on its profile, never the Vault's or a bot's, and is archived and restored on its own.
-- **Pickers:** native selects, so phones and screen readers get their own menus.
+- **Pickers:** MiPi's anchored choice menu, shared by desktop and phone. It opens above the control when space below is tight.
 - **Fork** stays off on the web until a fork is a side chat (COD-200): today it would open a chat the sidebar can't list.
-- **`Esc`** is left to the field in any input, select or text area but the composer, so it never drops a half-filled form.
+- **`Esc`** is left to the field in any input or text area but the composer, so it never drops a half-filled form. An open choice menu takes the first `Esc` itself.
 
 ### MIPI-130: Settings, Workbench and forms
 
@@ -207,7 +207,7 @@ Drawn on 9 December 2026 and approved by the owner. The reference is the **Claud
 | **Divider**                       | `1px --line` at the top of every row after the first, starting where the text starts: `44px` in with an icon, `14px` without. Never full width.                                           | `52px` / `16px`.                                                           |
 | **Two-line row**                  | Title, then a `13px` `--muted` second line, padding `9px 0`.                                                                                                                              | `10px 0`.                                                                  |
 | **Value**                         | `--muted`, right-aligned, one line. Then `›` (`14px`, `--muted` at `0.7`) for a row that opens a page, or `⌃⌄` for a choice.                                                              | `16px` chevron.                                                            |
-| **Choice**                        | A native `<select>` styled as the value (no border, no background, `--muted`, right-aligned).                                                                                             | Native select, so the phone shows its own menu.                            |
+| **Choice**                        | The shared in-app choice menu. The row shows its current value.                                                                                                                           | One anchored listbox on desktop and phone.                                 |
 | **Switch**                        | `40 × 24px`, on `#34c759`, off `--sel`, thumb `20px` white; `200ms`. The whole row toggles it (`role="switch"` on the row).                                                               | `51 × 31px`, thumb `27px`.                                                 |
 | **Field**                         | A row: key `120px` wide in `--muted`, then a borderless `<input>` in `--ink` filling the rest. No outline or box of its own.                                                              | Key `96px`. Keys stay short ("Client ID", not "client_id").                |
 | **Action row**                    | Text in `--link`, no icon: "Add provider", "Add model", "Add login", "Add secret", "Connect Bitwarden". It sits as the last row of the group it adds to.                                  | Same.                                                                      |
@@ -292,7 +292,7 @@ A popover from the bot's name in the header: `380px`, `--bg`, radius `18px`, sha
 Decided during the build, where the drawings or this section left a choice:
 
 - **General** says "Connected · <version>" without the lane: the lane isn't sent to the web door, and adding it is a protocol change for its own issue.
-- **Esc in a Settings text field** goes back a page too (a page with changes asks first); a select keeps Esc for its own menu. Outside Settings, Esc is still left to the field.
+- **Esc in a Settings text field** goes back a page too (a page with changes asks first); an open choice menu takes the first Esc to close itself. Outside Settings, Esc is still left to the field.
 - **Leaving Settings** by a bot in the sidebar or by a space asks "Discard changes?" too.
 - **Pages within an edit page** (each a history entry that never asks on its own): a secret's Bots, Sites (with its approved sites), "How it's sent" (header, HTTP methods, paths, port) and Audit; a new secret's "More options" (expiry, methods, paths, port); a login's Bots, Approved sites, "How the site signs in" (every sign-in field, methods, paths, port and the note) and Audit; a provider's Connection, Available models and each model's page. They stay mounted, so the form still reads every field.
 - **Ask me** reads On first use, Every time, Only for changes, or No bot may use it; the list rows keep the long names.

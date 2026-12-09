@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import type { CompactionPolicy, Options } from "../protocol.ts";
 import {
   clampEffort,
@@ -82,22 +83,19 @@ export function ConversationModelPicker({
     agent?.model?.modelId ??
     (typeof defaultModel === "string" ? defaultModel : defaultModel?.modelId);
   return (
-    <select
+    <ChoiceMenu
       id={id}
       aria-label={label}
       value={modelId}
       disabled={disabled}
-      onChange={(event) => void onConfigure({ model: event.currentTarget.value })}
-    >
-      {modelId === undefined || options.models.some((choice) => choice.id === modelId) ? null : (
-        <option value={modelId}>{modelName(modelId, options)}</option>
-      )}
-      {options.models.map((choice) => (
-        <option key={choice.id} value={choice.id}>
-          {choice.name}
-        </option>
-      ))}
-    </select>
+      onChange={(choiceValue) => void onConfigure({ model: choiceValue })}
+      options={[
+        ...(modelId === undefined || options.models.some((choice) => choice.id === modelId)
+          ? []
+          : [{ value: modelId, label: modelName(modelId, options) }]),
+        ...options.models.map((choice) => ({ value: choice.id, label: choice.name })),
+      ]}
+    />
   );
 }
 
@@ -221,23 +219,22 @@ export function ConversationDetails({
               {profileName(shownProfile, options)}
             </output>
           ) : (
-            <select
+            <ChoiceMenu
               id="profile-picker"
               value={shownProfile}
               disabled={disabled || options === undefined}
-              onChange={(event) => onConfigure({ profile: event.currentTarget.value })}
-            >
-              {/* A profile no picker offers (the relay's old `pidu`) is shown as it is, never as another. */}
-              {options === undefined ||
-              options.profiles.some(({ id }) => id === shownProfile) ? null : (
-                <option value={shownProfile}>{profileName(shownProfile, options)}</option>
-              )}
-              {(options?.profiles ?? [{ id: shownProfile, name: "" }]).map((choice) => (
-                <option key={choice.id} value={choice.id} title={choice.name}>
-                  {profileName(choice.id, options)}
-                </option>
-              ))}
-            </select>
+              onChange={(choiceValue) => onConfigure({ profile: choiceValue })}
+              options={[
+                ...(options === undefined || options.profiles.some(({ id }) => id === shownProfile)
+                  ? []
+                  : [{ value: shownProfile, label: profileName(shownProfile, options) }]),
+                ...(options?.profiles ?? [{ id: shownProfile, name: "" }]).map((choice) => ({
+                  value: choice.id,
+                  label: profileName(choice.id, options),
+                  title: choice.name,
+                })),
+              ]}
+            />
           )}
         </div>
         {summary === undefined ? null : <p className="detail-note">{summary}</p>}

@@ -1,4 +1,5 @@
 import { type SubmitEvent, useId, useState } from "react";
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import {
   HTTP_METHODS,
   MAX_SECRET_LENGTH,
@@ -189,25 +190,20 @@ export function MissingSecretCard({
             </label>
             <label>
               Preset
-              <select
+              <ChoiceMenu
+                aria-label="Preset"
+                variant="field"
                 value={presetId}
-                onChange={(event) => {
-                  const selected = SECRET_PRESETS.find(
-                    ({ id }) => id === event.currentTarget.value,
-                  );
+                onChange={(choiceValue) => {
+                  const selected = SECRET_PRESETS.find(({ id }) => id === choiceValue);
                   if (selected === undefined) return;
                   setPresetId(selected.id);
                   if (selected.id === "generic") return;
                   setHost(selected.host);
                   setInject(selected.inject);
                 }}
-              >
-                {SECRET_PRESETS.map(({ id, label }) => (
-                  <option key={id} value={id}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+                options={SECRET_PRESETS.map(({ id, label }) => ({ value: id, label }))}
+              />
             </label>
             <label>
               Allowed host
@@ -259,17 +255,20 @@ export function MissingSecretCard({
             </label>
             <label>
               Bot access
-              <select
+              <ChoiceMenu
+                aria-label="Bot access"
+                variant="field"
                 value={shownAccess}
-                onChange={(event) => {
-                  const next = event.currentTarget.value;
+                onChange={(choiceValue) => {
+                  const next = choiceValue;
                   setAccess(next === "auto" || next === "approve" ? next : "first-use");
                 }}
-              >
-                <option value="first-use">{accessLabel["first-use"]}</option>
-                <option value="approve">{accessLabel.approve}</option>
-                {canAuto ? <option value="auto">{accessLabel.auto}</option> : null}
-              </select>
+                options={[
+                  { value: "first-use", label: accessLabel["first-use"] },
+                  { value: "approve", label: accessLabel.approve },
+                  ...(canAuto ? [{ value: "auto", label: accessLabel.auto }] : []),
+                ]}
+              />
               <span className="vault-muted">
                 {accessHelp[shownAccess]}
                 {shownAccess === "first-use" && remembers

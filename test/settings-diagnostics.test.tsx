@@ -1,5 +1,6 @@
 import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ChoiceMenu } from "../src/client/ChoiceMenu.tsx";
 import { describe, expect, it, vi } from "vitest";
 import { sanitizeDiag } from "../src/agent/diag.ts";
 import { DiagnosticsView } from "../src/client/DiagnosticsSection.tsx";
@@ -254,13 +255,13 @@ describe("Settings → Diagnostics", () => {
         diag: { ...live, events: [events[0]!] },
         filters: { level: "all", source: "door:relay" },
       }),
-    ).toMatch(/<option value="door:relay" selected="">door:relay</);
+    ).toMatch(/class="choice-value">door:relay</);
     const errors = render({ filters: { level: "error", source: undefined } });
     expect(errors.match(/class="diag-row /g)).toHaveLength(1);
     expect(errors).toMatch(/role="radio" aria-checked="true">Error</);
     const gate = render({ filters: { level: "all", source: "gate" } });
     expect(gate.match(/class="diag-row /g)).toHaveLength(1);
-    expect(gate).toMatch(/<option value="gate" selected="">gate</);
+    expect(gate).toMatch(/class="choice-value">gate</);
     expect(render({ filters: { level: "debug", source: "gate" } })).toContain(
       "No events match these filters.",
     );
@@ -268,11 +269,7 @@ describe("Settings → Diagnostics", () => {
     const chosen: unknown[] = [];
     const view = DiagnosticsView(viewProps({ onFilters: (filters) => chosen.push(filters) }));
     (elements(view, Segmented)[0]!.props.onChange as (level: string) => void)("warn");
-    (
-      elements(view, "select")[0]!.props.onChange as (event: {
-        currentTarget: { value: string };
-      }) => void
-    )({ currentTarget: { value: "provider" } });
+    (elements(view, ChoiceMenu)[0]!.props.onChange as (value: string) => void)("provider");
     expect(chosen).toEqual([
       { level: "warn", source: undefined },
       { level: "all", source: "provider" },

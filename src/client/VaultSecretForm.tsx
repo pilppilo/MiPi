@@ -263,26 +263,26 @@ export function VaultSecretForm({
         <ChoiceRow
           title="Comes from"
           value={provider}
-          onChange={(event) => setProvider(event.currentTarget.value)}
-        >
-          {offered.some(({ id }) => id === provider) ? null : (
-            <option value={provider} disabled>
-              {provider} (turned off)
-            </option>
-          )}
-          {offered.map(({ id, label: providerLabel }) => (
-            <option key={id} value={id}>
-              {id === "mipi" ? "Typed here" : providerLabel}
-            </option>
-          ))}
-        </ChoiceRow>
+          onChange={(choiceValue) => setProvider(choiceValue)}
+          options={[
+            ...(offered.some(({ id }) => id === provider)
+              ? []
+              : [{ value: provider, label: `${provider} (turned off)`, disabled: true }]),
+            ...offered.map(({ id, label: providerLabel }) => ({
+              value: id,
+              label: id === "mipi" ? "Typed here" : providerLabel,
+            })),
+          ]}
+        />
       ) : null}
       {!replacing ? null : entry === "pick" && providerInfo !== undefined ? (
         <VaultChoicePicker
           key={provider}
           provider={providerInfo}
           kind="secret"
+          invalid={error === "Choose the secret."}
           picked={(choice) => {
+            if (error === "Choose the secret.") setError(undefined);
             if (name.trim() === "") setName(choice.label.slice(0, 80));
           }}
         />
@@ -455,6 +455,7 @@ export function VaultSecretForm({
       aria-label={item === undefined ? "Add secret" : `Edit ${item.name}`}
       onSubmit={save}
       onChange={() => setDirty(true)}
+      onInput={() => setDirty(true)}
     >
       <fieldset className="ui-fieldset" disabled={busy}>
         <SubPages
@@ -581,8 +582,8 @@ function HeaderRows({
       <ChoiceRow
         title="Header"
         value={kind}
-        onChange={(event) => {
-          const next = event.currentTarget.value;
+        onChange={(choiceValue) => {
+          const next = choiceValue;
           if (next === "bearer" || next === "api-key") {
             setCustom(false);
             setInject(SECRET_AUTH_TYPES[next].inject);
@@ -590,11 +591,12 @@ function HeaderRows({
             setCustom(true);
           }
         }}
-      >
-        <option value="bearer">{SECRET_AUTH_TYPES.bearer.label}</option>
-        <option value="api-key">{SECRET_AUTH_TYPES["api-key"].label}</option>
-        <option value="custom">{SECRET_AUTH_TYPES.custom.label}</option>
-      </ChoiceRow>
+        options={[
+          { value: "bearer", label: SECRET_AUTH_TYPES.bearer.label },
+          { value: "api-key", label: SECRET_AUTH_TYPES["api-key"].label },
+          { value: "custom", label: SECRET_AUTH_TYPES.custom.label },
+        ]}
+      />
       {kind === "custom" ? (
         <>
           <FieldRow label="Name">

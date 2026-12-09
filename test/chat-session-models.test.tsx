@@ -107,14 +107,11 @@ const details = (): string => {
 it("picks the bot's model by provider and offers only the efforts that model takes", () => {
   const html = details();
   expect(html).toMatch(
-    /<select id="model-picker">.*<optgroup label="OpenCode Go">.*<optgroup label="Gateway">/,
-  );
-  expect(html).toContain(
-    '<option value="[&quot;gateway&quot;,&quot;big/model&quot;]" selected="">Big Model</option>',
+    /<button[^>]*id="model-picker"[^>]*aria-haspopup="listbox"[^>]*>.*?class="choice-value">Big Model</,
   );
   // The bot asked for Extra high; Big Model takes Off and Medium, so Medium shows.
-  expect(html.match(/<select id="effort-picker">(.*?)<\/select>/)?.[1]).toBe(
-    '<option value="off">Off</option><option value="medium" selected="">Medium</option>',
+  expect(html).toMatch(
+    /<button[^>]*id="effort-picker"[^>]*aria-haspopup="listbox"[^>]*>.*?class="choice-value">Medium</,
   );
   // The effort has its own row, so no line repeats it.
   expect(html).not.toContain("detail-stats");
@@ -140,5 +137,5 @@ it("keeps the plain model picker on an agent without models.configure", () => {
   expect(html).not.toContain("Context options");
   expect(html).toContain('<p class="detail-stats">Thinking: Deepest</p>');
   // The picker still groups by provider: that comes from the options, not the capability.
-  expect(html).toContain('<optgroup label="Gateway">');
+  expect(html).toContain('class="choice-value">Big Model</span>');
 });

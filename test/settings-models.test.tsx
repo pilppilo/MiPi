@@ -16,6 +16,7 @@ import {
 } from "../src/client/SettingsModelsSection.tsx";
 import { providerRows } from "../src/client/models-settings.ts";
 import type { ModelOptions } from "../src/protocol.ts";
+import { modelOptionsFixture as options } from "./helpers/model-options.ts";
 
 const actions: ModelsActions = {
   updateSettings: vi.fn(async () => ({ ok: true as const })),
@@ -23,74 +24,6 @@ const actions: ModelsActions = {
   deleteProvider: vi.fn(async () => ({ ok: true as const })),
   saveModel: vi.fn(async () => ({ ok: true as const })),
   deleteModel: vi.fn(async () => ({ ok: true as const })),
-};
-
-const options: ModelOptions = {
-  models: [
-    {
-      provider: "opencode-go",
-      id: "deepseek",
-      name: "DeepSeek",
-      api: "openai-completions",
-      contextWindow: 128_000,
-      maxTokens: 8_000,
-      reasoning: true,
-      supportedThinkingLevels: ["off", "low", "high"],
-      input: ["text"],
-      source: "builtin",
-    },
-    {
-      provider: "gateway",
-      id: "big/model",
-      name: "Big Model",
-      api: "openai-completions",
-      contextWindow: 200_000,
-      maxTokens: 16_000,
-      reasoning: false,
-      supportedThinkingLevels: ["off"],
-      input: ["text", "image"],
-      source: "custom",
-    },
-  ],
-  providers: [
-    { id: "opencode-go", name: "OpenCode Go", authSource: "env" },
-    { id: "gateway", name: "Gateway", authSource: "vault" },
-  ],
-  profiles: [],
-  tools: [],
-  defaultModel: { provider: "opencode-go", modelId: "deepseek" },
-  defaultThinkingLevel: "xhigh",
-  compaction: {
-    enabled: true,
-    reserveTokens: 16_384,
-    keepRecentTokens: 20_000,
-    backgroundTokens: 8_000,
-  },
-  builtinProviders: [{ id: "opencode-go", name: "OpenCode Go", authSource: "env" }],
-  providerConfig: {
-    providers: [
-      {
-        kind: "custom",
-        id: "gateway",
-        name: "Gateway",
-        baseUrl: "https://gateway.example/v1",
-        api: "openai-completions",
-        enabled: true,
-      },
-    ],
-    models: [
-      {
-        kind: "custom",
-        provider: "gateway",
-        id: "big/model",
-        name: "Big Model",
-        contextWindow: 200_000,
-        maxTokens: 16_000,
-        reasoning: false,
-        input: ["text", "image"],
-      },
-    ],
-  },
 };
 
 /** One entry's markup: from its marker to the next entry's, or the end of its card. */
@@ -234,18 +167,12 @@ describe("Settings → Models & Providers", () => {
 
   it("picks the default model grouped by provider, with the model's own efforts", () => {
     const html = section();
-    const picker = html.match(
-      /<select id="models-default-model" class="ui-select">(.*?)<\/select>/,
-    )?.[1];
-    expect(picker).toMatch(
-      /<optgroup label="OpenCode Go"><option value="\[&quot;opencode-go&quot;,&quot;deepseek&quot;\]" selected="">DeepSeek<\/option><\/optgroup><optgroup label="Gateway"><option value="\[&quot;gateway&quot;,&quot;big\/model&quot;\]">Big Model<\/option><\/optgroup>/,
+    expect(html).toMatch(
+      /<button[^>]*id="models-default-model"[^>]*aria-haspopup="listbox"[^>]*>.*?class="choice-value">DeepSeek</,
     );
     // Extra high isn't one DeepSeek takes: the picker shows High, the strongest below it.
-    const effort = html.match(
-      /<select id="models-default-effort" class="ui-select">(.*?)<\/select>/,
-    )?.[1];
-    expect(effort).toBe(
-      '<option value="off">Off</option><option value="low">Low</option><option value="high" selected="">High</option>',
+    expect(html).toMatch(
+      /<button[^>]*id="models-default-effort"[^>]*aria-haspopup="listbox"[^>]*>.*?class="choice-value">High</,
     );
     expect(html).toContain("128,000 context");
     expect(html).toContain("Effort: Off, Low, High");

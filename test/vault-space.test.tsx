@@ -108,8 +108,7 @@ describe("Logins and Secrets (MIPI-116)", () => {
     expect(html).not.toContain("Type");
     expect(html).not.toContain("Comes from");
     // MiPi only, asked on first use.
-    expect(html).toMatch(/<option value="first-use" selected="">On first use<\/option>/);
-    expect(html).toContain('<option value="approve">Every time</option>');
+    expect(html).toContain('class="choice-value">On first use</span>');
     expect(html).toMatch(/>Bots<\/span><span class="ui-value">MiPi</);
     expect(html.match(/<input[^>]*name="bots"[^>]*checked[^>]*>/g)).toEqual([
       expect.stringContaining('value="1"'),
@@ -127,7 +126,7 @@ describe("Logins and Secrets (MIPI-116)", () => {
     expect(value).toContain('type="password"');
     expect(value).toContain('minlength="8"');
     // Sent as a bearer token: the header's own fields wait for Custom header.
-    expect(html).toContain('<option value="bearer" selected="">Bearer token</option>');
+    expect(html).toContain('class="choice-value">Bearer token</span>');
     expect(html).not.toContain('name="header"');
     expect(html).toContain("Any site: MiPi asks before the first use on each");
     // With no sites listed, reads can't go unasked.
@@ -269,7 +268,7 @@ describe("Logins and Secrets (MIPI-116)", () => {
     expect(valueEntry(providers[2])).toBe("typed");
     const html = renderToStaticMarkup(<VaultLoginForm {...form} providers={on} locked={false} />);
     expect(html).toContain("Comes from");
-    expect(html).toContain('<option value="mipi" selected="">Typed here</option>');
+    expect(html).toContain('class="choice-value">Typed here</span>');
   });
 
   it("offers one Bitwarden source in both forms, and picks a secret by name (MIPI-125)", () => {
@@ -295,7 +294,8 @@ describe("Logins and Secrets (MIPI-116)", () => {
       renderToStaticMarkup(
         <VaultSecretForm {...form} providers={bitwarden(enabled, connected)} locked={false} />,
       );
-    expect(render(true, true)).toContain('<option value="bitwarden">Bitwarden</option>');
+    // Which sources it offers is read from the open menu in choice-lists.dom.test.tsx.
+    expect(render(true, true)).toContain('aria-label="Comes from, Typed here"');
     expect(render(false, true)).not.toContain("Bitwarden");
     const picker = renderToStaticMarkup(
       <VaultChoicePicker
@@ -306,7 +306,7 @@ describe("Logins and Secrets (MIPI-116)", () => {
     );
     expect(picker).toContain("Secret in Bitwarden");
     expect(picker).toContain("Choose a secret");
-    expect(picker).toMatch(/<select[^>]*name="value"/);
+    expect(picker).toMatch(/<input[^>]*type="hidden"[^>]*name="value"/);
   });
 
   it("says what a value from another source still needs, by how it is entered", () => {

@@ -9,6 +9,7 @@
  * it asked for stays.
  */
 import { type SubmitEvent, useId, useState } from "react";
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import {
   HTTP_METHODS,
   type HttpMethod,
@@ -209,10 +210,16 @@ export function LoginRequestCard({
                 <summary>Advanced</summary>
                 <label>
                   When MiPi asks you
-                  <select name="access" defaultValue="first-use">
-                    <option value="first-use">{accessLabel["first-use"]}</option>
-                    <option value="approve">{accessLabel.approve}</option>
-                  </select>
+                  <ChoiceMenu
+                    aria-label="When MiPi asks you"
+                    variant="field"
+                    name="access"
+                    defaultValue="first-use"
+                    options={[
+                      { value: "first-use", label: accessLabel["first-use"] },
+                      { value: "approve", label: accessLabel.approve },
+                    ]}
+                  />
                 </label>
               </details>
             </>
