@@ -315,6 +315,22 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     else then();
   };
 
+  /**
+   * For what opens over Settings and leaves it open (New bot, New side chat): runs `then` now, or once the open page's
+   * changes are discarded, and then Settings closes. A discarded page left open would still show its edits, no longer
+   * guarded: a Cancel and more typing, and they'd be dropped without asking (MIPI-130 review).
+   */
+  const settleSettings = (then: () => void): void => {
+    if (!settingsOpen || settingsRef.current === null) {
+      then();
+      return;
+    }
+    settingsRef.current.guard((discarded) => {
+      if (discarded) exitSettings();
+      then();
+    });
+  };
+
   const toggleSettings = (): void => {
     if (settingsOpen) {
       if (settingsRef.current === null) closeSettings();
@@ -527,7 +543,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         settingsToggleRef={settingsToggleRef}
         onCloseDrawer={() => dispatchDrawer({ type: "close" })}
         onHide={hideSidebar}
-        onStartCobot={leaveSettings}
+        onStartCobot={settleSettings}
         onCobotCreated={() => {
           // Asked before naming it already; asked again if a Settings page took changes meanwhile (MIPI-130 review).
           leaveSettings(() => exitSettings());
@@ -538,7 +554,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         onToggleNewBot={() => {
           // Opening New bot over a Settings page with changes asks first: creating the bot closes Settings.
           if (newBotOpen) setNewBotOpen(false);
-          else leaveSettings(() => setNewBotOpen(true));
+          else settleSettings(() => setNewBotOpen(true));
         }}
         onToggleSettings={toggleSettings}
       />

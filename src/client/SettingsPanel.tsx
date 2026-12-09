@@ -79,8 +79,11 @@ export interface DiagnosticsProps {
 export interface SettingsHandle {
   /** Back one page; from the root, close. A question open is answered "Keep editing". */
   back(): void;
-  /** Runs `then` now, or once the owner chose to discard the open page's changes. */
-  guard(then: () => void): void;
+  /**
+   * Runs `then` now, or once the owner chose to discard the open page's changes; `discarded` says which. A page whose
+   * changes were discarded still shows them, so a caller that leaves Settings open must close it then.
+   */
+  guard(then: (discarded: boolean) => void): void;
 }
 
 /** The history entry a Settings page is: how deep it is, the root being 0. */
@@ -169,14 +172,14 @@ export function SettingsPanel({
   const section: SettingsSection = open ?? "general";
 
   /** Asks before `then` when the open page holds changes; otherwise runs it. */
-  const guard = (then: () => void): void => {
+  const guard = (then: (discarded: boolean) => void): void => {
     if (dirty.current === undefined) {
-      then();
+      then(false);
       return;
     }
     setAsking(() => () => {
       dirty.current = undefined;
-      then();
+      then(true);
     });
   };
 
