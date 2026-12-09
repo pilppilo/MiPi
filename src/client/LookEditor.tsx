@@ -134,8 +134,13 @@ export function LookEditor({
     save({ ...draft, text });
   };
 
+  // "Two letters or an emoji…" picked: its field shows, even before anything is typed in it.
+  const [ownOpen, setOwnOpen] = useState(false);
+
   const commitTyped = (): void => {
     if (typed.trim().length === 0) {
+      // Emptied: back to the first letter, and the choice says so instead of "Two letters or an emoji…".
+      setOwnOpen(false);
       if (draft.text.kind === "letters" || draft.text.kind === "emoji")
         pickText({ kind: "initial" });
       return;
@@ -172,7 +177,6 @@ export function LookEditor({
 
   const initials = nameInitials(summary.name ?? summary.title ?? "");
   const name = summary.name ?? summary.title ?? "This bot";
-  const [ownOpen, setOwnOpen] = useState(false);
   const letters = ownOpen ? "own" : lettersChoice(draft.text, initials);
   const unchanged = sync.current.held === null && sameLook(draft, fallback);
 

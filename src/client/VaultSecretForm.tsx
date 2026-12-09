@@ -137,7 +137,7 @@ export function VaultSecretForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [dirty, setDirty] = useState(false);
-  const { page, stack, open, back } = useSubPage<SecretPage>();
+  const { page, stack, open, show, back } = useSubPage<SecretPage>();
   useDirty(dirty);
 
   const offered = offeredProviders(providers, "secret");
@@ -186,29 +186,32 @@ export function VaultSecretForm({
       setError(builtIn ? `Enter at least ${minValue} characters.` : "Enter the reference.");
       return;
     }
+    // A check that fails brings up the page its field is on: the header is on this page for a new secret and under
+    // How it's sent for a saved one; the expiry the other way round (MIPI-130 review).
     const header = inject.header.trim();
     if (!HEADER_NAME.test(header)) {
-      open("sending");
+      if (item !== undefined) show("sending");
       setError("Enter a valid header name.");
       return;
     }
     if (inject.template.split("{}").length !== 2) {
-      open("sending");
+      if (item !== undefined) show("sending");
       setError("Use {} exactly once in the header template, where the value goes.");
       return;
     }
     if (methods.length === 0) {
-      open("sending");
+      show("sending");
       setError("Select at least one HTTP method.");
       return;
     }
     if (pathPrefixes.some((path) => !path.startsWith("/"))) {
-      open("sending");
+      show("sending");
       setError("Start each path prefix with /.");
       return;
     }
     const expires = expiryOf(expiry, policy?.expiresAt);
     if (!expires.ok) {
+      if (item === undefined) show("sending");
       setError("Enter a valid expiry.");
       return;
     }
@@ -315,6 +318,14 @@ export function VaultSecretForm({
     </FieldRow>
   );
 
+  // On every page, so it shows wherever the owner is when a check fails or the save is refused (MIPI-130 review).
+  const errorNote =
+    error === undefined ? null : (
+      <Footnote tone="danger" role="alert">
+        {error}
+      </Footnote>
+    );
+
   const main = (
     <Page
       title={title}
@@ -397,11 +408,7 @@ export function VaultSecretForm({
           <NavRow title="Audit" value={lastUsedText(item)} onClick={() => open("audit")} />
         )}
       </Group>
-      {error === undefined ? null : (
-        <Footnote tone="danger" role="alert">
-          {error}
-        </Footnote>
-      )}
+      {errorNote}
       {item === undefined || remove === undefined ? null : (
         <DeleteRow
           label="Delete secret"
@@ -441,6 +448,7 @@ export function VaultSecretForm({
                   conversations={conversations}
                   label={label}
                 />
+                {errorNote}
               </Page>,
             ],
             [
@@ -499,6 +507,7 @@ export function VaultSecretForm({
                     />
                   </FieldRow>
                 </Group>
+                {errorNote}
               </Page>,
             ],
             ...(item === undefined
@@ -514,12 +523,14 @@ export function VaultSecretForm({
                         {sitesField}
                       </Group>
                       <ApprovedSites policy={policy} access={access} ticks={ticks} />
+                      {errorNote}
                     </Page>,
                   ],
                   [
                     "audit",
                     <Page title="Audit" backLabel={title} onBack={back}>
                       {page === "audit" ? <SecretAudit id={item.id} names={names} /> : null}
+                      {errorNote}
                     </Page>,
                   ],
                 ] as const)),

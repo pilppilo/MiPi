@@ -116,7 +116,7 @@ export function VaultLoginForm({
   const formId = useId();
   const names: BotNames = { conversations, label };
   const [dirty, setDirty] = useState(false);
-  const { page, stack, open, back } = useSubPage<LoginPage>();
+  const { page, stack, open, show, back } = useSubPage<LoginPage>();
   useDirty(dirty);
   const policy = item?.policy;
   const login = policy?.login;
@@ -173,7 +173,10 @@ export function VaultLoginForm({
     const controller = new AbortController();
     setChoices({ kind: "loading" });
     storeSetupApi.choices(picker.id, controller.signal).then(
-      ({ choices: listed }) => setChoices({ kind: "ready", choices: listed }),
+      ({ choices: listed }) => {
+        // A list that arrives after the form moved on (another source, Replace unticked) isn't shown.
+        if (!controller.signal.aborted) setChoices({ kind: "ready", choices: listed });
+      },
       (failure: unknown) => {
         if (controller.signal.aborted) return;
         setChoices({
@@ -243,17 +246,17 @@ export function VaultLoginForm({
       return;
     }
     if (methods.length === 0) {
-      open("signin");
+      show("signin");
       setError("Select at least one HTTP method.");
       return;
     }
     if (pathPrefixes.some((path) => !path.startsWith("/"))) {
-      open("signin");
+      show("signin");
       setError("Start each path prefix with /.");
       return;
     }
     if (csrfFrom !== "none" && (csrfName.trim() === "" || csrfAs.trim() === "")) {
-      open("signin");
+      show("signin");
       setError("Name where the CSRF token comes from and where it goes.");
       return;
     }
@@ -312,7 +315,7 @@ export function VaultLoginForm({
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "Couldn't save the login.";
       // The login page and form address sit on the sign-in page: open it when the server refuses one.
-      if (message.includes("login:")) open("signin");
+      if (message.includes("login:")) show("signin");
       setError(message);
     } finally {
       setBusy(false);
@@ -393,6 +396,14 @@ export function VaultLoginForm({
       />
     </FieldRow>
   );
+
+  // On every page, so it shows wherever the owner is when a check fails or the save is refused (MIPI-130 review).
+  const errorNote =
+    error === undefined ? null : (
+      <Footnote tone="danger" role="alert">
+        {error}
+      </Footnote>
+    );
 
   const main = (
     <Page
@@ -527,11 +538,7 @@ export function VaultLoginForm({
           <NavRow title="Audit" value={lastUsedText(item)} onClick={() => open("audit")} />
         )}
       </Group>
-      {error === undefined ? null : (
-        <Footnote tone="danger" role="alert">
-          {error}
-        </Footnote>
-      )}
+      {errorNote}
       {item === undefined || remove === undefined ? null : (
         <DeleteRow
           label="Delete login"
@@ -686,6 +693,7 @@ export function VaultLoginForm({
           />
         </FieldRow>
       </Group>
+      {errorNote}
     </Page>
   );
 
@@ -712,12 +720,14 @@ export function VaultLoginForm({
                   conversations={conversations}
                   label={label}
                 />
+                {errorNote}
               </Page>,
             ],
             [
               "approved",
               <Page title="Approved sites" backLabel={title} onBack={back}>
                 <ApprovedSites policy={policy} access={access} ticks={ticks} />
+                {errorNote}
               </Page>,
             ],
             ["signin", signIn],
@@ -728,6 +738,7 @@ export function VaultLoginForm({
                     "audit",
                     <Page title="Audit" backLabel={title} onBack={back}>
                       {page === "audit" ? <SecretAudit id={item.id} names={names} /> : null}
+                      {errorNote}
                     </Page>,
                   ],
                 ] as const)),

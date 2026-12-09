@@ -7,7 +7,16 @@
  * state survives while an edit page is open above it. `PageStack` draws them: on a desktop the open page slides in
  * from the right; on a phone each page pushes over the one beneath it, which steps back under a shade.
  */
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  Fragment,
+  isValidElement,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { CloseIcon } from "./marks.tsx";
 import { ChevronBackIcon } from "./settings-ui.tsx";
 
@@ -21,8 +30,8 @@ export interface SettingsNav {
   push(pop: () => void, options?: { readonly within?: boolean }): void;
   /** Back one page, through history. `discard` skips the question (after a save, a cancel). */
   back(options?: { readonly discard?: boolean }): void;
-  /** The open page holds unsaved changes (or no longer does). */
-  setDirty(dirty: boolean): void;
+  /** The page `page` (its `useDirty` token) holds unsaved changes, or no longer does. */
+  setDirty(page: symbol, dirty: boolean): void;
   /** Closes Settings from its root (the phone's ✕). */
   close(): void;
 }
@@ -31,27 +40,42 @@ export const SettingsNavContext = createContext<SettingsNav | undefined>(undefin
 
 export const useSettingsNav = (): SettingsNav | undefined => useContext(SettingsNavContext);
 
+/** A page a section opened, and the key it keeps for as long as it is open (and slides away). */
+export interface OpenPage<Page> {
+  readonly key: number;
+  readonly page: Page;
+}
+
 /**
  * A section's own pages above its list. Without a shell around it (a test renders a section alone) Back simply takes
- * the top page off.
+ * the top page off. Each page opened gets a key of its own, so one opened again while the last slides away is a new
+ * page, not the old one's state (MIPI-130 review).
  */
 export function usePages<Page>(): {
-  readonly pages: readonly Page[];
+  readonly pages: readonly OpenPage<Page>[];
   readonly open: (page: Page) => void;
   readonly back: (options?: { readonly discard?: boolean }) => void;
 } {
   const nav = useSettingsNav();
-  const [pages, setPages] = useState<readonly Page[]>([]);
+  const [pages, setPages] = useState<readonly OpenPage<Page>[]>([]);
+  const next = useRef(0);
   const pop = (): void => setPages((current) => current.slice(0, -1));
   return {
     pages,
     open: (page) => {
-      setPages((current) => [...current, page]);
+      next.current += 1;
+      const key = next.current;
+      setPages((current) => [...current, { key, page }]);
       nav?.push(pop);
     },
     back: (options) => (nav === undefined ? pop() : nav.back(options)),
   };
 }
+
+/** A section's page in a `PageStack`, under the key it was opened with. */
+export const keyedPage = (key: number | string, node: ReactNode): ReactNode => (
+  <Fragment key={key}>{node}</Fragment>
+);
 
 /**
  * An edit page's own pages (Bots, Sites, Connection), which may open pages of their own: each is a history entry within
@@ -63,17 +87,23 @@ export function useSubPage<Key extends string>(): {
   /** Every page open, bottom first. */
   readonly stack: readonly Key[];
   readonly open: (page: Key) => void;
+  /** Brings `page` up unless it is already shown (a check failed on it). */
+  readonly show: (page: Key) => void;
   readonly back: () => void;
 } {
   const nav = useSettingsNav();
   const [stack, setStack] = useState<readonly Key[]>([]);
   const pop = (): void => setStack((current) => current.slice(0, -1));
+  const open = (next: Key): void => {
+    setStack((current) => [...current, next]);
+    nav?.push(pop, { within: true });
+  };
   return {
     page: stack.at(-1),
     stack,
-    open: (next) => {
-      setStack((current) => [...current, next]);
-      nav?.push(pop, { within: true });
+    open,
+    show: (next) => {
+      if (stack.at(-1) !== next) open(next);
     },
     back: () => (nav === undefined ? pop() : nav.back()),
   };
@@ -133,16 +163,38 @@ export function SubPages<Key extends string>({
   );
 }
 
-/** Reports the page's unsaved changes to the shell while it is open. */
+/**
+ * Reports the page's unsaved changes to the shell while it is open. Under a token of its own: a page still sliding
+ * away when it unmounts clears only its own changes, never those of a page opened meanwhile (MIPI-130 review).
+ */
 export function useDirty(dirty: boolean): void {
   // The shell's nav is a new object each render: only a change of `dirty` reports again, so a Discard sticks.
   const current = useSettingsNav();
   const nav = useRef(current);
   nav.current = current;
+  const [page] = useState(() => Symbol("settings page"));
   useEffect(() => {
-    nav.current?.setDirty(dirty);
-    return () => nav.current?.setDirty(false);
+    nav.current?.setDirty(page, dirty);
+    return () => nav.current?.setDirty(page, false);
   }, [dirty]);
+}
+
+/**
+ * The page holding unsaved changes after `page` reports: itself when it has some; otherwise whoever held them before,
+ * unless that was itself. A page sliding away can't clear a newer page's changes.
+ */
+export function dirtyAfter(
+  current: symbol | undefined,
+  page: symbol,
+  dirty: boolean,
+): symbol | undefined {
+  if (dirty) return page;
+  return current === page ? undefined : current;
+}
+
+/** A level's key in a `PageStack`: the key it was given, else its place. */
+export function levelKey(level: ReactNode, index: number): string {
+  return isValidElement(level) && level.key !== null ? `key:${level.key}` : `at:${index}`;
 }
 
 type Direction = "none" | "forward" | "back";
@@ -182,9 +234,12 @@ export function PageStack({
     return () => window.clearTimeout(timer);
   }, [leaving]);
   const top = levels.length - 1;
+  // Each level under its own key, so a page sliding away is never mistaken for one opened in its place.
+  const shown = new Set(levels.map(levelKey));
+  const sliding = leaving.filter((level, at) => !shown.has(levelKey(level, levels.length + at)));
   return (
     <div className={["settings-stack", className ?? ""].filter(Boolean).join(" ")}>
-      {[...levels, ...leaving].map((level, index) => {
+      {[...levels, ...sliding].map((level, index) => {
         const state =
           index > top
             ? "is-leaving"
@@ -197,7 +252,7 @@ export function PageStack({
                   : "is-top";
         return (
           <div
-            key={index}
+            key={levelKey(level, index)}
             className={`settings-page ${state}`}
             inert={index !== top}
             aria-hidden={index !== top ? true : undefined}

@@ -8,8 +8,8 @@ MIPI-130: Settings, the Workbench and the forms in the new style, and a light/da
 
 - A theme switch: System, Light or Dark, in Settings → General on a desktop and as a Theme row on a phone's Settings. Each device keeps its own; System follows the device. The installed app's title bar follows the theme.
 - Settings → General: MiPi itself (connected or not, and its version), and the theme.
-- Stop on a running Workbench card, for the bot's own runs and its side chats' (never a helper's), when the agent offers run control. The card says "Stopping…" until the run ends.
-- Every Settings page is a step back in the browser's and the phone's history: Back, the back gesture, the page's back button and Esc go back one page, and from the Settings root close Settings. Leaving a page with unsaved changes asks "Discard changes?" first.
+- Stop on a running Workbench card, for the bot's own runs and its side chats' (never a helper's, an archived chat's, or a conversation the bots list doesn't show), when the agent offers run control. The card says "Stopping…" until the run ends; if the stop is refused, Stop comes back and the error line says why.
+- Every Settings page is a step back in the browser's and the phone's history: Back, the back gesture, the page's back button and Esc go back one page, and from the Settings root close Settings. Leaving a page with unsaved changes asks "Discard changes?" first. Leaving Settings any way (a bot in the sidebar, Chat or Workbench, an archived chat, Ask MiPi, a new bot) takes its pages off the history too, so Back then goes where it went before Settings opened. A browser that jumps several pages back at once (a long press on Back) can't be stopped: an edit page's changes are dropped then.
 
 **Changed**
 

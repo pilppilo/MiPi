@@ -39,8 +39,10 @@ export function VaultProviderConnect({
 }) {
   const formId = useId();
   const { setup } = provider;
-  // Not connected: the fields at once. Connected: Reconnect shows them again.
-  const [open, setOpen] = useState(!setup.connected);
+  // Not connected: the fields at once. Connected: Reconnect shows them again. Read from the provider each render, so
+  // a Disconnect that lands shows the fields, not a stale "Connected" (MIPI-130 review).
+  const [reconnecting, setReconnecting] = useState(false);
+  const open = !setup.connected || reconnecting;
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string>();
   const [error, setError] = useState<string>();
@@ -83,7 +85,7 @@ export function VaultProviderConnect({
       }
       setStatus("Connecting…");
       await storeSetupApi.finish(provider.id, fields, key);
-      setOpen(false);
+      setReconnecting(false);
       changed();
     } catch (failure) {
       setError(errorText(failure));
@@ -99,6 +101,7 @@ export function VaultProviderConnect({
     setError(undefined);
     try {
       await storeSetupApi.disconnect(provider.id);
+      setReconnecting(false);
       changed();
     } finally {
       setBusy(false);
@@ -163,7 +166,7 @@ export function VaultProviderConnect({
         ) : (
           <Group label="Connection">
             <InfoRow title="Status" value="Connected" />
-            <ActionRow disabled={busy || locked} onClick={() => setOpen(true)}>
+            <ActionRow disabled={busy || locked} onClick={() => setReconnecting(true)}>
               Reconnect
             </ActionRow>
           </Group>

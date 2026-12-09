@@ -12,7 +12,14 @@ import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from "./session/theme.t
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon, MiPiLogo, WIDE_LAYOUT } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
-import { Page, PageStack, type SettingsNav, SettingsNavContext } from "./settings-nav.tsx";
+import { settingsHistory } from "./settings-history.ts";
+import {
+  dirtyAfter,
+  Page,
+  PageStack,
+  type SettingsNav,
+  SettingsNavContext,
+} from "./settings-nav.tsx";
 import {
   ChoiceRow,
   Footnote,
@@ -145,7 +152,10 @@ export function SettingsPanel({
   const [asking, setAsking] = useState<(() => void) | undefined>();
   const [vaultCount, setVaultCount] = useState<number>();
   const levels = useRef<{ readonly pop: () => void; readonly within: boolean }[]>([]);
-  const dirty = useRef(false);
+  /** The open page that holds unsaved changes, if one does (`useDirty`'s token). */
+  const dirty = useRef<symbol | undefined>(undefined);
+  // A section picked on a phone is a new page, even the one just left: its key says so.
+  const [opened, setOpened] = useState(0);
 
   const sections = SECTIONS.filter(
     ({ id }) =>
@@ -160,12 +170,12 @@ export function SettingsPanel({
 
   /** Asks before `then` when the open page holds changes; otherwise runs it. */
   const guard = (then: () => void): void => {
-    if (!dirty.current) {
+    if (dirty.current === undefined) {
       then();
       return;
     }
     setAsking(() => () => {
-      dirty.current = false;
+      dirty.current = undefined;
       then();
     });
   };
@@ -176,16 +186,18 @@ export function SettingsPanel({
     phone,
     push(pop, options) {
       levels.current.push({ pop, within: options?.within === true });
-      pushSettingsEntry(levels.current.length);
+      // Pushed now, while entries are being taken off, it would be the one they take: it waits for them.
+      const depth = levels.current.length;
+      settingsHistory.after(() => pushSettingsEntry(depth));
     },
     back(options) {
-      if (options?.discard === true) dirty.current = false;
-      if (levels.current.length > 0) window.history.back();
+      if (options?.discard === true) dirty.current = undefined;
+      if (levels.current.length > 0) settingsHistory.after(() => window.history.back());
       else if (phone && open !== undefined) setChosen(undefined);
       else close();
     },
-    setDirty(next) {
-      dirty.current = next;
+    setDirty(page, next) {
+      dirty.current = dirtyAfter(dirty.current, page, next);
     },
     close,
   };
@@ -198,15 +210,20 @@ export function SettingsPanel({
   // Back through history: each entry above the one landed on is a page to take off, unless it holds changes.
   useEffect(() => {
     const onPopState = (): void => {
+      // Settings' own entries being taken off (a section picked, Settings left): not a Back.
+      if (settingsHistory.unwinding) return;
       const depth = settingsDepth(window.history.state);
       // Off Settings' entries altogether: the chat screen closes it.
       if (depth === undefined || depth >= levels.current.length) return;
       // Only leaving the edit page itself asks; its own pages (Bots, Connection) share its changes.
-      if (dirty.current && levels.current.slice(depth).some(({ within }) => !within)) {
+      if (
+        dirty.current !== undefined &&
+        levels.current.slice(depth).some(({ within }) => !within)
+      ) {
         // Put the page's entry back while the owner decides.
         pushSettingsEntry(levels.current.length);
         setAsking(() => () => {
-          dirty.current = false;
+          dirty.current = undefined;
           window.history.back();
         });
         return;
@@ -230,22 +247,24 @@ export function SettingsPanel({
     return () => controller.abort();
   }, [vault, wide]);
 
-  /** A section from the list: instant on a desktop, after the open page's own entries come off. */
+  /**
+   * A section from the list: shown at once, while the open page's own entries come off. On a phone the section is a
+   * page of its own, whose entry is pushed only once they are gone (MIPI-130 review: pushed sooner, they took it).
+   */
   const pick = (id: SettingsSection): void =>
     guard(() => {
       const above = levels.current.length;
-      levels.current = [];
-      if (above > 0) window.history.go(-above);
+      levels.current = phone ? [{ pop: () => setChosen(undefined), within: false }] : [];
       setChosen(id);
-      if (phone) {
-        levels.current.push({ pop: () => setChosen(undefined), within: false });
-        pushSettingsEntry(1);
-      }
+      setOpened((count) => count + 1);
+      settingsHistory.back(above, () => {
+        if (phone) pushSettingsEntry(1);
+      });
     });
 
   const sectionPage = (
     <SectionPage
-      key={section}
+      key={`${section}:${opened}`}
       section={section}
       conversations={conversations}
       disabled={disabled}

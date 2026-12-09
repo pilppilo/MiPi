@@ -13,7 +13,7 @@ import type {
   VaultList,
   VaultProviderInfo,
 } from "../protocol.ts";
-import { Page, PageStack, usePages } from "./settings-nav.tsx";
+import { keyedPage, Page, PageStack, usePages } from "./settings-nav.tsx";
 import { ActionRow, Footnote, Group, NavRow, Notice, Pill, SwitchRow } from "./settings-ui.tsx";
 import { storeSetupApi, vaultApi } from "./vault-api.ts";
 import {
@@ -304,7 +304,11 @@ export function SettingsVaultSection({
     }
   };
 
-  return <PageStack>{[list, ...pages.map(pageFor)]}</PageStack>;
+  return (
+    <PageStack>
+      {[keyedPage("list", list), ...pages.map(({ key, page }) => keyedPage(key, pageFor(page)))]}
+    </PageStack>
+  );
 }
 
 /** An optional source: its switch, and a way to connect it while it is on. */

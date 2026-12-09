@@ -34,8 +34,11 @@ export interface WorkbenchProps {
   readonly canDecideApproval: boolean;
   readonly onDecideApproval: SessionClient["decideApproval"];
   readonly onOpenBot: (conversationId: number) => void;
-  /** Stop (MIPI-71), when the agent advertises `run.control` and this screen may use it: stops a conversation's run. */
-  readonly onStop?: (conversationId: number) => void;
+  /**
+   * Stop (MIPI-71), when the agent advertises `run.control` and this screen may use it: stops a conversation's run.
+   * True once the agent took the stop.
+   */
+  readonly onStop?: (conversationId: number) => Promise<boolean>;
 }
 
 type Group = "running" | "waiting";
@@ -72,6 +75,19 @@ function wakeText(task: TaskGraphNode): string {
   }
 }
 
+/**
+ * Whether Stop is offered on a task: only in one of the owner's own conversations that this screen lists, a bot or a
+ * side chat, never a helper's (a subagent's) and never an archived one. A conversation the list doesn't have is
+ * someone else's until shown otherwise (MIPI-130 review).
+ */
+export function canStop(
+  conversations: readonly ConversationSummary[],
+  task: TaskGraphNode,
+): boolean {
+  const where = conversations.find(({ id }) => id === task.conversationId);
+  return where !== undefined && where.owner === undefined && where.archivedAt === undefined;
+}
+
 /** How long a task has run, from when this screen first saw it: "12s", "3m", "1h 5m". */
 export function durationText(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -98,6 +114,9 @@ function useFirstSeen(ids: readonly string[]): ReadonlyMap<string, number> {
   }, [key]);
   return seen;
 }
+
+const without = (set: ReadonlySet<number>, value: number): ReadonlySet<number> =>
+  new Set([...set].filter((entry) => entry !== value));
 
 const stepMark: Record<ToolProgress["status"], string> = {
   pending: "Queued",
@@ -135,14 +154,24 @@ export function Workbench({
   const firstSeen = useFirstSeen(running.map(({ id }) => String(id)));
   // Stop pressed: the card says "Stopping…" until its run ends.
   const [stopping, setStopping] = useState<ReadonlySet<number>>(new Set());
-  const runningIn = new Set(running.map(({ conversationId }) => Number(conversationId)));
+  const runningIn = new Set<number>(running.map(({ conversationId }) => conversationId));
   if ([...stopping].some((id) => !runningIn.has(id))) {
     setStopping(new Set([...stopping].filter((id) => runningIn.has(id))));
   }
   /** Stop is for the owner's own runs: the bot's and its side chats', never a helper's (MIPI-130). */
   const stoppable = (task: TaskGraphNode): boolean =>
-    onStop !== undefined &&
-    conversations.find(({ id }) => id === task.conversationId)?.owner === undefined;
+    onStop !== undefined && canStop(conversations, task);
+  const stop = (conversationId: number): void => {
+    if (onStop === undefined) return;
+    setStopping((current) => new Set([...current, conversationId]));
+    // Refused or lost: the card offers Stop again, and the session's error line says why.
+    void onStop(conversationId).then(
+      (taken) => {
+        if (!taken) setStopping((current) => without(current, conversationId));
+      },
+      () => setStopping((current) => without(current, conversationId)),
+    );
+  };
 
   /** A task run in a conversation of this bot other than its own: says which kind. */
   const whereText = (conversationId: number) => {
@@ -220,7 +249,7 @@ export function Workbench({
                         {durationText(Date.now() - (firstSeen.get(String(task.id)) ?? Date.now()))}
                       </span>
                     </p>
-                    {!stoppable(task) ? null : stopping.has(Number(task.conversationId)) ||
+                    {!stoppable(task) ? null : stopping.has(task.conversationId) ||
                       task.abortRequested ? (
                       <span className="workbench-stopping" role="status">
                         Stopping…
@@ -229,10 +258,7 @@ export function Workbench({
                       <Pill
                         className="workbench-stop"
                         aria-label={`Stop ${taskName(task.kind).toLowerCase()}`}
-                        onClick={() => {
-                          setStopping(new Set([...stopping, Number(task.conversationId)]));
-                          onStop?.(Number(task.conversationId));
-                        }}
+                        onClick={() => stop(task.conversationId)}
                       >
                         Stop
                       </Pill>

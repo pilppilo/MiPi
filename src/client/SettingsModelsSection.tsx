@@ -63,7 +63,15 @@ import {
 } from "./provider-apply.ts";
 import type { MutationResult } from "./session/session-client.ts";
 import { providerKeyApi, vaultApi } from "./vault-api.ts";
-import { Page, PageStack, SubPages, useDirty, usePages, useSubPage } from "./settings-nav.tsx";
+import {
+  keyedPage,
+  Page,
+  PageStack,
+  SubPages,
+  useDirty,
+  usePages,
+  useSubPage,
+} from "./settings-nav.tsx";
 import {
   ActionRow,
   Caption,
@@ -279,7 +287,11 @@ export function SettingsModelsSection({
     }
   };
 
-  return <PageStack>{[list, ...pages.map(pageFor)]}</PageStack>;
+  return (
+    <PageStack>
+      {[keyedPage("list", list), ...pages.map(({ key, page }) => keyedPage(key, pageFor(page)))]}
+    </PageStack>
+  );
 }
 
 // ---- Pickers shared with a bot's details ----
@@ -1543,6 +1555,13 @@ export function ProviderEditor({
           ))}
         </Group>
       )}
+      {/* A bad base URL brings this page up: its reason shows here too, not only under it (MIPI-130 review). */}
+      {discoveryError === undefined ? null : (
+        <Notice tone="danger" role="alert">
+          {discoveryError}
+        </Notice>
+      )}
+      <Status error={error} />
     </Page>
   );
 

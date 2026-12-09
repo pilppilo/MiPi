@@ -2,7 +2,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { durationText, Workbench } from "../src/client/Workbench.tsx";
+import { canStop, durationText, Workbench } from "../src/client/Workbench.tsx";
 import { tasksOfBot } from "../src/client/session/bots-list.ts";
 import type { ConversationSummary, TaskGraph } from "../src/protocol.ts";
 
@@ -345,11 +345,37 @@ describe("Workbench", () => {
       },
     } as unknown as TaskGraph;
     const html = running(
-      render(6, { graph: helperRunning, onStop: (conversationId) => stops.push(conversationId) }),
+      render(6, {
+        graph: helperRunning,
+        onStop: async (conversationId) => {
+          stops.push(conversationId);
+          return true;
+        },
+      }),
     );
     expect(html.match(/workbench-card--running/g)).toHaveLength(3);
     // Planner's own run and its side chat's: two Stops; the helper's run has none.
     expect(html.match(/<span class="ui-pill-text">Stop<\/span>/g)).toHaveLength(2);
+  });
+
+  it("offers no Stop in a conversation it doesn't list, or an archived one (MIPI-130 review)", () => {
+    // A helper's conversation the bots list doesn't carry: its task reaches Planner through its owner, Planner's run.
+    const unlisted = task(7, "pi.generation", 10, { status: "running", phase: "generate" }, 1);
+    expect(canStop(conversations, unlisted as never)).toBe(false);
+    const own = task(1, "pi.generation", 6, { status: "running", phase: "generate" });
+    expect(canStop(conversations, own as never)).toBe(true);
+    const archived = conversations.map((summary) =>
+      summary.id === 7 ? { ...summary, archivedAt: 1 } : summary,
+    );
+    expect(canStop(archived, task(3, "pi.generation", 7, {}) as never)).toBe(false);
+    expect(canStop(conversations, task(4, "pi.generation", 8, {}) as never)).toBe(false);
+
+    const withUnlisted = {
+      tasks: { "1": own, "7": unlisted },
+    } as unknown as TaskGraph;
+    const html = render(6, { graph: withUnlisted, onStop: async () => true });
+    expect(html.match(/workbench-card--running/g)).toHaveLength(2);
+    expect(html.match(/<span class="ui-pill-text">Stop<\/span>/g)).toHaveLength(1);
   });
 
   it("says Stopping… once a stop is asked, until the run ends", () => {
@@ -361,7 +387,7 @@ describe("Workbench", () => {
         },
       },
     } as unknown as TaskGraph;
-    const html = render(6, { graph: stopping, onStop: () => {} });
+    const html = render(6, { graph: stopping, onStop: async () => true });
     expect(html).toContain('role="status">Stopping…</span>');
     expect(html).not.toContain(">Stop<");
   });

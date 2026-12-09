@@ -968,19 +968,20 @@ export class SessionClient {
 
   /**
    * The composer's Stop: the messages it withdraws go back to that conversation's draft, which may not be the open one.
-   * A failure shows on the session's error line.
+   * A failure shows on the session's error line. True once the agent took the stop.
    */
-  readonly stopRun = async (conversationId: number): Promise<void> => {
+  readonly stopRun = async (conversationId: number): Promise<boolean> => {
     this.#returnUnsent(conversationId);
     const result = await this.stopConversation(conversationId);
     if (!result.ok) {
       this.#dispatch({ type: "error", message: result.message });
-      return;
+      return false;
     }
     this.#dropSending(
       (message) => message.conversationId === conversationId && message.state === "accepted",
     );
     this.#setDrafts(withReturned(this.#state.drafts, conversationId, result.withdrawn));
+    return true;
   };
 
   /** A queued message's Send now. A failure shows on the session's error line. */
