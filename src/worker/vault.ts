@@ -15,7 +15,7 @@ import {
   type SecretAuditQuery,
   type VaultLoginSubmission,
 } from "../protocol.ts";
-import type { VaultResult } from "../lib/vault.ts";
+import type { VaultChoiceKind, VaultResult } from "../lib/vault.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { isSameOriginBrowserRequest } from "./auth.ts";
 import { readBounded } from "./body.ts";
@@ -73,6 +73,15 @@ function auditQuery(params: URLSearchParams): SecretAuditQuery | undefined {
     query[name] = number;
   }
   return query;
+}
+
+/** A choices request's one parameter, `kind`, given once; anything else is refused, like `auditQuery`. */
+function choicesKind(params: URLSearchParams): VaultChoiceKind | undefined {
+  const entries = [...params];
+  if (entries.length !== 1) return undefined;
+  const [name, value] = entries[0]!;
+  if (name !== "kind") return undefined;
+  return value === "login" || value === "secret" ? value : undefined;
 }
 
 const TEXT_FIELDS = new Set(["category", "name", "value", "provider"]);
@@ -262,7 +271,9 @@ export async function handleVault(
       const id = storeChoices[1]!;
       if (!PROVIDER_ID.test(id)) return error("Invalid provider ID", 400);
       if (method !== "GET") return methodNotAllowed("GET");
-      return result(await agent().vaultProviderChoices(id));
+      const kind = choicesKind(url.searchParams);
+      if (kind === undefined) return error("Expected ?kind=login or ?kind=secret only", 400);
+      return result(await agent().vaultProviderChoices(id, kind));
     }
     if (url.pathname === DISCOVER_PATH) {
       if (method !== "POST") return methodNotAllowed("POST");

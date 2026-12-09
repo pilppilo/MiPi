@@ -15,10 +15,11 @@ import { Composer } from "./Composer.tsx";
 import { askMiPi } from "./diagnostics.ts";
 import { DRAWER_CLOSED, drawerReducer } from "./drawer.ts";
 import { BotMarksContext, CloseIcon, WIDE_LAYOUT } from "./marks.tsx";
-import { escapeTarget } from "./keys.ts";
+import { escapeTarget, togglesSwitcher } from "./keys.ts";
 import { modelOptions } from "./models-settings.ts";
 import { conversationLabel } from "./names.ts";
 import { NewBotForm } from "./NewBotForm.tsx";
+import { QuickSwitcher } from "./QuickSwitcher.tsx";
 import { webPlatform } from "./platform/web.ts";
 import {
   activityByBot,
@@ -33,6 +34,7 @@ import {
   unreadIds,
   waitingCount,
 } from "./session/bots-list.ts";
+import { conversationProvider } from "./session/switcher.ts";
 import { readVaultLock } from "./SettingsModelsSection.tsx";
 import {
   openSettingsEntry,
@@ -108,6 +110,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     const timer = window.setTimeout(() => setSettingsLeaving(false), 420);
     return () => window.clearTimeout(timer);
   }, [settingsLeaving]);
+  // The quick switcher (MIPI-131), and what had focus before it opened, to give it back.
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherReturnRef = useRef<HTMLElement | null>(null);
   // The sidebar on a wide screen, remembered on this device.
   const [sidebar, setSidebar] = useState<"shown" | "hidden">(() =>
     webPlatform.storage.get(SIDEBAR_KEY) === "hidden" ? "hidden" : "shown",
@@ -448,6 +453,63 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     });
   };
 
+  /** Opens the quick switcher; from the drawer, the drawer closes and its toggle takes focus back afterwards. */
+  const openSwitcher = (): void => {
+    if (drawer.open) {
+      dispatchDrawer({ type: "picked" });
+      switcherReturnRef.current = drawerToggleRef.current;
+    } else {
+      const focused = document.activeElement;
+      switcherReturnRef.current = focused instanceof HTMLElement ? focused : null;
+    }
+    setSwitcherOpen(true);
+  };
+
+  /** Closed without a pick: focus goes back to where it was. */
+  const closeSwitcher = (): void => {
+    setSwitcherOpen(false);
+    const back = switcherReturnRef.current;
+    switcherReturnRef.current = null;
+    requestAnimationFrame(() => {
+      if (back?.isConnected === true) back.focus();
+    });
+  };
+
+  /** A bot or chat picked: it opens in the space shown, over Settings, and the next thing typed is a message. */
+  const pickFromSwitcher = (conversationId: number): void => {
+    setSwitcherOpen(false);
+    switcherReturnRef.current = null;
+    // Over Settings: a page with changes asks first, and Settings' history entries come off before the
+    // conversation's link goes on (MIPI-130).
+    leaveSettings(() => {
+      exitSettings(() => {
+        if (conversationId !== session.activeConversationId) {
+          window.history.pushState(null, "", conversationHref(conversationId, space));
+          session.openConversation(conversationId);
+        }
+      });
+      // After the render that shows it. A screen keyboard would cover the chat, and an archived chat's composer is
+      // off.
+      requestAnimationFrame(() => {
+        const prompt = promptRef.current;
+        if (!window.matchMedia(TOUCH_INPUT).matches && prompt !== null && !prompt.disabled) {
+          prompt.focus();
+        } else {
+          conversationHeadingRef.current?.focus();
+        }
+      });
+    });
+  };
+
+  /** Ctrl/Cmd+K from anywhere: beats the browser's own (its search box), and waits while New bot is open. */
+  const onShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (!togglesSwitcher(event)) return;
+    event.preventDefault();
+    if (newBotOpen) return;
+    if (switcherOpen) closeSwitcher();
+    else openSwitcher();
+  });
+
   const onEscape = useEffectEvent((event: globalThis.KeyboardEvent) => {
     const target = event.target;
     // In Settings a field gives Esc back: it goes back a page, and a page with changes asks first (MIPI-130).
@@ -458,9 +520,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       !(target.closest("#settings-panel") !== null && target.matches("input, textarea"));
     const details = detailsRef.current?.open === true;
     const compact = compactActivityLayout();
-    type Layer = "new-bot" | "drawer" | "settings" | "activity" | "details";
+    type Layer = "switcher" | "new-bot" | "drawer" | "settings" | "activity" | "details";
     const layers = (
       [
+        switcherOpen ? "switcher" : undefined,
         newBotOpen ? "new-bot" : undefined,
         drawer.open ? "drawer" : undefined,
         settingsOpen ? "settings" : undefined,
@@ -472,6 +535,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     const closing = escapeTarget(event, otherField, layers);
     switch (closing) {
       case undefined:
+        return;
+      case "switcher":
+        closeSwitcher();
         return;
       case "new-bot":
         closeNewBot();
@@ -508,7 +574,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     }
   });
   useEffect(() => {
-    const listen = (event: globalThis.KeyboardEvent): void => onEscape(event);
+    const listen = (event: globalThis.KeyboardEvent): void => {
+      onShortcut(event);
+      onEscape(event);
+    };
     window.addEventListener("keydown", listen);
     return () => window.removeEventListener("keydown", listen);
   }, []);
@@ -537,6 +606,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         approvalsElsewhere={approvalsElsewhere}
         drawerOpen={drawer.open}
         newBotOpen={newBotOpen}
+        switcherOpen={switcherOpen}
         settingsOpen={settingsOpen}
         drawerRef={drawerRef}
         newBotToggleRef={newBotToggleRef}
@@ -557,11 +627,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           else settleSettings(() => setNewBotOpen(true));
         }}
         onToggleSettings={toggleSettings}
+        onOpenSwitcher={openSwitcher}
       />
 
       <div className="session-main">
         {/* Behind the open drawer, only the scrim takes a tap: the conversation is inert. */}
-        <main className="conversation-view" inert={drawer.open || newBotOpen}>
+        <main className="conversation-view" inert={drawer.open || newBotOpen || switcherOpen}>
           <ChatHeader
             session={session}
             activeSummary={activeSummary}
@@ -698,8 +769,20 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         </div>
       ) : null}
 
+      {/* The quick switcher (MIPI-131): over everything, and nothing behind it takes input meanwhile. */}
+      {switcherOpen ? (
+        <QuickSwitcher
+          providers={[conversationProvider(session.conversations, conversationLabel)]}
+          activity={activity}
+          unread={unread}
+          needsApproval={needsApproval}
+          onPick={pickFromSwitcher}
+          onClose={closeSwitcher}
+        />
+      ) : null}
+
       {/* Layout-free (`display: contents`), so the panels keep their grid places; inert behind New bot. */}
-      <div className="session-panels" inert={newBotOpen}>
+      <div className="session-panels" inert={newBotOpen || switcherOpen}>
         {hasActivity ? (
           <ActivityPanel
             graph={activityGraph}

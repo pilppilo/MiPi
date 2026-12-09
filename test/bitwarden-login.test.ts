@@ -1,5 +1,5 @@
 /**
- * Site logins from a login provider (MIPI-112): the core seam with a generic login provider, then Bitwarden Password
+ * Site logins from a login provider (MIPI-112), and secrets from Bitwarden's Secure Notes (MIPI-125): the core seam with a generic login provider, then Bitwarden Password
  * Manager's crypto, its HTTP client against a fake Bitwarden, the provider's settings, and the provider inside the
  * vault on a real Durable Object's SQLite. The site and Bitwarden are faked; the crypto is real Web Crypto.
  */
@@ -60,6 +60,8 @@ const ORG_ITEM = "11111111-2222-4333-8444-555555555555";
 const OWN_ITEM = "66666666-7777-4888-9999-000000000000";
 const NOTE_ITEM = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const TRASHED_ITEM = "12121212-3434-4565-8787-989898989898";
+const ORG_NOTE = "abababab-1111-4222-8333-444444444444";
+const API_KEY = "sk-note-0123456789abcdef";
 
 const EMAIL = "owner@example.com";
 const PASSWORD = "correct horse battery";
@@ -161,6 +163,11 @@ function fakeBitwarden(
     readonly login?: () => Response | undefined;
     readonly orgUris?: readonly { uri: string; match: number | null }[];
     readonly reprompt?: boolean;
+    /** The organization Secure Note's text, and fields that replace its own. */
+    readonly note?: () => string;
+    readonly noteFields?: Record<string, unknown>;
+    /** More items in the list. */
+    readonly listed?: readonly Record<string, unknown>[];
   } = {},
 ) {
   const identity = "https://identity.bitwarden.com";
@@ -169,6 +176,18 @@ function fakeBitwarden(
   const logins: URLSearchParams[] = [];
   const bearers: string[] = [];
   const orgItem = options.orgItem ?? (() => ({ username: "alice", password: "alice-pw-123456" }));
+  const orgNote = async () => ({
+    id: ORG_NOTE,
+    type: 2,
+    organizationId: ORG_ID,
+    key: await encString(ITEM_KEY, ORG_KEY),
+    name: await encString(text("Example API"), ITEM_KEY),
+    notes: await encString(text(options.note?.() ?? API_KEY), ITEM_KEY),
+    secureNote: { type: 0 },
+    deletedDate: null,
+    reprompt: 0,
+    ...options.noteFields,
+  });
   const fetcher = async (input: string, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init);
     if (request.redirect !== "manual") return new Response("follow", { status: 500 });
@@ -252,6 +271,7 @@ function fakeBitwarden(
             name: "2.a|b|c",
             login: {},
           },
+          ...(options.listed ?? []),
         ],
       });
     }
@@ -300,6 +320,7 @@ function fakeBitwarden(
           },
         });
       }
+      if (id === ORG_NOTE) return Response.json(await orgNote());
       if (id === NOTE_ITEM) return Response.json({ id, type: 2, organizationId: null });
       if (id === TRASHED_ITEM) {
         return Response.json({ id, type: 1, deletedDate: "2026-12-01T00:00:00Z", login: {} });
@@ -486,7 +507,7 @@ describe("the Bitwarden Password Manager client", () => {
     const bw = fakeBitwarden();
     await expect(
       client().resolveLogin("00000000-0000-4000-8000-000000000000", bw.fetcher),
-    ).rejects.toThrow("Bitwarden has no such login item, or this account can't read it");
+    ).rejects.toThrow("Bitwarden has no such item, or this account can't read it");
     await expect(client().resolveLogin(NOTE_ITEM, bw.fetcher)).rejects.toThrow(
       "the Bitwarden item isn't a login",
     );
@@ -515,6 +536,93 @@ describe("the Bitwarden Password Manager client", () => {
     expect(error).toBeInstanceOf(VaultProviderError);
     expect(String(error)).toMatch(/refused the API key/);
     expect(String(error)).not.toContain(CLIENT_SECRET);
+  });
+});
+
+describe("a Bitwarden Secure Note as a secret (MIPI-125)", () => {
+  const read = (options: Parameters<typeof fakeBitwarden>[0], reference = ORG_NOTE) =>
+    client().resolveSecret(reference, fakeBitwarden(options).fetcher);
+
+  it("reads the note's text through the organization's and the item's keys, without what surrounds it", async () => {
+    expect(await read({})).toBe(API_KEY);
+    expect(await read({ note: () => `\r\n  ${API_KEY}\t\n\n` })).toBe(API_KEY);
+  });
+
+  it("refuses a note with a line break inside, quoting none of it", async () => {
+    for (const between of ["\n", "\r\n", "\r"]) {
+      const error = await read({ note: () => `${API_KEY}${between}second-line` }).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(VaultProviderError);
+      expect(String(error)).toMatch(/has more than one line/);
+      expect(String(error)).not.toContain(API_KEY);
+      expect(String(error)).not.toContain("second-line");
+    }
+  });
+
+  it("refuses an empty note, a newer format, a re-prompt, the trash, a login and a bad reference", async () => {
+    await expect(read({ note: () => " \n " })).rejects.toThrow("the Secure Note is empty");
+    await expect(read({ noteFields: { notes: null } })).rejects.toThrow("the Secure Note is empty");
+    await expect(
+      read({ noteFields: { notes: null, data: '{"format_version":1,"blob":"x"}' } }),
+    ).rejects.toThrow(/newer Bitwarden format/);
+    await expect(read({ noteFields: { reprompt: 1 } })).rejects.toThrow(
+      /master password re-prompt/,
+    );
+    await expect(read({ noteFields: { deletedDate: "2026-12-01T00:00:00Z" } })).rejects.toThrow(
+      "the Bitwarden item is in the trash",
+    );
+    await expect(read({}, ORG_ITEM)).rejects.toThrow("the Bitwarden item isn't a Secure Note");
+    const bw = fakeBitwarden();
+    await expect(client().resolveSecret("../sync", bw.fetcher)).rejects.toThrow(
+      "the reference isn't a Bitwarden item UUID",
+    );
+    expect(bw.calls.login).toBe(0);
+  });
+
+  it("lists usable notes by name without decrypting them or a stale login, and keeps logins and notes apart", async () => {
+    const name = async (value: string) => encString(text(value), USER_KEY);
+    const item = async (id: string, label: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      type: 2,
+      organizationId: null,
+      name: await name(label),
+      // Not an EncString: decrypting it would throw and leave the item out.
+      notes: "never-decrypted",
+      ...extra,
+    });
+    const listed = [
+      await item("10000000-0000-4000-8000-000000000001", "Weather API"),
+      await item("10000000-0000-4000-8000-000000000002", "Asks again", { reprompt: 1 }),
+      await item("10000000-0000-4000-8000-000000000003", "No text", { notes: null }),
+      await item("10000000-0000-4000-8000-000000000004", "Trashed", {
+        deletedDate: "2026-12-01T00:00:00Z",
+      }),
+      await item("10000000-0000-4000-8000-000000000005", "A card", { type: 3 }),
+      await item("10000000-0000-4000-8000-000000000006", "Example API"),
+      // A note still carrying a login object (converted from a login item, or another server): never read.
+      await item("10000000-0000-4000-8000-000000000007", "Converted", {
+        login: { username: "never-decrypted", uris: [{ uri: "never-decrypted", match: null }] },
+      }),
+      // A login that asks for the master password again fails at every sign-in, so it isn't offered either.
+      await item("10000000-0000-4000-8000-000000000008", "Login asks again", {
+        type: 1,
+        notes: null,
+        reprompt: 1,
+        login: { username: await name("carol") },
+      }),
+    ];
+    const bw = fakeBitwarden({ listed });
+    expect(await client().list("secret", bw.fetcher)).toEqual([
+      { reference: "10000000-0000-4000-8000-000000000007", label: "Converted" },
+      { reference: "10000000-0000-4000-8000-000000000006", label: "Example API" },
+      { reference: "10000000-0000-4000-8000-000000000001", label: "Weather API" },
+    ]);
+    expect((await client().list("login", bw.fetcher)).map(({ label }) => label)).toEqual([
+      "Forum",
+      "Reddit",
+    ]);
+    expect(bw.calls.item).toBe(0);
   });
 });
 
@@ -628,9 +736,9 @@ describe("the Bitwarden provider's settings", () => {
     const provider = createBitwardenProvider(readEnv({}));
     expect(provider).toMatchObject({
       provider: BITWARDEN_PROVIDER,
+      resolve: expect.any(Function),
       resolveLogin: expect.any(Function),
     });
-    expect(provider.resolve).toBeUndefined();
     expect(provider.setup?.fields.filter((field) => field.local).map(({ name }) => name)).toEqual([
       "password",
     ]);
@@ -646,7 +754,13 @@ describe("the Bitwarden provider's settings", () => {
     ).rejects.toThrow(
       /the stored connection is unusable \(the login token has the wrong number of parts\)/,
     );
+    await expect(provider.resolve!(ORG_NOTE, fakeBitwarden().fetcher)).rejects.toThrow(
+      /isn't connected yet: in Settings → Vault, connect Bitwarden/,
+    );
     const url = createBitwardenProvider(readEnv({ BITWARDEN_API_URL: "http://api.bitwarden.eu" }));
+    await expect(url.resolve!(ORG_NOTE, fakeBitwarden().fetcher, token())).rejects.toThrow(
+      /BITWARDEN_API_URL is unusable/,
+    );
     await expect(url.resolveLogin!(OWN_ITEM, fakeBitwarden().fetcher, token())).rejects.toThrow(
       /BITWARDEN_API_URL is unusable/,
     );
@@ -1183,7 +1297,7 @@ describe("Bitwarden in the vault", () => {
       expect(vault.listBotSecrets()).toEqual([
         expect.objectContaining({ provider: BITWARDEN_PROVIDER }),
       ]);
-      expect(await vault.providerChoices(BITWARDEN_PROVIDER)).toMatchObject({ ok: true });
+      expect(await vault.providerChoices(BITWARDEN_PROVIDER, "login")).toMatchObject({ ok: true });
       expect(await vault.fetchWithSecret(get(saved.id), caller())).toMatchObject({
         kind: "response",
         body: `hello alice, your password is [REDACTED:${saved.id}]`,
@@ -1201,7 +1315,7 @@ describe("Bitwarden in the vault", () => {
       expect(await vault.saveProviderKey(aliasKey, "unusable-legacy-credential")).toMatchObject({
         ok: true,
       });
-      expect(await vault.providerChoices(BITWARDEN_PROVIDER)).toMatchObject({ ok: true });
+      expect(await vault.providerChoices(BITWARDEN_PROVIDER, "login")).toMatchObject({ ok: true });
       expect(await connect(vault)).toMatchObject({ ok: true });
       expect(await vault.providerKey(canonicalKey)).toBe(token());
       expect(await vault.providerKey(aliasKey)).toBeUndefined();
@@ -1264,7 +1378,7 @@ describe("Bitwarden in the vault", () => {
       expect(await vault.fetchWithSecret(get(saved.id), caller())).toEqual({
         kind: "refused",
         reason:
-          "Legacy API key: Bitwarden doesn't support secrets. Replace or delete this secret in Settings → Vault",
+          "Legacy API key comes from Bitwarden, which is turned off. Turn it on or replace the item in Settings → Vault",
       });
       expect(await vault.updateBotSecret(saved.id, { name: "Old API key" })).toMatchObject({
         ok: true,
@@ -1283,7 +1397,7 @@ describe("Bitwarden in the vault", () => {
       ).toEqual({
         kind: "refused",
         reason:
-          "Old API key: Bitwarden doesn't support secrets. Replace or delete this secret in Settings → Vault",
+          "Bitwarden couldn't resolve Old API key: it isn't connected yet: in Settings → Vault, connect Bitwarden. Check or replace the item in Settings → Vault",
       });
       expect(sent).toBe(0);
     });
@@ -1299,7 +1413,7 @@ describe("Bitwarden in the vault", () => {
           .map(({ id, secrets, logins, setup }) => [id, secrets, logins, setup?.connected]);
       expect(listed()).toEqual([
         ["mipi", true, false, undefined],
-        [BITWARDEN_PROVIDER, false, true, false],
+        [BITWARDEN_PROVIDER, true, true, false],
       ]);
       const saved = await vault.saveBotSecret({
         category: "site-login",
@@ -1318,7 +1432,7 @@ describe("Bitwarden in the vault", () => {
         reason: "the master password or email is wrong",
       });
       expect(await connect(vault)).toMatchObject({ ok: true });
-      expect(listed()[1]).toEqual([BITWARDEN_PROVIDER, false, true, true]);
+      expect(listed()[1]).toEqual([BITWARDEN_PROVIDER, true, true, true]);
       expect(JSON.stringify(vault.readAudit())).not.toContain(CLIENT_SECRET);
 
       expect(await vault.fetchWithSecret(get(saved.id), caller())).toMatchObject({
@@ -1334,11 +1448,75 @@ describe("Bitwarden in the vault", () => {
       expect(site.posted).toHaveLength(2);
 
       expect(vault.disconnectProvider(BITWARDEN_PROVIDER)).toMatchObject({ ok: true });
-      expect(listed()[1]).toEqual([BITWARDEN_PROVIDER, false, true, false]);
+      expect(listed()[1]).toEqual([BITWARDEN_PROVIDER, true, true, false]);
       account = { username: "alice", password: "changed-again" };
       const after = await vault.fetchWithSecret(get(saved.id), caller());
       expect(after).toMatchObject({ kind: "refused" });
       expect(JSON.stringify(after)).toMatch(/isn't connected yet/);
+    });
+  });
+
+  it("sends a Secure Note as a header secret, read fresh each time, through the same policy and scrubbing (MIPI-125)", async () => {
+    await withSql("bitwarden-secret-vault", async (sql) => {
+      let note = `${API_KEY}\n`;
+      const sent: (string | null)[] = [];
+      const bw = fakeBitwarden({ note: () => note });
+      const vault = new Vault(sql, {
+        providers: composeMipi().vaultProviders,
+        fetch: async (request) => {
+          if (!request.url.startsWith(`https://${HOST}/`)) return bw.fetcher(request.url, request);
+          sent.push(request.headers.get("authorization"));
+          return new Response(`you sent ${request.headers.get("authorization")}`);
+        },
+      });
+      await vault.open({ current: KEY, previous: undefined });
+      enableProviders(vault);
+      expect(await connect(vault)).toMatchObject({ ok: true });
+      const { login: _login, ...basePolicy } = POLICY;
+      const save = async (name: string, value: string) => {
+        const saved = await vault.saveBotSecret({
+          category: "token",
+          name,
+          policy: { ...basePolicy, inject: { header: "Authorization", template: "Bearer {}" } },
+          provider: BITWARDEN_PROVIDER,
+          value,
+        });
+        if (!saved.ok) throw new Error(saved.reason);
+        return saved.id;
+      };
+      const id = await save("Example API", ORG_NOTE);
+      const first = await vault.fetchWithSecret(get(id), caller());
+      expect(first).toMatchObject({ kind: "response" });
+      expect(JSON.stringify(first)).toContain(`[REDACTED:${id}]`);
+      expect(JSON.stringify(first)).not.toContain(API_KEY);
+      note = "rotated-in-bitwarden";
+      const rotated = await vault.fetchWithSecret(get(id), caller());
+      expect(JSON.stringify(rotated)).not.toContain(note);
+      expect(sent).toEqual([`Bearer ${API_KEY}`, "Bearer rotated-in-bitwarden"]);
+
+      // MiPi's own policy still decides where it goes, before Bitwarden is asked.
+      const reads = bw.calls.item;
+      expect(
+        await vault.fetchWithSecret({ ...get(id), url: "https://other.example.net/" }, caller()),
+      ).toMatchObject({ kind: "refused" });
+      expect(bw.calls.item).toBe(reads);
+
+      for (const [text, reason] of [
+        ["first-line-key\nsecond-line", /has more than one line/],
+        ["short", /shorter than 8 characters/],
+      ] as const) {
+        note = text;
+        const refused = await vault.fetchWithSecret(get(id), caller());
+        expect(refused).toMatchObject({ kind: "refused", reason: expect.stringMatching(reason) });
+        expect(JSON.stringify(refused)).not.toContain("first-line-key");
+      }
+      // A login item is never sent as a header.
+      const wrong = await save("Wrong item", ORG_ITEM);
+      expect(await vault.fetchWithSecret(get(wrong), caller())).toMatchObject({
+        kind: "refused",
+        reason: expect.stringMatching(/isn't a Secure Note/),
+      });
+      expect(sent).toHaveLength(2);
     });
   });
 
@@ -1464,12 +1642,12 @@ describe("Bitwarden in the vault", () => {
         ok: false,
         reason: "Turn Bitwarden on in Settings → Vault first",
       });
-      expect(await vault.providerChoices(BITWARDEN_PROVIDER)).toMatchObject({ ok: false });
+      expect(await vault.providerChoices(BITWARDEN_PROVIDER, "login")).toMatchObject({ ok: false });
       const logins = bw.calls.login;
       expect(vault.setProviderEnabled(BITWARDEN_PROVIDER, true)).toMatchObject({ ok: true });
       expect(info()).toMatchObject({ enabled: true, connected: true });
       // Turning it off dropped the login held in memory: the next use logs in again.
-      await vault.providerChoices(BITWARDEN_PROVIDER);
+      await vault.providerChoices(BITWARDEN_PROVIDER, "login");
       expect(bw.calls.login).toBe(logins + 1);
       expect(vault.setProviderEnabled("mipi", true)).toMatchObject({ ok: false, kind: "missing" });
     });
@@ -1481,12 +1659,12 @@ describe("Bitwarden in the vault", () => {
         username: "alice",
         password: "alice-pw-123456",
       }));
-      expect(await vault.providerChoices(BITWARDEN_PROVIDER)).toMatchObject({
+      expect(await vault.providerChoices(BITWARDEN_PROVIDER, "login")).toMatchObject({
         ok: false,
         reason: "Connect Bitwarden in Vault first",
       });
       expect(await connect(vault)).toMatchObject({ ok: true });
-      const listed = await vault.providerChoices(BITWARDEN_PROVIDER);
+      const listed = await vault.providerChoices(BITWARDEN_PROVIDER, "login");
       expect(listed).toEqual({
         ok: true,
         data: {
@@ -1498,7 +1676,10 @@ describe("Bitwarden in the vault", () => {
       });
       expect(JSON.stringify(listed)).not.toContain("alice-pw-123456");
       expect(bw.calls.list).toBe(1);
-      expect(await vault.providerChoices("mipi")).toMatchObject({ ok: false, kind: "missing" });
+      expect(await vault.providerChoices("mipi", "secret")).toMatchObject({
+        ok: false,
+        kind: "missing",
+      });
     });
   });
 });

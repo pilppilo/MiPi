@@ -9,6 +9,7 @@ import {
   VaultSecretForm,
 } from "../src/client/VaultSecretForm.tsx";
 import { loginHasAdvanced, VaultLoginForm } from "../src/client/VaultLoginForm.tsx";
+import { VaultChoicePicker } from "../src/client/VaultChoicePicker.tsx";
 import { accessFromForm } from "../src/client/VaultAccessFields.tsx";
 import { vaultLists } from "../src/client/SettingsVaultSection.tsx";
 import {
@@ -17,6 +18,7 @@ import {
   defaultBots,
   hostsText,
   minValueLength,
+  missingSourceValue,
   offeredProviders,
   siteHost,
   valueEntry,
@@ -268,6 +270,54 @@ describe("Logins and Secrets (MIPI-116)", () => {
     const html = renderToStaticMarkup(<VaultLoginForm {...form} providers={on} locked={false} />);
     expect(html).toContain("Comes from");
     expect(html).toContain('<option value="mipi" selected="">Typed here</option>');
+  });
+
+  it("offers one Bitwarden source in both forms, and picks a secret by name (MIPI-125)", () => {
+    const bitwarden = (enabled: boolean, connected: boolean) => [
+      ...form.providers,
+      {
+        id: "bitwarden",
+        label: "Bitwarden",
+        secrets: true,
+        logins: true,
+        enabled,
+        setup: { fields: [], connected, choices: true },
+      },
+    ];
+    for (const kind of ["login", "secret"] as const) {
+      expect(offeredProviders(bitwarden(false, true), kind).map(({ id }) => id)).toEqual(["mipi"]);
+      expect(offeredProviders(bitwarden(true, true), kind).map(({ id }) => id)).toEqual([
+        "mipi",
+        "bitwarden",
+      ]);
+    }
+    const render = (enabled: boolean, connected: boolean) =>
+      renderToStaticMarkup(
+        <VaultSecretForm {...form} providers={bitwarden(enabled, connected)} locked={false} />,
+      );
+    expect(render(true, true)).toContain('<option value="bitwarden">Bitwarden</option>');
+    expect(render(false, true)).not.toContain("Bitwarden");
+    const picker = renderToStaticMarkup(
+      <VaultChoicePicker
+        provider={{ id: "bitwarden", label: "Bitwarden" }}
+        kind="secret"
+        picked={() => {}}
+      />,
+    );
+    expect(picker).toContain("Secret in Bitwarden");
+    expect(picker).toContain("Choose a secret");
+    expect(picker).toMatch(/<select[^>]*name="value"/);
+  });
+
+  it("says what a value from another source still needs, by how it is entered", () => {
+    expect(missingSourceValue("pick", "secret", "Bitwarden")).toBe("Choose the secret.");
+    expect(missingSourceValue("connect-first", "secret", "Bitwarden")).toBe(
+      "Connect Bitwarden below first, then choose the secret.",
+    );
+    expect(missingSourceValue("connect-first", "login", "Bitwarden")).toBe(
+      "Connect Bitwarden below first, then choose the login.",
+    );
+    expect(missingSourceValue("typed", "login", "Bitwarden")).toBe("Enter the reference.");
   });
 
   it("takes a short password for a login and warns about it, and holds a secret to 8 characters", () => {

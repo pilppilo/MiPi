@@ -2,6 +2,7 @@ import type {
   BotSecretPatch,
   PassphraseKdf,
   VaultChoice,
+  VaultChoiceKind,
   NewBotSecret,
   PersonalItem,
   PersonalStatus,
@@ -170,9 +171,10 @@ export const storeSetupApi = {
       method: "PUT",
       body: { enabled },
     }),
-  /** What the connected provider offers to pick from in the Add secret form (MIPI-114). */
-  choices: (id: string, signal?: AbortSignal) =>
-    request<{ choices: VaultChoice[] }>(`/api/vault/stores/${encodeURIComponent(id)}/choices`, {
-      signal,
-    }),
+  /** The logins or secrets the connected provider offers to pick from (MIPI-114, MIPI-125). */
+  choices: (id: string, kind: VaultChoiceKind, signal?: AbortSignal) =>
+    request<{ choices: VaultChoice[] }>(
+      `/api/vault/stores/${encodeURIComponent(id)}/choices?kind=${kind}`,
+      { signal },
+    ),
 };

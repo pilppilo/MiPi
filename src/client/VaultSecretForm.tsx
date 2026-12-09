@@ -38,9 +38,11 @@ import {
   lines,
   localDateTime,
   minValueLength,
+  missingSourceValue,
   NEW_ITEM_ACCESS,
   offeredProviders,
   siteHost,
+  valueEntry,
 } from "./vault-forms.ts";
 import {
   accessFromForm,
@@ -53,6 +55,7 @@ import {
   useAccessTicks,
 } from "./VaultAccessFields.tsx";
 import { type BotNames, lastUsedText, SecretAudit } from "./VaultItems.tsx";
+import { VaultChoicePicker } from "./VaultChoicePicker.tsx";
 
 /** The header a new Secret goes in. */
 export const DEFAULT_INJECT: SecretPolicy["inject"] = SECRET_AUTH_TYPES.bearer.inject;
@@ -143,6 +146,7 @@ export function VaultSecretForm({
   const offered = offeredProviders(providers, "secret");
   const providerInfo = providers.find(({ id }) => id === provider);
   const builtIn = provider === "mipi";
+  const entry = valueEntry(providerInfo);
   const minValue = minValueLength(builtIn, false);
   const allowedHosts = lines(hosts).map(siteHost);
   const hostless = allowedHosts.length === 0;
@@ -183,7 +187,11 @@ export function VaultSecretForm({
       return;
     }
     if (replacing && value.length < minValue) {
-      setError(builtIn ? `Enter at least ${minValue} characters.` : "Enter the reference.");
+      setError(
+        builtIn
+          ? `Enter at least ${minValue} characters.`
+          : missingSourceValue(entry, "secret", providerInfo?.label ?? provider),
+      );
       return;
     }
     // A check that fails brings up the page its field is on: the header is on this page for a new secret and under
@@ -269,7 +277,16 @@ export function VaultSecretForm({
           ))}
         </ChoiceRow>
       ) : null}
-      {replacing ? (
+      {!replacing ? null : entry === "pick" && providerInfo !== undefined ? (
+        <VaultChoicePicker
+          key={provider}
+          provider={providerInfo}
+          kind="secret"
+          picked={(choice) => {
+            if (name.trim() === "") setName(choice.label.slice(0, 80));
+          }}
+        />
+      ) : entry === "connect-first" && providerInfo !== undefined ? null : (
         <FieldRow label={builtIn ? "Value" : "Reference"}>
           <input
             key={provider}
@@ -286,7 +303,8 @@ export function VaultSecretForm({
             required
           />
         </FieldRow>
-      ) : (
+      )}
+      {replacing ? null : (
         <MaskedRow
           label="Value"
           value={
@@ -370,6 +388,11 @@ export function VaultSecretForm({
         </FieldRow>
         {valueRows}
       </Group>
+      {replacing && entry === "connect-first" && providerInfo !== undefined ? (
+        <Footnote role="status">
+          Connect {providerInfo.label} in the Vault first, then pick the secret here.
+        </Footnote>
+      ) : null}
       {item === undefined ? null : <Footnote>{sentIn}</Footnote>}
       {item === undefined ? (
         <Group caption="How it's sent">

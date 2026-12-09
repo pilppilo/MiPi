@@ -10,6 +10,7 @@ import type {
   BotAccess,
   PassphraseKdf,
   VaultChoice,
+  VaultChoiceKind,
   VaultLock,
   VaultSetupField,
 } from "../lib/vault.ts";
@@ -93,9 +94,14 @@ export interface VaultProviderSetup {
   forget?(): void;
   /**
    * The entries the connected credential can read, for the owner to pick one by name instead of typing a reference
-   * (MIPI-114). Names and usernames only, never a password. Throws `VaultProviderError` with a safe reason.
+   * (MIPI-114): entries `resolveLogin` takes for `login`, entries `resolve` takes for `secret` (MIPI-125). Names and
+   * usernames only, never a password or a value. Throws `VaultProviderError` with a safe reason.
    */
-  choices?(fetcher: FetchLike, credential: string): Promise<readonly VaultChoice[]>;
+  choices?(
+    kind: VaultChoiceKind,
+    fetcher: FetchLike,
+    credential: string,
+  ): Promise<readonly VaultChoice[]>;
 }
 
 /**

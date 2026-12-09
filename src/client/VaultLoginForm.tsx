@@ -46,6 +46,7 @@ import {
   lines,
   localDateTime,
   minValueLength,
+  missingSourceValue,
   NEW_ITEM_ACCESS,
   offeredProviders,
   siteHost,
@@ -62,7 +63,7 @@ import {
   ExpiresRow,
   useAccessTicks,
 } from "./VaultAccessFields.tsx";
-import { storeSetupApi } from "./vault-api.ts";
+import { VaultChoicePicker } from "./VaultChoicePicker.tsx";
 import { type BotNames, lastUsedText, SecretAudit } from "./VaultItems.tsx";
 
 type LoginPage = "bots" | "approved" | "signin" | "audit";
@@ -163,39 +164,12 @@ export function VaultLoginForm({
       login.username === undefined);
   const entry = valueEntry(providerInfo);
   const picker = entry === "pick" ? providerInfo : undefined;
-  const [choices, setChoices] = useState<
-    | { readonly kind: "loading" }
-    | { readonly kind: "ready"; readonly choices: readonly VaultChoice[] }
-    | { readonly kind: "failed"; readonly reason: string }
-  >({ kind: "loading" });
-  useEffect(() => {
-    if (!replacing || picker === undefined) return;
-    const controller = new AbortController();
-    setChoices({ kind: "loading" });
-    storeSetupApi.choices(picker.id, controller.signal).then(
-      ({ choices: listed }) => {
-        // A list that arrives after the form moved on (another source, Replace unticked) isn't shown.
-        if (!controller.signal.aborted) setChoices({ kind: "ready", choices: listed });
-      },
-      (failure: unknown) => {
-        if (controller.signal.aborted) return;
-        setChoices({
-          kind: "failed",
-          reason: failure instanceof Error ? failure.message : "Couldn't list the logins.",
-        });
-      },
-    );
-    return () => controller.abort();
-  }, [replacing, picker?.id]);
   /**
    * Picking a provider's login fills the site and the name when they are still empty. The name is the item's label
    * only: bots see a login's name, and the detail is the item's username, often an email address (MIPI-116 review).
    * Two accounts on one site then share a label, and saving asks for a name that tells them apart.
    */
-  const picked = (reference: string): void => {
-    if (choices.kind !== "ready") return;
-    const choice = choices.choices.find((entry) => entry.reference === reference);
-    if (choice === undefined) return;
+  const picked = (choice: VaultChoice): void => {
     if (site.trim() === "" && choice.site !== undefined) setSite(choice.site);
     if (name.trim() === "") setName(choice.label.slice(0, 80));
   };
@@ -242,7 +216,11 @@ export function VaultLoginForm({
       return;
     }
     if (replacing && value.length < minValue) {
-      setError(builtIn ? "Enter the password." : "Choose the login.");
+      setError(
+        builtIn
+          ? "Enter the password."
+          : missingSourceValue(entry, "login", providerInfo?.label ?? provider),
+      );
       return;
     }
     if (methods.length === 0) {
@@ -350,35 +328,12 @@ export function VaultLoginForm({
       }}
     />
   ) : picker !== undefined ? (
-    <ChoiceRow
-      title={`Login in ${picker.label}`}
-      detail={
-        choices.kind === "loading"
-          ? "Loading…"
-          : choices.kind === "failed"
-            ? choices.reason
-            : undefined
-      }
-      key={provider}
-      name="value"
-      defaultValue=""
-      required
-      disabled={choices.kind !== "ready"}
-      onChange={(event) => picked(event.currentTarget.value)}
-    >
-      <option value="" disabled>
-        {choices.kind === "ready" && choices.choices.length === 0
-          ? "No logins found"
-          : "Choose a login"}
-      </option>
-      {choices.kind === "ready"
-        ? choices.choices.map((choice) => (
-            <option key={choice.reference} value={choice.reference}>
-              {choice.detail === undefined ? choice.label : `${choice.label} · ${choice.detail}`}
-            </option>
-          ))
-        : null}
-    </ChoiceRow>
+    <VaultChoicePicker
+      key={picker.id}
+      provider={picker}
+      kind={picker.logins ? "login" : "secret"}
+      picked={picked}
+    />
   ) : entry === "connect-first" && providerInfo !== undefined ? null : (
     <FieldRow label={builtIn ? "Password" : "Reference"}>
       <input

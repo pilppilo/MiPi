@@ -7,10 +7,12 @@ import {
   ChevronIcon,
   MiPiLogo,
   PlusIcon,
+  SearchIcon,
   SettingsIcon,
   SidebarIcon,
   SpaceIcon,
 } from "./marks.tsx";
+import { switcherShortcut } from "./keys.ts";
 import { conversationLabel } from "./names.ts";
 import { type BotActivity, conversationBranch, type listedBots } from "./session/bots-list.ts";
 import { type availableSpaces, conversationHref, type SpaceId } from "./spaces.ts";
@@ -29,6 +31,8 @@ interface SidebarProps {
   readonly approvalsElsewhere: readonly ApprovalSummary[];
   readonly drawerOpen: boolean;
   readonly newBotOpen: boolean;
+  /** The quick switcher is open over everything: the sidebar takes no input meanwhile. */
+  readonly switcherOpen: boolean;
   readonly settingsOpen: boolean;
   readonly drawerRef: Ref<HTMLElement>;
   readonly newBotToggleRef: Ref<HTMLButtonElement>;
@@ -43,6 +47,8 @@ interface SidebarProps {
   readonly onFollowLink: (event: MouseEvent<HTMLAnchorElement>, conversationId: number) => void;
   readonly onToggleNewBot: () => void;
   readonly onToggleSettings: () => void;
+  /** Search: the quick switcher (MIPI-131). */
+  readonly onOpenSwitcher: () => void;
 }
 
 export const statusLabel = {
@@ -64,6 +70,7 @@ export function Sidebar({
   approvalsElsewhere,
   drawerOpen,
   newBotOpen,
+  switcherOpen,
   settingsOpen,
   drawerRef,
   newBotToggleRef,
@@ -76,6 +83,7 @@ export function Sidebar({
   onFollowLink,
   onToggleNewBot,
   onToggleSettings,
+  onOpenSwitcher,
 }: SidebarProps) {
   const [helpersOpen, setHelpersOpen] = useState<"open" | "closed">("closed");
   const [namingUnder, setNamingUnder] = useState<number>();
@@ -139,7 +147,7 @@ export function Sidebar({
       className="session-sidebar"
       aria-label="Bots and settings"
       tabIndex={-1}
-      inert={newBotOpen}
+      inert={newBotOpen || switcherOpen}
       onKeyDown={(event) => {
         if (event.key === "Escape" && drawerOpen) {
           event.stopPropagation();
@@ -166,6 +174,20 @@ export function Sidebar({
       </header>
 
       <nav className="space-navigation" aria-label="Spaces">
+        {/* The quick switcher's way in on a touch screen, where there is no Ctrl/Cmd+K (decision 6: here only). */}
+        <button
+          className="side-row search-row"
+          type="button"
+          aria-haspopup="dialog"
+          aria-keyshortcuts="Control+K Meta+K"
+          onClick={onOpenSwitcher}
+        >
+          <SearchIcon />
+          <span className="bot-name">Search</span>
+          <kbd className="side-row-hint" aria-hidden="true">
+            {switcherShortcut(typeof navigator === "undefined" ? "" : navigator.userAgent)}
+          </kbd>
+        </button>
         {botHere === undefined ? null : namingUnder === botHere.id ? (
           <CobotNameForm
             key={botHere.id}
@@ -307,7 +329,7 @@ export function Sidebar({
 }
 
 /** A bot's dots for pending approvals, activity and unread messages. */
-function BotDots({
+export function BotDots({
   activity,
   unread,
   approval,

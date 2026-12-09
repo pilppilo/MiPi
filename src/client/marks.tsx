@@ -200,6 +200,13 @@ export const PlusIcon = () => (
   </svg>
 );
 
+export const SearchIcon = () => (
+  <svg {...icon}>
+    <circle cx="11" cy="11" r="6" />
+    <path d="m20 20-4.5-4.5" />
+  </svg>
+);
+
 export const SidebarIcon = () => (
   <svg {...icon}>
     <path d="M4 5h16v14H4zM9 5v14" />
