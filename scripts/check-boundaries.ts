@@ -6,105 +6,79 @@
  *
  *   node scripts/check-boundaries.ts
  */
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import {
   boundaryProblems,
+  type BoundaryProblem,
   coreProviderProblems,
   redirectErrorProblems,
   sessionCoreProblems,
-  type SourceFile,
   standaloneProblems,
+  WORKER_SOURCE_DIRS,
 } from "./boundaries.ts";
+import { extractRepo, formatDiagnostic } from "./ts-extract.ts";
 
 /** Scripts a workflow runs with Node alone (`heartbeat.yml` has no `pnpm install` step). */
 const STANDALONE_SCRIPTS = ["scripts/heartbeat.ts", "scripts/plane-sync.ts"];
 
-function sourceFiles(directory: string): string[] {
-  let entries;
-  try {
-    entries = readdirSync(directory, { withFileTypes: true });
-  } catch {
-    return [];
+// One extraction for every check, the same one `pnpm arch:map` draws (`scripts/ts-extract.ts`).
+const extraction = extractRepo(".");
+if (extraction.diagnostics.length > 0) {
+  for (const diagnostic of extraction.diagnostics) console.error(formatDiagnostic(diagnostic));
+  console.error(
+    `${extraction.diagnostics.length} file(s) the TypeScript compiler can't read for the checks.`,
+  );
+  process.exit(1);
+}
+const all = [...extraction.files.values()];
+const under = (prefix: string) => all.filter((file) => file.path.startsWith(prefix));
+
+function report(problems: readonly BoundaryProblem[], what: string, ok: string): void {
+  for (const { file, line, specifier, reason } of problems) {
+    console.error(`${file}${line === undefined ? "" : `:${line}`}: "${specifier}": ${reason}`);
   }
-  return entries.flatMap((entry) => {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) return sourceFiles(path);
-    return /\.(ts|tsx)$/.test(entry.name) ? [path] : [];
-  });
-}
-
-const files: SourceFile[] = sourceFiles(join("src", "extensions")).map((path) => ({
-  path: relative(".", path).split(sep).join("/"),
-  text: readFileSync(path, "utf8"),
-}));
-const problems = boundaryProblems(files);
-for (const { file, specifier, reason } of problems) {
-  console.error(`${file}: "${specifier}": ${reason}`);
-}
-if (problems.length > 0) {
-  console.error(`${problems.length} extension boundary problem(s).`);
-  process.exit(1);
-}
-console.log(`Extension boundaries hold (${files.length} files).`);
-
-const sessionFiles: SourceFile[] = sourceFiles(join("src", "client", "session")).map((path) => ({
-  path: relative(".", path).split(sep).join("/"),
-  text: readFileSync(path, "utf8"),
-}));
-const sessionProblems = sessionCoreProblems(sessionFiles);
-for (const { file, specifier, reason } of sessionProblems) {
-  console.error(`${file}: "${specifier}": ${reason}`);
-}
-if (sessionProblems.length > 0) {
-  console.error(`${sessionProblems.length} session core boundary problem(s).`);
-  process.exit(1);
-}
-console.log(`The session core imports no host (${sessionFiles.length} files).`);
-
-const standalone = standaloneProblems(STANDALONE_SCRIPTS, (path) => {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
+  if (problems.length > 0) {
+    console.error(`${problems.length} ${what} problem(s).`);
+    process.exit(1);
   }
-});
-for (const { file, specifier, reason } of standalone) {
-  console.error(`${file}: "${specifier}": ${reason}`);
+  console.log(ok);
 }
-if (standalone.length > 0) {
-  console.error(`${standalone.length} standalone script problem(s).`);
-  process.exit(1);
-}
-console.log(
+
+const extensionFiles = under("src/extensions/");
+report(
+  boundaryProblems(extensionFiles),
+  "extension boundary",
+  `Extension boundaries hold (${extensionFiles.length} files).`,
+);
+
+const sessionFiles = under("src/client/session/");
+report(
+  sessionCoreProblems(sessionFiles),
+  "session core boundary",
+  `The session core imports no host (${sessionFiles.length} files).`,
+);
+
+report(
+  standaloneProblems(STANDALONE_SCRIPTS, extraction.files),
+  "standalone script",
   `Standalone scripts load only node: modules and scripts/ (${STANDALONE_SCRIPTS.join(", ")}).`,
 );
 
-const workerFiles: SourceFile[] = ["agent", "doors", "extensions", "lib", "worker"]
-  .flatMap((dir) => sourceFiles(join("src", dir)))
-  .map((path) => ({
-    path: relative(".", path).split(sep).join("/"),
-    text: readFileSync(path, "utf8"),
-  }));
-const redirectProblems = redirectErrorProblems(workerFiles);
-for (const { file, specifier, reason } of redirectProblems) {
-  console.error(`${file}: "${specifier}": ${reason}`);
-}
-if (redirectProblems.length > 0) {
-  console.error(`${redirectProblems.length} Worker fetch redirect problem(s).`);
-  process.exit(1);
-}
-console.log(`No Worker code asks fetch for redirect "error" (${workerFiles.length} files).`);
+const workerFiles = all.filter((file) =>
+  WORKER_SOURCE_DIRS.some((dir) => file.path.startsWith(dir)),
+);
+report(
+  redirectErrorProblems(workerFiles),
+  "Worker fetch redirect",
+  `No Worker code asks fetch for redirect "error" (${workerFiles.length} files).`,
+);
 
 const optional = readdirSync(join("src", "extensions", "optional"), { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name);
-const providerProblems = coreProviderProblems(workerFiles, optional);
-for (const { file, specifier, reason } of providerProblems) {
-  console.error(`${file}: "${specifier}": ${reason}`);
-}
-if (providerProblems.length > 0) {
-  console.error(`${providerProblems.length} core provider problem(s).`);
-  process.exit(1);
-}
-console.log(`Core names no optional extension outside the model seam (${optional.join(", ")}).`);
+report(
+  coreProviderProblems(workerFiles, optional),
+  "core provider",
+  `Core names no optional extension outside the model seam (${optional.join(", ")}).`,
+);

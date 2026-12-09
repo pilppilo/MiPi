@@ -4,10 +4,8 @@
  *   pnpm ledger           prints the open entries and where each lives in the code
  *   pnpm ledger --check   fails if comments and entries disagree (part of `pnpm check`)
  */
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import {
-  findMarkers,
   LEDGER_PATH,
   type LedgerEntry,
   type LedgerMarker,
@@ -15,25 +13,20 @@ import {
   openEntriesReport,
   parseLedger,
 } from "./ledger.ts";
+import { extractRepo, formatDiagnostic } from "./ts-extract.ts";
 
-function sourceFiles(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) return sourceFiles(path);
-    return /\.(ts|tsx|css|jsonc)$/.test(entry.name) ? [path] : [];
-  });
-}
-
-/** The ledger's entries and the markers in `src/`, `scripts/` and `test/`, read from disk. */
+/**
+ * The ledger's entries and the markers in `src/`, `scripts/` and `test/`: the `pi-ledger` comments the TypeScript
+ * scanner finds (`scripts/ts-extract.ts`), so an example in a string or a test fixture is never read as one.
+ */
 function readLedger(): { entries: LedgerEntry[]; markers: LedgerMarker[] } {
   const entries = parseLedger(readFileSync(LEDGER_PATH, "utf8"));
-  const markers = ["src", "scripts", "test"]
-    .flatMap(sourceFiles)
-    .filter(
-      (file) =>
-        !file.startsWith(join("scripts", "ledger")) && file !== join("test", "ledger.test.ts"),
-    )
-    .flatMap((file) => findMarkers(file, readFileSync(file, "utf8")));
+  const extraction = extractRepo(".");
+  if (extraction.diagnostics.length > 0) {
+    for (const diagnostic of extraction.diagnostics) console.error(formatDiagnostic(diagnostic));
+    process.exit(1);
+  }
+  const markers = [...extraction.files.values()].flatMap((file) => file.markers);
   return { entries, markers };
 }
 
