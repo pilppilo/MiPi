@@ -64,8 +64,9 @@ describe("the message stamp", () => {
         mode: "followUp",
         text: "Also this",
         stamp: { speaker: "jerome", time: "Fri, Nov 27, 2026, 16:32 CST" },
+        withdrawable: true,
       },
-      { submissionId: 8, mode: "steer", text: "No stamp" },
+      { submissionId: 8, mode: "steer", text: "No stamp", withdrawable: true },
     ]);
   });
 });

@@ -26,6 +26,11 @@ export interface OriginRegistration {
   readonly source: string;
   readonly automated: boolean;
   readonly authority?: "owner" | "external";
+  /**
+   * The door can give a queued input back to the owner (MIPI-71): its inputs are withdrawn by Stop and can be sent again
+   * as a steer. Every other input is admitted with `onAbort: "keep"`, because its sender can't take it back.
+   */
+  readonly takesBack?: true;
   /** Recognizes older stamped entries when only the transcript is available (pi-ledger L8). */
   readonly matchesTranscript?: (text: string) => boolean;
   /**
@@ -80,6 +85,11 @@ export class Origins {
     if (requestId === undefined) return undefined;
     const colon = requestId.indexOf(":");
     return colon <= 0 ? undefined : this.#registrations.get(requestId.slice(0, colon));
+  }
+
+  /** Whether a queued input with this request id can go back to the owner (`OriginRegistration.takesBack`). */
+  takesBack(requestId: string | undefined): boolean {
+    return this.#registration(requestId)?.takesBack === true;
   }
 
   isExternalTranscript(text: string): boolean {

@@ -21,19 +21,22 @@ vi.mock("react", async (original) => {
   };
 });
 
-// Settings itself is tested on its own (`settings-diagnostics.test.tsx`): here, only whether it gets Diagnostics.
+// Settings itself is tested on its own (`settings-diagnostics.test.tsx`): here, only which sections it gets.
 vi.mock("../src/client/SettingsPanel.tsx", () => ({
   SettingsPanel: ({
     diagnostics,
     vault,
+    usage,
   }: {
     readonly diagnostics?: unknown;
     readonly vault?: boolean;
+    readonly usage?: unknown;
   }) =>
     createElement("section", {
       id: "settings-panel",
       "data-diagnostics": diagnostics === undefined ? "off" : "on",
       "data-vault": vault === true ? "on" : "off",
+      "data-usage": usage === undefined ? "off" : "on",
     }),
 }));
 
@@ -80,7 +83,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
       typing: [],
     },
     activity: { tasks: {} },
-    usage: { day: "2026-11-27", spent: 0.5, runs: { used: 1, cap: 50 }, providers: [] },
+    usage: { day: "2026-11-27", spent: 0.5, runs: { used: 1, cap: 50 }, providers: [], models: [] },
   }),
 }));
 
@@ -93,7 +96,7 @@ const render = (capabilities: readonly string[]): string => {
 /** What the page shows of each optional panel. */
 const panels = (html: string) => ({
   vault: html.includes('data-vault="on"'),
-  usage: html.includes("Today ~$0.50"),
+  usage: html.includes('data-usage="on"'),
   activity: /class="[^"]*\bactivity-toggle\b/.test(html) && html.includes('id="activity-panel"'),
   approvals: html.includes('class="approval-card"'),
   diagnostics: html.includes('data-diagnostics="on"'),
@@ -115,6 +118,8 @@ describe("capability-gated panels (COD-246)", () => {
   it("shows every panel the agent advertises", () => {
     const html = render(CORE_CAPABILITIES);
     expectChat(html);
+    // Usage is only in Settings (MIPI-82): the chat shows no spend.
+    expect(html).not.toMatch(/\$\d|Today/);
     expect(panels(html)).toEqual({
       vault: true,
       usage: true,

@@ -18,6 +18,8 @@ import {
   type ConversationId,
   type Cursor,
   type Harness,
+  settleWithdrawn,
+  takeQueuedInputs,
   type Tx,
 } from "./pi/durable.ts";
 import {
@@ -170,7 +172,8 @@ function archiveRefusal(kind: BotKind | undefined): string | undefined {
 /**
  * Archives a bot and its live cobots, or one cobot alone, in the caller's commit: each gets `archivedAt` and joins the
  * index, so from this commit on nothing lists it, no door reaches it and its schedules hold. Returns the conversations
- * archived now (none when it already was), whose in-flight work the caller then aborts (`abortArchived`). A cobot
+ * archived now (none when it already was), whose in-flight work the caller then aborts (`abortArchived`). Their queued
+ * inputs are withdrawn here, whichever door sent them: an abort leaves those submitted with `onAbort: "keep"`. A cobot
  * archived alone keeps its own `archivedAt`, so its bot's later archive and restore leave it archived.
  */
 export async function archiveBot(
@@ -193,6 +196,9 @@ export async function archiveBot(
     archived[String(conversationId)] = now;
   }
   bots.archived = archived;
+  for (const conversationId of ids) {
+    settleWithdrawn(tx, await takeQueuedInputs(tx, conversationId, () => true));
+  }
   return ids;
 }
 
@@ -426,6 +432,8 @@ export async function replayHeld(
           content,
           requestId,
           whenBusy: "followUp",
+          // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+          onAbort: "keep",
         });
         // Judged and delivered where the reminder would have answered, as any occurrence (core).
         await expectProactive(

@@ -154,6 +154,22 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** when the agent opens, `replaceRetiredModels` (`src/agent/retired-models.ts`, MIPI-105) moves every conversation whose model a built-in provider's catalog no longer has, and the owner didn't add, to the agent's default (a retired default goes back to the lane's model), and tells the owner once. A model that is only off is left alone. It runs again only when the catalog fingerprint changes. `test/retired-models.test.ts` pins the built-in catalog, so an upgrade that removes models names them.
 - **Remove when:** Pi Durable lets a host choose a model for a conversation whose stored one is gone, or pi-ai keeps retired ids as aliases.
 
+### L18 · Queued inputs are withdrawn inside MiPi's own commit
+
+- **Kind:** internals
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.8.0 withdraws one queued input with `Submission.abort()`, which is a commit of its own. A tool has no submission handle at all, and `removeInboxItem` isn't exported.
+- **MiPi:** `takeQueuedInputs` and `settleWithdrawn` (`src/agent/pi/durable.ts`, MIPI-71) take the item out of the `pi.inbox` document and settle its submission as `Submission.abort()` does. Being one commit, "Send now" can't lose a message or send it twice, a Stop stores the text it withdrew, and an archive also withdraws the inputs an abort keeps (`onAbort: "keep"`). `test/run-control.test.ts` runs all three on a real harness.
+- **Remove when:** Pi Durable can withdraw a submission inside a caller's commit (`tx.withdrawSubmission`, or `Submission.abort(tx)`), in a tool's commit too.
+
+### L19 · An empty write starts the queue after a Stop
+
+- **Kind:** workaround
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** inputs kept through `Conversation.abort()` wait for the next input, queued write or continue (Pi Durable 1.8.0). A continue joins the run's inputs (`pi.live.run.inputs`), so a run of kept reminders would no longer be only reminders: it would escape the daily run cap, and `NO_SEND` would be answered aloud.
+- **MiPi:** after a Stop, `RunControl` (`src/agent/run-control.ts`, MIPI-71) admits an `app.queue-resumed` write with `edits: []`. Pi Durable counts an empty `edits` as affecting the context, so the write runs the queue; it adds nothing to the prompt.
+- **Remove when:** Pi Durable can start a conversation's queued inputs without adding an input of its own.
+
 ## Closed
 
 None yet.

@@ -114,8 +114,8 @@ it("picks the bot's model by provider and offers only the efforts that model tak
   expect(html.match(/<select id="effort-picker">(.*?)<\/select>/)?.[1]).toBe(
     '<option value="off">Off</option><option value="medium" selected="">Medium</option>',
   );
-  // The effort has its own row, so the stats line doesn't repeat it.
-  expect(html).not.toContain("Thinking: ");
+  // The effort has its own row, so no line repeats it.
+  expect(html).not.toContain("detail-stats");
 });
 
 it("starts the bot's context options from the agent's defaults with its own values over them", () => {
@@ -136,6 +136,7 @@ it("keeps the plain model picker on an agent without models.configure", () => {
   const html = details();
   expect(html).not.toContain("effort-picker");
   expect(html).not.toContain("Context options");
+  expect(html).toContain('<p class="detail-stats">Thinking: Deepest</p>');
   // The picker still groups by provider: that comes from the options, not the capability.
   expect(html).toContain('<optgroup label="Gateway">');
 });

@@ -2,10 +2,19 @@ import type { ClientCommand, CommandResult } from "../../protocol.ts";
 
 export type RetriableCommand = Extract<
   ClientCommand,
-  { readonly type: "bot.create" | "cobot.create" | "conversation.fork" | "prompt.submit" }
+  {
+    readonly type:
+      | "bot.create"
+      | "cobot.create"
+      | "conversation.fork"
+      | "prompt.submit"
+      | "conversation.stop"
+      | "queued.steer";
+  }
 >;
 
-type Completion = (accepted: boolean) => void;
+/** `result` is the agent's answer; absent when the command was given up before one came. */
+type Completion = (accepted: boolean, result?: CommandResult) => void;
 
 type PendingCommand = {
   readonly command: RetriableCommand;
@@ -38,7 +47,7 @@ export class CommandOutbox {
     const pending = this.#pending.get(result.requestId);
     if (pending === undefined || pending.command.type !== result.command) return undefined;
     this.#pending.delete(result.requestId);
-    pending.complete?.(result.ok);
+    pending.complete?.(result.ok, result);
     return pending.command;
   }
 
@@ -47,6 +56,13 @@ export class CommandOutbox {
     if (pending === undefined) return;
     this.#pending.delete(requestId);
     pending.complete?.(false);
+  }
+
+  /** Gives up the waiting commands of these types: the agent now connected doesn't know them. */
+  drop(types: ReadonlySet<RetriableCommand["type"]>): void {
+    for (const { command } of this.#pending.values()) {
+      if (types.has(command.type)) this.cancel(command.requestId);
+    }
   }
 
   clear(): void {

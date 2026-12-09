@@ -6,9 +6,13 @@
  *
  * Adding a name: export it here, then use it through this file.
  */
-import type {
-  Conversation,
-  ToolRegistration as PiToolRegistration,
+import {
+  type Conversation,
+  type ConversationId,
+  InboxDoc,
+  type SubmissionId,
+  type ToolRegistration as PiToolRegistration,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import type { SecretRequest } from "../../lib/vault.ts";
 import type { Context } from "./context.ts";
@@ -86,14 +90,51 @@ export type ToolRegistration = PiToolRegistration & {
 };
 
 /**
- * `Conversation.abort()` (COD-198): withdraws the queued inputs, aborts the run and waits until the conversation is
- * idle. Background tasks (reminders) survive. Named here so an upgrade that changes it fails in this folder.
+ * `Conversation.abort()` (COD-198): withdraws the queued inputs (but those submitted with `onAbort: "keep"`), aborts the
+ * run and waits until the conversation is idle. Background tasks (reminders) survive. Named here so an upgrade that
+ * changes it fails in this folder.
  */
 export function abortConversation(
   conversation: Pick<Conversation, "abort">,
   context: Context,
 ): Promise<void> {
   return conversation.abort(context);
+}
+
+/** An input waiting in `pi.inbox`, taken out of it. */
+export type TakenInput = { readonly id: SubmissionId; readonly content: unknown };
+
+/**
+ * Takes the queued inputs `picks` selects out of a conversation's inbox, in the caller's commit (MIPI-71). The caller
+ * then settles each with `settleWithdrawn`, after any admission of its own: settling is a table write, and an admission
+ * must come before the first one.
+ */
+// pi-ledger L18: edits `pi.inbox`, because `Submission.abort()` can't join a commit.
+export async function takeQueuedInputs(
+  tx: Tx,
+  conversationId: ConversationId,
+  picks: (id: SubmissionId) => boolean | Promise<boolean>,
+): Promise<readonly TakenInput[]> {
+  const inbox = await tx.doc(InboxDoc, conversationId);
+  const taken: TakenInput[] = [];
+  for (const item of inbox.items) {
+    if (item.mode === "write" || !(await picks(item.id))) continue;
+    // A copy: the draft ends with the commit.
+    taken.push({ id: item.id, content: JSON.parse(JSON.stringify(item.content)) as unknown });
+  }
+  for (const { id } of taken) {
+    inbox.items.splice(
+      inbox.items.findIndex((item) => item.id === id),
+      1,
+    );
+  }
+  return taken;
+}
+
+/** Settles taken inputs as `Submission.abort()` does: unanswered, `aborted`. */
+export function settleWithdrawn(tx: Tx, taken: readonly TakenInput[]): void {
+  // pi-ledger L18
+  for (const { id } of taken) tx.settleSubmission(id, { status: "unanswered", reason: "aborted" });
 }
 
 export {

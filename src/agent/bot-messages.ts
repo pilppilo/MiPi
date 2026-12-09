@@ -124,6 +124,8 @@ export async function admitBotInput(
     requestId,
     content: botInput(sender, text, zone, now),
     whenBusy: "followUp",
+    // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+    onAbort: "keep",
   });
   (await tx.doc(BotHops))[submissionId] = hop;
   await expectProactive(
