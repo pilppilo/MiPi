@@ -14,13 +14,36 @@ export interface HistoryLike {
   removeEventListener(type: "popstate", listener: () => void): void;
 }
 
+/** A one-shot timer, passed in so a test can fire it. */
+export interface TimerLike {
+  set(run: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+/**
+ * How long to wait for the `popstate` of a `history.go`. One that never comes (a step past the first entry, which the
+ * browser ignores) would otherwise leave every later unwind queued for good (MIPI-130 review): this long, and the
+ * unwind counts as done.
+ */
+export const UNWIND_TIMEOUT_MS = 1000;
+
+/**
+ * The entries to push back, deepest last, when a Back that landed on Settings' entry `depth` is refused (a page above
+ * it holds changes) while `levels` pages are open. A long-press Back can skip several: each comes back, so an entry's
+ * depth stays its distance from Settings' first one, which closing Settings and picking a section count on.
+ */
+export const skippedEntries = (depth: number, levels: number): number[] =>
+  Array.from({ length: Math.max(0, levels - depth) }, (_, index) => depth + 1 + index);
+
 export class HistoryUnwinder {
   readonly #history: HistoryLike;
+  readonly #timer: TimerLike;
   /** What runs once the `popstate` arrives; undefined while nothing is being taken off. */
   #queued: (() => void)[] | undefined;
 
-  constructor(history: HistoryLike) {
+  constructor(history: HistoryLike, timer: TimerLike) {
     this.#history = history;
+    this.#timer = timer;
   }
 
   /** Read through a call, since a run in the loop below can start a new unwind. */
@@ -54,7 +77,11 @@ export class HistoryUnwinder {
       return;
     }
     this.#queued = [then];
+    let done = false;
     const landed = (): void => {
+      if (done) return;
+      done = true;
+      this.#timer.clear(timeout);
       this.#history.removeEventListener("popstate", landed);
       const queued = this.#queued ?? [];
       this.#queued = undefined;
@@ -69,6 +96,8 @@ export class HistoryUnwinder {
       }
     };
     this.#history.addEventListener("popstate", landed);
+    // The safety net: no `popstate` in time, and what waits runs anyway rather than never.
+    const timeout = this.#timer.set(landed, UNWIND_TIMEOUT_MS);
     this.#history.go(-count);
   }
 }
@@ -86,4 +115,8 @@ export const settingsHistory: HistoryUnwinder = new HistoryUnwinder(
         addEventListener: (type, listener) => window.addEventListener(type, listener),
         removeEventListener: (type, listener) => window.removeEventListener(type, listener),
       },
+  {
+    set: (run, ms) => setTimeout(run, ms),
+    clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  },
 );

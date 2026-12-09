@@ -709,7 +709,7 @@ export function VaultLoginForm({
         <SubPages
           stack={stack}
           main={main}
-          onReveal={open}
+          onReveal={show}
           pages={[
             [
               "bots",

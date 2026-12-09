@@ -87,15 +87,22 @@ export function useSubPage<Key extends string>(): {
   /** Every page open, bottom first. */
   readonly stack: readonly Key[];
   readonly open: (page: Key) => void;
-  /** Brings `page` up unless it is already shown (a check failed on it). */
+  /** Brings `page` up unless it is open already (a check failed on it). */
   readonly show: (page: Key) => void;
   readonly back: () => void;
 } {
   const nav = useSettingsNav();
   const [stack, setStack] = useState<readonly Key[]>([]);
-  const pop = (): void => setStack((current) => current.slice(0, -1));
+  // The stack as of the last change, not the last render: two checks failing in one submit each ask for their page
+  // before React renders again, and the second must see the first (MIPI-130 review).
+  const live = useRef<readonly Key[]>(stack);
+  const pop = (): void => {
+    live.current = live.current.slice(0, -1);
+    setStack(live.current);
+  };
   const open = (next: Key): void => {
-    setStack((current) => [...current, next]);
+    live.current = [...live.current, next];
+    setStack(live.current);
     nav?.push(pop, { within: true });
   };
   return {
@@ -103,7 +110,8 @@ export function useSubPage<Key extends string>(): {
     stack,
     open,
     show: (next) => {
-      if (stack.at(-1) !== next) open(next);
+      // Open already (shown, or under a page of its own): another entry would only duplicate it.
+      if (!live.current.includes(next)) open(next);
     },
     back: () => (nav === undefined ? pop() : nav.back()),
   };

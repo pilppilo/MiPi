@@ -12,7 +12,7 @@ import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from "./session/theme.t
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon, MiPiLogo, WIDE_LAYOUT } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
-import { settingsHistory } from "./settings-history.ts";
+import { settingsHistory, skippedEntries } from "./settings-history.ts";
 import {
   dirtyAfter,
   Page,
@@ -220,11 +220,14 @@ export function SettingsPanel({
         dirty.current !== undefined &&
         levels.current.slice(depth).some(({ within }) => !within)
       ) {
-        // Put the page's entry back while the owner decides.
-        pushSettingsEntry(levels.current.length);
+        // Put back every entry the Back skipped, not just the page's (MIPI-130 review).
+        for (const level of skippedEntries(depth, levels.current.length)) pushSettingsEntry(level);
         setAsking(() => () => {
           dirty.current = undefined;
-          window.history.back();
+          // Discard: go where the owner was going, and take the pages above it off once there.
+          settingsHistory.back(levels.current.length - depth, () => {
+            while (levels.current.length > depth) levels.current.pop()?.pop();
+          });
         });
         return;
       }

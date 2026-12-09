@@ -437,7 +437,7 @@ export function VaultSecretForm({
         <SubPages
           stack={stack}
           main={main}
-          onReveal={open}
+          onReveal={show}
           pages={[
             [
               "bots",

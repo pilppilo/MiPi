@@ -527,13 +527,19 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         settingsToggleRef={settingsToggleRef}
         onCloseDrawer={() => dispatchDrawer({ type: "close" })}
         onHide={hideSidebar}
+        onStartCobot={leaveSettings}
         onCobotCreated={() => {
-          if (settingsOpen) exitSettings();
+          // Asked before naming it already; asked again if a Settings page took changes meanwhile (MIPI-130 review).
+          leaveSettings(() => exitSettings());
           pickedFromDrawer();
         }}
         onPickSpace={pickSpace}
         onFollowLink={followConversationLink}
-        onToggleNewBot={() => setNewBotOpen((open) => !open)}
+        onToggleNewBot={() => {
+          // Opening New bot over a Settings page with changes asks first: creating the bot closes Settings.
+          if (newBotOpen) setNewBotOpen(false);
+          else leaveSettings(() => setNewBotOpen(true));
+        }}
         onToggleSettings={toggleSettings}
       />
 
@@ -666,7 +672,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               const created = await session.createBot(bot);
               if (created) {
                 setNewBotOpen(false);
-                if (settingsOpen) exitSettings();
+                leaveSettings(() => exitSettings());
                 pickedFromDrawer();
               }
               return created;
@@ -685,10 +691,16 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             onClose={closeActivity}
             closeButtonRef={activityCloseRef}
             onOpenConversation={(conversationId) => {
-              if (conversationId !== session.activeConversationId) {
-                window.history.pushState(null, "", conversationHref(conversationId, space));
-                session.openConversation(conversationId);
-              }
+              // Beside Settings on a wide screen: the conversation shows once Settings is settled and its history
+              // entries are off, so its link goes where Settings was opened (MIPI-130 review).
+              leaveSettings(() =>
+                exitSettings(() => {
+                  if (conversationId !== session.activeConversationId) {
+                    window.history.pushState(null, "", conversationHref(conversationId, space));
+                    session.openConversation(conversationId);
+                  }
+                }),
+              );
               if (compactActivityLayout()) {
                 setActivityOpen(false);
                 requestAnimationFrame(() => conversationHeadingRef.current?.focus());

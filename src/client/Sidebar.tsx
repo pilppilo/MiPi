@@ -36,6 +36,8 @@ interface SidebarProps {
   readonly onCloseDrawer: () => void;
   /** Hides the sidebar on a wide screen, or closes the drawer. */
   readonly onHide: () => void;
+  /** Runs `then` once an open Settings page's unsaved changes are settled: naming a side chat ends in closing it. */
+  readonly onStartCobot: (then: () => void) => void;
   readonly onCobotCreated: () => void;
   readonly onPickSpace: (space: SpaceId) => void;
   readonly onFollowLink: (event: MouseEvent<HTMLAnchorElement>, conversationId: number) => void;
@@ -68,6 +70,7 @@ export function Sidebar({
   settingsToggleRef,
   onCloseDrawer,
   onHide,
+  onStartCobot,
   onCobotCreated,
   onPickSpace,
   onFollowLink,
@@ -182,7 +185,7 @@ export function Sidebar({
             type="button"
             title={`A side chat with ${conversationLabel(botHere)}`}
             disabled={!isConnected}
-            onClick={() => setNamingUnder(botHere.id)}
+            onClick={() => onStartCobot(() => setNamingUnder(botHere.id))}
           >
             <PlusIcon />
             New side chat
