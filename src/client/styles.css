@@ -839,15 +839,16 @@ textarea {
   inset-block-start: calc(3.5rem + var(--safe-top));
   display: grid;
   gap: 0.75rem;
-  inline-size: min(32rem, 100% - 1.5rem);
-  max-block-size: min(75dvh, 36rem);
-  padding: 1rem;
+  inline-size: min(380px, 100% - 1.5rem);
+  max-block-size: min(80dvh, 40rem);
+  padding: 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border: 1px solid var(--line);
-  border-radius: 0.75rem;
-  background: var(--card);
-  box-shadow: var(--shadow-menu);
+  border-radius: 18px;
+  background: var(--bg);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 16px 40px rgb(0 0 0 / 16%);
   font-size: 0.875rem;
   animation: pop 0.14s ease-out;
 }
@@ -2282,163 +2283,131 @@ ul.diagnostics {
   gap: 0.75rem;
 }
 
-/* The Look editor (MIPI-39): a stage with the mark in its three states, then shape, letters and hue. */
+/* The Look panel (MIPI-39, redrawn on MIPI-130): the mark, one group of Shape, Letters and Colour, then Reset. */
 .look-editor {
   display: grid;
-  gap: 0.875rem;
+  gap: 14px;
 }
 
-.look-header {
+.look-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  gap: 14px;
 }
 
-.look-header .section-label {
-  padding: 0;
+.look-preview {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 56px;
+  block-size: 56px;
 }
 
-.look-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+.look-preview .bot-mark {
+  inline-size: 56px;
+  block-size: 56px;
+}
+
+.look-title {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.look-title strong {
+  overflow: hidden;
+  font-family: var(--font-names);
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.look-title span {
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .look-shuffle {
   display: grid;
+  flex: none;
   place-items: center;
-  inline-size: 2.25rem;
+  inline-size: 36px;
+  block-size: 36px;
+  min-block-size: 0;
   padding: 0;
+  border-radius: 50%;
+  background: var(--group);
 }
 
-.look-body {
-  display: grid;
-  grid-template-columns: minmax(10rem, 12rem) minmax(0, 1fr);
-  gap: 1rem;
-}
-
-@media (width < 36rem) {
-  .look-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.look-stage {
-  --bot-hue: 246;
-
-  display: grid;
-  justify-items: center;
-  align-content: center;
-  gap: 1.125rem;
-  padding: 1.25rem 0.75rem 1rem;
-  border-radius: 1.125rem;
-  background:
-    radial-gradient(circle at 50% 38%, hsl(var(--bot-hue) 90% 65% / 18%), transparent 70%),
-    var(--soft);
-}
-
-.look-states {
-  display: flex;
-  gap: 0.875rem;
-}
-
-.look-state {
-  display: grid;
-  justify-items: center;
-  gap: 0.3rem;
-  color: var(--muted);
-  font-size: 0.6875rem;
-}
-
-.look-controls {
-  display: grid;
-  align-content: start;
-  gap: 0.875rem;
+.look-group {
+  margin: 0;
 }
 
 .look-shapes {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.375rem;
+  display: flex;
+  gap: 6px;
 }
 
 .look-shapes button {
   display: grid;
-  justify-items: center;
-  align-content: center;
-  gap: 0.25rem;
-  min-block-size: 4rem;
-  padding: 0.25rem;
-  color: var(--muted);
-  font-size: 0.6875rem;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  min-block-size: 0;
+  padding: 0;
+  border-radius: 10px;
+  background: none;
 }
 
 .look-shapes button[aria-pressed="true"] {
-  background: var(--soft-strong);
-  color: var(--ink);
+  box-shadow: inset 0 0 0 2px var(--accent-fill);
 }
 
 .look-shapes .bot-mark {
-  inline-size: 1.625rem;
-  block-size: 1.625rem;
+  inline-size: 22px;
+  block-size: 22px;
   filter: none;
 }
 
 .look-shapes button[aria-pressed="false"] .bot-mark {
-  opacity: 0.55;
+  opacity: 0.6;
 }
 
-.look-text {
-  display: grid;
-  gap: 0.5rem;
-}
-
-.look-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
-
-.look-chips button {
-  min-block-size: 2rem;
-  padding: 0 0.75rem;
-  border-radius: 1rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-
-.look-chips button[aria-pressed="true"] {
-  background: var(--ink);
-  color: var(--bg);
-}
-
-.look-text input {
-  min-block-size: 2.5rem;
+.look-row .ui-field input,
+.look-row > input {
   font-family: var(--font-names);
   font-weight: 600;
 }
 
-.look-text input[aria-invalid="true"] {
-  border-color: var(--danger);
+.look-row input[aria-invalid="true"] {
+  color: var(--danger);
+}
+
+.ui-row.look-colour {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding-block: 12px;
+}
+
+.look-colour-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .look-refusal {
-  margin: 0;
+  margin: 0 14px;
   color: var(--danger);
-  font-size: 0.8125rem;
-}
-
-.look-hue {
-  display: grid;
-  gap: 0.625rem;
+  font-size: 13px;
 }
 
 .look-hue-slider {
   --bot-hue: 246;
 
   inline-size: 100%;
-  block-size: 0.875rem;
+  block-size: 12px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -2448,8 +2417,8 @@ ul.diagnostics {
 }
 
 .look-hue-slider::-webkit-slider-thumb {
-  inline-size: 1.5rem;
-  block-size: 1.5rem;
+  inline-size: 22px;
+  block-size: 22px;
   border: 3px solid #fff;
   border-radius: 50%;
   appearance: none;
@@ -2458,8 +2427,8 @@ ul.diagnostics {
 }
 
 .look-hue-slider::-moz-range-thumb {
-  inline-size: 1.125rem;
-  block-size: 1.125rem;
+  inline-size: 16px;
+  block-size: 16px;
   border: 3px solid #fff;
   border-radius: 50%;
   background: hsl(var(--bot-hue) 82% 60%);
@@ -2468,32 +2437,48 @@ ul.diagnostics {
 
 .look-swatches {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.375rem;
+  gap: 8px;
 }
 
 .look-swatches button {
-  inline-size: 1.875rem;
-  block-size: 1.875rem;
+  inline-size: 24px;
+  block-size: 24px;
   min-block-size: 0;
   padding: 0;
   border-radius: 50%;
-  background: linear-gradient(
-    135deg,
-    hsl(var(--bot-hue) 82% 60%),
-    hsl(calc(var(--bot-hue) + 22) 92% 72%)
-  );
+  background: hsl(var(--bot-hue) 70% 55%);
 }
 
 .look-swatches button[aria-pressed="true"] {
   box-shadow:
-    0 0 0 2px var(--card),
-    0 0 0 4px var(--ink);
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--accent-fill);
 }
 
-.look-note {
-  padding: 0;
+.look-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.look-foot .ui-link {
+  font-size: 13px;
+}
+
+@media (pointer: coarse), (width < 44rem) {
+  .look-shapes button,
+  .look-shuffle {
+    inline-size: var(--touch);
+    block-size: var(--touch);
+  }
+
+  .look-swatches button {
+    inline-size: 32px;
+    block-size: 32px;
+  }
 }
 
 /* Activity and Settings, together: no box of their own, so each keeps its place in the workspace grid. */
@@ -2508,13 +2493,13 @@ ul.diagnostics {
   opacity: 0.7;
 }
 
-/* ── Workbench (COD-249) ─────────────────────────────────────────────────────────────────────────────────── */
+/* ── Workbench (COD-249, redrawn on MIPI-130): captions and groups, as in Settings ─────────────────────────── */
 
 .workbench-scroll {
   min-block-size: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0.5rem calc(1.25rem + var(--safe-right)) 1rem calc(1.25rem + var(--safe-left));
+  padding: 8px calc(24px + var(--safe-right)) 32px calc(24px + var(--safe-left));
 }
 
 .workbench-scroll:focus {
@@ -2522,112 +2507,154 @@ ul.diagnostics {
 }
 
 .workbench {
-  display: grid;
-  gap: 1.25rem;
-  max-inline-size: 46rem;
+  max-inline-size: 640px;
   margin-inline: auto;
 }
 
-.workbench-group {
-  display: grid;
-  gap: 0.5rem;
-}
-
 .workbench-group .section-label {
+  margin: 26px 14px 8px;
   padding: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .workbench-empty {
   margin: 0;
-  padding: 0.875rem 1rem;
-  border-radius: 1.125rem;
-  background: var(--soft);
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--group);
   color: var(--muted);
-  font-size: 0.9375rem;
 }
 
 .workbench-cards {
   display: grid;
-  gap: 0.5rem;
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.workbench-card {
+.workbench-card--running {
   display: grid;
-  gap: 0.375rem;
-  padding: 0.75rem 0.875rem;
-  border-radius: 1.125rem;
-  background: var(--card);
-  box-shadow: var(--shadow-float);
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--group);
+}
+
+.workbench-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 30px;
 }
 
 .workbench-card-title {
   display: flex;
+  flex: 1;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 4px 10px;
+  min-inline-size: 0;
   margin: 0;
-  font-weight: 600;
+  font-weight: 500;
 }
 
-.workbench-card-note {
+.workbench-card-note,
+.workbench-card-time {
   margin: 0;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 13px;
   font-weight: 400;
 }
 
+.workbench-stop.ui-pill {
+  background: var(--bg);
+}
+
+.workbench-stop.ui-pill:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.workbench-stopping {
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
 .workbench-pulse {
-  inline-size: 0.625rem;
-  block-size: 0.625rem;
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
   border-radius: 50%;
   background: var(--accent);
-  animation: bot-dot-pulse 1.2s ease-in-out infinite;
+  animation: bot-dot-pulse 1s ease-in-out infinite;
 }
 
 .workbench-steps {
   display: grid;
-  gap: 0.25rem;
+  gap: 6px;
   margin: 0;
-  padding: 0;
+  padding: 0 0 0 18px;
   list-style: none;
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: 14px;
 }
 
 .workbench-step {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 10px;
 }
 
 .workbench-step-mark {
   flex: none;
-  inline-size: 0.875rem;
-  block-size: 0.875rem;
-  border: 2px solid currentColor;
+  inline-size: 12px;
+  block-size: 12px;
+  border: 1.5px solid currentColor;
   border-radius: 50%;
 }
 
+.workbench-step--done {
+  color: var(--ink);
+}
+
 .workbench-step--done .workbench-step-mark {
-  border-color: #1f9d55;
-  background: #1f9d55;
-  box-shadow: inset 0 0 0 2px var(--card);
+  border: 0;
+  background: center / 12px no-repeat
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2334c759' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5 9-10'/%3E%3C/svg%3E");
+}
+
+.workbench-step--running,
+.workbench-step--waiting,
+.workbench-step--sleeping {
+  color: var(--ink);
 }
 
 .workbench-step--running .workbench-step-mark,
 .workbench-step--waiting .workbench-step-mark,
 .workbench-step--sleeping .workbench-step-mark {
   border-color: var(--accent);
-  animation: bot-dot-pulse 1.2s ease-in-out infinite;
+  background: var(--accent);
+  animation: bot-dot-pulse 1s ease-in-out infinite;
+}
+
+.workbench-waiting-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workbench-waiting-list .workbench-card-title {
+  font-weight: 400;
 }
 
 .workbench-bots {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
-  gap: 0.5rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2636,14 +2663,19 @@ ul.diagnostics {
 .workbench-bot {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
-  min-block-size: 3.5rem;
-  padding: 0.625rem 0.75rem;
-  border-radius: 1.125rem;
-  background: var(--card);
-  box-shadow: var(--shadow-float);
+  gap: 10px;
+  min-block-size: 56px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--group);
   color: inherit;
   text-decoration: none;
+  transition: background 0.12s;
+}
+
+.workbench-bot:hover {
+  background: var(--hover);
+  color: inherit;
 }
 
 .workbench-bot-text {
@@ -2654,14 +2686,27 @@ ul.diagnostics {
 .workbench-bot-text strong {
   overflow: hidden;
   font-family: var(--font-names);
-  font-weight: 650;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .workbench-bot-text span {
+  overflow: hidden;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse), (width < 44rem) {
+  .workbench-scroll {
+    padding-inline: calc(16px + var(--safe-left)) calc(16px + var(--safe-right));
+  }
+
+  .workbench-stop.ui-pill {
+    block-size: var(--touch);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2726,11 +2771,10 @@ ul.diagnostics {
 
 .approval-card {
   display: grid;
-  gap: 0.375rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--warnline);
-  border-radius: 0.75rem;
-  background: var(--warn);
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--group);
   overflow-wrap: anywhere;
 }
 
@@ -2799,10 +2843,10 @@ ul.diagnostics {
   min-inline-size: 0;
   min-block-size: var(--touch);
   margin-block-start: 0.25rem;
-  padding: 0.5rem 0.625rem;
-  border: 1px solid var(--line);
-  border-radius: 0.75rem;
-  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg);
   color: var(--ink);
   /* 16px or more, so phones don't zoom into the field. */
   font-size: 1rem;
@@ -2812,83 +2856,6 @@ ul.diagnostics {
 .login-request-card .vault-check {
   min-block-size: var(--touch);
   font-size: 0.9rem;
-}
-
-.approval-card header {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0.25rem 0.75rem;
-}
-
-.approval-card h3,
-.approval-card p {
-  margin: 0;
-}
-
-.approval-card h3 {
-  font-size: 1rem;
-}
-
-.approval-tool,
-.approval-expiry,
-.approval-reason,
-.approval-arguments,
-.approval-form label {
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.approval-summary {
-  font-weight: 600;
-}
-
-.approval-arguments pre {
-  max-block-size: 8rem;
-  margin: 0.25rem 0 0;
-  overflow: auto;
-  white-space: pre-wrap;
-}
-
-.approval-form {
-  display: grid;
-  gap: 0.375rem;
-}
-
-.approval-form input {
-  min-inline-size: 0;
-  padding: 0.375rem 0.625rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  background: var(--surface);
-  color: var(--ink);
-}
-
-.approval-actions {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.approval-actions button {
-  min-block-size: var(--touch);
-  padding-inline: 0.875rem;
-  border: 1px solid var(--line);
-  border-radius: calc(var(--touch) / 2);
-  background: var(--accent-fill);
-  color: var(--accent-ink);
-}
-
-.approval-actions .approval-deny {
-  background: var(--soft);
-  color: var(--ink);
-}
-
-.approval-actions button:disabled {
-  opacity: 0.6;
-}
-
-.approval-error {
-  color: var(--danger);
 }
 
 /* Vault (COD-256) */

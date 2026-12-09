@@ -2,7 +2,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { Workbench } from "../src/client/Workbench.tsx";
+import { durationText, Workbench } from "../src/client/Workbench.tsx";
 import { tasksOfBot } from "../src/client/session/bots-list.ts";
 import type { ConversationSummary, TaskGraph } from "../src/protocol.ts";
 
@@ -312,7 +312,7 @@ describe("Workbench", () => {
     expect(waiting).toMatch(/Wakes /);
     expect(waiting).not.toContain("app.reminder");
     // Waiting work in a side chat says so too; the bot's own doesn't.
-    expect(waiting.match(/class="workbench-card"/g)).toHaveLength(2);
+    expect(waiting.match(/class="ui-row workbench-card"/g)).toHaveLength(2);
     expect(waiting.match(/for a side chat/g)).toHaveLength(1);
   });
 
@@ -330,5 +330,46 @@ describe("Workbench", () => {
     const html = render(4, { tools: [] });
     expect(html).toContain("Nothing running. MiPi is asleep.");
     expect(html).not.toContain("workbench-waiting");
+  });
+
+  it("offers Stop on the bot's own runs and its side chats', never a helper's (MIPI-130)", () => {
+    const running = (html: string) =>
+      html.match(/aria-labelledby="workbench-running">(.*?)<\/section>/)?.[1] ?? "";
+    // Without run.control there is no Stop at all.
+    expect(running(render(6))).not.toContain(">Stop<");
+    const stops: number[] = [];
+    const helperRunning = {
+      tasks: {
+        ...graph.tasks,
+        "4": task(4, "pi.generation", 8, { status: "running", phase: "generate" }),
+      },
+    } as unknown as TaskGraph;
+    const html = running(
+      render(6, { graph: helperRunning, onStop: (conversationId) => stops.push(conversationId) }),
+    );
+    expect(html.match(/workbench-card--running/g)).toHaveLength(3);
+    // Planner's own run and its side chat's: two Stops; the helper's run has none.
+    expect(html.match(/<span class="ui-pill-text">Stop<\/span>/g)).toHaveLength(2);
+  });
+
+  it("says Stopping… once a stop is asked, until the run ends", () => {
+    const stopping = {
+      tasks: {
+        "1": {
+          ...task(1, "pi.generation", 6, { status: "running", phase: "generate" }),
+          abortRequested: true,
+        },
+      },
+    } as unknown as TaskGraph;
+    const html = render(6, { graph: stopping, onStop: () => {} });
+    expect(html).toContain('role="status">Stopping…</span>');
+    expect(html).not.toContain(">Stop<");
+  });
+
+  it("says how long a task has run, briefly", () => {
+    expect(durationText(4_000)).toBe("4s");
+    expect(durationText(3 * 60_000 + 5_000)).toBe("3m");
+    expect(durationText(65 * 60_000)).toBe("1h 5m");
+    expect(durationText(-10)).toBe("0s");
   });
 });

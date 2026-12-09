@@ -1,10 +1,11 @@
 /**
- * The Look tab of a bot's panel (MIPI-39): the owner picks the shape, letters and hue of the bot's mark in the web door.
- * The preview follows every change at once. A pick saves at once, the hue when the slider is let go and the letters on
- * Enter or leaving the field, so a drag or typing never sends a command per step. Reset drops the bot's look, so it
- * goes back to the default (MiPi's logo too).
+ * The Look tab of a bot's panel (MIPI-39, redrawn on MIPI-130): the owner picks the shape, letters and hue of the bot's
+ * mark in the web door. The mark at the top follows every change at once. A pick saves at once, the hue when the
+ * slider is let go and the letters on Enter or leaving the field, so a drag or typing never sends a command per step.
+ * Reset drops the bot's look, so it goes back to the default (MiPi's logo too). There is no Save.
  */
 import { type CSSProperties, type KeyboardEvent, useContext, useId, useRef, useState } from "react";
+import { ChoiceMark } from "./settings-ui.tsx";
 import {
   BOT_MARK_SHAPES,
   type BotLook,
@@ -13,9 +14,8 @@ import {
   botMarkText,
   type ConversationSummary,
 } from "../protocol.ts";
-import { BotMark, BotMarksContext, botStatusLabel, defaultLook, MAIN_HUE } from "./marks.tsx";
+import { BotMark, BotMarksContext, defaultLook, MAIN_HUE } from "./marks.tsx";
 import { LookSync, sameLook, sameText } from "./look-sync.ts";
-import type { BotActivity } from "./session/bots-list.ts";
 
 const SHAPE_NAMES: Readonly<Record<BotMarkShape, string>> = {
   squircle: "Squircle",
@@ -24,13 +24,28 @@ const SHAPE_NAMES: Readonly<Record<BotMarkShape, string>> = {
   hexagon: "Hexagon",
 };
 
-/** Quick hues around the wheel, MiPi's indigo first. */
-const SWATCHES = [MAIN_HUE, 268, 311, 340, 4, 28, 48, 117, 168, 200] as const;
+/** Five quick hues around the wheel, MiPi's indigo first; the slider takes any other. */
+const SWATCHES = [MAIN_HUE, 340, 28, 117, 190] as const;
 
-const EMOJI = ["🦊", "🌱", "⚡", "📚"] as const;
+/** The Letters choice: the default, two letters from the name, none, or the owner's own. */
+type LettersChoice = "initial" | "initials" | "none" | "own";
 
-/** The sidebar's three states: working, waiting, asleep (no activity). */
-const STATES: ReadonlyArray<BotActivity | undefined> = ["running", "waiting", undefined];
+const lettersChoice = (text: BotMarkText, initials: string | undefined): LettersChoice => {
+  switch (text.kind) {
+    case "initial":
+      return "initial";
+    case "none":
+      return "none";
+    case "letters":
+      return text.text === initials ? "initials" : "own";
+    case "emoji":
+      return "own";
+    default: {
+      const _: never = text;
+      return _;
+    }
+  }
+};
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const firstOf = (text: string): string =>
@@ -156,65 +171,44 @@ export function LookEditor({
   };
 
   const initials = nameInitials(summary.name ?? summary.title ?? "");
-  const chips: ReadonlyArray<{ readonly label: string; readonly text: BotMarkText }> = [
-    { label: summary.kind === "main" ? "Mi logo" : "First letter", text: { kind: "initial" } },
-    ...(initials === undefined
-      ? []
-      : [{ label: initials, text: { kind: "letters", text: initials } as const }]),
-    ...EMOJI.map((emoji) => ({ label: emoji, text: { kind: "emoji", text: emoji } as const })),
-    { label: "None", text: { kind: "none" } },
-  ];
+  const name = summary.name ?? summary.title ?? "This bot";
+  const [ownOpen, setOwnOpen] = useState(false);
+  const letters = ownOpen ? "own" : lettersChoice(draft.text, initials);
+  const unchanged = sync.current.held === null && sameLook(draft, fallback);
 
   return (
     <section className="look-editor" aria-label="Look">
-      <div className="look-header">
-        <h3 className="section-label">Look</h3>
-        <div className="look-header-actions">
-          <button
-            className="look-shuffle"
-            type="button"
-            aria-label="Shuffle the shape and colour"
-            title="Shuffle"
-            onClick={shuffle}
-            disabled={disabled}
-          >
-            <ShuffleIcon />
-          </button>
-          <button
-            className="text-button"
-            type="button"
-            onClick={reset}
-            disabled={disabled || (sync.current.held === null && sameLook(draft, fallback))}
-          >
-            Reset
-          </button>
-        </div>
-      </div>
-
-      <div className="look-body">
-        <div
-          className="look-stage"
-          style={{ "--bot-hue": draft.hue } as CSSProperties}
-          aria-hidden="true"
-        >
+      <header className="look-top">
+        <span className="look-preview" style={{ "--bot-hue": draft.hue } as CSSProperties}>
           <BotMark summary={summary} activity="running" size="preview" look={draft} />
-          <div className="look-states">
-            {STATES.map((state) => (
-              <span key={state ?? "asleep"} className="look-state">
-                <BotMark summary={summary} activity={state} look={draft} />
-                <span>{botStatusLabel(state)}</span>
-              </span>
-            ))}
-          </div>
-        </div>
+        </span>
+        <span className="look-title">
+          <strong>{name}</strong>
+          <span>How {name} looks everywhere</span>
+        </span>
+        <button
+          className="look-shuffle"
+          type="button"
+          aria-label="Shuffle the shape and colour"
+          title="Shuffle"
+          onClick={shuffle}
+          disabled={disabled}
+        >
+          <ShuffleIcon />
+        </button>
+      </header>
 
-        <div className="look-controls">
-          <div className="look-shapes" role="group" aria-label="Shape">
+      <div className="ui-group look-group" role="group" aria-label="Look">
+        <div className="ui-row ui-row--plain look-row">
+          <span className="ui-row-title">Shape</span>
+          <span className="look-shapes" role="group" aria-label="Shape">
             {BOT_MARK_SHAPES.map((shape) => (
               <button
                 key={shape}
                 type="button"
                 aria-pressed={draft.shape === shape}
+                aria-label={SHAPE_NAMES[shape]}
+                title={SHAPE_NAMES[shape]}
                 onClick={() => save({ ...draft, shape })}
                 disabled={disabled}
               >
@@ -223,32 +217,46 @@ export function LookEditor({
                   activity="waiting"
                   look={{ ...draft, shape, text: { kind: "none" } }}
                 />
-                <span>{SHAPE_NAMES[shape]}</span>
               </button>
             ))}
-          </div>
+          </span>
+        </div>
 
-          <div className="look-text">
-            <div className="look-chips" role="group" aria-label="Letters">
-              {chips.map(({ label, text }) => (
-                <button
-                  key={label}
-                  type="button"
-                  aria-pressed={sameText(draft.text, text)}
-                  onClick={() => pickText(text)}
-                  disabled={disabled}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <label className="visually-hidden" htmlFor={fieldId}>
-              Your own letters or emoji
-            </label>
+        <label className="ui-row ui-row--plain ui-row--choice look-row">
+          <span className="ui-row-title">Letters</span>
+          <span className="ui-choice">
+            <select
+              className="ui-select"
+              aria-label="Letters"
+              value={letters}
+              disabled={disabled}
+              onChange={(event) => {
+                const next = event.currentTarget.value as LettersChoice;
+                setOwnOpen(next === "own");
+                if (next === "initial") pickText({ kind: "initial" });
+                else if (next === "none") pickText({ kind: "none" });
+                else if (next === "initials" && initials !== undefined)
+                  pickText({ kind: "letters", text: initials });
+              }}
+            >
+              <option value="initial">
+                {summary.kind === "main" ? "Mi logo" : "First letter"}
+              </option>
+              {initials === undefined ? null : <option value="initials">{initials}</option>}
+              <option value="none">None</option>
+              <option value="own">Two letters or an emoji…</option>
+            </select>
+            <ChoiceMark />
+          </span>
+        </label>
+        {letters !== "own" ? null : (
+          <label className="ui-row ui-row--plain ui-field look-row" htmlFor={fieldId}>
+            <span className="ui-key">Your own</span>
             <input
               id={fieldId}
               value={typed}
               placeholder="Two letters or an emoji"
+              aria-label="Your own letters or emoji"
               autoComplete="off"
               spellCheck={false}
               aria-invalid={refusal !== undefined}
@@ -261,52 +269,66 @@ export function LookEditor({
               onBlur={commitTyped}
               disabled={disabled}
             />
-            {refusal === undefined ? null : (
-              <p className="look-refusal" id={hintId} role="alert">
-                {refusal}
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
+          </label>
+        )}
 
-      <div className="look-hue">
-        <label className="visually-hidden" htmlFor={hueId}>
-          Colour
-        </label>
-        <input
-          id={hueId}
-          className="look-hue-slider"
-          type="range"
-          min={0}
-          max={359}
-          step={1}
-          value={draft.hue}
-          style={{ "--bot-hue": draft.hue } as CSSProperties}
-          onChange={(event) => setDraft({ ...draft, hue: Number(event.currentTarget.value) })}
-          onPointerUp={commitHue}
-          onPointerCancel={commitHue}
-          onKeyUp={commitHue}
-          onBlur={commitHue}
-          disabled={disabled}
-        />
-        <div className="look-swatches" role="group" aria-label="Quick colours">
-          {SWATCHES.map((hue) => (
-            <button
-              key={hue}
-              type="button"
-              aria-label={`Hue ${hue}`}
-              aria-pressed={draft.hue === hue}
-              style={{ "--bot-hue": hue } as CSSProperties}
-              onClick={() => save({ ...draft, hue })}
-              disabled={disabled}
-            />
-          ))}
+        <div className="ui-row ui-row--plain look-row look-colour">
+          <span className="look-colour-head">
+            <span className="ui-row-title">Colour</span>
+            <span className="look-swatches" role="group" aria-label="Quick colours">
+              {SWATCHES.map((hue) => (
+                <button
+                  key={hue}
+                  type="button"
+                  aria-label={`Hue ${hue}`}
+                  aria-pressed={draft.hue === hue}
+                  style={{ "--bot-hue": hue } as CSSProperties}
+                  onClick={() => save({ ...draft, hue })}
+                  disabled={disabled}
+                />
+              ))}
+            </span>
+          </span>
+          <label className="visually-hidden" htmlFor={hueId}>
+            Colour
+          </label>
+          <input
+            id={hueId}
+            className="look-hue-slider"
+            type="range"
+            min={0}
+            max={359}
+            step={1}
+            value={draft.hue}
+            style={{ "--bot-hue": draft.hue } as CSSProperties}
+            onChange={(event) => setDraft({ ...draft, hue: Number(event.currentTarget.value) })}
+            onPointerUp={commitHue}
+            onPointerCancel={commitHue}
+            onKeyUp={commitHue}
+            onBlur={commitHue}
+            disabled={disabled}
+          />
         </div>
       </div>
-      <p className="detail-note look-note">
-        How this bot looks here, on every device you open MiPi on.
-      </p>
+      {refusal === undefined ? null : (
+        <p className="look-refusal" id={hintId} role="alert">
+          {refusal}
+        </p>
+      )}
+      <footer className="look-foot">
+        <span>Each pick saves at once.</span>
+        <button
+          className="ui-link"
+          type="button"
+          onClick={() => {
+            setOwnOpen(false);
+            reset();
+          }}
+          disabled={disabled || unchanged}
+        >
+          Reset to default
+        </button>
+      </footer>
     </section>
   );
 }

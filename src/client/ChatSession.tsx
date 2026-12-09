@@ -551,6 +551,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 canDecideApproval={isConnected && !readOnly}
                 onDecideApproval={session.decideApproval}
                 onOpenBot={openInWorkbench}
+                // Stop on a running card (MIPI-130): only with `run.control`, and never on a read-only chat.
+                {...(session.capabilities.has("run.control") && isConnected && !readOnly
+                  ? { onStop: (conversationId: number) => void session.stopRun(conversationId) }
+                  : {})}
               />
             </div>
           ) : (
