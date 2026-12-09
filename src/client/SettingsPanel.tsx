@@ -635,7 +635,7 @@ export function archivedDetail(entry: ArchivedEntry): string {
     entry.detail === undefined || entry.detail === name ? undefined : entry.detail,
     entry.restoreHint ??
       (entry.kind === "earlier"
-        ? "comes back under MiPi"
+        ? "comes back as a side chat"
         : `archived ${archivedDate(entry.summary.archivedAt)}`),
   ]
     .filter((part) => part !== undefined && part !== "")

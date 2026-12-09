@@ -2074,6 +2074,83 @@ describe("chat application", () => {
     againSocket.close(1000, "test complete");
   });
 
+  it("forks a purpose bot into a plain chat without its Vault or bot tools (MIPI-136 review)", async () => {
+    const sessionId = "fork-a-purpose-bot";
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([fauxAssistantMessage([fauxText("Seeded")])]);
+    models.setProvider(faux.provider);
+    const { garden, entry } = await seedSession(
+      sessionId,
+      createHarnessOptions({ models, model: { provider: "faux", modelId: "faux-1" } }),
+      async (harness) => {
+        const garden = await seedGarden(harness);
+        const conversation = (await harness.conversation(garden, BACKGROUND_CONTEXT))!;
+        await conversation.configure(
+          { model: { provider: "faux", modelId: "faux-1" } },
+          BACKGROUND_CONTEXT,
+        );
+        const settled = await (
+          await conversation.submit(
+            { type: "input", content: "Fork this", requestId: "seed" },
+            BACKGROUND_CONTEXT,
+          )
+        ).wait(BACKGROUND_CONTEXT);
+        if (settled.type !== "input" || settled.entry === undefined) {
+          throw new Error("Seed submission did not create an input entry");
+        }
+        return { garden, entry: settled.entry };
+      },
+    );
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "fork-bot-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    socket.send(
+      JSON.stringify({
+        type: "conversation.fork",
+        requestId: "fork-garden",
+        conversationId: garden,
+        entryId: entry,
+      }),
+    );
+    const result = await messages.nextMatching<{
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      conversationId?: number;
+    }>((message) => message.type === "command.result" && message.requestId === "fork-garden");
+    expect(result.ok).toBe(true);
+    socket.close(1000, "test complete");
+
+    const toolsOf = (harness: Harness, id: number): Promise<readonly string[]> =>
+      harness
+        .conversation(id as ConversationId, BACKGROUND_CONTEXT)
+        .then(async (conversation) =>
+          (await conversation!.agent(BACKGROUND_CONTEXT)).tools.map(({ name }) => name),
+        );
+    const { bot, fork } = await seedSession(sessionId, createHarnessOptions(), async (harness) => ({
+      bot: await toolsOf(harness, garden),
+      fork: await toolsOf(harness, result.conversationId!),
+    }));
+    // The bot had them; its fork copied them and must not keep them.
+    expect(bot).toContain("create_cobot");
+    for (const tool of [
+      "create_cobot",
+      "message_cobot",
+      "list_cobots",
+      "archive_cobot",
+      "vault_list",
+      "secret_get",
+      "secret_request",
+      "vault_request_secret",
+      "vault_request_login",
+    ]) {
+      expect(fork).not.toContain(tool);
+    }
+  });
+
   it("always returns the owner's one session", async () => {
     const response = await exports.default.fetch(
       withSpikeToken("https://example.com/api/sessions", {

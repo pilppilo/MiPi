@@ -2744,12 +2744,16 @@ export class MipiAgent extends DurableObject<Env> {
             ownership: { kind: "ownerless" },
           });
           // A fork is a chat of its own, never a second copy of its bot (the meta forks with it), nor on MiPi's
-          // `main`, whose tools are MiPi's alone.
+          // `main`, whose tools are MiPi's alone. Its tools are set again either way: the fork copied the parent's,
+          // and a purpose bot's or a cobot's Vault and bot tools aren't a plain chat's (MIPI-136 review).
           const forkMeta = await tx.doc(ConversationMeta, fork.id);
           clearBotFields(forkMeta);
-          if (forkMeta.profile === MAIN_PROFILE) {
-            await setProfile(tx, fork.id, DEFAULT_PROFILE, this.#composition!.profiles);
-          }
+          await setProfile(
+            tx,
+            fork.id,
+            forkMeta.profile === MAIN_PROFILE ? DEFAULT_PROFILE : profileOf(forkMeta),
+            this.#composition!.profiles,
+          );
           doc.receipt = {
             command: command.type,
             conversationId: fork.id,
