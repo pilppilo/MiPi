@@ -39,7 +39,7 @@ import {
   warnsShortPassword,
 } from "./vault-forms.ts";
 import { accessFromForm, VaultAccessFields } from "./VaultAccessFields.tsx";
-import { storeSetupApi } from "./vault-api.ts";
+import { VaultChoicePicker } from "./VaultChoicePicker.tsx";
 
 /** Whether a saved Login has settings beyond the defaults, so its Advanced section opens. */
 export function loginHasAdvanced(item: BotSecretInfo): boolean {
@@ -129,36 +129,12 @@ export function VaultLoginForm({
       login.username === undefined);
   const entry = valueEntry(providerInfo);
   const picker = entry === "pick" ? providerInfo : undefined;
-  const [choices, setChoices] = useState<
-    | { readonly kind: "loading" }
-    | { readonly kind: "ready"; readonly choices: readonly VaultChoice[] }
-    | { readonly kind: "failed"; readonly reason: string }
-  >({ kind: "loading" });
-  useEffect(() => {
-    if (!replacing || picker === undefined) return;
-    const controller = new AbortController();
-    setChoices({ kind: "loading" });
-    storeSetupApi.choices(picker.id, controller.signal).then(
-      ({ choices: listed }) => setChoices({ kind: "ready", choices: listed }),
-      (failure: unknown) => {
-        if (controller.signal.aborted) return;
-        setChoices({
-          kind: "failed",
-          reason: failure instanceof Error ? failure.message : "Couldn't list the logins.",
-        });
-      },
-    );
-    return () => controller.abort();
-  }, [replacing, picker?.id]);
   /**
    * Picking a provider's login fills the site and the name when they are still empty. The name is the item's label
    * only: bots see a login's name, and the detail is the item's username, often an email address (MIPI-116 review).
    * Two accounts on one site then share a label, and saving asks for a name that tells them apart.
    */
-  const picked = (reference: string): void => {
-    if (choices.kind !== "ready") return;
-    const choice = choices.choices.find((entry) => entry.reference === reference);
-    if (choice === undefined) return;
+  const picked = (choice: VaultChoice): void => {
     if (site.trim() === "" && choice.site !== undefined) setSite(choice.site);
     if (name.trim() === "") setName(choice.label.slice(0, 80));
   };
@@ -382,39 +358,12 @@ export function VaultLoginForm({
           </label>
         )}
         {!replacing ? null : picker !== undefined ? (
-          <label>
-            Login in {picker.label}
-            {choices.kind === "loading" ? <span className="vault-muted"> Loading…</span> : null}
-            {choices.kind === "failed" ? (
-              <span className="vault-error" role="alert">
-                {" "}
-                {choices.reason}
-              </span>
-            ) : null}
-            <select
-              key={provider}
-              name="value"
-              defaultValue=""
-              required
-              disabled={choices.kind !== "ready"}
-              onChange={(event) => picked(event.currentTarget.value)}
-            >
-              <option value="" disabled>
-                {choices.kind === "ready" && choices.choices.length === 0
-                  ? "No logins found"
-                  : "Choose a login"}
-              </option>
-              {choices.kind === "ready"
-                ? choices.choices.map((choice) => (
-                    <option key={choice.reference} value={choice.reference}>
-                      {choice.detail === undefined
-                        ? choice.label
-                        : `${choice.label} · ${choice.detail}`}
-                    </option>
-                  ))
-                : null}
-            </select>
-          </label>
+          <VaultChoicePicker
+            key={picker.id}
+            provider={picker}
+            kind={picker.logins ? "login" : "secret"}
+            picked={picked}
+          />
         ) : entry === "connect-first" && providerInfo !== undefined ? (
           <p className="vault-warning" role="status">
             Connect {providerInfo.label} below first, then pick the login here.

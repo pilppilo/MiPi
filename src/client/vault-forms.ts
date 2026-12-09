@@ -51,7 +51,7 @@ export function accessChoices(hostless: boolean): readonly BotAccess[] {
 /**
  * The providers a form offers: MiPi's own always, another only once turned on in Settings → Vault (MIPI-114, MIPI-116).
  * A Login can take its password from any provider, and a login provider gives the username too (MIPI-112); a Secret
- * takes one value, so never from a login provider.
+ * takes one value, so only from a provider that supplies secrets (MIPI-125).
  */
 export function offeredProviders(
   providers: readonly VaultProviderInfo[],

@@ -472,7 +472,7 @@ describe("the owner Vault API", () => {
       {
         id: "bitwarden",
         label: "Bitwarden",
-        secrets: false,
+        secrets: true,
         logins: true,
         enabled: false,
         setup: expect.objectContaining({ connected: false, choices: true }),
@@ -812,7 +812,12 @@ describe("the owner Vault API", () => {
       error: "Turn Bitwarden on in Settings → Vault first",
     });
     const enabled = "/api/vault/stores/bitwarden/enabled";
-    const choices = "/api/vault/stores/bitwarden/choices";
+    const choices = "/api/vault/stores/bitwarden/choices?kind=secret";
+    for (const query of ["", "?kind=", "?kind=card"]) {
+      const refused = await request(`/api/vault/stores/bitwarden/choices${query}`);
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toEqual({ error: "kind must be login or secret" });
+    }
     expect((await request(choices)).status).toBe(400);
     expect((await request(choices, { method: "POST", body: "{}" })).status).toBe(405);
     expect((await request(enabled, { method: "POST", body: "{}" })).status).toBe(405);

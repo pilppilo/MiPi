@@ -27,7 +27,9 @@ import {
   NEW_ITEM_ACCESS,
   offeredProviders,
   siteHost,
+  valueEntry,
 } from "./vault-forms.ts";
+import { VaultChoicePicker } from "./VaultChoicePicker.tsx";
 import { accessFromForm, VaultAccessFields } from "./VaultAccessFields.tsx";
 
 /** The header a new Secret goes in. */
@@ -97,6 +99,7 @@ export function VaultSecretForm({
   const offered = offeredProviders(providers, "secret");
   const providerInfo = providers.find(({ id }) => id === provider);
   const builtIn = provider === "mipi";
+  const entry = valueEntry(providerInfo);
   const minValue = minValueLength(builtIn, false);
   const allowedHosts = lines(hosts).map(siteHost);
   const hostless = allowedHosts.length === 0;
@@ -135,7 +138,13 @@ export function VaultSecretForm({
       return;
     }
     if (replacing && value.length < minValue) {
-      setError(builtIn ? `Enter at least ${minValue} characters.` : "Enter the reference.");
+      setError(
+        builtIn
+          ? `Enter at least ${minValue} characters.`
+          : entry === "typed"
+            ? "Enter the reference."
+            : "Choose the secret.",
+      );
       return;
     }
     const header = inject.header.trim();
@@ -254,7 +263,20 @@ export function VaultSecretForm({
             Replace value
           </label>
         )}
-        {replacing ? (
+        {!replacing ? null : entry === "pick" && providerInfo !== undefined ? (
+          <VaultChoicePicker
+            key={provider}
+            provider={providerInfo}
+            kind="secret"
+            picked={(choice) => {
+              if (name.trim() === "") setName(choice.label.slice(0, 80));
+            }}
+          />
+        ) : entry === "connect-first" && providerInfo !== undefined ? (
+          <p className="vault-warning" role="status">
+            Connect {providerInfo.label} below first, then pick the secret here.
+          </p>
+        ) : (
           <label>
             {builtIn ? "Value" : `Reference in ${providerInfo?.label ?? provider}`}
             <input
@@ -268,7 +290,7 @@ export function VaultSecretForm({
               required
             />
           </label>
-        ) : null}
+        )}
         <details
           className="vault-advanced"
           open={advancedOpen}

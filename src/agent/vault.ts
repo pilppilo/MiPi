@@ -43,6 +43,7 @@ import {
   type VaultItem,
   type PassphraseKdf,
   type VaultChoice,
+  type VaultChoiceKind,
   type VaultLoginResult,
   type VaultProviderInfo,
   type VaultResult,
@@ -2242,17 +2243,19 @@ export class Vault implements AgentVault, EphemeralRows {
   }
 
   /**
-   * The entries a connected provider offers to pick from (MIPI-114): names and usernames, never a password. Network
-   * only, no storage writes, so the Durable Object runs it outside its exclusive section.
+   * The logins or secrets a connected provider offers to pick from (MIPI-114, MIPI-125): names and usernames, never a
+   * password or a value. Network only, no storage writes, so the Durable Object runs it outside its exclusive section.
    */
   async providerChoices(
     id: string,
+    kind: VaultChoiceKind,
   ): Promise<VaultResult<{ readonly choices: readonly VaultChoice[] }>> {
     if (this.#lock.state !== "open")
       return { ok: false, kind: "locked", reason: this.#lockReason() };
     const provider = this.#provider(id);
     const list = provider?.setup?.choices;
-    if (provider === undefined || list === undefined) {
+    const resolver = kind === "login" ? provider?.resolveLogin : provider?.resolve;
+    if (provider === undefined || list === undefined || resolver === undefined) {
       return { ok: false, kind: "missing", reason: "This provider has nothing to pick from" };
     }
     if (!this.#enabledStores().has(provider.provider)) {
@@ -2267,7 +2270,7 @@ export class Vault implements AgentVault, EphemeralRows {
       return { ok: false, kind: "invalid", reason: `Connect ${provider.label} in Vault first` };
     }
     try {
-      const choices = await this.#withDeadline((fetcher) => list(fetcher, credential));
+      const choices = await this.#withDeadline((fetcher) => list(kind, fetcher, credential));
       return { ok: true, data: { choices: choices.slice(0, MAX_CHOICES) } };
     } catch (error) {
       const said = error instanceof VaultProviderError ? error.message.trim() : "";

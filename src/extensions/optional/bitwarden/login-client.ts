@@ -1,6 +1,6 @@
 /**
  * Bitwarden Password Manager over HTTP (MIPI-112): log in with a dedicated account's personal API key, then read one
- * login item's username and password.
+ * login item's username and password, or one Secure Note's text as a secret (MIPI-125).
  *
  * - The login (`POST {identity}/connect/token`, `client_credentials` with scope `api`) answers a bearer token and the
  *   account's private key, wrapped with the user key the lane secret holds. The bearer and the keys are kept in memory
@@ -10,13 +10,13 @@
  *   the organization an item belongs to is unwrapped, so another organization's key in a format MiPi can't read
  *   doesn't break this one. A 401 on the profile, like one on the item, drops the login and logs in once more.
  * - Each item is read fresh (`GET {api}/ciphers/<uuid>`) on every call, never `/sync` (a whole vault can pass
- *   `MAX_BODY` and the Worker's CPU). Usernames and passwords are never cached.
+ *   `MAX_BODY` and the Worker's CPU). Usernames, passwords and notes are never cached.
  * - Requests never follow a redirect and read at most `MAX_BODY` bytes (the helpers in `client.ts`).
  *
  * Isolation is the account's, not this code's: a personal API key reads its whole account, so the lane uses a
  * dedicated account that sees only the collection meant for MiPi (`docs/vault.md`).
  *
- * Errors are `VaultProviderError`s in MiPi's own words, never with a token, a body, a username or a password.
+ * Errors are `VaultProviderError`s in MiPi's own words, never with a token, a body, a username, a password or a note.
  */
 import type { FetchLike } from "../../../agent/providers.ts";
 import {
@@ -24,7 +24,7 @@ import {
   type ProviderLogin,
   VaultProviderError,
 } from "../../../agent/vault-connector.ts";
-import type { VaultChoice } from "../../../lib/vault.ts";
+import type { VaultChoice, VaultChoiceKind } from "../../../lib/vault.ts";
 import { EXPIRY_MARGIN_MS, isRecord, readJson, send, under } from "./client.ts";
 import {
   decryptText,
@@ -43,6 +43,8 @@ const DEVICE_TYPE = "21";
 const DEVICE_NAME = "MiPi";
 /** Bitwarden's cipher type for a login item. */
 const LOGIN_TYPE = 1;
+/** Bitwarden's cipher type for a Secure Note: its text is the item's `Notes`. */
+const NOTE_TYPE = 2;
 /** Bitwarden's "master password re-prompt" setting on an item. */
 const REPROMPT_PASSWORD = 1;
 /** Bitwarden's URI match types: what a website on a login item matches. */
@@ -73,6 +75,8 @@ type OrgKeysRead =
   | Unauthorized;
 
 type ItemRead = { readonly kind: "item"; readonly body: Record<string, unknown> } | Unauthorized;
+
+type Opened<T> = { readonly kind: "opened"; readonly value: T } | Unauthorized;
 
 /** A stable UUID-shaped device id for a client id: the same account always logs in as the same device. */
 export async function deviceIdentifier(clientId: string): Promise<string> {
@@ -137,7 +141,21 @@ export class BitwardenLoginClient {
   }
 
   /** The username and password of the login item `reference` (its UUID), read now. */
-  async resolveLogin(reference: string, fetcher: FetchLike): Promise<ProviderLogin> {
+  resolveLogin(reference: string, fetcher: FetchLike): Promise<ProviderLogin> {
+    return this.#resolve(reference, fetcher, "login", openLogin);
+  }
+
+  /** The one-line text of the Secure Note `reference` (its UUID), read now (MIPI-125). */
+  resolveSecret(reference: string, fetcher: FetchLike): Promise<string> {
+    return this.#resolve(reference, fetcher, "secret", openNote);
+  }
+
+  async #resolve<T>(
+    reference: string,
+    fetcher: FetchLike,
+    kind: VaultChoiceKind,
+    open: (body: Record<string, unknown>, keys: EncKeys) => Promise<T>,
+  ): Promise<T> {
     const id = reference.trim().toLowerCase();
     // Checked before it goes into the path.
     if (!isUuid(id)) throw new VaultProviderError("the reference isn't a Bitwarden item UUID");
@@ -145,8 +163,10 @@ export class BitwardenLoginClient {
       const session = await this.#sessionFor(fetcher);
       const read = await this.#readItem(id, session, fetcher);
       const opened =
-        read.kind === "unauthorized" ? read : await this.#openItem(id, read.body, session, fetcher);
-      if (opened.kind === "login") return opened.login;
+        read.kind === "unauthorized"
+          ? read
+          : await this.#openItem(id, kind, read.body, session, fetcher, open);
+      if (opened.kind === "opened") return opened.value;
       // The bearer was revoked or expired early (on the item or the profile): log in once more.
       this.#drop(session);
     }
@@ -246,9 +266,7 @@ export class BitwardenLoginClient {
           return UNAUTHORIZED;
         case 403:
         case 404:
-          throw new VaultProviderError(
-            "Bitwarden has no such login item, or this account can't read it",
-          );
+          throw new VaultProviderError("Bitwarden has no such item, or this account can't read it");
         default:
           throw new VaultProviderError(`Bitwarden's item read failed (${response.status})`);
       }
@@ -345,14 +363,15 @@ export class BitwardenLoginClient {
   }
 
   /**
-   * The login items the account can read, by name and username, for the owner to pick one (MIPI-114). One request
-   * (`GET {api}/ciphers`, capped like every answer), so the account should see only MiPi's collection. Passwords are
-   * never decrypted here. An item MiPi can't open (another organization's key format) is left out, not fatal.
+   * The login items the account can read, by name and username, for the owner to pick one (MIPI-114), or its Secure
+   * Notes by name (MIPI-125). One request (`GET {api}/ciphers`, capped like every answer), so the account should see
+   * only MiPi's collection. Passwords and notes are never decrypted here. An item MiPi can't open (another
+   * organization's key format) is left out, not fatal.
    */
-  async listLogins(fetcher: FetchLike): Promise<VaultChoice[]> {
+  async list(kind: VaultChoiceKind, fetcher: FetchLike): Promise<VaultChoice[]> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const session = await this.#sessionFor(fetcher);
-      const listed = await this.#listOnce(session, fetcher);
+      const listed = await this.#listOnce(kind, session, fetcher);
       if (listed.kind === "choices") {
         return listed.choices.toSorted((a, b) => a.label.localeCompare(b.label));
       }
@@ -363,6 +382,7 @@ export class BitwardenLoginClient {
   }
 
   async #listOnce(
+    kind: VaultChoiceKind,
     session: Session,
     fetcher: FetchLike,
   ): Promise<{ readonly kind: "choices"; readonly choices: VaultChoice[] } | Unauthorized> {
@@ -382,9 +402,11 @@ export class BitwardenLoginClient {
     if (!Array.isArray(data)) throw new VaultProviderError("Bitwarden's item list has no items");
     const choices: VaultChoice[] = [];
     for (const item of data) {
-      if (!isRecord(item) || field(item, "Type") !== LOGIN_TYPE) continue;
+      if (!isRecord(item) || field(item, "Type") !== itemType(kind)) continue;
       const deleted = field(item, "DeletedDate");
       if (deleted !== null && deleted !== undefined) continue;
+      // A note MiPi would refuse at every use (re-prompt, or no readable text) isn't offered.
+      if (kind === "secret" && (asksAgain(item) || !hasText(field(item, "Notes")))) continue;
       const id = field(item, "Id");
       if (typeof id !== "string" || !isUuid(id.toLowerCase())) continue;
       const choice = await this.#choiceOf(id.toLowerCase(), item, session, fetcher);
@@ -434,50 +456,105 @@ export class BitwardenLoginClient {
     }
   }
 
-  async #openItem(
+  /** An item's fields through `open`, once it is the one asked for, of the right type and usable without a prompt. */
+  async #openItem<T>(
     id: string,
+    kind: VaultChoiceKind,
     body: Record<string, unknown>,
     session: Session,
     fetcher: FetchLike,
-  ): Promise<{ readonly kind: "login"; readonly login: ProviderLogin } | Unauthorized> {
+    open: (body: Record<string, unknown>, keys: EncKeys) => Promise<T>,
+  ): Promise<Opened<T>> {
     const itemId = field(body, "Id");
     if (typeof itemId !== "string" || itemId.toLowerCase() !== id) {
       throw new VaultProviderError("Bitwarden answered for another item");
     }
-    if (field(body, "Type") !== LOGIN_TYPE) {
-      throw new VaultProviderError("the Bitwarden item isn't a login");
+    if (field(body, "Type") !== itemType(kind)) {
+      throw new VaultProviderError(
+        `the Bitwarden item isn't a ${kind === "login" ? "login" : "Secure Note"}`,
+      );
     }
     const deleted = field(body, "DeletedDate");
     if (deleted !== null && deleted !== undefined) {
       throw new VaultProviderError("the Bitwarden item is in the trash");
     }
     // The owner asked Bitwarden to confirm the master password before this item is used: MiPi can't, so it refuses.
-    if (field(body, "Reprompt") === REPROMPT_PASSWORD) {
+    if (asksAgain(body)) {
       throw new VaultProviderError(
         "the Bitwarden item asks for the master password again (master password re-prompt): turn that off for items MiPi uses",
       );
     }
     const opened = await this.#itemKeys(body, session, fetcher);
     if (opened.kind === "unauthorized") return opened;
-    const { keys } = opened;
-    const login = field(body, "Login");
-    if (!isRecord(login)) throw new VaultProviderError("the Bitwarden item has no login fields");
-    const username = field(login, "Username");
-    const password = field(login, "Password");
-    if (typeof username !== "string" || username === "") {
-      throw new VaultProviderError("the Bitwarden item has no username");
+    return { kind: "opened", value: await open(body, opened.keys) };
+  }
+}
+
+/** The Bitwarden item type each kind of choice is kept in. */
+function itemType(kind: VaultChoiceKind): number {
+  switch (kind) {
+    case "login":
+      return LOGIN_TYPE;
+    case "secret":
+      return NOTE_TYPE;
+    default: {
+      const _: never = kind;
+      return _;
     }
-    if (typeof password !== "string" || password === "") {
-      throw new VaultProviderError("the Bitwarden item has no password");
-    }
-    return {
-      kind: "login",
-      login: {
-        username: await decryptText(username, keys),
-        password: await decryptText(password, keys),
-        sites: await loginSites(field(login, "Uris"), keys),
-      },
-    };
+  }
+}
+
+const asksAgain = (item: Record<string, unknown>): boolean =>
+  field(item, "Reprompt") === REPROMPT_PASSWORD;
+
+const hasText = (value: unknown): value is string => typeof value === "string" && value !== "";
+
+async function openLogin(body: Record<string, unknown>, keys: EncKeys): Promise<ProviderLogin> {
+  const login = field(body, "Login");
+  if (!isRecord(login)) throw new VaultProviderError("the Bitwarden item has no login fields");
+  const username = field(login, "Username");
+  const password = field(login, "Password");
+  if (!hasText(username)) throw new VaultProviderError("the Bitwarden item has no username");
+  if (!hasText(password)) throw new VaultProviderError("the Bitwarden item has no password");
+  return {
+    username: await decryptText(username, keys),
+    password: await decryptText(password, keys),
+    sites: await loginSites(field(login, "Uris"), keys),
+  };
+}
+
+/**
+ * A Secure Note's text as a header secret's value. Whitespace and line breaks around it are dropped (an editor often
+ * adds them); one inside is refused, never cut to a line, so MiPi can't send half a note as a key.
+ */
+async function openNote(body: Record<string, unknown>, keys: EncKeys): Promise<string> {
+  const notes = field(body, "Notes");
+  if (!hasText(notes)) {
+    throw new VaultProviderError(
+      blobEncrypted(body)
+        ? "the Secure Note is in a newer Bitwarden format MiPi can't read: keep it in the shared collection"
+        : "the Secure Note is empty",
+    );
+  }
+  const value = (await decryptText(notes, keys)).trim();
+  if (value === "") throw new VaultProviderError("the Secure Note is empty");
+  if (/[\r\n]/.test(value)) {
+    throw new VaultProviderError(
+      "the Secure Note has more than one line: keep only the key or token in it, on one line",
+    );
+  }
+  return value;
+}
+
+/** Whether Bitwarden keeps the item as one encrypted blob (`format_version` in `Data`), so it has no `Notes` field. */
+function blobEncrypted(body: Record<string, unknown>): boolean {
+  const data = field(body, "Data");
+  if (typeof data !== "string") return false;
+  try {
+    const parsed: unknown = JSON.parse(data);
+    return isRecord(parsed) && parsed.format_version !== undefined;
+  } catch {
+    return false;
   }
 }
 

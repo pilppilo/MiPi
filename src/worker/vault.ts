@@ -262,7 +262,9 @@ export async function handleVault(
       const id = storeChoices[1]!;
       if (!PROVIDER_ID.test(id)) return error("Invalid provider ID", 400);
       if (method !== "GET") return methodNotAllowed("GET");
-      return result(await agent().vaultProviderChoices(id));
+      const kind = url.searchParams.get("kind");
+      if (kind !== "login" && kind !== "secret") return error("kind must be login or secret", 400);
+      return result(await agent().vaultProviderChoices(id, kind));
     }
     if (url.pathname === DISCOVER_PATH) {
       if (method !== "POST") return methodNotAllowed("POST");

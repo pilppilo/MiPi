@@ -98,6 +98,7 @@ import type {
   BotSecretPatch,
   PassphraseKdf,
   VaultChoice,
+  VaultChoiceKind,
   NewBotSecret,
   SecretAuditQuery,
   VaultApprovalSubmission,
@@ -1021,10 +1022,11 @@ export class MipiAgent extends DurableObject<Env> {
   /** The entries a connected vault provider offers to pick from (MIPI-114), read outside the exclusive section. */
   async vaultProviderChoices(
     id: string,
+    kind: VaultChoiceKind,
   ): Promise<VaultResult<{ readonly choices: readonly VaultChoice[] }>> {
     const vault = await this.#vaultForCallOut();
     if (!vault.ok) return vault;
-    return vault.data.providerChoices(id);
+    return vault.data.providerChoices(id, kind);
   }
 
   /** Forgets a connected vault provider's credential. */

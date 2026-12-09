@@ -140,7 +140,25 @@ a list of public suffixes MiPi doesn't carry, and guessing without that list cou
 as `co.uk`. Add the site's own address, or the bare domain, to the item's **Website** entries. Entries set to
 **Regular expression** or **Never** don't count. Otherwise the sign-in refuses and says which address to add, so a
 wrong item never sends one site's password to another. An item with **Master password re-prompt** on refuses too,
-since MiPi can't answer that prompt. **Bitwarden** is available in **Add login**.
+since MiPi can't answer that prompt.
+
+## Keep a secret in Bitwarden Password Manager
+
+The same **Bitwarden** source and connection also supply API keys and tokens (MIPI-125). In Bitwarden, make a **Secure
+note** in the collection MiPi can see, and put only the key or token in its notes, on one line. In MiPi's **Add
+secret**, set **Comes from** to **Bitwarden** and choose the note by name. The list never opens a note's text.
+
+MiPi reads the note each time it uses the secret, then forgets it, so a key changed in Bitwarden is used next time.
+Sites, approvals, hiding the value in responses and the audit work as for a secret typed in MiPi. A note has no website
+of its own, so list the **Sites** it may go to under **Advanced**, or MiPi asks before its first use on each.
+
+- Spaces and line breaks around the key are ignored. A line break inside is refused: MiPi never guesses which line is
+  the key.
+- Notes with no text or with **Master password re-prompt** on aren't listed. If a note changes to that later, or goes to
+  the trash, its secret refuses with the reason.
+- Keep notes in the shared collection. Bitwarden can store an account's own items in a newer format MiPi can't read.
+- Keep long notes out of that collection. MiPi reads at most 256 KB when it lists items, and Bitwarden sends every
+  note's text with the list, so about a dozen very long notes stop both lists from loading.
 
 ## How the assistant uses them
 

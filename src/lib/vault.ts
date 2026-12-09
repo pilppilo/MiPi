@@ -318,9 +318,12 @@ export interface VaultProviderSetupInfo {
   readonly fields: readonly VaultSetupField[];
   readonly help?: readonly string[];
   readonly connected: boolean;
-  /** Whether the Add secret form can list the provider's entries to pick from, so no reference is typed. */
+  /** Whether the forms can list the provider's entries to pick from, so no reference is typed. */
   readonly choices: boolean;
 }
+
+/** What a form picks from a connected provider (MIPI-125): whole logins, or single values. */
+export type VaultChoiceKind = "login" | "secret";
 
 /** One entry a connected provider offers to pick from (MIPI-114): its reference, and how the owner knows it. */
 export interface VaultChoice {
