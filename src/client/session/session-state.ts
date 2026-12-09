@@ -4,6 +4,7 @@ import {
   parseScheduledInstruction,
   parseStamp,
   queuedInputs,
+  QUEUE_RESUMED_KIND,
   ResetEntry,
   ToolResultEntry,
   type AgentState,
@@ -406,6 +407,9 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
     ...(first === undefined ? {} : { timestamp: first.timestamp }),
     canFork: false,
   };
+  if (entry.kind === QUEUE_RESUMED_KIND) {
+    return { ...base, role: "system", text: "Queued messages resumed after a stop" };
+  }
   if (CompactionEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);
     return { ...base, role: "compaction", text: compactionSummary(text) };

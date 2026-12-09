@@ -375,6 +375,12 @@ describe("session state", () => {
     expect(state.snapshots[1]?.failure).toBeUndefined();
   });
 
+  it("counts the mark a Stop leaves as a system entry, hidden from the chat (MIPI-71)", () => {
+    const mark = { id: 9, conversationId: 1, kind: "app.queue-resumed", edits: [] };
+    const state = show(initialSessionState, viewOf([mark as never]));
+    expect(state.snapshots[1]?.entries[0]).toMatchObject({ role: "system" });
+  });
+
   it("lists queued inputs from the inbox document, without passive writes", () => {
     const state = show(
       initialSessionState,

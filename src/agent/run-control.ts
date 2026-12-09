@@ -28,7 +28,7 @@ import { isPaused } from "./gates.ts";
 import type { Origins } from "./origin.ts";
 import { PAUSED_REPLY } from "./spend.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
-import { parseStamp, userInputText } from "../protocol.ts";
+import { parseStamp, QUEUE_RESUMED_KIND, userInputText } from "../protocol.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -53,9 +53,6 @@ export const RunControlDoc = defineDoc<{ stops: StopRecord[] }>({
   initial: () => ({ stops: [] }),
   checkpointWhen: () => true,
 });
-
-/** Marks where a Stop let the queue go on. No model content, so the prompt never changes. */
-export const QUEUE_RESUMED_KIND = "app.queue-resumed";
 
 const textOf = ({ content }: TakenInput): string => parseStamp(userInputText(content)).text;
 

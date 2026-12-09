@@ -206,6 +206,12 @@ export function userInputText(content: unknown): string {
     .join("\n");
 }
 
+/**
+ * The entry that marks where a Stop let the queue go on (MIPI-71). No model content, so the prompt never changes; a view
+ * shows it only with the system entries.
+ */
+export const QUEUE_RESUMED_KIND = "app.queue-resumed";
+
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
 export interface QueuedInput {
   readonly submissionId: number;
