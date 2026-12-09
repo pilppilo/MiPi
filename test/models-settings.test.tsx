@@ -441,6 +441,23 @@ describe("the forms' checks", () => {
   });
 });
 
+it("gives an untuned custom model fallback limits and clamps blank output to a small context", () => {
+  const form = { ...EMPTY_MODEL_FORM, provider: "gateway", id: "brand-new" };
+  expect(customModelSetting(form)).toMatchObject({
+    ok: true,
+    value: { contextWindow: 128_000, maxTokens: 16_000, reasoning: false, input: ["text"] },
+  });
+  expect(customModelSetting({ ...form, contextWindow: "8,192" })).toMatchObject({
+    ok: true,
+    value: { contextWindow: 8192, maxTokens: 8192 },
+  });
+  expect(customModelSetting({ ...form, maxTokens: "abc" })).toMatchObject({ ok: false });
+  expect(customModelSetting({ ...form, contextWindow: "_" })).toMatchObject({ ok: false });
+  expect(customModelSetting({ ...form, contextWindow: "8192", maxTokens: "16000" })).toMatchObject({
+    ok: false,
+  });
+});
+
 describe("provider discovery routing", () => {
   const builtin = { kind: "builtin", id: "opencode-go", enabled: true } satisfies ProviderSetting;
   const custom = { ...gateway, headers: { "X-Account": "test" } } satisfies ProviderSetting;

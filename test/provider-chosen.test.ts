@@ -496,6 +496,50 @@ describe("checking a saved provider's endpoint (PR #80 review)", () => {
 });
 
 describe("live model discovery", () => {
+  it("borrows facts by exact ID or after removing one vendor prefix, without borrowing API or prices", () => {
+    const model = catalogModels("anthropic")[0]!;
+    const prefixed = "reseller/" + model.id;
+    const nested = "another/" + prefixed;
+    const found = parseDiscoveredModels(
+      {
+        data: [
+          { id: model.id },
+          { id: prefixed },
+          { id: nested },
+          { id: "our-embedding", context_length: 8192 },
+        ],
+      },
+      "gateway",
+    );
+    for (const [index, id] of [model.id, prefixed].entries()) {
+      expect(found[index]).toMatchObject({
+        id,
+        name: model.name,
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxTokens,
+        reasoning: model.reasoning,
+        input: model.input,
+        inCatalog: false,
+      });
+      expect(found[index]).not.toHaveProperty("api");
+      expect(found[index]).not.toHaveProperty("cost");
+    }
+    expect(found[2]).toMatchObject({
+      id: nested,
+      contextWindow: 128_000,
+      maxTokens: 16_000,
+      reasoning: false,
+      input: ["text"],
+    });
+    expect(found[3]).toMatchObject({
+      id: "our-embedding",
+      contextWindow: 8192,
+      maxTokens: 8192,
+      reasoning: false,
+      input: ["text"],
+    });
+  });
+
   it("reads OpenAI, Anthropic and Google lists, enriching catalog models", () => {
     const known = catalogModels("anthropic")[0]!;
     expect(
@@ -518,7 +562,15 @@ describe("live model discovery", () => {
         contextWindow: known.contextWindow,
         inCatalog: true,
       }),
-      { id: "new-one", name: "New one", inCatalog: false },
+      {
+        id: "new-one",
+        name: "New one",
+        inCatalog: false,
+        contextWindow: 128_000,
+        maxTokens: 16_000,
+        reasoning: false,
+        input: ["text"],
+      },
     ]);
     expect(
       parseDiscoveredModels(
@@ -535,7 +587,15 @@ describe("live model discovery", () => {
         "custom",
       ),
     ).toEqual([
-      { id: "gem-x", name: "Gem X", contextWindow: 1_000_000, maxTokens: 8192, inCatalog: false },
+      {
+        id: "gem-x",
+        name: "Gem X",
+        contextWindow: 1_000_000,
+        maxTokens: 8192,
+        inCatalog: false,
+        reasoning: false,
+        input: ["text"],
+      },
     ]);
     expect(() => parseDiscoveredModels({ nope: [] }, "custom")).toThrow(DiscoveryFailed);
     expect(() => parseDiscoveredModels("text", "custom")).toThrow("isn't a model list");

@@ -4,6 +4,7 @@ import {
   InvalidClientCommand,
   isApprovalId,
   MAX_SECRET_AUDIT_ROWS,
+  parseModelLookupRequest,
   parseProviderDiscoverRequest,
   parseProviderSetting,
   PROVIDER_ID,
@@ -27,6 +28,8 @@ const ITEM_PATH = /^\/api\/vault\/items\/([^/]+)(\/audit)?$/;
 const PROVIDER_PATH = /^\/api\/vault\/providers\/([^/]+)\/(key|test)$/;
 /** Live model discovery (MIPI-93): a saved provider, or a draft from the add or edit form. */
 const DISCOVER_PATH = ROOT + "/providers/discover";
+/** A typed model ID's facts for the Add model page (MIPI-137): `POST { provider, modelId }`, read-only. */
+const MODEL_LOOKUP_PATH = ROOT + "/providers/model-lookup";
 /** Connecting a vault provider from the web Vault (MIPI-112): `POST` begin or finish, `DELETE` to disconnect. */
 const STORE_SETUP_PATH = /^\/api\/vault\/stores\/([^/]+)\/setup$/;
 /** Turning such a provider on or off from Settings (MIPI-114): `PUT { enabled }`. */
@@ -274,6 +277,18 @@ export async function handleVault(
       const kind = choicesKind(url.searchParams);
       if (kind === undefined) return error("Expected ?kind=login or ?kind=secret only", 400);
       return result(await agent().vaultProviderChoices(id, kind));
+    }
+    if (url.pathname === MODEL_LOOKUP_PATH) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      let lookup;
+      try {
+        lookup = parseModelLookupRequest(input);
+      } catch (refused) {
+        if (refused instanceof InvalidClientCommand) return error(refused.message, 400);
+        throw refused;
+      }
+      // The model seam lives in the agent, as discovery's does: the Worker only checks the request's shape.
+      return result(await agent().vaultLookupModel(lookup));
     }
     if (url.pathname === DISCOVER_PATH) {
       if (method !== "POST") return methodNotAllowed("POST");

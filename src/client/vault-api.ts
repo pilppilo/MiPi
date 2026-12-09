@@ -1,5 +1,7 @@
 import type {
   BotSecretPatch,
+  DiscoveredModel,
+  ModelRef,
   PassphraseKdf,
   VaultChoice,
   VaultChoiceKind,
@@ -52,6 +54,7 @@ async function request<T>(
       | BotSecretPatch
       | ProviderKeyBody
       | ProviderDiscoverRequest
+      | ModelRef
       | StoreSetupBody
       | { readonly enabled: boolean }
       | Record<string, never>;
@@ -132,6 +135,12 @@ const providerPath = (id: string, action: "key" | "test") =>
  * the key it would use, and answers with the HTTP status.
  */
 export const providerKeyApi = {
+  lookupModel: (body: ModelRef, signal: AbortSignal) =>
+    request<Omit<DiscoveredModel, "api">>("/api/vault/providers/model-lookup", {
+      method: "POST",
+      body,
+      signal,
+    }),
   discover: (body: ProviderDiscoverRequest) =>
     request<ProviderDiscoverResult>(`/api/vault/providers/discover`, { method: "POST", body }),
   save: (

@@ -131,6 +131,41 @@ describe("the owner Vault API", () => {
     expect((await request(key, { method: "DELETE" })).status).toBe(204);
   });
 
+  it("looks up typed model facts using the shipped catalogs and requires an owner request", async () => {
+    const request = api("vault-http-model-lookup");
+    const path = "/api/vault/providers/model-lookup";
+    const body = JSON.stringify({ provider: "anthropic", modelId: "claude-sonnet-4-6" });
+    expect((await request(path, { method: "POST", token: "", body })).status).toBe(401);
+    expect((await request(path, { method: "POST", site: "cross-site", body })).status).toBe(403);
+    expect((await request(path, { method: "GET" })).status).toBe(405);
+    const post = (provider: string, modelId: string) =>
+      request(path, { method: "POST", body: JSON.stringify({ provider, modelId }) });
+    expect((await post("gateway", "has spaces")).status).toBe(400);
+    const own = await metadata<Record<string, unknown>>(
+      await post("anthropic", "claude-sonnet-4-6"),
+      200,
+    );
+    expect(own).toMatchObject({ inCatalog: true, reasoning: true });
+    const other = await metadata<Record<string, unknown>>(
+      await post("gateway", "claude-sonnet-4-6"),
+      200,
+    );
+    expect(other).toEqual({ ...own, inCatalog: false });
+    expect(other).not.toHaveProperty("api");
+    expect(other).not.toHaveProperty("cost");
+    const unknown = await metadata<Record<string, unknown>>(
+      await post("gateway", "brand-new"),
+      200,
+    );
+    expect(unknown).toMatchObject({
+      inCatalog: false,
+      contextWindow: 128_000,
+      maxTokens: 16_000,
+      reasoning: false,
+      input: ["text"],
+    });
+  });
+
   it("discovers a saved provider's and a draft's live models, checks drafts as a save does, and leaks no key", async () => {
     const request = api("vault-http-discover");
     const discover = "/api/vault/providers/discover";

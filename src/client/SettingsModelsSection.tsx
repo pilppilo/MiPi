@@ -6,9 +6,20 @@
  * answers each change with `options.updated`, which redraws this. A provider's API key never does: it goes over HTTPS
  * alone (`providerKeyApi`), from a password field the browser doesn't fill or keep.
  */
-import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import {
+  DEFAULT_MODEL_CONTEXT_WINDOW,
+  DEFAULT_MODEL_MAX_TOKENS,
+  MAX_MODEL_ID_CHARACTERS,
   MODEL_THINKING_LEVELS,
   PROVIDER_APIS,
   PROVIDER_SETTINGS_CHANGED,
@@ -48,6 +59,7 @@ import {
   providerDiscoveryRequest,
   providerKeyDraft,
   builtinProviderDraft,
+  tokenCount,
   tokens,
   type CompactionForm,
   type CustomModelForm,
@@ -792,19 +804,27 @@ function Providers({
   );
 }
 
+/** A chosen catalog model with its limits known: its facts, with any staged or saved override applied. */
 type ModelWithLimits = Pick<
   ModelChoice,
   "id" | "name" | "provider" | "contextWindow" | "maxTokens"
->;
+> &
+  ModelDetails;
 
 type ModelDraftEditor =
-  | { readonly kind: "custom"; readonly form: CustomModelForm; readonly editing: boolean }
-  | { readonly kind: "override"; readonly model: ModelWithLimits }
+  | {
+      readonly kind: "custom";
+      readonly form: CustomModelForm;
+      readonly editing: boolean;
+      readonly defaults?: DiscoveredModel;
+    }
+  /** A chosen catalog model whose limits can be changed. Its facts are read fresh, so a staged change shows. */
+  | { readonly kind: "override"; readonly id: string }
   /** A chosen catalog model whose limits aren't known: only its facts and Remove. */
   | { readonly kind: "catalog"; readonly id: string };
 
 /** A provider page's own pages. */
-type ProviderPage = "connection" | "discover" | "model";
+type ProviderPage = "connection" | "discover" | "model" | "model-fine-tune";
 
 export function ProviderEditor({
   options,
@@ -857,6 +877,12 @@ export function ProviderEditor({
   const [chosen, setChosen] = useState<readonly string[]>();
   const [models, setModels] = useState<ReadonlyMap<string, ModelSetting | null>>(new Map());
   const [modelEditor, setModelEditor] = useState<ModelDraftEditor>();
+  // Each opening of a chosen model's Fine-tune starts from its current limits: the page stays mounted under the
+  // model page, so a new key drops whatever was typed and left there.
+  const [fineTuneVisit, setFineTuneVisit] = useState(0);
+  const [modelError, setModelError] = useState<string>();
+  const [lookingUp, setLookingUp] = useState(false);
+  const lookup = useRef<AbortController>(null);
   const [discovered, setDiscovered] = useState<readonly DiscoveredModel[]>();
   const [discoveredCatalog, setDiscoveredCatalog] = useState<ReadonlyMap<string, DiscoveredModel>>(
     new Map(),
@@ -1133,46 +1159,202 @@ export function ProviderEditor({
     if (ok) onClose();
   }
 
+  /** A chosen catalog model's facts with the staged override, else the saved one, applied. */
+  function chosenModel(modelId: string) {
+    const facts = catalog.get(modelId) ?? discoveredCatalog.get(modelId);
+    const staged = models.get(modelId);
+    const override = staged?.kind === "override" ? staged : overrideOf(options, id, modelId);
+    const contextWindow = override?.contextWindow ?? facts?.contextWindow;
+    const maxTokens = override?.maxTokens ?? facts?.maxTokens;
+    const model: ModelWithLimits | undefined =
+      contextWindow === undefined || maxTokens === undefined
+        ? undefined
+        : {
+            id: modelId,
+            provider: id,
+            name: facts?.name ?? modelId,
+            contextWindow,
+            maxTokens,
+            reasoning: facts?.reasoning,
+            supportedThinkingLevels: facts?.supportedThinkingLevels,
+            input: facts?.input,
+          };
+    return { facts, override, contextWindow, maxTokens, model };
+  }
+  const overrideEditor = modelEditor?.kind === "override" ? chosenModel(modelEditor.id) : undefined;
+
   const editModel = (editor: ModelDraftEditor) => {
+    setModelError(undefined);
     setModelEditor(editor);
     sub.open("model");
   };
-  const addModel = (result?: DiscoveredModel) =>
-    editModel({
-      kind: "custom",
-      editing: false,
-      form: {
-        ...EMPTY_MODEL_FORM,
-        provider: id,
-        id: result?.id ?? "",
-        name: result?.name ?? "",
-        api: result?.api ?? "",
-        contextWindow: result?.contextWindow?.toString() ?? "",
-        maxTokens: result?.maxTokens?.toString() ?? "",
-        reasoning: result?.reasoning ?? false,
-        vision: result?.input?.includes("image") ?? false,
-        levels:
-          result?.supportedThinkingLevels ??
-          (result?.reasoning ? ["off", "minimal", "low", "medium", "high"] : []),
-      },
+
+  function cancelLookup() {
+    lookup.current?.abort();
+    lookup.current = null;
+    setLookingUp(false);
+  }
+
+  function changeModelForm(form: CustomModelForm) {
+    setModelEditor((draft) => {
+      if (draft?.kind !== "custom") return draft;
+      if (!draft.editing && form.id.trim() !== draft.form.id.trim()) {
+        // Another ID: its facts are looked up again. A name the own catalog filled in (read-only) goes with them;
+        // one the owner typed stays.
+        const filled = !custom && draft.defaults?.inCatalog === true;
+        return {
+          ...draft,
+          defaults: undefined,
+          form: { ...EMPTY_MODEL_FORM, provider: id, id: form.id, name: filled ? "" : form.name },
+        };
+      }
+      return { ...draft, form };
     });
-  const saveDraftModel = async (model: ModelSetting): Promise<MutationResult> => {
-    if (
-      model.kind === "custom" &&
-      modelEditor?.kind === "custom" &&
-      !modelEditor.editing &&
-      (customModels.has(model.id) || picked.includes(model.id))
-    ) {
-      return { ok: false, message: "A model with this ID is already selected." };
+    setModelError(undefined);
+  }
+
+  async function resolveModel(draft: Extract<ModelDraftEditor, { kind: "custom" }>) {
+    if (draft.editing || draft.defaults !== undefined) return draft;
+    const modelId = draft.form.id.trim();
+    if (modelId === "" || /\s/.test(modelId) || modelId.length > MAX_MODEL_ID_CHARACTERS) {
+      setModelError(
+        modelId === ""
+          ? "Enter the model ID"
+          : `Use a model ID of at most ${MAX_MODEL_ID_CHARACTERS} characters without spaces`,
+      );
+      return undefined;
     }
-    stageModel(modelSettingId(model), model);
-    return { ok: true };
-  };
+    // Before a lookup and before Fine-tune opens: a model already on this provider isn't added again.
+    if (customModels.has(modelId) || picked.includes(modelId)) {
+      setModelError("A model with this ID is already selected.");
+      return undefined;
+    }
+    const existing = currentModels.find((model) => model.id === modelId);
+    let defaults: Omit<DiscoveredModel, "api"> | undefined =
+      discovered?.find((model) => model.id === modelId) ??
+      discoveredCatalog.get(modelId) ??
+      (existing === undefined
+        ? undefined
+        : { ...existing, inCatalog: existing.source === "builtin" });
+    if (defaults === undefined) {
+      if (lookup.current !== null) return undefined;
+      const controller = new AbortController();
+      lookup.current = controller;
+      setLookingUp(true);
+      try {
+        defaults = await keys.lookupModel(
+          { provider: id, modelId },
+          AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
+        );
+      } catch {
+        if (controller.signal.aborted) return undefined;
+      } finally {
+        if (lookup.current === controller) {
+          lookup.current = null;
+          setLookingUp(false);
+        }
+      }
+      if (controller.signal.aborted) return undefined;
+    }
+    defaults ??= { id: modelId, name: modelId, inCatalog: false };
+    const resolved = {
+      ...draft,
+      defaults,
+      form: {
+        ...modelFormFromDiscovery(id, defaults),
+        name: !custom && defaults.inCatalog ? defaults.name : draft.form.name,
+      },
+    };
+    setModelEditor(resolved);
+    return resolved;
+  }
+
+  async function openModelFineTune(draft: Extract<ModelDraftEditor, { kind: "custom" }>) {
+    setModelError(undefined);
+    if (await resolveModel(draft)) sub.show("model-fine-tune");
+  }
+
+  async function submitModel(draft: Extract<ModelDraftEditor, { kind: "custom" }>) {
+    setModelError(undefined);
+    const resolved = await resolveModel(draft);
+    if (resolved === undefined) return;
+    const { form, defaults } = resolved;
+    const modelId = form.id.trim();
+    if (!draft.editing && (customModels.has(modelId) || picked.includes(modelId))) {
+      setModelError("A model with this ID is already selected.");
+      return;
+    }
+    if (!custom && defaults?.inCatalog) {
+      const editLimits = catalogDraftOverride(form, defaults);
+      if (!editLimits.ok) {
+        setModelError(editLimits.reason);
+        sub.show("model-fine-tune");
+        return;
+      }
+      selectCatalog(modelId, true);
+      setDiscoveredCatalog((previous) => new Map(previous).set(modelId, defaults));
+      if (editLimits.value !== undefined) {
+        stageModel(modelId, editLimits.value);
+      }
+    } else {
+      const checked = customModelSetting({
+        ...form,
+        name: form.name.trim() || defaults?.name || "",
+      });
+      if (!checked.ok) {
+        setModelError(checked.reason);
+        sub.show("model-fine-tune");
+        return;
+      }
+      stageModel(modelId, checked.value);
+    }
+    setTouched(true);
+    sub.back();
+  }
+
+  function toggleDiscovered(model: DiscoveredModel, checked: boolean) {
+    setTouched(true);
+    if (!custom && model.inCatalog) {
+      selectCatalog(model.id, checked);
+      return;
+    }
+    if (!checked) {
+      stageModel(model.id, null);
+      return;
+    }
+    const saved = modelSettings.find((item) => item.kind === "custom" && item.id === model.id);
+    if (saved !== undefined) {
+      stageModel(model.id, saved);
+      return;
+    }
+    const next = customModelSetting(modelFormFromDiscovery(id, model));
+    if (!next.ok) {
+      setDiscoveryError(next.reason);
+      return;
+    }
+    stageModel(model.id, next.value);
+  }
+
+  // Fine-tune closed, by its Back, Esc or the browser's back: its error goes with it, so the model page doesn't
+  // show it. An error the model page set itself (on Add) stays.
+  const shownStack = useRef(sub.stack);
+  useEffect(() => {
+    if (shownStack.current.includes("model-fine-tune") && !sub.stack.includes("model-fine-tune")) {
+      setModelError(undefined);
+    }
+    shownStack.current = sub.stack;
+  }, [sub.stack]);
 
   // A model's page closed (Back, its own Save): its draft goes with it.
   useEffect(() => {
-    if (!sub.stack.includes("model")) setModelEditor(undefined);
+    if (!sub.stack.includes("model")) {
+      lookup.current?.abort();
+      lookup.current = null;
+      setLookingUp(false);
+      setModelEditor(undefined);
+    }
   }, [sub.stack]);
+  useEffect(() => () => lookup.current?.abort(), []);
 
   const title = row === undefined ? "Add provider" : row.name;
   const host = (baseUrl.trim() || row?.baseUrl || builtin?.baseUrl || "").replace(
@@ -1375,24 +1557,7 @@ export function ProviderEditor({
           <Caption>Models</Caption>
           <div className="ui-group" role="group" aria-label="Models">
             {picked.map((modelId) => {
-              const live = catalog.get(modelId);
-              const found = discoveredCatalog.get(modelId);
-              const staged = models.get(modelId);
-              const facts = live ?? found;
-              const override =
-                staged?.kind === "override" ? staged : overrideOf(options, id, modelId);
-              const contextWindow = override?.contextWindow ?? facts?.contextWindow;
-              const maxTokens = override?.maxTokens ?? facts?.maxTokens;
-              const model =
-                contextWindow === undefined || maxTokens === undefined
-                  ? undefined
-                  : {
-                      id: modelId,
-                      provider: id,
-                      name: facts?.name ?? modelId,
-                      contextWindow,
-                      maxTokens,
-                    };
+              const { facts, contextWindow, maxTokens, model } = chosenModel(modelId);
               return (
                 <div key={modelId} className="models-row" data-model={id + "/" + modelId}>
                   <NavRow
@@ -1417,7 +1582,7 @@ export function ProviderEditor({
                       editModel(
                         model === undefined
                           ? { kind: "catalog", id: modelId }
-                          : { kind: "override", model },
+                          : { kind: "override", id: modelId },
                       )
                     }
                   />
@@ -1455,7 +1620,13 @@ export function ProviderEditor({
             )}
             <ActionRow
               disabled={editingDisabled || blockedSelection || id === ""}
-              onClick={() => addModel()}
+              onClick={() =>
+                editModel({
+                  kind: "custom",
+                  editing: false,
+                  form: { ...EMPTY_MODEL_FORM, provider: id },
+                })
+              }
             >
               Add model
             </ActionRow>
@@ -1584,35 +1755,26 @@ export function ProviderEditor({
                 .filter((model) =>
                   (model.name + " " + model.id).toLowerCase().includes(query.toLowerCase()),
                 )
-                .map((model) =>
-                  !custom && model.inCatalog ? (
-                    <CheckRow
-                      key={model.id}
-                      title={model.name}
-                      detail={<ModelFacts model={catalog.get(model.id) ?? model} />}
-                      checked={picked.includes(model.id)}
-                      disabled={editingDisabled}
-                      onChange={(event) => {
-                        setTouched(true);
-                        selectCatalog(model.id, event.currentTarget.checked);
-                      }}
-                    />
-                  ) : (
-                    <NavRow
-                      key={model.id}
-                      title={`Add model · ${model.name}`}
-                      detail={
-                        <>
-                          <span className="ui-mono">{model.id}</span>
-                          {" · "}
-                          <ModelFacts model={model} />
-                        </>
-                      }
-                      disabled={editingDisabled}
-                      onClick={() => addModel(model)}
-                    />
-                  ),
-                )}
+                .map((model) => (
+                  <CheckRow
+                    key={model.id}
+                    title={model.name}
+                    detail={
+                      <>
+                        <span className="ui-mono">{model.id}</span>
+                        {" · "}
+                        <ModelFacts model={catalog.get(model.id) ?? model} />
+                      </>
+                    }
+                    checked={
+                      !custom && model.inCatalog
+                        ? picked.includes(model.id)
+                        : customModels.has(model.id)
+                    }
+                    disabled={editingDisabled}
+                    onChange={(event) => toggleDiscovered(model, event.currentTarget.checked)}
+                  />
+                ))}
             </Group>
           </>
         )}
@@ -1634,45 +1796,88 @@ export function ProviderEditor({
       />
     ) : null;
 
+  const ownDraft =
+    !custom && modelEditor?.kind === "custom" && modelEditor.defaults?.inCatalog === true;
   const modelPage =
-    modelEditor === undefined ? (
-      <Page title="Model" backLabel={title} onBack={sub.back}>
-        {null}
-      </Page>
-    ) : modelEditor.kind === "custom" ? (
+    modelEditor === undefined ? null : modelEditor.kind === "custom" ? (
       <InsertModel
-        key={modelEditor.form.id}
-        initial={modelEditor.form}
+        form={modelEditor.form}
         editing={modelEditor.editing}
-        disabled={controlsDisabled}
+        catalog={ownDraft}
+        catalogLimits={ownDraft ? modelEditor.defaults : undefined}
+        disabled={controlsDisabled || lookingUp}
+        busy={lookingUp}
+        error={modelError}
         backLabel={title}
-        onBack={sub.back}
-        onSave={async (model) => {
-          setTouched(true);
-          return saveDraftModel(model);
+        onBack={() => {
+          cancelLookup();
+          sub.back();
         }}
+        onChange={changeModelForm}
+        onFineTune={() => void openModelFineTune(modelEditor)}
+        onSave={() => void submitModel(modelEditor)}
         removal={modelEditor.editing ? removal(modelEditor.form.id, false) : null}
       />
-    ) : modelEditor.kind === "override" ? (
-      <OverrideModel
-        key={modelEditor.model.id}
-        model={modelEditor.model}
-        existing={overrideOf(options, id, modelEditor.model.id)}
-        disabled={controlsDisabled}
-        backLabel={title}
-        onBack={sub.back}
-        onSave={async (model) => {
-          setTouched(true);
-          return saveDraftModel(model);
-        }}
-        removal={removal(modelEditor.model.id, true)}
-      />
+    ) : modelEditor.kind === "override" && overrideEditor?.model !== undefined ? (
+      <Page title={overrideEditor.model.name} backLabel={title} onBack={sub.back}>
+        <Group label="Model">
+          <InfoRow title="ID" value={overrideEditor.model.id} />
+          <InfoRow title="Name" value={overrideEditor.model.name} />
+          <NavRow
+            title="Fine-tune"
+            detail={<ModelFacts model={overrideEditor.model} />}
+            onClick={() => {
+              setFineTuneVisit((visit) => visit + 1);
+              sub.open("model-fine-tune");
+            }}
+            disabled={controlsDisabled}
+          />
+        </Group>
+        {removal(overrideEditor.model.id, true)}
+      </Page>
     ) : (
       <Page title={modelEditor.id} backLabel={title} onBack={sub.back}>
         <Footnote>This model's limits aren't known, so they can't be changed here.</Footnote>
         {removal(modelEditor.id, true)}
       </Page>
     );
+
+  const fineTune =
+    modelEditor?.kind === "custom" ? (
+      <FineTuneModel
+        form={modelEditor.form}
+        catalog={ownDraft}
+        disabled={controlsDisabled}
+        error={modelError}
+        backLabel={modelEditor.form.name.trim() || modelEditor.defaults?.name || "Model"}
+        onBack={sub.back}
+        onChange={changeModelForm}
+        onDone={() => {
+          const { form } = modelEditor;
+          const checked =
+            ownDraft && modelEditor.defaults !== undefined
+              ? catalogDraftOverride(form, modelEditor.defaults)
+              : customModelSetting(form);
+          if (checked.ok) sub.back();
+          else setModelError(checked.reason);
+        }}
+      />
+    ) : overrideEditor?.model !== undefined ? (
+      <OverrideModel
+        key={`${overrideEditor.model.id}:${fineTuneVisit}`}
+        model={overrideEditor.model}
+        existing={overrideEditor.override}
+        disabled={controlsDisabled}
+        backLabel={overrideEditor.model.name}
+        onBack={sub.back}
+        onSave={async (model) => {
+          setTouched(true);
+          stageModel(modelSettingId(model), model);
+          return { ok: true };
+        }}
+        removal={null}
+      />
+    ) : null;
 
   return (
     <SubPages
@@ -1682,6 +1887,7 @@ export function ProviderEditor({
         ["connection", connection],
         ["discover", discovery],
         ["model", modelPage],
+        ["model-fine-tune", fineTune],
       ]}
     />
   );
@@ -1752,81 +1958,200 @@ function KeyField({
   );
 }
 
-/** A model's own page: a new one, or a custom one to change. Its Save stages it into the provider page. */
+function catalogDraftOverride(
+  form: CustomModelForm,
+  defaults: DiscoveredModel,
+): ReturnType<typeof overrideSetting> {
+  const checked = overrideSetting(
+    form.provider,
+    form.id.trim(),
+    form.contextWindow,
+    form.maxTokens,
+  );
+  if (!checked.ok || checked.value === undefined) return checked;
+  const { contextWindow, maxTokens } = checked.value;
+  const base = modelFormFromDiscovery(form.provider, defaults);
+  if ((maxTokens ?? Number(base.maxTokens)) > (contextWindow ?? Number(base.contextWindow))) {
+    return { ok: false, reason: "Max output tokens can't be more than the context window" };
+  }
+  const context =
+    contextWindow !== undefined && contextWindow !== Number(base.contextWindow)
+      ? form.contextWindow
+      : "";
+  const max = maxTokens !== undefined && maxTokens !== Number(base.maxTokens) ? form.maxTokens : "";
+  return overrideSetting(form.provider, form.id.trim(), context, max);
+}
+
+function modelFormFromDiscovery(provider: string, model: DiscoveredModel): CustomModelForm {
+  const contextWindow = model.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  const maxTokens = Math.min(model.maxTokens ?? DEFAULT_MODEL_MAX_TOKENS, contextWindow);
+  return {
+    ...EMPTY_MODEL_FORM,
+    provider,
+    id: model.id,
+    name: model.name,
+    contextWindow: String(contextWindow),
+    maxTokens: String(maxTokens),
+    reasoning: model.reasoning ?? false,
+    vision: model.input?.includes("image") ?? false,
+    levels:
+      model.supportedThinkingLevels ??
+      (model.reasoning ? ["off", "minimal", "low", "medium", "high"] : []),
+  };
+}
+
 function InsertModel({
-  initial,
+  form,
   editing,
+  catalog,
+  catalogLimits,
   disabled,
+  busy,
+  error,
   backLabel,
   onBack,
+  onChange,
+  onFineTune,
   onSave,
   removal,
 }: {
-  readonly initial: CustomModelForm;
+  readonly form: CustomModelForm;
   readonly editing: boolean;
+  readonly catalog: boolean;
+  /** The own catalog's limits: what a cleared limit keeps on save, so the summary shows them too. */
+  readonly catalogLimits?: Pick<DiscoveredModel, "contextWindow" | "maxTokens">;
   readonly disabled: boolean;
+  readonly busy: boolean;
+  readonly error?: string;
   readonly backLabel: string;
   readonly onBack: () => void;
-  readonly onSave: (model: ModelSetting) => Promise<MutationResult>;
-  /** Its Remove row, for a model already listed. */
+  readonly onChange: (form: CustomModelForm) => void;
+  readonly onFineTune: () => void;
+  readonly onSave: () => void;
   readonly removal: ReactNode;
 }) {
   const formId = useId();
-  const [form, setForm] = useState(initial);
-  const { busy, error, run, fail } = useAction();
-  const set = <K extends keyof CustomModelForm>(field: K, value: CustomModelForm[K]) =>
-    setForm((now) => ({ ...now, [field]: value }));
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const checked = customModelSetting(form);
-    if (!checked.ok) {
-      fail(checked.reason);
-      return;
-    }
-    void run(() => onSave(checked.value)).then((ok) => {
-      if (ok) onBack();
-    });
+  // The summary reads the limits as a save does ("200,000" and "8_192" count), and falls back as a save does.
+  const typed = (text: string): number | undefined => {
+    const count = tokenCount("Limit", text, { optional: true });
+    return count.ok ? count.value : undefined;
   };
-  const input = (
-    field: "id" | "name" | "contextWindow" | "maxTokens",
-    key: string,
-    label: string,
-    numeric = false,
-  ) => (
+  const contextWindow =
+    typed(form.contextWindow) ?? catalogLimits?.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  const maxTokens =
+    typed(form.maxTokens) ??
+    catalogLimits?.maxTokens ??
+    Math.min(DEFAULT_MODEL_MAX_TOKENS, contextWindow);
+  return (
+    <Page
+      title={editing ? form.name || form.id : "New model"}
+      backLabel={backLabel}
+      onBack={onBack}
+      actions={
+        <Pill primary type="submit" form={formId} icon={PILL_ICONS.save} disabled={disabled}>
+          {busy ? "Looking up…" : editing ? "Save" : "Add"}
+        </Pill>
+      }
+    >
+      <form
+        id={formId}
+        aria-label={editing ? "Edit model" : "Insert model"}
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSave();
+        }}
+      >
+        <fieldset className="ui-fieldset" disabled={disabled}>
+          <Group label="Model">
+            <FieldRow label="ID">
+              <input
+                value={form.id}
+                readOnly={editing}
+                aria-label="Model id"
+                spellCheck={false}
+                onChange={(event) => onChange({ ...form, id: event.currentTarget.value })}
+              />
+            </FieldRow>
+            <FieldRow label="Name">
+              <input
+                value={form.name}
+                readOnly={catalog}
+                placeholder="Optional"
+                aria-label="Display name"
+                onChange={(event) => onChange({ ...form, name: event.currentTarget.value })}
+              />
+            </FieldRow>
+            <NavRow
+              title="Fine-tune"
+              detail={
+                <ModelFacts
+                  model={{
+                    contextWindow,
+                    maxTokens,
+                    reasoning: form.reasoning,
+                    input: form.vision ? ["text", "image"] : ["text"],
+                    supportedThinkingLevels: form.levels,
+                  }}
+                />
+              }
+              onClick={onFineTune}
+            />
+          </Group>
+        </fieldset>
+        <Status error={error} />
+      </form>
+      {removal}
+    </Page>
+  );
+}
+
+function FineTuneModel({
+  form,
+  catalog,
+  disabled,
+  error,
+  backLabel,
+  onBack,
+  onChange,
+  onDone,
+}: {
+  readonly form: CustomModelForm;
+  readonly catalog: boolean;
+  readonly disabled: boolean;
+  readonly error?: string;
+  readonly backLabel: string;
+  readonly onBack: () => void;
+  readonly onChange: (form: CustomModelForm) => void;
+  readonly onDone: () => void;
+}) {
+  const set = <K extends keyof CustomModelForm>(field: K, value: CustomModelForm[K]) =>
+    onChange({ ...form, [field]: value });
+  const input = (field: "contextWindow" | "maxTokens", key: string, label: string) => (
     <FieldRow label={key} htmlFor={`insert-model-${field}`}>
       <input
         id={`insert-model-${field}`}
         value={form[field]}
-        readOnly={field === "id" && editing}
         spellCheck={false}
         aria-label={label}
-        inputMode={numeric ? "numeric" : undefined}
+        inputMode="numeric"
         onChange={(event) => set(field, event.currentTarget.value)}
       />
     </FieldRow>
   );
   return (
     <Page
-      title={editing ? initial.name || initial.id : "New model"}
+      title="Fine-tune"
       backLabel={backLabel}
       onBack={onBack}
       actions={
-        <Pill
-          primary
-          type="submit"
-          form={formId}
-          icon={PILL_ICONS.save}
-          disabled={disabled || busy}
-        >
-          {busy ? "Saving…" : editing ? "Save" : "Add"}
+        <Pill primary icon={PILL_ICONS.save} disabled={disabled} onClick={onDone}>
+          Done
         </Pill>
       }
     >
-      <form id={formId} aria-label={editing ? "Edit model" : "Insert model"} onSubmit={submit}>
-        <fieldset className="ui-fieldset" disabled={disabled || busy}>
-          <Group label="Model">
-            {input("id", "ID", "Model id")}
-            {input("name", "Name", "Display name")}
+      <fieldset className="ui-fieldset" disabled={disabled}>
+        {!catalog ? (
+          <Group label="API">
             <ChoiceRow
               title="API"
               id="insert-model-api"
@@ -1838,76 +2163,80 @@ function InsertModel({
               ]}
             />
           </Group>
-          <Group caption="Limits">
-            {input("contextWindow", "Context", "Context window (tokens)", true)}
-            {input("maxTokens", "Max output", "Max output tokens", true)}
-          </Group>
-          <Group caption="What it does">
-            <SwitchRow
-              title="Reads images"
-              checked={form.vision}
-              onChange={(vision) => set("vision", vision)}
-            />
-            <SwitchRow
-              title="Thinks before answering"
-              checked={form.reasoning}
-              onChange={(reasoning) =>
-                setForm((now) => ({
-                  ...now,
-                  reasoning,
-                  levels:
-                    reasoning && now.levels.length === 0
-                      ? ["off", "minimal", "low", "medium", "high"]
-                      : now.levels,
-                }))
-              }
-            />
-          </Group>
-          {form.reasoning ? (
-            <Group caption="Efforts it takes">
-              {MODEL_THINKING_LEVELS.map((level) => (
-                <CheckRow
-                  key={level}
-                  title={effortName(level)}
-                  checked={form.levels.includes(level)}
-                  onChange={(event) => {
-                    const on = event.currentTarget.checked;
-                    setForm((now) => ({
-                      ...now,
-                      levels: on ? [...now.levels, level] : now.levels.filter((l) => l !== level),
-                    }));
-                  }}
-                />
+        ) : null}
+        <Group caption="Limits">
+          {input("contextWindow", "Context", "Context window (tokens)")}
+          {input("maxTokens", "Max output", "Max output tokens")}
+        </Group>
+        {!catalog ? (
+          <>
+            <Group caption="What it does">
+              <SwitchRow
+                title="Reads images"
+                checked={form.vision}
+                onChange={(vision) => set("vision", vision)}
+              />
+              <SwitchRow
+                title="Thinks before answering"
+                checked={form.reasoning}
+                onChange={(reasoning) =>
+                  onChange({
+                    ...form,
+                    reasoning,
+                    levels:
+                      reasoning && form.levels.length === 0
+                        ? ["off", "minimal", "low", "medium", "high"]
+                        : form.levels,
+                  })
+                }
+              />
+            </Group>
+            {form.reasoning ? (
+              <Group caption="Efforts it takes">
+                {MODEL_THINKING_LEVELS.map((level) => (
+                  <CheckRow
+                    key={level}
+                    title={effortName(level)}
+                    checked={form.levels.includes(level)}
+                    onChange={(event) => {
+                      const on = event.currentTarget.checked;
+                      onChange({
+                        ...form,
+                        levels: on
+                          ? [...form.levels, level]
+                          : form.levels.filter((l) => l !== level),
+                      });
+                    }}
+                  />
+                ))}
+              </Group>
+            ) : null}
+            <Group caption="Pricing" footnote="Optional, dollars per million tokens.">
+              {(
+                [
+                  ["input", "Input"],
+                  ["output", "Output"],
+                  ["cacheRead", "Cache read"],
+                  ["cacheWrite", "Cache write"],
+                ] as const
+              ).map(([field, label]) => (
+                <FieldRow key={field} label={label} htmlFor={`insert-model-cost-${field}`}>
+                  <input
+                    id={`insert-model-cost-${field}`}
+                    inputMode="decimal"
+                    value={form.cost[field]}
+                    onChange={(event) => {
+                      const value = event.currentTarget.value;
+                      onChange({ ...form, cost: { ...form.cost, [field]: value } });
+                    }}
+                  />
+                </FieldRow>
               ))}
             </Group>
-          ) : null}
-          <Group caption="Pricing" footnote="Optional, dollars per million tokens.">
-            {(
-              [
-                ["input", "Input"],
-                ["output", "Output"],
-                ["cacheRead", "Cache read"],
-                ["cacheWrite", "Cache write"],
-              ] as const
-            ).map(([field, label]) => (
-              <FieldRow key={field} label={label} htmlFor={`insert-model-cost-${field}`}>
-                <input
-                  id={`insert-model-cost-${field}`}
-                  inputMode="decimal"
-                  placeholder="0"
-                  value={form.cost[field]}
-                  onChange={(event) => {
-                    const value = event.currentTarget.value;
-                    setForm((now) => ({ ...now, cost: { ...now.cost, [field]: value } }));
-                  }}
-                />
-              </FieldRow>
-            ))}
-          </Group>
-        </fieldset>
-        <Status error={error} />
-      </form>
-      {removal}
+          </>
+        ) : null}
+      </fieldset>
+      <Status error={error} />
     </Page>
   );
 }
@@ -1960,7 +2289,7 @@ function OverrideModel({
   };
   return (
     <Page
-      title={model.name}
+      title="Fine-tune"
       backLabel={backLabel}
       onBack={onBack}
       actions={
