@@ -412,23 +412,17 @@ function SectionPage({
       ) : null;
     case "usage":
       // Mounted only while shown: mounting it reads the usage, which asks providers over HTTP.
-      return usage === undefined ? null : (
-        <Page title="Usage">
-          <SettingsUsageSection {...usage} disabled={disabled} />
-        </Page>
-      );
+      return usage === undefined ? null : <SettingsUsageSection {...usage} disabled={disabled} />;
     case "diagnostics":
       // Mounted only while shown: leaving it (another section, Close) unsubscribes the live tail.
       return diagnostics === undefined ? null : (
-        <Page title="Diagnostics" wide>
-          <DiagnosticsSection
-            diag={diagnostics.diag}
-            disabled={disabled}
-            onSubscribe={diagnostics.onSubscribe}
-            onUnsubscribe={diagnostics.onUnsubscribe}
-            onAskMiPi={diagnostics.onAskMiPi}
-          />
-        </Page>
+        <DiagnosticsSection
+          diag={diagnostics.diag}
+          disabled={disabled}
+          onSubscribe={diagnostics.onSubscribe}
+          onUnsubscribe={diagnostics.onUnsubscribe}
+          onAskMiPi={diagnostics.onAskMiPi}
+        />
       );
     case "archived":
       return (
@@ -592,8 +586,10 @@ function SettingsRoot({
   );
 }
 
-const archivedTime = (at: number | undefined): string =>
-  at === undefined ? "" : new Date(at).toLocaleString();
+const archivedDate = (at: number | undefined): string =>
+  at === undefined
+    ? ""
+    : new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
 const entryName = ({ summary, kind }: ArchivedEntry): string =>
   summary.name ??
@@ -601,9 +597,24 @@ const entryName = ({ summary, kind }: ArchivedEntry): string =>
 
 const kindLabel = {
   bot: "Bot",
-  cobot: "Cobot",
+  cobot: "Side chat",
   earlier: "Chat from before bots",
 } as const;
+
+/** An archived entry's second line: what it is, then when it was archived or what must come back first. */
+export function archivedDetail(entry: ArchivedEntry): string {
+  const name = entryName(entry);
+  return [
+    kindLabel[entry.kind],
+    entry.detail === undefined || entry.detail === name ? undefined : entry.detail,
+    entry.restoreHint ??
+      (entry.kind === "earlier"
+        ? "comes back under MiPi"
+        : `archived ${archivedDate(entry.summary.archivedAt)}`),
+  ]
+    .filter((part) => part !== undefined && part !== "")
+    .join(" · ");
+}
 
 function ArchivedSection({
   entries,
@@ -618,61 +629,47 @@ function ArchivedSection({
 }) {
   return (
     <Page title="Archived">
-      <section aria-labelledby="archived-heading" className="settings-section">
-        <header className="settings-section-head">
-          <h3 id="archived-heading" className="visually-hidden">
-            Archived
-          </h3>
-          <Footnote>
-            Archived bots and chats keep everything but don't run. Open one to read it, or restore
-            it. A chat from before bots comes back as a cobot under MiPi. Deleting isn't possible
-            yet.
-          </Footnote>
-        </header>
+      <section aria-labelledby="archived-heading" className="archived">
+        <h3 id="archived-heading" className="visually-hidden">
+          Archived
+        </h3>
+        <Footnote>
+          Archived bots and chats keep everything but don't run. Open one to read it, or restore it.
+          A chat from before bots comes back as a side chat under MiPi. Deleting isn't possible yet.
+        </Footnote>
         {entries.length === 0 ? (
-          <p className="settings-card settings-empty">Nothing is archived.</p>
+          <div className="ui-group ui-group--plain settings-empty">Nothing is archived.</div>
         ) : (
-          <ul className="settings-card archived-list">
+          <ul className="ui-group archived-list">
             {entries.map((entry) => {
               const name = entryName(entry);
               return (
                 <li
                   key={entry.summary.id}
-                  className={`archived-entry archived-entry--${entry.kind}`}
+                  className={`ui-row ui-row--plain archived-entry archived-entry--${entry.kind}`}
                   data-conversation={entry.summary.id}
                 >
-                  <div className="archived-entry-text">
-                    <strong>{name}</strong>
-                    <span className="archived-entry-kind">{kindLabel[entry.kind]}</span>
-                    {entry.detail === undefined || entry.detail === name ? null : (
-                      <span className="archived-entry-detail">{entry.detail}</span>
-                    )}
-                    <span className="archived-entry-time">
-                      Archived {archivedTime(entry.summary.archivedAt)}
+                  <button
+                    type="button"
+                    className="archived-open"
+                    disabled={disabled}
+                    aria-label={`Open ${name} read-only`}
+                    title={archivedTime(entry.summary.archivedAt)}
+                    onClick={() => onOpen(entry.summary.id)}
+                  >
+                    <span className="ui-row-text">
+                      <span className="ui-row-title">{name}</span>
+                      <small className="ui-row-detail">{archivedDetail(entry)}</small>
                     </span>
-                  </div>
-                  <div className="archived-entry-actions">
-                    <button
-                      type="button"
-                      disabled={disabled}
-                      aria-label={`Open ${name} read-only`}
-                      onClick={() => onOpen(entry.summary.id)}
-                    >
-                      Open
-                    </button>
-                    <button
-                      type="button"
-                      disabled={disabled || entry.restoreHint !== undefined}
-                      aria-label={`Restore ${name}`}
-                      title={entry.restoreHint}
-                      onClick={() => onRestore(entry.summary.id)}
-                    >
-                      Restore
-                    </button>
-                    {entry.restoreHint === undefined ? null : (
-                      <span className="archived-entry-hint">{entry.restoreHint}</span>
-                    )}
-                  </div>
+                  </button>
+                  <Pill
+                    disabled={disabled || entry.restoreHint !== undefined}
+                    aria-label={`Restore ${name}`}
+                    title={entry.restoreHint}
+                    onClick={() => onRestore(entry.summary.id)}
+                  >
+                    Restore
+                  </Pill>
                 </li>
               );
             })}
@@ -682,3 +679,6 @@ function ArchivedSection({
     </Page>
   );
 }
+
+const archivedTime = (at: number | undefined): string =>
+  at === undefined ? "" : `Archived ${new Date(at).toLocaleString()}`;

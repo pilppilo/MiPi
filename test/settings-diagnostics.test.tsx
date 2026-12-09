@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { sanitizeDiag } from "../src/agent/diag.ts";
 import { DiagnosticsView } from "../src/client/DiagnosticsSection.tsx";
+import { Pill, Segmented } from "../src/client/settings-ui.tsx";
 import { SettingsPanel } from "../src/client/SettingsPanel.tsx";
 import { type DiagState, initialDiagState } from "../src/client/session/diag-buffer.ts";
 import {
@@ -107,6 +108,22 @@ const render = (overrides: Partial<ViewProps> = {}) =>
   renderToStaticMarkup(createElement(DiagnosticsView, viewProps(overrides)));
 
 /** The host elements of a hook-free component's output whose text is `label`. */
+/** Every element of a type in a view's tree, as returned (not rendered). */
+function elements(node: ReactNode, type: unknown): ReactElement<Record<string, unknown>>[] {
+  const found: ReactElement<Record<string, unknown>>[] = [];
+  const walk = (child: ReactNode): void => {
+    if (Array.isArray(child)) return child.forEach(walk);
+    if (child === null || typeof child !== "object" || !("props" in child)) return;
+    const element = child as ReactElement<Record<string, unknown>>;
+    if (element.type === type) found.push(element);
+    for (const value of Object.values(element.props)) {
+      if (typeof value === "object" && value !== null) walk(value as ReactNode);
+    }
+  };
+  walk(node);
+  return found;
+}
+
 function buttons(node: ReactNode, label: string): ReactElement<Record<string, unknown>>[] {
   const found: ReactElement<Record<string, unknown>>[] = [];
   const text = (child: ReactNode): string =>
@@ -123,10 +140,15 @@ function buttons(node: ReactNode, label: string): ReactElement<Record<string, un
     if (Array.isArray(child)) return child.forEach(walk);
     if (child === null || typeof child !== "object" || !("props" in child)) return;
     const element = child as ReactElement<Record<string, unknown>>;
-    if (element.type === "button" && text(element.props.children as ReactNode) === label) {
+    if (
+      (element.type === "button" || element.type === Pill) &&
+      text(element.props.children as ReactNode) === label
+    ) {
       found.push(element);
     }
-    walk(element.props.children as ReactNode);
+    for (const value of Object.values(element.props)) {
+      if (typeof value === "object" && value !== null) walk(value as ReactNode);
+    }
   };
   walk(node);
   return found;
@@ -190,12 +212,13 @@ describe("Settings → Diagnostics", () => {
     expect(html).toContain(`Next alarm: ${new Date(health.alarmAt!).toLocaleString()}`);
     expect(html).toMatch(/class="diag-hold"[^>]*>spend-cap until /);
     expect(html).toContain(">Live<");
-    // The actions sit beside the summary, in the same health card (COD-244).
-    const actions = html.match(/<div class="diag-actions"[^>]*>(.*?)<\/div>/)?.[1];
+    // Pause and Ask MiPi sit by the title (MIPI-130); Refresh beside the health line.
+    const actions = html.match(/<div class="ui-page-actions">(.*?)<\/div>/)?.[1];
     expect(actions).toMatch(
-      />Refresh<\/button><button[^>]*title="[^"]*without sending\."[^>]*>Ask MiPi<\/button>/,
+      />Pause<\/span><\/button><button[^>]*title="[^"]*without sending\."[^>]*><span class="ui-pill-text">Ask MiPi<\/span>/,
     );
-    expect(html.match(/>Ask MiPi<\/button>/g)).toHaveLength(1);
+    expect(html.match(/>Ask MiPi<\/span>/g)).toHaveLength(1);
+    expect(html).toContain('class="ui-link">Refresh</button>');
 
     // The banner: the lost alarm, the hold, the late schedule and the error.
     expect(html).toMatch(/role="status"/);
@@ -204,8 +227,10 @@ describe("Settings → Diagnostics", () => {
     expect(html).toContain("1 schedule is more than two hours late.");
     expect(html).toContain("1 error in the last hour.");
 
-    // The table: five columns, a row per event, severity on the row for its accent.
-    expect(html).toMatch(/<th scope="col">Time<\/th><th scope="col">Severity<\/th>/);
+    // The table: time, the event (its code beneath) and the source; severity on the row for its accent.
+    expect(html).toMatch(
+      /<th scope="col">Time<\/th><th scope="col">Event<\/th><th scope="col">Source<\/th>/,
+    );
     expect(html.match(/class="diag-row /g)).toHaveLength(5);
     // Newest first: the latest is at the top.
     expect([...html.matchAll(/data-event="(\d+)"/g)].map(([, id]) => Number(id))).toEqual([
@@ -229,21 +254,25 @@ describe("Settings → Diagnostics", () => {
         diag: { ...live, events: [events[0]!] },
         filters: { level: "all", source: "door:relay" },
       }),
-    ).toMatch(/aria-pressed="true"[^>]*>door:relay</);
+    ).toMatch(/<option value="door:relay" selected="">door:relay</);
     const errors = render({ filters: { level: "error", source: undefined } });
     expect(errors.match(/class="diag-row /g)).toHaveLength(1);
-    expect(errors).toMatch(/aria-pressed="true"[^>]*>Error</);
+    expect(errors).toMatch(/role="radio" aria-checked="true">Error</);
     const gate = render({ filters: { level: "all", source: "gate" } });
     expect(gate.match(/class="diag-row /g)).toHaveLength(1);
-    expect(gate).toMatch(/aria-pressed="true"[^>]*>gate</);
+    expect(gate).toMatch(/<option value="gate" selected="">gate</);
     expect(render({ filters: { level: "debug", source: "gate" } })).toContain(
       "No events match these filters.",
     );
 
     const chosen: unknown[] = [];
     const view = DiagnosticsView(viewProps({ onFilters: (filters) => chosen.push(filters) }));
-    (buttons(view, "Warn")[0]!.props.onClick as () => void)();
-    (buttons(view, "provider")[0]!.props.onClick as () => void)();
+    (elements(view, Segmented)[0]!.props.onChange as (level: string) => void)("warn");
+    (
+      elements(view, "select")[0]!.props.onChange as (event: {
+        currentTarget: { value: string };
+      }) => void
+    )({ currentTarget: { value: "provider" } });
     expect(chosen).toEqual([
       { level: "warn", source: undefined },
       { level: "all", source: "provider" },
@@ -263,13 +292,13 @@ describe("Settings → Diagnostics", () => {
 
     const html = render({ diag: { ...live, events: more }, frozenAt: 5 });
     expect(html.match(/class="diag-row /g)).toHaveLength(5);
-    expect(html).toMatch(/aria-pressed="true"[^>]*>Resume</);
+    expect(html).toMatch(/aria-pressed="true"[^>]*><span class="ui-pill-text">Resume</);
     expect(html).toContain(">2 new<");
 
     const toggled: boolean[] = [];
     (
-      buttons(DiagnosticsView(viewProps({ onPause: (on) => toggled.push(on) })), "Pause scroll")[0]!
-        .props.onClick as () => void
+      buttons(DiagnosticsView(viewProps({ onPause: (on) => toggled.push(on) })), "Pause")[0]!.props
+        .onClick as () => void
     )();
     expect(toggled).toEqual([true]);
   });
@@ -292,7 +321,7 @@ describe("Settings → Diagnostics", () => {
     expect(open).not.toContain("&quot;token&quot;");
     expect(open).not.toContain("AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw");
     // An event with nothing to expand has no toggle.
-    expect(open).toMatch(/<span class="diag-kind">startup.open<\/span>/);
+    expect(open).toMatch(/<span class="diag-kind ui-mono">startup.open<\/span>/);
   });
 
   it("counts and banners from the events and health alone", () => {
@@ -315,8 +344,10 @@ describe("Settings → Diagnostics", () => {
       diag: { ...live, health: { state: "open", overdueSchedules: 0 }, events: [events[0]!] },
     });
     expect(healthy).not.toContain('role="status"');
-    expect(healthy).toContain(">Ask MiPi</button>");
-    expect(render({ disabled: true })).toMatch(/<button[^>]*disabled=""[^>]*>Ask MiPi<\/button>/);
+    expect(healthy).toContain(">Ask MiPi</span></button>");
+    expect(render({ disabled: true })).toMatch(
+      /<button[^>]*disabled=""[^>]*><span class="ui-pill-text">Ask MiPi</,
+    );
   });
 });
 

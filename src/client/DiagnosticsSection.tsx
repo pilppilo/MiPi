@@ -16,6 +16,8 @@ import {
   shownEvents,
   sourcesOf,
 } from "./diagnostics.ts";
+import { Page } from "./settings-nav.tsx";
+import { ChoiceMark, Dot, Footnote, Pill, Segmented } from "./settings-ui.tsx";
 
 /**
  * Settings → Diagnostics (COD-236): the agent's diagnostic events, live while the section is open. It subscribes on
@@ -107,157 +109,161 @@ export function DiagnosticsView({
   const banner = bannerItems(health, events, now);
   const sources = sourcesOf(events, filters.source);
   const paused = frozenAt !== undefined;
+  const live = diag.subscribed ? "Live" : disabled ? "Offline" : "Connecting…";
   return (
-    <section aria-labelledby="diagnostics-heading" className="diagnostics settings-section">
-      <header className="settings-section-head">
-        <h3 id="diagnostics-heading">Diagnostics</h3>
-        <p className="settings-note">
-          The agent's own record of hops, holds and faults, live while this is open. It never holds
-          message text or secrets.
-        </p>
-      </header>
-
-      <div className="settings-card diag-health">
-        <div className="diag-summary" role="group" aria-label="Summary">
-          <span className="diag-count">{counts.total} events</span>
-          <span className="diag-count diag-count--ok">{counts.ok} ok</span>
-          <span className="diag-count diag-count--warn">{counts.warnHeld} warn / held</span>
-          <span className="diag-count diag-count--error">{counts.error} error</span>
-          <span className="diag-alarm">
-            {health?.alarmAt === undefined ? "Idle" : `Next alarm: ${localTime(health.alarmAt)}`}
-          </span>
-          {health?.held === undefined ? null : (
-            <span className="diag-hold" title={HOLD_LABELS[health.held]}>
-              {health.held}
-              {health.heldUntil === undefined ? "" : ` until ${localTime(health.heldUntil)}`}
-            </span>
-          )}
-          <span className={`diag-live${diag.subscribed ? " diag-live--on" : ""}`}>
-            {diag.subscribed ? "Live" : disabled ? "Offline" : "Connecting…"}
-          </span>
-        </div>
-        <div className="diag-actions">
-          <button type="button" disabled={disabled} onClick={onRefresh}>
-            Refresh
-          </button>
-          <button
-            type="button"
+    <Page
+      title="Diagnostics"
+      wide
+      actions={
+        <>
+          <Pill className="ui-wide-only" aria-pressed={paused} onClick={() => onPause(!paused)}>
+            {paused ? "Resume" : "Pause"}
+          </Pill>
+          <Pill
+            primary
             disabled={disabled}
             title="Pre-fills MiPi's message box without sending."
             onClick={() => onAskMiPi(askMiPiPrompt(health, rows))}
           >
             Ask MiPi
-          </button>
-        </div>
-      </div>
-      {diag.error === undefined ? null : <p className="diag-error">{diag.error}</p>}
+          </Pill>
+        </>
+      }
+    >
+      <section aria-labelledby="diagnostics-heading" className="diagnostics">
+        <h3 id="diagnostics-heading" className="visually-hidden">
+          Diagnostics
+        </h3>
+        <Footnote>
+          The agent's own record of hops, holds and faults, live while this is open. It never holds
+          message text or secrets.
+        </Footnote>
 
-      {banner.length === 0 ? null : (
-        <div className="diag-banner" role="status">
-          <ul>
+        {banner.length === 0 ? null : (
+          <div className="ui-group diag-banner" role="status">
             {banner.map((item: BannerItem) => (
-              <li key={item.kind} className={`diag-banner-item diag-banner-item--${item.kind}`}>
-                {item.text}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <div className="settings-card diag-filters">
-        <div className="diag-filter-row">
-          <span className="diag-filter-label" aria-hidden="true">
-            Severity
-          </span>
-          <div role="group" aria-label="Severity" className="segmented">
-            {LEVEL_FILTERS.map(({ id, label }) => (
-              <button
-                key={id}
-                type="button"
-                className="diag-chip"
-                aria-pressed={filters.level === id}
-                onClick={() => onFilters({ ...filters, level: id })}
+              <div
+                key={item.kind}
+                className={`ui-notice diag-banner-item diag-banner-item--${item.kind}`}
               >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="diag-filter-row">
-          <span className="diag-filter-label" aria-hidden="true">
-            Source
-          </span>
-          <div role="group" aria-label="Source" className="segmented">
-            <button
-              type="button"
-              className="diag-chip"
-              aria-pressed={filters.source === undefined}
-              onClick={() => onFilters({ ...filters, source: undefined })}
-            >
-              All
-            </button>
-            {sources.map((source) => (
-              <button
-                key={source}
-                type="button"
-                className="diag-chip"
-                aria-pressed={filters.source === source}
-                onClick={() => onFilters({ ...filters, source })}
-              >
-                {source}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="diag-filter-row diag-filter-row--end">
-          <button type="button" aria-pressed={paused} onClick={() => onPause(!paused)}>
-            {paused ? "Resume" : "Pause scroll"}
-          </button>
-          {paused && pending > 0 ? (
-            <span className="diag-pending" aria-live="polite">
-              {pending} new
-            </span>
-          ) : null}
-        </div>
-      </div>
-
-      {rows.length === 0 ? (
-        <p className="settings-card settings-empty">
-          {events.length === 0 ? "No events yet." : "No events match these filters."}
-        </p>
-      ) : (
-        // Scrolls on its own on a narrow screen (COD-244), so five columns never widen the page.
-        <div
-          className="settings-card settings-card--flush diag-table-scroll"
-          tabIndex={0}
-          role="region"
-          aria-label="Events"
-        >
-          <table className="diag-table">
-            <thead>
-              <tr>
-                <th scope="col">Time</th>
-                <th scope="col">Severity</th>
-                <th scope="col">Source</th>
-                <th scope="col">Event</th>
-                <th scope="col">Outcome</th>
-              </tr>
-            </thead>
-            <tbody>
-              {/* Newest first: the latest faults are at the top, and new rows arrive there, not off-screen. */}
-              {rows.toReversed().map((event) => (
-                <DiagRow
-                  key={event.id}
-                  event={event}
-                  open={expanded.has(event.id)}
-                  onToggle={() => onToggle(event.id)}
+                <Dot
+                  state={item.kind === "held" || item.kind === "overdue" ? "waiting" : "error"}
                 />
+                <span className="ui-notice-text">{item.text}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="diag-toolbar">
+          <Segmented
+            label="Severity"
+            value={filters.level}
+            options={LEVEL_FILTERS}
+            onChange={(level) => onFilters({ ...filters, level })}
+          />
+          <label className="diag-source">
+            <span className="visually-hidden">Source</span>
+            <select
+              className="ui-select"
+              aria-label="Source"
+              value={filters.source ?? ""}
+              onChange={(event) =>
+                onFilters({ ...filters, source: event.currentTarget.value || undefined })
+              }
+            >
+              <option value="">All sources</option>
+              {sources.map((source) => (
+                <option key={source} value={source}>
+                  {source}
+                </option>
               ))}
-            </tbody>
-          </table>
+            </select>
+            <ChoiceMark />
+          </label>
+          <span className="diag-live-status" role="group" aria-label="Summary">
+            <Dot state={diag.subscribed ? "live" : "off"} />
+            <span className={`diag-live${diag.subscribed ? " diag-live--on" : ""}`}>{live}</span>
+            <span className="diag-count">{counts.total} events</span>
+            <span className="diag-count diag-count--ok">{counts.ok} ok</span>
+            <span className="diag-count diag-count--warn">{counts.warnHeld} warn / held</span>
+            <span className="diag-count diag-count--error">{counts.error} error</span>
+          </span>
         </div>
-      )}
-    </section>
+        <p className="ui-footnote diag-health">
+          <span className="diag-alarm">
+            {health?.alarmAt === undefined ? "Idle" : `Next alarm: ${localTime(health.alarmAt)}`}
+          </span>
+          {health?.held === undefined ? null : (
+            <>
+              {" · "}
+              <span className="diag-hold" title={HOLD_LABELS[health.held]}>
+                {health.held}
+                {health.heldUntil === undefined ? "" : ` until ${localTime(health.heldUntil)}`}
+              </span>
+            </>
+          )}
+          {paused && pending > 0 ? (
+            <>
+              {" · "}
+              <span className="diag-pending" aria-live="polite">
+                {pending} new
+              </span>
+            </>
+          ) : null}
+          {" · "}
+          <button type="button" className="ui-link" disabled={disabled} onClick={onRefresh}>
+            Refresh
+          </button>
+          <span className="ui-narrow-only">
+            {" · "}
+            <button type="button" className="ui-link" onClick={() => onPause(!paused)}>
+              {paused ? "Resume scrolling" : "Pause scrolling"}
+            </button>
+          </span>
+        </p>
+        {diag.error === undefined ? null : (
+          <Footnote tone="danger" role="alert">
+            {diag.error}
+          </Footnote>
+        )}
+
+        {rows.length === 0 ? (
+          <div className="ui-group ui-group--plain settings-empty">
+            {events.length === 0 ? "No events yet." : "No events match these filters."}
+          </div>
+        ) : (
+          // Scrolls on its own on a narrow screen (COD-244), so the columns never widen the page.
+          <div
+            className="ui-group diag-table-scroll"
+            tabIndex={0}
+            role="region"
+            aria-label="Events"
+          >
+            <table className="ui-table diag-table">
+              <thead>
+                <tr>
+                  <th scope="col">Time</th>
+                  <th scope="col">Event</th>
+                  <th scope="col">Source</th>
+                </tr>
+              </thead>
+              <tbody>
+                {/* Newest first: the latest faults are at the top, and new rows arrive there, not off-screen. */}
+                {rows.toReversed().map((event) => (
+                  <DiagRow
+                    key={event.id}
+                    event={event}
+                    open={expanded.has(event.id)}
+                    onToggle={() => onToggle(event.id)}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </Page>
   );
 }
 
@@ -276,35 +282,37 @@ function DiagRow({
   return (
     <Fragment>
       <tr className={`diag-row diag-row--${event.level}`} data-event={event.id}>
-        <td className="diag-time">
+        <td className="diag-time ui-mono">
           <time dateTime={new Date(event.ts).toISOString()}>{time(event.ts)}</time>
         </td>
-        <td>{event.level}</td>
-        <td>{event.source}</td>
-        <td>
-          {hasDetail ? (
-            <button
-              type="button"
-              className="text-button diag-kind"
-              aria-expanded={open}
-              aria-controls={detailId}
-              onClick={onToggle}
-            >
-              {event.kind}
-            </button>
-          ) : (
-            <span className="diag-kind">{event.kind}</span>
-          )}
+        <td className="diag-event">
           <span className="diag-summary-text">{event.summary}</span>
+          <span className="diag-code">
+            {hasDetail ? (
+              <button
+                type="button"
+                className="ui-link diag-kind ui-mono"
+                aria-expanded={open}
+                aria-controls={detailId}
+                onClick={onToggle}
+              >
+                {event.kind}
+              </button>
+            ) : (
+              <span className="diag-kind ui-mono">{event.kind}</span>
+            )}
+            {" · "}
+            <span className={`diag-outcome diag-outcome--${event.outcome}`}>{event.outcome}</span>
+            {" · "}
+            <span className="diag-level">{event.level}</span>
+          </span>
         </td>
-        <td>
-          <span className={`diag-outcome diag-outcome--${event.outcome}`}>{event.outcome}</span>
-        </td>
+        <td className="diag-source-cell">{event.source}</td>
       </tr>
       {hasDetail ? (
         // Always there, so the toggle's `aria-controls` names an element; hidden until opened.
         <tr id={detailId} className="diag-detail-row" hidden={!open}>
-          <td colSpan={5}>{open ? <pre>{JSON.stringify(detail, null, 2)}</pre> : null}</td>
+          <td colSpan={3}>{open ? <pre>{JSON.stringify(detail, null, 2)}</pre> : null}</td>
         </tr>
       ) : null}
     </Fragment>
