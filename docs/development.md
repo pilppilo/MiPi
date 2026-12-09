@@ -84,6 +84,8 @@ pnpm check   # format, lint (incl. the Pi import rule), Worker types, tsc, build
 pnpm test    # Pi Durable runs for real on Durable Object SQLite; the model is faked
 ```
 
+`pnpm check`, `pnpm ledger` and `pnpm arch:map` read the source through one extractor on the TypeScript compiler (`scripts/ts-extract.ts`, MIPI-121), never with text patterns, and stop with `file:line` on anything they can't read. Its tests run under `node --test` (`test/*.node.ts`) before Vitest, because workerd can't start the compiler's native binary.
+
 `pnpm dev` runs the app locally; it needs `OPENCODE_API_KEY` in `.dev.vars` (copy `.dev.vars.example`). Deploys run from GitHub Actions with the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `OPENCODE_API_KEY` (from M1).
 
 ## Working with Pi Durable
