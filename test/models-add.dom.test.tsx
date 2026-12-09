@@ -12,6 +12,7 @@ import {
   ProviderEditor,
 } from "../src/client/SettingsModelsSection.tsx";
 import { providerRows } from "../src/client/models-settings.ts";
+import { type SettingsNav, SettingsNavContext } from "../src/client/settings-nav.tsx";
 import type { DiscoveredModel, ModelOptions } from "../src/protocol.ts";
 import { choiceTrigger, cleanup, click, mount, type } from "./helpers/dom.tsx";
 import { modelOptionsFixture as options } from "./helpers/model-options.ts";
@@ -72,23 +73,41 @@ const withCatalog: ModelOptions = {
   },
 };
 
+/**
+ * Settings' history as the shell keeps it: each page pushed is one entry, and `escape()` takes the top one off, as
+ * Esc, the browser's back or a phone's swipe does (none of them runs the page's own Back).
+ */
+function history() {
+  const pops: (() => void)[] = [];
+  const nav: SettingsNav = {
+    phone: false,
+    push: (pop) => void pops.push(pop),
+    back: () => pops.pop()?.(),
+    setDirty: () => {},
+    close: () => {},
+  };
+  return { nav, escape: () => act(() => pops.pop()?.()) };
+}
+
 function provider(
   id: string,
-  props: { keys: ProviderKeys; actions: ModelsActions; options?: ModelOptions },
+  props: { keys: ProviderKeys; actions: ModelsActions; options?: ModelOptions; nav?: SettingsNav },
 ) {
   const shown = props.options ?? options;
   return mount(
-    <ProviderEditor
-      options={shown}
-      row={providerRows(shown).find((row) => row.id === id)}
-      actions={props.actions}
-      keys={props.keys}
-      disabled={false}
-      locked={false}
-      readLock={undefined}
-      onKeyChange={() => {}}
-      onClose={() => {}}
-    />,
+    <SettingsNavContext value={props.nav}>
+      <ProviderEditor
+        options={shown}
+        row={providerRows(shown).find((row) => row.id === id)}
+        actions={props.actions}
+        keys={props.keys}
+        disabled={false}
+        locked={false}
+        readLock={undefined}
+        onKeyChange={() => {}}
+        onClose={() => {}}
+      />
+    </SettingsNavContext>,
   );
 }
 
@@ -295,8 +314,12 @@ describe("Add model's checks and errors (MIPI-137 review)", () => {
     expect(lookup.lookupModel).not.toHaveBeenCalled();
   });
 
-  it("leaves Fine-tune's error behind when going back", async () => {
-    provider("gateway", { actions: actions(), keys: keys() });
+  it.each([
+    ["its Back", false],
+    ["Esc or the browser's back", true],
+  ])("leaves Fine-tune's error behind when going back by %s", async (_, escape) => {
+    const shell = history();
+    provider("gateway", { actions: actions(), keys: keys(), nav: shell.nav });
     click(button("Add model"));
     type(field("Model id"), "brand-new");
     click(button("Fine-tune"));
@@ -304,7 +327,8 @@ describe("Add model's checks and errors (MIPI-137 review)", () => {
     type(field("Context window (tokens)"), "lots");
     click(button("Done"));
     expect(alert()).toContain("Context window");
-    click(top().querySelector("button.ui-back")!);
+    if (escape) shell.escape();
+    else click(top().querySelector("button.ui-back")!);
     expect(title()).toBe("New model");
     expect(alert()).toBeUndefined();
   });

@@ -1335,6 +1335,16 @@ export function ProviderEditor({
     stageModel(model.id, next.value);
   }
 
+  // Fine-tune closed, by its Back, Esc or the browser's back: its error goes with it, so the model page doesn't
+  // show it. An error the model page set itself (on Add) stays.
+  const shownStack = useRef(sub.stack);
+  useEffect(() => {
+    if (shownStack.current.includes("model-fine-tune") && !sub.stack.includes("model-fine-tune")) {
+      setModelError(undefined);
+    }
+    shownStack.current = sub.stack;
+  }, [sub.stack]);
+
   // A model's page closed (Back, its own Save): its draft goes with it.
   useEffect(() => {
     if (!sub.stack.includes("model")) {
@@ -1840,11 +1850,7 @@ export function ProviderEditor({
         disabled={controlsDisabled}
         error={modelError}
         backLabel={modelEditor.form.name.trim() || modelEditor.defaults?.name || "Model"}
-        onBack={() => {
-          // Fine-tune's error goes with it: the model page shows its own.
-          setModelError(undefined);
-          sub.back();
-        }}
+        onBack={sub.back}
         onChange={changeModelForm}
         onDone={() => {
           const { form } = modelEditor;
