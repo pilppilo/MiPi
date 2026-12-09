@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   conversationAfterSnapshot,
   initialSessionState,
+  readableError,
   sessionReducer,
   type SessionState,
 } from "../src/client/session/session-state.ts";
@@ -339,6 +340,14 @@ describe("session state", () => {
       },
       usage: { models: { "openai/gpt-test": { input: 10, output: 5, totalTokens: 15 } } },
     });
+  });
+
+  it("reads a provider's JSON error as its message, and leaves any other text alone", () => {
+    expect(readableError('{"error":{"message":"Too many requests"}}')).toBe("Too many requests");
+    expect(readableError('529 {"message":"Overloaded"}')).toBe("Overloaded (529)");
+    for (const text of ["401 Unauthorized", "500: {broken}", '{"code":1}']) {
+      expect(readableError(text)).toBe(text);
+    }
   });
 
   it("explains a run or compaction that ended without a result", () => {

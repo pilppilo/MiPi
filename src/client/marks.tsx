@@ -40,7 +40,7 @@ export function BotMark({
 }: {
   readonly summary: ConversationSummary;
   readonly activity: BotActivity | undefined;
-  readonly size?: "small" | "large" | "preview";
+  readonly size?: "small" | "preview";
   /** Draws this look instead of the bot's own: the Look editor's preview of what isn't saved yet. */
   readonly look?: BotLook;
 }) {
@@ -157,7 +157,7 @@ const icon = {
   viewBox: "0 0 24 24",
   fill: "none",
   stroke: "currentColor",
-  strokeWidth: 1.9,
+  strokeWidth: 1.7,
   strokeLinecap: "round",
   strokeLinejoin: "round",
   "aria-hidden": true,
@@ -165,7 +165,7 @@ const icon = {
 
 export const MenuIcon = () => (
   <svg {...icon}>
-    <path d="M6 9h12M6 15h12" />
+    <path d="M4 7h16M4 12h16M4 17h16" />
   </svg>
 );
 
@@ -185,6 +185,42 @@ export const ChevronIcon = () => (
 export const SendIcon = () => (
   <svg {...icon}>
     <path d="M12 19V5M6 11l6-6 6 6" />
+  </svg>
+);
+
+export const StopIcon = () => (
+  <svg {...icon} fill="currentColor" stroke="none">
+    <rect x="5" y="5" width="14" height="14" rx="2.5" />
+  </svg>
+);
+
+export const PlusIcon = () => (
+  <svg {...icon} width={16} height={16}>
+    <path d="M12 5v14M5 12h14" />
+  </svg>
+);
+
+export const SidebarIcon = () => (
+  <svg {...icon}>
+    <path d="M4 5h16v14H4zM9 5v14" />
+  </svg>
+);
+
+export const PanelIcon = () => (
+  <svg {...icon}>
+    <path d="M4 5h16v14H4zM15 5v14" />
+  </svg>
+);
+
+export const CopyIcon = () => (
+  <svg {...icon} width={16} height={16}>
+    <path d="M9 9h10v10H9zM5 15V5h10" />
+  </svg>
+);
+
+export const CheckIcon = () => (
+  <svg {...icon} width={15} height={15}>
+    <path d="M5 12l5 5 9-10" />
   </svg>
 );
 

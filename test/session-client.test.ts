@@ -956,3 +956,126 @@ describe("models and providers settings (COD-273)", () => {
     });
   });
 });
+
+describe("drafts and instant send (MIPI-129)", () => {
+  const CONTROL = [...ALL, "run.control"];
+  const open = () => {
+    const made = setup();
+    made.transport.connected();
+    made.transport.receive(snapshot(CONTROL));
+    made.transport.clear();
+    return made;
+  };
+  type Made = ReturnType<typeof open>;
+  const shown = ({ client }: Made) => client.getState().sending.map(({ text }) => text);
+  const draft = ({ client }: Made, id = 1) => client.getState().drafts.get(id);
+  const submits = ({ transport }: Made) =>
+    transport.sent.filter((frame) => (frame as { type: string }).type === "prompt.submit") as {
+      requestId: string;
+      content: string;
+    }[];
+  /** Lets the client act on an answer. */
+  const turn = async () => {
+    for (let count = 0; count < 5; count++) await Promise.resolve();
+  };
+  const answer = async (made: Made, ok = true) => {
+    const { requestId } = submits(made).at(-1)!;
+    made.transport.receive({
+      type: "command.result",
+      command: "prompt.submit",
+      requestId,
+      ...(ok
+        ? { ok, conversationId: 1, submissionId: 4 }
+        : { ok, error: { code: "command_failed", message: "MiPi is paused." } }),
+    });
+    await turn();
+  };
+
+  it("shows a message at once, empties the draft, and keeps other bots' drafts", async () => {
+    const made = open();
+    made.client.setDraft(1, " hello ");
+    made.client.setDraft(2, "for later");
+    expect(made.client.sendDraft(1)).toBe(true);
+    expect(shown(made)).toEqual(["hello"]);
+    expect([draft(made), draft(made, 2)]).toEqual([undefined, "for later"]);
+    expect(made.client.sendDraft(1)).toBe(false);
+    // Accepted, and its copy never shows here: it goes by itself.
+    await answer(made);
+    expect(shown(made)).toEqual(["hello"]);
+    made.host.runTimers();
+    expect(shown(made)).toEqual([]);
+  });
+
+  it("sends two quick messages one after the other", async () => {
+    const made = open();
+    for (const text of ["one", "two"]) {
+      made.client.setDraft(1, text);
+      made.client.sendDraft(1);
+    }
+    expect(shown(made)).toEqual(["one", "two"]);
+    expect(submits(made).map(({ content }) => content)).toEqual(["one"]);
+    await answer(made);
+    expect(submits(made).map(({ content }) => content)).toEqual(["one", "two"]);
+  });
+
+  it("gives a refused message back, with what followed it, above what is typed since", async () => {
+    const made = open();
+    for (const text of ["one", "two"]) {
+      made.client.setDraft(1, text);
+      made.client.sendDraft(1);
+    }
+    made.client.setDraft(1, "three");
+    await answer(made, false);
+    expect(draft(made)).toBe("one\n\ntwo\n\nthree");
+    expect(shown(made)).toEqual([]);
+    expect(submits(made)).toHaveLength(1);
+    expect(made.client.getState().session.error).toBe("MiPi is paused.");
+  });
+
+  it("keeps the draft while offline", () => {
+    const made = setup();
+    made.client.setDraft(1, "hello");
+    expect(made.client.sendDraft(1)).toBe(false);
+    expect(draft(made)).toBe("hello");
+  });
+
+  it("puts what a Stop withdrew in that conversation's draft, beside what is typed", async () => {
+    const made = open();
+    made.client.setDraft(1, "typed");
+    const stopped = made.client.stopRun(1);
+    made.client.openConversation(2);
+    const stop = made.transport.sent.find(
+      (frame) => (frame as { type: string }).type === "conversation.stop",
+    ) as { requestId: string };
+    made.transport.receive({
+      type: "command.result",
+      command: "conversation.stop",
+      requestId: stop.requestId,
+      ok: true,
+      conversationId: 1,
+      withdrawn: ["one", "two"],
+    });
+    await stopped;
+    expect([draft(made), draft(made, 2)]).toEqual(["one\n\ntwo\n\ntyped", undefined]);
+  });
+
+  it("says why a Stop or Send now didn't happen: offline, rolled back, or cut off", async () => {
+    const error = ({ client }: Made) => client.getState().session.error;
+    const offline = setup();
+    await offline.client.stopRun(1);
+    expect(error(offline)).toContain("You're offline");
+
+    const rolledBack = open();
+    const steered = rolledBack.client.sendNow(1, 7);
+    rolledBack.transport.drop();
+    rolledBack.transport.receive(snapshot(ALL));
+    await steered;
+    expect(error(rolledBack)).toContain("This version of MiPi can't");
+
+    const cut = open();
+    const stopped = cut.client.stopRun(1);
+    cut.client.stop();
+    await stopped;
+    expect(error(cut)).toContain("may not have happened");
+  });
+});

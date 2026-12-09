@@ -1,37 +1,45 @@
 /*
- * MiPi's web door (COD-244): the D · Spaces shell. Chat is the whole screen, on floating surfaces with soft shadows;
- * on a narrow screen the bots drawer slides out from under it, on a wide one it is the sidebar. Light and dark follow
- * the system. Layout first, then the shell's parts, then each panel's own rules.
+ * MiPi's web door (MIPI-129, `docs/web-redesign.md`): a flat sidebar, a slim header and a narrow reading column. On a
+ * narrow screen the sidebar is a drawer over the chat. Light and dark follow the system. Layout first, then the
+ * shell's parts, then each panel's own rules.
  */
 
 :root {
   color-scheme: light dark;
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Both bundled and served from MiPi's own origin (`main.tsx`): the CSP blocks other font hosts. */
+  --font: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  /* The wordmark and bot names (COD-274); body text keeps the system font. */
+  /* The wordmark and bot names (COD-274). */
   --font-names: "Manrope Variable", var(--font);
 
-  --backdrop: #ececf1;
-  --surface: #fafafc;
-  --card: #ffffff;
-  --ink: #17161c;
-  --muted: #5f5d69;
-  --line: #e4e3ea;
-  --soft: #f1f0f5;
-  --soft-strong: #e2e1ea;
-  --accent: #3f35c9;
+  --side: #f4f4f6;
+  --bg: #ffffff;
+  --ink: #1a1a1f;
+  --muted: #65646e;
+  --line: #e6e5ea;
+  --soft: #f1f0f4;
+  --sel: #e7e6ec;
+  --accent: #4a41c4;
+  /* Filled buttons: in the dark, white on `--accent` would be too faint. */
+  --accent-fill: #4a41c4;
   --accent-ink: #ffffff;
-  --link: #3f35c9;
-  --pill: #17161c;
-  --pill-ink: #ffffff;
+  --link: #4a41c4;
+  --link-hover: #332b9e;
+  --warn: #fdf6e7;
+  --warnline: #ead9ac;
   --danger: #b4261f;
-  --shadow-float: 0 2px 6px rgb(23 22 28 / 6%), 0 10px 28px rgb(23 22 28 / 8%);
-  --shadow-button: 0 2px 10px rgb(23 22 28 / 8%);
-  --shadow-card: 0 10px 40px rgb(23 22 28 / 18%);
+  --shadow-menu: 0 10px 30px rgb(0 0 0 / 18%);
 
-  --radius-card: 1.25rem;
-  --radius-field: 1.625rem;
-  --drawer-width: min(18.75rem, 82vw);
+  /* The names Settings, Workbench and the forms still use, until they are redrawn (MIPI-130). */
+  --backdrop: var(--side);
+  --surface: var(--bg);
+  --card: #ffffff;
+  --soft-strong: var(--sel);
+  --shadow-float: 0 0 0 1px var(--line), 0 2px 8px rgb(0 0 0 / 4%);
+  --shadow-button: 0 0 0 1px var(--line);
+  --shadow-card: 0 20px 60px rgb(0 0 0 / 30%);
+  --radius-card: 0.75rem;
+
   --touch: 2.75rem;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
@@ -43,23 +51,21 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --backdrop: #0b0a0f;
-    --surface: #16151b;
-    --card: #222129;
-    --ink: #f2f1f6;
-    --muted: #a9a7b4;
-    --line: #2f2e38;
-    --soft: #2a2932;
-    --soft-strong: #35343f;
-    --accent: #5b50e8;
-    --accent-ink: #ffffff;
+    --side: #161619;
+    --bg: #1d1d21;
+    --ink: #ececf0;
+    --muted: #a2a1ab;
+    --line: #303036;
+    --soft: #27272c;
+    --sel: #2e2e34;
+    --accent: #8078ee;
+    --accent-fill: #5b50e8;
     --link: #a9a2ff;
-    --pill: #f2f1f6;
-    --pill-ink: #17161c;
+    --link-hover: #c4bfff;
+    --warn: #2b261a;
+    --warnline: #514526;
     --danger: #ff8a80;
-    --shadow-float: 0 2px 6px rgb(0 0 0 / 30%), 0 10px 28px rgb(0 0 0 / 35%);
-    --shadow-button: 0 2px 10px rgb(0 0 0 / 35%);
-    --shadow-card: 0 10px 40px rgb(0 0 0 / 55%);
+    --card: #232328;
   }
 }
 
@@ -88,11 +94,14 @@ body {
 
 body:has(.session-workspace) {
   overflow: hidden;
-  background: var(--backdrop);
 }
 
 a {
   color: var(--link);
+}
+
+a:hover {
+  color: var(--link-hover);
 }
 
 button,
@@ -108,11 +117,11 @@ button {
   min-block-size: 2.25rem;
   padding: 0 0.875rem;
   border: 0;
-  border-radius: 0.875rem;
+  border-radius: 0.5rem;
   background: var(--soft);
   transition:
-    transform 0.15s ease,
-    background 0.2s ease;
+    transform 0.08s,
+    background 0.12s;
 }
 
 button:hover:not(:disabled) {
@@ -120,7 +129,7 @@ button:hover:not(:disabled) {
 }
 
 button:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: scale(0.97);
 }
 
 button:disabled {
@@ -231,37 +240,65 @@ textarea {
 
 .page button {
   min-block-size: var(--touch);
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--accent-ink);
   font-weight: 600;
 }
 
-/* ── The shell ───────────────────────────────────────────────────────────────────────────────────────────── */
+/* ── The shell (MIPI-129) ────────────────────────────────────────────────────────────────────────────────── */
 
 .session-workspace {
   position: relative;
   block-size: 100dvh;
   overflow: hidden;
-  background: var(--backdrop);
+  background: var(--bg);
+  font-size: 0.9375rem;
+  line-height: 1.6;
 }
 
-/* The drawer: under the main screen, which slides aside to show it. */
+/* App chrome isn't text to select; what is said, code and fields are. */
+.session-sidebar,
+.conversation-titlebar,
+.prompt-controls,
+.message-actions,
+.activity-header,
+.settings-header,
+.settings-sections {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.icon-button {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: 2rem;
+  min-block-size: 2rem;
+  padding: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* The drawer on a narrow screen, over the chat; the sidebar on a wide one. */
 .session-sidebar {
   position: absolute;
   inset-block: 0;
   inset-inline-start: 0;
-  z-index: 0;
+  z-index: 8;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  inline-size: var(--drawer-width);
-  padding: calc(1rem + var(--safe-top)) 0.875rem calc(1rem + var(--safe-bottom))
-    calc(0.875rem + var(--safe-left));
-  opacity: 0;
+  gap: 0.125rem;
+  inline-size: min(17.5rem, 85vw);
+  padding: calc(0.75rem + var(--safe-top)) 0.75rem calc(0.75rem + var(--safe-bottom))
+    calc(0.75rem + var(--safe-left));
+  border-inline-end: 1px solid var(--line);
+  background: var(--side);
   visibility: hidden;
+  transform: translateX(-100%);
   transition:
-    opacity 0.3s ease,
-    visibility 0s linear 0.42s;
+    transform 0.18s ease,
+    visibility 0s linear 0.18s;
 }
 
 .session-sidebar:focus {
@@ -269,70 +306,61 @@ textarea {
 }
 
 .session-workspace--drawer-open .session-sidebar {
-  opacity: 1;
   visibility: visible;
-  transition: opacity 0.3s ease;
+  transform: none;
+  transition: transform 0.18s ease;
 }
 
 .session-main {
   position: absolute;
   inset: 0;
-  z-index: 1;
-  overflow: hidden;
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-  transform-origin: left center;
-  transition:
-    transform 0.42s var(--ease),
-    border-radius 0.42s ease;
-}
-
-.session-workspace--drawer-open .session-main {
-  transform: translateX(var(--drawer-width)) scale(0.9);
-  border-radius: 2.25rem;
+  background: var(--bg);
 }
 
 .drawer-scrim {
-  display: none;
   position: absolute;
   inset: 0;
   z-index: 5;
   min-block-size: 0;
   padding: 0;
   border-radius: 0;
-  background: transparent;
+  background: rgb(0 0 0 / 30%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
 }
 
 .session-workspace--drawer-open .drawer-scrim {
-  display: block;
+  opacity: 1;
+  pointer-events: auto;
 }
 
-.session-workspace--drawer-open .drawer-scrim:hover,
-.session-workspace--drawer-open .drawer-scrim:active {
-  background: transparent;
+.drawer-scrim:hover:not(:disabled),
+.drawer-scrim:active:not(:disabled) {
+  background: rgb(0 0 0 / 30%);
   transform: none;
 }
 
-/* The drawer's contents. */
+/* The sidebar's rows. */
 .session-header {
-  display: grid;
-  gap: 0.25rem;
-  padding: 0 0.5rem;
+  display: flex;
+  align-items: center;
+  padding: 0.125rem 0 0.625rem 0.625rem;
 }
 
 .session-header h1 {
-  margin: 0 0 0.25rem;
+  flex: 1;
+  margin: 0;
   font-family: var(--font-names);
-  font-size: 1.625rem;
-  font-weight: 750;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.4;
 }
 
 .product-link {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.625rem;
   color: inherit;
   text-decoration: none;
 }
@@ -341,79 +369,54 @@ textarea {
 .mipi-logo {
   display: block;
   color: #fff;
-  inline-size: 1.875rem;
-  block-size: 1.875rem;
-  border-radius: 0.625rem;
+  inline-size: 1.625rem;
+  block-size: 1.625rem;
+  border-radius: 0.375rem;
   background: linear-gradient(135deg, #5b50e8, #8a7bff);
 }
 
-.connection-status {
+.side-row,
+.bot-link {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 0.4rem;
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.875rem;
+  gap: 0.625rem;
+  inline-size: 100%;
+  min-block-size: 2.125rem;
+  padding: 0 0.625rem;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  text-decoration: none;
+  transition: background 0.12s;
 }
 
-.connection-dot {
-  inline-size: 0.5rem;
-  block-size: 0.5rem;
-  border-radius: 50%;
-  background: #c98a00;
+.side-row > svg {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
 }
 
-.connection-dot--connected {
-  background: #1f9d55;
+.side-row--outlined {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-weight: 500;
 }
 
-.connection-dot--failed {
-  background: var(--danger);
+.bot-link:hover {
+  background: var(--sel);
 }
 
-.hold-alert {
-  margin: 0;
-  color: var(--ink);
-  font-size: 0.8125rem;
-  font-weight: 600;
+.side-row[aria-current="page"],
+.bot-link[aria-current="page"] {
+  background: var(--sel);
+  font-weight: 500;
 }
 
-.hold-alert--chat {
-  margin-block-start: 0.375rem;
-  text-align: center;
-}
-
-/* One place at a time: the sidebar where it always shows, the conversation header where it is a drawer. */
-@media (width < 44rem) {
-  .hold-alert--sidebar {
-    display: none;
-  }
-}
-
-@media (width >= 44rem) {
-  .hold-alert--chat {
-    display: none;
-  }
-}
-
-.session-error {
-  margin: 0;
-  padding: 0.625rem 0.75rem;
-  border-radius: 0.875rem;
-  background: color-mix(in srgb, var(--danger) 12%, var(--card));
-  font-size: 0.875rem;
-}
-
-.conversation-navigation {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 0.25rem;
-  min-block-size: 0;
-}
-
-.conversation-navigation-header {
-  padding-block: 0.25rem;
+.space-navigation {
+  display: grid;
+  gap: 0.125rem;
 }
 
 .conversation-list {
@@ -435,128 +438,163 @@ textarea {
   list-style: none;
 }
 
+.conversation-list li {
+  min-inline-size: 0;
+}
+
 .conversation-list-empty {
   margin: 0;
-  padding: 0 0.5rem;
+  padding: 0 0.625rem;
   color: var(--muted);
 }
 
-/* A bot: its mark, its name and what it's doing. */
-.bot-link {
+.side-heading {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
-  min-block-size: 3rem;
-  padding: 0.25rem 0.5rem;
-  border-radius: 0.875rem;
-  color: inherit;
-  text-decoration: none;
-  transition: background 0.2s ease;
+  justify-content: space-between;
+  min-block-size: 1.75rem;
+  margin-block-start: 0.5rem;
+  padding: 0 0 0 0.625rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 500;
 }
 
-.bot-link:hover {
-  background: color-mix(in srgb, var(--soft-strong) 60%, transparent);
+.side-heading h2 {
+  margin: 0;
+  font: inherit;
 }
 
-.bot-link[aria-current="page"] {
-  background: var(--soft-strong);
+.side-heading .icon-button {
+  inline-size: 1.75rem;
+  min-block-size: 1.75rem;
 }
 
-.bot-text {
-  display: grid;
-  min-inline-size: 0;
+.helpers-toggle {
+  inline-size: 100%;
+  padding-inline-end: 0.375rem;
+  background: transparent;
+}
+
+.helpers-toggle > svg,
+.tool-fold > summary > svg:last-child {
+  transition: transform 0.12s;
+}
+
+.helpers-toggle[aria-expanded="true"] > svg,
+.tool-fold[open] > summary > svg:last-child {
+  transform: rotate(90deg);
 }
 
 .bot-name {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
+  flex: 1;
   min-inline-size: 0;
   overflow: hidden;
-  font-family: var(--font-names);
-  font-size: 0.9375rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.bot-status {
+.bot-note {
+  flex: none;
+  max-inline-size: 40%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-chats .bot-link:not([aria-current="page"], :hover) {
+  color: var(--muted);
+}
+
+.drawer-footer {
+  display: grid;
+  gap: 0.125rem;
+  padding-block-start: 0.375rem;
+}
+
+.connection-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.25rem 0.625rem;
   color: var(--muted);
   font-size: 0.75rem;
 }
 
-.bot-children .bot-status {
-  display: none;
+.connection-dot {
+  inline-size: 0.4375rem;
+  block-size: 0.4375rem;
+  border-radius: 50%;
+  background: #c98a00;
 }
 
-.bot-row {
-  display: flex;
-  align-items: center;
-  gap: 0.125rem;
+.connection-dot--connected {
+  background: #1a9a55;
 }
 
-.bot-row .bot-link {
-  flex: 1;
-  min-inline-size: 0;
+.connection-dot--failed {
+  background: var(--danger);
 }
 
-.bot-expand {
-  display: grid;
-  flex: none;
-  place-items: center;
-  inline-size: 2.25rem;
-  padding: 0;
-  border-radius: 0.625rem;
-  background: transparent;
-  color: var(--muted);
-}
-
-.bot-expand[aria-disabled="true"] {
-  cursor: default;
-}
-
-.bot-expand > svg {
-  transition: transform 0.15s var(--ease);
-}
-
-.bot-expand[aria-expanded="true"] > svg {
-  transform: rotate(90deg);
-}
-
-.conversation-list .bot-children {
-  gap: 0;
-  margin-inline-start: 1.4375rem;
-  padding-inline-start: 0.75rem;
-  border-inline-start: 1px solid var(--line);
-}
-
-.conversation-list .bot-children[hidden] {
-  display: none;
-}
-
-.bot-children .bot-link {
-  min-block-size: 2.25rem;
-  padding: 0.25rem 0.625rem;
-  border-radius: 0.625rem;
-  color: var(--muted);
-  transition:
-    background 0.2s ease,
-    color 0.2s ease;
-}
-
-.bot-children .bot-link:hover,
-.bot-children .bot-link[aria-current="page"] {
+.hold-alert {
+  margin: 0;
   color: var(--ink);
-}
-
-.bot-children .bot-name {
-  font-size: 0.875rem;
-  font-weight: 450;
-}
-
-.bot-children .bot-link[aria-current="page"] .bot-name {
+  font-size: 0.8125rem;
   font-weight: 500;
+}
+
+.hold-alert--sidebar {
+  padding: 0.25rem 0.625rem;
+}
+
+.hold-alert--chat {
+  padding: 0.375rem 1rem;
+  border-block-end: 1px solid var(--warnline);
+  background: var(--warn);
+  text-align: center;
+}
+
+/* One place at a time: the sidebar where it shows, above the chat where it is a drawer or hidden. */
+@media (width < 44rem) {
+  .hold-alert--sidebar {
+    display: none;
+  }
+}
+
+@media (width >= 44rem) {
+  .session-workspace:not(.session-workspace--sidebar-hidden) .hold-alert--chat {
+    display: none;
+  }
+}
+
+/* What went wrong, in one place, over whichever screen is open. */
+.session-error {
+  position: absolute;
+  inset-block-start: calc(4rem + var(--safe-top));
+  inset-inline: 1rem;
+  z-index: 25;
+  display: flex;
+  align-items: start;
+  gap: 0.5rem;
+  inline-size: fit-content;
+  max-inline-size: min(32rem, 100% - 2rem);
+  margin-inline: auto;
+  padding: 0.375rem 0.375rem 0.375rem 0.875rem;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--bg));
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+  box-shadow: var(--shadow-menu);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.session-error p {
+  margin: 0;
+  padding-block: 0.3125rem;
 }
 
 /*
@@ -568,8 +606,8 @@ textarea {
 
   flex: none;
   display: block;
-  inline-size: 1.875rem;
-  block-size: 1.875rem;
+  inline-size: 1.375rem;
+  block-size: 1.375rem;
 }
 
 .bot-mark-face {
@@ -585,8 +623,8 @@ textarea {
   );
   color: var(--bot-ink, #fff);
   font-family: var(--font-names);
-  font-size: 0.875rem;
-  font-weight: 750;
+  font-size: 0.6875rem;
+  font-weight: 700;
   line-height: 1;
   mask: var(--mark-shape) center / 100% 100% no-repeat;
 }
@@ -609,30 +647,13 @@ textarea {
 
 /* Two letters step down a size; an emoji keeps its own weight and colour. */
 .bot-mark-face--pair {
-  font-size: 0.6875rem;
+  font-size: 0.5625rem;
   letter-spacing: -0.02em;
 }
 
 .bot-mark-face--emoji {
-  font-size: 1rem;
+  font-size: 0.8125rem;
   font-weight: 400;
-}
-
-.bot-mark--large {
-  inline-size: 3rem;
-  block-size: 3rem;
-}
-
-.bot-mark--large .bot-mark-face {
-  font-size: 1.375rem;
-}
-
-.bot-mark--large .bot-mark-face--pair {
-  font-size: 1.0625rem;
-}
-
-.bot-mark--large .bot-mark-face--emoji {
-  font-size: 1.625rem;
 }
 
 /* The Look editor's preview (MIPI-39). */
@@ -658,10 +679,6 @@ textarea {
   display: block;
   inline-size: 100%;
   block-size: 100%;
-}
-
-.bot-mark--asleep {
-  opacity: 0.5;
 }
 
 .bot-mark--awake {
@@ -696,7 +713,8 @@ textarea {
 }
 
 .bot-dot--running {
-  animation: bot-dot-pulse 1.2s ease-in-out infinite;
+  background: var(--accent);
+  animation: bot-dot-pulse 1s ease-in-out infinite;
 }
 
 .bot-dot--unread {
@@ -705,29 +723,18 @@ textarea {
 
 @keyframes bot-dot-pulse {
   50% {
-    opacity: 0.35;
+    opacity: 0.25;
   }
-}
-
-.drawer-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.new-bot-toggle {
-  flex: 1;
 }
 
 .new-bot-form {
   display: grid;
   flex-basis: 100%;
   gap: 0.5rem;
-  padding: 0.875rem;
-  border-radius: var(--radius-card);
-  background: var(--card);
-  box-shadow: var(--shadow-float);
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--bg);
 }
 
 .new-bot-form label {
@@ -736,54 +743,63 @@ textarea {
   font-size: 0.875rem;
 }
 
+.new-bot-form input {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
 .new-bot-actions {
   display: flex;
   gap: 0.5rem;
 }
 
-/* The main screen: a header over the transcript, and the floating composer. */
+/* The main screen: a slim header, the transcript, and the composer. Only the transcript scrolls. */
 .conversation-view {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   block-size: 100%;
   min-inline-size: 0;
+}
+
+.conversation-view > * {
+  flex: none;
 }
 
 .conversation-header {
   position: relative;
   z-index: 3;
-  padding: calc(0.75rem + var(--safe-top)) calc(1rem + var(--safe-right)) 0.25rem
-    calc(1rem + var(--safe-left));
-  background: var(--surface);
+  padding-block-start: var(--safe-top);
+  background: var(--bg);
 }
 
 .conversation-titlebar {
-  display: grid;
-  grid-template-columns: var(--touch) minmax(0, 1fr) var(--touch);
-  align-items: start;
-  gap: 0.5rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  block-size: 3.5rem;
+  padding: 0 calc(0.5rem + var(--safe-right)) 0 calc(0.5rem + var(--safe-left));
+  border-block-end: 1px solid var(--line);
 }
 
-.titlebar-slot {
-  inline-size: var(--touch);
-}
-
-/* The bot's mark, top centre: tap it for its details. */
+/* The bot's name: press it for its details. */
 .bot-profile {
-  justify-self: center;
   min-inline-size: 0;
-  max-inline-size: 100%;
 }
 
 .bot-profile > summary {
-  display: grid;
-  justify-items: center;
-  gap: 0.25rem;
-  min-block-size: var(--touch);
-  padding: 0.125rem 0.5rem;
-  border-radius: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 2.25rem;
+  padding: 0 0.5rem;
+  border-radius: 0.5rem;
   list-style: none;
   cursor: pointer;
+}
+
+.bot-profile > summary:hover,
+.bot-profile[open] > summary {
+  background: var(--sel);
 }
 
 .bot-profile > summary::-webkit-details-marker {
@@ -791,12 +807,11 @@ textarea {
 }
 
 .bot-profile > summary h2 {
-  max-inline-size: 14rem;
   margin: 0;
   overflow: hidden;
   font-family: var(--font-names);
-  font-size: 0.8125rem;
-  font-weight: 650;
+  font-size: 1rem;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -805,22 +820,35 @@ textarea {
   outline: none;
 }
 
+.conversation-state {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.conversation-tools {
+  display: flex;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+}
+
 .bot-profile-panel {
   position: absolute;
-  inset-inline: 0;
-  inset-block-start: calc(100% + 0.25rem);
+  inset-inline-start: calc(0.75rem + var(--safe-left));
+  inset-block-start: calc(3.5rem + var(--safe-top));
   display: grid;
   gap: 0.75rem;
-  inline-size: min(36rem, 100% - 1.5rem);
-  max-block-size: min(70dvh, 32rem);
-  margin-inline: auto;
+  inline-size: min(32rem, 100% - 1.5rem);
+  max-block-size: min(75dvh, 36rem);
   padding: 1rem;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
   background: var(--card);
-  box-shadow: var(--shadow-float);
+  box-shadow: var(--shadow-menu);
   font-size: 0.875rem;
+  animation: pop 0.14s ease-out;
 }
 
 .bot-profile-actions {
@@ -829,13 +857,6 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-}
-
-.system-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-block-size: var(--touch);
 }
 
 .activity-toggle span {
@@ -859,11 +880,10 @@ textarea {
 }
 
 .read-only-banner {
-  margin: 0.5rem auto 0;
-  max-inline-size: 40rem;
-  padding: 0.5rem 0.75rem;
-  border-radius: 0.875rem;
-  background: var(--soft);
+  justify-content: center;
+  padding: 0.375rem 1rem;
+  border-block-end: 1px solid var(--line);
+  background: var(--side);
   font-size: 0.875rem;
 }
 
@@ -872,15 +892,20 @@ textarea {
   margin: 0;
 }
 
-/* The transcript: bot replies are plain text, the owner's own messages are pills. */
+/* The narrow reading column. */
+.conversation-view > .transcript,
+.conversation-view > .workbench-scroll {
+  flex: 1;
+}
+
 .transcript {
-  --transcript-entry-gap: 1.125rem;
+  --turn-gap: 1rem;
 
   min-block-size: 0;
   overflow-y: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  padding: 0.5rem calc(1.375rem + var(--safe-right)) 1rem calc(1.375rem + var(--safe-left));
+  padding: 1.125rem calc(1rem + var(--safe-right)) 0.75rem calc(1rem + var(--safe-left));
 }
 
 .transcript:focus {
@@ -888,8 +913,13 @@ textarea {
 }
 
 .transcript > * {
-  max-inline-size: 46rem;
+  max-inline-size: 45rem;
   margin-inline: auto;
+}
+
+.transcript > * + *,
+.transcript > .transcript-error:not(:first-child) {
+  margin-block-start: var(--turn-gap);
 }
 
 .transcript-empty {
@@ -897,70 +927,193 @@ textarea {
   text-align: center;
 }
 
-/* The composer floats above the bottom edge and the keyboard. */
+.transcript-empty--start {
+  margin-block-start: min(20dvh, 8rem);
+  color: var(--ink);
+  font-family: var(--font-names);
+  font-size: 1.375rem;
+  font-weight: 600;
+}
+
+/* The composer: the queue, the box, then its pickers and buttons. */
 .prompt-bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 0.25rem 0.5rem;
-  inline-size: min(46rem, 100% - 1.5rem - var(--safe-left) - var(--safe-right));
-  margin: 0.25rem auto calc(0.75rem + var(--safe-bottom));
-  padding: 0.375rem 0.375rem 0.375rem 1.125rem;
-  border-radius: var(--radius-field);
-  background: var(--card);
-  box-shadow: var(--shadow-float);
+  inline-size: min(45rem, 100% - 2rem - var(--safe-left) - var(--safe-right));
+  margin: 0 auto calc(0.75rem + var(--safe-bottom));
+  padding: 0.75rem 0.75rem 0.625rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--bg);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 6%);
+}
+
+.prompt-bar:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 
 .prompt-bar textarea {
+  display: block;
   inline-size: 100%;
-  min-block-size: 2.5rem;
   max-block-size: 10rem;
-  padding: 0.5rem 0;
+  padding: 0;
   border: 0;
   border-radius: 0;
+  outline: none;
   background: transparent;
-  font: inherit;
-  font-size: 1rem;
-  line-height: 1.5rem;
+  line-height: 1.6;
   resize: none;
   field-sizing: content;
 }
 
-.prompt-bar textarea:focus {
-  outline: none;
+.prompt-bar textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
-.prompt-bar:focus-within {
-  box-shadow:
-    0 0 0 2px var(--accent),
-    var(--shadow-float);
-}
-
-.send-button {
-  display: grid;
-  place-items: center;
-  inline-size: 2.5rem;
-  block-size: 2.5rem;
-  min-block-size: 0;
-  padding: 0;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-
-.send-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 85%, black);
-}
-
-.typing-indicator {
-  grid-column: 1 / -1;
-  margin: 0;
+.prompt-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0.5rem 0 0 -0.5rem;
   color: var(--muted);
   font-size: 0.8125rem;
 }
 
-.typing-indicator:empty {
-  block-size: 0;
+.prompt-picker {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
+  border-radius: 0.5rem;
+}
+
+.prompt-picker:has(label) {
+  flex: none;
+}
+
+.prompt-picker:empty {
+  display: none;
+}
+
+.prompt-picker:hover {
+  background: var(--sel);
+}
+
+.prompt-picker label {
+  flex: none;
+  padding-inline-start: 0.5rem;
+}
+
+.prompt-picker select {
+  min-inline-size: 0;
+  max-inline-size: 12rem;
+  min-block-size: 2rem;
+  padding: 0 1.375rem 0 0.5rem;
+  overflow: hidden;
+  border: 0;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E")
+    right 0.375rem center / 0.875rem no-repeat;
+  appearance: none;
+  text-overflow: ellipsis;
+  field-sizing: content;
+}
+
+.prompt-picker label + select {
+  padding-inline-start: 0.25rem;
+}
+
+.prompt-picker option,
+.prompt-picker optgroup {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.typing-indicator {
+  flex: 1 1000 0;
+  min-inline-size: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.send-button,
+.stop-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 2.125rem;
+  block-size: 2.125rem;
+  min-block-size: 0;
+  padding: 0;
+  border-radius: 0.5625rem;
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+}
+
+/* Beside Send, Stop steps back: one filled button at a time. */
+.stop-button:not(:last-child) {
+  background: var(--sel);
+  color: var(--ink);
+}
+
+.send-button:hover:not(:disabled),
+.stop-button:last-child:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-fill) 85%, black);
+}
+
+.send-button:disabled {
+  opacity: 0.4;
+}
+
+.stop-button svg {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.queued-inputs {
+  display: grid;
+  gap: 0.25rem;
+  max-block-size: 9rem;
+  margin: 0 0 0.625rem -0.25rem;
+  padding: 0 0 0.5rem;
+  overflow-y: auto;
+  border-block-end: 1px solid var(--line);
+  list-style: none;
+}
+
+.queued-inputs li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-block-size: 2rem;
+  padding-inline-start: 0.25rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.queued-text {
+  display: -webkit-box;
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.queued-state {
+  flex: none;
+  font-size: 0.75rem;
+}
+
+.queued-send {
+  flex: none;
+  min-block-size: 1.75rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.8125rem;
 }
 
 /* Activity and Settings: sheets over the main screen on a narrow one. */
@@ -1070,43 +1223,79 @@ textarea {
   margin-block-start: 0;
 }
 
-/* Wide: the drawer is a sidebar, the main screen a card beside it. */
+/* Wide: the sidebar beside the chat. */
 @media (width >= 44rem) {
   .session-workspace {
     display: grid;
-    grid-template-columns: minmax(15rem, 18rem) minmax(0, 1fr);
+    grid-template-columns: 15.5rem minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    transition: grid-template-columns 0.18s ease;
   }
 
-  .session-sidebar {
-    position: static;
+  .session-workspace--sidebar-hidden {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+
+  .session-sidebar,
+  .session-workspace--drawer-open .session-sidebar {
+    position: relative;
     grid-column: 1;
     grid-row: 1;
-    inline-size: auto;
-    opacity: 1;
+    inline-size: 15.5rem;
     visibility: visible;
+    transform: none;
+    transition: transform 0.18s ease;
+  }
+
+  .session-workspace--sidebar-hidden .session-sidebar {
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition:
+      transform 0.18s ease,
+      visibility 0s linear 0.18s;
   }
 
   .session-main {
     position: relative;
     grid-column: 2;
     grid-row: 1;
-    margin: 0.625rem 0.625rem 0.625rem 0;
-    border-radius: 1.75rem;
-    box-shadow: var(--shadow-float);
   }
 
-  .session-workspace--drawer-open .session-main {
-    transform: none;
-    border-radius: 1.75rem;
+  .drawer-scrim {
+    display: none;
   }
 
-  .drawer-toggle {
-    visibility: hidden;
+  .conversation-titlebar {
+    block-size: 3.25rem;
+    padding-inline: 0.75rem 1.25rem;
   }
 
-  .transcript,
+  .bot-profile > summary h2 {
+    font-size: 0.9375rem;
+  }
+
+  .bot-profile-panel {
+    inset-block-start: calc(3.25rem + var(--safe-top));
+  }
+
+  /* The sidebar's own button hides it; this one brings it back. */
+  .session-workspace:not(.session-workspace--sidebar-hidden) .drawer-toggle {
+    display: none;
+  }
+
+  .activity-toggle {
+    display: none;
+  }
+
+  .transcript {
+    --turn-gap: 1.25rem;
+
+    padding: 1.5rem 1.5rem 0.75rem;
+  }
+
   .prompt-bar {
-    padding-inline-start: 1.375rem;
+    inline-size: min(45rem, 100% - 3rem);
+    margin-block-end: calc(1.25rem + var(--safe-bottom));
   }
 
   .activity-panel,
@@ -1114,9 +1303,6 @@ textarea {
     position: relative;
     grid-column: 2;
     grid-row: 1;
-    margin: 0.625rem 0.625rem 0.625rem 0;
-    border-radius: 1.75rem;
-    box-shadow: var(--shadow-float);
   }
 
   .settings-panel {
@@ -1144,17 +1330,33 @@ textarea {
   }
 }
 
+@media (width < 44rem) {
+  .activity-panel-toggle {
+    display: none;
+  }
+}
+
 @media (width >= 75rem) {
   .session-workspace--activity-open {
-    grid-template-columns: minmax(15rem, 18rem) minmax(32rem, 1fr) minmax(18rem, 24rem);
+    grid-template-columns: 15.5rem minmax(0, 1fr) 16.25rem;
+  }
+
+  .session-workspace--activity-open.session-workspace--sidebar-hidden {
+    grid-template-columns: 0 minmax(0, 1fr) 16.25rem;
   }
 
   .session-workspace--activity-open .session-main {
     display: block;
   }
 
+  .session-workspace--settings-open .session-main {
+    display: none;
+  }
+
   .activity-panel {
     grid-column: 3;
+    border-inline-start: 1px solid var(--line);
+    background: var(--side);
   }
 }
 
@@ -1181,6 +1383,7 @@ textarea {
     app-region: drag;
   }
 
+  .conversation-titlebar button,
   .bot-profile {
     -webkit-app-region: no-drag;
     app-region: no-drag;
@@ -1195,26 +1398,45 @@ textarea {
   }
 }
 
-/* Wide, the main screen fills its side, so the window's buttons (in the theme colour) sit on the same colour. */
+/* Wide, the slim header is the title bar: it keeps clear of the window's buttons at either end. */
 @media (display-mode: window-controls-overlay) and (width >= 44rem) {
-  .session-main,
-  .activity-panel,
-  .settings-panel {
-    margin: 0;
-    border-radius: 0;
+  .conversation-header {
+    padding-block-start: 0;
   }
 
-  /* The bot's mark sits in the strip, between its ends; its name is below the window's buttons. */
-  .session-main .conversation-header {
-    padding-block-start: 0.375rem;
+  .bot-profile-panel {
+    inset-block-start: 3.25rem;
+  }
+
+  .conversation-titlebar {
+    padding-inline-end: calc(
+      100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 0.75rem
+    );
+  }
+
+  .session-workspace--sidebar-hidden .conversation-titlebar {
+    padding-inline-start: calc(env(titlebar-area-x, 0px) + 0.75rem);
   }
 }
 
-/* Touch screens: every control at least 44 px tall (COD-244). */
+/* Touch screens: every control at least 44 px tall (COD-244), and fields at 16 px, so a phone doesn't zoom in. */
 @media (pointer: coarse), (width < 44rem) {
-  button:not(.text-button, .send-button, .drawer-scrim),
+  button:not(.text-button, .drawer-scrim),
   select,
-  .settings-sections button {
+  .prompt-picker select,
+  .settings-sections button,
+  .side-row,
+  .bot-link,
+  .bot-profile > summary,
+  .tool-fold > summary {
+    min-block-size: var(--touch);
+  }
+
+  .icon-button,
+  .side-heading .icon-button,
+  .send-button,
+  .stop-button {
+    inline-size: var(--touch);
     min-block-size: var(--touch);
   }
 
@@ -1222,26 +1444,39 @@ textarea {
     min-block-size: var(--touch);
   }
 
-  .bot-expand {
-    inline-size: var(--touch);
+  .prompt-bar textarea,
+  .new-bot-form input {
+    font-size: 1rem;
   }
+}
 
-  .bot-children .bot-link {
-    min-block-size: 2.5rem;
+/* No hover to show them on. */
+@media (hover: none) {
+  .message-actions {
+    opacity: 1;
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes message-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-main,
-  .session-sidebar,
-  .bot-expand > svg,
-  button {
-    transition: none;
-  }
-
-  .bot-mark--awake,
-  .bot-dot--running {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }
 
@@ -1435,12 +1670,13 @@ textarea {
 .transcript-list {
   display: grid;
   margin-block: 0;
-  gap: var(--transcript-entry-gap);
+  gap: var(--turn-gap);
 }
 
 .transcript-turn {
   display: grid;
   gap: 0.625rem;
+  min-inline-size: 0;
 }
 
 .tool-executions {
@@ -1534,10 +1770,6 @@ ul.diagnostics {
   white-space: nowrap;
 }
 
-.transcript-fork--placeholder {
-  visibility: hidden;
-}
-
 .transcript-message p {
   margin: 0;
   overflow-wrap: anywhere;
@@ -1585,6 +1817,11 @@ ul.diagnostics {
   padding-inline-start: 1.5rem;
 }
 
+/* The transcript is itself a list: a reply's own first level starts over. */
+.markdown > ul {
+  list-style-type: disc;
+}
+
 .markdown li + li {
   margin-block-start: 0.125rem;
 }
@@ -1626,23 +1863,6 @@ ul.diagnostics {
 
 .tool-output summary {
   overflow-wrap: anywhere;
-}
-
-.transcript-message--live {
-  margin-block-start: var(--transcript-entry-gap);
-}
-
-.compaction-status,
-.transcript-error {
-  margin-block-start: 1rem;
-}
-
-.transcript-message--queued {
-  opacity: 0.6;
-}
-
-.queued-inputs {
-  margin-block-start: 1rem;
 }
 
 .transcript-load {
@@ -1806,15 +2026,11 @@ ul.diagnostics {
   --diag-warn: #c98a00;
 }
 
-/* ── The transcript's look (D · Spaces) ──────────────────────────────────────────────────────────────────── */
+/* ── The transcript's look (MIPI-129) ────────────────────────────────────────────────────────────────────── */
 
 .transcript-list > li {
   display: grid;
-}
-
-.transcript-message {
-  font-size: 1rem;
-  line-height: 1.55;
+  min-inline-size: 0;
 }
 
 .transcript-message header {
@@ -1822,28 +2038,16 @@ ul.diagnostics {
   font-size: 0.75rem;
 }
 
-/* Only the time shows: who said it is the pill or the plain text. */
-.transcript-message--user header strong,
-.transcript-message--assistant header strong {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 .transcript-message--user {
   justify-self: end;
-  max-inline-size: min(80%, 34rem);
+  max-inline-size: 80%;
   padding: 0.625rem 1rem;
-  border-radius: 1.375rem;
-  background: var(--pill);
-  color: var(--pill-ink);
+  border-radius: 1rem;
+  background: var(--soft);
 }
 
-.transcript-message--user header {
-  display: none;
+.transcript-message--sending {
+  animation: message-in 0.18s ease-out;
 }
 
 .transcript-message--system,
@@ -1851,13 +2055,110 @@ ul.diagnostics {
 .transcript-message--compaction,
 .transcript-message--reset,
 .transcript-message--event {
-  padding: 0.75rem 1rem;
-  border-radius: 1rem;
-  background: var(--soft);
-  font-size: 0.875rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
 }
 
-/* Tool calls fold into a quiet line each. */
+/* A reply's actions: there on the last one, on hover or focus on the rest. */
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-block-size: 1.75rem;
+  margin-inline-start: -0.375rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.message-actions--last,
+.transcript-message:hover > .message-actions,
+.transcript-message:focus-within > .message-actions {
+  opacity: 1;
+}
+
+.message-actions .icon-button {
+  inline-size: 1.75rem;
+  min-block-size: 1.75rem;
+}
+
+/* Tool calls, folded into one quiet line. */
+.tool-fold {
+  min-inline-size: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.tool-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  min-block-size: 1.75rem;
+  margin-inline-start: -0.375rem;
+  padding-inline: 0.375rem;
+  border-radius: 0.5rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+.tool-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-fold > summary:hover {
+  background: var(--sel);
+}
+
+.tool-fold > summary > svg {
+  flex: none;
+  inline-size: 0.9375rem;
+  block-size: 0.9375rem;
+}
+
+.tool-fold > ul,
+.tool-fold > .markdown {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.25rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.tool-fold li {
+  min-inline-size: 0;
+}
+
+.tool-fold li p {
+  margin: 0.25rem 0 0;
+  white-space: pre-wrap;
+}
+
+.thinking {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-end: 0;
+  color: var(--muted);
+}
+
+.thinking-dot {
+  flex: none;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: bot-dot-pulse 1s ease-in-out infinite;
+}
+
 .tool-executions {
   gap: 0.25rem;
   margin-inline-start: 0;
@@ -1881,7 +2182,7 @@ ul.diagnostics {
 
 .tool-execution pre,
 .markdown pre {
-  border-radius: 0.75rem;
+  border-radius: 0.5rem;
 }
 
 .tool-execution--failed {
@@ -1889,16 +2190,44 @@ ul.diagnostics {
 }
 
 .transcript-error {
-  padding: 0.75rem 1rem;
-  border-radius: 1rem;
-  background: color-mix(in srgb, var(--danger) 12%, var(--card));
+  margin-block: 0;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
   font-size: 0.875rem;
+  overflow-wrap: anywhere;
 }
 
 .compaction-status,
-.responding {
+.transcript-note {
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
+}
+
+/* Touch sizes for the small controls in messages and a bot's details. */
+@media (pointer: coarse), (width < 44rem) {
+  .message-actions .icon-button {
+    inline-size: var(--touch);
+    min-block-size: var(--touch);
+  }
+
+  .message-actions {
+    margin-inline-start: -0.875rem;
+  }
+
+  .tool-fold > summary,
+  .tool-output > summary,
+  .bot-context > summary,
+  .bot-profile-panel .bot-profile-tabs [role="tab"],
+  .bot-profile-panel .detail-row select {
+    min-block-size: var(--touch);
+  }
+
+  .tool-output > summary,
+  .bot-context > summary {
+    display: list-item;
+    align-content: center;
+  }
 }
 
 /* Settings → Diagnostics on a narrow screen: the table scrolls in its own box (COD-244). */
@@ -2417,13 +2746,13 @@ ul.diagnostics {
 .primary-button {
   min-block-size: var(--touch);
   border-radius: calc(var(--touch) / 2);
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--accent-ink);
   font-weight: 600;
 }
 
 .primary-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 85%, black);
+  background: color-mix(in srgb, var(--accent-fill) 85%, black);
 }
 
 .new-bot-actions .primary-button {
@@ -2700,8 +3029,8 @@ ul.diagnostics {
 }
 
 .look-chips button[aria-pressed="true"] {
-  background: var(--pill);
-  color: var(--pill-ink);
+  background: var(--ink);
+  color: var(--bg);
 }
 
 .look-text input {
@@ -2797,85 +3126,6 @@ ul.diagnostics {
   margin: 0 0 0.25rem;
   font-size: 0.75rem;
   opacity: 0.7;
-}
-
-/* ── Spaces (COD-249) ────────────────────────────────────────────────────────────────────────────────────── */
-
-.space-navigation {
-  display: grid;
-  gap: 0.25rem;
-}
-
-.space-navigation ul {
-  display: grid;
-  gap: 0.125rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.space-link {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  inline-size: 100%;
-  min-block-size: var(--touch);
-  padding: 0 0.625rem;
-  border-radius: 0.875rem;
-  background: transparent;
-  font-size: 0.9375rem;
-  text-align: start;
-}
-
-.space-link[aria-current="page"] {
-  background: var(--soft-strong);
-  font-weight: 600;
-}
-
-/* The composer, then the tabs under it: one more row in the main screen. */
-.conversation-view {
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
-}
-
-.space-tabs {
-  display: flex;
-  justify-content: space-around;
-  gap: 0.5rem;
-  padding: 0.125rem calc(1rem + var(--safe-right)) calc(0.375rem + var(--safe-bottom))
-    calc(1rem + var(--safe-left));
-}
-
-.space-tabs button {
-  display: grid;
-  justify-items: center;
-  gap: 0.125rem;
-  min-inline-size: 5rem;
-  min-block-size: var(--touch);
-  padding: 0.25rem 0.75rem;
-  border-radius: 1rem;
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.75rem;
-}
-
-.space-tabs button[aria-current="page"] {
-  background: var(--soft);
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.conversation-view:has(.space-tabs) .prompt-bar {
-  margin-block-end: 0.5rem;
-}
-
-@media (width >= 44rem) {
-  .space-tabs {
-    display: none;
-  }
-
-  .conversation-view:has(.space-tabs) .prompt-bar {
-    margin-block-end: calc(0.75rem + var(--safe-bottom));
-  }
 }
 
 /* ── Workbench (COD-249) ─────────────────────────────────────────────────────────────────────────────────── */
@@ -3042,10 +3292,6 @@ ul.diagnostics {
 }
 
 /* Approval cards (COD-238). Chat keeps them between the transcript and composer. */
-.conversation-view:has(> .approval-cards--chat) {
-  grid-template-rows: auto minmax(0, 1fr) auto auto auto;
-}
-
 .bot-dot--approval {
   background: #c98a00;
 }
@@ -3062,12 +3308,13 @@ ul.diagnostics {
 
 .approval-banner {
   max-block-size: min(7rem, 20dvh);
-  margin: 0 0.75rem 0.5rem;
+  margin: 0.5rem 0 0;
   padding: 0.5rem 0.75rem;
   overflow: auto;
-  border-inline-start: 3px solid #c98a00;
+  flex: none;
+  border: 1px solid var(--warnline);
   border-radius: 0.5rem;
-  background: var(--card);
+  background: var(--warn);
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
 }
@@ -3092,8 +3339,8 @@ ul.diagnostics {
 .approval-cards--chat {
   max-block-size: min(21rem, 46dvh);
   margin-inline: auto;
-  inline-size: min(100%, 52rem);
-  padding: 0.5rem calc(0.75rem + var(--safe-right)) 0.625rem calc(0.75rem + var(--safe-left));
+  inline-size: min(100%, 47rem);
+  padding: 0.5rem calc(1rem + var(--safe-right)) 0.625rem calc(1rem + var(--safe-left));
   overflow: auto;
 }
 
@@ -3101,11 +3348,9 @@ ul.diagnostics {
   display: grid;
   gap: 0.375rem;
   padding: 0.75rem 1rem;
-  border: 1px solid var(--line);
-  border-inline-start: 3px solid #c98a00;
-  border-radius: var(--radius-card);
-  background: var(--card);
-  box-shadow: var(--shadow-float);
+  border: 1px solid var(--warnline);
+  border-radius: 0.75rem;
+  background: var(--warn);
   overflow-wrap: anywhere;
 }
 
@@ -3249,7 +3494,7 @@ ul.diagnostics {
   padding-inline: 0.875rem;
   border: 1px solid var(--line);
   border-radius: calc(var(--touch) / 2);
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--accent-ink);
 }
 

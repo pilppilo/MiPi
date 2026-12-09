@@ -1,26 +1,41 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type KeyboardEvent,
+  type WheelEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Markdown } from "./Markdown.tsx";
-import type { Stamp, ToolDiagnostic } from "../protocol.ts";
+import type { Options, Stamp, ToolDiagnostic } from "../protocol.ts";
+import { CheckIcon, ChevronIcon, CloseIcon, CopyIcon } from "./marks.tsx";
+import { toolName } from "./names.ts";
 import { isNoSend } from "../lib/proactive-text.ts";
-import type {
-  ConversationSnapshot,
-  TranscriptEntry,
-  TranscriptGap,
-  TranscriptToolCall,
-  ToolProgress,
+import {
+  type ConversationSnapshot,
+  readableError,
+  type TranscriptEntry,
+  type TranscriptGap,
+  type TranscriptToolCall,
+  type ToolProgress,
 } from "./session/session-state.ts";
 import type { PiSession } from "./usePiSession.ts";
 
 interface TranscriptProps {
   readonly session: PiSession;
   readonly showSystem: boolean;
+  readonly readOnly: boolean;
 }
+
+/** Close enough to the end to keep following it. */
+const atLatest = (transcript: HTMLElement): boolean =>
+  transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
 
 /**
  * The open conversation, kept on its latest message until the owner scrolls up. Another space takes its place
  * (unmounts it), so coming back lands on the latest message like opening the conversation fresh.
  */
-export function Transcript({ session, showSystem }: TranscriptProps) {
+export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const transcriptRef = useRef<HTMLElement | null>(null);
   const pinToLatestRef = useRef(true);
   const renderedConversationRef = useRef<number | undefined>(undefined);
@@ -30,7 +45,20 @@ export function Transcript({ session, showSystem }: TranscriptProps) {
   const autoScrollStartRef = useRef(0);
   const autoScrollTargetRef = useRef(0);
   const autoScrollStartedAtRef = useRef(0);
+  const firstEntryRef = useRef<number | undefined>(undefined);
+  const lastSendingRef = useRef<string | undefined>(undefined);
   const { activeConversation, activeConversationId } = session;
+  const live = activeConversation?.live ?? null;
+  // Behind a running reply, a message on its way shows in the composer's queue instead.
+  const sending =
+    live?.active === true
+      ? []
+      : session.sending.filter(({ conversationId }) => conversationId === activeConversationId);
+  // The failed reply's own line already says why, in the quiet chat.
+  const failureInChat = !showSystem && activeConversation?.entries.at(-1)?.ended === "failed";
+  const toolRunning = activeConversation?.tools.some(({ status }) => status !== "done") === true;
+  const thinking =
+    sending.length > 0 || (live?.active === true && live.text.length === 0 && !toolRunning);
 
   const stopAutoScroll = (): void => {
     if (autoScrollFrameRef.current !== undefined) cancelAnimationFrame(autoScrollFrameRef.current);
@@ -72,6 +100,17 @@ export function Transcript({ session, showSystem }: TranscriptProps) {
     const transcript = transcriptRef.current;
     if (transcript === null) return;
 
+    const firstEntry = activeConversation?.entries[0]?.id;
+    const previousFirst = firstEntryRef.current;
+    firstEntryRef.current = firstEntry;
+    // Sending goes back to the latest message, wherever the owner had scrolled.
+    const lastSending = session.sending.findLast(
+      ({ conversationId }) => conversationId === activeConversationId,
+    )?.id;
+    if (lastSending !== undefined && lastSending !== lastSendingRef.current) {
+      pinToLatestRef.current = true;
+    }
+    lastSendingRef.current = lastSending;
     const conversationChanged = renderedConversationRef.current !== activeConversationId;
     const previousHeight = transcriptHeightRef.current;
     transcriptHeightRef.current = transcript.scrollHeight;
@@ -82,7 +121,14 @@ export function Transcript({ session, showSystem }: TranscriptProps) {
       transcript.scrollTop = transcript.scrollHeight;
       return;
     }
-    if (!pinToLatestRef.current || transcript.scrollHeight === previousHeight) return;
+    if (!pinToLatestRef.current) {
+      // Earlier messages loaded above: what the owner is reading stays where it is.
+      if (firstEntry !== undefined && previousFirst !== undefined && firstEntry < previousFirst) {
+        transcript.scrollTop += transcript.scrollHeight - previousHeight;
+      }
+      return;
+    }
+    if (transcript.scrollHeight === previousHeight && atLatest(transcript)) return;
 
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       stopAutoScroll();
@@ -95,16 +141,43 @@ export function Transcript({ session, showSystem }: TranscriptProps) {
 
   useEffect(() => () => stopAutoScroll(), []);
 
+  // The composer growing, or the window resizing, takes room from the transcript: the latest message stays in view.
+  useEffect(() => {
+    const transcript = transcriptRef.current;
+    if (transcript === null) return;
+    const observer = new ResizeObserver(() => {
+      if (!pinToLatestRef.current) return;
+      stopAutoScroll();
+      transcript.scrollTop = transcript.scrollHeight;
+    });
+    observer.observe(transcript);
+    return () => observer.disconnect();
+  }, []);
+
   const trackTranscriptPosition = (): void => {
     const transcript = transcriptRef.current;
     if (transcript === null || autoScrollingRef.current) return;
-    const distanceFromLatest =
-      transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight;
-    pinToLatestRef.current = distanceFromLatest <= 48;
+    pinToLatestRef.current = atLatest(transcript);
   };
 
   const interruptAutoScroll = (): void => {
     if (autoScrollingRef.current) stopAutoScroll();
+  };
+
+  /** Scrolling up stops following at once: the next word of a reply can't pull the view back down first. */
+  const scrollUp = (): void => {
+    interruptAutoScroll();
+    if ((transcriptRef.current?.scrollTop ?? 0) > 0) pinToLatestRef.current = false;
+  };
+
+  const onWheel = (event: WheelEvent): void => {
+    if (event.deltaY < 0) scrollUp();
+    else interruptAutoScroll();
+  };
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.target !== transcriptRef.current) return;
+    if (event.key === "PageUp" || event.key === "Home" || event.key === "ArrowUp") scrollUp();
   };
 
   return (
@@ -115,14 +188,17 @@ export function Transcript({ session, showSystem }: TranscriptProps) {
       role="log"
       tabIndex={0}
       onScroll={trackTranscriptPosition}
-      onWheel={interruptAutoScroll}
+      onWheel={onWheel}
+      onKeyDown={onKeyDown}
       onTouchStart={interruptAutoScroll}
       onPointerDown={interruptAutoScroll}
     >
       {activeConversation === undefined ? (
         <p className="transcript-empty">Loading conversation…</p>
-      ) : activeConversation.entries.length === 0 && activeConversation.live === null ? (
-        <p className="transcript-empty">Send a message to begin.</p>
+      ) : activeConversation.entries.length === 0 && live === null && sending.length === 0 ? (
+        <p className="transcript-empty transcript-empty--start">
+          {readOnly ? "Nothing was said here." : "What should we work on?"}
+        </p>
       ) : (
         <>
           {activeConversation.earlier ? (
@@ -139,7 +215,9 @@ export function Transcript({ session, showSystem }: TranscriptProps) {
             entries={activeConversation.entries}
             gaps={activeConversation.gaps}
             tools={activeConversation.tools}
-            runActive={activeConversation.live !== null}
+            runActive={live !== null}
+            settled={live === null && sending.length === 0}
+            options={session.options}
             // No forking from the web until forks are cobots (COD-200): a fork is a plain chat, which the bots
             // list doesn't show, so it would strand the owner in a chat they can't find again.
             onFork={undefined}
@@ -148,35 +226,40 @@ export function Transcript({ session, showSystem }: TranscriptProps) {
         </>
       )}
 
-      {activeConversation?.live === null || activeConversation?.live === undefined ? null : (
+      {sending.length === 0 ? null : (
+        <ol className="transcript-list transcript-sending">
+          {sending.map(({ id, text }) => (
+            <li key={id}>
+              <article className="transcript-message transcript-message--user transcript-message--sending">
+                <span className="visually-hidden">You</span>
+                <MessageText text={text} />
+              </article>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {live === null || (live.text.length === 0 && live.retry === undefined) ? null : (
         <article
           className="transcript-message transcript-message--assistant transcript-message--live"
-          aria-busy={activeConversation.live.active}
+          aria-busy={live.active}
         >
-          <header>
-            <div className="transcript-message-title">
-              <strong>Assistant</strong>
-            </div>
-            <button
-              className="text-button transcript-fork transcript-fork--placeholder"
-              type="button"
-              aria-hidden="true"
-              tabIndex={-1}
-              disabled
-            >
-              Fork
-            </button>
-          </header>
-          {activeConversation.live.text.length === 0 ? (
-            <p className="responding">Responding…</p>
-          ) : (
-            <Markdown text={activeConversation.live.text} />
-          )}
-          {activeConversation.live.retry === undefined ? null : (
-            <p role="status">Retrying: {activeConversation.live.retry.error}</p>
+          <span className="visually-hidden">Assistant</span>
+          <Markdown text={live.text} />
+          {live.retry === undefined ? null : (
+            <p className="transcript-note" role="status">
+              Trying again: {live.retry.error}
+            </p>
           )}
         </article>
       )}
+
+      {thinking && live?.retry === undefined ? (
+        <p className="thinking" role="status">
+          <span className="thinking-dot" aria-hidden="true" />
+          Thinking
+        </p>
+      ) : null}
 
       {activeConversation === undefined || activeConversation.compactions.length === 0 ? null : (
         <p className="compaction-status" role="status">
@@ -184,31 +267,16 @@ export function Transcript({ session, showSystem }: TranscriptProps) {
         </p>
       )}
 
-      {activeConversation?.failure === undefined ? null : (
+      {activeConversation?.failure === undefined ||
+      sending.length > 0 ||
+      failureInChat ? null : activeConversation.failure.stopped === true ? (
+        <p className="transcript-note" role="status">
+          Stopped
+        </p>
+      ) : (
         <p className="transcript-error" role="alert">
           {activeConversation.failure.kind} failed: {activeConversation.failure.message}
         </p>
-      )}
-
-      {activeConversation === undefined || activeConversation.queued.length === 0 ? null : (
-        <ol className="transcript-list queued-inputs" aria-label="Queued messages">
-          {activeConversation.queued.map((input) => (
-            <li key={input.submissionId}>
-              <article className="transcript-message transcript-message--user transcript-message--queued">
-                <header>
-                  <div className="transcript-message-title">
-                    <strong>User</strong>
-                    <span>Queued</span>
-                  </div>
-                </header>
-                {showSystem && input.stamp !== undefined ? (
-                  <MessageStamp stamp={input.stamp} />
-                ) : null}
-                <MessageText text={input.text} />
-              </article>
-            </li>
-          ))}
-        </ol>
       )}
     </section>
   );
@@ -228,7 +296,14 @@ interface TranscriptListProps {
   readonly runActive: boolean;
   readonly onFork?: (entryId: number) => void;
   readonly onFillGap?: (gap: TranscriptGap) => void;
-  /** Leave out system entries (prompt sections, tool changes): they are the agent's setup, not the chat. */
+  /** Nothing is running or on its way: the last reply's actions show without a hover. */
+  readonly settled?: boolean;
+  /** The agent's own names for its tools. */
+  readonly options?: Options;
+  /**
+   * The quiet chat (MIPI-129): leaves out system entries (prompt sections, tool changes), folds tool calls into one line
+   * and drops the labels. Off, every entry shows as it is.
+   */
   readonly hideSystem?: boolean;
 }
 
@@ -240,12 +315,16 @@ export function TranscriptList({
   onFork,
   onFillGap,
   hideSystem = false,
+  settled = false,
+  options,
 }: TranscriptListProps) {
   const entries = hideSystem ? allEntries.filter((entry) => entry.role !== "system") : allEntries;
   const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
   const progress = new Map(tools.map((tool) => [tool.callId, tool]));
   const gapsAfter = new Map<number, TranscriptGap>(gaps.map((gap) => [gap.after, gap]));
   const quiet = quietAnswers(entries);
+  const lastReply = settled ? entries.findLast(isReply)?.id : undefined;
+  const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter) : undefined;
 
   return (
     <ol className="transcript-list">
@@ -272,6 +351,44 @@ export function TranscriptList({
 
   function transcriptRow(entry: TranscriptEntry) {
     if (groupedResultIds.has(entry.id)) return null;
+
+    const fold = folds?.get(entry.id);
+    if (fold === "folded") return null;
+    if (fold !== undefined) {
+      return (
+        <li className="transcript-turn" key={entry.id}>
+          {entry.toolCalls !== undefined && entry.text.length > 0 ? (
+            <QuietMessage entry={entry} />
+          ) : null}
+          <ToolFold
+            options={options}
+            steps={fold.flatMap((turn) => {
+              if (turn.toolResult !== undefined) {
+                const { name } = turn.toolResult;
+                return [
+                  {
+                    key: `${turn.id}`,
+                    name,
+                    status: toolStatus(turn, undefined, false),
+                    output: turn.text,
+                  },
+                ];
+              }
+              return (turn.toolCalls ?? []).map((call) => {
+                const result = resultsByRequest.get(turn.id)?.get(call.callId);
+                const running = progress.get(call.callId);
+                return {
+                  key: `${turn.id}-${call.callId}`,
+                  name: call.name,
+                  status: toolStatus(result, running, runActive),
+                  output: result?.text ?? running?.output,
+                };
+              });
+            })}
+          />
+        </li>
+      );
+    }
 
     if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) {
       const results = resultsByRequest.get(entry.id);
@@ -327,6 +444,21 @@ export function TranscriptList({
             result={entry}
             runActive={false}
             showArguments={false}
+          />
+        </li>
+      );
+    }
+
+    // Stopped before it said anything: "Stopped" under the chat is enough.
+    if (hideSystem && entry.ended === "stopped") return null;
+
+    if (hideSystem) {
+      return (
+        <li key={entry.id}>
+          <QuietMessage
+            entry={entry}
+            last={entry.id === lastReply}
+            onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
           />
         </li>
       );
@@ -431,6 +563,232 @@ interface ToolExecutionProps {
 
 type ToolDisplayStatus = "waiting" | "running" | "completed" | "failed" | "missing";
 
+function toolStatus(
+  result: TranscriptEntry | undefined,
+  progress: ToolProgress | undefined,
+  runActive: boolean,
+): ToolDisplayStatus {
+  if (result?.toolResult !== undefined) return result.toolResult.isError ? "failed" : "completed";
+  const state = progress?.status;
+  switch (state) {
+    case "running":
+    case "waiting":
+    case "sleeping":
+      return "running";
+    case "done":
+      return "completed";
+    case "pending":
+    case undefined:
+      return runActive ? "waiting" : "missing";
+    default: {
+      const _: never = state;
+      return _;
+    }
+  }
+}
+
+/** A reply to the owner, as opposed to what the model says on the way to a tool. */
+const isReply = ({ role, text, toolCalls, ended }: TranscriptEntry): boolean =>
+  role === "assistant" && ended === undefined && text.length > 0 && (toolCalls ?? []).length === 0;
+
+/**
+ * Which entries' tool calls share a line in the quiet chat: a turn with calls, then every turn after it that only calls
+ * more tools. The first maps to them all, the rest to `folded`. A gap in the transcript ends a line.
+ */
+function foldTools(
+  entries: readonly TranscriptEntry[],
+  groupedResultIds: ReadonlySet<number>,
+  gapsAfter: ReadonlyMap<number, TranscriptGap>,
+): ReadonlyMap<number, readonly TranscriptEntry[] | "folded"> {
+  const folds = new Map<number, TranscriptEntry[] | "folded">();
+  let open: TranscriptEntry[] | undefined;
+  for (const entry of entries) {
+    if (!groupedResultIds.has(entry.id)) {
+      const calls = (entry.toolCalls ?? []).length > 0;
+      if (!calls && entry.toolResult === undefined) open = undefined;
+      else if (open !== undefined && (!calls || entry.text.length === 0)) {
+        open.push(entry);
+        folds.set(entry.id, "folded");
+      } else {
+        open = [entry];
+        folds.set(entry.id, open);
+      }
+    }
+    if (gapsAfter.has(entry.id)) open = undefined;
+  }
+  return folds;
+}
+
+interface ToolStep {
+  readonly key: string;
+  readonly name: string;
+  readonly status: ToolDisplayStatus;
+  readonly output: string | undefined;
+}
+
+/** Tool calls as one quiet line: what was used, by plain name, and whether it worked. Open, each call's result. */
+function ToolFold({
+  steps,
+  options,
+}: {
+  readonly steps: readonly ToolStep[];
+  readonly options: Options | undefined;
+}) {
+  const counts = new Map<string, number>();
+  for (const { name } of steps) {
+    const label = toolName(name, options);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const has = (...statuses: ToolDisplayStatus[]) =>
+    steps.some(({ status }) => statuses.includes(status));
+  const running = has("running", "waiting");
+  const problem = running
+    ? undefined
+    : has("failed")
+      ? steps.length === 1
+        ? "failed"
+        : "some failed"
+      : has("missing")
+        ? "stopped"
+        : undefined;
+  return (
+    <details className="tool-fold">
+      <summary aria-busy={running}>
+        {running ? (
+          <span className="thinking-dot" aria-hidden="true" />
+        ) : problem === undefined ? (
+          <CheckIcon />
+        ) : (
+          <CloseIcon />
+        )}
+        <span>
+          {[...counts]
+            .map(([label, count]) => (count === 1 ? label : `${label} (${count})`))
+            .join(", ")}
+          {problem === undefined ? "" : ` · ${problem}`}
+        </span>
+        <ChevronIcon />
+      </summary>
+      <ul>
+        {steps.map(({ key, name, status, output }) => (
+          <li key={key}>
+            <strong>{toolName(name, options)}</strong> {toolStatusLabel[status]}
+            {output === undefined || output.trim().length === 0 ? null : (
+              <ToolOutput text={output} open={false} />
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** A message in the quiet chat: the owner's in a bubble, a reply as plain text with its actions under it. */
+function QuietMessage({
+  entry,
+  last = false,
+  onFork,
+}: {
+  readonly entry: TranscriptEntry;
+  readonly last?: boolean;
+  readonly onFork?: () => void;
+}) {
+  const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
+  const time = timestamp === undefined ? undefined : formatAbsoluteTime(timestamp);
+  switch (entry.role) {
+    case "user":
+      return (
+        <article className="transcript-message transcript-message--user" title={time}>
+          <span className="visually-hidden">You</span>
+          <MessageText text={entry.text} />
+        </article>
+      );
+    case "assistant":
+      if (entry.ended === "failed") {
+        return (
+          <p className="transcript-error" role="alert" title={entry.text}>
+            The reply failed: {readableError(entry.text)}
+          </p>
+        );
+      }
+      return (
+        <article className="transcript-message transcript-message--assistant">
+          <span className="visually-hidden">Assistant</span>
+          <Markdown text={entry.text} />
+          {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
+          {isReply(entry) ? (
+            <MessageActions
+              text={entry.text}
+              timestamp={timestamp}
+              last={last}
+              onFork={entry.canFork ? onFork : undefined}
+            />
+          ) : null}
+        </article>
+      );
+    case "compaction":
+      return (
+        <details className="tool-fold">
+          <summary>
+            <span>Earlier messages were summarised</span>
+            <ChevronIcon />
+          </summary>
+          <Markdown text={entry.text} />
+        </details>
+      );
+    case "system":
+    case "tool":
+    case "scheduled":
+    case "reset":
+    case "event":
+      return <TranscriptMessage entry={entry} />;
+    default: {
+      const _: never = entry.role;
+      return _;
+    }
+  }
+}
+
+/** Copy (and fork), with the time. Always there on the last reply; on an older one, on hover or focus. */
+function MessageActions({
+  text,
+  timestamp,
+  last,
+  onFork,
+}: {
+  readonly text: string;
+  readonly timestamp: Date | undefined;
+  readonly last: boolean;
+  readonly onFork: (() => void) | undefined;
+}) {
+  const [copied, setCopied] = useState<string>();
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied("Copied");
+    } catch {
+      setCopied("Couldn't copy");
+    }
+  };
+  return (
+    <footer className={last ? "message-actions message-actions--last" : "message-actions"}>
+      <button
+        className="icon-button"
+        type="button"
+        aria-label="Copy reply"
+        title="Copy"
+        onClick={() => void copy()}
+        onBlur={() => setCopied(undefined)}
+      >
+        <CopyIcon />
+      </button>
+      {onFork === undefined ? null : <ForkAction onFork={onFork} />}
+      {timestamp === undefined ? null : <MessageTime timestamp={timestamp} />}
+      <span role="status">{copied}</span>
+    </footer>
+  );
+}
+
 function ToolExecution({
   call,
   progress,
@@ -439,20 +797,7 @@ function ToolExecution({
   showArguments = true,
 }: ToolExecutionProps) {
   const committed = result?.toolResult;
-  const status: ToolDisplayStatus =
-    committed !== undefined
-      ? committed.isError
-        ? "failed"
-        : "completed"
-      : progress?.status === "running" ||
-          progress?.status === "waiting" ||
-          progress?.status === "sleeping"
-        ? "running"
-        : progress?.status === "done"
-          ? "completed"
-          : runActive
-            ? "waiting"
-            : "missing";
+  const status = toolStatus(result, progress, runActive);
   const output = result?.text ?? progress?.output;
   const details = committed?.details ?? progress?.details;
   const diagnostics = result?.diagnostics ?? progress?.diagnostics;

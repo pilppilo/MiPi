@@ -75,7 +75,7 @@ Update `aria-keyshortcuts` on the composer and verify other composers (Workbench
 
 ## Client module layout (MIPI-129 decomposition)
 
-MIPI-129's first PR split `src/client/ChatSession.tsx` (1,877 lines) into the React views below, with no visible change, so subsequent PRs touch isolated files. What each view gains from the redesign, and the `session/` modules, come after it:
+MIPI-129 split `src/client/ChatSession.tsx` (1,877 lines) into these files, so subsequent PRs touch isolated ones:
 
 - `src/client/session/` (DOM-free):
   - `drafts.ts`: in-memory per-conversation draft map (no `Platform.storage` persistence; survives bot switches, clears on reload so pasted secrets never touch `localStorage`).
@@ -180,11 +180,18 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 - Activity dot: pulses every `1s` to `25%` opacity.
 - `prefers-reduced-motion: reduce`: disables all transitions and animations.
 
-### Not drawn in the artifact (design before or alongside implementation)
+### Built without a drawing (MIPI-129)
 
-- Queued-message row with web-only **Send now** button (MIPI-71 / MIPI-129).
-- Running-composer state with text (both **Stop** and **Send** visible, MIPI-129).
-- Archived, offline, and error states (MIPI-129).
+- **Queue:** rows inside the composer, above the text: the message, then **Send now** (the owner's web messages while a reply runs), "Joining the reply" (a steer) or "Queued".
+- **Reply running, with text typed:** Send is filled and Stop beside it is grey.
+- **Archived:** a strip under the header with Restore; the composer is off. **Offline:** the header says "Connecting", typing works and Send is off. **Errors:** one dismissible note over whichever screen is open. A Stop shows as a quiet "Stopped".
+- **Side chats:** one list under the bots, each naming its bot unless that is MiPi. Conversations a bot's own tools made sit under a folded **Helpers** row. **New side chat** asks for a name and goes under the open bot.
+- **Pickers:** native selects, so phones and screen readers get their own menus.
+- **Fork** stays off on the web until a fork is a side chat (COD-200): today it would open a chat the sidebar can't list.
+- **`Esc`** is left to the field in any input, select or text area but the composer, so it never drops a half-filled form.
+
+### Not drawn in the artifact (design before implementation)
+
 - **MIPI-130 screens (draw before coding step 5):**
   - Settings shell & section navigation (`Archived`, `Models & Providers`, `Vault`, `Usage`, `Diagnostics`) plus the `system | light | dark` theme switch.
   - Workbench (`Waiting on you`, `Running now` with Stop control, `Waiting`, `Other bots`).

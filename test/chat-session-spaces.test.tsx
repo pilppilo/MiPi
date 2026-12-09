@@ -13,6 +13,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "status"
     | "capabilities"
     | "marks"
+    | "drafts"
+    | "sending"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
@@ -20,6 +22,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
   > => ({
     status: "connected",
     marks: new Map(),
+    drafts: new Map(),
+    sending: [],
     capabilities: mocked.capabilities,
     conversations: [
       { id: 4, kind: "main", name: "MiPi", latestEntryId: 12 },
@@ -59,25 +63,19 @@ afterEach(() => {
 });
 
 describe("spaces on the page (COD-249)", () => {
-  it("shows Chat alone, with no Spaces list and no tabs, when the agent backs no other space", () => {
+  it("shows Chat alone, with no way to another space, when the agent backs no other space", () => {
     const html = render([]);
-    expect(html).not.toContain('id="spaces-heading"');
-    expect(html).not.toContain('class="space-tabs"');
+    expect(html).not.toContain("space-link");
+    expect(html).not.toContain("space-switch");
     expect(html).toContain('class="transcript"');
     // A link into Workbench lands on Chat when nothing backs it.
     expect(render([], "?space=workbench")).not.toContain('class="workbench"');
   });
 
-  it("lists Chat and Workbench in the drawer and as tabs once the agent advertises activity", () => {
+  it("offers Workbench in the sidebar and the header once the agent advertises activity", () => {
     const html = render(["activity"]);
-    expect(html).toMatch(/<h2 id="spaces-heading" class="section-label">Spaces<\/h2>/);
-    expect(html.match(/class="space-link"/g)).toHaveLength(2);
-    expect(html).toMatch(
-      /<nav class="space-tabs" aria-label="Spaces">.*>Chat<\/span>.*>Workbench<\/span>/,
-    );
-    expect(html).toMatch(
-      /class="space-link" type="button" aria-current="page"[^>]*>.*Chat<\/button>/,
-    );
+    expect(html.match(/space-link/g)).toHaveLength(1);
+    expect(html).toMatch(/class="icon-button space-switch"[^>]*aria-label="Open Workbench"/);
     expect(html).toContain('class="transcript"');
   });
 
@@ -87,7 +85,8 @@ describe("spaces on the page (COD-249)", () => {
     expect(html).not.toContain('class="transcript"');
     expect(html).toContain("Nothing running. MiPi is asleep.");
     expect(html).toMatch(/<strong>Planner<\/strong>/);
-    expect(html).toMatch(/aria-current="page"[^>]*>.*Workbench<\/span><\/button><\/nav>/);
+    expect(html).toMatch(/space-link" type="button" aria-current="page"/);
+    expect(html).toContain('aria-label="Open Chat"');
   });
 
   it("keeps the space in the drawer's bot links, so opening a bot stays in Workbench", () => {

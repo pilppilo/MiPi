@@ -22,6 +22,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "status"
     | "capabilities"
     | "marks"
+    | "drafts"
+    | "sending"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
@@ -29,6 +31,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
   > => ({
     status: "connected",
     marks: new Map(),
+    drafts: new Map(),
+    sending: [],
     capabilities: new Set(["activity", "bot.marks", "diagnostics", "usage"]),
     conversations,
     activeConversationId: open.id,
@@ -58,7 +62,7 @@ it("opens an archived cobot read-only, with Restore off until its bot is back (C
   vi.stubGlobal("window", { location: { search: "" } });
   try {
     const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
-    expect(html).toMatch(/<button[^>]*aria-label="Settings"[^>]*aria-controls="settings-panel"/);
+    expect(html).toMatch(/<button[^>]*aria-controls="settings-panel"[^>]*>.*?Settings<\/button>/);
     expect(html).toContain("<p>Archived: read-only.</p>");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*title="Restore Garden first.">Restore</);
     expect(html).toMatch(

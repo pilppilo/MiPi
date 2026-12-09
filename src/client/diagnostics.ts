@@ -217,7 +217,8 @@ export interface AskMiPiTarget {
   readonly conversations: readonly ConversationSummary[];
   /** Opens a conversation (and its link). */
   readonly open: (conversationId: number) => void;
-  readonly setDraft: (text: string) => void;
+  /** Puts the prompt in that conversation's draft, keeping what is typed there. */
+  readonly addDraft: (conversationId: number, text: string) => void;
   readonly closeSettings: () => void;
   readonly focusComposer: () => void;
 }
@@ -230,7 +231,7 @@ export function askMiPi(prompt: string, target: AskMiPiTarget): boolean {
   const main = mainConversationId(target.conversations);
   if (main === undefined) return false;
   target.open(main);
-  target.setDraft(prompt);
+  target.addDraft(main, prompt);
   target.closeSettings();
   target.focusComposer();
   return true;

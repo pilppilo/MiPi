@@ -1,12 +1,14 @@
-import { type MouseEvent, type ReactNode, type Ref, useState } from "react";
+import { type MouseEvent, type Ref, useState } from "react";
 import type { ApprovalSummary, ConversationSummary } from "../protocol.ts";
+import { CobotNameForm } from "./CobotNameForm.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
 import {
   BotMark,
-  botStatusLabel,
   ChevronIcon,
   MiPiLogo,
+  PlusIcon,
   SettingsIcon,
+  SidebarIcon,
   SpaceIcon,
 } from "./marks.tsx";
 import { conversationLabel } from "./names.ts";
@@ -32,13 +34,16 @@ interface SidebarProps {
   readonly newBotToggleRef: Ref<HTMLButtonElement>;
   readonly settingsToggleRef: Ref<HTMLButtonElement>;
   readonly onCloseDrawer: () => void;
+  /** Hides the sidebar on a wide screen, or closes the drawer. */
+  readonly onHide: () => void;
+  readonly onCobotCreated: () => void;
   readonly onPickSpace: (space: SpaceId) => void;
   readonly onFollowLink: (event: MouseEvent<HTMLAnchorElement>, conversationId: number) => void;
   readonly onToggleNewBot: () => void;
   readonly onToggleSettings: () => void;
 }
 
-const statusLabel = {
+export const statusLabel = {
   connecting: "Connecting",
   connected: "Connected",
   failed: "Connection failed",
@@ -62,60 +67,67 @@ export function Sidebar({
   newBotToggleRef,
   settingsToggleRef,
   onCloseDrawer,
+  onHide,
+  onCobotCreated,
   onPickSpace,
   onFollowLink,
   onToggleNewBot,
   onToggleSettings,
 }: SidebarProps) {
-  const [collapsed, setCollapsed] = useState(() => new Set<number>());
+  const [helpersOpen, setHelpersOpen] = useState<"open" | "closed">("closed");
+  const [namingUnder, setNamingUnder] = useState<number>();
   const { activeConversationId } = session;
   const isConnected = session.status === "connected";
-  const activeBranch =
-    activeConversationId === undefined
-      ? undefined
-      : conversationBranch(
-          new Map(session.conversations.map((summary) => [summary.id, summary])),
-          activeConversationId,
-        );
+  const byId = new Map(session.conversations.map((summary) => [summary.id, summary]));
+  const branch =
+    activeConversationId === undefined ? [] : [...conversationBranch(byId, activeConversationId)];
+  // A new side chat goes under the open bot, or the open side chat's bot; MiPi while an archived one is open.
+  const botHere = topBots.find(({ id }) => branch.includes(id)) ?? listed.main;
+  const inBranchOrder = (id: number): readonly ConversationSummary[] =>
+    (listed.children.get(id) ?? []).flatMap((child) => [child, ...inBranchOrder(child.id)]);
+  const children = topBots.flatMap(({ id }) => inBranchOrder(id));
+  const sideChats = children.filter(({ kind }) => kind === "cobot");
+  // Conversations a bot's own tools made (a history search). They pile up, so they stay folded until one is open.
+  const helpers = children.filter(({ owner }) => owner !== undefined);
+  const helperHere = helpers.some(({ id }) => id === activeConversationId);
+  const showHelpers = helperHere || helpersOpen === "open";
 
-  const renderConversationLink = (summary: ConversationSummary) => (
-    <a
-      href={conversationHref(summary.id, space)}
-      className={summary.kind === "main" ? "bot-link bot-link--main" : "bot-link"}
-      aria-current={summary.id === activeConversationId ? "page" : undefined}
-      onClick={(event) => onFollowLink(event, summary.id)}
-    >
-      {summary.kind === "cobot" || summary.owner !== undefined ? null : (
-        <BotMark summary={summary} activity={activity.get(summary.id)} />
-      )}
-      <span className="bot-text">
-        <span className="bot-name">
-          {conversationLabel(summary)}
-          <BotDots
-            activity={activity.get(summary.id)}
-            unread={unread.has(summary.id)}
-            approval={needsApproval.has(summary.id)}
-          />
-        </span>
-        <span className="bot-status">{botStatusLabel(activity.get(summary.id))}</span>
-      </span>
-    </a>
-  );
-
-  const renderChildren = (id: number, hidden = false): ReactNode => {
-    const children = listed.children.get(id);
-    if (children === undefined) return null;
+  const renderConversationLink = (summary: ConversationSummary) => {
+    const bot = summary.kind === "cobot" ? byId.get(summary.bot ?? 0) : undefined;
+    const here = summary.id === activeConversationId;
     return (
-      <ul className="bot-children" id={`bot-children-${id}`} hidden={hidden}>
-        {children.map((child) => (
-          <li key={child.id}>
-            {renderConversationLink(child)}
-            {renderChildren(child.id)}
-          </li>
-        ))}
-      </ul>
+      <a
+        href={conversationHref(summary.id, space)}
+        className="bot-link"
+        aria-current={here ? "page" : undefined}
+        onClick={(event) => onFollowLink(event, summary.id)}
+      >
+        {summary.kind === "main" || summary.kind === "bot" ? (
+          <BotMark summary={summary} activity={activity.get(summary.id)} />
+        ) : null}
+        <span className="bot-name">{conversationLabel(summary)}</span>
+        {bot === undefined || bot.kind === "main" ? null : (
+          <span className="bot-note">{conversationLabel(bot)}</span>
+        )}
+        {here || (session.drafts.get(summary.id) ?? "").trim().length === 0 ? null : (
+          <span className="bot-note">Draft</span>
+        )}
+        <BotDots
+          activity={activity.get(summary.id)}
+          unread={unread.has(summary.id)}
+          approval={needsApproval.has(summary.id)}
+        />
+      </a>
     );
   };
+
+  const renderList = (summaries: readonly ConversationSummary[], more?: object) => (
+    <ul {...more}>
+      {summaries.map((summary) => (
+        <li key={summary.id}>{renderConversationLink(summary)}</li>
+      ))}
+    </ul>
+  );
 
   return (
     <aside
@@ -139,50 +151,67 @@ export function Sidebar({
             MiPi
           </a>
         </h1>
-        <p className="connection-status" role="status">
-          <span className={`connection-dot connection-dot--${session.status}`} aria-hidden="true" />
-          {statusLabel[session.status]}
-        </p>
-        {/* What holds MiPi, from the session's snapshot: shown whether or not the agent has usage (MIPI-82). */}
-        <HoldAlerts holds={session.holds} place="sidebar" />
+        <button
+          className="icon-button sidebar-hide"
+          type="button"
+          aria-label="Hide sidebar"
+          title="Hide sidebar"
+          onClick={onHide}
+        >
+          <SidebarIcon />
+        </button>
       </header>
 
-      {session.error === undefined ? null : (
-        <p className="session-error" role="alert">
-          {session.error}
-        </p>
-      )}
-
-      {spaces.length < 2 ? null : (
-        <nav className="space-navigation" aria-labelledby="spaces-heading">
-          <h2 id="spaces-heading" className="section-label">
-            Spaces
-          </h2>
-          <ul>
-            {spaces.map(({ id, label, summary }) => (
-              <li key={id}>
-                <button
-                  className="space-link"
-                  type="button"
-                  aria-current={space === id ? "page" : undefined}
-                  title={summary}
-                  onClick={() => onPickSpace(id)}
-                >
-                  <SpaceIcon id={id} />
-                  {label}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </nav>
-      )}
+      <nav className="space-navigation" aria-label="Spaces">
+        {botHere === undefined ? null : namingUnder === botHere.id ? (
+          <CobotNameForm
+            key={botHere.id}
+            label={`New side chat with ${conversationLabel(botHere)}`}
+            disabled={!isConnected}
+            onSave={async (name) => {
+              if (await session.createCobot(botHere.id, name)) {
+                setNamingUnder(undefined);
+                onCobotCreated();
+              }
+            }}
+            onCancel={() => setNamingUnder(undefined)}
+          />
+        ) : (
+          <button
+            className="side-row side-row--outlined"
+            type="button"
+            title={`A side chat with ${conversationLabel(botHere)}`}
+            disabled={!isConnected}
+            onClick={() => setNamingUnder(botHere.id)}
+          >
+            <PlusIcon />
+            New side chat
+          </button>
+        )}
+        {/* Chat is where every bot below opens, so only the other spaces need a row. */}
+        {spaces
+          .filter(({ id }) => id !== "chat")
+          .map(({ id, label, summary }) => (
+            <button
+              key={id}
+              className="side-row space-link"
+              type="button"
+              aria-current={space === id ? "page" : undefined}
+              title={summary}
+              onClick={() => onPickSpace(id)}
+            >
+              <SpaceIcon id={id} />
+              {label}
+            </button>
+          ))}
+      </nav>
 
       {approvalsElsewhere.length === 0 ? null : (
         <div className="approval-banner" role="status">
           <p>Approvals waiting in other chats</p>
           <ul>
             {approvalsElsewhere.map((approval) => {
-              const where = session.conversations.find(({ id }) => id === approval.conversationId);
+              const where = byId.get(approval.conversationId);
               return (
                 <li key={approval.id}>
                   <a
@@ -200,79 +229,75 @@ export function Sidebar({
         </div>
       )}
 
-      <nav className="conversation-navigation" aria-labelledby="conversations-heading">
-        <div className="conversation-navigation-header">
-          <h2 id="conversations-heading" className="section-label">
-            Bots
-          </h2>
+      <nav className="conversation-list" aria-labelledby="conversations-heading" tabIndex={0}>
+        <div className="side-heading">
+          <h2 id="conversations-heading">Bots</h2>
+          <button
+            ref={newBotToggleRef}
+            className="icon-button new-bot-toggle"
+            type="button"
+            aria-label="New bot"
+            title="New bot"
+            aria-expanded={newBotOpen}
+            aria-controls="new-bot-form"
+            aria-haspopup="dialog"
+            onClick={onToggleNewBot}
+            disabled={!isConnected}
+          >
+            <PlusIcon />
+          </button>
         </div>
-        <div className="conversation-list" tabIndex={0}>
-          {topBots.length === 0 ? (
-            <p className="conversation-list-empty">No bots yet.</p>
-          ) : (
-            <ul>
-              {topBots.map((bot) => {
-                const activeChild = activeConversationId !== bot.id && activeBranch?.has(bot.id);
-                const expanded = activeChild || !collapsed.has(bot.id);
-                return (
-                  <li key={bot.id}>
-                    <div className="bot-row">
-                      {renderConversationLink(bot)}
-                      {listed.children.has(bot.id) ? (
-                        <button
-                          className="bot-expand"
-                          type="button"
-                          aria-expanded={expanded}
-                          aria-controls={`bot-children-${bot.id}`}
-                          aria-label={`${expanded ? "Hide" : "Show"} side chats for ${conversationLabel(bot)}`}
-                          aria-disabled={activeChild || undefined}
-                          onClick={() => {
-                            if (activeChild) return;
-                            setCollapsed((current) => {
-                              const next = new Set(current);
-                              if (next.has(bot.id)) next.delete(bot.id);
-                              else next.add(bot.id);
-                              return next;
-                            });
-                          }}
-                        >
-                          <ChevronIcon />
-                        </button>
-                      ) : null}
-                    </div>
-                    {renderChildren(bot.id, !expanded)}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+        {topBots.length === 0 ? (
+          <p className="conversation-list-empty">No bots yet.</p>
+        ) : (
+          renderList(topBots)
+        )}
+        {sideChats.length === 0 ? null : (
+          <>
+            <div className="side-heading">
+              <h2>Side chats</h2>
+            </div>
+            {renderList(sideChats, { className: "side-chats" })}
+          </>
+        )}
+        {helpers.length === 0 ? null : (
+          <>
+            <button
+              className="side-heading helpers-toggle"
+              type="button"
+              aria-expanded={showHelpers}
+              aria-controls="helper-chats"
+              disabled={helperHere}
+              onClick={() => setHelpersOpen(showHelpers ? "closed" : "open")}
+            >
+              Helpers ({helpers.length})
+              <ChevronIcon />
+            </button>
+            {showHelpers
+              ? renderList(helpers, { className: "side-chats", id: "helper-chats" })
+              : null}
+          </>
+        )}
       </nav>
 
       <div className="drawer-footer">
+        {/* What holds MiPi, from the session's snapshot: shown whether or not the agent has usage (MIPI-82). */}
+        <HoldAlerts holds={session.holds} place="sidebar" />
         <button
           ref={settingsToggleRef}
-          className="round-button settings-toggle"
+          className="side-row settings-toggle"
           type="button"
-          aria-label="Settings"
           aria-controls="settings-panel"
           aria-expanded={settingsOpen}
           onClick={onToggleSettings}
         >
           <SettingsIcon />
+          Settings
         </button>
-        <button
-          ref={newBotToggleRef}
-          className="pill-button new-bot-toggle"
-          type="button"
-          aria-expanded={newBotOpen}
-          aria-controls="new-bot-form"
-          aria-haspopup="dialog"
-          onClick={onToggleNewBot}
-          disabled={!isConnected}
-        >
-          New bot
-        </button>
+        <p className="connection-status" role="status">
+          <span className={`connection-dot connection-dot--${session.status}`} aria-hidden="true" />
+          {statusLabel[session.status]}
+        </p>
       </div>
     </aside>
   );

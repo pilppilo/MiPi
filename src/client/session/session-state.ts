@@ -64,6 +64,8 @@ export interface TranscriptEntry {
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
   readonly toolResult?: TranscriptToolResult;
+  /** A reply that ended with no text of its own: `text` is then why, as the provider put it. */
+  readonly ended?: "failed" | "stopped";
   /** Who sent a user message and when, as the model read it (COD-248): shown only with the system entries. */
   readonly stamp?: Stamp;
 }
@@ -118,6 +120,8 @@ export interface ConversationSnapshot {
     readonly taskId: number;
     readonly kind: string;
     readonly message: string;
+    /** The owner ended it (a Stop): nothing went wrong. */
+    readonly stopped?: true;
   };
 }
 
@@ -372,6 +376,9 @@ const RUN_FAILURE_REASONS: Record<RunFailure["reason"], string> = {
 function conversationFailure(live: LiveState): ConversationSnapshot["failure"] {
   const run = live.runFailure;
   if (run !== undefined) {
+    if (run.reason === "aborted" && run.detail === undefined) {
+      return { taskId: run.taskId, kind: "Run", message: "Stopped", stopped: true };
+    }
     const reason = RUN_FAILURE_REASONS[run.reason] ?? run.reason;
     return {
       taskId: run.taskId,
@@ -454,14 +461,37 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
             : [],
         )
       : [];
+  const ended =
+    first?.role !== "assistant" || toolCalls.length > 0 || assistantText(first.content).length > 0
+      ? undefined
+      : first.stopReason === "aborted"
+        ? "stopped"
+        : first.errorMessage === undefined
+          ? undefined
+          : "failed";
   return {
     ...base,
     role,
     text,
     canFork: role === "user" || role === "assistant",
     ...(toolCalls.length === 0 ? {} : { toolCalls }),
+    ...(ended === undefined ? {} : { ended }),
     ...(stamped.stamp === undefined ? {} : { stamp: stamped.stamp }),
   };
+}
+
+/** `401: {"type":"…","message":"Invalid credential"}` → `Invalid credential (401)`; anything else as it is. */
+export function readableError(text: string): string {
+  const match = /^(?:(\d{3})\b:?\s*)?(\{[\s\S]*\})$/.exec(text.trim());
+  if (match === null) return text;
+  try {
+    const body: unknown = JSON.parse(match[2]!);
+    const inner = isRecord(body) && isRecord(body.error) ? body.error : body;
+    if (!isRecord(inner) || typeof inner.message !== "string") return text;
+    return match[1] === undefined ? inner.message : `${inner.message} (${match[1]})`;
+  } catch {
+    return text;
+  }
 }
 
 /** Compaction entries wrap the summary in the Harness's fixed `<summary>` framing. */
