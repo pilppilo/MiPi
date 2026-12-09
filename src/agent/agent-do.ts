@@ -54,6 +54,7 @@ import {
   isRetiredModel,
   builtinProviderChoices,
   builtinTarget,
+  discoveredModelDefaults,
   discoverModels,
   discoverSavedModels,
   DiscoveryFailed,
@@ -867,6 +868,15 @@ export class MipiAgent extends DurableObject<Env> {
    * or a draft's from the add or edit form, read with the key typed there. A draft's endpoint and headers get the
    * same checks a save does, its key is used for this request only, and every failure is in MiPi's own words.
    */
+  /**
+   * A typed model ID's facts (MIPI-137): from the provider's own catalog, another shipped catalog, or the fallback
+   * limits. It reads only the shipped catalogs: no network, no writes, no provider key. A borrowed match has no API.
+   */
+  async vaultLookupModel(ref: ModelRef): Promise<VaultResult<Omit<SeamDiscoveredModel, "api">>> {
+    const { api: _api, ...defaults } = discoveredModelDefaults(ref.modelId, ref.provider);
+    return { ok: true, data: defaults };
+  }
+
   async vaultDiscoverProviders(
     request: ProviderDiscoverRequest,
   ): Promise<VaultResult<ProviderDiscoverResult>> {

@@ -59,6 +59,7 @@ import {
   providerDiscoveryRequest,
   providerKeyDraft,
   builtinProviderDraft,
+  tokenCount,
   tokens,
   type CompactionForm,
   type CustomModelForm,
@@ -803,10 +804,12 @@ function Providers({
   );
 }
 
+/** A chosen catalog model with its limits known: its facts, with any staged or saved override applied. */
 type ModelWithLimits = Pick<
   ModelChoice,
   "id" | "name" | "provider" | "contextWindow" | "maxTokens"
->;
+> &
+  ModelDetails;
 
 type ModelDraftEditor =
   | {
@@ -815,7 +818,8 @@ type ModelDraftEditor =
       readonly editing: boolean;
       readonly defaults?: DiscoveredModel;
     }
-  | { readonly kind: "override"; readonly model: ModelWithLimits }
+  /** A chosen catalog model whose limits can be changed. Its facts are read fresh, so a staged change shows. */
+  | { readonly kind: "override"; readonly id: string }
   /** A chosen catalog model whose limits aren't known: only its facts and Remove. */
   | { readonly kind: "catalog"; readonly id: string };
 
@@ -1152,6 +1156,30 @@ export function ProviderEditor({
     if (ok) onClose();
   }
 
+  /** A chosen catalog model's facts with the staged override, else the saved one, applied. */
+  function chosenModel(modelId: string) {
+    const facts = catalog.get(modelId) ?? discoveredCatalog.get(modelId);
+    const staged = models.get(modelId);
+    const override = staged?.kind === "override" ? staged : overrideOf(options, id, modelId);
+    const contextWindow = override?.contextWindow ?? facts?.contextWindow;
+    const maxTokens = override?.maxTokens ?? facts?.maxTokens;
+    const model: ModelWithLimits | undefined =
+      contextWindow === undefined || maxTokens === undefined
+        ? undefined
+        : {
+            id: modelId,
+            provider: id,
+            name: facts?.name ?? modelId,
+            contextWindow,
+            maxTokens,
+            reasoning: facts?.reasoning,
+            supportedThinkingLevels: facts?.supportedThinkingLevels,
+            input: facts?.input,
+          };
+    return { facts, override, contextWindow, maxTokens, model };
+  }
+  const overrideEditor = modelEditor?.kind === "override" ? chosenModel(modelEditor.id) : undefined;
+
   const editModel = (editor: ModelDraftEditor) => {
     setModelError(undefined);
     setModelEditor(editor);
@@ -1168,10 +1196,13 @@ export function ProviderEditor({
     setModelEditor((draft) => {
       if (draft?.kind !== "custom") return draft;
       if (!draft.editing && form.id.trim() !== draft.form.id.trim()) {
+        // Another ID: its facts are looked up again. A name the own catalog filled in (read-only) goes with them;
+        // one the owner typed stays.
+        const filled = !custom && draft.defaults?.inCatalog === true;
         return {
           ...draft,
           defaults: undefined,
-          form: { ...EMPTY_MODEL_FORM, provider: id, id: form.id, name: form.name },
+          form: { ...EMPTY_MODEL_FORM, provider: id, id: form.id, name: filled ? "" : form.name },
         };
       }
       return { ...draft, form };
@@ -1186,7 +1217,7 @@ export function ProviderEditor({
       setModelError(
         modelId === ""
           ? "Enter the model ID"
-          : "Use a model ID of at most 200 characters without spaces",
+          : `Use a model ID of at most ${MAX_MODEL_ID_CHARACTERS} characters without spaces`,
       );
       return undefined;
     }
@@ -1508,24 +1539,7 @@ export function ProviderEditor({
           <Caption>Models</Caption>
           <div className="ui-group" role="group" aria-label="Models">
             {picked.map((modelId) => {
-              const live = catalog.get(modelId);
-              const found = discoveredCatalog.get(modelId);
-              const staged = models.get(modelId);
-              const facts = live ?? found;
-              const override =
-                staged?.kind === "override" ? staged : overrideOf(options, id, modelId);
-              const contextWindow = override?.contextWindow ?? facts?.contextWindow;
-              const maxTokens = override?.maxTokens ?? facts?.maxTokens;
-              const model =
-                contextWindow === undefined || maxTokens === undefined
-                  ? undefined
-                  : {
-                      id: modelId,
-                      provider: id,
-                      name: facts?.name ?? modelId,
-                      contextWindow,
-                      maxTokens,
-                    };
+              const { facts, contextWindow, maxTokens, model } = chosenModel(modelId);
               return (
                 <div key={modelId} className="models-row" data-model={id + "/" + modelId}>
                   <NavRow
@@ -1550,7 +1564,7 @@ export function ProviderEditor({
                       editModel(
                         model === undefined
                           ? { kind: "catalog", id: modelId }
-                          : { kind: "override", model },
+                          : { kind: "override", id: modelId },
                       )
                     }
                   />
@@ -1785,19 +1799,19 @@ export function ProviderEditor({
         onSave={() => void submitModel(modelEditor)}
         removal={modelEditor.editing ? removal(modelEditor.form.id, false) : null}
       />
-    ) : modelEditor.kind === "override" ? (
-      <Page title={modelEditor.model.name} backLabel={title} onBack={sub.back}>
+    ) : modelEditor.kind === "override" && overrideEditor?.model !== undefined ? (
+      <Page title={overrideEditor.model.name} backLabel={title} onBack={sub.back}>
         <Group label="Model">
-          <InfoRow title="ID" value={modelEditor.model.id} />
-          <InfoRow title="Name" value={modelEditor.model.name} />
+          <InfoRow title="ID" value={overrideEditor.model.id} />
+          <InfoRow title="Name" value={overrideEditor.model.name} />
           <NavRow
             title="Fine-tune"
-            detail={<ModelFacts model={modelEditor.model} />}
+            detail={<ModelFacts model={overrideEditor.model} />}
             onClick={() => sub.open("model-fine-tune")}
             disabled={controlsDisabled}
           />
         </Group>
-        {removal(modelEditor.model.id, true)}
+        {removal(overrideEditor.model.id, true)}
       </Page>
     ) : (
       <Page title={modelEditor.id} backLabel={title} onBack={sub.back}>
@@ -1826,17 +1840,17 @@ export function ProviderEditor({
           else setModelError(checked.reason);
         }}
       />
-    ) : modelEditor?.kind === "override" ? (
+    ) : overrideEditor?.model !== undefined ? (
       <OverrideModel
-        key={modelEditor.model.id}
-        model={modelEditor.model}
-        existing={overrideOf(options, id, modelEditor.model.id)}
+        key={overrideEditor.model.id}
+        model={overrideEditor.model}
+        existing={overrideEditor.override}
         disabled={controlsDisabled}
-        backLabel={modelEditor.model.name}
+        backLabel={overrideEditor.model.name}
         onBack={sub.back}
         onSave={async (model) => {
           setTouched(true);
-          stageModel(modelEditor.model.id, model);
+          stageModel(modelSettingId(model), model);
           return { ok: true };
         }}
         removal={null}
@@ -1992,8 +2006,13 @@ function InsertModel({
   readonly removal: ReactNode;
 }) {
   const formId = useId();
-  const contextWindow = Number(form.contextWindow) || DEFAULT_MODEL_CONTEXT_WINDOW;
-  const maxTokens = Number(form.maxTokens) || Math.min(DEFAULT_MODEL_MAX_TOKENS, contextWindow);
+  // The summary reads the limits as a save does ("200,000" and "8_192" count), and falls back as a save does.
+  const typed = (text: string): number | undefined => {
+    const count = tokenCount("Limit", text, { optional: true });
+    return count.ok ? count.value : undefined;
+  };
+  const contextWindow = typed(form.contextWindow) ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  const maxTokens = typed(form.maxTokens) ?? Math.min(DEFAULT_MODEL_MAX_TOKENS, contextWindow);
   return (
     <Page
       title={editing ? form.name || form.id : "New model"}
@@ -2186,7 +2205,7 @@ function FineTuneModel({
               ))}
             </Group>
           </>
-        ) : null}{" "}
+        ) : null}
       </fieldset>
       <Status error={error} />
     </Page>
