@@ -1,6 +1,7 @@
 /**
- * Bitwarden is an optional source of site logins. MiPi stores an encrypted reference to the item and resolves it
- * through the account connected in Settings → Vault. Policy, approval, scrubbing and delivery stay in MiPi.
+ * Bitwarden is an optional source of site logins and secrets (a Secure Note's text, MIPI-125), through one connection.
+ * MiPi stores an encrypted reference to the item and resolves it through the account connected in Settings → Vault.
+ * Policy, approval, scrubbing and delivery stay in MiPi.
  */
 import type { MipiExtension } from "../../../agent/extensions.ts";
 import type { ReadEnv } from "../../../agent/pi/models.ts";
@@ -42,8 +43,8 @@ function baseUrls(
   return { kind: "ok", identityUrl, apiUrl };
 }
 
-/** A login provider whose every call, the Connect form's too, refuses with one safe reason (an unusable URL setting). */
-const refusingLogin = (reason: string): VaultProvider => {
+/** A provider whose every call, the Connect form's too, refuses with one safe reason (an unusable URL setting). */
+const refusingProvider = (reason: string): VaultProvider => {
   const refuse = async (): Promise<never> => {
     throw new VaultProviderError(reason);
   };
@@ -57,6 +58,7 @@ const refusingLogin = (reason: string): VaultProvider => {
       finish: refuse,
       choices: refuse,
     },
+    resolve: refuse,
     resolveLogin: refuse,
   };
 };
@@ -67,7 +69,7 @@ const refusingLogin = (reason: string): VaultProvider => {
  */
 export function createBitwardenProvider(readEnv: ReadEnv, now?: () => number): VaultProvider {
   const urls = baseUrls(settingOf(readEnv));
-  if (urls.kind === "bad") return refusingLogin(urls.reason);
+  if (urls.kind === "bad") return refusingProvider(urls.reason);
   const { identityUrl, apiUrl } = urls;
   let current: { readonly credential: string; readonly client: BitwardenLoginClient } | undefined;
   /** Drops the client, zeroing its user key and keys first (MIPI-114 review). */
@@ -94,6 +96,12 @@ export function createBitwardenProvider(readEnv: ReadEnv, now?: () => number): V
     current = { credential, client };
     return client;
   };
+  const connected = (credential: string | undefined): BitwardenLoginClient => {
+    if (credential !== undefined) return clientFor(credential);
+    // Nothing stored any more (disconnected elsewhere, or restored from a backup without it): keep nothing either.
+    forgetClient();
+    throw new VaultProviderError("it isn't connected yet: in Settings → Vault, connect Bitwarden");
+  };
   return {
     provider: BITWARDEN_PROVIDER,
     label: LABEL,
@@ -105,19 +113,13 @@ export function createBitwardenProvider(readEnv: ReadEnv, now?: () => number): V
         finishSetup(fields, derivedKey, identityUrl, fetcher),
       // Disconnecting drops the client, with its bearer token and keys, from memory (MIPI-112 review).
       forget: forgetClient,
-      // The Add login form's picker (MIPI-114): the logins the connected account can read, by name.
-      choices: (fetcher, credential) => clientFor(credential).listLogins(fetcher),
+      // The forms' pickers: the logins (MIPI-114) or Secure Notes (MIPI-125) the connected account can read, by name.
+      choices: (kind, fetcher, credential) => clientFor(credential).list(kind, fetcher),
     },
-    resolveLogin: async (reference, fetcher, credential) => {
-      if (credential === undefined) {
-        // Nothing stored any more (disconnected elsewhere, or restored from a backup without it): keep nothing either.
-        forgetClient();
-        throw new VaultProviderError(
-          "it isn't connected yet: in Settings → Vault, connect Bitwarden",
-        );
-      }
-      return clientFor(credential).resolveLogin(reference, fetcher);
-    },
+    resolve: async (reference, fetcher, credential) =>
+      connected(credential).resolveSecret(reference, fetcher),
+    resolveLogin: async (reference, fetcher, credential) =>
+      connected(credential).resolveLogin(reference, fetcher),
   };
 }
 

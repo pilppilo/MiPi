@@ -58,7 +58,8 @@ row counts per tier. It never holds a key, a value or a secret's name.
 
 A site login can also take its username and password from a Bitwarden **Password Manager** login item (MIPI-112,
 [using it](vault.md#keep-a-login-in-bitwarden-password-manager)). MiPi stores only the item's UUID and reads the
-item fresh at each sign-in. It is optional and **off** until you turn it on in **Settings → Vault** (MIPI-114). You
+item fresh at each sign-in. The same connection supplies secrets from **Secure notes** (MIPI-125,
+[using it](vault.md#keep-a-secret-in-bitwarden-password-manager)). It is optional and **off** until you turn it on in **Settings → Vault** (MIPI-114). You
 connect it in the web app, not in GitHub: no secret, no script, no redeploy. Until then, nothing else changes. You don't
 need it for logins at all: MiPi's own vault keeps a username and password too.
 
@@ -74,7 +75,8 @@ Password Manager has no machine accounts: a personal API key reads the **whole**
    **Can view** (not "Can view, except passwords", which hides the passwords MiPi needs). Accept the invite as the MiPi
    account, then back in **Members**, **Confirm** it.
 4. Move or copy only the logins MiPi should use into the `MiPi` collection. Each needs the site's address in its
-   **Website** field (MiPi signs in only to a site the item names), and **Master password re-prompt** off.
+   **Website** field (MiPi signs in only to a site the item names), and **Master password re-prompt** off. For an API
+   key or token, add a **Secure note** holding only that value, on one line.
 5. As the MiPi account: **Settings** → **Security** → **Keys** → **View API key**. Keep the `client_id` and
    `client_secret` at hand.
 6. In MiPi's web app: **Settings** → **Vault** → **Optional sources** → turn on **Bitwarden**.
@@ -92,8 +94,8 @@ For a self-hosted server, use its `/identity` and `/api` base URLs. Without over
 
 **How it fails:**
 
-- Before you connect, or after **Disconnect**, every site login that names it refuses with "isn't connected yet".
-- An unusable URL setting never stops the agent: Connect and every Bitwarden login refuse with that reason, and the
+- Before you connect, or after **Disconnect**, every login and secret that names it refuses with "isn't connected yet".
+- An unusable URL setting never stops the agent: Connect and every Bitwarden login and secret refuse with that reason, and the
   vault logs `vault.provider_failed` in Diagnostics.
 - Rotating the MiPi account's API key, or changing its master password with **Rotate account encryption key** ticked,
   makes the stored credential stop working: **Reconnect** in the Vault. A plain master password change keeps it.

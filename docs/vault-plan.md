@@ -315,10 +315,11 @@ an upgrade doesn't break secrets that already use it.
 - A row whose provider isn't installed or fails refuses with that reason (never the provider's error text). Values are
   never stored, only held in memory for one call.
 
-**Bitwarden (MIPI-124)**
+**Bitwarden (MIPI-124, MIPI-125)**
 
 - One optional source connects a dedicated Bitwarden Password Manager account in Settings → Vault. The Vault stores
-  the connection credential encrypted and resolves login items through Bitwarden's HTTP API and Web Crypto.
+  the connection credential encrypted and resolves login items, and Secure Notes as
+  single-line header secrets, through Bitwarden's HTTP API and Web Crypto. `setup.choices` takes the kind to list.
 - Optional `BITWARDEN_IDENTITY_URL` and `BITWARDEN_API_URL` cover the EU cloud and self-hosted servers.
 - The one-time enabled-source migration carries forward the previous login source and clears an obsolete automatic
   enable when there is no connection. Existing encrypted references and credentials keep their original AAD.
