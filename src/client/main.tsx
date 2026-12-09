@@ -5,6 +5,7 @@ import { SpikeGate } from "./SpikeGate.tsx";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/manrope";
 import "./styles.css";
+import "./settings.css";
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("Application root is missing");

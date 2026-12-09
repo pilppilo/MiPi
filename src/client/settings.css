@@ -1,0 +1,586 @@
+/*
+ * Settings, the Workbench and the forms (MIPI-130, `docs/web-redesign.md` "MIPI-130: Settings, Workbench and forms").
+ * The reference is the Claude app's own Settings: plain rows in soft filled groups, values on the right, editing on
+ * its own page, no outlined boxes. First the building blocks (`settings-ui.tsx`), then the shell, then each screen.
+ */
+
+/* ── The building blocks ─────────────────────────────────────────────────────────────────────────────────── */
+
+.ui-caption {
+  margin: 26px 14px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.ui-footnote {
+  margin: 8px 14px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.ui-footnote--danger {
+  color: var(--danger);
+}
+
+.ui-group {
+  margin-block-start: 12px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--group);
+}
+
+.ui-caption + .ui-group {
+  margin-block-start: 0;
+}
+
+.ui-group--plain {
+  padding: 14px;
+}
+
+.ui-group--danger {
+  margin-block-start: 28px;
+}
+
+.ui-row {
+  --row-indent: 14px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  inline-size: 100%;
+  min-block-size: 48px;
+  margin: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.35;
+  text-align: start;
+  transition: background 0.1s;
+}
+
+.ui-row:has(> .ui-icon) {
+  --row-indent: 44px;
+}
+
+/* The divider: at the top of every row after the first, starting where the text starts. Never full width. */
+.ui-row + .ui-row::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: var(--row-indent) 0;
+  border-block-start: 1px solid var(--line);
+}
+
+button.ui-row:hover:not(:disabled),
+.ui-row--choice:hover {
+  background: var(--hover);
+}
+
+button.ui-row:active:not(:disabled) {
+  transform: none;
+  background: var(--sel);
+}
+
+button.ui-row:disabled {
+  opacity: 0.45;
+}
+
+.ui-row:focus-visible,
+.ui-row:has(> .ui-choice select:focus-visible),
+.ui-field:has(> :is(input, textarea):focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ui-icon {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.ui-row-title {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  padding: 9px 0;
+}
+
+.ui-row-text > .ui-row-title {
+  flex: none;
+}
+
+.ui-row-detail {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-row-detail--danger,
+.ui-value--danger {
+  color: var(--danger);
+}
+
+.ui-row-detail--waiting,
+.ui-value--waiting {
+  color: var(--waiting);
+}
+
+.ui-value {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 55%;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-chevron {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.ui-choice-mark {
+  flex: none;
+  inline-size: 10px;
+  block-size: 13px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.ui-row--action {
+  color: var(--link);
+}
+
+.ui-row--action:disabled {
+  color: var(--muted);
+}
+
+.ui-row--danger,
+.ui-row--confirm {
+  color: var(--danger);
+}
+
+.ui-row--confirm .ui-row-title {
+  white-space: normal;
+  padding: 10px 0;
+}
+
+.ui-row-pills {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+/* A choice: the native select, dressed as the row's value. */
+.ui-choice {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 60%;
+}
+
+.ui-select {
+  appearance: none;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-align: end;
+  text-align-last: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ui-select:focus-visible {
+  outline: 0;
+}
+
+.ui-select:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* A switch: the whole row is the control. */
+.ui-switch {
+  position: relative;
+  flex: none;
+  inline-size: 40px;
+  block-size: 24px;
+  border-radius: 12px;
+  background: var(--sel);
+  transition: background 0.2s;
+}
+
+.ui-switch::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+  transition: transform 0.2s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+.ui-switch--on {
+  background: var(--switch-on);
+}
+
+.ui-switch--on::after {
+  transform: translateX(16px);
+}
+
+/* A field: a short key, then a borderless control filling the rest. */
+.ui-field {
+  cursor: text;
+}
+
+.ui-key {
+  flex: none;
+  inline-size: 120px;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-field > input,
+.ui-field > textarea,
+.ui-field > .ui-field-control {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 12px 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  box-shadow: none;
+}
+
+.ui-field > textarea {
+  resize: vertical;
+  min-block-size: 3em;
+  line-height: 1.45;
+}
+
+.ui-field > input::placeholder,
+.ui-field > textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+.ui-field > input:disabled,
+.ui-field > textarea:disabled {
+  opacity: 0.6;
+}
+
+.ui-masked {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--muted);
+  letter-spacing: 2px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-link {
+  flex: none;
+  min-block-size: 0;
+  padding: 0;
+  background: none;
+  color: var(--link);
+}
+
+.ui-link:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+
+/* A pill. */
+.ui-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  block-size: 30px;
+  min-block-size: 0;
+  padding: 0 14px;
+  border-radius: 15px;
+  background: var(--sel);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    transform 0.08s,
+    background 0.12s,
+    opacity 0.12s;
+}
+
+.ui-pill:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ui-pill:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.ui-pill:disabled {
+  opacity: 0.4;
+}
+
+.ui-pill--primary,
+.ui-pill--primary:hover:not(:disabled) {
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+}
+
+.ui-pill--danger {
+  color: var(--danger);
+}
+
+.ui-pill-icon {
+  display: none;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+/* A segmented control. */
+.ui-segmented {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--group);
+}
+
+.ui-segmented > button {
+  block-size: 28px;
+  min-block-size: 0;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.ui-segmented > button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ui-segmented > [aria-checked="true"],
+.ui-segmented > [aria-checked="true"]:hover:not(:disabled) {
+  background: var(--sel);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* On a group, the segment's own fill would vanish: it takes the page's. */
+.ui-group .ui-segmented {
+  background: var(--bg);
+}
+
+/* Dots and the meter. */
+.ui-dot {
+  display: inline-block;
+  flex: none;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.ui-dot--ok,
+.ui-dot--live {
+  background: var(--switch-on);
+}
+
+.ui-dot--error {
+  background: var(--danger);
+}
+
+.ui-dot--waiting {
+  background: var(--waiting);
+}
+
+.ui-dot--off {
+  background: var(--line);
+}
+
+.ui-meter {
+  block-size: 6px;
+  margin: 8px 0 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.ui-meter-fill {
+  display: block;
+  block-size: 100%;
+  border-radius: 3px;
+  background: var(--meter);
+}
+
+.ui-meter-fill--high {
+  background: var(--meter-high);
+}
+
+/* A table inside a group (Usage, Diagnostics). */
+.ui-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.ui-table th {
+  padding: 10px 14px;
+  color: var(--muted);
+  font-weight: 500;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.ui-table td {
+  padding: 10px 14px;
+  border-block-start: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.ui-table .ui-num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+/* Phone and touch: bigger rows and controls, 16px text so iOS doesn't zoom into a field. */
+@media (pointer: coarse), (width < 44rem) {
+  .ui-caption {
+    margin: 22px 16px 8px;
+  }
+
+  .ui-footnote {
+    margin: 8px 16px 0;
+  }
+
+  .ui-group {
+    margin-block-start: 14px;
+    border-radius: 16px;
+  }
+
+  .ui-row {
+    --row-indent: 16px;
+    gap: 14px;
+    min-block-size: 52px;
+    padding: 0 16px;
+    font-size: 16px;
+  }
+
+  .ui-row:has(> .ui-icon) {
+    --row-indent: 52px;
+  }
+
+  .ui-row-text {
+    padding: 10px 0;
+  }
+
+  .ui-icon {
+    inline-size: 22px;
+    block-size: 22px;
+  }
+
+  .ui-chevron {
+    inline-size: 16px;
+    block-size: 16px;
+  }
+
+  .ui-key {
+    inline-size: 96px;
+  }
+
+  .ui-field > input,
+  .ui-field > textarea,
+  .ui-field > .ui-field-control {
+    padding: 14px 0;
+    font-size: 16px;
+  }
+
+  .ui-switch {
+    inline-size: 51px;
+    block-size: 31px;
+    border-radius: 16px;
+  }
+
+  .ui-switch::after {
+    inline-size: 27px;
+    block-size: 27px;
+    box-shadow: 0 2px 4px rgb(0 0 0 / 25%);
+  }
+
+  .ui-switch--on::after {
+    transform: translateX(20px);
+  }
+
+  .ui-pill {
+    block-size: var(--touch);
+    padding: 0 18px;
+    border-radius: calc(var(--touch) / 2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-row,
+  .ui-switch,
+  .ui-switch::after,
+  .ui-pill {
+    transition: none;
+  }
+}

@@ -29,6 +29,14 @@
   --warnline: #ead9ac;
   --danger: #b4261f;
   --shadow-menu: 0 10px 30px rgb(0 0 0 / 18%);
+  /* Settings, the Workbench and the forms (MIPI-130): group fills, row hover, and their marks. */
+  --group: #f4f4f6;
+  --hover: #ececf0;
+  --waiting: #c98a00;
+  --switch-on: #34c759;
+  --meter: #3478f6;
+  --meter-high: #f5a524;
+  --connected: #1a9a55;
 
   /* The names Settings, Workbench and the forms still use, until they are redrawn (MIPI-130). */
   --backdrop: var(--side);
@@ -65,6 +73,9 @@
     --warn: #2b261a;
     --warnline: #514526;
     --danger: #ff8a80;
+    --group: #26262b;
+    --hover: #2c2c32;
+    --waiting: #e0a100;
     --card: #232328;
   }
 }
