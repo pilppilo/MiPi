@@ -26,8 +26,6 @@
   --accent-ink: #ffffff;
   --link: light-dark(#4a41c4, #a9a2ff);
   --link-hover: light-dark(#332b9e, #c4bfff);
-  --warn: light-dark(#fdf6e7, #2b261a);
-  --warnline: light-dark(#ead9ac, #514526);
   --danger: light-dark(#b4261f, #ff8a80);
   --shadow-menu: 0 10px 30px rgb(0 0 0 / 18%);
   /* Settings, the Workbench and the forms (MIPI-130): group fills, row hover, and their marks. */
@@ -38,16 +36,6 @@
   --meter: #3478f6;
   --meter-high: #f5a524;
   --connected: #1a9a55;
-
-  /* The names Settings, Workbench and the forms still use, until they are redrawn (MIPI-130). */
-  --backdrop: var(--side);
-  --surface: var(--bg);
-  --card: light-dark(#ffffff, #232328);
-  --soft-strong: var(--sel);
-  --shadow-float: 0 0 0 1px var(--line), 0 2px 8px rgb(0 0 0 / 4%);
-  --shadow-button: 0 0 0 1px var(--line);
-  --shadow-card: 0 20px 60px rgb(0 0 0 / 30%);
-  --radius-card: 0.75rem;
 
   --touch: 2.75rem;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -80,7 +68,7 @@ body,
 
 body {
   margin: 0;
-  background: var(--surface);
+  background: var(--bg);
   color: var(--ink);
   font-family: var(--font);
   font-size: 1rem;
@@ -122,7 +110,7 @@ button {
 }
 
 button:hover:not(:disabled) {
-  background: var(--soft-strong);
+  background: var(--sel);
 }
 
 button:active:not(:disabled) {
@@ -139,7 +127,7 @@ select,
 textarea {
   border: 1px solid var(--line);
   border-radius: 0.75rem;
-  background: var(--card);
+  background: var(--bg);
   padding: 0.5rem 0.75rem;
 }
 
@@ -164,8 +152,7 @@ textarea {
   min-block-size: var(--touch);
   padding: 0 1rem;
   border-radius: calc(var(--touch) / 2);
-  background: var(--card);
-  box-shadow: var(--shadow-button);
+  background: var(--sel);
 }
 
 .round-button {
@@ -176,8 +163,7 @@ textarea {
   block-size: var(--touch);
   padding: 0;
   border-radius: 50%;
-  background: var(--card);
-  box-shadow: var(--shadow-button);
+  background: var(--sel);
 }
 
 .section-label {
@@ -554,8 +540,8 @@ textarea {
 
 .hold-alert--chat {
   padding: 0.375rem 1rem;
-  border-block-end: 1px solid var(--warnline);
-  background: var(--warn);
+  border-block-end: 1px solid color-mix(in srgb, var(--waiting) 35%, var(--bg));
+  background: color-mix(in srgb, var(--waiting) 10%, var(--bg));
   text-align: center;
 }
 
@@ -1128,7 +1114,7 @@ textarea {
   min-inline-size: 0;
   min-block-size: 0;
   overflow: hidden;
-  background: var(--surface);
+  background: var(--bg);
 }
 
 .activity-panel {
@@ -1156,8 +1142,7 @@ textarea {
 .activity-header button {
   min-block-size: var(--touch);
   border-radius: calc(var(--touch) / 2);
-  background: var(--card);
-  box-shadow: var(--shadow-button);
+  background: var(--sel);
 }
 
 .activity-content {
@@ -2008,8 +1993,8 @@ ul.diagnostics {
   overflow-y: auto;
   overscroll-behavior: contain;
   border-radius: 1.75rem 1.75rem 0 0;
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
+  background: var(--bg);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 30%);
   animation: sheet-up 0.32s var(--ease);
 }
 
@@ -2098,13 +2083,13 @@ ul.diagnostics {
   padding: 0.75rem 0.875rem;
   border: 1px solid var(--line);
   border-radius: 1rem;
-  background: var(--card);
+  background: var(--bg);
   cursor: pointer;
 }
 
 .toolkit-choice:has(input:checked) {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 7%, var(--card));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
 }
 
 .toolkit-choice input {
@@ -2255,9 +2240,9 @@ ul.diagnostics {
 }
 
 .bot-profile-tabs [role="tab"][aria-selected="true"] {
-  background: var(--card);
+  background: var(--bg);
   color: var(--ink);
-  box-shadow: var(--shadow-button);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
 }
 
 .bot-profile-tabs .bot-mark {
@@ -2737,9 +2722,8 @@ ul.diagnostics {
   padding: 0.5rem 0.75rem;
   overflow: auto;
   flex: none;
-  border: 1px solid var(--warnline);
-  border-radius: 0.5rem;
-  background: var(--warn);
+  border-radius: 10px;
+  background: var(--group);
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
 }
@@ -2859,17 +2843,7 @@ ul.diagnostics {
 }
 
 /* Vault (COD-256) */
-.vault-toolbar,
-.vault-item-heading,
-.vault-audit-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.5rem 0.75rem;
-}
 
-.vault-toolbar h2,
 .vault-card h3,
 .vault-card p,
 .vault-card dl,
@@ -2877,32 +2851,10 @@ ul.diagnostics {
   margin: 0;
 }
 
-.vault-list {
-  display: grid;
-  gap: 0.75rem;
-  margin-block-start: 1.25rem;
-}
-
-.vault-toolbar h4,
-.vault-form h4 {
-  margin: 0;
-  font-size: 1rem;
-}
-
-.vault-source {
-  display: grid;
-  gap: 0.5rem;
-}
-
-.vault-toolbar h2 {
-  font-size: 1.125rem;
-}
-
 .vault-card h3 {
   font-size: 1rem;
 }
 
-.vault-items,
 .vault-card,
 .vault-fields,
 .vault-field-grid,
@@ -2918,18 +2870,6 @@ ul.diagnostics {
   border-radius: 14px;
 }
 
-.vault-item dl {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 0.25rem 0.75rem;
-  font-size: 0.875rem;
-}
-
-.vault-item dd {
-  margin: 0;
-}
-
-.vault-item dt,
 .vault-muted {
   color: var(--muted);
   font-size: 0.875rem;
@@ -2950,16 +2890,15 @@ ul.diagnostics {
   font-size: 0.8rem;
 }
 
-.vault-badge--approve,
-.vault-locked {
-  background: color-mix(in srgb, var(--card) 85%, #ca8417);
+.vault-badge--approve {
+  background: color-mix(in srgb, var(--bg) 85%, #ca8417);
 }
 
 .vault-badge--auto,
 .vault-badge--allowed,
 .vault-badge--approved {
   color: var(--ink);
-  background: color-mix(in srgb, var(--card) 80%, #43967b);
+  background: color-mix(in srgb, var(--bg) 80%, #43967b);
 }
 
 .vault-badge--denied,
@@ -2974,7 +2913,7 @@ ul.diagnostics {
   padding: 0.5rem 0.75rem;
   border-inline-start: 4px solid #c98a00;
   color: var(--ink);
-  background: color-mix(in srgb, var(--card) 88%, #c98a00);
+  background: color-mix(in srgb, var(--bg) 88%, #c98a00);
 }
 
 .vault-fields {
@@ -3028,8 +2967,7 @@ ul.diagnostics {
   margin-block-start: 0.75rem;
 }
 
-.vault-key input,
-.vault-audit-target {
+.vault-key input {
   font-family: var(--mono);
 }
 
@@ -3052,25 +2990,9 @@ ul.diagnostics {
   gap: 0.25rem;
 }
 
-.vault-audit,
-.vault-delete {
+.vault-audit {
   border-block-start: 1px solid var(--line);
   padding-block-start: 0.75rem;
-}
-
-.vault-audit-rows {
-  display: grid;
-  gap: 0.5rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.875rem;
-}
-
-.vault-audit-rows li {
-  padding: 0.625rem;
-  border-radius: 0.75rem;
-  background: var(--surface);
 }
 
 @media (width >= 44rem) {
@@ -3088,22 +3010,6 @@ ul.diagnostics {
 }
 
 /* ── Settings → Models & Providers (COD-273) ─────────────────────────────────────────────────────────── */
-
-.models-card h4 {
-  margin: 0;
-  font-size: 1rem;
-}
-
-.models-card h5 {
-  margin: 0;
-  font-size: 0.9375rem;
-}
-
-/* One column on a phone, side by side once there's room; fields line up when a label wraps. */
-.models-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  align-items: end;
-}
 
 .models-settings .vault-card label:not(.vault-check) select {
   max-inline-size: 100%;
@@ -3131,156 +3037,7 @@ ul.diagnostics {
   margin-block-start: 0.25rem;
 }
 
-.models-tabs,
-.models-directory-head,
-.models-directory-row {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.models-tabs {
-  flex-wrap: wrap;
-  margin-block: 0.75rem;
-  border-bottom: 1px solid var(--line);
-}
-
-.models-tabs [role="tab"] {
-  padding: 0.55rem 0.8rem;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-}
-
-.models-tabs [aria-selected="true"] {
-  border-bottom-color: currentColor;
-  font-weight: 650;
-}
-
-.models-directory-head,
-.models-directory-row {
-  justify-content: space-between;
-}
-
-.models-directory {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.models-directory-row {
-  padding: 0.85rem 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.models-directory-row > .vault-actions {
-  flex: 0 0 auto;
-}
-
-.models-directory-details {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.25rem 0.75rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.models-directory-details > .vault-muted,
-.models-connection-error {
-  flex-basis: 100%;
-}
-
-.models-connection {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: 0.85rem;
-}
-
-.models-connection > span {
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 50%;
-  background: #a97320;
-}
-
-.models-connection[data-state="connected"] > span {
-  background: #2e9c6c;
-}
-
-.models-connection[data-state="error"] > span {
-  background: #dd585f;
-}
-
-.models-connection[data-state="off"] > span {
-  background: #777;
-}
-
-.models-connection-error {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.models-connection-error:focus {
-  white-space: normal;
-}
-
-.models-sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.models-confirm,
-.models-discovery {
-  margin-top: 1rem;
-  padding: 0.8rem;
-  border: 1px solid var(--line);
-  border-radius: 0.55rem;
-}
-
-.models-editor,
-.models-editor-models,
-.models-discovery {
+.models-editor {
   display: grid;
   gap: 0.75rem;
-}
-
-.models-discovery ul {
-  max-height: 16rem;
-  overflow: auto;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.models-discovery li {
-  overflow-wrap: anywhere;
-}
-
-.models-discovery li > .vault-muted {
-  margin: 0.25rem 0 0;
-}
-
-.models-discovery li + li {
-  margin-top: 0.65rem;
-}
-
-@media (max-width: 520px) {
-  .models-directory-row {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 0.55rem;
-  }
-
-  .models-directory-head {
-    flex-wrap: wrap;
-  }
 }

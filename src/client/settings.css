@@ -282,8 +282,7 @@ button.ui-row:disabled {
 }
 
 .ui-field > input,
-.ui-field > textarea,
-.ui-field > .ui-field-control {
+.ui-field > textarea {
   flex: 1;
   min-inline-size: 0;
   margin: 0;
@@ -490,11 +489,6 @@ button.ui-row:disabled {
   vertical-align: top;
 }
 
-.ui-table .ui-num {
-  text-align: end;
-  font-variant-numeric: tabular-nums;
-}
-
 .ui-mono {
   font-family: var(--mono);
   font-size: 12.5px;
@@ -546,8 +540,7 @@ button.ui-row:disabled {
   }
 
   .ui-field > input,
-  .ui-field > textarea,
-  .ui-field > .ui-field-control {
+  .ui-field > textarea {
     padding: 14px 0;
     font-size: 16px;
   }
@@ -1166,16 +1159,6 @@ button.ui-row:disabled {
   .settings-panel--leaving {
     animation: none;
   }
-}
-
-/* A section drawn before MIPI-130 names itself; the page's title already does. */
-.ui-page-body .settings-section-head > h3 {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 
 /* A tick row: the checkbox is the row's label; the tick shows while checked. */
