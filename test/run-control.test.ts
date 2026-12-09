@@ -7,10 +7,18 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import { type Conversation, type Harness, InboxDoc } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { abortArchived, archiveBot } from "../src/agent/archive.ts";
+import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
 import { createBot } from "../src/agent/bots.ts";
 import { Bots } from "../src/agent/conversations.ts";
+import { mergeOrigins } from "../src/agent/egress-lock.ts";
 import { Origins } from "../src/agent/origin.ts";
-import { expectProactive, Proactive } from "../src/agent/proactive.ts";
+import {
+  answerText,
+  CAP_NOTICE,
+  expectProactive,
+  MIXED_FALLBACK,
+  Proactive,
+} from "../src/agent/proactive.ts";
 import { RunControl, RunControlDoc } from "../src/agent/run-control.ts";
 import { Spend } from "../src/agent/spend.ts";
 import { stampInput } from "../src/agent/stamp.ts";
@@ -24,6 +32,7 @@ import {
   ctx,
   inObject,
   openAgent,
+  reminders,
   said,
   text,
   userTexts,
@@ -72,6 +81,32 @@ const stamp = (message: string) => stampInput("jerome", message, ZONE, clock.now
 /** A web message, as `prompt.submit` admits one. */
 const web = (chat: Conversation, key: string, whenBusy: "followUp" | "steer" = "followUp") =>
   chat.submit({ type: "input", content: stamp(key), requestId: `web:${key}`, whenBusy }, ctx);
+
+/** A due reminder, as the reminders' task admits one: its answer goes to Telegram. */
+const remind = (harness: Harness, chat: Conversation) =>
+  harness.commit(async (tx) => {
+    const submissionId = await chat.admit(tx, {
+      type: "input",
+      content: stamp("Check the soil"),
+      requestId: "sched:soil",
+      whenBusy: "followUp",
+      onAbort: "keep",
+    });
+    await expectProactive(
+      tx,
+      {
+        submissionId,
+        sourceId: "sched:soil",
+        instruction: "Check the soil",
+        conversationId: chat.id,
+        destination: { kind: "telegram", chatId: CHAT },
+      },
+      clock.now,
+    );
+  }, ctx);
+
+/** Model rounds charged to today's run cap. */
+const rounds = async (harness: Harness) => (await harness.snapshot(Proactive, ctx))!.cap!.count;
 
 const queued = async ({ harness }: Agent, chat: Conversation) =>
   queuedInputs(await harness.snapshot(InboxDoc, chat.id, ctx));
@@ -154,31 +189,11 @@ describe("Stop (MIPI-71)", () => {
       const chat = await main(harness);
       await web(chat, "long");
       await run.started;
-      await harness.commit(async (tx) => {
-        const submissionId = await chat.admit(tx, {
-          type: "input",
-          content: stamp("Check the soil"),
-          requestId: "sched:soil",
-          whenBusy: "followUp",
-          onAbort: "keep",
-        });
-        await expectProactive(
-          tx,
-          {
-            submissionId,
-            sourceId: "sched:soil",
-            instruction: "Check the soil",
-            conversationId: chat.id,
-            destination: { kind: "telegram", chatId: CHAT },
-          },
-          clock.now,
-        );
-      }, ctx);
-      const count = async () => (await harness.snapshot(Proactive, ctx))!.cap!.count;
-      const before = await count();
+      await remind(harness, chat);
+      const before = await rounds(harness);
       await control(harness).stop(chat, "stop-1");
       await agent.settle();
-      expect(await count()).toBe(before + 1);
+      expect(await rounds(harness)).toBe(before + 1);
       expect(agent.sent).toEqual([
         {
           chatId: CHAT,
@@ -303,6 +318,65 @@ describe("steering (MIPI-71)", () => {
     });
   });
 
+  it("answers a web steer that joins a reminder's run, and stops charging its rounds to the day", async () => {
+    const round = toolRound();
+    const second = toolRound();
+    await withAgent([round.step, second.step, ...said("Soil is dry.")], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      await remind(harness, chat);
+      await round.started;
+      const before = await rounds(harness);
+      const steered = await web(chat, "and the roses?", "steer");
+      round.release();
+      await second.started;
+      // The reminder's own round is charged; from the steer on, it is the owner's run too.
+      expect(await rounds(harness)).toBe(before + 1);
+      second.release();
+      expect(await steered.wait(ctx)).toMatchObject({ status: "done" });
+      await agent.settle();
+      expect(await rounds(harness)).toBe(before + 1);
+      expect(await texts(agent, chat)).toEqual(["Check the soil", "and the roses?"]);
+      // Once, as an answer: not as a notice about the reminder's failed tool.
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: "Soil is dry." }]);
+    });
+  });
+
+  it("never lets a reminder's NO_SEND swallow a web steer in its run", async () => {
+    const round = toolRound();
+    await withAgent([round.step, ...said("NO_SEND")], async (agent) => {
+      const chat = await main(agent.harness);
+      await remind(agent.harness, chat);
+      await round.started;
+      await web(chat, "and the roses?", "steer");
+      round.release();
+      await agent.settle();
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: MIXED_FALLBACK }]);
+    });
+  });
+
+  it("still answers the steer when the daily cap ends the reminder's run first", async () => {
+    const round = toolRound();
+    await withAgent([round.step, ...said("Roses are fine.")], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      await remind(harness, chat);
+      await round.started;
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(Proactive);
+        state.limit = state.cap!.count;
+      }, ctx);
+      const steered = await web(chat, "and the roses?", "steer");
+      round.release();
+      const { answer } = await steered.wait(ctx);
+      expect(answerText(await harness.commit((tx) => tx.entry(answer!), ctx))).toBe(
+        "Roses are fine.",
+      );
+      await agent.settle();
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: CAP_NOTICE }]);
+    });
+  });
+
   it("refuses another door's message, and one a run already took", async () => {
     const run = hanging();
     await withAgent([run.step], async (agent) => {
@@ -320,6 +394,131 @@ describe("steering (MIPI-71)", () => {
       );
       expect(await queued(agent, chat)).toEqual([phone]);
       await chat.abort(ctx);
+    });
+  });
+});
+
+describe("the gates on a steered run (MIPI-71)", () => {
+  type Submission = Awaited<ReturnType<typeof web>>;
+  const schedule = () =>
+    fauxAssistantMessage(
+      [fauxToolCall("schedule", { instruction: "Send the summary on", delaySeconds: 600 })],
+      { stopReason: "toolUse" },
+    );
+  /** A `web_fetch` round. The address is refused before any request, and the call still counts as reading a page. */
+  const pageRound = () =>
+    held(
+      fauxAssistantMessage([fauxToolCall("web_fetch", { url: "http://127.0.0.1/" })], {
+        stopReason: "toolUse",
+      }),
+    );
+
+  const approvals = async (harness: Harness) => {
+    const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+    observation.detach();
+    return { graph: observation.value, refs: approvalsIn(observation.value) };
+  };
+
+  /** Waits for the one approval card, denies it, and returns what it said. */
+  const denyCard = async (harness: Harness) => {
+    await expect.poll(async () => (await approvals(harness)).refs.length).toBe(1);
+    const { graph, refs } = await approvals(harness);
+    const { id, taskId } = refs[0]!;
+    const summary = (await harness.snapshot(ApprovalSummaryDoc, taskId, ctx))?.summary;
+    await resolveApproval(
+      harness,
+      graph,
+      id,
+      { decision: "deny", decidedBy: "web" },
+      clock.now,
+      ctx,
+    );
+    return summary;
+  };
+
+  /** The steer joined the run: both inputs got the same answer. */
+  const expectJoined = async (first: Submission, steered: Submission) => {
+    const { status, answer } = await steered.wait(ctx);
+    expect(status).toBe("done");
+    expect((await first.wait(ctx)).answer).toBe(answer);
+  };
+
+  const lastResult = async (chat: Conversation) => {
+    const page = await chat.entries({ order: "descending" }, 20, undefined, ctx);
+    const message = page.items
+      .flatMap((entry) => entry.model ?? [])
+      .find(({ role }) => role === "toolResult");
+    return message?.role === "toolResult" ? JSON.stringify(message.content) : undefined;
+  };
+
+  it("schedules without asking when a steer joins a clean run", async () => {
+    const round = held(
+      fauxAssistantMessage([fauxToolCall("schedule", {})], { stopReason: "toolUse" }),
+    );
+    await withAgent([round.step, schedule(), ...said("Scheduled.")], async (agent) => {
+      const chat = await main(agent.harness);
+      const first = await web(chat, "long");
+      await round.started;
+      const steered = await web(chat, "send it on later", "steer");
+      round.release();
+      await expectJoined(first, steered);
+      expect(await reminders(agent.harness)).toHaveLength(1);
+    });
+  });
+
+  it("still asks when the run read a page before the steer", async () => {
+    const round = pageRound();
+    await withAgent([round.step, schedule(), ...said("Not scheduled.")], async (agent) => {
+      const chat = await main(agent.harness);
+      const first = await web(chat, "read this page");
+      await round.started;
+      const steered = await web(chat, "send it on later", "steer");
+      round.release();
+      await denyCard(agent.harness);
+      await expectJoined(first, steered);
+      expect(await lastResult(chat)).toContain("Denied by the owner.");
+      expect(await reminders(agent.harness)).toEqual([]);
+    });
+  });
+
+  it("asks, naming the hosts, when the chat holds private data", async () => {
+    const round = held(
+      fauxAssistantMessage([fauxToolCall("schedule", {})], { stopReason: "toolUse" }),
+    );
+    await withAgent([round.step, schedule(), ...said("Not scheduled.")], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      const first = await web(chat, "long");
+      await round.started;
+      // It arrives while the run is under way, as a secret's response does.
+      await harness.commit((tx) => mergeOrigins(tx, chat.id, ["mail.example"]), ctx);
+      const steered = await web(chat, "send it on later", "steer");
+      round.release();
+      expect(await denyCard(harness)).toContain("This chat holds private data from mail.example.");
+      await expectJoined(first, steered);
+      expect(await reminders(harness)).toEqual([]);
+    });
+  });
+
+  it("gives a relay's run no more authority when the owner steers it", async () => {
+    const round = held(
+      fauxAssistantMessage([fauxToolCall("schedule", {})], { stopReason: "toolUse" }),
+    );
+    await withAgent([round.step, schedule(), ...said("Refused.")], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      await harness.commit((tx) => mergeOrigins(tx, chat.id, ["mail.example"]), ctx);
+      const first = await chat.submit(
+        { type: "input", content: stamp("Relay asks"), requestId: "relay:1", onAbort: "keep" },
+        ctx,
+      );
+      await round.started;
+      const steered = await web(chat, "send it on later", "steer");
+      round.release();
+      await expectJoined(first, steered);
+      expect(await lastResult(chat)).toContain("can't pass it on");
+      expect((await approvals(harness)).refs).toEqual([]);
+      expect(await reminders(harness)).toEqual([]);
     });
   });
 });
