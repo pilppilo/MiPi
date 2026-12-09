@@ -877,6 +877,9 @@ export function ProviderEditor({
   const [chosen, setChosen] = useState<readonly string[]>();
   const [models, setModels] = useState<ReadonlyMap<string, ModelSetting | null>>(new Map());
   const [modelEditor, setModelEditor] = useState<ModelDraftEditor>();
+  // Each opening of a chosen model's Fine-tune starts from its current limits: the page stays mounted under the
+  // model page, so a new key drops whatever was typed and left there.
+  const [fineTuneVisit, setFineTuneVisit] = useState(0);
   const [modelError, setModelError] = useState<string>();
   const [lookingUp, setLookingUp] = useState(false);
   const lookup = useRef<AbortController>(null);
@@ -1219,6 +1222,11 @@ export function ProviderEditor({
           ? "Enter the model ID"
           : `Use a model ID of at most ${MAX_MODEL_ID_CHARACTERS} characters without spaces`,
       );
+      return undefined;
+    }
+    // Before a lookup and before Fine-tune opens: a model already on this provider isn't added again.
+    if (customModels.has(modelId) || picked.includes(modelId)) {
+      setModelError("A model with this ID is already selected.");
       return undefined;
     }
     const existing = currentModels.find((model) => model.id === modelId);
@@ -1786,6 +1794,7 @@ export function ProviderEditor({
         form={modelEditor.form}
         editing={modelEditor.editing}
         catalog={ownDraft}
+        catalogLimits={ownDraft ? modelEditor.defaults : undefined}
         disabled={controlsDisabled || lookingUp}
         busy={lookingUp}
         error={modelError}
@@ -1807,7 +1816,10 @@ export function ProviderEditor({
           <NavRow
             title="Fine-tune"
             detail={<ModelFacts model={overrideEditor.model} />}
-            onClick={() => sub.open("model-fine-tune")}
+            onClick={() => {
+              setFineTuneVisit((visit) => visit + 1);
+              sub.open("model-fine-tune");
+            }}
             disabled={controlsDisabled}
           />
         </Group>
@@ -1828,7 +1840,11 @@ export function ProviderEditor({
         disabled={controlsDisabled}
         error={modelError}
         backLabel={modelEditor.form.name.trim() || modelEditor.defaults?.name || "Model"}
-        onBack={sub.back}
+        onBack={() => {
+          // Fine-tune's error goes with it: the model page shows its own.
+          setModelError(undefined);
+          sub.back();
+        }}
         onChange={changeModelForm}
         onDone={() => {
           const { form } = modelEditor;
@@ -1842,7 +1858,7 @@ export function ProviderEditor({
       />
     ) : overrideEditor?.model !== undefined ? (
       <OverrideModel
-        key={overrideEditor.model.id}
+        key={`${overrideEditor.model.id}:${fineTuneVisit}`}
         model={overrideEditor.model}
         existing={overrideEditor.override}
         disabled={controlsDisabled}
@@ -1982,6 +1998,7 @@ function InsertModel({
   form,
   editing,
   catalog,
+  catalogLimits,
   disabled,
   busy,
   error,
@@ -1995,6 +2012,8 @@ function InsertModel({
   readonly form: CustomModelForm;
   readonly editing: boolean;
   readonly catalog: boolean;
+  /** The own catalog's limits: what a cleared limit keeps on save, so the summary shows them too. */
+  readonly catalogLimits?: Pick<DiscoveredModel, "contextWindow" | "maxTokens">;
   readonly disabled: boolean;
   readonly busy: boolean;
   readonly error?: string;
@@ -2011,8 +2030,12 @@ function InsertModel({
     const count = tokenCount("Limit", text, { optional: true });
     return count.ok ? count.value : undefined;
   };
-  const contextWindow = typed(form.contextWindow) ?? DEFAULT_MODEL_CONTEXT_WINDOW;
-  const maxTokens = typed(form.maxTokens) ?? Math.min(DEFAULT_MODEL_MAX_TOKENS, contextWindow);
+  const contextWindow =
+    typed(form.contextWindow) ?? catalogLimits?.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  const maxTokens =
+    typed(form.maxTokens) ??
+    catalogLimits?.maxTokens ??
+    Math.min(DEFAULT_MODEL_MAX_TOKENS, contextWindow);
   return (
     <Page
       title={editing ? form.name || form.id : "New model"}

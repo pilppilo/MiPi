@@ -123,6 +123,8 @@ const settle = () =>
   act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
+const alert = (): string | undefined =>
+  top().querySelector('[role="alert"]')?.textContent ?? undefined;
 const listed = (): string[] =>
   [...document.querySelectorAll("[data-model]")].map((row) => row.getAttribute("data-model")!);
 
@@ -280,7 +282,76 @@ describe("Add model (MIPI-137)", () => {
   });
 });
 
+describe("Add model's checks and errors (MIPI-137 review)", () => {
+  it("says an ID is already selected before looking it up or opening Fine-tune", async () => {
+    const lookup = keys();
+    provider("opencode-go", { actions: actions(), keys: lookup, options: withCatalog });
+    click(button("Add model"));
+    type(field("Model id"), "deepseek");
+    click(button("Fine-tune"));
+    await settle();
+    expect(title()).toBe("New model");
+    expect(alert()).toBe("A model with this ID is already selected.");
+    expect(lookup.lookupModel).not.toHaveBeenCalled();
+  });
+
+  it("leaves Fine-tune's error behind when going back", async () => {
+    provider("gateway", { actions: actions(), keys: keys() });
+    click(button("Add model"));
+    type(field("Model id"), "brand-new");
+    click(button("Fine-tune"));
+    await settle();
+    type(field("Context window (tokens)"), "lots");
+    click(button("Done"));
+    expect(alert()).toContain("Context window");
+    click(top().querySelector("button.ui-back")!);
+    expect(title()).toBe("New model");
+    expect(alert()).toBeUndefined();
+  });
+
+  it("sums up a cleared limit on an own-catalog model as the catalog's, which a save keeps", async () => {
+    provider("opencode-go", {
+      actions: actions(),
+      options: withCatalog,
+      keys: keys({
+        lookupModel: vi.fn(async ({ modelId }) => ({
+          id: modelId,
+          name: "GLM 5",
+          contextWindow: 200_000,
+          maxTokens: 64_000,
+          reasoning: true,
+          input: ["text"] as const,
+          inCatalog: true,
+        })),
+      }),
+    });
+    click(button("Add model"));
+    type(field("Model id"), "glm-5");
+    click(button("Fine-tune"));
+    await settle();
+    type(field("Context window (tokens)"), "");
+    click(button("Done"));
+    expect(title()).toBe("New model");
+    expect(button("Fine-tune").textContent).toContain("200,000 context · 64,000 max output");
+  });
+});
+
 describe("a chosen catalog model's Fine-tune (MIPI-137)", () => {
+  it("drops an unsaved edit and its error when you go back and open it again", async () => {
+    provider("opencode-go", { actions: actions(), keys: keys(), options: withCatalog });
+    click(button("DeepSeek"));
+    click(button("Fine-tune"));
+    type(field("Context window (tokens)"), "lots");
+    click(button("Save"));
+    await settle();
+    expect(alert()).toContain("Context window");
+    click(top().querySelector("button.ui-back")!);
+    expect(title()).toBe("DeepSeek");
+    click(button("Fine-tune"));
+    expect(field("Context window (tokens)").value).toBe("128000");
+    expect(alert()).toBeUndefined();
+  });
+
   it("shows the new limits on the model page after a save, and opens with them again", async () => {
     provider("opencode-go", { actions: actions(), keys: keys(), options: withCatalog });
     click(button("DeepSeek"));
