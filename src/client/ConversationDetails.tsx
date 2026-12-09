@@ -26,6 +26,107 @@ import {
   useResetOn,
 } from "./SettingsModelsSection.tsx";
 
+interface PickerProps {
+  readonly id: string;
+  /** Names the control where no label stands beside it (the composer). */
+  readonly label?: string;
+  readonly conversation: ConversationSnapshot;
+  readonly options: Options | undefined;
+  readonly disabled: boolean;
+  readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
+}
+
+/** The conversation's model, in its details and under the composer. Nothing until the agent sent models to choose. */
+export function ConversationModelPicker({
+  id,
+  label,
+  conversation,
+  options,
+  configurable,
+  disabled,
+  onConfigure,
+}: PickerProps & { readonly configurable: boolean }) {
+  if (options === undefined || options.models.length === 0) return null;
+  const agent = conversation.agent;
+  // A current agent's models carry their provider: the picker groups by it and the bot can set its effort.
+  const providerAware = modelOptions(options);
+  const ref = agent?.model ?? providerAware?.defaultModel;
+  if (providerAware !== undefined && ref !== undefined) {
+    return (
+      <ModelPicker
+        id={id}
+        label={label}
+        options={providerAware}
+        value={modelKey(ref)}
+        disabled={disabled}
+        onChange={(key) => {
+          const next = parseModelKey(key);
+          if (next === undefined) return;
+          const effort = agent?.thinkingLevel ?? providerAware.defaultThinkingLevel ?? "off";
+          // With effort settings, the effort goes with it, clamped to what the new model takes. An agent without
+          // them (no `models.configure`) is sent the model alone.
+          void onConfigure(
+            configurable
+              ? {
+                  model: next,
+                  thinkingLevel: clampEffort(findModel(providerAware, next), effort),
+                }
+              : { model: next },
+          );
+        }}
+      />
+    );
+  }
+  const defaultModel = options.defaultModel;
+  const modelId =
+    agent?.model?.modelId ??
+    (typeof defaultModel === "string" ? defaultModel : defaultModel?.modelId);
+  return (
+    <select
+      id={id}
+      aria-label={label}
+      value={modelId}
+      disabled={disabled}
+      onChange={(event) => void onConfigure({ model: event.currentTarget.value })}
+    >
+      {modelId === undefined || options.models.some((choice) => choice.id === modelId) ? null : (
+        <option value={modelId}>{modelName(modelId, options)}</option>
+      )}
+      {options.models.map((choice) => (
+        <option key={choice.id} value={choice.id}>
+          {choice.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/** The conversation's thinking effort, for an agent with `models.configure`. */
+export function ConversationEffortPicker({
+  id,
+  label,
+  conversation,
+  options,
+  disabled,
+  onConfigure,
+}: PickerProps) {
+  const providerAware = modelOptions(options);
+  if (providerAware === undefined) return null;
+  const agent = conversation.agent;
+  return (
+    <>
+      {label === undefined ? null : <label htmlFor={id}>{label}:</label>}
+      <EffortPicker
+        id={id}
+        model={findModel(providerAware, agent?.model ?? providerAware.defaultModel)}
+        value={agent?.thinkingLevel ?? providerAware.defaultThinkingLevel ?? "off"}
+        disabled={disabled}
+        onChange={(thinkingLevel) => void onConfigure({ thinkingLevel })}
+      />
+    </>
+  );
+}
+
 /** A bot's model, thinking, toolkit, context options and tools, in the header's bot panel. */
 export function ConversationDetails({
   conversation,
@@ -62,7 +163,6 @@ export function ConversationDetails({
   const providerAware = modelOptions(options);
   const ref = agent?.model ?? providerAware?.defaultModel;
   const model = providerAware === undefined ? undefined : findModel(providerAware, ref);
-  const effort = agent?.thinkingLevel ?? providerAware?.defaultThinkingLevel ?? "off";
 
   return (
     <section className="runtime-information" aria-label="Bot settings">
@@ -78,52 +178,19 @@ export function ConversationDetails({
                 )}
               </span>
             </>
-          ) : providerAware !== undefined && ref !== undefined ? (
-            <>
-              <label className="detail-label" htmlFor="model-picker">
-                Model
-              </label>
-              <ModelPicker
-                id="model-picker"
-                options={providerAware}
-                value={modelKey(ref)}
-                disabled={disabled}
-                onChange={(key) => {
-                  const next = parseModelKey(key);
-                  if (next === undefined) return;
-                  // With effort settings, the effort goes with it, clamped to what the new model takes. An agent without
-                  // them (no `models.configure`) is sent the model alone.
-                  void onConfigure(
-                    configurable
-                      ? {
-                          model: next,
-                          thinkingLevel: clampEffort(findModel(providerAware, next), effort),
-                        }
-                      : { model: next },
-                  );
-                }}
-              />
-            </>
           ) : (
             <>
               <label className="detail-label" htmlFor="model-picker">
                 Model
               </label>
-              <select
+              <ConversationModelPicker
                 id="model-picker"
-                value={modelId}
+                conversation={conversation}
+                options={options}
+                configurable={configurable}
                 disabled={disabled}
-                onChange={(event) => void onConfigure({ model: event.currentTarget.value })}
-              >
-                {modelId === undefined || options.models.some(({ id }) => id === modelId) ? null : (
-                  <option value={modelId}>{modelName(modelId, options)}</option>
-                )}
-                {options.models.map((choice) => (
-                  <option key={choice.id} value={choice.id}>
-                    {choice.name}
-                  </option>
-                ))}
-              </select>
+                onConfigure={onConfigure}
+              />
             </>
           )}
         </div>
@@ -132,12 +199,12 @@ export function ConversationDetails({
             <label className="detail-label" htmlFor="effort-picker">
               Thinking
             </label>
-            <EffortPicker
+            <ConversationEffortPicker
               id="effort-picker"
-              model={model}
-              value={effort}
+              conversation={conversation}
+              options={options}
               disabled={disabled}
-              onChange={(thinkingLevel) => void onConfigure({ thinkingLevel })}
+              onConfigure={onConfigure}
             />
           </div>
         ) : null}

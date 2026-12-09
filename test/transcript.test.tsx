@@ -325,3 +325,81 @@ describe("message stamps", () => {
     );
   });
 });
+
+describe("the quiet chat (MIPI-129, MIPI-32)", () => {
+  const calls = (id: number, text: string, ...names: string[]): TranscriptEntry =>
+    entry(id, "assistant", text, {
+      toolCalls: names.map((name, index) => ({ callId: `${id}-${index}`, name, args: { a: 1 } })),
+    });
+  const result = (id: number, callId: string, name: string, isError = false): TranscriptEntry =>
+    entry(id, "tool", "Raw result", { toolResult: { callId, name, isError, details: { raw: 1 } } });
+  const quiet = (entries: readonly TranscriptEntry[], more: object = {}) =>
+    renderToStaticMarkup(
+      createElement(TranscriptList, {
+        entries,
+        tools: [],
+        runActive: false,
+        hideSystem: true,
+        ...more,
+      }),
+    );
+  /** The folded lines, as read. */
+  const lines = (html: string) =>
+    [...html.matchAll(/<details class="tool-fold"><summary[^>]*>(.*?)<\/summary>/g)].map(
+      ([, line]) => line!.replace(/<[^>]+>/g, ""),
+    );
+
+  it("folds a run's tool calls into one line by plain name, with no raw card", () => {
+    const entries = [
+      calls(1, "", "schedule"),
+      result(2, "1-0", "schedule"),
+      calls(3, "", "brand_new_tool", "schedule"),
+      result(4, "3-0", "brand_new_tool"),
+      result(5, "3-1", "schedule"),
+      entry(6, "assistant", "Done."),
+    ];
+    const html = quiet(entries);
+    expect(lines(html)).toEqual(["Reminders (2), Brand new tool"]);
+    expect(html).not.toMatch(/tool-execution|Arguments|Tool request|>Details</);
+    // With the system entries shown, every card is there.
+    expect(quiet(entries, { hideSystem: false }).match(/class="tool-execution /g)).toHaveLength(3);
+  });
+
+  it("starts a new line when the model says something, and names a failure, a stop and a running call", () => {
+    const html = quiet([
+      calls(1, "Let me look.", "web_fetch"),
+      result(2, "1-0", "web_fetch", true),
+      calls(3, "Once more.", "web_fetch"),
+    ]);
+    expect(lines(html)).toEqual(["Web pages · failed", "Web pages · stopped"]);
+    expect(html).toContain("Let me look.");
+    const running = quiet([calls(3, "", "web_fetch")], { runActive: true });
+    expect(running).toContain('<summary aria-busy="true">');
+    expect(lines(running)).toEqual(["Web pages"]);
+  });
+
+  it("puts copy on every reply, always shown on the last one once nothing runs", () => {
+    const entries = [
+      entry(1, "assistant", "One"),
+      calls(2, "On the way", "schedule"),
+      entry(3, "assistant", "Two"),
+    ];
+    const html = quiet(entries, { settled: true });
+    expect(html.match(/aria-label="Copy reply"/g)).toHaveLength(2);
+    expect(html.match(/message-actions--last/g)).toHaveLength(1);
+    expect(html.indexOf("message-actions--last")).toBeGreaterThan(html.indexOf("Two"));
+    expect(quiet(entries)).not.toContain("message-actions--last");
+  });
+
+  it("says once, in words, why a reply failed, and nothing for one stopped before it spoke", () => {
+    const html = quiet([
+      entry(1, "assistant", '401: {"type":"authentication_error","message":"Invalid credential"}', {
+        ended: "failed",
+      }),
+      entry(2, "assistant", "Request was aborted", { ended: "stopped" }),
+    ]);
+    expect(html).toContain(">The reply failed: Invalid credential (401)</p>");
+    expect(html).not.toContain("Request was aborted");
+    expect(html).not.toContain("Copy reply");
+  });
+});

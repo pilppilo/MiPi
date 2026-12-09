@@ -377,13 +377,13 @@ describe("Ask MiPi", () => {
     const target = {
       conversations,
       open: vi.fn((id: number) => calls.push(`open ${id}`)),
-      setDraft: vi.fn((text: string) => calls.push(`draft ${text.length}`)),
+      addDraft: vi.fn((_id: number, text: string) => calls.push(`draft ${text.length}`)),
       closeSettings: vi.fn(() => calls.push("close")),
       focusComposer: vi.fn(() => calls.push("focus")),
     };
     expect(askMiPi("the prompt", target)).toBe(true);
     expect(calls).toEqual(["open 4", "draft 10", "close", "focus"]);
-    expect(target.setDraft).toHaveBeenCalledWith("the prompt");
+    expect(target.addDraft).toHaveBeenCalledWith(4, "the prompt");
     // No MiPi yet (no session snapshot): nothing happens.
     const none = { ...target, conversations: [], open: vi.fn() };
     expect(askMiPi("x", none)).toBe(false);

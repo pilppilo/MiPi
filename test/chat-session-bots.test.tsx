@@ -14,6 +14,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "status"
     | "capabilities"
     | "marks"
+    | "drafts"
+    | "sending"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
@@ -23,6 +25,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
   > => ({
     status: "connected",
     marks: new Map(),
+    drafts: new Map(),
+    sending: [],
     capabilities: new Set(["activity", "approvals", "diagnostics", "usage"]),
     conversations: [
       { id: 1, archivedAt: 5, title: "Old chat" },
@@ -85,28 +89,20 @@ it("lists the main bot by its own name first, then purpose bots with their dots,
   try {
     const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
     expect(html).toContain(">Bots</h2>");
-    expect(html).toContain(">New bot</button>");
+    expect(html).toMatch(/<button class="icon-button new-bot-toggle"[^>]*aria-label="New bot"/);
     expect(html).not.toContain("New conversation");
     // MiPi renamed to Mia: its stored name, pinned first.
     expect(html.indexOf(">Mia<")).toBeGreaterThan(-1);
     expect(html.indexOf(">Mia<")).toBeLessThan(html.indexOf(">Groceries<"));
-    // Each bot says what it's doing (COD-244): working from the activity graph, asleep otherwise.
-    expect(html).toMatch(/Groceries.*<span class="bot-status">Working<\/span>/);
-    expect(html).toMatch(/>Mia<.*<span class="bot-status">Asleep<\/span>/);
+    // Working, from the activity graph: the side chat whose helper runs, and its bot.
     // A purpose shows in the open bot's details, not in the list.
     expect(html).not.toContain("Keep the shopping list.");
-    expect(html.match(/aria-label="Working"/g)).toHaveLength(3);
-    // New cobot is in the open bot's details, not under every bot in the list (COD-244).
-    expect(html.match(/>New cobot<\/button>/g)).toHaveLength(1);
-    expect(html).toMatch(/class="bot-profile-panel">.*>New cobot<\/button>/);
-    expect(html).not.toContain("Side chats and subagents");
-    expect(html).toMatch(
-      /<div class="bot-row">.*Groceries.*<button class="bot-expand" type="button" aria-expanded="true" aria-controls="bot-children-6" aria-label="Hide side chats for Groceries"/,
-    );
-    expect(html.match(/class="bot-expand"/g)).toHaveLength(1);
-    expect(html).toMatch(
-      /<ul class="bot-children" id="bot-children-6">.*Dinner.*<ul class="bot-children" id="bot-children-7">.*Subagent \(id: 8, owner: 7\)/,
-    );
+    expect(html.match(/aria-label="Working"/g)).toHaveLength(2);
+    // One list of bots, then the side chats, each naming its bot, then the helpers, folded away (MIPI-129).
+    expect(html).toMatch(/>New side chat<\/button>/);
+    expect(html).toMatch(/<h2>Side chats<\/h2>.*>Dinner<\/span><span class="bot-note">Groceries</);
+    expect(html).toMatch(/aria-expanded="false" aria-controls="helper-chats">Helpers \(1\)/);
+    expect(html).not.toContain("Subagent (id: 8");
     expect(html).not.toContain("Subagent (id: 10");
     // The archived chat from before bots isn't listed.
     expect(html).not.toContain("Old chat");
@@ -148,12 +144,7 @@ it("puts the cobot approval above the composer and marks it and its parent", () 
   try {
     const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
     expect(html.match(/aria-label="Needs your approval"/g)).toHaveLength(2);
-    expect(html).toMatch(
-      /aria-expanded="true" aria-controls="bot-children-6" aria-label="Hide side chats for Groceries" aria-disabled="true"/,
-    );
-    expect(html).toMatch(
-      /<ul class="bot-children" id="bot-children-6">.*aria-current="page".*Dinner/,
-    );
+    expect(html).toMatch(/<h2>Side chats<\/h2>.*aria-current="page".*Dinner/);
     expect(html).toMatch(
       /<\/section><ol class="approval-cards approval-cards--chat".*?Save my dinner preference.*?<\/ol><form class="prompt-bar"/,
     );

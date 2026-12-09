@@ -1,15 +1,14 @@
-import { type Ref, type SubmitEvent, useState } from "react";
-import {
-  BOT_MARKS_CAPABILITY,
-  type ConversationSummary,
-  MAX_BOT_NAME_CHARACTERS,
-} from "../protocol.ts";
+import { type Ref, type RefObject, useEffect, useState } from "react";
+import { BOT_MARKS_CAPABILITY, type ConversationSummary } from "../protocol.ts";
+import { CobotNameForm } from "./CobotNameForm.tsx";
 import { ConversationDetails } from "./ConversationDetails.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
 import { LookEditor } from "./LookEditor.tsx";
-import { BotMark, MenuIcon } from "./marks.tsx";
+import { BotMark, botStatusLabel, MenuIcon, PanelIcon, SpaceIcon } from "./marks.tsx";
 import { conversationLabel } from "./names.ts";
 import { archivePrompt, type BotActivity, restoreHintFor } from "./session/bots-list.ts";
+import { statusLabel } from "./Sidebar.tsx";
+import type { Space, SpaceId } from "./spaces.ts";
 import type { PiSession } from "./usePiSession.ts";
 
 interface ChatHeaderProps {
@@ -19,6 +18,8 @@ interface ChatHeaderProps {
   /** Another chat waits for an approval: the drawer's toggle says so. */
   readonly approvalElsewhere: boolean;
   readonly drawerOpen: boolean;
+  readonly space: SpaceId;
+  readonly spaces: readonly Space[];
   readonly showSystem: boolean;
   readonly hasActivity: boolean;
   readonly activityOpen: boolean;
@@ -29,7 +30,8 @@ interface ChatHeaderProps {
   readonly onToggleDrawer: () => void;
   readonly onShowSystem: (show: boolean) => void;
   readonly onToggleActivity: () => void;
-  readonly onCobotCreated: () => void;
+  readonly onPickSpace: (space: SpaceId) => void;
+  readonly detailsRef: RefObject<HTMLDetailsElement | null>;
 }
 
 /** The open conversation's name, its bot panel, and what holds or archives it. */
@@ -39,6 +41,8 @@ export function ChatHeader({
   activity,
   approvalElsewhere,
   drawerOpen,
+  space,
+  spaces,
   showSystem,
   hasActivity,
   activityOpen,
@@ -49,9 +53,9 @@ export function ChatHeader({
   onToggleDrawer,
   onShowSystem,
   onToggleActivity,
-  onCobotCreated,
+  onPickSpace,
+  detailsRef,
 }: ChatHeaderProps) {
-  const [newCobotUnder, setNewCobotUnder] = useState<number>();
   const [renamingCobot, setRenamingCobot] = useState<number>();
   const [confirmingArchive, setConfirmingArchive] = useState<number>();
   const [lookFor, setLookFor] = useState<number>();
@@ -68,12 +72,31 @@ export function ChatHeader({
     hasMarks && !readOnly && (activeSummary?.kind === "main" || activeSummary?.kind === "bot");
   const showLook = canLook && lookFor === activeSummary?.id;
 
+  // The open chat's own run counts too: an agent without the activity graph still shows it working.
+  const botActivity =
+    (activeSummary === undefined ? undefined : activity.get(activeSummary.id)) ??
+    (activeConversation?.live?.active === true ? "running" : undefined);
+  // Where the space button leads: the next space, round to Chat again.
+  const nextSpace = spaces[(spaces.findIndex(({ id }) => id === space) + 1) % spaces.length];
+
+  // A press anywhere else closes the bot panel, as a menu does.
+  useEffect(() => {
+    const onPress = (event: PointerEvent): void => {
+      const details = detailsRef.current;
+      if (details?.open && event.target instanceof Node && !details.contains(event.target)) {
+        details.open = false;
+      }
+    };
+    document.addEventListener("pointerdown", onPress);
+    return () => document.removeEventListener("pointerdown", onPress);
+  }, [detailsRef]);
+
   return (
     <header className="conversation-header">
       <div className="conversation-titlebar">
         <button
           ref={drawerToggleRef}
-          className="round-button drawer-toggle"
+          className="icon-button drawer-toggle"
           type="button"
           aria-label={
             approvalElsewhere ? "Bots and settings, approval waiting" : "Bots and settings"
@@ -88,6 +111,7 @@ export function ChatHeader({
           )}
         </button>
         <details
+          ref={detailsRef}
           className="bot-profile"
           // Closed, it opens on Details again next time (MIPI-39).
           onToggle={(event) => {
@@ -96,11 +120,7 @@ export function ChatHeader({
         >
           <summary aria-label="Bot details">
             {activeSummary === undefined ? null : (
-              <BotMark
-                summary={activeSummary}
-                activity={activity.get(activeSummary.id)}
-                size="large"
-              />
+              <BotMark summary={activeSummary} activity={botActivity} />
             )}
             <h2 ref={headingRef} id="transcript-heading" tabIndex={-1}>
               {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
@@ -167,35 +187,6 @@ export function ChatHeader({
                 />
               )}
               <div className="bot-profile-links">
-                {/* A side chat under this bot (COD-200): here, beside its other actions, not under every bot in the list. */}
-                {activeSummary === undefined ||
-                activeSummary.archivedAt !== undefined ||
-                (activeSummary.kind !== "main" &&
-                  activeSummary.kind !== "bot") ? null : newCobotUnder === activeSummary.id ? (
-                  <CobotNameForm
-                    key={`cobot-${activeSummary.id}`}
-                    label="New cobot"
-                    disabled={!isConnected}
-                    onSave={async (name) => {
-                      const bot = activeSummary.id;
-                      if (await session.createCobot(bot, name)) {
-                        setNewCobotUnder((current) => (current === bot ? undefined : current));
-                        onCobotCreated();
-                      }
-                    }}
-                    onCancel={() => setNewCobotUnder(undefined)}
-                  />
-                ) : (
-                  <button
-                    className="text-button"
-                    type="button"
-                    aria-expanded={false}
-                    onClick={() => setNewCobotUnder(activeSummary.id)}
-                    disabled={!isConnected}
-                  >
-                    New cobot
-                  </button>
-                )}
                 {activeSummary?.kind !== "cobot" ||
                 activeSummary.archivedAt !== undefined ? null : renamingCobot ===
                   activeSummary.id ? (
@@ -260,7 +251,6 @@ export function ChatHeader({
                 </label>
                 {hasActivity ? (
                   <button
-                    ref={activityToggleRef}
                     className="pill-button activity-toggle"
                     type="button"
                     aria-controls="activity-panel"
@@ -274,8 +264,40 @@ export function ChatHeader({
             </div>
           </div>
         </details>
-        {/* Reserved for voice (D · Spaces): empty until the agent advertises it. */}
-        <span className="titlebar-slot" aria-hidden="true" />
+        <span className="conversation-state" role="status">
+          {isConnected
+            ? readOnly
+              ? "Archived"
+              : botStatusLabel(botActivity)
+            : statusLabel[session.status]}
+        </span>
+        <div className="conversation-tools">
+          {nextSpace === undefined || nextSpace.id === space ? null : (
+            <button
+              className="icon-button space-switch"
+              type="button"
+              aria-label={`Open ${nextSpace.label}`}
+              title={nextSpace.label}
+              onClick={() => onPickSpace(nextSpace.id)}
+            >
+              <SpaceIcon id={nextSpace.id} />
+            </button>
+          )}
+          {hasActivity ? (
+            <button
+              ref={activityToggleRef}
+              className="icon-button activity-panel-toggle"
+              type="button"
+              aria-label="Activity"
+              title="Activity"
+              aria-controls="activity-panel"
+              aria-expanded={activityOpen}
+              onClick={onToggleActivity}
+            >
+              <PanelIcon />
+            </button>
+          ) : null}
+        </div>
       </div>
       {/* The sidebar is a closed drawer on a phone, so what holds MiPi shows here instead (MIPI-126). */}
       <HoldAlerts holds={session.holds} place="chat" />
@@ -300,55 +322,5 @@ export function ChatHeader({
         </div>
       )}
     </header>
-  );
-}
-
-function CobotNameForm({
-  label,
-  name,
-  disabled,
-  onSave,
-  onCancel,
-}: {
-  readonly label: string;
-  readonly name?: string;
-  readonly disabled: boolean;
-  readonly onSave: (name: string) => void | Promise<void>;
-  readonly onCancel: () => void;
-}) {
-  const [draft, setDraft] = useState(name ?? "");
-  const [saving, setSaving] = useState(false);
-  const ready = !disabled && !saving && draft.trim().length > 0;
-  const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (!ready) return;
-    setSaving(true);
-    try {
-      await onSave(draft.trim());
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <form className="new-bot-form" aria-label={label} onSubmit={submit}>
-      <label>
-        Name
-        <input
-          value={draft}
-          maxLength={MAX_BOT_NAME_CHARACTERS}
-          onChange={(event) => setDraft(event.currentTarget.value)}
-          required
-          autoFocus
-        />
-      </label>
-      <div className="new-bot-actions">
-        <button type="submit" disabled={!ready}>
-          {name === undefined ? "Create" : "Save"}
-        </button>
-        <button type="button" onClick={onCancel}>
-          Cancel
-        </button>
-      </div>
-    </form>
   );
 }

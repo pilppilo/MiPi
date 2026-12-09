@@ -42,7 +42,9 @@ import {
   initialDiagState,
   lastDiagId,
 } from "./diag-buffer.ts";
+import { type Drafts, NO_DRAFTS, withDraft, withReturned } from "./drafts.ts";
 import type { Platform } from "./platform.ts";
+import { type SendingMessage, sendingMessage, stillSending } from "./sending.ts";
 import {
   conversationAfterSnapshot,
   initialSessionState,
@@ -72,8 +74,14 @@ const RUN_CONTROL_COMMANDS: ReadonlySet<RetriableCommand["type"]> = new Set([
   "conversation.stop",
   "queued.steer",
 ]);
-const RUN_CONTROL_UNAVAILABLE = "This agent can't stop or steer a run.";
-const RUN_CONTROL_CLOSED = "The connection closed before the agent answered.";
+const RUN_CONTROL_UNAVAILABLE = "This version of MiPi can't stop a reply or send into one.";
+const RUN_CONTROL_OFFLINE =
+  "You're offline, so MiPi didn't get that. Try again once it's connected.";
+const RUN_CONTROL_CLOSED =
+  "The connection closed before MiPi answered, so that may not have happened.";
+
+/** An accepted message whose copy never shows (its chat isn't open, or a Stop withdrew it) goes after this long. */
+const SENDING_SETTLE_MS = 2_000;
 
 /** A conversation's own settings (`conversation.configure`). Null goes back to the agent's default. */
 export type ConversationChange = {
@@ -134,6 +142,10 @@ export interface SessionClientState {
   /** The diagnostic events and health Settings → Diagnostics shows (COD-236), apart from the transcript's state. */
   readonly diag: DiagState;
   readonly approvals: readonly ApprovalSummary[];
+  /** One unsent text per conversation (`drafts.ts`). */
+  readonly drafts: Drafts;
+  /** Messages on their way, oldest first (`sending.ts`). */
+  readonly sending: readonly SendingMessage[];
 }
 
 export interface SessionClientOptions {
@@ -168,7 +180,11 @@ export class SessionClient {
     usageError: undefined,
     diag: initialDiagState,
     approvals: NO_APPROVALS,
+    drafts: NO_DRAFTS,
+    sending: [],
   };
+  // Whether a message is being submitted: the next one waits for its answer, so they arrive in order.
+  #submitting = false;
   #connection: Connection | undefined;
   readonly #outbox = new CommandOutbox();
   #selectedConversation: number | undefined;
@@ -605,6 +621,8 @@ export class SessionClient {
       conversationId,
       view: this.#transcriptFor(conversationId).merge(view),
     });
+    const snapshot = this.#state.session.snapshots[conversationId];
+    if (snapshot !== undefined) this.#setSending(stillSending(this.#state.sending, snapshot));
   }
 
   // Commands: arrow fields, so a view can pass them on as stable callbacks.
@@ -779,6 +797,109 @@ export class SessionClient {
     });
   };
 
+  readonly clearError = (): void => this.#dispatch({ type: "clear-error" });
+
+  // Drafts and sending (MIPI-129).
+
+  #setDrafts(drafts: Drafts): void {
+    if (drafts !== this.#state.drafts) this.#update({ ...this.#state, drafts });
+  }
+
+  #setSending(sending: readonly SendingMessage[]): void {
+    if (sending !== this.#state.sending) this.#update({ ...this.#state, sending });
+  }
+
+  #markSending(id: string, state: SendingMessage["state"]): void {
+    this.#setSending(
+      this.#state.sending.map((message) => (message.id === id ? { ...message, state } : message)),
+    );
+  }
+
+  #dropSending(drop: (message: SendingMessage) => boolean): void {
+    if (this.#state.sending.some(drop)) {
+      this.#setSending(this.#state.sending.filter((message) => !drop(message)));
+    }
+  }
+
+  /** A conversation's messages the agent doesn't have go back to its draft, with `failed`, one it refused. */
+  #returnUnsent(conversationId: number, failed?: string): void {
+    const back = this.#state.sending.filter(
+      (message) =>
+        message.conversationId === conversationId &&
+        (message.state === "waiting" || message.id === failed),
+    );
+    if (back.length === 0) return;
+    this.#update({
+      ...this.#state,
+      drafts: withReturned(
+        this.#state.drafts,
+        conversationId,
+        back.map(({ text }) => text),
+      ),
+      sending: this.#state.sending.filter((message) => !back.includes(message)),
+    });
+  }
+
+  readonly setDraft = (conversationId: number, text: string): void =>
+    this.#setDrafts(withDraft(this.#state.drafts, conversationId, text));
+
+  /** Puts text in a conversation's draft, keeping what is typed there. */
+  readonly addToDraft = (conversationId: number, text: string): void =>
+    this.#setDrafts(withReturned(this.#state.drafts, conversationId, [text]));
+
+  /**
+   * Sends a conversation's draft: it leaves the composer and shows in the chat at once, and comes back to the draft if
+   * the agent refuses it. Returns false, changing nothing, when there is nothing to send or it can't be sent.
+   */
+  readonly sendDraft = (conversationId: number): boolean => {
+    const text = (this.#state.drafts.get(conversationId) ?? "").trim();
+    if (text.length === 0 || this.#open() === undefined) return false;
+    if (text.length > MAX_PROMPT_CHARACTERS) {
+      this.#dispatch({
+        type: "error",
+        message: `A message can't be longer than ${MAX_PROMPT_CHARACTERS.toLocaleString("en-US")} characters.`,
+      });
+      return false;
+    }
+    const message = sendingMessage(
+      this.#platform.randomId(),
+      conversationId,
+      text,
+      this.#state.session.snapshots[conversationId],
+    );
+    this.#update({
+      ...this.#state,
+      drafts: withDraft(this.#state.drafts, conversationId, ""),
+      sending: [...this.#state.sending, message],
+    });
+    void this.#submitNext();
+    return true;
+  };
+
+  async #submitNext(): Promise<void> {
+    if (this.#submitting) return;
+    this.#submitting = true;
+    try {
+      for (;;) {
+        const next = this.#state.sending.find(({ state }) => state === "waiting");
+        if (next === undefined) return;
+        this.#markSending(next.id, "sent");
+        if (!(await this.submitPrompt(next.conversationId, next.text))) {
+          // Refused, or given up with the connection: it goes back, with what was to follow it there.
+          this.#returnUnsent(next.conversationId, next.id);
+          continue;
+        }
+        this.#markSending(next.id, "accepted");
+        this.#platform.setTimeout(
+          () => this.#dropSending(({ id }) => id === next.id),
+          SENDING_SETTLE_MS,
+        );
+      }
+    } finally {
+      this.#submitting = false;
+    }
+  }
+
   readonly setTyping = (conversationId: number, typing: boolean): void => {
     const transport = this.#open();
     if (transport === undefined) return;
@@ -845,19 +966,48 @@ export class SessionClient {
     return result.ok ? { ok: true } : result;
   };
 
+  /**
+   * The composer's Stop: the messages it withdraws go back to that conversation's draft, which may not be the open one.
+   * A failure shows on the session's error line.
+   */
+  readonly stopRun = async (conversationId: number): Promise<void> => {
+    this.#returnUnsent(conversationId);
+    const result = await this.stopConversation(conversationId);
+    if (!result.ok) {
+      this.#dispatch({ type: "error", message: result.message });
+      return;
+    }
+    this.#dropSending(
+      (message) => message.conversationId === conversationId && message.state === "accepted",
+    );
+    this.#setDrafts(withReturned(this.#state.drafts, conversationId, result.withdrawn));
+  };
+
+  /** A queued message's Send now. A failure shows on the session's error line. */
+  readonly sendNow = async (conversationId: number, submissionId: number): Promise<void> => {
+    const result = await this.steerQueued(conversationId, submissionId);
+    if (!result.ok) this.#dispatch({ type: "error", message: result.message });
+  };
+
   #runControl(
     command: Extract<RetriableCommand, { readonly type: "conversation.stop" | "queued.steer" }>,
   ): Promise<
     | { readonly ok: true; readonly result: Extract<CommandResult, { readonly ok: true }> }
     | Extract<DecisionResult, { readonly ok: false }>
   > {
-    if (this.#open() !== undefined && !this.#capabilities.has("run.control")) {
+    if (this.#open() === undefined) {
+      return Promise.resolve({ ok: false, message: RUN_CONTROL_OFFLINE });
+    }
+    if (!this.#capabilities.has("run.control")) {
       return Promise.resolve({ ok: false, message: RUN_CONTROL_UNAVAILABLE });
     }
     return new Promise((resolve) => {
       this.#sendRetriable(command, (_accepted, result) => {
-        if (result === undefined) resolve({ ok: false, message: RUN_CONTROL_CLOSED });
-        else if (result.ok) resolve({ ok: true, result });
+        if (result === undefined) {
+          // Given up on an open connection: another build answers now, and it doesn't know the command.
+          const message = this.#open() === undefined ? RUN_CONTROL_CLOSED : RUN_CONTROL_UNAVAILABLE;
+          resolve({ ok: false, message });
+        } else if (result.ok) resolve({ ok: true, result });
         else resolve({ ok: false, message: result.error.message });
       });
     });

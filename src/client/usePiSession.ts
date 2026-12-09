@@ -21,6 +21,7 @@ import type {
 import { webPlatform } from "./platform/web.ts";
 import { connectWebTransport } from "./platform/web-transport.ts";
 import type { DiagState } from "./session/diag-buffer.ts";
+import type { Drafts } from "./session/drafts.ts";
 import type { Platform } from "./session/platform.ts";
 import {
   type ConversationChange,
@@ -28,6 +29,7 @@ import {
   type MutationResult,
   SessionClient,
 } from "./session/session-client.ts";
+import type { SendingMessage } from "./session/sending.ts";
 import type { ConversationSnapshot, TranscriptGap } from "./session/session-state.ts";
 import type { ConnectTransport } from "./session/transport.ts";
 
@@ -103,7 +105,19 @@ export interface PiSession {
   setBotMark(conversationId: number, look: BotLook | null): void;
   forkConversation(conversationId: number, entryId: number): void;
   setTyping(conversationId: number, typing: boolean): void;
-  submitPrompt(conversationId: number, content: string): Promise<boolean>;
+  /** One unsent text per conversation, in memory (MIPI-129). */
+  readonly drafts: Drafts;
+  /** Messages shown before the agent's own copy arrives. */
+  readonly sending: readonly SendingMessage[];
+  setDraft(conversationId: number, text: string): void;
+  /** Adds text to a conversation's draft, keeping what is typed there. */
+  addToDraft(conversationId: number, text: string): void;
+  /** Sends the conversation's draft; false when there is nothing to send or it can't be sent. */
+  sendDraft(conversationId: number): boolean;
+  /** Stop and Send now (MIPI-71), behind `run.control`. Failures show on the error line. */
+  stopRun(conversationId: number): Promise<void>;
+  sendNow(conversationId: number, submissionId: number): Promise<void>;
+  clearError(): void;
   /** Loads the page of the transcript before the oldest entry loaded. */
   loadEarlier(conversationId: number): void;
   /** Loads the next page of entries missing in `gap`. */
@@ -133,7 +147,7 @@ export function usePiSession(
     client.start();
     return () => client.stop();
   }, [client]);
-  const { session, options, usage, usageLoading, usageError, diag, approvals } =
+  const { session, options, usage, usageLoading, usageError, diag, approvals, drafts, sending } =
     useSyncExternalStore(client.subscribe, client.getState, client.getState);
 
   return {
@@ -175,7 +189,14 @@ export function usePiSession(
     setBotMark: client.setBotMark,
     forkConversation: client.forkConversation,
     setTyping: client.setTyping,
-    submitPrompt: client.submitPrompt,
+    drafts,
+    sending,
+    setDraft: client.setDraft,
+    addToDraft: client.addToDraft,
+    sendDraft: client.sendDraft,
+    stopRun: client.stopRun,
+    sendNow: client.sendNow,
+    clearError: client.clearError,
     loadEarlier: client.loadEarlier,
     fillGap: client.fillGap,
   };

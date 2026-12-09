@@ -4,7 +4,7 @@
  */
 import type { FauxResponseStep } from "@earendil-works/pi-ai/providers/faux";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { type Conversation, type Harness, InboxDoc } from "@earendil-works/pi-durable";
+import { type Conversation, type Harness, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { abortArchived, archiveBot } from "../src/agent/archive.ts";
 import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
@@ -248,6 +248,9 @@ describe("Stop (MIPI-71)", () => {
       const runs = control(harness);
       await runs.resume();
       expect(await first.status(ctx)).toMatchObject({ status: "unanswered", reason: "aborted" });
+      // What the web shows as "Stopped", not as a failure (MIPI-129).
+      const { runFailure } = (await harness.snapshot(LiveDoc, chat.id, ctx))!;
+      expect([runFailure?.reason, runFailure?.detail]).toEqual(["aborted", undefined]);
       expect(await runs.stop(chat, "stop-1")).toEqual(["one"]);
     });
   });

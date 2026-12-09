@@ -14,7 +14,8 @@ import { ChatHeader } from "./ChatHeader.tsx";
 import { Composer } from "./Composer.tsx";
 import { askMiPi } from "./diagnostics.ts";
 import { DRAWER_CLOSED, drawerReducer } from "./drawer.ts";
-import { BotMarksContext, SpaceIcon, WIDE_LAYOUT } from "./marks.tsx";
+import { BotMarksContext, CloseIcon, WIDE_LAYOUT } from "./marks.tsx";
+import { escapeTarget } from "./keys.ts";
 import { modelOptions } from "./models-settings.ts";
 import { conversationLabel } from "./names.ts";
 import { NewBotForm } from "./NewBotForm.tsx";
@@ -43,6 +44,7 @@ import {
   spaceFromSearch,
 } from "./spaces.ts";
 import { Transcript } from "./Transcript.tsx";
+import { TOUCH_INPUT } from "./useMedia.ts";
 import { usePiSession } from "./usePiSession.ts";
 import { Workbench } from "./Workbench.tsx";
 
@@ -68,6 +70,8 @@ function useUnread(
   return unreadIds(next, conversations);
 }
 
+const SIDEBAR_KEY = "mipi:sidebar";
+
 const conversationIdFromLocation = (): number | undefined => {
   const value = new URLSearchParams(window.location.search).get("conversation");
   if (value === null || !/^\d+$/.test(value)) return undefined;
@@ -79,10 +83,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [initialConversationId] = useState(conversationIdFromLocation);
   const session = usePiSession(sessionId, initialConversationId);
   const [showSystem, setShowSystem] = useState(false);
-  const [draft, setDraft] = useState("");
   const [activityOpen, setActivityOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // The sidebar on a wide screen, remembered on this device.
+  const [sidebar, setSidebar] = useState<"shown" | "hidden">(() =>
+    webPlatform.storage.get(SIDEBAR_KEY) === "hidden" ? "hidden" : "shown",
+  );
   // The space shown (COD-249): Chat, or one the agent's capabilities back. `?space=` links straight into one.
   const [chosenSpace, setChosenSpace] = useState<SpaceId>(() =>
     spaceFromSearch(window.location.search),
@@ -98,6 +105,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const activityCloseRef = useRef<HTMLButtonElement | null>(null);
   const conversationHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
   const activeConversationId = session.activeConversationId;
   const activeConversation = session.activeConversation;
   const activeSummary = session.conversations.find(({ id }) => id === activeConversationId);
@@ -222,6 +230,27 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       window.history.pushState(null, "", event.currentTarget.href);
     }
     if (conversationId !== session.activeConversationId) session.openConversation(conversationId);
+    // With a real keyboard, the next thing typed is a message. A screen keyboard would cover the chat.
+    if (!drawer.open && !window.matchMedia(TOUCH_INPUT).matches) {
+      requestAnimationFrame(() => promptRef.current?.focus());
+    }
+  };
+
+  const changeSidebar = (next: "shown" | "hidden"): void => {
+    setSidebar(next);
+    webPlatform.storage.set(SIDEBAR_KEY, next);
+    if (next === "hidden") requestAnimationFrame(() => drawerToggleRef.current?.focus());
+  };
+
+  /** The header's menu button: the drawer on a narrow screen, the hidden sidebar on a wide one. */
+  const toggleSidebar = (): void => {
+    if (window.matchMedia(WIDE_LAYOUT).matches) changeSidebar("shown");
+    else dispatchDrawer({ type: "toggle" });
+  };
+
+  const hideSidebar = (): void => {
+    if (window.matchMedia(WIDE_LAYOUT).matches) changeSidebar("hidden");
+    else dispatchDrawer({ type: "close" });
   };
 
   const compactActivityLayout = (): boolean => window.matchMedia("(width < 75rem)").matches;
@@ -236,7 +265,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
   const closeActivity = (): void => {
     setActivityOpen(false);
-    requestAnimationFrame(() => activityToggleRef.current?.focus());
+    // On a phone its button is in the bot panel, closed by now.
+    requestAnimationFrame(() =>
+      (window.matchMedia(WIDE_LAYOUT).matches
+        ? activityToggleRef
+        : conversationHeadingRef
+      ).current?.focus(),
+    );
   };
 
   const toggleSettings = (): void => {
@@ -316,19 +351,81 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           window.history.replaceState(null, "", conversationHref(conversationId, "chat"));
         }
       },
-      // Not `updateDraft`: a prepared draft isn't the owner typing, so no typing presence goes out.
-      setDraft,
+      // Beside anything typed to MiPi already; no typing presence, since the owner didn't type it.
+      addDraft: session.addToDraft,
       closeSettings: () => setSettingsOpen(false),
       // After the render that shows the conversation (and enables the composer).
       focusComposer: () => requestAnimationFrame(() => promptRef.current?.focus()),
     });
   };
 
+  const onEscape = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    const target = event.target;
+    const otherField =
+      target !== promptRef.current &&
+      target instanceof Element &&
+      target.matches("input, select, textarea");
+    const details = detailsRef.current?.open === true;
+    const compact = compactActivityLayout();
+    type Layer = "new-bot" | "drawer" | "settings" | "activity" | "details";
+    const layers = (
+      [
+        newBotOpen ? "new-bot" : undefined,
+        drawer.open ? "drawer" : undefined,
+        settingsOpen ? "settings" : undefined,
+        activityOpen && hasActivity && compact ? "activity" : undefined,
+        details ? "details" : undefined,
+        activityOpen && hasActivity && !compact ? "activity" : undefined,
+      ] satisfies (Layer | undefined)[]
+    ).filter((layer) => layer !== undefined);
+    const closing = escapeTarget(event, otherField, layers);
+    switch (closing) {
+      case undefined:
+        return;
+      case "new-bot":
+        closeNewBot();
+        return;
+      case "drawer":
+        dispatchDrawer({ type: "close" });
+        return;
+      case "settings":
+        closeSettings();
+        return;
+      case "activity":
+        closeActivity();
+        return;
+      case "details":
+        if (detailsRef.current !== null) detailsRef.current.open = false;
+        conversationHeadingRef.current?.focus();
+        return;
+      case "stop":
+        if (
+          activeConversation?.live?.active === true &&
+          !readOnly &&
+          isConnected &&
+          session.capabilities.has("run.control")
+        ) {
+          void session.stopRun(activeConversation.id);
+        }
+        return;
+      default: {
+        const _: never = closing;
+        return _;
+      }
+    }
+  });
+  useEffect(() => {
+    const listen = (event: globalThis.KeyboardEvent): void => onEscape(event);
+    window.addEventListener("keydown", listen);
+    return () => window.removeEventListener("keydown", listen);
+  }, []);
+
   const workspaceClass = [
     "session-workspace",
     hasActivity && activityOpen ? "session-workspace--activity-open" : "",
     settingsOpen ? "session-workspace--settings-open" : "",
     drawer.open ? "session-workspace--drawer-open" : "",
+    sidebar === "hidden" ? "session-workspace--sidebar-hidden" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -352,6 +449,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         newBotToggleRef={newBotToggleRef}
         settingsToggleRef={settingsToggleRef}
         onCloseDrawer={() => dispatchDrawer({ type: "close" })}
+        onHide={hideSidebar}
+        onCobotCreated={() => {
+          setSettingsOpen(false);
+          pickedFromDrawer();
+        }}
         onPickSpace={pickSpace}
         onFollowLink={followConversationLink}
         onToggleNewBot={() => setNewBotOpen((open) => !open)}
@@ -367,6 +469,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             activity={activity}
             approvalElsewhere={approvalsElsewhere.length > 0}
             drawerOpen={drawer.open}
+            space={space}
+            spaces={spaces}
             showSystem={showSystem}
             hasActivity={hasActivity}
             activityOpen={activityOpen}
@@ -374,10 +478,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             drawerToggleRef={drawerToggleRef}
             headingRef={conversationHeadingRef}
             activityToggleRef={activityToggleRef}
-            onToggleDrawer={() => dispatchDrawer({ type: "toggle" })}
+            onToggleDrawer={toggleSidebar}
             onShowSystem={setShowSystem}
             onToggleActivity={toggleActivity}
-            onCobotCreated={() => setSettingsOpen(false)}
+            onPickSpace={pickSpace}
+            detailsRef={detailsRef}
           />
 
           {space === "workbench" && activeSummary !== undefined ? (
@@ -399,7 +504,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               />
             </div>
           ) : (
-            <Transcript session={session} showSystem={showSystem} />
+            <Transcript session={session} showSystem={showSystem} readOnly={readOnly} />
           )}
 
           {space === "chat" && approvalsHere.length > 0 ? (
@@ -429,27 +534,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           <Composer
             session={session}
             readOnly={readOnly}
-            draft={draft}
-            setDraft={setDraft}
+            name={activeSummary === undefined ? undefined : conversationLabel(activeSummary)}
+            showSystem={showSystem}
             promptRef={promptRef}
           />
-
-          {/* On a phone, the spaces as tabs under the composer; on a wide screen the sidebar lists them. */}
-          {spaces.length < 2 ? null : (
-            <nav className="space-tabs" aria-label="Spaces">
-              {spaces.map(({ id, label }) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-current={space === id ? "page" : undefined}
-                  onClick={() => pickSpace(id)}
-                >
-                  <SpaceIcon id={id} />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </nav>
-          )}
         </main>
 
         {/* Over the main screen while the drawer is open: a tap anywhere on it closes the drawer. */}
@@ -461,6 +549,21 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           onClick={() => dispatchDrawer({ type: "close" })}
         />
       </div>
+
+      {/* One place for what went wrong, over whichever screen is open (MIPI-129). */}
+      {session.error === undefined ? null : (
+        <div className="session-error" role="alert">
+          <p>{session.error}</p>
+          <button
+            className="icon-button"
+            type="button"
+            aria-label="Dismiss"
+            onClick={session.clearError}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+      )}
 
       {/* New bot (COD-244): a sheet over everything; nothing behind it takes input meanwhile. */}
       {newBotOpen ? (

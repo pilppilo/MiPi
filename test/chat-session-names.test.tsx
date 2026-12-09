@@ -22,6 +22,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "status"
     | "capabilities"
     | "marks"
+    | "drafts"
+    | "sending"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
@@ -29,6 +31,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
   > => ({
     status: "connected",
     marks: new Map(),
+    drafts: new Map(),
+    sending: [],
     capabilities: new Set(),
     conversations: [
       { id: 4, kind: "main", name: "MiPi" },

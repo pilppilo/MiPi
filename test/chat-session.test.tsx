@@ -23,6 +23,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
   usePiSession: (): Partial<PiSession> => ({
     status: "connected",
     marks: new Map(),
+    drafts: new Map(),
+    sending: [],
     capabilities: mocked.capabilities,
     conversations: [{ id: 1, kind: "main", name: "MiPi" }],
     approvals: [],

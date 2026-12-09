@@ -1,0 +1,53 @@
+import { type SubmitEvent, useState } from "react";
+import { MAX_BOT_NAME_CHARACTERS } from "../protocol.ts";
+
+/** A side chat's name: a new one, or an open one renamed. */
+export function CobotNameForm({
+  label,
+  name,
+  disabled,
+  onSave,
+  onCancel,
+}: {
+  readonly label: string;
+  readonly name?: string;
+  readonly disabled: boolean;
+  readonly onSave: (name: string) => void | Promise<void>;
+  readonly onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(name ?? "");
+  const [saving, setSaving] = useState(false);
+  const ready = !disabled && !saving && draft.trim().length > 0;
+  const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (!ready) return;
+    setSaving(true);
+    try {
+      await onSave(draft.trim());
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <form className="new-bot-form" aria-label={label} onSubmit={submit}>
+      <label>
+        Name
+        <input
+          value={draft}
+          maxLength={MAX_BOT_NAME_CHARACTERS}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+          required
+          autoFocus
+        />
+      </label>
+      <div className="new-bot-actions">
+        <button type="submit" disabled={!ready}>
+          {name === undefined ? "Create" : "Save"}
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}

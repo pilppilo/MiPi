@@ -28,6 +28,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "status"
     | "capabilities"
     | "marks"
+    | "drafts"
+    | "sending"
     | "conversations"
     | "activeConversationId"
     | "activeConversation"
@@ -36,6 +38,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
   > => ({
     status: "connected",
     marks: new Map(),
+    drafts: new Map(),
+    sending: [],
     capabilities: new Set(["activity", "approvals", "diagnostics", "usage"]),
     conversations: [
       { id: 4, kind: "main", name: "MiPi", latestEntryId: 2 },
@@ -86,7 +90,7 @@ describe("the spaces drawer on the page (COD-244)", () => {
     const html = render(DRAWER_CLOSED);
     expect(html).toMatch(/^<div class="session-workspace">/);
     expect(html).toMatch(
-      /<button[^>]*class="round-button drawer-toggle"[^>]*aria-controls="spaces-drawer" aria-expanded="false"/,
+      /<button[^>]*class="icon-button drawer-toggle"[^>]*aria-controls="spaces-drawer" aria-expanded="false"/,
     );
     expect(html).not.toMatch(/<main class="conversation-view" inert/);
   });
@@ -110,22 +114,22 @@ describe("the spaces drawer on the page (COD-244)", () => {
     expect(html).toMatch(
       /<button class="drawer-scrim" type="button" tabindex="-1" aria-hidden="true">/,
     );
-    // The drawer holds the bots, each with its mark and what it is doing, and Settings and New bot at its foot.
+    // The drawer holds the bots, each with its mark, and Settings at its foot.
     expect(html).toMatch(/<aside[^>]*id="spaces-drawer"[^>]*tabindex="-1"/);
     expect(html).toMatch(
       /class="bot-mark bot-mark--small bot-mark--asleep"[^>]*style="--bot-hue:246;--bot-ink:#fff"[^>]*><span class="bot-mark-face bot-mark-face--squircle"><svg class="mi-glyph"/,
     );
-    expect(html).toMatch(/>Groceries<.*class="bot-status">Asleep</);
-    expect(html).toMatch(/class="drawer-footer">.*aria-label="Settings".*>New bot<\/button>/);
+    expect(html).toMatch(
+      /class="drawer-footer">.*Settings<\/button>.*Connected<\/p><\/div><\/aside>/,
+    );
   });
 
-  it("puts the bot's mark top centre, with its details behind it, and leaves the voice slot empty", () => {
+  it("names the bot in a slim header, with its details behind the name and its state beside it", () => {
     const html = render(DRAWER_CLOSED);
     expect(html).toMatch(
-      /<details class="bot-profile"><summary aria-label="Bot details"><span class="bot-mark bot-mark--large/,
+      /<details class="bot-profile"><summary aria-label="Bot details"><span class="bot-mark bot-mark--small/,
     );
     expect(html).toMatch(/<h2[^>]*id="transcript-heading"[^>]*>MiPi<\/h2>/);
-    expect(html).toContain('<span class="titlebar-slot" aria-hidden="true"></span>');
-    expect(html).not.toMatch(/voice|Voice/);
+    expect(html).toContain('<span class="conversation-state" role="status">Asleep</span>');
   });
 });
