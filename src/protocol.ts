@@ -445,6 +445,9 @@ export type ProviderConnectionStatus =
   | { readonly state: "unchecked" }
   | { readonly state: "error"; readonly reason: string; readonly checkedAt: number };
 
+export const DEFAULT_MODEL_CONTEXT_WINDOW = 128_000;
+export const DEFAULT_MODEL_MAX_TOKENS = 16_000;
+
 /** One model a provider's `/models` list answered with (MIPI-93), with pi-ai's facts when its catalog has it. */
 export interface DiscoveredModel {
   readonly id: string;
@@ -492,6 +495,16 @@ function draftKey(value: unknown): string | undefined {
   )
     throw new InvalidClientCommand("apiKey must be one line of text");
   return value.trim();
+}
+
+/** A typed model ID and its target provider, checked at the HTTP boundary. */
+export function parseModelLookupRequest(value: unknown): ModelRef {
+  if (!isRecord(value)) throw new InvalidClientCommand("The model lookup must be an object");
+  onlyKeys(value, ["provider", "modelId"], "A model lookup");
+  return {
+    provider: providerId(value.provider),
+    modelId: modelId(value.modelId, "modelId"),
+  };
 }
 
 /** A discover request's shape, at the HTTP trust boundary. URLs and headers are the agent's to check. */
@@ -1468,7 +1481,7 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
 const SECRET_FIELD =
   /api.?key|secret|password|credential|token$|^(key|auth|authorization|bearer)$/i;
 const MAX_HEADER_VALUE_CHARACTERS = 1024;
-const MAX_MODEL_ID_CHARACTERS = 200;
+export const MAX_MODEL_ID_CHARACTERS = 200;
 const MAX_URL_CHARACTERS = 2048;
 export const MAX_COST_PER_MILLION = 10_000;
 

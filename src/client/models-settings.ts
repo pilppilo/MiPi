@@ -7,6 +7,8 @@
 import {
   MODEL_THINKING_LEVELS,
   PROVIDER_APIS,
+  DEFAULT_MODEL_CONTEXT_WINDOW,
+  DEFAULT_MODEL_MAX_TOKENS,
   PROVIDER_ID,
   type CompactionPolicy,
   type ModelChoice,
@@ -427,11 +429,17 @@ export function customModelSetting(form: CustomModelForm): Checked<ModelSetting>
   if (form.api !== "" && !(PROVIDER_APIS as readonly string[]).includes(form.api)) {
     return { ok: false, reason: "Pick the API the model speaks" };
   }
-  const contextWindow = tokenCount("Context window", form.contextWindow);
-  if (!contextWindow.ok) return contextWindow;
-  const maxTokens = tokenCount("Max output tokens", form.maxTokens);
-  if (!maxTokens.ok) return maxTokens;
-  if (maxTokens.value! > contextWindow.value!) {
+  const context = tokenCount("Context window", form.contextWindow, {
+    optional: form.contextWindow.trim() === "",
+  });
+  if (!context.ok) return context;
+  const contextWindow = context.value ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  const output = tokenCount("Max output tokens", form.maxTokens, {
+    optional: form.maxTokens.trim() === "",
+  });
+  if (!output.ok) return output;
+  const maxTokens = output.value ?? Math.min(DEFAULT_MODEL_MAX_TOKENS, contextWindow);
+  if (maxTokens > contextWindow) {
     return { ok: false, reason: "Max output tokens can't be more than the context window" };
   }
   if (form.reasoning && form.levels.length === 0) {
@@ -461,8 +469,8 @@ export function customModelSetting(form: CustomModelForm): Checked<ModelSetting>
       id,
       name,
       ...(form.api === "" ? {} : { api: form.api as ProviderApi }),
-      contextWindow: contextWindow.value!,
-      maxTokens: maxTokens.value!,
+      contextWindow,
+      maxTokens,
       reasoning: form.reasoning,
       ...(form.reasoning
         ? { supportedThinkingLevels: MODEL_THINKING_LEVELS.filter((l) => form.levels.includes(l)) }

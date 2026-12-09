@@ -108,6 +108,7 @@ const section = (props: Partial<Parameters<typeof SettingsModelsSection>[0]> = {
   );
 
 const keys: ProviderKeys = {
+  lookupModel: vi.fn(async ({ modelId }) => ({ id: modelId, name: modelId, inCatalog: false })),
   save: vi.fn(async () => undefined),
   remove: vi.fn(async () => undefined),
   discover: vi.fn(async () => ({ status: "ok" as const, checkedAt: 0, models: [] })),

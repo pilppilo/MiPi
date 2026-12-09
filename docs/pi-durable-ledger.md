@@ -170,6 +170,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** after a Stop, `RunControl` (`src/agent/run-control.ts`, MIPI-71) admits an `app.queue-resumed` write with `edits: []`. Pi Durable counts an empty `edits` as affecting the context, so the write runs the queue; it adds nothing to the prompt.
 - **Remove when:** Pi Durable can start a conversation's queued inputs without adding an input of its own.
 
+### L20 · Model defaults can come from another provider's catalog
+
+- **Kind:** choice
+- **Since:** 0.2.0-alpha.0
+- **Upstream:** pi-ai scopes catalog models to a provider. A compatible gateway can offer the same model under a bare or vendor-prefixed ID.
+- **MiPi:** MIPI-137 looks in the target catalog, then the other shipped catalogs. When only a cross-provider match is available, MiPi borrows limits, input types and thinking support. The target provider keeps its own API and pricing.
+- **Revisit when:** pi-ai exposes provider-neutral catalog facts that model discovery can use.
+
 ## Closed
 
 None yet.

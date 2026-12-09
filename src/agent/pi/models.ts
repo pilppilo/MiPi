@@ -32,6 +32,7 @@ import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 import { fetchNoRedirect, RedirectRefused } from "../../lib/fetch-no-redirect.ts";
 import { readCapped } from "../../lib/read-capped.ts";
+import { DEFAULT_MODEL_CONTEXT_WINDOW, DEFAULT_MODEL_MAX_TOKENS } from "../../protocol.ts";
 
 export { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 export type { Api, Model } from "@earendil-works/pi-ai";
@@ -389,8 +390,7 @@ const shortText = (value: unknown, max: number): string | undefined =>
 /**
  * The models in a list's answer: OpenAI-shaped (`{ data: [{ id }] }`, OpenRouter and OpenCode Go too), Anthropic's
  * (`{ data: [{ id, display_name }] }`) or Google's (`{ models: [{ name: "models/…", displayName, inputTokenLimit,
- * outputTokenLimit }] }`). Entries without a usable id are skipped. A model pi-ai's catalog has for `provider` takes
- * its facts from there.
+ * outputTokenLimit }] }`). Entries without a usable id are skipped. Catalog facts and fallback limits fill the list.
  */
 export function parseDiscoveredModels(body: unknown, provider: string): SeamDiscoveredModel[] {
   if (typeof body !== "object" || body === null)
@@ -402,7 +402,6 @@ export function parseDiscoveredModels(body: unknown, provider: string): SeamDisc
       ? record.models
       : undefined;
   if (items === undefined) throw new DiscoveryFailed("Its answer isn't a model list");
-  const catalog = new Map(catalogModels(provider).map((model) => [model.id, model]));
   const seen = new Set<string>();
   const found: SeamDiscoveredModel[] = [];
   for (const item of items) {
@@ -412,35 +411,18 @@ export function parseDiscoveredModels(body: unknown, provider: string): SeamDisc
     const rawId = shortText(entry.id, 200) ?? shortText(entry.name, 200)?.replace(/^models\//, "");
     if (rawId === undefined || /\s/.test(rawId) || seen.has(rawId)) continue;
     seen.add(rawId);
-    const known = catalog.get(rawId);
-    if (known !== undefined) {
-      found.push({
-        id: known.id,
-        name: known.name,
-        api: known.api,
-        contextWindow: known.contextWindow,
-        maxTokens: known.maxTokens,
-        reasoning: known.reasoning,
-        supportedThinkingLevels: getSupportedThinkingLevels(known),
-        input: known.input,
-        inCatalog: true,
-      });
-      continue;
-    }
     const name =
       shortText(entry.display_name, 200) ??
       shortText(entry.displayName, 200) ??
       (entry.id === undefined ? undefined : shortText(entry.name, 200)) ??
       rawId;
-    const contextWindow = positive(entry.inputTokenLimit) ?? positive(entry.context_length);
-    const maxTokens = positive(entry.outputTokenLimit);
-    found.push({
-      id: rawId,
-      name,
-      ...(contextWindow === undefined ? {} : { contextWindow }),
-      ...(maxTokens === undefined ? {} : { maxTokens }),
-      inCatalog: false,
-    });
+    found.push(
+      discoveredModelDefaults(rawId, provider, {
+        name,
+        contextWindow: positive(entry.inputTokenLimit) ?? positive(entry.context_length),
+        maxTokens: positive(entry.outputTokenLimit),
+      }),
+    );
   }
   return found;
 }
@@ -652,6 +634,76 @@ export function thinkingLevelMapFor(
 /** One provider's catalog models: what an override and a duplicate check look at. */
 export function catalogModels(provider: string): readonly Model<Api>[] {
   return shippedProvider(provider)?.getModels() ?? [];
+}
+
+let catalogIndex: ReadonlyMap<string, ReadonlyMap<string, Model<Api>>> | undefined;
+
+/** The shipped catalogs are static. Index them once for both a single lookup and a full discovery list. */
+// pi-ledger L20: borrow model facts across catalogs while retaining the configured provider's API and pricing.
+export function lookupCatalogModel(
+  id: string,
+  provider: string,
+): { readonly match: "provider" | "other"; readonly model: Model<Api> } | undefined {
+  catalogIndex ??= new Map(
+    Object.keys(BUILTIN_PROVIDERS).map((key) => [
+      key,
+      new Map(catalogModels(key).map((model) => [model.id, model])),
+    ]),
+  );
+  const own = catalogIndex.get(provider)?.get(id);
+  if (own !== undefined) return { match: "provider", model: own };
+  for (const catalog of catalogIndex.values()) {
+    const exact = catalog.get(id);
+    if (exact !== undefined) return { match: "other", model: exact };
+  }
+  const slash = id.indexOf("/");
+  if (slash < 1) return undefined;
+  const vendor = id.slice(0, slash);
+  const bare = id.slice(slash + 1);
+  const vendorModel = catalogIndex.get(vendor)?.get(bare);
+  if (vendorModel !== undefined) return { match: "other", model: vendorModel };
+  for (const catalog of catalogIndex.values()) {
+    const model = catalog.get(bare);
+    if (model !== undefined) return { match: "other", model };
+  }
+  return undefined;
+}
+
+/** Facts for a typed or discovered ID. Only an exact match on the target provider keeps its API. */
+export function discoveredModelDefaults(
+  id: string,
+  provider: string,
+  supplied?: {
+    readonly name: string;
+    readonly contextWindow: number | undefined;
+    readonly maxTokens: number | undefined;
+  },
+): SeamDiscoveredModel {
+  const known = lookupCatalogModel(id, provider);
+  if (known !== undefined) {
+    const { match, model } = known;
+    return {
+      id,
+      name: model.name,
+      ...(match === "provider" ? { api: model.api } : {}),
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      reasoning: model.reasoning,
+      supportedThinkingLevels: getSupportedThinkingLevels(model),
+      input: model.input,
+      inCatalog: match === "provider",
+    };
+  }
+  const contextWindow = supplied?.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  return {
+    id,
+    name: supplied?.name ?? id,
+    contextWindow,
+    maxTokens: Math.min(supplied?.maxTokens ?? DEFAULT_MODEL_MAX_TOKENS, contextWindow),
+    reasoning: false,
+    input: ["text"],
+    inCatalog: false,
+  };
 }
 
 /** Every built-in provider's catalog model, as `provider/id`, sorted: what a pi-ai upgrade can add to or remove from. */
