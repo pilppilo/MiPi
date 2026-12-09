@@ -78,11 +78,11 @@
   border-block-start: 1px solid var(--line);
 }
 
-button.ui-row:hover:not(:disabled) {
+button.ui-row:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--hover);
 }
 
-button.ui-row:active:not(:disabled) {
+button.ui-row:active:not(:disabled, [aria-disabled="true"]) {
   transform: none;
   background: var(--sel);
 }

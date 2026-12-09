@@ -153,6 +153,11 @@ export function ChoiceMenu({
     );
   }, [open, optionKey]);
 
+  // A disabled `<fieldset>` around the trigger (a form saving) disables it without a prop change: close then too.
+  useLayoutEffect(() => {
+    if (open && trigger.current?.matches(":disabled")) dismiss(false);
+  });
+
   // New choices under an open menu: keep the highlight on an enabled one, or close if none is left.
   useEffect(() => {
     if (!open) return;

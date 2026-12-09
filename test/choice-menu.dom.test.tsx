@@ -211,6 +211,31 @@ describe("the choice menu (MIPI-138)", () => {
     expect(openList()).toBeNull();
   });
 
+  it("closes when a fieldset around it is disabled, as a form does while it saves", () => {
+    const view = mount(
+      <fieldset disabled={false}>
+        <ChoiceMenu aria-label="Fruit" options={fruit} />
+      </fieldset>,
+    );
+    const trigger = choiceTrigger("Fruit");
+    // happy-dom doesn't apply a disabled fieldset to `:disabled`; browsers do.
+    const matches = trigger.matches.bind(trigger);
+    vi.spyOn(trigger, "matches").mockImplementation((selector) =>
+      selector === ":disabled" ? view.host.querySelector("fieldset")!.disabled : matches(selector),
+    );
+    click(trigger);
+    expect(openList()).not.toBeNull();
+    view.rerender(
+      <fieldset disabled>
+        <ChoiceMenu aria-label="Fruit" options={fruit} />
+      </fieldset>,
+    );
+    expect(openList()).toBeNull();
+    // A disabled trigger doesn't open again.
+    click(trigger);
+    expect(openList()).toBeNull();
+  });
+
   it("keeps only one menu open", () => {
     mount(
       <>
