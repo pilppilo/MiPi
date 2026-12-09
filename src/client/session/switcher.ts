@@ -87,7 +87,11 @@ export function conversationProvider(
       const name = label(summary);
       const own = matchScore(text, name);
       const viaBot = bot === undefined ? undefined : matchScore(text, `${bot} ${name}`);
-      const score = own ?? (viaBot === undefined ? undefined : viaBot - 0.5);
+      // The better of the two: a loose match on the chat's own name mustn't hide a strong one on its bot's.
+      const scores = [own, viaBot === undefined ? undefined : viaBot - 0.5].filter(
+        (value) => value !== undefined,
+      );
+      const score = scores.length === 0 ? undefined : Math.max(...scores);
       if (score === undefined) continue;
       ranked.push({
         item: { kind: "conversation", id: summary.id, summary, label: name, bot, archived },

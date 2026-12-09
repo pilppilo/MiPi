@@ -58,6 +58,21 @@ describe("Bots & chats", () => {
     ]);
   });
 
+  it("keeps a side chat's strong match on its bot over a loose one on its own name", () => {
+    const withEggs = conversationProvider(
+      [
+        ...conversations,
+        // "gr" is in "Eggs and rice" only letter by letter, but "Groceries Eggs and rice" starts with it.
+        { id: 8, kind: "cobot", bot: 2, name: "Eggs and rice", latestEntryId: 25 },
+        // A bot that matches "gr" only letter by letter stays below both side chats.
+        { id: 9, kind: "bot", name: "Garden ruler", latestEntryId: 90 },
+      ],
+      conversationLabel,
+    );
+    const ranked = withEggs({ text: "gr", includeArchived: false })?.items.map(({ id }) => id);
+    expect(ranked).toEqual([2, 8, 4, 9]);
+  });
+
   it("names no bot for MiPi's own side chats", () => {
     const trip = provider({ text: "trip", includeArchived: false })?.items[0];
     expect(trip).toMatchObject({ id: 5, bot: undefined, label: "Trip plan" });
