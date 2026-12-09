@@ -580,7 +580,7 @@ describe("a Bitwarden Secure Note as a secret (MIPI-125)", () => {
     expect(bw.calls.login).toBe(0);
   });
 
-  it("lists usable notes by name without decrypting them, and keeps logins and notes apart", async () => {
+  it("lists usable notes by name without decrypting them or a stale login, and keeps logins and notes apart", async () => {
     const name = async (value: string) => encString(text(value), USER_KEY);
     const item = async (id: string, label: string, extra: Record<string, unknown> = {}) => ({
       id,
@@ -600,9 +600,21 @@ describe("a Bitwarden Secure Note as a secret (MIPI-125)", () => {
       }),
       await item("10000000-0000-4000-8000-000000000005", "A card", { type: 3 }),
       await item("10000000-0000-4000-8000-000000000006", "Example API"),
+      // A note still carrying a login object (converted from a login item, or another server): never read.
+      await item("10000000-0000-4000-8000-000000000007", "Converted", {
+        login: { username: "never-decrypted", uris: [{ uri: "never-decrypted", match: null }] },
+      }),
+      // A login that asks for the master password again fails at every sign-in, so it isn't offered either.
+      await item("10000000-0000-4000-8000-000000000008", "Login asks again", {
+        type: 1,
+        notes: null,
+        reprompt: 1,
+        login: { username: await name("carol") },
+      }),
     ];
     const bw = fakeBitwarden({ listed });
     expect(await client().list("secret", bw.fetcher)).toEqual([
+      { reference: "10000000-0000-4000-8000-000000000007", label: "Converted" },
       { reference: "10000000-0000-4000-8000-000000000006", label: "Example API" },
       { reference: "10000000-0000-4000-8000-000000000001", label: "Weather API" },
     ]);

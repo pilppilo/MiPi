@@ -24,6 +24,7 @@ import {
   lines,
   localDateTime,
   minValueLength,
+  missingSourceValue,
   NEW_ITEM_ACCESS,
   offeredProviders,
   siteHost,
@@ -141,9 +142,7 @@ export function VaultSecretForm({
       setError(
         builtIn
           ? `Enter at least ${minValue} characters.`
-          : entry === "typed"
-            ? "Enter the reference."
-            : "Choose the secret.",
+          : missingSourceValue(entry, "secret", providerInfo?.label ?? provider),
       );
       return;
     }

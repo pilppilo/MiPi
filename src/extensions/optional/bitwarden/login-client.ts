@@ -405,19 +405,26 @@ export class BitwardenLoginClient {
       if (!isRecord(item) || field(item, "Type") !== itemType(kind)) continue;
       const deleted = field(item, "DeletedDate");
       if (deleted !== null && deleted !== undefined) continue;
-      // A note MiPi would refuse at every use (re-prompt, or no readable text) isn't offered.
-      if (kind === "secret" && (asksAgain(item) || !hasText(field(item, "Notes")))) continue;
+      // An item MiPi would refuse at every use isn't offered: one that asks for the master password again (a login or
+      // a note alike), or a note with no readable text.
+      if (asksAgain(item)) continue;
+      if (kind === "secret" && !hasText(field(item, "Notes"))) continue;
       const id = field(item, "Id");
       if (typeof id !== "string" || !isUuid(id.toLowerCase())) continue;
-      const choice = await this.#choiceOf(id.toLowerCase(), item, session, fetcher);
+      const choice = await this.#choiceOf(id.toLowerCase(), kind, item, session, fetcher);
       if (choice.kind === "unauthorized") return choice;
       if (choice.kind === "choice") choices.push(choice.choice);
     }
     return { kind: "choices", choices };
   }
 
+  /**
+   * One item as a choice: its name, and for a login its username and first website. A note's choice decrypts its name
+   * only; a `Login` object it may still carry (a converted item, another server) is never read.
+   */
   async #choiceOf(
     id: string,
+    kind: VaultChoiceKind,
     item: Record<string, unknown>,
     session: Session,
     fetcher: FetchLike,
@@ -433,7 +440,7 @@ export class BitwardenLoginClient {
       const name = field(item, "Name");
       const label =
         typeof name === "string" && name !== "" ? (await decryptText(name, keys)).trim() : "";
-      const login = field(item, "Login");
+      const login = kind === "login" ? field(item, "Login") : undefined;
       const username = isRecord(login) ? field(login, "Username") : undefined;
       const detail =
         typeof username === "string" && username !== ""

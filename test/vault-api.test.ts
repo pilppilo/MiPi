@@ -813,10 +813,18 @@ describe("the owner Vault API", () => {
     });
     const enabled = "/api/vault/stores/bitwarden/enabled";
     const choices = "/api/vault/stores/bitwarden/choices?kind=secret";
-    for (const query of ["", "?kind=", "?kind=card"]) {
+    for (const query of [
+      "",
+      "?kind=",
+      "?kind=card",
+      "?kind=secret&kind=login",
+      "?kind=secret&kind=secret",
+      "?kind=secret&extra=1",
+      "?Kind=secret",
+    ]) {
       const refused = await request(`/api/vault/stores/bitwarden/choices${query}`);
       expect(refused.status).toBe(400);
-      expect(await refused.json()).toEqual({ error: "kind must be login or secret" });
+      expect(await refused.json()).toEqual({ error: "Expected ?kind=login or ?kind=secret only" });
     }
     expect((await request(choices)).status).toBe(400);
     expect((await request(choices, { method: "POST", body: "{}" })).status).toBe(405);

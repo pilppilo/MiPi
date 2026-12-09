@@ -18,6 +18,7 @@ import {
   defaultBots,
   hostsText,
   minValueLength,
+  missingSourceValue,
   offeredProviders,
   siteHost,
   valueEntry,
@@ -299,6 +300,17 @@ describe("Logins and Secrets (MIPI-116)", () => {
     expect(picker).toContain("Secret in Bitwarden");
     expect(picker).toContain("Choose a secret");
     expect(picker).toMatch(/<select[^>]*name="value"/);
+  });
+
+  it("says what a value from another source still needs, by how it is entered", () => {
+    expect(missingSourceValue("pick", "secret", "Bitwarden")).toBe("Choose the secret.");
+    expect(missingSourceValue("connect-first", "secret", "Bitwarden")).toBe(
+      "Connect Bitwarden below first, then choose the secret.",
+    );
+    expect(missingSourceValue("connect-first", "login", "Bitwarden")).toBe(
+      "Connect Bitwarden below first, then choose the login.",
+    );
+    expect(missingSourceValue("typed", "login", "Bitwarden")).toBe("Enter the reference.");
   });
 
   it("takes a short password for a login and warns about it, and holds a secret to 8 characters", () => {

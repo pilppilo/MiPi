@@ -67,14 +67,37 @@ export function offeredProviders(
  * How the form takes a new value from `provider` (MIPI-114): picked by name from what a connected provider lists, a
  * prompt to connect it first, or typed (MiPi's own value, or another provider's reference).
  */
-export function valueEntry(
-  provider: VaultProviderInfo | undefined,
-): "pick" | "connect-first" | "typed" {
+export type ValueEntry = "pick" | "connect-first" | "typed";
+
+export function valueEntry(provider: VaultProviderInfo | undefined): ValueEntry {
   const setup = provider?.setup;
   // A source that is off is never asked for its list (MIPI-116): the form moves the item to Typed here instead.
   if (setup === undefined || provider?.enabled === false) return "typed";
   if (!setup.connected) return "connect-first";
   return setup.choices ? "pick" : "typed";
+}
+
+/**
+ * What saving without a value from another source says: pick one, connect the source first (no list to pick from
+ * yet), or type the reference. A value typed into MiPi itself has its own message in each form.
+ */
+export function missingSourceValue(
+  entry: ValueEntry,
+  item: "login" | "secret",
+  label: string,
+): string {
+  switch (entry) {
+    case "pick":
+      return `Choose the ${item}.`;
+    case "connect-first":
+      return `Connect ${label} below first, then choose the ${item}.`;
+    case "typed":
+      return "Enter the reference.";
+    default: {
+      const _: never = entry;
+      return _;
+    }
+  }
 }
 
 /**

@@ -32,6 +32,7 @@ import {
   lines,
   localDateTime,
   minValueLength,
+  missingSourceValue,
   NEW_ITEM_ACCESS,
   offeredProviders,
   siteHost,
@@ -179,7 +180,11 @@ export function VaultLoginForm({
       return;
     }
     if (replacing && value.length < minValue) {
-      setError(builtIn ? "Enter the password." : "Choose the login.");
+      setError(
+        builtIn
+          ? "Enter the password."
+          : missingSourceValue(entry, "login", providerInfo?.label ?? provider),
+      );
       return;
     }
     if (methods.length === 0) {

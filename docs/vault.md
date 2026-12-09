@@ -140,7 +140,7 @@ a list of public suffixes MiPi doesn't carry, and guessing without that list cou
 as `co.uk`. Add the site's own address, or the bare domain, to the item's **Website** entries. Entries set to
 **Regular expression** or **Never** don't count. Otherwise the sign-in refuses and says which address to add, so a
 wrong item never sends one site's password to another. An item with **Master password re-prompt** on refuses too,
-since MiPi can't answer that prompt.
+since MiPi can't answer that prompt, and isn't listed to pick.
 
 ## Keep a secret in Bitwarden Password Manager
 
