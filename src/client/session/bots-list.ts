@@ -8,7 +8,7 @@ import type {
   TaskGraph,
   TaskGraphNode,
 } from "../../protocol.ts";
-import type { PlatformStorage } from "./platform.ts";
+import type { Platform, PlatformStorage } from "./platform.ts";
 
 /** MiPi first, then purpose bots. Cobots and subagents hang from their parent conversations. */
 export function listedBots(conversations: readonly ConversationSummary[]): {
@@ -72,6 +72,36 @@ export function approvalsByBot(
   approvals: readonly ApprovalSummary[],
 ): ReadonlySet<number> {
   return unreadByBot(conversations, new Set(approvals.map(({ conversationId }) => conversationId)));
+}
+
+/**
+ * How many conversations wait for the owner (MIPI-133): unread, or asking for an approval, each counted once, with
+ * archived branches left out. Unread counts only for bots and cobots: a subagent's conversation (every history search
+ * makes one) is the bot's own work, and would stay unread until opened. An approval counts wherever it is asked.
+ */
+export function waitingCount(
+  conversations: readonly ConversationSummary[],
+  unread: ReadonlySet<number>,
+  approvals: readonly ApprovalSummary[],
+): number {
+  const summaries = new Map(conversations.map((summary) => [summary.id, summary]));
+  const waiting = new Set(approvals.map(({ conversationId }) => conversationId));
+  for (const id of unread) if (summaries.get(id)?.kind !== undefined) waiting.add(id);
+  return [...waiting].filter((id) =>
+    [...conversationBranch(summaries, id)].every(
+      (parent) => summaries.get(parent)?.archivedAt === undefined,
+    ),
+  ).length;
+}
+
+/** Shows that count on the app's icon and in the window's title. */
+export function showWaiting(
+  platform: Pick<Platform, "setBadge" | "setTitle">,
+  count: number,
+): void {
+  platform.setBadge?.(count);
+  // The app's name first: an installed window then shows this alone, not "MiPi - (2) MiPi".
+  platform.setTitle?.(count === 0 ? "MiPi" : `MiPi (${count})`);
 }
 
 /** Approvals for this bot, including its side chats and helpers. */

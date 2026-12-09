@@ -51,3 +51,39 @@ it("reports no share sheet or notifications where the browser has none", async (
   vi.stubGlobal("Notification", undefined);
   await expect(webPlatform.notify!({ title: "x" })).resolves.toBe(false);
 });
+
+it("sets and clears the icon's number, and ignores a browser that has none or refuses", async () => {
+  vi.stubGlobal("navigator", {});
+  expect(() => webPlatform.setBadge!(2)).not.toThrow();
+  const setAppBadge = vi.fn(() => Promise.reject(new Error("NotAllowedError")));
+  const clearAppBadge = vi.fn(() => Promise.resolve());
+  vi.stubGlobal("navigator", { setAppBadge, clearAppBadge });
+  webPlatform.setBadge!(2);
+  expect(setAppBadge).toHaveBeenCalledExactlyOnceWith(2);
+  webPlatform.setBadge!(0);
+  expect(clearAppBadge).toHaveBeenCalledOnce();
+  // A refusal left unhandled would fail this test run.
+  await Promise.resolve();
+});
+
+it("clears with setAppBadge(0) where clearAppBadge is missing, and never throws", () => {
+  const setAppBadge = vi.fn(() => Promise.resolve());
+  vi.stubGlobal("navigator", { setAppBadge });
+  webPlatform.setBadge!(0);
+  expect(setAppBadge).toHaveBeenCalledExactlyOnceWith(0);
+
+  vi.stubGlobal("navigator", {
+    setAppBadge: () => {
+      throw new Error("NotAllowedError");
+    },
+    clearAppBadge: () => {
+      throw new Error("NotAllowedError");
+    },
+  });
+  expect(() => webPlatform.setBadge!(3)).not.toThrow();
+  expect(() => webPlatform.setBadge!(0)).not.toThrow();
+
+  vi.stubGlobal("navigator", { setAppBadge: () => undefined, clearAppBadge: () => undefined });
+  expect(() => webPlatform.setBadge!(3)).not.toThrow();
+  expect(() => webPlatform.setBadge!(0)).not.toThrow();
+});

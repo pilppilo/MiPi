@@ -9,12 +9,14 @@ import {
   loadLastRead,
   NOTHING_READ,
   saveLastRead,
+  showWaiting,
   unreadByBot,
   unreadIds,
+  waitingCount,
   restoreHintFor,
 } from "../src/client/session/bots-list.ts";
 import type { TaskGraph } from "../src/agent/pi/shared.ts";
-import type { ConversationSummary } from "../src/protocol.ts";
+import type { ApprovalSummary, ConversationSummary } from "../src/protocol.ts";
 
 const MIPI: ConversationSummary = { id: 4, kind: "main", name: "MiPi", profile: "main" };
 const GROCERIES: ConversationSummary = {
@@ -171,6 +173,44 @@ describe("the bots list (COD-197)", () => {
       JSON.stringify({ seeded: true, entries: { "4": "x", "9": 3 } }),
     );
     expect(loadLastRead(storage, "jerome")).toEqual({ seeded: true, entries: { "9": 3 } });
+  });
+});
+
+describe("what waits for the owner, on the app's icon (MIPI-133)", () => {
+  const cobot: ConversationSummary = { id: 14, kind: "cobot", bot: GROCERIES.id, name: "Dinner" };
+  const helper: ConversationSummary = { id: 16, owner: { conversationId: MIPI.id } };
+  const conversations = [MIPI, GROCERIES, TRAVEL, cobot, helper, { id: 18, title: "Plain chat" }];
+  const asks = (...ids: number[]) =>
+    ids.map((conversationId) => ({ conversationId })) as unknown as ApprovalSummary[];
+
+  it("counts each conversation once, unread or asking, and never its parent bot", () => {
+    expect(waitingCount(conversations, new Set(), [])).toBe(0);
+    expect(waitingCount(conversations, new Set([cobot.id]), [])).toBe(1);
+    expect(waitingCount(conversations, new Set([cobot.id, 4]), asks(4, 4, 7))).toBe(3);
+  });
+
+  it("leaves out archived branches", () => {
+    const archived = conversations.map((item) =>
+      item.id === GROCERIES.id ? { ...item, archivedAt: 1 } : item,
+    );
+    expect(waitingCount(archived, new Set([9, cobot.id]), asks(cobot.id))).toBe(0);
+  });
+
+  it("counts a subagent's approval, not its unread work or a chat the sidebar doesn't list", () => {
+    expect(waitingCount(conversations, new Set([helper.id, 18]), [])).toBe(0);
+    expect(waitingCount(conversations, new Set([helper.id]), asks(helper.id))).toBe(1);
+  });
+
+  it("shows the count on the icon and in the title, where the host has them", () => {
+    const shown: unknown[] = [];
+    const platform = {
+      setBadge: (count: number) => void shown.push(count),
+      setTitle: (title: string) => void shown.push(title),
+    };
+    showWaiting(platform, 2);
+    showWaiting(platform, 0);
+    expect(shown).toEqual([2, "MiPi (2)", 0, "MiPi"]);
+    expect(() => showWaiting({}, 2)).not.toThrow();
   });
 });
 

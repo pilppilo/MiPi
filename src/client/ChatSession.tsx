@@ -1,4 +1,12 @@
-import { type MouseEvent, useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  useEffect,
+  useEffectEvent,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { type ConversationSummary, mainConversationId } from "../protocol.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
@@ -19,8 +27,10 @@ import {
   listedBots,
   loadLastRead,
   saveLastRead,
+  showWaiting,
   unreadByBot,
   unreadIds,
+  waitingCount,
 } from "./session/bots-list.ts";
 import { readVaultLock } from "./SettingsModelsSection.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
@@ -106,14 +116,28 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     (bot): bot is ConversationSummary => bot !== undefined,
   );
   const activity = activityByBot(session.conversations, activityGraph);
+  const visibility = useSyncExternalStore(
+    webPlatform.visibility.subscribe,
+    webPlatform.visibility.current,
+    () => "visible" as const,
+  );
   const ownUnread = useUnread(
     sessionId,
     session.conversations,
-    // Only the Chat space reads a bot's messages; looking at its Workbench leaves them unread.
-    space === "chat" ? activeConversationId : undefined,
+    // Only the Chat space reads a bot's messages; looking at its Workbench leaves them unread. So does a hidden window
+    // (minimised, another tab): what arrives meanwhile counts on the icon (MIPI-133) until the owner is back.
+    space === "chat" && visibility === "visible" ? activeConversationId : undefined,
   );
   const unread = unreadByBot(session.conversations, ownUnread);
   const approvals = hasApprovals ? session.approvals : [];
+  // Unknown until the session's list arrives: the icon keeps its last number rather than blinking to none.
+  const waiting =
+    session.conversations.length === 0
+      ? undefined
+      : waitingCount(session.conversations, ownUnread, approvals);
+  useEffect(() => {
+    if (waiting !== undefined) showWaiting(webPlatform, waiting);
+  }, [waiting]);
   const needsApproval = approvalsByBot(session.conversations, approvals);
   const approvalsHere = approvals.filter(
     ({ conversationId }) => conversationId === activeConversationId,
