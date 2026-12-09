@@ -394,7 +394,7 @@ describe("connecting a vault provider (MIPI-112)", () => {
     const locked = renderToStaticMarkup(
       <VaultProviderConnect provider={provider(false)} locked changed={() => {}} />,
     );
-    expect(locked).toMatch(/disabled=""><span class="ui-pill-text">Connect</);
+    expect(locked).toMatch(/disabled=""><svg[^]*?<span class="ui-pill-text">Connect</);
   });
 
   it("derives the key in the browser with PBKDF2 and with Argon2id", async () => {

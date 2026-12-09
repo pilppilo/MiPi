@@ -1765,3 +1765,16 @@ button.approval-row:active:not(:disabled) {
     block-size: var(--touch);
   }
 }
+
+/* Keys a provider names itself ("Master password"): as wide as they need, up to half the row. */
+.ui-group--wide-keys .ui-key {
+  inline-size: auto;
+  min-inline-size: 120px;
+  max-inline-size: 50%;
+}
+
+@media (pointer: coarse), (width < 44rem) {
+  .ui-group--wide-keys .ui-key {
+    min-inline-size: 96px;
+  }
+}

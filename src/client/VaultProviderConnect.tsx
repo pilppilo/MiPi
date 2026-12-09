@@ -10,7 +10,16 @@ import type { VaultProviderInfo } from "../protocol.ts";
 import { toBase64 } from "../lib/vault-key.ts";
 import { derivePassphraseKey } from "./passphrase-kdf.ts";
 import { Page } from "./settings-nav.tsx";
-import { ActionRow, DeleteRow, FieldRow, Footnote, Group, InfoRow, Pill } from "./settings-ui.tsx";
+import {
+  ActionRow,
+  DeleteRow,
+  FieldRow,
+  Footnote,
+  Group,
+  InfoRow,
+  Pill,
+  PILL_ICONS,
+} from "./settings-ui.tsx";
 import { storeSetupApi } from "./vault-api.ts";
 
 const errorText = (error: unknown) =>
@@ -102,7 +111,13 @@ export function VaultProviderConnect({
       backLabel="Vault"
       actions={
         open ? (
-          <Pill primary type="submit" form={formId} disabled={busy || locked}>
+          <Pill
+            primary
+            icon={PILL_ICONS.save}
+            type="submit"
+            form={formId}
+            disabled={busy || locked}
+          >
             {setup.connected ? "Reconnect" : "Connect"}
           </Pill>
         ) : undefined
@@ -117,7 +132,7 @@ export function VaultProviderConnect({
         {open ? (
           <form id={formId} aria-label={`Connect ${provider.label}`} onSubmit={connect}>
             <fieldset className="ui-fieldset" disabled={busy}>
-              <Group label={`${provider.label} account`}>
+              <Group label={`${provider.label} account`} className="ui-group--wide-keys">
                 {setup.fields.map((field) => (
                   <FieldRow key={field.name} label={field.label}>
                     <input

@@ -135,11 +135,14 @@ export function SubPages<Key extends string>({
 
 /** Reports the page's unsaved changes to the shell while it is open. */
 export function useDirty(dirty: boolean): void {
-  const nav = useSettingsNav();
+  // The shell's nav is a new object each render: only a change of `dirty` reports again, so a Discard sticks.
+  const current = useSettingsNav();
+  const nav = useRef(current);
+  nav.current = current;
   useEffect(() => {
-    nav?.setDirty(dirty);
-    return () => nav?.setDirty(false);
-  }, [nav, dirty]);
+    nav.current?.setDirty(dirty);
+    return () => nav.current?.setDirty(false);
+  }, [dirty]);
 }
 
 type Direction = "none" | "forward" | "back";
