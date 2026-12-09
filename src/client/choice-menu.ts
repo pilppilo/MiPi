@@ -33,7 +33,8 @@ export function matchTypeahead(
   const prefix = repeatedKey(letters) ? first : letters;
   if (prefix === undefined) return -1;
   for (let step = 1; step <= options.length; step++) {
-    const index = (startAfter + step) % options.length;
+    // `startAfter` can be below -1 (nothing active, then a second letter steps back one), so wrap it into range.
+    const index = (((startAfter + step) % options.length) + options.length) % options.length;
     const option = options[index];
     if (option && !option.disabled && option.label.toLocaleLowerCase().startsWith(prefix)) {
       return index;

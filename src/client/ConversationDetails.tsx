@@ -1,5 +1,5 @@
-import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import { useState } from "react";
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import type { CompactionPolicy, Options } from "../protocol.ts";
 import {
   clampEffort,

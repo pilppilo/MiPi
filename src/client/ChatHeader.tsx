@@ -35,6 +35,19 @@ interface ChatHeaderProps {
 }
 
 /** The open conversation's name, its bot panel, and what holds or archives it. */
+/**
+ * Whether a press closes the open bot panel: one outside it does, as with a menu. A choice menu opened from the panel
+ * (Model, Thinking, Toolkit, Letters) is portaled outside it, so a press in that menu keeps the panel open.
+ */
+export function pressClosesPanel(details: HTMLDetailsElement, target: EventTarget | null): boolean {
+  return (
+    details.open &&
+    target instanceof Node &&
+    !details.contains(target) &&
+    !(target instanceof Element && target.closest("[data-choice-menu]") !== null)
+  );
+}
+
 export function ChatHeader({
   session,
   activeSummary,
@@ -90,14 +103,7 @@ export function ChatHeader({
   useEffect(() => {
     const onPress = (event: PointerEvent): void => {
       const details = detailsRef.current;
-      if (
-        details?.open &&
-        event.target instanceof Node &&
-        !details.contains(event.target) &&
-        !(event.target instanceof Element && event.target.closest("[data-choice-menu]"))
-      ) {
-        details.open = false;
-      }
+      if (details !== null && pressClosesPanel(details, event.target)) details.open = false;
     };
     document.addEventListener("pointerdown", onPress);
     return () => document.removeEventListener("pointerdown", onPress);

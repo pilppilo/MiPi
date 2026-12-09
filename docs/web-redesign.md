@@ -190,7 +190,7 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 - **Side chats (MIPI-136):** the owner's own chats, under no bot, in a **Side chats** list after the bots. **New side chat** asks for a name. A side chat gets everyday tools on its profile, never the Vault's or a bot's, and is archived and restored on its own.
 - **Pickers:** MiPi's anchored choice menu, shared by desktop and phone. It opens above the control when space below is tight.
 - **Fork** stays off on the web until a fork is a side chat (COD-200): today it would open a chat the sidebar can't list.
-- **`Esc`** is left to the field in any input, select or text area but the composer, so it never drops a half-filled form.
+- **`Esc`** is left to the field in any input or text area but the composer, so it never drops a half-filled form. An open choice menu takes the first `Esc` itself.
 
 ### MIPI-130: Settings, Workbench and forms
 
@@ -292,7 +292,7 @@ A popover from the bot's name in the header: `380px`, `--bg`, radius `18px`, sha
 Decided during the build, where the drawings or this section left a choice:
 
 - **General** says "Connected · <version>" without the lane: the lane isn't sent to the web door, and adding it is a protocol change for its own issue.
-- **Esc in a Settings text field** goes back a page too (a page with changes asks first); a select keeps Esc for its own menu. Outside Settings, Esc is still left to the field.
+- **Esc in a Settings text field** goes back a page too (a page with changes asks first); an open choice menu takes the first Esc to close itself. Outside Settings, Esc is still left to the field.
 - **Leaving Settings** by a bot in the sidebar or by a space asks "Discard changes?" too.
 - **Pages within an edit page** (each a history entry that never asks on its own): a secret's Bots, Sites (with its approved sites), "How it's sent" (header, HTTP methods, paths, port) and Audit; a new secret's "More options" (expiry, methods, paths, port); a login's Bots, Approved sites, "How the site signs in" (every sign-in field, methods, paths, port and the note) and Audit; a provider's Connection, Available models and each model's page. They stay mounted, so the form still reads every field.
 - **Ask me** reads On first use, Every time, Only for changes, or No bot may use it; the list rows keep the long names.

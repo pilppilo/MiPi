@@ -1,5 +1,5 @@
-import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import { Fragment, useEffect, useState } from "react";
+import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import type { DiagEvent } from "../protocol.ts";
 import type { DiagState } from "./session/diag-buffer.ts";
 import { lastDiagId } from "./session/diag-buffer.ts";
