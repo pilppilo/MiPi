@@ -75,7 +75,7 @@ Update `aria-keyshortcuts` on the composer and verify other composers (Workbench
 
 ## Client module layout (MIPI-129 decomposition)
 
-Split `src/client/ChatSession.tsx` (currently 1,877 lines) during MIPI-129 so subsequent PRs touch isolated files:
+MIPI-129's first PR split `src/client/ChatSession.tsx` (1,877 lines) into the React views below, with no visible change, so subsequent PRs touch isolated files. What each view gains from the redesign, and the `session/` modules, come after it:
 
 - `src/client/session/` (DOM-free):
   - `drafts.ts`: in-memory per-conversation draft map (no `Platform.storage` persistence; survives bot switches, clears on reload so pasted secrets never touch `localStorage`).
@@ -88,6 +88,7 @@ Split `src/client/ChatSession.tsx` (currently 1,877 lines) during MIPI-129 so su
   - `ChatHeader.tsx`: slim header (bot mark/name, space switch when `activity` is advertised, status/controls, `env(titlebar-area-*)` ready for MIPI-133).
   - `Composer.tsx`: narrow-column composer, desktop/touch Enter handler, open-conversation model picker and `models.configure`-gated thinking picker, Stop (when empty and running) and Stop + Send (when non-empty and running), and queued-message rows with web-only **Send now**.
   - `Transcript.tsx`: narrow reading column, phone hold alerts above chat, optimistic message row, `Thinking` indicator, quiet copy/fork actions (always visible on the last reply), generic folded tool rows.
+  - `ConversationDetails.tsx` (the bot panel's model, thinking, toolkit and context options), `NewBotForm.tsx` and `HoldAlerts.tsx` (drawn by both the sidebar and the chat header): split out with the views above.
   - `QuickSwitcher.tsx` (MIPI-131): `Ctrl/Cmd+K` dialog consuming pluggable sections (Bots & Chats first; submit-only `"Search messages for …"` row in MIPI-132).
 
 ## Cross-layer contracts for follow-on issues

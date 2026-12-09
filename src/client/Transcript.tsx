@@ -1,12 +1,224 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Markdown } from "./Markdown.tsx";
 import type { Stamp, ToolDiagnostic } from "../protocol.ts";
 import { isNoSend } from "../lib/proactive-text.ts";
 import type {
+  ConversationSnapshot,
   TranscriptEntry,
   TranscriptGap,
   TranscriptToolCall,
   ToolProgress,
 } from "./session/session-state.ts";
+import type { PiSession } from "./usePiSession.ts";
+
+interface TranscriptProps {
+  readonly session: PiSession;
+  readonly showSystem: boolean;
+}
+
+/**
+ * The open conversation, kept on its latest message until the owner scrolls up. Another space takes its place
+ * (unmounts it), so coming back lands on the latest message like opening the conversation fresh.
+ */
+export function Transcript({ session, showSystem }: TranscriptProps) {
+  const transcriptRef = useRef<HTMLElement | null>(null);
+  const pinToLatestRef = useRef(true);
+  const renderedConversationRef = useRef<number | undefined>(undefined);
+  const transcriptHeightRef = useRef(0);
+  const autoScrollingRef = useRef(false);
+  const autoScrollFrameRef = useRef<number | undefined>(undefined);
+  const autoScrollStartRef = useRef(0);
+  const autoScrollTargetRef = useRef(0);
+  const autoScrollStartedAtRef = useRef(0);
+  const { activeConversation, activeConversationId } = session;
+
+  const stopAutoScroll = (): void => {
+    if (autoScrollFrameRef.current !== undefined) cancelAnimationFrame(autoScrollFrameRef.current);
+    autoScrollFrameRef.current = undefined;
+    autoScrollingRef.current = false;
+  };
+
+  const followLatest = (transcript: HTMLElement): void => {
+    const target = Math.max(0, transcript.scrollHeight - transcript.clientHeight);
+    if (Math.abs(target - transcript.scrollTop) <= 1) {
+      transcript.scrollTop = target;
+      stopAutoScroll();
+      return;
+    }
+    autoScrollStartRef.current = transcript.scrollTop;
+    autoScrollTargetRef.current = target;
+    autoScrollStartedAtRef.current = performance.now();
+    if (autoScrollFrameRef.current !== undefined) return;
+    autoScrollingRef.current = true;
+    const step = (time: number): void => {
+      const elapsed = time - autoScrollStartedAtRef.current;
+      const progress = Math.min(elapsed / 180, 1);
+      const eased = progress * progress * (3 - 2 * progress);
+      const start = autoScrollStartRef.current;
+      const target = autoScrollTargetRef.current;
+      transcript.scrollTop = start + (target - start) * eased;
+      if (progress >= 1 || Math.abs(target - transcript.scrollTop) <= 1) {
+        transcript.scrollTop = target;
+        autoScrollFrameRef.current = undefined;
+        autoScrollingRef.current = false;
+        return;
+      }
+      autoScrollFrameRef.current = requestAnimationFrame(step);
+    };
+    autoScrollFrameRef.current = requestAnimationFrame(step);
+  };
+
+  useLayoutEffect(() => {
+    const transcript = transcriptRef.current;
+    if (transcript === null) return;
+
+    const conversationChanged = renderedConversationRef.current !== activeConversationId;
+    const previousHeight = transcriptHeightRef.current;
+    transcriptHeightRef.current = transcript.scrollHeight;
+    if (conversationChanged) {
+      renderedConversationRef.current = activeConversationId;
+      pinToLatestRef.current = true;
+      stopAutoScroll();
+      transcript.scrollTop = transcript.scrollHeight;
+      return;
+    }
+    if (!pinToLatestRef.current || transcript.scrollHeight === previousHeight) return;
+
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      stopAutoScroll();
+      transcript.scrollTop = transcript.scrollHeight;
+      return;
+    }
+
+    followLatest(transcript);
+  });
+
+  useEffect(() => () => stopAutoScroll(), []);
+
+  const trackTranscriptPosition = (): void => {
+    const transcript = transcriptRef.current;
+    if (transcript === null || autoScrollingRef.current) return;
+    const distanceFromLatest =
+      transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight;
+    pinToLatestRef.current = distanceFromLatest <= 48;
+  };
+
+  const interruptAutoScroll = (): void => {
+    if (autoScrollingRef.current) stopAutoScroll();
+  };
+
+  return (
+    <section
+      ref={transcriptRef}
+      className="transcript"
+      aria-labelledby="transcript-heading"
+      role="log"
+      tabIndex={0}
+      onScroll={trackTranscriptPosition}
+      onWheel={interruptAutoScroll}
+      onTouchStart={interruptAutoScroll}
+      onPointerDown={interruptAutoScroll}
+    >
+      {activeConversation === undefined ? (
+        <p className="transcript-empty">Loading conversation…</p>
+      ) : activeConversation.entries.length === 0 && activeConversation.live === null ? (
+        <p className="transcript-empty">Send a message to begin.</p>
+      ) : (
+        <>
+          {activeConversation.earlier ? (
+            <button
+              className="text-button transcript-load"
+              type="button"
+              onClick={() => session.loadEarlier(activeConversation.id)}
+            >
+              Load earlier messages
+            </button>
+          ) : null}
+          <TranscriptList
+            hideSystem={!showSystem}
+            entries={activeConversation.entries}
+            gaps={activeConversation.gaps}
+            tools={activeConversation.tools}
+            runActive={activeConversation.live !== null}
+            // No forking from the web until forks are cobots (COD-200): a fork is a plain chat, which the bots
+            // list doesn't show, so it would strand the owner in a chat they can't find again.
+            onFork={undefined}
+            onFillGap={(gap) => session.fillGap(activeConversation.id, gap)}
+          />
+        </>
+      )}
+
+      {activeConversation?.live === null || activeConversation?.live === undefined ? null : (
+        <article
+          className="transcript-message transcript-message--assistant transcript-message--live"
+          aria-busy={activeConversation.live.active}
+        >
+          <header>
+            <div className="transcript-message-title">
+              <strong>Assistant</strong>
+            </div>
+            <button
+              className="text-button transcript-fork transcript-fork--placeholder"
+              type="button"
+              aria-hidden="true"
+              tabIndex={-1}
+              disabled
+            >
+              Fork
+            </button>
+          </header>
+          {activeConversation.live.text.length === 0 ? (
+            <p className="responding">Responding…</p>
+          ) : (
+            <Markdown text={activeConversation.live.text} />
+          )}
+          {activeConversation.live.retry === undefined ? null : (
+            <p role="status">Retrying: {activeConversation.live.retry.error}</p>
+          )}
+        </article>
+      )}
+
+      {activeConversation === undefined || activeConversation.compactions.length === 0 ? null : (
+        <p className="compaction-status" role="status">
+          {compactionStatusText(activeConversation.compactions)}
+        </p>
+      )}
+
+      {activeConversation?.failure === undefined ? null : (
+        <p className="transcript-error" role="alert">
+          {activeConversation.failure.kind} failed: {activeConversation.failure.message}
+        </p>
+      )}
+
+      {activeConversation === undefined || activeConversation.queued.length === 0 ? null : (
+        <ol className="transcript-list queued-inputs" aria-label="Queued messages">
+          {activeConversation.queued.map((input) => (
+            <li key={input.submissionId}>
+              <article className="transcript-message transcript-message--user transcript-message--queued">
+                <header>
+                  <div className="transcript-message-title">
+                    <strong>User</strong>
+                    <span>Queued</span>
+                  </div>
+                </header>
+                {showSystem && input.stamp !== undefined ? (
+                  <MessageStamp stamp={input.stamp} />
+                ) : null}
+                <MessageText text={input.text} />
+              </article>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function compactionStatusText(compactions: ConversationSnapshot["compactions"]): string {
+  return compactions.some(({ blocking }) => blocking)
+    ? "Compacting context before responding…"
+    : "Compacting context in the background…";
+}
 
 interface TranscriptListProps {
   readonly entries: readonly TranscriptEntry[];

@@ -4,7 +4,12 @@
  * an id this list doesn't know is shown readably (`search_history` → "Search history"), never hidden. When the agent
  * sends a label of its own in `options.list` (COD-247, COD-273), that label replaces these.
  */
-import type { Choice, Options } from "../protocol.ts";
+import {
+  type Choice,
+  type ConversationSummary,
+  type Options,
+  ROOT_CONVERSATION_ID,
+} from "../protocol.ts";
 import { modelOptions } from "./models-settings.ts";
 
 /** The agent's own label for a tool or profile, if it sent one. */
@@ -119,3 +124,20 @@ const TASKS: Readonly<Record<string, string>> = {
 /** A durable task's plain name (Workbench, COD-249): `pi.generation` → "Answering". */
 export const taskName = (kind: string): string =>
   TASKS[kind] ?? readable(kind.replace(/^(pi|app)\./, ""));
+
+/** What the web door calls a conversation: a bot by its name, anything else by what it is. */
+export const conversationLabel = ({
+  id,
+  parent,
+  owner,
+  title,
+  name,
+}: ConversationSummary): string => {
+  // A bot by its name, which the owner can change (MiPi's too): never a fixed string.
+  if (name !== undefined) return name;
+  if (owner !== undefined) return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
+  if (title !== undefined) return parent === undefined ? title : `${title} (fork)`;
+  if (id === ROOT_CONVERSATION_ID) return "Main conversation";
+  if (parent !== undefined) return `Fork (id: ${id}, from: ${parent.at})`;
+  return "New conversation";
+};
