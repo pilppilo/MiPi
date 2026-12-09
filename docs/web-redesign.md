@@ -273,6 +273,14 @@ A `--group` card, radius `16px`. Top: the waiting dot, "<Bot> wants to <action>"
 
 A popover from the bot's name in the header: `380px`, `--bg`, radius `18px`, shadow `0 0 0 1px --line, 0 16px 40px rgb(0 0 0 / 16%)`, padding `16px`. At the top: the mark at `56px`, the name, "How <Bot> looks everywhere", and a round Shuffle button (`36px`). One group: **Shape** (the four real shapes as `34px` buttons: squircle, circle, rounded, hexagon; the chosen one ringed in `--accent-fill`); **Letters** (choice: first letter, two letters, none, "Two letters or an emoji…"); **Colour** (five swatches, `24px`, chosen one ringed, and the hue slider below). Footer: "Each pick saves at once." and a "Reset to default" link. No Save button.
 
+#### Behaviour settled before the build
+
+- **Leaving an edit page with unsaved changes** asks "Discard changes?" (Discard / Keep editing). With no changes it just goes back.
+- **Delete** asks in place: the red row becomes "Delete <name>? This can't be undone." with Cancel and Delete pills. Nothing deletes on the first tap.
+- **Back:** each Settings page is a history entry, so the browser's back button and the phone's back gesture go back one page, and from the Settings root they close Settings. `Esc` does the same on desktop, after any open choice or field has handled it.
+- **Pages not drawn** (compaction fine-tune, a provider's connection, add provider, edit model, edit login, the bots and sites pickers, the audit) use the same rows and carry over today's fields unchanged. No field is added or dropped.
+- **Stop in the Workbench** appears only on runs in the owner's own bots and side chats. Helper (subagent) tasks show no Stop.
+
 #### Theme switch
 
 - `system | light | dark`, kept **per device** in `Platform.storage` (a UI convenience, allowed by invariant 3), default `system`.
