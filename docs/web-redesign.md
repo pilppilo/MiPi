@@ -235,7 +235,7 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 - **Section list** on the left, `220px`, rows like the sidebar's (`34px`, `16px` icon, one line). Order: **General**, **Models & Providers**, **Vault**, **Usage**, **Diagnostics**, **Archived**. Settings opens on General. Each section other than General and Archived appears only with its capability (gates table above).
 - **Content** padding `32px 40px 64px`, column `max-width: 640px` (Diagnostics `880px`).
 - Switching sections is instant. Opening a row's page slides it in (`260ms cubic-bezier(.25,.9,.3,1)` from `translateX(28px)` and transparent); **back** ("‹ Vault", `--muted` text link above the title) slides the list back from `-28px`. Reduced motion: no slide.
-- On an edit page, **Save** is a primary pill right of the title, disabled until something changes. Leaving with unsaved changes drops them. Switches and choices on a list (not an edit page) apply at once, with no Save.
+- On an edit page, **Save** is a primary pill right of the title, disabled until something changes. Leaving with unsaved changes asks "Discard changes?" first (see Behaviour settled before the build). Switches and choices on a list (not an edit page) apply at once, with no Save.
 
 #### Phone Settings
 
