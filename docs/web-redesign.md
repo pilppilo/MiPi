@@ -2,7 +2,7 @@
 
 Engineering, boundary, and behavioural specification for replacing MiPi's `D · Spaces` web shell (MIPI-35) with the calmer, professional app layout approved in **MIPI-128**.
 
-- **Reference design:** [MiPi web UI redesign](https://claude.ai/artifact/713ZJSkQph9kE8Ami9xYTY) (artifact source `1796779742-c1bb`, `"Try it"` artboard for chat/sidebar; MIPI-130 screens still to be drawn).
+- **Reference design:** [MiPi web UI redesign](https://claude.ai/artifact/713ZJSkQph9kE8Ami9xYTY) (artifact source `1796779742-c1bb`, `"Try it"` artboard for chat/sidebar). MIPI-130 screens are on its "Settings & Workbench (MIPI-130)" page (source `1796803988-36e5`); this file carries everything needed from them.
 - **Why this file exists:** coding agents run in headless VMs and cannot open `claude.ai` artifacts. Every architectural rule, interaction contract, locked decision, and visual token needed to implement MIPI-128 through MIPI-134 lives here before code starts.
 
 ## Scope and implementation order
@@ -16,7 +16,7 @@ Land in this order so core contracts, extensions, the DOM-free session core, and
 | 2     | **MIPI-129** + **MIPI-108** + **MIPI-32 (UI)** + **MIPI-71 (Part B)** | `src/client/session/`, `src/client/`                                                                      | Chat screen and flat sidebar, in-memory per-bot drafts and optimistic send in `SessionClient`, `ChatSession.tsx` split, generic quiet tool rows, desktop/touch Enter rules, and composer Stop/Steer controls.                                 |
 | 3     | **MIPI-133**                                                          | `src/client/session/platform.ts`, `src/client/platform/web.ts`, `public/manifest.webmanifest`, header CSS | Unread badge (`setBadge`), window title (`setTitle`), and `window-controls-overlay` title bar while MIPI-129's slim header is fresh.                                                                                                          |
 | 4     | **MIPI-131**                                                          | `src/client/session/`, `src/client/`                                                                      | `Ctrl/Cmd+K` quick switcher over bots and side chats with pure ranking in `src/client/session/` and an extensible section/provider list.                                                                                                      |
-| 5     | **MIPI-130** + **MIPI-71 (Workbench Stop)**                           | `src/client/`, `Platform.storage`                                                                         | Restyle Settings, Workbench, and forms (once drawn), add light/dark/system switch, preserve all capability gates, and add Stop to running Workbench tasks.                                                                                    |
+| 5     | **MIPI-130** + **MIPI-71 (Workbench Stop)**                           | `src/client/`, `Platform.storage`                                                                         | Restyle Settings, Workbench, and forms (drawn; see "MIPI-130: Settings, Workbench and forms" below), add light/dark/system switch, preserve all capability gates, and add Stop to running Workbench tasks.                                    |
 | 6     | **MIPI-132**                                                          | `src/agent/`, `src/extensions/builtin/history-search/`, `src/protocol.ts`, `src/client/`                  | Extract pure read-only entry scanner into core, keep `history-search` extension as a thin model/subagent wrapper, add archived visibility scope and jump-to-entry loading, and plug submit-only search into `Ctrl/Cmd+K` behind a capability. |
 | 7     | **MIPI-134**                                                          | `src/agent/delivery.ts`, `src/doors/`, `public/sw.js`, Worker secrets, DB fixture                         | Multi-door `Delivery.tellOwner` fan-out, VAPID secrets, SSRF-checked subscription storage (`pnpm fixture:capture`), `WakeSource` outbox, and `sw.js` push listeners with no fetch/cache handler.                                              |
 
@@ -58,7 +58,7 @@ Every PR in the redesign must preserve MiPi's enforced boundaries (`scripts/chec
 - **Per-bot isolation:** each conversation keeps its own **in-memory** draft in `src/client/session/` (Decision 9: survives switching bots, clears on page reload, never written to `Platform.storage`) and continues running in the background when you switch away. Switching to MiPi via Diagnostics "Ask MiPi" populates MiPi's in-memory draft without clobbering other bots' drafts.
 - **Quiet message chrome:** copy and fork actions always show on the last reply, and stay quiet until hover or focus-within on older replies. Tool rows fold into a single quiet line by default; enabling **Show system entries** reveals full `ToolRequest` / `ToolExecution` cards and message stamps.
 - **Errors shown once:** connection, command, and run failures render clearly in one place without duplicate banners or raw stack traces.
-- **Motion and selection:** panels, drawers, and menus transition in under `200ms` (`180ms` for sidebar and panels) and turn off completely under `prefers-reduced-motion: reduce`. App chrome (sidebar, header, buttons, badges, toolbars) sets `user-select: none`; transcript prose, code blocks, and inputs remain selectable.
+- **Motion and selection:** panels, drawers, and menus transition in under `200ms` (`180ms` for sidebar and panels) and turn off completely under `prefers-reduced-motion: reduce`. Two exceptions, decided on MIPI-130 to match a phone app: the phone Settings sheet (`420ms`) and page pushes (`300ms` phone, `260ms` desktop). Both use a fast-start curve, so they respond at once. App chrome (sidebar, header, buttons, badges, toolbars) sets `user-select: none`; transcript prose, code blocks, and inputs remain selectable.
 
 ### Keyboard and `Esc` handling
 
@@ -178,6 +178,7 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 - New message entry: `180ms ease-out`, translate up `6px`.
 - Sidebar and panels: **`180ms ease`** (**Correction 4:** tightened from `200ms` to meet the under-`200ms` pass/fail rule).
 - Activity dot: pulses every `1s` to `25%` opacity.
+- Settings (MIPI-130): phone sheet `420ms cubic-bezier(.32,.72,0,1)`; page push `300ms` (phone) / `260ms` (desktop) `cubic-bezier(.25,.9,.3,1)`; switch `200ms`. Details in "MIPI-130: Settings, Workbench and forms".
 - `prefers-reduced-motion: reduce`: disables all transitions and animations.
 
 ### Built without a drawing (MIPI-129)
@@ -190,12 +191,100 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 - **Fork** stays off on the web until a fork is a side chat (COD-200): today it would open a chat the sidebar can't list.
 - **`Esc`** is left to the field in any input, select or text area but the composer, so it never drops a half-filled form.
 
-### Not drawn in the artifact (design before implementation)
+### MIPI-130: Settings, Workbench and forms
 
-- **MIPI-130 screens (draw before coding step 5):**
-  - Settings shell & section navigation (`Archived`, `Models & Providers`, `Vault`, `Usage`, `Diagnostics`) plus the `system | light | dark` theme switch.
-  - Workbench (`Waiting on you`, `Running now` with Stop control, `Waiting`, `Other bots`).
-  - Forms and cards (Add/Edit Secret, Vault Login, Bitwarden Connect, Models/Providers, Usage, Look Editor, Approval Card).
+Drawn on 9 December 2026 and approved by the owner. The reference is the **Claude app's own Settings** (the owner's screen recordings): plain rows in soft filled groups, values on the right, editing on its own page, no outlined boxes and no web-form look. The drawings are on the artifact's "Settings & Workbench (MIPI-130)" page. "Phone · Settings (clickable)" and "Settings (clickable)" show the motion. Where a drawing and this section differ, this section wins.
+
+#### The building blocks
+
+| Block                             | Desktop                                                                                                                                                                                   | Phone / touch                                                              |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Group**                         | Background `--group`, no border, radius `14px`, `overflow: hidden`, `12px` between groups.                                                                                                | Radius `16px`, `14px` between groups.                                      |
+| **Group caption** (above a group) | `13px` `--muted`, sentence case, `margin: 26px 14px 8px`. Never uppercase.                                                                                                                | `margin: 22px 16px 8px`.                                                   |
+| **Footnote** (below a group)      | `13px` `--muted`, line height `1.5`, `margin: 8px 14px 0`. Says what a setting does; never a heading.                                                                                     | `margin: 8px 16px 0`.                                                      |
+| **Row**                           | Min height `48px`, padding `0 14px`, `15px` text, one line. Icon `18px` (stroke `1.6`), gap `12px`.                                                                                       | Min height `52px`, padding `0 16px`, `16px` text, icon `22px`, gap `14px`. |
+| **Divider**                       | `1px --line` at the top of every row after the first, starting where the text starts: `44px` in with an icon, `14px` without. Never full width.                                           | `52px` / `16px`.                                                           |
+| **Two-line row**                  | Title, then a `13px` `--muted` second line, padding `9px 0`.                                                                                                                              | `10px 0`.                                                                  |
+| **Value**                         | `--muted`, right-aligned, one line. Then `›` (`14px`, `--muted` at `0.7`) for a row that opens a page, or `⌃⌄` for a choice.                                                              | `16px` chevron.                                                            |
+| **Choice**                        | A native `<select>` styled as the value (no border, no background, `--muted`, right-aligned).                                                                                             | Native select, so the phone shows its own menu.                            |
+| **Switch**                        | `40 × 24px`, on `#34c759`, off `--sel`, thumb `20px` white; `200ms`. The whole row toggles it (`role="switch"` on the row).                                                               | `51 × 31px`, thumb `27px`.                                                 |
+| **Field**                         | A row: key `120px` wide in `--muted`, then a borderless `<input>` in `--ink` filling the rest. No outline or box of its own.                                                              | Key `96px`. Keys stay short ("Client ID", not "client_id").                |
+| **Action row**                    | Text in `--link`, no icon: "Add provider", "Add model", "Add login", "Add secret", "Connect Bitwarden". It sits as the last row of the group it adds to.                                  | Same.                                                                      |
+| **Destructive row**               | Its own group at the bottom, `28px` above it: trash icon and text in `--danger` ("Delete secret", "Delete provider"). Asks before it acts.                                                | Same.                                                                      |
+| **Pill button**                   | Height `30px`, radius `15px`, `--sel` background, `13.5px` weight `500`. Primary: `--accent-fill`, white. Disabled: `opacity 0.4`. Press: `scale(0.96)`, `80ms`.                          | Height `44px` (`--touch`).                                                 |
+| **Segmented control**             | `3px` padding, radius `9px`, items `28px` high, radius `7px`, `13.5px`; the chosen item gets `--sel` and weight `500`. Used for the desktop theme switch and the Diagnostics filter only. | Not used: a choice row instead.                                            |
+| **Page title**                    | `22px` weight `600`, letter spacing `-0.01em`.                                                                                                                                            | The bar title: `16px` weight `600`, centred.                               |
+
+Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`, inset on rows). Long text is cut with "…", never wrapped. Nothing in these screens has an outlined box, except the composer and the Look panel's popover edge.
+
+#### Tokens added
+
+| Token       | Light                                                | Dark      | Use                                     |
+| ----------- | ---------------------------------------------------- | --------- | --------------------------------------- |
+| `--group`   | `#f4f4f6`                                            | `#26262b` | Group and card fill (on `--bg`)         |
+| `--hover`   | `#ececf0`                                            | `#2c2c32` | Hover on rows and the back link         |
+| Switch on   | `#34c759`                                            | `#34c759` | Switch track                            |
+| Meter       | track `--line`; fill `#3478f6`, from `80%` `#f5a524` | same      | Usage windows, `6px` high, radius `3px` |
+| Waiting dot | `#c98a00`                                            | `#e0a100` | Approval cards and "Waiting on you"     |
+
+`--warn` and `--warnline` go away: an approval card is a `--group` card with the waiting dot. The drawings use slightly different greys for `--muted`; the token table above wins. The old token names that Settings and Workbench still use (aliased in `styles.css`) are removed in MIPI-130.
+
+#### Desktop Settings
+
+- Settings replaces the chat area; the sidebar stays. Header `52px`: "Settings" (`--font-names` `600 15px`) and a round close button (`34px`).
+- **Section list** on the left, `220px`, rows like the sidebar's (`34px`, `16px` icon, one line). Order: **General**, **Models & Providers**, **Vault**, **Usage**, **Diagnostics**, **Archived**. Settings opens on General. Each section other than General and Archived appears only with its capability (gates table above).
+- **Content** padding `32px 40px 64px`, column `max-width: 640px` (Diagnostics `880px`).
+- Switching sections is instant. Opening a row's page slides it in (`260ms cubic-bezier(.25,.9,.3,1)` from `translateX(28px)` and transparent); **back** ("‹ Vault", `--muted` text link above the title) slides the list back from `-28px`. Reduced motion: no slide.
+- On an edit page, **Save** is a primary pill right of the title, disabled until something changes. Leaving with unsaved changes asks "Discard changes?" first (see Behaviour settled before the build). Switches and choices on a list (not an edit page) apply at once, with no Save.
+
+#### Phone Settings
+
+- Opened from the drawer's Settings row. It slides up as a **sheet**: `top: 14px`, radius `16px 16px 0 0`, `420ms cubic-bezier(.32,.72,0,1)`. The screen behind scales to `0.93`, moves down `10px`, takes radius `16px` and dims (`brightness(0.55)`).
+- **Bar** `60px`: round buttons `40px` (`--glass`: `rgb(0 0 0 / 6%)` light, `rgb(255 255 255 / 9%)` dark), title centred. The root has Close (✕) on the left; every other page has Back (‹) on the left and its action (✓, Refresh, Ask MiPi) on the right. ✓ stays dim (`0.45`) until something changes, then fills with `--accent-fill`.
+- The root lists the sections as rows with icons and values: Models & Providers ("1 problem" in `--danger` when a provider fails), Vault (item count), Usage ("$0.42 today"), Diagnostics, Archived (count). Theme is a row of its own with a choice.
+- **Pages push** from the right: `300ms cubic-bezier(.25,.9,.3,1)`. The page underneath moves to `-30%` under a black shade at `0.35`. Pages scroll inside the sheet with `overscroll-behavior: contain`. Reduced motion: no slide or scale.
+
+#### What each section holds
+
+- **General:** a card row for MiPi itself (app mark `36px` radius `10px`, "MiPi", then "Connected · <lane> · <version>"). An "Appearance" group with **Theme**: a segmented System / Light / Dark on desktop, a choice row on the phone. Footnote: "Each device keeps its own theme. System follows this device's light or dark setting."
+- **Models & Providers** (`models.configure`): "Providers" group, one two-line row per provider (name; "14 models · key set for this lane", or the error in `--danger`), status on the right (dot and Working / Error / Off), then "Add provider". "Defaults" group: Model and Thinking as choices that apply at once, with a footnote. "Long chats" group: "Summarise when the context fills up" switch, and a "Fine-tune" row opening a page with reserve, keep-recent and background-threshold fields.
+  - **Provider page:** On switch; Key ("In the Vault" and a "Replace" link); Connection › (base URL, API, headers on their own page); an error strip in a group when the model list fails, with "Try again"; "Models" group (two-line rows, then "Add model"; a model opens its own page); "Delete provider" at the bottom.
+- **Vault** (`vault`): footnote first ("No bot ever sees a password or a secret…"). "Logins" group (two-line rows: name; "user · site", and the ask policy as the value), then "Add login". "Secrets" group (name; "bots · site", policy as value), then "Add secret". "Optional sources" group: one switch row per external provider (Bitwarden today, still off by default, one toggle per provider), and "Connect Bitwarden" under it while it's on and not connected, with a footnote that says what happens meanwhile.
+  - **Secret page:** Name, For, Value ("••••" and "Replace"). Footnote on how it's sent. "Who may use it": Bots ›, Sites ›, Ask me (choice), Expires (choice). Audit row ("Last used …") opening the audit. "Delete secret".
+  - **New secret page:** Name, For, Value. "How it's sent": Header (choice of presets), Sites. "Who may use it": Bots ›, Ask me.
+  - **New login and login pages:** Site, Username, Password; a separate group for Name with the footnote "One name per account…". "Who may use it": Bots ›, Ask me, Expires.
+  - **Connect Bitwarden page:** Email, Password (the master password, "stays in this browser"). "API key": Client ID, Client secret, with a footnote saying where to find them. The server is chosen per lane (`BITWARDEN_IDENTITY_URL` / `BITWARDEN_API_URL`), never in the app.
+  - Every field today's forms have stays. One that isn't drawn goes on a drill-in page in the same row style, never into a boxed form.
+- **Usage** (`usage`): a one-line summary in a group ("Under today's cap: …"). One group per allowance window: name and "N% used", meter, "Resets …". A provider without usage says why in a group. "Today" rows (Spend, Scheduled runs, On hold). "Model usage" as a table inside a group (header `13px` `--muted`, cells divided by `--line`). Refresh is a pill on desktop, a round button on the phone.
+- **Diagnostics** (`diagnostics`): Pause and Ask MiPi (primary) pills by the title. A segmented severity filter, the source filter as a choice, and a live status ("Live · 2 warnings · 0 errors"). Events in a table inside a group: time (warning times in the waiting colour), a plain-words event with its code in mono beneath, source. On the phone: two-line rows, time as the value.
+- **Archived:** two-line rows (name; kind and date, or "restore <bot> first"), each with a Restore pill. The pill is disabled when the bot must come back first. A tap on the row opens it read-only.
+
+#### Workbench
+
+- Same language. Captions as above ("Waiting on you", "Running now", "Waiting", "Other bots").
+- **Running cards:** `--group`, radius `14px`, padding `14px 16px`: a pulsing dot, the task name and duration, steps below it (done ✓, running, queued). **Stop** is a pill on the right (`--bg` on the group; `44px` on touch). It appears only with `run.control`. It sends `conversation.stop` for that card's conversation, so a side chat's card stops the side chat. The card then shows "Stopping…" in place of the pill until the run ends. Waiting tasks have no Stop.
+- **Waiting:** one group of rows (icon, name, when it wakes). **Other bots:** two-column tiles, `--group`, radius `14px`.
+
+#### Approval card (chat and Workbench)
+
+A `--group` card, radius `16px`. Top: the waiting dot, "<Bot> wants to <action>" (`15px` `600`) and the expiry on the right. Then the content quoted (`16px`) and the reason (`13px` `--muted`). Under a divider: a "Details" row › (the arguments; the value names the tool and the chat), and a borderless note row ("Add a note for <Bot> (optional)"). Then **Deny** and **Approve** pills on the right (`32px`; on a phone, full-width halves at `44px`).
+
+#### Look panel (`bot.marks`)
+
+A popover from the bot's name in the header: `380px`, `--bg`, radius `18px`, shadow `0 0 0 1px --line, 0 16px 40px rgb(0 0 0 / 16%)`, padding `16px`. At the top: the mark at `56px`, the name, "How <Bot> looks everywhere", and a round Shuffle button (`36px`). One group: **Shape** (the four real shapes as `34px` buttons: squircle, circle, rounded, hexagon; the chosen one ringed in `--accent-fill`); **Letters** (choice: first letter, two letters, none, "Two letters or an emoji…"); **Colour** (five swatches, `24px`, chosen one ringed, and the hue slider below). Footer: "Each pick saves at once." and a "Reset to default" link. No Save button.
+
+#### Behaviour settled before the build
+
+- **Leaving an edit page with unsaved changes** asks "Discard changes?" (Discard / Keep editing). With no changes it just goes back.
+- **Delete** asks in place: the red row becomes "Delete <name>? This can't be undone." with Cancel and Delete pills. Nothing deletes on the first tap.
+- **Back:** each Settings page is a history entry, so the browser's back button and the phone's back gesture go back one page, and from the Settings root they close Settings. `Esc` does the same on desktop, after any open choice or field has handled it.
+- **Pages not drawn** (compaction fine-tune, a provider's connection, add provider, edit model, edit login, the bots and sites pickers, the audit) use the same rows and carry over today's fields unchanged. No field is added or dropped.
+- **Stop in the Workbench** appears only on runs in the owner's own bots and side chats. Helper (subagent) tasks show no Stop.
+
+#### Theme switch
+
+- `system | light | dark`, kept **per device** in `Platform.storage` (a UI convenience, allowed by invariant 3), default `system`.
+- The resolved theme sets the colour scheme on `<html>`; `system` follows `prefers-color-scheme` live. `<meta name="theme-color">` follows the resolved theme (`#ffffff` / `#1d1d21`), so the installed app's title bar (MIPI-133) matches.
 
 ### Baseline `D · Spaces` reference (`src/client/styles.css` before MIPI-129)
 
@@ -217,7 +306,7 @@ Kept for diffing MIPI-129 against the existing tokens:
 
 ## Locked decisions
 
-All 9 decisions approved on MIPI-128:
+Decisions 1–9 were approved on MIPI-128; 10–12 on MIPI-130 (9 December 2026):
 
 | #   | Issue    | Decision                                       | Locked choice                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | --- | -------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -230,3 +319,6 @@ All 9 decisions approved on MIPI-128:
 | 7   | MIPI-132 | Owner search scope & trigger                   | Active owner conversations by default + an "Include archived" toggle (backed by a new scope in `src/agent/visibility.ts`). Run **on submit only** (never while typing), via a `"Search messages for …"` row in `Ctrl/Cmd+K` (since `Enter` already opens the top match), with a hard match cap. Include turns that called `search_history` in owner search (only model `search_history` skips them to prevent self-citation).                   |
 | 8   | MIPI-134 | Web Push notification payload privacy          | Redacted by default (`"New reply from <BotName>"`), optional preview setting later.                                                                                                                                                                                                                                                                                                                                                             |
 | 9   | MIPI-129 | Where per-bot drafts live                      | **In memory** in `src/client/session/` (`drafts.ts`), never `Platform.storage` / `localStorage` (a draft can contain a pasted key or password). Drafts survive switching bots, not a page reload.                                                                                                                                                                                                                                               |
+| 10  | MIPI-130 | Look and feel of Settings, Workbench and forms | Follow the Claude app's own Settings: soft filled groups with no outline, one-line rows with the value on the right, editing on its own page (Save, or ✓ on a phone, disabled until something changes), destructive actions as a red row at the bottom, and real motion (sheet up, push in, under `450ms`). No outlined boxes or web-style forms.                                                                                               |
+| 11  | MIPI-130 | Where the theme switch lives                   | Settings → General (Appearance) on desktop; a Theme row on the phone's Settings root. Kept per device in `Platform.storage`, default `system`.                                                                                                                                                                                                                                                                                                  |
+| 12  | MIPI-130 | Settings sections                              | General (new, first and default), Models & Providers, Vault, Usage, Diagnostics, Archived (moves last). Add actions are rows at the end of their group, not header buttons. Delete provider moves into the provider's page.                                                                                                                                                                                                                     |
