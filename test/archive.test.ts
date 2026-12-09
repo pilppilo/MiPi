@@ -8,12 +8,19 @@ import { describe, expect, it } from "vitest";
 import {
   abortArchived,
   archiveBot,
+  archivedRefusal,
   isArchived,
   replayHeld,
   restoreBot,
   routeSchedule,
 } from "../src/agent/archive.ts";
-import { botNameRefusal, createBot, liveBots } from "../src/agent/bots.ts";
+import {
+  botNameRefusal,
+  createBot,
+  createCobot,
+  createSideChat,
+  liveBots,
+} from "../src/agent/bots.ts";
 import {
   bindChannel,
   Bots,
@@ -322,7 +329,7 @@ describe("archive and restore (COD-198)", () => {
         const chat = await harness.createConversation({ ownership: { kind: "ownerless" } }, ctx);
         await expect(
           harness.commit((tx) => archiveBot(tx, chat.id, clock.now), ctx),
-        ).rejects.toThrow("Only a bot or a cobot can be archived.");
+        ).rejects.toThrow("Only a bot, a cobot or a side chat can be archived.");
         // A live chat isn't archived, so there's nothing to restore.
         await expect(
           harness.commit((tx) => restoreBot(tx, chat.id, PROFILES), ctx),
@@ -435,7 +442,75 @@ describe("archive and restore (COD-198)", () => {
       }
     }));
 
-  it("restores a chat from before bots as a cobot under MiPi, and runs its reminders in it (COD-201)", () =>
+  it("archives a side chat alone, never with a bot, holds its reminders and restores it on its own (MIPI-136)", () =>
+    inObject(async (storage) => {
+      const agent = await openAgent(storage, said("Stretched."));
+      try {
+        const { harness } = agent;
+        const { bot } = await gardenBot(harness);
+        const chat = await harness.commit(
+          (tx) => createSideChat(tx, "Notes", "default", PROFILES),
+          ctx,
+        );
+        await remind(harness, chat, {
+          id: "reminder:chat",
+          instruction: "Stretch",
+          first: clock.now + 60_000,
+        });
+        // A bot's archive takes its cobots, never a side chat.
+        expect(await archive(harness, bot)).not.toContain(chat);
+        expect(await harness.commit((tx) => isArchived(tx, chat), ctx)).toBe(false);
+        await restore(harness, bot);
+
+        expect(await archive(harness, chat)).toEqual([chat]);
+        expect(await harness.commit((tx) => archivedRefusal(tx, chat), ctx)).toBe(
+          "This side chat is archived. Restore it to talk to it again.",
+        );
+        // While it is archived its reminder holds, as a bot's does: it never runs in MiPi.
+        expect(await harness.commit((tx) => routeSchedule(tx, chat), ctx)).toEqual({
+          kind: "held",
+        });
+        await agent.advance(60_000);
+        expect(await userTexts(harness, chat)).toEqual([]);
+        expect((await harness.snapshot(Bots, ctx))?.held?.map(({ id }) => id)).toEqual([
+          "reminder:chat",
+        ]);
+        expect(await harness.commit((tx) => restoreBot(tx, chat, PROFILES), ctx)).toEqual({
+          restored: [chat],
+          conversations: [chat],
+        });
+        expect(await harness.commit((tx) => isArchived(tx, chat), ctx)).toBe(false);
+      } finally {
+        await agent.close();
+      }
+    }));
+
+  it("keeps a bot's live cobot names unique when one comes back on its own (MIPI-136)", () =>
+    inObject(async (storage) => {
+      const agent = await openAgent(storage);
+      try {
+        const { harness } = agent;
+        const { bot } = await gardenBot(harness);
+        const make = (name: string) =>
+          harness.commit(
+            (tx) => createCobot(tx, bot, { name, purpose: "Weed.", profile: "empty" }, PROFILES),
+            ctx,
+          );
+        const first = await make("Weeder");
+        expect(await archive(harness, first)).toEqual([first]);
+        const second = await make("weeder");
+        await expect(harness.commit((tx) => restoreBot(tx, first, PROFILES), ctx)).rejects.toThrow(
+          "Garden already has a live cobot named Weeder. Archive that one first.",
+        );
+        expect(await archive(harness, second)).toEqual([second]);
+        await harness.commit((tx) => restoreBot(tx, first, PROFILES), ctx);
+        expect(await harness.commit((tx) => isArchived(tx, first), ctx)).toBe(false);
+      } finally {
+        await agent.close();
+      }
+    }));
+
+  it("restores a chat from before bots as a side chat, and runs its reminders in it (COD-201, MIPI-136)", () =>
     inObject(async (storage) => {
       const agent = await openAgent(storage, said("Stretched."));
       try {
@@ -473,12 +548,17 @@ describe("archive and restore (COD-198)", () => {
         });
         const meta = await harness.snapshot(ConversationMeta, chat.id, ctx);
         expect(meta).toMatchObject({
-          kind: "cobot",
-          bot: mainId,
+          kind: "chat",
           name: "Morning stretches and a very long title…",
           profile: "default",
         });
+        expect(meta?.bot).toBeUndefined();
         expect(meta?.archivedAt).toBeUndefined();
+        // A side chat acts for no bot: its tools leave out the vault's.
+        const tools = (await (await harness.conversation(chat.id, ctx))!.agent(ctx)).tools.map(
+          ({ name }) => name,
+        );
+        expect(tools).not.toContain("vault_list");
         expect([...(meta?.name ?? "")].length).toBeLessThanOrEqual(40);
         const bots = (await harness.snapshot(Bots, ctx))!;
         // Out of the bot name index and the archive index.
@@ -491,7 +571,7 @@ describe("archive and restore (COD-198)", () => {
         await agent.advance(60_000);
         expect((await userTexts(harness, chat.id)).at(-1)).toMatch(/Stretch/);
         expect(await userTexts(harness, mainId as ConversationId)).toEqual([]);
-        // A cobot under a live bot now: restoring it again restores nothing.
+        // A live side chat now: restoring it again restores nothing.
         expect(await harness.commit((tx) => restoreBot(tx, chat.id, PROFILES), ctx)).toEqual({
           restored: [],
           conversations: [chat.id],

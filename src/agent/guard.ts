@@ -15,6 +15,13 @@ import {
 import { readMeta } from "./maintenance.ts";
 import { MIPI_VERSION } from "../version.ts";
 
+/**
+ * The conversation kinds this build reads (MIPI-136): 2 since side chats (`chat`) were split from cobots. Unset in the
+ * stored data means an older build wrote it, which `ensureBots` brings up to this. A build from before this check can't
+ * refuse newer data, so the release that brought it is one-way.
+ */
+export const CONVERSATION_KINDS_VERSION = 2;
+
 export type GuardResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: string; readonly storedBy?: string };
@@ -36,6 +43,16 @@ export function checkStoredData(
     return {
       ok: false,
       reason: `Stored Pi Durable schema ${schema} is newer than this build's ${SUPPORTED_SCHEMA_VERSION} (${builds})`,
+      storedBy,
+    };
+  }
+
+  const kinds = meta.conversation_kinds === undefined ? undefined : Number(meta.conversation_kinds);
+  // Stored data read back: anything but a whole number this build knows is refused, never guessed at.
+  if (kinds !== undefined && !(Number.isInteger(kinds) && kinds <= CONVERSATION_KINDS_VERSION)) {
+    return {
+      ok: false,
+      reason: `Stored conversation kinds ${meta.conversation_kinds} are newer than this build's ${CONVERSATION_KINDS_VERSION} (${builds})`,
       storedBy,
     };
   }

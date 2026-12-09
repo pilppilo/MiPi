@@ -330,6 +330,7 @@ async function openRecording(replies: Array<string | (() => string)> = []) {
   return { harness, models, composition, requests, create };
 }
 
+// The conversations here act for no bot, so their default tools leave out the vault's (MIPI-136).
 describe("switching an extension off for one conversation", () => {
   it("removes its tools and section there only, and leaves every other prefix as it was", async () => {
     const { harness, composition, requests, create } = await openRecording();
@@ -352,16 +353,7 @@ describe("switching an extension off for one conversation", () => {
       await harness.commit((tx) => composition.switchOff(tx, off.id, ["memory"]), ctx);
       await (await off.submit({ type: "input", content: "hi" }, ctx)).wait(ctx);
       const offPrompt = offered(requests.at(-1)!);
-      expect(offPrompt.tools).toEqual([
-        "schedule",
-        "search_history",
-        "secret_get",
-        "secret_request",
-        "vault_list",
-        "vault_request_login",
-        "vault_request_secret",
-        "web_fetch",
-      ]);
+      expect(offPrompt.tools).toEqual(["schedule", "search_history", "web_fetch"]);
       expect(offPrompt.prompt).not.toContain("The owner drinks tea.");
 
       const other = await create();
@@ -374,11 +366,6 @@ describe("switching an extension off for one conversation", () => {
         "remember",
         "schedule",
         "search_history",
-        "secret_get",
-        "secret_request",
-        "vault_list",
-        "vault_request_login",
-        "vault_request_secret",
         "web_fetch",
       ]);
 
@@ -417,32 +404,14 @@ describe("switching an extension off for one conversation", () => {
       await harness.commit((tx) => composition.switchOff(tx, conversation.id, ["memory"]), ctx);
       await harness.commit((tx) => setProfile(tx, conversation.id, "empty", profiles), ctx);
       await harness.commit((tx) => setProfile(tx, conversation.id, "default", profiles), ctx);
-      expect(await toolsOf(conversation.id)).toEqual([
-        "schedule",
-        "search_history",
-        "secret_get",
-        "secret_request",
-        "vault_list",
-        "vault_request_login",
-        "vault_request_secret",
-        "web_fetch",
-      ]);
+      expect(await toolsOf(conversation.id)).toEqual(["schedule", "search_history", "web_fetch"]);
 
       // A boot after a profile change runs the sync over every conversation: it finds nothing to give back.
       await harness.commit(async (tx) => {
         delete (await tx.doc(AgentSettings)).profileTools;
       }, ctx);
       expect(await syncProfileTools(harness, profiles)).toEqual([]);
-      expect(await toolsOf(conversation.id)).toEqual([
-        "schedule",
-        "search_history",
-        "secret_get",
-        "secret_request",
-        "vault_list",
-        "vault_request_login",
-        "vault_request_secret",
-        "web_fetch",
-      ]);
+      expect(await toolsOf(conversation.id)).toEqual(["schedule", "search_history", "web_fetch"]);
     } finally {
       await harness.close(ctx);
     }
@@ -570,11 +539,6 @@ describe("the startup profile sync with an extension switched off", () => {
       expect(agent.tools.map(({ name }) => name).sort()).toEqual([
         "schedule",
         "search_history",
-        "secret_get",
-        "secret_request",
-        "vault_list",
-        "vault_request_login",
-        "vault_request_secret",
         "web_fetch",
       ]);
       expect(agent.extensions.map(({ name }) => name)).not.toContain("memory");

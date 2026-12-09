@@ -93,14 +93,14 @@ describe("Workbench", () => {
     expect(running).toMatch(
       /workbench-step--running.*Web pages<span class="visually-hidden"> · Running</,
     );
-    // A side chat's or a helper's run says which, and has no steps of the open conversation.
-    expect(running.match(/for a side chat/g)).toHaveLength(1);
+    // A cobot's or a helper's run says which, and has no steps of the open conversation.
+    expect(running.match(/for a cobot/g)).toHaveLength(1);
     expect(running.match(/for a helper/g)).toHaveLength(1);
     expect(running.match(/aria-label="Steps"/g)).toHaveLength(1);
     expect(running).not.toMatch(/search_history|web_fetch|pi\.generation/);
   });
 
-  it("puts approvals for this bot, side chats and helpers before Running now", () => {
+  it("puts approvals for this bot, its cobots and helpers before Running now", () => {
     const html = render(6, {
       approvals: [6, 7, 8, 9].map((conversationId) => ({
         id: String(conversationId),
@@ -116,7 +116,7 @@ describe("Workbench", () => {
       html.match(/aria-labelledby="workbench-approvals">(.*?)<\/section>/)?.[1] ?? "";
     expect(approvals).toContain("Waiting on you");
     expect(approvals.match(/class="approval-card"/g)).toHaveLength(3);
-    expect(approvals).toContain("for a side chat");
+    expect(approvals).toContain("for a cobot");
     expect(approvals).toContain("for a helper");
     expect(approvals).toMatch(/title="remember">Remember</);
     expect(approvals).not.toContain("Save lesson 9");
@@ -311,9 +311,9 @@ describe("Workbench", () => {
     expect(waiting).toContain(">Reminder<");
     expect(waiting).toMatch(/Wakes /);
     expect(waiting).not.toContain("app.reminder");
-    // Waiting work in a side chat says so too; the bot's own doesn't.
+    // Waiting work in a cobot says so too; the bot's own doesn't.
     expect(waiting.match(/class="ui-row workbench-card"/g)).toHaveLength(2);
-    expect(waiting.match(/for a side chat/g)).toHaveLength(1);
+    expect(waiting.match(/for a cobot/g)).toHaveLength(1);
   });
 
   it("lists the other bots with their state, and links each to its own Workbench", () => {
@@ -332,7 +332,7 @@ describe("Workbench", () => {
     expect(html).not.toContain("workbench-waiting");
   });
 
-  it("offers Stop on the bot's own runs and its side chats', never a helper's (MIPI-130)", () => {
+  it("offers Stop on the bot's own runs and its cobots', never a helper's (MIPI-130)", () => {
     const running = (html: string) =>
       html.match(/aria-labelledby="workbench-running">(.*?)<\/section>/)?.[1] ?? "";
     // Without run.control there is no Stop at all.
@@ -354,7 +354,7 @@ describe("Workbench", () => {
       }),
     );
     expect(html.match(/workbench-card--running/g)).toHaveLength(3);
-    // Planner's own run and its side chat's: two Stops; the helper's run has none.
+    // Planner's own run and its cobot's: two Stops; the helper's run has none.
     expect(html.match(/<span class="ui-pill-text">Stop<\/span>/g)).toHaveLength(2);
   });
 

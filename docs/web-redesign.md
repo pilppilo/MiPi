@@ -80,11 +80,11 @@ MIPI-129 split `src/client/ChatSession.tsx` (1,877 lines) into these files, so s
 - `src/client/session/` (DOM-free):
   - `drafts.ts`: in-memory per-conversation draft map (no `Platform.storage` persistence; survives bot switches, clears on reload so pasted secrets never touch `localStorage`).
   - `session-state.ts` / `session-client.ts`: optimistic pending user message reconciliation, `stopConversation()`, `submitPrompt(..., { mode })`, web-only queued-input **Send now** steering, withdrawn-input restoration into the stopped conversation's in-memory draft (which may not be the open one, and keeps any text already typed there), and distinct-conversation unread/approval totals for `Platform.setBadge` / `Platform.setTitle`.
-  - `switcher.ts` (MIPI-131): pure filtering and ranking over bots, side chats, and pluggable search providers.
+  - `switcher.ts` (MIPI-131): pure filtering and ranking over bots, cobots, side chats, and pluggable search providers.
   - `platform.ts` (MIPI-133): add optional `setBadge?(count: number): void` and `setTitle?(title: string): void`.
 - `src/client/` (React views):
   - `ChatSession.tsx`: thin shell coordinator (routing, topmost-layer `Esc` stack + `Ctrl/Cmd+K`, capability wiring, hold-alert placement).
-  - `Sidebar.tsx`: flat desktop sidebar + narrow-screen drawer, bot list, side chats, unread/activity/approval indicators, desktop hold alerts, touch Search trigger (drawer only, MIPI-131), and Settings entry in the sidebar footer.
+  - `Sidebar.tsx`: flat desktop sidebar + narrow-screen drawer, bot list with each bot's cobots, side chats, unread/activity/approval indicators, desktop hold alerts, touch Search trigger (drawer only, MIPI-131), and Settings entry in the sidebar footer.
   - `ChatHeader.tsx`: slim header (bot mark/name, space switch when `activity` is advertised, status/controls, `env(titlebar-area-*)` ready for MIPI-133).
   - `Composer.tsx`: narrow-column composer, desktop/touch Enter handler, open-conversation model picker and `models.configure`-gated thinking picker, Stop (when empty and running) and Stop + Send (when non-empty and running), and queued-message rows with web-only **Send now**.
   - `Transcript.tsx`: narrow reading column, phone hold alerts above chat, optimistic message row, `Thinking` indicator, quiet copy/fork actions (always visible on the last reply), generic folded tool rows.
@@ -186,7 +186,8 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 - **Queue:** rows inside the composer, above the text: the message, then **Send now** (the owner's web messages while a reply runs), "Joining the reply" (a steer) or "Queued".
 - **Reply running, with text typed:** Send is filled and Stop beside it is grey.
 - **Archived:** a strip under the header with Restore; the composer is off. **Offline:** the header says "Connecting", typing works and Send is off. **Errors:** one dismissible note over whichever screen is open. A Stop shows as a quiet "Stopped".
-- **Side chats:** one list under the bots, each naming its bot unless that is MiPi. Conversations a bot's own tools made sit under a folded **Helpers** row. **New side chat** asks for a name and goes under the open bot.
+- **Bots and cobots (MIPI-136):** each bot's cobots, the workers it made with `create_cobot`, branch under it in the bot list. Conversations a bot's own tools made (helpers) aren't in the sidebar: the Workbench shows their work, and their activity, unread and approval dots roll up to their bot.
+- **Side chats (MIPI-136):** the owner's own chats, under no bot, in a **Side chats** list after the bots. **New side chat** asks for a name. A side chat gets everyday tools on its profile, never the Vault's or a bot's, and is archived and restored on its own.
 - **Pickers:** native selects, so phones and screen readers get their own menus.
 - **Fork** stays off on the web until a fork is a side chat (COD-200): today it would open a chat the sidebar can't list.
 - **`Esc`** is left to the field in any input, select or text area but the composer, so it never drops a half-filled form.
@@ -279,7 +280,7 @@ A popover from the bot's name in the header: `380px`, `--bg`, radius `18px`, sha
 - **Delete** asks in place: the red row becomes "Delete <name>? This can't be undone." with Cancel and Delete pills. Nothing deletes on the first tap.
 - **Back:** each Settings page is a history entry, so the browser's back button and the phone's back gesture go back one page, and from the Settings root they close Settings. `Esc` does the same on desktop, after any open choice or field has handled it.
 - **Pages not drawn** (compaction fine-tune, a provider's connection, add provider, edit model, edit login, the bots and sites pickers, the audit) use the same rows and carry over today's fields unchanged. No field is added or dropped.
-- **Stop in the Workbench** appears only on runs in the owner's own bots and side chats. Helper (subagent) tasks show no Stop.
+- **Stop in the Workbench** appears only on runs in the owner's own bots and their cobots. Helper (subagent) tasks show no Stop.
 
 #### Theme switch
 

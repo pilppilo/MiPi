@@ -271,7 +271,7 @@ export interface SecretCall {
 /** Who is calling, and what the turn is: the policy and the ask read these. */
 export interface SecretCaller {
   readonly conversationId: number;
-  /** The calling bot's id (`resolveBotId`): a cobot's parent, none for a chat from before bots. */
+  /** The calling bot's id (`resolveBotId`): a cobot's parent, none for a side chat or a chat from before bots. */
   readonly botId: number | undefined;
   /** The tool's name, for the audit. */
   readonly tool: string;
@@ -2812,8 +2812,8 @@ async function unwrapDataKey(
 // ---- Who is calling ----
 
 /**
- * The bot a conversation acts for: MiPi or a purpose bot is itself, a cobot is its bot (`meta.bot`). A chat from before
- * bots, a fork and a subagent act for none, so they match no grant.
+ * The bot a conversation acts for: MiPi or a purpose bot is itself, a cobot is its bot (`meta.bot`). A side chat
+ * (MIPI-136), a chat from before bots, a fork and a subagent act for none, so they match no grant.
  */
 export async function resolveBotId(
   tx: Tx,
@@ -2826,6 +2826,7 @@ export async function resolveBotId(
       return conversationId;
     case "cobot":
       return meta.bot;
+    case "chat":
     case undefined:
       return undefined;
     default: {

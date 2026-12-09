@@ -985,7 +985,11 @@ describe("Pi seam contract", () => {
               ),
             ctx,
           );
-          const cobot = await harness.commit((tx) => createCobot(tx, bot, "Tea", PROFILES), ctx);
+          const cobot = await harness.commit(
+            (tx) =>
+              createCobot(tx, bot, { name: "Tea", purpose: "Tea.", profile: "default" }, PROFILES),
+            ctx,
+          );
           const conversation = (await harness.conversation(cobot, ctx))!;
           const submission = await conversation.submit(
             { type: "input", content: "Look up our decision." },

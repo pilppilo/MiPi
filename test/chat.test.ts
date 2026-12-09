@@ -23,6 +23,8 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it, vi } from "vitest";
 import { withSpikeToken } from "./spike.ts";
 import { Bots, ConversationMeta } from "../src/agent/conversations.ts";
+import { createBot, createCobot } from "../src/agent/bots.ts";
+import { PROFILES } from "./mipi.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
 import { ProviderLimits } from "../src/agent/limits.ts";
@@ -213,6 +215,42 @@ const configureOfflineModel = (
     );
     return id!;
   });
+
+/** A purpose bot named Garden, as `bot.create` makes it. */
+const seedGarden = (harness: Harness): Promise<ConversationId> =>
+  harness.commit(
+    (tx) =>
+      createBot(
+        tx,
+        {
+          kind: "bot",
+          name: "Garden",
+          purpose: "Look after the garden.",
+          profile: "default",
+          createdBy: "owner",
+        },
+        PROFILES,
+      ),
+    BACKGROUND_CONTEXT,
+  );
+
+/** A cobot of `bot`, as its `create_cobot` leaves it (MIPI-136): only bots make cobots, never the web. */
+const seedCobot = (
+  harness: Harness,
+  bot: ConversationId,
+  name: string,
+  profile: "default" | "empty",
+): Promise<ConversationId> =>
+  harness.commit(
+    (tx) =>
+      createCobot(
+        tx,
+        bot,
+        { name, purpose: name === "Seedlings" ? "Raise seedlings." : "Work alone.", profile },
+        PROFILES,
+      ),
+    BACKGROUND_CONTEXT,
+  );
 
 const seedUserEntry = (sessionId: string, content: string): Promise<number> => {
   const models = createModels();
@@ -631,8 +669,7 @@ describe("chat application", () => {
           [initial.provider + "/" + initial.modelId]: { reserveTokens: 2_000 },
         },
       });
-      const cobot = (await first.run({ type: "cobot.create", bot, name: "Side chat" }))
-        .conversationId!;
+      const cobot = (await first.run({ type: "chat.create", name: "Side chat" })).conversationId!;
       await first.run({
         type: "conversation.configure",
         conversationId: cobot,
@@ -640,7 +677,10 @@ describe("chat application", () => {
       });
       await first.run({ type: "conversation.configure", conversationId: cobot, profile: null });
       await first.run({ type: "conversation.open", conversationId: cobot });
-      expect(first.messages.views.get(cobot)?.docs["pi.agent"]).toMatchObject({ tools: [] });
+      // A side chat falls back to everyday tools, never the vault's (MIPI-136).
+      expect(first.messages.views.get(cobot)?.docs["pi.agent"]).toMatchObject({
+        tools: ["schedule", "search_history", "remember", "forget", "web_fetch"],
+      });
       await first.run({ type: "conversation.open", conversationId: bot });
       await first.run({
         type: "conversation.configure",
@@ -1416,7 +1456,10 @@ describe("chat application", () => {
     const older = await configureOfflineModel(sessionId, "root");
     expect(
       await run({ type: "bot.rename", conversationId: older, name: "Old chat" }),
-    ).toMatchObject({ ok: false, error: { message: "Only a bot can be renamed." } });
+    ).toMatchObject({
+      ok: false,
+      error: { message: "Only a bot, a cobot or a side chat can be renamed." },
+    });
 
     // A new entry tells every list its conversation's newest entry, with no snapshot.
     socket.send(
@@ -1507,8 +1550,8 @@ describe("chat application", () => {
       ok: true,
     });
 
-    // A cobot and a chat from before bots have no look of their own.
-    const cobot = (await run({ type: "cobot.create", bot: groceries, name: "Deals" })) as Result & {
+    // A side chat and a chat from before bots have no look of their own.
+    const cobot = (await run({ type: "chat.create", name: "Deals" })) as Result & {
       conversationId: number;
     };
     expect(
@@ -1578,6 +1621,19 @@ describe("chat application", () => {
   it("archives and restores a bot and its cobot, and moves an open tab to MiPi", async () => {
     const sessionId = "archive-over-websocket";
     const main = await configureOfflineModel(sessionId);
+    // Only a bot makes cobots (MIPI-136): these are seeded as its `create_cobot` leaves them.
+    const { garden, cobot, solo } = await seedSession(
+      sessionId,
+      createHarnessOptions(),
+      async (harness) => {
+        const garden = await seedGarden(harness);
+        return {
+          garden,
+          cobot: await seedCobot(harness, garden, "Seedlings", "default"),
+          solo: await seedCobot(harness, garden, "Solo", "empty"),
+        };
+      },
+    );
     const response = await openSession(sessionSocketUrl(sessionId, "Alice", "archive-client"));
     const socket = response.webSocket!;
     const messages = jsonMessages(socket);
@@ -1600,30 +1656,6 @@ describe("chat application", () => {
     expect(await run({ type: "bot.archive", conversationId: main })).toMatchObject({
       ok: false,
       error: { message: "MiPi can't be archived." },
-    });
-    const created = await run({
-      type: "bot.create",
-      name: "Garden",
-      purpose: "Look after the garden.",
-      profile: "default",
-    });
-    const garden = created.conversationId!;
-    const command = { type: "cobot.create", bot: garden, name: "Seedlings" };
-    const createRequestId = "create-seedlings";
-    socket.send(JSON.stringify({ ...command, requestId: createRequestId }));
-    const createdCobot = await messages.nextMatching<Result>(
-      ({ requestId }) => requestId === createRequestId,
-    );
-    expect(createdCobot).toMatchObject({ ok: true });
-    const cobot = createdCobot.conversationId!;
-    socket.send(JSON.stringify({ ...command, requestId: createRequestId }));
-    expect(
-      await messages.nextMatching<Result>(({ requestId }) => requestId === createRequestId),
-    ).toMatchObject({ ok: true, conversationId: cobot });
-    expect(messages.views.has(cobot)).toBe(true);
-    expect(await run({ type: "cobot.create", bot: cobot, name: "Invalid" })).toMatchObject({
-      ok: false,
-      error: { message: "A cobot needs a live parent bot." },
     });
     expect(await run({ type: "bot.rename", conversationId: cobot, name: "Garden" })).toMatchObject({
       ok: true,
@@ -1650,8 +1682,9 @@ describe("chat application", () => {
       session?: { conversations: ConversationSummary[] };
     };
     // A cobot archived alone (COD-233): the tab on it moves to MiPi, and its bot and sibling stay live.
-    const solo = (await run({ type: "cobot.create", bot: garden, name: "Solo" })).conversationId!;
-    expect(messages.views.has(solo)).toBe(true);
+    expect(await run({ type: "conversation.open", conversationId: solo })).toMatchObject({
+      ok: true,
+    });
     socket.send(
       JSON.stringify({ type: "bot.archive", requestId: "archive-solo", conversationId: solo }),
     );
@@ -1693,7 +1726,7 @@ describe("chat application", () => {
       kind: "cobot",
       bot: garden,
       name: "Garden",
-      purpose: "Look after the garden.",
+      purpose: "Raise seedlings.",
       profile: "default",
       archivedAt,
     });
@@ -1702,7 +1735,6 @@ describe("chat application", () => {
         (message) => message.type === "command.result" && message.requestId === "archive",
       ),
     ).toMatchObject({ ok: true });
-    expect(await run({ ...command, name: "While archived" })).toMatchObject({ ok: false });
     // An archived cobot opens read-only (COD-201): no message, no profile change, and no restore without its bot.
     const cobotRefusal =
       "This cobot is archived with its bot. Restore the bot to talk to it again.";
@@ -1760,6 +1792,14 @@ describe("chat application", () => {
   it("keeps a read-only view through other changes until its bot is restored, then archive moves it (COD-201)", async () => {
     const sessionId = "read-only-after-archive";
     const main = await configureOfflineModel(sessionId);
+    const { garden, cobot } = await seedSession(
+      sessionId,
+      createHarnessOptions(),
+      async (harness) => {
+        const garden = await seedGarden(harness);
+        return { garden, cobot: await seedCobot(harness, garden, "Seedlings", "default") };
+      },
+    );
     const response = await openSession(sessionSocketUrl(sessionId, "Alice", "read-only-a"));
     const socket = response.webSocket!;
     const messages = jsonMessages(socket);
@@ -1780,16 +1820,9 @@ describe("chat application", () => {
         (message) => message.type === "command.result" && message.requestId === requestId,
       );
     };
-    const garden = (
-      await run({
-        type: "bot.create",
-        name: "Garden",
-        purpose: "Look after the garden.",
-        profile: "default",
-      })
-    ).conversationId!;
-    const cobot = (await run({ type: "cobot.create", bot: garden, name: "Seedlings" }))
-      .conversationId!;
+    expect(await run({ type: "conversation.open", conversationId: cobot })).toMatchObject({
+      ok: true,
+    });
     // Archived from the web, while this tab is on the cobot: it moves to MiPi.
     socket.send(
       JSON.stringify({ type: "bot.archive", requestId: "archive", conversationId: garden }),
@@ -1803,14 +1836,14 @@ describe("chat application", () => {
       ok: true,
     });
 
-    // Another tab makes a cobot under MiPi: the list refreshes twice, and this tab stays.
+    // Another tab makes a side chat: the list refreshes twice, and this tab stays.
     const other = await openSession(sessionSocketUrl(sessionId, "Alice", "read-only-b"));
     const otherSocket = other.webSocket!;
     const otherMessages = jsonMessages(otherSocket);
     otherSocket.accept();
     await otherMessages.skipConnectFrames();
     otherSocket.send(
-      JSON.stringify({ type: "cobot.create", requestId: "unrelated", bot: main, name: "Errands" }),
+      JSON.stringify({ type: "chat.create", requestId: "unrelated", name: "Errands" }),
     );
     expect(
       await otherMessages.nextMatching<Frame>(({ requestId }) => requestId === "unrelated"),
@@ -1881,11 +1914,10 @@ describe("chat application", () => {
           ({ id, archivedAt }) => id === older && archivedAt === undefined,
         ) === true,
     );
-    expect(restored.session!.conversations.find(({ id }) => id === older)).toMatchObject({
-      kind: "cobot",
-      bot: main,
-      name: "Book the dentist",
-    });
+    // A side chat now (MIPI-136), under no bot.
+    const back = restored.session!.conversations.find(({ id }) => id === older);
+    expect(back).toMatchObject({ kind: "chat", name: "Book the dentist" });
+    expect(back?.bot).toBeUndefined();
     expect(
       await messages.nextMatching<Frame>(({ requestId }) => requestId === "restore"),
     ).toMatchObject({
@@ -1894,7 +1926,7 @@ describe("chat application", () => {
     socket.close(1000, "test complete");
   });
 
-  it("opens a chat from before bots read-only, keeps it open, and restores it under MiPi (COD-201)", async () => {
+  it("opens a chat from before bots read-only, keeps it open, and restores it as a side chat (COD-201)", async () => {
     const sessionId = "archived-read-only";
     const main = await configureOfflineModel(sessionId);
     const older = await configureOfflineModel(sessionId, "root");
@@ -1941,14 +1973,14 @@ describe("chat application", () => {
       await run({ type: "conversation.configure", conversationId: older, profile: "default" }),
     ).toMatchObject({ ok: false, error: { message: refusal } });
 
-    // Another tab makes a cobot: a new conversation, so the list refreshes, but this tab stays on the archived chat.
+    // Another tab makes a side chat: a new conversation, so the list refreshes, but this tab stays on the archived chat.
     const other = await openSession(sessionSocketUrl(sessionId, "Alice", "read-only-other"));
     const otherSocket = other.webSocket!;
     const otherMessages = jsonMessages(otherSocket);
     otherSocket.accept();
     await otherMessages.skipConnectFrames();
     otherSocket.send(
-      JSON.stringify({ type: "cobot.create", requestId: "unrelated", bot: main, name: "Errands" }),
+      JSON.stringify({ type: "chat.create", requestId: "unrelated", name: "Errands" }),
     );
     expect(
       await otherMessages.nextMatching<Result>(({ requestId }) => requestId === "unrelated"),
@@ -1969,7 +2001,7 @@ describe("chat application", () => {
     });
     expect(moved).toEqual([]);
 
-    // Restored: a cobot under MiPi named from its title, off the relay's old profile, and it takes messages again.
+    // Restored: a side chat named from its title, off the relay's old profile, and it takes messages again.
     socket.send(
       JSON.stringify({ type: "bot.restore", requestId: "restore", conversationId: older }),
     );
@@ -1981,8 +2013,7 @@ describe("chat application", () => {
         ) === true,
     );
     expect(restored.session!.conversations.find(({ id }) => id === older)).toMatchObject({
-      kind: "cobot",
-      bot: main,
+      kind: "chat",
       name: "Plan the trip",
       profile: "default",
     });
@@ -2041,6 +2072,83 @@ describe("chat application", () => {
       latestEntryId: entry,
     });
     againSocket.close(1000, "test complete");
+  });
+
+  it("forks a purpose bot into a plain chat without its Vault or bot tools (MIPI-136 review)", async () => {
+    const sessionId = "fork-a-purpose-bot";
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([fauxAssistantMessage([fauxText("Seeded")])]);
+    models.setProvider(faux.provider);
+    const { garden, entry } = await seedSession(
+      sessionId,
+      createHarnessOptions({ models, model: { provider: "faux", modelId: "faux-1" } }),
+      async (harness) => {
+        const garden = await seedGarden(harness);
+        const conversation = (await harness.conversation(garden, BACKGROUND_CONTEXT))!;
+        await conversation.configure(
+          { model: { provider: "faux", modelId: "faux-1" } },
+          BACKGROUND_CONTEXT,
+        );
+        const settled = await (
+          await conversation.submit(
+            { type: "input", content: "Fork this", requestId: "seed" },
+            BACKGROUND_CONTEXT,
+          )
+        ).wait(BACKGROUND_CONTEXT);
+        if (settled.type !== "input" || settled.entry === undefined) {
+          throw new Error("Seed submission did not create an input entry");
+        }
+        return { garden, entry: settled.entry };
+      },
+    );
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "fork-bot-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    socket.send(
+      JSON.stringify({
+        type: "conversation.fork",
+        requestId: "fork-garden",
+        conversationId: garden,
+        entryId: entry,
+      }),
+    );
+    const result = await messages.nextMatching<{
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      conversationId?: number;
+    }>((message) => message.type === "command.result" && message.requestId === "fork-garden");
+    expect(result.ok).toBe(true);
+    socket.close(1000, "test complete");
+
+    const toolsOf = (harness: Harness, id: number): Promise<readonly string[]> =>
+      harness
+        .conversation(id as ConversationId, BACKGROUND_CONTEXT)
+        .then(async (conversation) =>
+          (await conversation!.agent(BACKGROUND_CONTEXT)).tools.map(({ name }) => name),
+        );
+    const { bot, fork } = await seedSession(sessionId, createHarnessOptions(), async (harness) => ({
+      bot: await toolsOf(harness, garden),
+      fork: await toolsOf(harness, result.conversationId!),
+    }));
+    // The bot had them; its fork copied them and must not keep them.
+    expect(bot).toContain("create_cobot");
+    for (const tool of [
+      "create_cobot",
+      "message_cobot",
+      "list_cobots",
+      "archive_cobot",
+      "vault_list",
+      "secret_get",
+      "secret_request",
+      "vault_request_secret",
+      "vault_request_login",
+    ]) {
+      expect(fork).not.toContain(tool);
+    }
   });
 
   it("always returns the owner's one session", async () => {
@@ -2140,6 +2248,8 @@ describe("chat application", () => {
               "message_bot",
               "list_bots",
               "stop_bot",
+              "create_cobot",
+              "message_cobot",
             ],
           },
         },
@@ -2305,7 +2415,7 @@ describe("chat application", () => {
       purpose: "Keep the list.",
       profile: "default",
     },
-    { type: "cobot.create", requestId: "bad\uD800id", bot: 1, name: "Shopping" },
+    { type: "chat.create", requestId: "bad\uD800id", name: "Shopping" },
     { type: "conversation.fork", requestId: "bad\uDC00id", conversationId: 1, entryId: 1 },
   ])("rejects a malformed $type request ID before writing a receipt", async (command) => {
     const sessionId = "invalid-request-id-" + command.type;

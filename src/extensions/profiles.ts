@@ -18,10 +18,14 @@ const VAULT = [
 export const PROFILE_TABLE: ProfileTable = {
   default: {
     label: "Everyday",
-    description: "Everyday tools: scheduling, history search, memory, web pages and vault access",
-    tools: [...EVERYDAY, ...VAULT],
-    // A purpose bot on default manages its own cobots (COD-233); its cobots and plain chats don't get these.
-    botTools: ["list_cobots", "archive_cobot"],
+    description:
+      "Everyday tools: scheduling, history search, memory and web pages, with vault access for bots",
+    tools: EVERYDAY,
+    // Only a conversation that acts for a bot (MiPi, a purpose bot, a cobot) uses a bot's vault grants (MIPI-136): a
+    // side chat is never offered these.
+    botScopedTools: VAULT,
+    // A purpose bot on default makes and manages its own cobots (COD-233, MIPI-136); its cobots and side chats don't.
+    botTools: ["create_cobot", "message_cobot", "list_cobots", "archive_cobot"],
   },
   empty: {
     label: "Just chat",
@@ -35,7 +39,8 @@ export const PROFILE_TABLE: ProfileTable = {
     tools: EVERYDAY,
   },
   main: {
-    description: "MiPi, the main bot: everyday tools and bot management",
+    description: "MiPi, the main bot: everyday tools, bot management and its own cobots",
+    // MiPi alone runs on main, so its vault tools stay in `tools`, where they always were: the prefix stays cached.
     tools: [
       ...EVERYDAY,
       ...VAULT,
@@ -44,6 +49,8 @@ export const PROFILE_TABLE: ProfileTable = {
       "message_bot",
       "list_bots",
       "stop_bot",
+      "create_cobot",
+      "message_cobot",
     ],
   },
 };

@@ -1,5 +1,5 @@
 /**
- * The quick switcher (MIPI-131): which bots and side chats `Ctrl/Cmd+K` offers for a typed name, and in what order.
+ * The quick switcher (MIPI-131): which bots, cobots and side chats `Ctrl/Cmd+K` offers for a typed name, and in what order.
  * Pure functions over the session's summaries, so the dialog only draws them.
  *
  * Results come in sections, each from a provider. Bots & chats is the first; message search (MIPI-132) plugs in as
@@ -14,7 +14,7 @@ export type SwitcherItem = {
   readonly summary: ConversationSummary;
   /** What the row is called (the view's own names, `conversationLabel`). */
   readonly label: string;
-  /** The bot a side chat belongs to, when that isn't MiPi. */
+  /** The bot a cobot belongs to, when that isn't MiPi. A side chat belongs to none (MIPI-136). */
   readonly bot: string | undefined;
   readonly archived: boolean;
 };
@@ -63,13 +63,13 @@ export function matchScore(query: string, text: string): number | undefined {
   return 1;
 }
 
-/** The conversations the switcher can open: bots and side chats, never a bot's own helpers (subagents). */
+/** The conversations the switcher can open: bots, cobots and side chats, never a bot's own helpers (subagents). */
 const switchable = (summary: ConversationSummary): boolean =>
   summary.owner === undefined && (summary.kind !== undefined || summary.archivedAt !== undefined);
 
 /**
- * Bots & chats: MiPi, the purpose bots and their side chats, matched by name; a side chat also by its bot's name, a
- * little lower. Archived ones only when asked for (decision 6). With nothing typed, the most recently active first.
+ * Bots & chats: MiPi, the purpose bots, their cobots and the side chats, matched by name; a cobot also by its bot's
+ * name, a little lower. Archived ones only when asked for (decision 6). With nothing typed, the most recently active first.
  */
 export function conversationProvider(
   conversations: readonly ConversationSummary[],

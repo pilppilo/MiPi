@@ -1,8 +1,8 @@
 import { type SubmitEvent, useState } from "react";
 import { MAX_BOT_NAME_CHARACTERS } from "../protocol.ts";
 
-/** A side chat's name: a new one, or an open one renamed. */
-export function CobotNameForm({
+/** A side chat's or cobot's name: a new side chat's, or an open one's renamed. */
+export function NameForm({
   label,
   name,
   disabled,

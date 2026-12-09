@@ -6,6 +6,10 @@
  * The first start of a build with bots makes MiPi and archives every chat from before bots, in one commit
  * (`ensureBots`). Every door's binding follows to MiPi on its first read, the relay's included, since Pi Durable can't
  * list a document family. The relay can be pointed at a purpose bot of its own later (COD-199).
+ *
+ * Three other kinds of conversation hang around the bots (MIPI-136): a cobot is a worker a bot made, with a purpose of
+ * its own, that acts for its bot; a side chat (`chat`) is the owner's own chat under no bot, acting for none; a helper
+ * (a subagent) belongs to the tool call that made it and has no kind at all.
  */
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
@@ -16,21 +20,8 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { archivedIn, backfillArchived } from "./archive.ts";
-import {
-  Bots,
-  type BotsState,
-  ConversationMeta,
-  type ConversationMetaState,
-  profileOf,
-  setProfile,
-} from "./conversations.ts";
-import {
-  DEFAULT_PROFILE,
-  MAIN_PROFILE,
-  PICKABLE_PROFILES,
-  type ProfileName,
-  type Profiles,
-} from "./profiles.ts";
+import { Bots, type BotsState, ConversationMeta, setProfile } from "./conversations.ts";
+import { MAIN_PROFILE, PICKABLE_PROFILES, type ProfileName, type Profiles } from "./profiles.ts";
 
 export const ACTIVE_BOT_LIMIT = 20;
 
@@ -43,12 +34,15 @@ export const BOT_NAME_MAX = 40;
 /** A name as the index compares it: trimmed, lowercased. */
 export const botNameKey = (name: string): string => name.trim().toLowerCase();
 
-/** A cobot's display name is independent of the top-level bot name index. */
-export function cobotNameRefusal(name: string): string | undefined {
-  return nameRefusal(name, "cobot");
+/** How many live cobots one bot may have (MIPI-136): a bot makes them without asking, so the number is capped. */
+export const COBOT_LIMIT = 10;
+
+/** Why `name` can't name a side chat (MIPI-136), or undefined when it can. Side chat names needn't be unique. */
+export function sideChatNameRefusal(name: string): string | undefined {
+  return nameRefusal(name, "side chat");
 }
 
-function nameRefusal(name: string, kind: "bot" | "cobot"): string | undefined {
+function nameRefusal(name: string, kind: "bot" | "cobot" | "side chat"): string | undefined {
   const trimmed = name.trim();
   if (trimmed.length === 0) return `A ${kind} needs a name.`;
   if ([...trimmed].length > BOT_NAME_MAX)
@@ -107,50 +101,117 @@ export async function createBot(
   return id;
 }
 
-/** A cobot of MiPi gets the default profile. A purpose bot shares its current profile with its cobot. */
-export function cobotProfile(parent: Pick<ConversationMetaState, "kind" | "profile">): ProfileName {
-  return parent.kind === "main" ? DEFAULT_PROFILE : profileOf(parent);
-}
-
-/** Opens an independent side chat on the bot's purpose and profile as they are now. */
-export async function createCobot(
+/**
+ * Opens a side chat (MIPI-136): the owner's own chat, under no bot. It acts for no bot, so it never uses a vault grant
+ * and is never offered vault or bot tools, whatever its profile (`Profiles.toolsFor`). In the caller's commit.
+ */
+export async function createSideChat(
   tx: Tx,
-  bot: ConversationId,
   name: string,
+  profile: ProfileName,
   profiles: Profiles,
 ): Promise<ConversationId> {
-  return (await prepareCobot(tx, bot, name, profiles))();
+  const refused = sideChatNameRefusal(name);
+  if (refused !== undefined) throw new Error(refused);
+  return createBotConversation(tx, { kind: "chat", name, profile, createdBy: "owner" }, profiles);
 }
 
-/** Read the parent before a caller admits an input or makes another table write in the same commit. */
-export async function prepareCobot(
+/** What a bot asks for when it makes a cobot (MIPI-136). */
+export type CobotRequest = {
+  readonly name: string;
+  readonly purpose: string;
+  readonly profile: ProfileName;
+};
+
+/** Whether a bot can make a cobot now (`cobotRefusal`). */
+export type CobotCheck =
+  | { readonly kind: "ok"; readonly parentName: string }
+  | { readonly kind: "refused"; readonly reason: string };
+
+/**
+ * Why `parent` can't make a cobot named `name` now, or undefined when it can (MIPI-136): only a live MiPi or purpose
+ * bot makes cobots (a cobot never does), a cobot's name is unique among its bot's live cobots, ignoring case, and a bot
+ * has at most `COBOT_LIMIT` live ones. Read in a commit.
+ */
+export async function cobotRefusal(
   tx: Tx,
-  bot: ConversationId,
+  parent: ConversationId,
   name: string,
-  profiles: Profiles,
-): Promise<() => Promise<ConversationId>> {
-  const refused = cobotNameRefusal(name);
-  if (refused !== undefined) throw new Error(refused);
-  const record = await tx.conversation(bot);
-  if (record === undefined || record.owner !== undefined) {
-    throw new Error("A cobot needs a live parent bot.");
-  }
-  const parent = await tx.doc(ConversationMeta, bot);
+): Promise<CobotCheck> {
+  const meta = await tx.doc(ConversationMeta, parent);
+  if (meta.kind === "cobot")
+    return { kind: "refused", reason: "A cobot can't make cobots of its own." };
   if (
-    (parent.kind !== "main" && parent.kind !== "bot") ||
-    parent.archivedAt !== undefined ||
-    archivedIn(await tx.doc(Bots), bot)
+    (meta.kind !== "main" && meta.kind !== "bot") ||
+    meta.name === undefined ||
+    meta.archivedAt !== undefined ||
+    archivedIn(await tx.doc(Bots), parent)
   ) {
-    throw new Error("A cobot needs a live parent bot.");
+    return { kind: "refused", reason: "Only MiPi or a live purpose bot can make cobots." };
   }
-  const purpose = parent.purpose;
-  const profile = cobotProfile(parent);
-  return () =>
-    createBotConversation(
-      tx,
-      { kind: "cobot", bot, name, purpose, profile, createdBy: "owner" },
-      profiles,
+  const refused = await cobotNameRefusal(tx, parent, name);
+  if (refused !== undefined) return { kind: "refused", reason: refused };
+  const live = await liveCobots(tx, parent);
+  if (live.length >= COBOT_LIMIT) {
+    return {
+      kind: "refused",
+      reason: `${meta.name} already has ${COBOT_LIMIT} live cobots. Archive one before making another.`,
+    };
+  }
+  return { kind: "ok", parentName: meta.name };
+}
+
+/**
+ * Why `name` can't name a cobot of `parent` (or a renamed one, other than `self`), or undefined when it can: unique
+ * among the bot's live cobots, ignoring case, so a bot's cobot tools never meet two of one name (MIPI-136).
+ */
+export async function cobotNameRefusal(
+  tx: Tx,
+  parent: ConversationId,
+  name: string,
+  self?: ConversationId,
+): Promise<string | undefined> {
+  const refused = nameRefusal(name, "cobot");
+  if (refused !== undefined) return refused;
+  const key = botNameKey(name);
+  const taken = (await liveCobots(tx, parent)).some(
+    (cobot) => cobot.id !== self && botNameKey(cobot.name) === key,
+  );
+  return taken ? `There is already a live cobot named ${name.trim()}.` : undefined;
+}
+
+/**
+ * Makes a cobot of `parent` (MIPI-136), in the caller's commit: a conversation of its own with its own name, purpose
+ * (its fixed instructions) and pickable profile, under its bot. It acts for its bot, so it uses the bot's vault grants
+ * (`resolveBotId`) and is archived with it. Refused as `cobotRefusal` says. It reads the bot's cobots first, so call it
+ * before the commit's first table write: one cobot per commit.
+ */
+export async function createCobot(
+  tx: Tx,
+  parent: ConversationId,
+  request: CobotRequest,
+  profiles: Profiles,
+): Promise<ConversationId> {
+  if (!PICKABLE_PROFILES.includes(request.profile)) {
+    throw new Error(
+      `${request.profile} can't be a cobot's profile: pick one of ${PICKABLE_PROFILES.join(", ")}.`,
     );
+  }
+  if (request.purpose.trim().length === 0) throw new Error("A cobot needs a purpose.");
+  const checked = await cobotRefusal(tx, parent, request.name);
+  if (checked.kind === "refused") throw new Error(checked.reason);
+  return createBotConversation(
+    tx,
+    {
+      kind: "cobot",
+      bot: parent,
+      name: request.name,
+      purpose: request.purpose,
+      profile: request.profile,
+      createdBy: `bot:${checked.parentName}`,
+    },
+    profiles,
+  );
 }
 
 async function createBotConversation(
@@ -161,7 +222,7 @@ async function createBotConversation(
     readonly profile: ProfileName;
     readonly createdBy: string;
   } & (
-    | { readonly kind: "main" | "bot" }
+    | { readonly kind: "main" | "bot" | "chat" }
     | { readonly kind: "cobot"; readonly bot: ConversationId }
   ),
   profiles: Profiles,
@@ -199,6 +260,8 @@ export async function ensureBots(
     if (bots.mainId !== undefined) {
       // Made by a build before archive (COD-198): its archived chats join the index once.
       await backfillArchived(tx, bots);
+      // Made by a build before side chats (MIPI-136): its cobots become side chats once.
+      await splitSideChats(tx, bots, now);
       return false;
     }
     // Reads first: the older chats, before this commit creates anything.
@@ -222,18 +285,62 @@ export async function ensureBots(
     );
     bots.mainId = mainId;
     bots.madeAt = now;
+    // Nothing before bots was a cobot: there is nothing to split.
+    bots.chatsSplitAt = now;
     return true;
   }, BACKGROUND_CONTEXT);
 }
 
-/** Renames a bot or cobot in the caller’s commit. Only top-level bot names are indexed. */
+/**
+ * Splits the side chats from the cobots, once (MIPI-136), in the caller's commit. Before it, the only way to make a
+ * cobot was the owner's "New side chat" (web), `/new` (Telegram) or restoring a chat from before bots, so every stored
+ * `cobot` is the owner's side chat: it becomes a `chat` under no bot. From this commit its bot's vault grants and
+ * archive no longer reach it, and its tools drop the vault's on this start (`syncProfileTools`). Ids stay, so its
+ * bindings, reminders and transcript stay with it. One archived with its bot stays archived, restored on its own.
+ * Returns the conversations it changed.
+ */
+export async function splitSideChats(
+  tx: Tx,
+  bots: BotsState,
+  now: number,
+): Promise<ConversationId[]> {
+  if (bots.chatsSplitAt !== undefined) return [];
+  const split: ConversationId[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanConversations({}, 100, cursor);
+    for (const record of page.items) {
+      if (record.owner !== undefined) continue;
+      const meta = await tx.doc(ConversationMeta, record.id);
+      if (meta.kind !== "cobot") continue;
+      meta.kind = "chat";
+      delete meta.bot;
+      split.push(record.id);
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  bots.chatsSplitAt = now;
+  return split;
+}
+
+/**
+ * Renames a bot, cobot or side chat in the caller’s commit. Only top-level bot names are indexed; a cobot's is unique
+ * among its bot's live cobots (MIPI-136).
+ */
 export async function renameBot(tx: Tx, id: ConversationId, name: string): Promise<void> {
   const meta = await tx.doc(ConversationMeta, id);
   if (meta.kind === undefined || meta.archivedAt !== undefined) {
-    throw new Error("Only a bot can be renamed.");
+    throw new Error("Only a bot, a cobot or a side chat can be renamed.");
+  }
+  if (meta.kind === "chat") {
+    const refused = sideChatNameRefusal(name);
+    if (refused !== undefined) throw new Error(refused);
+    meta.name = name.trim();
+    return;
   }
   if (meta.kind === "cobot") {
-    const refused = cobotNameRefusal(name);
+    if (meta.bot === undefined) throw new Error("This cobot has no bot.");
+    const refused = await cobotNameRefusal(tx, meta.bot as ConversationId, name, id);
     if (refused !== undefined) throw new Error(refused);
     meta.name = name.trim();
     return;
@@ -298,7 +405,8 @@ export type LiveCobot = {
 
 /**
  * The live cobots (COD-233), oldest first, each bot's or only `bot`'s: by scanning, since cobots aren't indexed. Only the
- * bot tools ask, on a turn of their own, so a scan per call is fine. A cobot of an archived bot is archived with it.
+ * bot tools and cobot creation ask, on a turn of their own, so a scan per call is fine. A cobot of an archived bot is
+ * archived with it. Side chats are never cobots (MIPI-136).
  */
 export async function liveCobots(tx: Tx, bot?: ConversationId): Promise<LiveCobot[]> {
   const bots = await tx.doc(Bots);
@@ -319,7 +427,10 @@ export async function liveCobots(tx: Tx, bot?: ConversationId): Promise<LiveCobo
   return found.sort((left, right) => left.id - right.id);
 }
 
-/** What looking up a cobot by name found: cobot names aren't unique, so two live ones of a bot can share one. */
+/**
+ * What looking up a cobot by name found. A bot's live cobot names are unique since MIPI-136, but a restore can bring
+ * back one that shares a name, so the lookup still says so rather than pick one.
+ */
 export type CobotLookup =
   | { readonly kind: "found"; readonly cobot: LiveCobot }
   | { readonly kind: "missing" }

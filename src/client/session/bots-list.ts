@@ -10,26 +10,34 @@ import type {
 } from "../../protocol.ts";
 import type { Platform, PlatformStorage } from "./platform.ts";
 
-/** MiPi first, then purpose bots. Cobots and subagents hang from their parent conversations. */
+/**
+ * What the sidebar lists (MIPI-136): MiPi first, then purpose bots, each with the live cobots it made (`cobots`, by bot,
+ * oldest first), then the owner's side chats on their own, oldest first. Helpers (a tool's subagents) aren't listed:
+ * the Workbench shows their work, and they still roll up to their bot (`conversationBranch`).
+ */
 export function listedBots(conversations: readonly ConversationSummary[]): {
   readonly main: ConversationSummary | undefined;
   readonly bots: readonly ConversationSummary[];
-  readonly children: ReadonlyMap<number, readonly ConversationSummary[]>;
+  readonly cobots: ReadonlyMap<number, readonly ConversationSummary[]>;
+  readonly sideChats: readonly ConversationSummary[];
 } {
-  const live = conversations.filter(({ archivedAt }) => archivedAt === undefined);
-  const roots = live.filter(({ owner }) => owner === undefined);
-  const children = new Map<number, ConversationSummary[]>();
-  for (const summary of live) {
-    const parent = sidebarParent(summary);
-    if (parent === undefined) continue;
-    const siblings = children.get(parent);
-    if (siblings === undefined) children.set(parent, [summary]);
+  const byId = (left: ConversationSummary, right: ConversationSummary): number =>
+    left.id - right.id;
+  const roots = conversations.filter(
+    ({ archivedAt, owner }) => archivedAt === undefined && owner === undefined,
+  );
+  const cobots = new Map<number, ConversationSummary[]>();
+  for (const summary of roots.filter(({ kind }) => kind === "cobot").sort(byId)) {
+    if (summary.bot === undefined) continue;
+    const siblings = cobots.get(summary.bot);
+    if (siblings === undefined) cobots.set(summary.bot, [summary]);
     else siblings.push(summary);
   }
   return {
     main: roots.find(({ kind }) => kind === "main"),
-    bots: roots.filter(({ kind }) => kind === "bot").sort((left, right) => left.id - right.id),
-    children,
+    bots: roots.filter(({ kind }) => kind === "bot").sort(byId),
+    cobots,
+    sideChats: roots.filter(({ kind }) => kind === "chat").sort(byId),
   };
 }
 
@@ -104,7 +112,7 @@ export function showWaiting(
   platform.setTitle?.(count === 0 ? "MiPi" : `MiPi (${count})`);
 }
 
-/** Approvals for this bot, including its side chats and helpers. */
+/** Approvals for this bot, including its cobots' and helpers'. */
 export function approvalsForBot(
   conversations: readonly ConversationSummary[],
   approvals: readonly ApprovalSummary[],
@@ -286,15 +294,18 @@ export function saveLastRead(
 /** One row of Settings → Archived (COD-201). */
 export type ArchivedEntry = {
   readonly summary: ConversationSummary;
-  /** What it is: a purpose bot, one of its cobots, or a chat from before bots. */
-  readonly kind: "bot" | "cobot" | "earlier";
-  /** What the row shows under its name: a bot's purpose, or a chat's first line (its title). */
+  /** What it is: a purpose bot, one of its cobots, a side chat, or a chat from before bots. */
+  readonly kind: "bot" | "cobot" | "chat" | "earlier";
+  /** What the row shows under its name: a bot's or cobot's purpose, or a chat's first line (its title). */
   readonly detail: string | undefined;
   /** Why Restore is off, when it is: a cobot comes back only with its bot. */
   readonly restoreHint: string | undefined;
 };
 
-/** The archived bots, each with its archived cobots, newest first, then the chats from before bots, newest first. */
+/**
+ * The archived bots, each with its archived cobots, newest first, then cobots archived alone, then side chats (MIPI-136),
+ * then the chats from before bots, each newest first.
+ */
 export function archivedEntries(
   conversations: readonly ConversationSummary[],
 ): readonly ArchivedEntry[] {
@@ -308,7 +319,8 @@ export function archivedEntries(
   const cobotEntry = (summary: ConversationSummary): ArchivedEntry => ({
     summary,
     kind: "cobot",
-    detail: summary.title,
+    // What its bot made it for (MIPI-136); a cobot has no title.
+    detail: summary.purpose ?? summary.title,
     restoreHint: restoreHintFor(summary, conversations),
   });
   const entries: ArchivedEntry[] = [];
@@ -326,6 +338,9 @@ export function archivedEntries(
     .filter(({ kind, id }) => kind === "cobot" && !listed.has(id))
     .sort(newest)) {
     entries.push(cobotEntry(cobot));
+  }
+  for (const chat of archived.filter(({ kind }) => kind === "chat").sort(newest)) {
+    entries.push({ summary: chat, kind: "chat", detail: chat.title, restoreHint: undefined });
   }
   for (const chat of archived.filter(({ kind }) => kind === undefined).sort(newest)) {
     entries.push({ summary: chat, kind: "earlier", detail: chat.title, restoreHint: undefined });
@@ -349,8 +364,9 @@ export function restoreHintFor(
 }
 
 /**
- * What the web asks before archiving a live bot or cobot (COD-233), or undefined for one it can't archive: MiPi, an
- * archived one, a chat from before bots, a subagent. A bot's live cobots go with it; a cobot goes alone.
+ * What the web asks before archiving a live bot, cobot (COD-233) or side chat (MIPI-136), or undefined for one it can't
+ * archive: MiPi, an archived one, a chat from before bots, a subagent. A bot's live cobots go with it; a cobot or a side
+ * chat goes alone.
  */
 export function archivePrompt(
   summary: ConversationSummary | undefined,
@@ -372,6 +388,8 @@ export function archivePrompt(
     }
     case "cobot":
       return `Archive ${summary.name === undefined ? "this cobot" : `the cobot ${summary.name}`}? Its bot keeps working; restore it from Settings → Archived.`;
+    case "chat":
+      return `Archive ${summary.name === undefined ? "this side chat" : `the side chat ${summary.name}`}? Restore it from Settings → Archived.`;
     case "main":
     case undefined:
       return undefined;

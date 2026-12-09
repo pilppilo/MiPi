@@ -47,7 +47,7 @@ import { parseVaultKey, toBase64, vaultKeyFingerprint } from "../src/lib/vault-k
 import type { DiagInput } from "../src/agent/diag.ts";
 import { vaultDeployCheck } from "../scripts/vault-check.ts";
 import { composeMipi } from "../src/agent/composition.ts";
-import { createBot, createCobot } from "../src/agent/bots.ts";
+import { createBot, createCobot, createSideChat } from "../src/agent/bots.ts";
 import { PROFILES } from "./mipi.ts";
 import { obj } from "../src/agent/pi/schema.ts";
 import type { ToolRegistration } from "../src/agent/pi/durable.ts";
@@ -1699,22 +1699,38 @@ describe("who is calling", () => {
         }),
         ctx,
       );
-      const cobot = await harness.commit((tx) => createCobot(tx, bot, "side", PROFILES), ctx);
+      const cobot = await harness.commit(
+        (tx) =>
+          createCobot(tx, bot, { name: "worker", purpose: "Work.", profile: "default" }, PROFILES),
+        ctx,
+      );
+      const chat = await harness.commit(
+        (tx) => createSideChat(tx, "Notes", "default", PROFILES),
+        ctx,
+      );
       const plain = await harness.commit(
         async (tx) => (await tx.createConversation({ ownership: { kind: "ownerless" } })).id,
         ctx,
       );
-      const ids = { main, bot, cobot, plain };
+      const ids = { main, bot, cobot, chat, plain };
       const resolved = await harness.commit(
         async (tx) => ({
           main: await resolveBotId(tx, ids.main),
           bot: await resolveBotId(tx, ids.bot),
           cobot: await resolveBotId(tx, ids.cobot),
+          chat: await resolveBotId(tx, ids.chat),
           plain: await resolveBotId(tx, ids.plain),
         }),
         ctx,
       );
-      expect(resolved).toEqual({ main: ids.main, bot: ids.bot, cobot: ids.bot, plain: undefined });
+      // A side chat acts for no bot (MIPI-136), so it matches no grant.
+      expect(resolved).toEqual({
+        main: ids.main,
+        bot: ids.bot,
+        cobot: ids.bot,
+        chat: undefined,
+        plain: undefined,
+      });
     } finally {
       await harness.close(ctx);
     }

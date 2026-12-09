@@ -571,7 +571,7 @@ export class SessionClient {
         parsed.ok &&
         parsed.conversationId !== undefined &&
         (acknowledged.type === "bot.create" ||
-          acknowledged.type === "cobot.create" ||
+          acknowledged.type === "chat.create" ||
           acknowledged.type === "conversation.fork")
       ) {
         this.#selectedConversation = parsed.conversationId;
@@ -753,11 +753,12 @@ export class SessionClient {
       }
     });
 
-  readonly createCobot = (bot: number, name: string): Promise<boolean> =>
+  /** Opens a side chat of the owner's own, under no bot (MIPI-136). */
+  readonly createSideChat = (name: string): Promise<boolean> =>
     new Promise<boolean>((resolve) => {
       if (
         !this.#sendRetriable(
-          { type: "cobot.create", requestId: this.#platform.randomId(), bot, name },
+          { type: "chat.create", requestId: this.#platform.randomId(), name },
           resolve,
         )
       ) {

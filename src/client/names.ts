@@ -53,8 +53,13 @@ const TOOLS: Readonly<Record<string, Named>> = {
   message_bot: { label: "Message bots", summary: "Hand work to another bot" },
   list_bots: { label: "See bots", summary: "Check which bots exist and what they do" },
   stop_bot: { label: "Stop bots", summary: "Stop a bot's running work" },
-  list_cobots: { label: "See side chats", summary: "List its own side chats" },
-  archive_cobot: { label: "Archive side chats", summary: "Put one of its side chats away" },
+  create_cobot: {
+    label: "Make cobots",
+    summary: "Start a worker of its own, with its own purpose and its vault access",
+  },
+  message_cobot: { label: "Message cobots", summary: "Hand work to one of its cobots" },
+  list_cobots: { label: "See cobots", summary: "List the cobots it made" },
+  archive_cobot: { label: "Archive cobots", summary: "Put one of its cobots away" },
 };
 
 const PROFILES: Readonly<Record<string, string>> = {

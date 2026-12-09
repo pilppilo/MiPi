@@ -1,6 +1,6 @@
 /**
  * The quick switcher (MIPI-131): `Ctrl/Cmd+K`, or Search in the sidebar, opens it over everything. Type a name, then
- * Enter or a click opens that bot or side chat. What it finds and in what order is `session/switcher.ts`; this only
+ * Enter or a click opens that bot, cobot or side chat. What it finds and in what order is `session/switcher.ts`; this only
  * draws the sections its providers give and moves through them.
  */
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
@@ -206,7 +206,7 @@ export function QuickSwitcher({
   );
 }
 
-/** One row: the bot's mark (bots only, as in the sidebar), its name, a side chat's bot, Archived, and its dots. */
+/** One row: the bot's mark (bots only, as in the sidebar), its name, a cobot's bot, Archived, and its dots. */
 function SwitcherRow({
   item,
   activity,

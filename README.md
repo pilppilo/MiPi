@@ -11,6 +11,7 @@ MiPi runs in your own Cloudflare account, so your conversations stay with you an
 - **Pick up where you left off.** The web app always opens your conversation, on any device, so you can start on your phone and carry on at your desk.
 - **Remind you and do things later.** Ask for a reminder or a repeating task in plain words, such as "remind me to call the dentist tomorrow at 9" or "every Monday, ask me for my weekly goals". Times use your own time zone.
 - **Remember what you tell it to.** Ask it to keep a preference or a fact about you, and it carries that into every later conversation. If it read a web page in that turn, it asks you to approve first, on the web, so a page can't put words in your memory.
+- **Let a bot bring in help.** MiPi or one of your purpose bots can start cobots, workers of its own with their own purpose, and hand them work. They show under their bot, and you can archive them at any time. Your own side chats stay separate and never use the Vault.
 - **Look back.** Ask what you decided about something last month, and it searches your past conversations for the answer.
 - **Use bot secrets on approved sites.** Grant a bot access to an API key or token in Settings → Vault so it can make requests within the rules you set. Requests that change data always ask you first. [Using bot secrets](docs/vault.md).
 
@@ -35,7 +36,7 @@ All three lead to the same assistant, with the same memory and reminders.
 | `/help`       | Show the available commands                          |
 | `/bot`        | List your bots                                       |
 | `/bot <name>` | Talk to that bot in this chat, until you switch back |
-| `/new [name]` | Start a side chat (cobot) under the current bot      |
+| `/new [name]` | Start a side chat of your own, under no bot          |
 | `/model`      | Show or change the model this chat's bot uses        |
 | `/profile`    | Show or change which tools this chat's bot may use   |
 | `/usage`      | Point to Settings → Usage in the web app             |

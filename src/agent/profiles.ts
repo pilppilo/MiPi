@@ -18,11 +18,17 @@ export interface ProfileEntry {
   /** One line for pickers. */
   readonly description: string;
   readonly label?: string;
-  /** Tool names, in the order they are offered. */
+  /** Tool names offered to every conversation on this profile, in the order they are offered. */
   readonly tools: readonly string[];
   /**
-   * More tool names, offered after `tools` only to a purpose bot (kind `bot`) on this profile (COD-233): tools about the
-   * bot itself, such as its cobots, that its cobots and plain chats on the same profile would only see refused.
+   * More tool names, offered after `tools` only to a conversation that acts for a bot (`actsForBot`: MiPi, a purpose
+   * bot or a cobot, MIPI-136): tools that use the bot's own grants, such as the vault's. A side chat, a chat from before
+   * bots and a fork act for no bot, so they are never offered these.
+   */
+  readonly botScopedTools?: readonly string[];
+  /**
+   * More tool names, offered last and only to a purpose bot (kind `bot`) on this profile (COD-233): tools about the bot
+   * itself, such as its cobots, that its cobots and side chats on the same profile would only see refused.
    */
   readonly botTools?: readonly string[];
 }
@@ -45,6 +51,29 @@ export const RELAY_PROFILE: ProfileName = "pidu";
 export const PICKABLE_PROFILES: readonly ProfileName[] = PROFILE_NAMES.filter(
   (name) => name !== MAIN_PROFILE && name !== RELAY_PROFILE,
 );
+
+/**
+ * Whether a conversation of this kind acts for a bot (MIPI-136): MiPi and a purpose bot for themselves, a cobot for its
+ * bot. Only these are offered bot-scoped tools (`ProfileEntry.botScopedTools`) and match vault grants (`resolveBotId`).
+ */
+export function actsForBot(kind: BotKind | undefined): boolean {
+  switch (kind) {
+    case "main":
+    case "bot":
+    case "cobot":
+      return true;
+    case "chat":
+    case undefined:
+      return false;
+    default: {
+      const _: never = kind;
+      return false;
+    }
+  }
+}
+
+/** Every kind a conversation can be, the kindless (a chat from before bots, a fork, a subagent's) included. */
+const KINDS: readonly (BotKind | undefined)[] = [undefined, "chat", "cobot", "bot", "main"];
 
 export function isProfileName(value: unknown): value is ProfileName {
   return typeof value === "string" && (PROFILE_NAMES as readonly string[]).includes(value);
@@ -70,7 +99,7 @@ export class Profiles {
     this.#tools = tools;
     for (const name of PROFILE_NAMES) {
       if (name === MAIN_PROFILE) continue;
-      for (const tool of [...this.toolsFor(name), ...this.toolsFor(name, "bot")]) {
+      for (const tool of KINDS.flatMap((kind) => this.toolsFor(name, kind))) {
         if (tool.writesOutside === true && tool.approval === undefined) {
           throw new Error(
             `Profile "${name}" offers "${tool.name}", which writes outside MiPi without asking the owner first`,
@@ -89,12 +118,17 @@ export class Profiles {
   }
 
   /**
-   * The tools a conversation on `profile` is offered, a purpose bot's (`kind`) with its bot tools: the only place
-   * profiles become tool registrations.
+   * The tools a conversation of `kind` on `profile` is offered: the profile's own, then its bot-scoped ones for a
+   * conversation that acts for a bot, then its bot tools for a purpose bot. The only place profiles become tool
+   * registrations.
    */
   toolsFor(profile: ProfileName, kind?: BotKind): ToolRegistration[] {
     const entry = this.#table[profile];
-    const names = kind === "bot" ? [...entry.tools, ...(entry.botTools ?? [])] : entry.tools;
+    const names = [
+      ...entry.tools,
+      ...(actsForBot(kind) ? (entry.botScopedTools ?? []) : []),
+      ...(kind === "bot" ? (entry.botTools ?? []) : []),
+    ];
     return names.flatMap((name) => {
       const tool = this.#tools.get(name);
       return tool === undefined ? [] : [tool];
@@ -105,11 +139,7 @@ export class Profiles {
   digest(): string {
     const names = (tools: readonly ToolRegistration[]) => tools.map((tool) => tool.name);
     return JSON.stringify(
-      PROFILE_NAMES.map((name) => [
-        name,
-        names(this.toolsFor(name)),
-        names(this.toolsFor(name, "bot")),
-      ]),
+      PROFILE_NAMES.map((name) => [name, ...KINDS.map((kind) => names(this.toolsFor(name, kind)))]),
     );
   }
 }

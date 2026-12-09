@@ -259,12 +259,12 @@ export interface ConversationSummary {
   readonly title?: string;
   /** The tool profile the conversation runs with. */
   readonly profile?: string;
-  // Bots (COD-197): unset on a chat from before bots and on subagents.
-  /** `main` (MiPi), `bot` (a purpose bot) or `cobot`. */
+  // Bots (COD-197): unset on a chat from before bots, a fork and a helper (a subagent).
+  /** `main` (MiPi), `bot` (a purpose bot), `cobot` (made by a bot) or `chat` (the owner's side chat, MIPI-136). */
   readonly kind?: BotKind;
   readonly name?: string;
   readonly purpose?: string;
-  /** A cobot's bot. */
+  /** A cobot's bot. A side chat has none. */
   readonly bot?: number;
   /** When it was archived; an archived conversation isn't a live bot. */
   readonly archivedAt?: number;
@@ -272,7 +272,7 @@ export interface ConversationSummary {
   readonly latestEntryId?: number;
 }
 
-export type BotKind = "main" | "bot" | "cobot";
+export type BotKind = "main" | "bot" | "cobot" | "chat";
 
 /** The conversation the web door opens first: MiPi (COD-197), or before bots the root conversation, or the first. */
 export const mainConversationId = (
@@ -283,7 +283,7 @@ export const mainConversationId = (
     conversations.find(({ id }) => id === ROOT_CONVERSATION_ID) ??
     conversations[0]
   )?.id;
-const BOT_KINDS = new Set<string>(["main", "bot", "cobot"]);
+const BOT_KINDS = new Set<string>(["main", "bot", "cobot", "chat"]);
 
 /** A model or tool profile a conversation can switch to. */
 export interface Choice {
@@ -825,7 +825,8 @@ export const capabilityList = (ids: Iterable<string>): readonly string[] =>
 /**
  * The web door's look for a bot's mark: how the web draws it, not part of the bot. The web door keeps it (its own
  * document, `src/doors/web/`), so every device shows the same look; a bot with none keeps the default (its hue from its
- * id, its first letter, a squircle). Only a main bot or a purpose bot has one; a cobot never shows a mark of its own.
+ * id, its first letter, a squircle). Only a main bot or a purpose bot has one; a cobot or side chat never shows a mark
+ * of its own.
  */
 export const BOT_MARKS_CAPABILITY = "bot.marks";
 
@@ -1005,14 +1006,16 @@ export type ClientCommand =
       readonly profile: string;
     }
   | {
-      /** Makes a side chat under a live bot (COD-200). */
-      readonly type: "cobot.create";
+      /**
+       * Opens a side chat (MIPI-136): the owner's own chat, under no bot. Only bots make cobots, with their tools; the
+       * web's `cobot.create` before it is refused with a reload hint.
+       */
+      readonly type: "chat.create";
       readonly requestId: string;
-      readonly bot: number;
       readonly name: string;
     }
   | {
-      /** Renames a bot or cobot. Its purpose, and so its prompt, stays. */
+      /** Renames a bot, cobot or side chat. A bot's purpose, and so its prompt, stays. */
       readonly type: "bot.rename";
       readonly requestId: string;
       readonly conversationId: number;
@@ -1027,15 +1030,15 @@ export type ClientCommand =
     }
   | {
       /**
-       * Archives a bot and its cobots (COD-198), or one cobot alone (COD-233): it stops working and keeps all its data.
-       * Never MiPi.
+       * Archives a bot and its cobots (COD-198), or one cobot (COD-233) or side chat (MIPI-136) alone: it stops working
+       * and keeps all its data. Never MiPi.
        */
       readonly type: "bot.archive";
       readonly requestId: string;
       readonly conversationId: number;
     }
   | {
-      /** Restores an archived bot, its cobots, bindings and held reminders (COD-198). */
+      /** Restores an archived bot, its cobots, bindings and held reminders (COD-198), or a cobot or side chat alone. */
       readonly type: "bot.restore";
       readonly requestId: string;
       readonly conversationId: number;
@@ -2006,7 +2009,7 @@ const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
   "conversation.entries",
   "bot.create",
-  "cobot.create",
+  "chat.create",
   "bot.bind",
   "bot.rename",
   "bot.archive",
@@ -2445,6 +2448,12 @@ export function parseClientCommand(message: string): ClientCommand {
   }
 
   const requestId = requireRequestId(value.requestId);
+  // A page from before side chats (MIPI-136) asks for a cobot under a bot: say why, so the owner reloads.
+  if (value.type === "cobot.create") {
+    throw new InvalidClientCommand(
+      "This page is out of date: side chats no longer belong to a bot. Reload the page to start one.",
+    );
+  }
   if (!isCommandType(value.type)) {
     throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
@@ -2466,11 +2475,10 @@ export function parseClientCommand(message: string): ClientCommand {
         profile,
       };
     }
-    case "cobot.create":
+    case "chat.create":
       return {
         type: value.type,
         requestId,
-        bot: requireId(value.bot, "bot"),
         name: botText(value.name, "name", MAX_BOT_NAME_CHARACTERS),
       };
     case "bot.rename":

@@ -77,7 +77,7 @@ function wakeText(task: TaskGraphNode): string {
 
 /**
  * Whether Stop is offered on a task: only in one of the owner's own conversations that this screen lists, a bot or a
- * side chat, never a helper's (a subagent's) and never an archived one. A conversation the list doesn't have is
+ * cobot, never a helper's (a subagent's) and never an archived one. A conversation the list doesn't have is
  * someone else's until shown otherwise (MIPI-130 review).
  */
 export function canStop(
@@ -158,7 +158,7 @@ export function Workbench({
   if ([...stopping].some((id) => !runningIn.has(id))) {
     setStopping(new Set([...stopping].filter((id) => runningIn.has(id))));
   }
-  /** Stop is for the owner's own runs: the bot's and its side chats', never a helper's (MIPI-130). */
+  /** Stop is for the owner's own runs: the bot's and its cobots', never a helper's (MIPI-130). */
   const stoppable = (task: TaskGraphNode): boolean =>
     onStop !== undefined && canStop(conversations, task);
   const stop = (conversationId: number): void => {
@@ -177,8 +177,8 @@ export function Workbench({
   const whereText = (conversationId: number) => {
     if (conversationId === bot.id) return undefined;
     const where = conversations.find(({ id }) => id === conversationId);
-    // A subagent is made by a tool call; a cobot is a side chat with this bot.
-    return where?.owner !== undefined ? "for a helper" : "for a side chat";
+    // A helper (subagent) is made by a tool call; a cobot is a worker this bot made (MIPI-136).
+    return where?.owner !== undefined ? "for a helper" : "for a cobot";
   };
   const taskWhere = (task: TaskGraphNode) => {
     const note = whereText(task.conversationId);
