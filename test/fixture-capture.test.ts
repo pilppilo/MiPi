@@ -359,8 +359,8 @@ async function seedVault(): Promise<void> {
   await evictDurableObject(stub);
 }
 
-async function seedCobot(): Promise<void> {
-  // Use the real command so the capture also contains the durable cobot creation receipt.
+async function seedSideChat(): Promise<void> {
+  // Use the real command so the capture also contains the durable side chat creation receipt (MIPI-136).
   const response = await env.AGENT.getByName(OWNER).fetch(
     new Request(`https://mipi.example/api/sessions/${OWNER}`, {
       headers: { Upgrade: "websocket" },
@@ -381,14 +381,13 @@ async function seedCobot(): Promise<void> {
         }
         socket.send(
           JSON.stringify({
-            type: "cobot.create",
-            requestId: "fixture-cobot",
-            bot,
+            type: "chat.create",
+            requestId: "fixture-side-chat",
             name: "Fixture notes",
           }),
         );
       }
-      if (event.type === "command.result" && event.command === "cobot.create") resolve(event.ok);
+      if (event.type === "command.result" && event.command === "chat.create") resolve(event.ok);
     });
     socket.addEventListener("close", () => reject(new Error("The fixture session closed")), {
       once: true,
@@ -404,7 +403,7 @@ async function seedCobot(): Promise<void> {
 
 describe.skipIf(!capturing)("fixture capture", () => {
   it(`writes ${MIPI_VERSION}.json`, async () => {
-    await seedCobot();
+    await seedSideChat();
     await evictDurableObject(env.AGENT.getByName(OWNER));
     await seed();
     await seedVault();

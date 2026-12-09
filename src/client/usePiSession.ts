@@ -95,11 +95,15 @@ export interface PiSession {
     readonly purpose: string;
     readonly profile: string;
   }): Promise<boolean>;
-  createCobot(bot: number, name: string): Promise<boolean>;
+  /** Opens a side chat of the owner's own, under no bot (MIPI-136). */
+  createSideChat(name: string): Promise<boolean>;
   renameBot(conversationId: number, name: string): void;
-  /** Archives a purpose bot with its cobots, or one cobot alone (COD-233). Never MiPi. */
+  /** Archives a purpose bot with its cobots, or one cobot (COD-233) or side chat (MIPI-136) alone. Never MiPi. */
   archiveBot(conversationId: number): void;
-  /** Restores an archived bot (with its cobots), a cobot under a live bot, or a chat from before bots (COD-201). */
+  /**
+   * Restores an archived bot (with its cobots), a cobot under a live bot, a side chat, or a chat from before bots
+   * (COD-201), which comes back as a side chat (MIPI-136).
+   */
   restoreBot(conversationId: number): void;
   /** Sets a bot's look (`bot.marks`), or with null puts the default back. */
   setBotMark(conversationId: number, look: BotLook | null): void;
@@ -182,7 +186,7 @@ export function usePiSession(
     deleteModel: client.deleteModel,
     openConversation: client.openConversation,
     createBot: client.createBot,
-    createCobot: client.createCobot,
+    createSideChat: client.createSideChat,
     renameBot: client.renameBot,
     archiveBot: client.archiveBot,
     restoreBot: client.restoreBot,

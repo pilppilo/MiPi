@@ -41,6 +41,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
       { id: 7, kind: "cobot", bot: 6, name: "Dinner" },
       { id: 8, owner: { conversationId: 7 } },
       { id: 10, owner: { conversationId: 1 } },
+      { id: 11, kind: "chat", name: "Notes" },
     ],
     approvals: open.waiting
       ? [
@@ -94,14 +95,19 @@ it("lists the main bot by its own name first, then purpose bots with their dots,
     // MiPi renamed to Mia: its stored name, pinned first.
     expect(html.indexOf(">Mia<")).toBeGreaterThan(-1);
     expect(html.indexOf(">Mia<")).toBeLessThan(html.indexOf(">Groceries<"));
-    // Working, from the activity graph: the side chat whose helper runs, and its bot.
+    // Working, from the activity graph: the cobot whose helper runs, and its bot.
     // A purpose shows in the open bot's details, not in the list.
     expect(html).not.toContain("Keep the shopping list.");
     expect(html.match(/aria-label="Working"/g)).toHaveLength(2);
-    // One list of bots, then the side chats, each naming its bot, then the helpers, folded away (MIPI-129).
+    // MIPI-136: each bot with its cobots branched under it, then the owner's side chats on their own; no helpers.
     expect(html).toMatch(/>New side chat<\/button>/);
-    expect(html).toMatch(/<h2>Side chats<\/h2>.*>Dinner<\/span><span class="bot-note">Groceries</);
-    expect(html).toMatch(/aria-expanded="false" aria-controls="helper-chats">Helpers \(1\)/);
+    expect(html).toMatch(
+      />Groceries<\/span>.*?<ul class="bot-cobots" aria-label="Groceries&#x27;s cobots"><li>.*?>Dinner<\/span>/,
+    );
+    expect(html).toMatch(/<h2 id="side-chats-heading">Side chats<\/h2>.*>Notes<\/span>/);
+    expect(html.indexOf(">Dinner<")).toBeLessThan(html.indexOf("Side chats</h2>"));
+    expect(html).not.toContain("Helpers");
+    expect(html).not.toContain("helper-chats");
     expect(html).not.toContain("Subagent (id: 8");
     expect(html).not.toContain("Subagent (id: 10");
     // The archived chat from before bots isn't listed.
@@ -119,7 +125,8 @@ it("lists the main bot by its own name first, then purpose bots with their dots,
 it.each([
   [6, "Archive bot"],
   [7, "Archive cobot"],
-])("offers Archive on an open purpose bot or cobot (COD-233)", (id, label) => {
+  [11, "Archive side chat"],
+])("offers Archive on an open purpose bot, cobot or side chat (COD-233, MIPI-136)", (id, label) => {
   vi.stubGlobal("window", { location: { search: "" } });
   open.id = id;
   try {
@@ -144,7 +151,9 @@ it("puts the cobot approval above the composer and marks it and its parent", () 
   try {
     const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
     expect(html.match(/aria-label="Needs your approval"/g)).toHaveLength(2);
-    expect(html).toMatch(/<h2>Side chats<\/h2>.*aria-current="page".*Dinner/);
+    expect(html).toMatch(
+      /<ul class="bot-cobots"[^>]*><li><a[^>]*aria-current="page"[^>]*>.*?Dinner/,
+    );
     expect(html).toMatch(
       /<\/section><ol class="approval-cards approval-cards--chat".*?Save my dinner preference.*?<\/ol><form class="prompt-bar"/,
     );

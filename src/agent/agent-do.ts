@@ -72,7 +72,7 @@ import {
   PICKABLE_PROFILES,
   profileOrDefault,
 } from "./profiles.ts";
-import { cobotProfile, createBot, createCobot, ensureBots, renameBot } from "./bots.ts";
+import { createBot, createSideChat, ensureBots, renameBot } from "./bots.ts";
 import { bindBotDoor, BOT_LIST_CHANGE } from "./bot-tools.ts";
 import {
   abortArchived,
@@ -93,7 +93,7 @@ import {
   withOwnHost,
 } from "./settings.ts";
 import { ownerTimeZone, stampInput } from "./stamp.ts";
-import { checkStoredData } from "./guard.ts";
+import { checkStoredData, CONVERSATION_KINDS_VERSION } from "./guard.ts";
 import type {
   BotSecretPatch,
   PassphraseKdf,
@@ -303,9 +303,15 @@ type ConversationCommandReceipt =
       name: string;
     }
   | {
+      // A receipt an older build wrote for a side chat under a bot (COD-200): read only, never written since MIPI-136.
       command: "cobot.create";
       conversationId: ConversationId;
       bot: ConversationId;
+      name: string;
+    }
+  | {
+      command: "chat.create";
+      conversationId: ConversationId;
       name: string;
     }
   | {
@@ -624,6 +630,9 @@ export class MipiAgent extends DurableObject<Env> {
       pi_durable_version: PI_DURABLE_VERSION,
       schema_version: String(storedSchemaVersion(sql) ?? SUPPORTED_SCHEMA_VERSION),
       task_versions: JSON.stringify(supportedTaskVersions(composition.tasks)),
+      // The side chats are split from the cobots by now (`ensureBots`, MIPI-136): a build that can't tell them apart
+      // refuses this data (`checkStoredData`).
+      conversation_kinds: String(CONVERSATION_KINDS_VERSION),
     });
     this.#state = { kind: "open" };
     this.#diag.emit({
@@ -2576,25 +2585,25 @@ export class MipiAgent extends DurableObject<Env> {
         });
         return;
       }
-      case "cobot.create": {
-        const bot = command.bot as ConversationId;
+      case "chat.create": {
         const conversationId = await this.#harness.commit(async (tx) => {
           const doc = await tx.doc(ConversationCommandReceipts, command.requestId, null);
           const existing = doc.receipt;
           if (existing !== undefined) {
-            if (
-              existing.command !== command.type ||
-              existing.bot !== bot ||
-              existing.name !== command.name
-            ) {
+            if (existing.command !== command.type || existing.name !== command.name) {
               throw new Error(`Request ${command.requestId} was already used for another command`);
             }
             const archived = await archivedRefusal(tx, existing.conversationId);
             if (archived !== undefined) throw new Error(archived);
             return existing.conversationId;
           }
-          const id = await createCobot(tx, bot, command.name, this.#composition!.profiles);
-          doc.receipt = { command: command.type, conversationId: id, bot, name: command.name };
+          const id = await createSideChat(
+            tx,
+            command.name,
+            profileOrDefault(this.env.MIPI_PROFILE),
+            this.#composition!.profiles,
+          );
+          doc.receipt = { command: command.type, conversationId: id, name: command.name };
           return id;
         }, BACKGROUND_CONTEXT);
         await this.#watchConversation(socket, conversationId);
@@ -3094,11 +3103,10 @@ export class MipiAgent extends DurableObject<Env> {
           }
           if (profile === null) {
             const meta = await tx.doc(ConversationMeta, conversation.id);
-            let fallback =
+            // Every conversation but MiPi falls back to the lane's default profile: a cobot's own was picked by its bot,
+            // and a side chat's is everyday tools, without the vault's (MIPI-136).
+            const fallback =
               meta.kind === "main" ? MAIN_PROFILE : profileOrDefault(this.env.MIPI_PROFILE);
-            if (meta.kind === "cobot" && meta.bot !== undefined) {
-              fallback = cobotProfile(await tx.doc(ConversationMeta, meta.bot as ConversationId));
-            }
             await setProfile(tx, conversation.id, fallback, this.#composition!.profiles);
           } else if (profile !== undefined && isProfileName(profile)) {
             await setProfile(tx, conversation.id, profile, this.#composition!.profiles);

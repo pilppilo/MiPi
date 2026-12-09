@@ -26,6 +26,7 @@ import { ScheduledReminder } from "../src/extensions/builtin/reminders/reminder-
 import worker from "../src/worker/index.ts";
 import { FIXTURE_SECRET, type Fixture } from "./fixture-capture.test.ts";
 import { Vault } from "../src/agent/vault.ts";
+import { CONVERSATION_KINDS_VERSION } from "../src/agent/guard.ts";
 import { PROFILES } from "./mipi.ts";
 import { clock, openAgent, said, userTexts } from "./reminder-agent.ts";
 import { withSpikeToken } from "./spike.ts";
@@ -50,6 +51,10 @@ describe("fixture databases", () => {
 
   for (const [path, fixture] of Object.entries(fixtures)) {
     const version = fixture.header.meta.app_version ?? path;
+    // A build before MIPI-136 stored the owner's side chats as cobots: this fixture has one to split.
+    const hadCobot = fixture.rows.some((row) =>
+      JSON.stringify(row).includes('\\"kind\\":\\"cobot\\"'),
+    );
 
     /** Restores the fixture into a fresh agent named `owner` through the admin API, as a real restore would. */
     const restoreInto = async (owner: string): Promise<AdminStatus> => {
@@ -91,6 +96,8 @@ describe("fixture databases", () => {
       // The startup guard read it and Pi Durable opened it.
       expect(status.state).toEqual({ kind: "open" });
       expect(status.meta.schema_version).toBe("3");
+      // The side chats are split from the cobots on this start (MIPI-136), and the data says so for the guard.
+      expect(status.meta.conversation_kinds).toBe(String(CONVERSATION_KINDS_VERSION));
       // The vault opens on every fixture: one from before it gets its tables, one with it opens with the test key.
       expect(status.vault.state).toBe("open");
 
@@ -224,8 +231,22 @@ describe("fixture databases", () => {
             ctx,
           );
           expect(ownerless.length).toBeGreaterThan(1);
+          expect(bots.chatsSplitAt).toBeDefined();
+          let sideChats = 0;
           for (const { id } of ownerless) {
             const meta = await harness.snapshot(ConversationMeta, id, ctx);
+            // Every cobot a build before MIPI-136 stored was the owner's side chat: none is left, and each side chat
+            // acts for no bot, so it has no parent and none of the vault's tools.
+            expect(meta?.kind, `conversation ${id}`).not.toBe("cobot");
+            if (meta?.kind === "chat") {
+              sideChats++;
+              expect(meta.bot, `conversation ${id}`).toBeUndefined();
+              const tools = (await (await harness.conversation(id, ctx))!.agent(ctx)).tools.map(
+                ({ name }) => name,
+              );
+              expect(tools, `conversation ${id}`).not.toContain("vault_list");
+              expect(tools, `conversation ${id}`).not.toContain("secret_get");
+            }
             if (id === bots.mainId) expect(meta?.archivedAt).toBeUndefined();
             else if (meta?.kind === undefined) {
               expect(meta?.archivedAt, `conversation ${id}`).toBeDefined();
@@ -233,6 +254,8 @@ describe("fixture databases", () => {
             // And in the session's archive index, which visibility and the doors read (COD-198).
             expect(bots.archived?.[String(id)], `conversation ${id}`).toBe(meta?.archivedAt);
           }
+          // A fixture written with a side chat under a bot (0.2.0-alpha.0's "Fixture notes") has it as a side chat now.
+          if (hadCobot) expect(sideChats).toBeGreaterThanOrEqual(1);
           const reminders = (await harness.inspect(ctx)).tasks.filter(
             ({ record }) => record.kind === ScheduledReminder.definition.name,
           );
@@ -367,7 +390,7 @@ describe("fixture databases", () => {
       });
       await evictDurableObject(stub);
     }, 30_000);
-    it(`restores ${version}'s chats from before bots as cobots under MiPi (COD-201)`, async () => {
+    it(`restores ${version}'s chats from before bots as side chats (COD-201, MIPI-136)`, async () => {
       const owner = `fixture-restore-${version}`.replace(/[^\w-]/g, "-");
       expect((await restoreInto(owner)).state).toEqual({ kind: "open" });
       const stub = env.AGENT.getByName(owner);
@@ -400,11 +423,8 @@ describe("fixture databases", () => {
             expect(
               await harness.snapshot(ConversationMeta, id, ctx),
               `conversation ${id}`,
-            ).toMatchObject({
-              kind: "cobot",
-              bot: before.mainId,
-              name: expect.any(String),
-            });
+            ).toMatchObject({ kind: "chat", name: expect.any(String) });
+            expect((await harness.snapshot(ConversationMeta, id, ctx))?.bot).toBeUndefined();
             expect(
               (await harness.snapshot(ConversationMeta, id, ctx))?.profile,
               `conversation ${id}`,

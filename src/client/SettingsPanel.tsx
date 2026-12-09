@@ -622,7 +622,8 @@ const entryName = ({ summary, kind }: ArchivedEntry): string =>
 
 const kindLabel = {
   bot: "Bot",
-  cobot: "Side chat",
+  cobot: "Cobot",
+  chat: "Side chat",
   earlier: "Chat from before bots",
 } as const;
 
@@ -660,7 +661,7 @@ function ArchivedSection({
         </h3>
         <Footnote>
           Archived bots and chats keep everything but don't run. Open one to read it, or restore it.
-          A chat from before bots comes back as a side chat under MiPi. Deleting isn't possible yet.
+          A chat from before bots comes back as a side chat. Deleting isn't possible yet.
         </Footnote>
         {entries.length === 0 ? (
           <div className="ui-group ui-group--plain settings-empty">Nothing is archived.</div>

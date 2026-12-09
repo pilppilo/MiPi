@@ -169,15 +169,11 @@ describe("tool profiles", () => {
       const root = await harness.root(ctx);
       await (await root.submit({ type: "input", content: "one" }, ctx)).wait(ctx);
       expect(offered(requests[0]!).tools).toEqual([
+        // A conversation that acts for no bot never sees the vault's tools (MIPI-136).
         "forget",
         "remember",
         "schedule",
         "search_history",
-        "secret_get",
-        "secret_request",
-        "vault_list",
-        "vault_request_login",
-        "vault_request_secret",
         "web_fetch",
       ]);
 
@@ -235,7 +231,15 @@ describe("profile tools at startup", () => {
         .map(({ name }) => name)
         .sort();
     const everyday = [...PROFILE_TABLE.default.tools].sort();
-    const withBotTools = [...everyday, "archive_cobot", "list_cobots"].sort();
+    // A purpose bot and its cobot act for the bot (MIPI-136): both have the vault's tools; only the bot has bot tools.
+    const withVault = [...everyday, ...PROFILE_TABLE.default.botScopedTools!].sort();
+    const withBotTools = [
+      ...withVault,
+      "archive_cobot",
+      "create_cobot",
+      "list_cobots",
+      "message_cobot",
+    ].sort();
     try {
       expect(PROFILES.toolsFor("default").map(({ name }) => name)).not.toContain("list_cobots");
       const bot = await harness.commit(
@@ -253,9 +257,13 @@ describe("profile tools at startup", () => {
           ),
         ctx,
       );
-      const cobot = await harness.commit((tx) => createCobot(tx, bot, "Draft", PROFILES), ctx);
+      const cobot = await harness.commit(
+        (tx) =>
+          createCobot(tx, bot, { name: "Draft", purpose: "Draft.", profile: "default" }, PROFILES),
+        ctx,
+      );
       expect(await toolsOf(bot)).toEqual(withBotTools);
-      expect(await toolsOf(cobot)).toEqual(everyday);
+      expect(await toolsOf(cobot)).toEqual(withVault);
       // Switched to empty, the bot loses them with the rest; back on default, it has them again.
       await harness.commit((tx) => setProfile(tx, bot, "empty", PROFILES), ctx);
       expect(await toolsOf(bot)).toEqual([]);
@@ -271,7 +279,7 @@ describe("profile tools at startup", () => {
       }, ctx);
       expect(await syncProfileTools(harness, PROFILES)).toEqual([bot]);
       expect(await toolsOf(bot)).toEqual(withBotTools);
-      expect(await toolsOf(cobot)).toEqual(everyday);
+      expect(await toolsOf(cobot)).toEqual(withVault);
     } finally {
       await harness.close(ctx);
     }
@@ -303,15 +311,11 @@ describe("profile tools at startup", () => {
       expect(await syncProfileTools(harness, PROFILES)).toEqual([old]);
       const agent = await (await harness.conversation(old, ctx))!.agent(ctx);
       expect(agent.tools.map(({ name }) => name).sort()).toEqual([
+        // A conversation that acts for no bot never sees the vault's tools (MIPI-136).
         "forget",
         "remember",
         "schedule",
         "search_history",
-        "secret_get",
-        "secret_request",
-        "vault_list",
-        "vault_request_login",
-        "vault_request_secret",
         "web_fetch",
       ]);
       expect(agent.model).toEqual({ provider: "faux", modelId: "faux-2" });

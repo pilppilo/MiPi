@@ -95,8 +95,8 @@ never typed into a login form. To change kind, add a new item and delete the old
 
 ## Who may use it, and when
 
-Each item's **Advanced** section says which bots may use it (MiPi only, by default; a bot's side chats inherit its
-grants) and when MiPi asks you:
+Each item's **Advanced** section says which bots may use it (MiPi only, by default; the cobots a bot makes inherit its
+grants, and your side chats never use the Vault) and when MiPi asks you:
 
 - **Ask on first use** (the default): MiPi asks the first time on each site. Once you approve a read that you started
   and that followed nothing untrusted, later reads like that (GET and HEAD) on that site go without asking. An approval

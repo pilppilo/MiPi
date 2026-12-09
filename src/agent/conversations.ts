@@ -25,8 +25,11 @@ import {
 
 type Tx = Parameters<typeof configure>[0];
 
-/** What a conversation is since bots (COD-197): absent on a conversation older than bots. */
-export type BotKind = "main" | "bot" | "cobot";
+/**
+ * What a conversation is since bots (COD-197): absent on a conversation older than bots, a fork and a subagent's.
+ * `chat` is the owner's side chat (MIPI-136): standalone, under no bot, and acting for none.
+ */
+export type BotKind = "main" | "bot" | "cobot" | "chat";
 
 export type ConversationMetaState = {
   /** Shown in the conversation list. Unset until the first message. */
@@ -35,15 +38,21 @@ export type ConversationMetaState = {
   profile?: ProfileName;
   // Bot fields (COD-197), all optional so the document stays version 1: an older build ignores them. The bot index
   // (names, the main bot) is the session's `app.bots` (`bots.ts`).
-  /** `main` (MiPi), `bot` (a purpose bot) or `cobot`. Absent: a chat from before bots. */
+  /**
+   * `main` (MiPi), `bot` (a purpose bot), `cobot` (made by a bot, MIPI-136) or `chat` (the owner's side chat). Absent: a
+   * chat from before bots, a fork or a subagent's.
+   */
   kind?: BotKind;
-  /** A bot or cobot's display name. Only top-level bot names are unique, ignoring case. */
+  /**
+   * A bot's, cobot's or side chat's display name. Top-level bot names are unique, ignoring case; a cobot's among its
+   * bot's live cobots.
+   */
   name?: string;
   /** A purpose bot's purpose: also its `instructions`, so it is fixed and its prompt prefix stays cached. */
   purpose?: string;
-  /** A cobot's bot (its conversation id). */
+  /** A cobot's bot (its conversation id). A side chat has none. */
   bot?: number;
-  /** `owner`, or `bot:<name>` for a bot made by another bot. */
+  /** `owner`, or `bot:<name>` for a bot or cobot made by another bot. */
   createdBy?: string;
   /** When it was archived. A chat from before bots is archived when MiPi is made. */
   archivedAt?: number;
@@ -149,7 +158,8 @@ export type BotsState = {
   madeAt?: number;
   // Archive (COD-198), optional so the document stays version 1.
   /**
-   * Every archived conversation's id, with when it was archived: bots, their cobots and the chats from before bots. The
+   * Every archived conversation's id, with when it was archived: bots, their cobots, side chats and the chats from
+   * before bots. The
    * one index visibility, the doors and the schedules read (`archive.ts`), so none reads a conversation's documents.
    * Unset on an agent made before archive: `ensureBots` fills it once.
    */
@@ -161,6 +171,11 @@ export type BotsState = {
   released?: Record<string, number>;
   /** One-time reminders that came due while their bot was archived: sent, marked late, on restore. */
   held?: HeldReminder[];
+  /**
+   * When the side chats were split from cobots (MIPI-136): every conversation an older build stored as a `cobot` (all of
+   * them the owner's side chats) became a `chat`, once (`splitSideChats`, `bots.ts`). Unset until then.
+   */
+  chatsSplitAt?: number;
 };
 
 /**

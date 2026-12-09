@@ -288,7 +288,7 @@ function reduceServerEvent(state: SessionState, event: ReceivedServerEvent): Ses
       if (!event.ok) return { ...state, error: event.error.message };
       return event.conversationId === undefined ||
         (event.command !== "bot.create" &&
-          event.command !== "cobot.create" &&
+          event.command !== "chat.create" &&
           event.command !== "conversation.fork")
         ? state
         : { ...state, activeConversationId: event.conversationId, error: undefined };

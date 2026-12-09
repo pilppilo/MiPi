@@ -81,16 +81,24 @@ describe("the bots list (COD-197)", () => {
     );
   });
 
-  it("nests a cobot and successive task-owned conversations and rolls their indicators up", () => {
+  it("branches cobots under their bot, lists side chats apart, leaves helpers out, and rolls helpers up", () => {
     const cobot: ConversationSummary = { id: 14, kind: "cobot", bot: GROCERIES.id, name: "Dinner" };
     const helper: ConversationSummary = { id: 16, owner: { conversationId: cobot.id } };
     const child: ConversationSummary = { id: 17, owner: { conversationId: helper.id } };
-    const conversations = [MIPI, GROCERIES, TRAVEL, cobot, helper, child];
+    const chat: ConversationSummary = { id: 18, kind: "chat", name: "Notes" };
+    const mipiCobot: ConversationSummary = { id: 19, kind: "cobot", bot: MIPI.id, name: "Roses" };
+    const conversations = [MIPI, GROCERIES, TRAVEL, cobot, helper, child, chat, mipiCobot];
     const listed = listedBots(conversations);
     expect(listed.bots).toEqual([TRAVEL, GROCERIES]);
-    expect(listed.children.get(GROCERIES.id)).toEqual([cobot]);
-    expect(listed.children.get(cobot.id)).toEqual([helper]);
-    expect(listed.children.get(helper.id)).toEqual([child]);
+    // MIPI-136: a bot's cobots under it, side chats on their own, and no helper anywhere in the sidebar.
+    expect(listed.cobots.get(GROCERIES.id)).toEqual([cobot]);
+    expect(listed.cobots.get(MIPI.id)).toEqual([mipiCobot]);
+    expect([...listed.cobots.keys()].sort()).toEqual([MIPI.id, GROCERIES.id].sort());
+    expect(listed.sideChats).toEqual([chat]);
+    expect(
+      listedBots(conversations.map((item) => (item === chat ? { ...item, archivedAt: 3 } : item)))
+        .sideChats,
+    ).toEqual([]);
     const activity = activityByBot(
       conversations,
       graph(task(1, child.id, { status: "waiting", phase: "tools", on: [], policy: "allSettled" })),
@@ -226,20 +234,27 @@ describe("Settings → Archived (COD-201)", () => {
     { id: 22, kind: "bot", name: "Travel", purpose: "Plan trips.", archivedAt: 50 },
     { id: 23, kind: "cobot", bot: 9, name: "Dinner", archivedAt: 40 },
     { id: 24, kind: "cobot", bot: 9, name: "Lunch" },
+    { id: 25, kind: "chat", name: "Notes", title: "Shopping", archivedAt: 20 },
+    { id: 26, kind: "chat", name: "Ideas", archivedAt: 60 },
+    { id: 27, kind: "chat", name: "Live" },
   ];
 
-  it("lists archived bots with their cobots, newest first, then chats from before bots", () => {
+  it("lists archived bots with their cobots, then side chats, newest first, then chats from before bots", () => {
     const entries = archivedEntries(conversations);
     expect(entries.map(({ summary, kind }) => [summary.id, kind])).toEqual([
       [22, "bot"],
       [20, "bot"],
       [21, "cobot"],
       [23, "cobot"],
+      [26, "chat"],
+      [25, "chat"],
       [2, "earlier"],
       [1, "earlier"],
     ]);
     expect(entries.find(({ summary }) => summary.id === 20)?.detail).toBe("Look after it.");
     expect(entries.find(({ summary }) => summary.id === 1)?.detail).toBe("First chat");
+    // A side chat comes back on its own (MIPI-136): never waits for a bot.
+    expect(entries.find(({ summary }) => summary.id === 25)?.restoreHint).toBeUndefined();
   });
 
   it("offers Restore for a cobot only once its bot is live", () => {
@@ -271,6 +286,7 @@ describe("Settings → Archived (COD-201)", () => {
       { id: 10, kind: "bot", name: "Gone", archivedAt: 5 },
       { id: 11, title: "Earlier" },
       { id: 12, owner: { conversationId: 6 } },
+      { id: 13, kind: "chat", name: "Notes" },
     ];
     const ask = (id: number) =>
       archivePrompt(
@@ -284,6 +300,8 @@ describe("Settings → Archived (COD-201)", () => {
     expect(ask(7)).toBe(
       "Archive the cobot Seedlings? Its bot keeps working; restore it from Settings → Archived.",
     );
+    // A side chat goes alone, never with a bot (MIPI-136).
+    expect(ask(13)).toBe("Archive the side chat Notes? Restore it from Settings → Archived.");
     for (const id of [4, 10, 11, 12]) expect(ask(id)).toBeUndefined();
   });
 });

@@ -259,7 +259,7 @@ describe("the session client's connection", () => {
     expect(client.getState().session.error).toBe("The session is not connected");
     transport.connected();
     transport.receive(snapshot(ALL));
-    const accepted = client.createCobot(1, "Side");
+    const accepted = client.createSideChat("Side");
     client.stop();
     await expect(accepted).resolves.toBe(false);
     expect(transport.closes).toEqual([{ code: 1000, reason: "Session view closed" }]);

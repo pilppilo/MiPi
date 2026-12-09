@@ -457,20 +457,24 @@ textarea {
   min-block-size: 1.75rem;
 }
 
-.helpers-toggle {
-  inline-size: 100%;
-  padding-inline-end: 0.375rem;
-  background: transparent;
-}
-
-.helpers-toggle > svg,
 .tool-fold > summary > svg:last-child {
   transition: transform 0.12s;
 }
 
-.helpers-toggle[aria-expanded="true"] > svg,
 .tool-fold[open] > summary > svg:last-child {
   transform: rotate(90deg);
+}
+
+/* A bot's cobots, branched under it (MIPI-136). */
+.conversation-list .bot-cobots {
+  margin-block-start: 0.125rem;
+  margin-inline-start: 1.125rem;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 1px solid var(--line);
+}
+
+.bot-cobots .bot-link:not([aria-current="page"], :hover) {
+  color: var(--muted);
 }
 
 .bot-name {

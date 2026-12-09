@@ -30,7 +30,8 @@ Day to day:
 - **The assistant sees names, never values.** It knows you have "GitHub token, for api.github.com". It never sees the
   token in any chat, summary, log or backup.
 - **Each bot secret works only on the sites you list**, and is refused anywhere else before it is decrypted. It also
-  names which of your bots may use it: none by default, and a bot's side chats (cobots) share their bot's access.
+  names which of your bots may use it: none by default. A cobot (a worker a bot made) shares its bot's access; your
+  side chats have none (MIPI-136).
 - **You can ask for a yes every time.** For each bot secret: never usable, ask each time, or allowed for reading.
   Anything that changes data on the other site always asks. Even an allowed read asks when the request came from
   someone other than you (the relay, another bot), from a reminder, or while the chat can still see a web page or a
@@ -128,8 +129,8 @@ leaves that function only in the outgoing request's header.
 - `approvedHosts`: hosts the owner approved under `first-use`, kept apart from `hosts`. Only an approved first-use read
   or a missing-secret Save & continue adds one; an owner edit can only remove entries (`keptApprovals`).
 - `bots`: the conversation ids of the bots that may use it (MiPi, purpose bots), default `[]`. Ids, never names, so
-  renaming or archiving a bot never breaks or hands over a grant. A cobot uses its bot's id (`meta.bot`); a plain chat
-  from before bots, a fork and a subagent match none (`resolveBotId`).
+  renaming or archiving a bot never breaks or hands over a grant. A cobot uses its bot's id (`meta.bot`); a side chat
+  (`chat`, MIPI-136), a plain chat from before bots, a fork and a subagent match none (`resolveBotId`).
 - `hosts`: exact hostnames, normalized like `normalHost`. A secret may list none (MIPI-116): it then works on any
   allowed host but must use `first-use` or `approve`, never `auto`, and a login must name its site. Each call binds
   the value to that call's host, so a redirect to another host drops it. `https` only, on port 443 unless the policy names one other
@@ -359,8 +360,9 @@ Resolved on 28 Nov 2026 and recorded on COD-254.
 
 - **Missing or wrong key:** the vault alone refuses (`locked: <reason>`). Chat, Telegram and reminders keep working.
 - **Vault UI hosting:** no separate static deploy for now.
-- **Who can use secrets:** the tools are offered in `main` and `default`, and each secret names its bots. Cobots
-  inherit their bot's grants; plain chats from before bots have none.
+- **Who can use secrets:** the tools are offered in `main`, and in `default` only to a conversation that acts for a
+  bot (MiPi, a purpose bot, a cobot: `botScopedTools`, MIPI-136). Each secret names its bots. Cobots inherit their bot's
+  grants; side chats, plain chats from before bots and forks have none, and aren't offered the tools.
 - **Reads without approval:** only `auto` secrets through `secret_get`, on listed hosts, in owner runs that touched no
   untrusted content. Every write and every bot hop asks.
 - **Egress lock (MIPI-119, Dec 2026):** a conversation that read a secret's response records the destination hosts

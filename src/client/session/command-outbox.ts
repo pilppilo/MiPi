@@ -5,7 +5,7 @@ export type RetriableCommand = Extract<
   {
     readonly type:
       | "bot.create"
-      | "cobot.create"
+      | "chat.create"
       | "conversation.fork"
       | "prompt.submit"
       | "conversation.stop"

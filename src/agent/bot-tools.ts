@@ -4,8 +4,11 @@ import { BOT_HOP_LIMIT, BOT_REPLY_KIND, maxBotHop } from "./bot-hops.ts";
 import { admitBotInput, inheritedBotReply } from "./bot-messages.ts";
 import {
   BOT_NAME_MAX,
+  COBOT_LIMIT,
   type CobotLookup,
+  cobotRefusal,
   createBot,
+  createCobot,
   findLiveBot,
   findLiveCobot,
   liveBots,
@@ -26,13 +29,19 @@ import { type Context } from "./pi/context.ts";
 import { obj, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
 import { contextTouched, untrustedToolNames } from "./untrusted.ts";
-import { readOrigins } from "./egress-lock.ts";
+import { mergeOrigins, readOrigins } from "./egress-lock.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
 
-const BotToolReceipt = defineDoc<{ id?: number; archived?: number[]; at?: number }>({
+/**
+ * The tool's receipt for one call: what it made (`id`) or sent work to (`id`, or `sent` once a cobot made by the same
+ * call has its task), and what it archived, so a replay does nothing twice.
+ */
+type BotToolReceiptState = { id?: number; archived?: number[]; at?: number; sent?: true };
+
+const BotToolReceipt = defineDoc<BotToolReceiptState>({
   kind: "app.bot-tool-receipt",
   version: 1,
   scope: "task",
@@ -146,6 +155,112 @@ export async function bindBotDoor(
   }
   await bindChannel(tx, key, id);
 }
+
+/** What `sendBotWork` did: admitted the work, or found bot work held today by a gate (spend, pause). */
+type SentWork = { readonly kind: "sent" } | { readonly kind: "held"; readonly gate: string };
+
+/**
+ * Hands `text` to the bot or cobot `to` as work (MIPI-136 widened it from `message_bot`): admitted there with its hop,
+ * its answer expected back here as a follow-up (`BOT_REPLY_KIND`), and the egress lock going with it (MIPI-119): the
+ * target holds the hosts this chat holds private data from, and with `tainted` counts the text as untrusted when this
+ * chat can still see outside content. Once per call (`isSent`); the caller runs the untrusted-turn gate first. Says
+ * `held` when a gate (spend, pause) holds bot work today, after recording it.
+ */
+async function sendBotWork(
+  api: ToolExecutionApi,
+  context: Context,
+  work: {
+    readonly to: ConversationId;
+    /** The refusal when the target is gone or archived by the time the work is admitted. */
+    readonly gone: string;
+    readonly text: string;
+    /** The sending bot's name, checked in the admitting commit. */
+    readonly sender: (tx: Tx) => Promise<string>;
+    readonly isSent: (receipt: BotToolReceiptState) => boolean;
+    readonly markSent: (receipt: BotToolReceiptState, to: ConversationId) => void;
+    readonly tainted: boolean;
+    /** The tool, for the hold's diagnostic. */
+    readonly at: string;
+  },
+): Promise<SentWork> {
+  const to = await api.conversation(work.to, context);
+  if (to === undefined) throw new Error(work.gone);
+  const { origins, diag } = connectorsOf(api.registry);
+  // pi-ledger L12: store the target admission, its hop and the pending reply atomically.
+  const requestId = `bot:${api.conversationId}:${api.callId}`;
+  const now = api.now();
+  await api.commit((tx) => measureToday(tx, now), context);
+  // A hold ends the commit without a write; it is recorded and refused after the commit returns.
+  const held = await api.commit(async (tx) => {
+    const receipt = await tx.doc(BotToolReceipt, api.taskId);
+    if (work.isSent(receipt)) return undefined;
+    if ((await tx.submissionByRequest(to.id, requestId)) !== undefined) {
+      work.markSent(receipt, to.id);
+      return undefined;
+    }
+    const sender = await work.sender(tx);
+    const receiver = await tx.doc(ConversationMeta, to.id);
+    if (receiver.name === undefined || (await isArchived(tx, to.id))) throw new Error(work.gone);
+    const inputs = await origins.runInputs(tx, api.conversationId);
+    const hop = 1 + (await maxBotHop(tx, inputs));
+    if (hop > BOT_HOP_LIMIT) throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
+    const hold = await proactiveHold(tx, now);
+    if (hold !== undefined) return hold;
+    const tainted =
+      work.tainted &&
+      (await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry), api.callId));
+    await admitBotInput(
+      tx,
+      to,
+      {
+        requestId,
+        sender,
+        text: work.text,
+        hop,
+        ownerReply:
+          (await origins.replyTo(tx, api.conversationId)) ?? (await inheritedBotReply(tx, inputs)),
+        destination: {
+          kind: BOT_REPLY_KIND,
+          conversationId: api.conversationId,
+          name: receiver.name,
+          hop,
+        },
+        // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
+        privateOrigins: await readOrigins(tx, api.conversationId),
+        ...(tainted ? { tainted: true } : {}),
+      },
+      now,
+    );
+    work.markSent(receipt, to.id);
+    return undefined;
+  }, context);
+  if (held === undefined) return { kind: "sent" };
+  diag.emit({
+    level: "info",
+    source: "gate",
+    kind: "gate.held",
+    outcome: "held",
+    summary: `A bot message is held by the ${held} gate`,
+    convId: api.conversationId,
+    detail: { gate: held, at: work.at },
+  });
+  return { kind: "held", gate: held };
+}
+
+/** The caller's name, when it is MiPi or a live purpose bot: only one of those makes and messages cobots (MIPI-136). */
+async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
+  const meta = await tx.doc(ConversationMeta, id);
+  if (meta.kind === "cobot") throw new Error("A cobot can't make or message cobots of its own.");
+  if ((meta.kind !== "main" && meta.kind !== "bot") || meta.name === undefined) {
+    throw new Error("Only MiPi or a purpose bot can make or message cobots.");
+  }
+  if (await isArchived(tx, id)) throw new Error(`${meta.name} is archived.`);
+  return meta.name;
+}
+
+/** The cobot tools' card line (MIPI-120): what a page would be asking for, in full. */
+const cobotSummary = (args: Readonly<Record<string, unknown>>, verb: string): string =>
+  `${verb} ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? args["task"] ?? args["purpose"] ?? "")))}`;
 
 export function botTools(profiles: () => Profiles): readonly ToolRegistration[] {
   return [
@@ -279,69 +394,20 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           if (gate.kind === "return") return gate.value;
         }
         const target = checked ?? (await resolveTarget());
-        const to = await api.conversation(target as ConversationId, context);
-        if (to === undefined) throw new Error(`The bot ${name} is missing.`);
-        const { origins, diag } = connectorsOf(api.registry);
-        // pi-ledger L12: store the target admission, its hop and the pending reply atomically.
-        const requestId = `bot:${api.conversationId}:${api.callId}`;
-        const now = api.now();
-        await api.commit((tx) => measureToday(tx, now), context);
-        // A hold ends the commit without a write; it is recorded and refused after the commit returns.
-        const held = await api.commit(async (tx) => {
-          const receipt = await tx.doc(BotToolReceipt, api.taskId);
-          if (receipt.id !== undefined) return undefined;
-          if ((await tx.submissionByRequest(to.id, requestId)) !== undefined) {
-            receipt.id = to.id;
-            return undefined;
-          }
-          const sender = await mainName(tx, api.conversationId);
-          const receiver = await tx.doc(ConversationMeta, to.id);
-          if (receiver.name === undefined || (await isArchived(tx, to.id))) {
-            throw new Error(`The bot ${name} is no longer active.`);
-          }
-          const inputs = await origins.runInputs(tx, api.conversationId);
-          const hop = 1 + (await maxBotHop(tx, inputs));
-          if (hop > BOT_HOP_LIMIT)
-            throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
-          const hold = await proactiveHold(tx, now);
-          if (hold !== undefined) return hold;
-          await admitBotInput(
-            tx,
-            to,
-            {
-              requestId,
-              sender,
-              text,
-              hop,
-              ownerReply:
-                (await origins.replyTo(tx, api.conversationId)) ??
-                (await inheritedBotReply(tx, inputs)),
-              destination: {
-                kind: BOT_REPLY_KIND,
-                conversationId: api.conversationId,
-                name: receiver.name,
-                hop,
-              },
-              // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
-              privateOrigins: await readOrigins(tx, api.conversationId),
-            },
-            now,
-          );
-          receipt.id = to.id;
-          return undefined;
-        }, context);
-        if (held !== undefined) {
-          diag.emit({
-            level: "info",
-            source: "gate",
-            kind: "gate.held",
-            outcome: "held",
-            summary: `A bot message is held by the ${held} gate`,
-            convId: api.conversationId,
-            detail: { gate: held, at: "message_bot" },
-          });
-          throw new Error(`Bot work is on hold (${held}).`);
-        }
+        const sentNow = await sendBotWork(api, context, {
+          to: target as ConversationId,
+          gone: `The bot ${name} is no longer active.`,
+          text,
+          sender: (tx) => mainName(tx, api.conversationId),
+          isSent: (receipt) => receipt.id !== undefined,
+          markSent: (receipt, id) => {
+            receipt.id = id;
+          },
+          // As before MIPI-136: the owner approved this exact text when the chat could see a page.
+          tainted: false,
+          at: "message_bot",
+        });
+        if (sentNow.kind === "held") throw new Error(`Bot work is on hold (${sentNow.gate}).`);
         return result(`Sent work to ${name}. Its reply will follow.`);
       },
     },
@@ -382,8 +448,169 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       },
     },
     {
+      name: "create_cobot",
+      description:
+        "Make a cobot: a worker of your own with a name, a purpose (its fixed instructions) and a profile (" +
+        PICKABLE_PROFILES.join(" or ") +
+        `). It works for you, with your vault access, until you archive it. Give it a task to start it now; its answer arrives later as a follow-up. At most ${COBOT_LIMIT} live cobots, each with its own name. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.`,
+      parameters: obj({
+        name: nameField,
+        purpose: str({ minLength: 1, maxLength: MAX_BOT_PURPOSE_CHARACTERS }),
+        profile: str({ description: PICKABLE_PROFILES.join(" or ") }),
+        task: opt(
+          str({
+            minLength: 1,
+            maxLength: MAX_PROMPT_CHARACTERS,
+            description: "Work to hand the cobot as soon as it is made",
+          }),
+        ),
+      }),
+      replay: "safe",
+      // MIPI-136: no owner-only turn (a reminder run may make one), but a turn that read outside content asks first,
+      // as `message_bot` does (MIPI-120): a page can't make a worker that holds this bot's vault access.
+      approval: {
+        kind: "self",
+        describe: (args) => ({
+          summary: cobotSummary(args, "Make the cobot"),
+          reason: UNTRUSTED_GATE_REASON,
+        }),
+      },
+      execute: async (args, api, context) => {
+        const { name, purpose, profile, task } = args as {
+          name: string;
+          purpose: string;
+          profile: string;
+          task?: string;
+        };
+        if (purpose.trim().length === 0) throw new Error("A cobot needs a purpose.");
+        if (task !== undefined && task.trim().length === 0)
+          throw new Error("A cobot's task needs text.");
+        if (!isProfileName(profile) || !PICKABLE_PROFILES.includes(profile)) {
+          throw new Error(
+            `${profile} can't be a cobot's profile: pick one of ${PICKABLE_PROFILES.join(", ")}.`,
+          );
+        }
+        const made = await api.commit(
+          async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id as ConversationId | undefined,
+          context,
+        );
+        if (made === undefined) {
+          // A fresh call is checked before it asks, so the owner never approves one that can only fail.
+          if (api.wake === undefined) {
+            await api.commit(async (tx) => {
+              const checked = await cobotRefusal(tx, api.conversationId, name);
+              if (checked.kind === "refused") throw new Error(checked.reason);
+            }, context);
+          }
+          const gate = await untrustedGate(api, context, {
+            external: "allow",
+            arguments: args,
+            baseSummary: () => cobotSummary({ name, text: task ?? purpose }, "Make the cobot"),
+          });
+          if (gate.kind === "return") return gate.value;
+        }
+        const id =
+          made ??
+          (await api.commit(async (tx) => {
+            const receipt = await tx.doc(BotToolReceipt, api.taskId);
+            if (receipt.id === undefined) {
+              receipt.id = await createCobot(
+                tx,
+                api.conversationId,
+                { name, purpose, profile },
+                profiles(),
+              );
+              (await tx.doc(BotListChange)).revision++;
+            }
+            return receipt.id as ConversationId;
+          }, context));
+        if (task === undefined) {
+          // Nothing to admit: the egress lock alone goes with it (MIPI-119), before it ever runs.
+          await api.commit(
+            async (tx) => mergeOrigins(tx, id, await readOrigins(tx, api.conversationId)),
+            context,
+          );
+          return result(`Made the cobot ${name}. Send it work with message_cobot.`);
+        }
+        const sent = await sendBotWork(api, context, {
+          to: id,
+          gone: `The cobot ${name} is no longer active.`,
+          text: task,
+          sender: (tx) => cobotParentName(tx, api.conversationId),
+          isSent: (receipt) => receipt.sent === true,
+          markSent: (receipt) => {
+            receipt.sent = true;
+          },
+          tainted: true,
+          at: "create_cobot",
+        });
+        return sent.kind === "held"
+          ? result(
+              `Made the cobot ${name}, but its task wasn't sent: bot work is on hold (${sent.gate}). Send it later with message_cobot.`,
+            )
+          : result(`Made the cobot ${name} and sent it the task. Its reply will follow.`);
+      },
+    },
+    {
+      name: "message_cobot",
+      description:
+        "Send work to one of your live cobots, by name. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
+      parameters: obj({
+        name: nameField,
+        text: str({ minLength: 1, maxLength: MAX_PROMPT_CHARACTERS }),
+      }),
+      replay: "safe",
+      approval: {
+        kind: "self",
+        describe: (args) => ({
+          summary: cobotSummary(args, "Message the cobot"),
+          reason: UNTRUSTED_GATE_REASON,
+        }),
+      },
+      execute: async (args, api, context) => {
+        const { name, text } = args as { name: string; text: string };
+        if (text.trim().length === 0) throw new Error("A cobot message needs text.");
+        const sent = await api.commit(
+          async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
+          context,
+        );
+        // The caller's own live cobot of that name: never another bot's, never a side chat.
+        const resolveTarget = async () =>
+          api.commit(async (tx) => {
+            const parentName = await cobotParentName(tx, api.conversationId);
+            const receipt = await tx.doc(BotToolReceipt, api.taskId);
+            if (receipt.id !== undefined) return receipt.id as ConversationId;
+            return foundCobot(await findLiveCobot(tx, api.conversationId, name), parentName, name);
+          }, context);
+        const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
+        if (!sent) {
+          const gate = await untrustedGate(api, context, {
+            external: "allow",
+            arguments: args,
+            baseSummary: () => cobotSummary({ name, text }, "Message the cobot"),
+          });
+          if (gate.kind === "return") return gate.value;
+        }
+        const target = checked ?? (await resolveTarget());
+        const sentNow = await sendBotWork(api, context, {
+          to: target,
+          gone: `The cobot ${name} is no longer active.`,
+          text,
+          sender: (tx) => cobotParentName(tx, api.conversationId),
+          isSent: (receipt) => receipt.id !== undefined,
+          markSent: (receipt, id) => {
+            receipt.id = id;
+          },
+          tainted: true,
+          at: "message_cobot",
+        });
+        if (sentNow.kind === "held") throw new Error(`Bot work is on hold (${sentNow.gate}).`);
+        return result(`Sent work to ${name}. Its reply will follow.`);
+      },
+    },
+    {
       name: "list_cobots",
-      description: "For a purpose bot: list your active cobots (your side chats) by name.",
+      description: "For a purpose bot: list the cobots you made that are still active, by name.",
       parameters: obj({}),
       replay: "safe",
       execute: async (_args, api, context) =>
@@ -398,7 +625,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "archive_cobot",
       description:
-        "For a purpose bot: archive one of your cobots and stop its work, during an owner-only turn. The owner can restore it later.",
+        "For a purpose bot: archive one of the cobots you made and stop its work, during an owner-only turn. The owner can restore it later.",
       parameters: obj({ name: nameField }),
       replay: "safe",
       execute: async (args, api, context) => {

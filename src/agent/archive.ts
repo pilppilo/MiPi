@@ -10,7 +10,8 @@
  *
  * A chat from before bots, archived when MiPi was made (COD-197), is archived too, but its reminders are the owner's
  * and keep running: they run in MiPi instead, so an archived conversation never runs one itself. Restoring one makes it
- * a cobot under MiPi (COD-201), and its reminders run in it again.
+ * a side chat (COD-201, MIPI-136), and its reminders run in it again. A side chat is archived and restored on its own,
+ * never with a bot; while it is archived its reminders hold, as a bot's do.
  */
 import { type Context } from "./pi/context.ts";
 import {
@@ -40,6 +41,7 @@ import { expectProactive, recentProactiveSends } from "./proactive.ts";
 import { AgentSettings } from "./settings.ts";
 import { DEFAULT_TIME_ZONE, localTime } from "./stamp.ts";
 import { formatReminder, MAX_BOT_NAME_CHARACTERS } from "../protocol.ts";
+import { cobotNameRefusal } from "./bots.ts";
 
 export type { HeldReminder };
 
@@ -72,6 +74,8 @@ export async function archivedRefusal(tx: Tx, id: number): Promise<string | unde
       return meta.bot !== undefined && archivedIn(bots, meta.bot)
         ? "This cobot is archived with its bot. Restore the bot to talk to it again."
         : "This cobot is archived. Restore it to talk to it again.";
+    case "chat":
+      return "This side chat is archived. Restore it to talk to it again.";
     case "main":
     case "bot":
       return ARCHIVED_REPLY;
@@ -89,7 +93,7 @@ export type ScheduleRoute =
 
 /**
  * Where a scheduled occurrence for `conversationId` runs: there, while it is live; in MiPi, for a chat from before bots
- * (archived when MiPi was made, its reminders kept); nowhere (`held`) for an archived bot or cobot.
+ * (archived when MiPi was made, its reminders kept); nowhere (`held`) for an archived bot, cobot or side chat.
  */
 export async function routeSchedule(tx: Tx, conversationId: number): Promise<ScheduleRoute> {
   const bots = await tx.doc(Bots);
@@ -151,7 +155,7 @@ async function cobotsOf(
 
 /**
  * Why a conversation can't be archived, or undefined. A purpose bot is, with its cobots; a cobot is, on its own
- * (COD-233), and its bot stays live.
+ * (COD-233), and its bot stays live; a side chat is, always on its own (MIPI-136).
  */
 function archiveRefusal(kind: BotKind | undefined): string | undefined {
   switch (kind) {
@@ -159,18 +163,19 @@ function archiveRefusal(kind: BotKind | undefined): string | undefined {
       return "MiPi can't be archived.";
     case "bot":
     case "cobot":
+    case "chat":
       return undefined;
     case undefined:
-      return "Only a bot or a cobot can be archived.";
+      return "Only a bot, a cobot or a side chat can be archived.";
     default: {
       const _: never = kind;
-      return "Only a bot or a cobot can be archived.";
+      return "Only a bot, a cobot or a side chat can be archived.";
     }
   }
 }
 
 /**
- * Archives a bot and its live cobots, or one cobot alone, in the caller's commit: each gets `archivedAt` and joins the
+ * Archives a bot and its live cobots, or one cobot or side chat alone, in the caller's commit: each gets `archivedAt` and joins the
  * index, so from this commit on nothing lists it, no door reaches it and its schedules hold. Returns the conversations
  * archived now (none when it already was), whose in-flight work the caller then aborts (`abortArchived`). Their queued
  * inputs are withdrawn here, whichever door sent them: an abort leaves those submitted with `onAbort: "keep"`. A cobot
@@ -185,10 +190,11 @@ export async function archiveBot(
   const refused = archiveRefusal(meta.kind);
   if (refused !== undefined) throw new Error(refused);
   if (meta.archivedAt !== undefined) return [];
+  // Only a purpose bot takes others with it: its own cobots, never a side chat (MIPI-136).
   const ids =
-    meta.kind === "cobot"
-      ? [id]
-      : [id, ...(await cobotsOf(tx, id, (archivedAt) => archivedAt === undefined))];
+    meta.kind === "bot"
+      ? [id, ...(await cobotsOf(tx, id, (archivedAt) => archivedAt === undefined))]
+      : [id];
   const bots = await tx.doc(Bots);
   const archived = { ...bots.archived };
   for (const conversationId of ids) {
@@ -228,7 +234,8 @@ export type Restored = {
  * - a purpose bot, with the cobots archived with it (`restoreBotTree`);
  * - a cobot only while its bot is live: one archived with its bot comes back with it, never on its own under another
  *   bot, whose purpose would contradict its history and break its cached prompt;
- * - a chat from before bots becomes a cobot under MiPi (`restoreEarlierChat`).
+ * - a side chat on its own (MIPI-136);
+ * - a chat from before bots becomes a side chat (`restoreEarlierChat`).
  * MiPi is never archived, so never restored.
  */
 export async function restoreBot(
@@ -247,6 +254,8 @@ export async function restoreBot(
       return restoreBotTree(tx, id, meta);
     case "cobot":
       return restoreCobot(tx, id, meta);
+    case "chat":
+      return restoreAlone(tx, id, meta);
     case undefined:
       return restoreEarlierChat(tx, id, meta, profiles, firstLine);
     default: {
@@ -291,14 +300,32 @@ async function restoreCobot(
     throw new Error(`Restore ${parent.name ?? "its bot"} first.`);
   }
   if (meta.archivedAt === undefined) return { restored: [], conversations: [id] };
+  // A bot's live cobots have unique names (MIPI-136): one made since under the same name stays the only one.
+  const clash = await cobotNameRefusal(tx, parentId, meta.name ?? "", id);
+  if (meta.name !== undefined && clash !== undefined) {
+    throw new Error(
+      `${parent.name ?? "Its bot"} already has a live cobot named ${meta.name}. Archive that one first.`,
+    );
+  }
+  return restoreAlone(tx, id, meta);
+}
+
+/** A conversation restored on its own: a side chat, or a cobot under a live bot (`restoreCobot`). */
+async function restoreAlone(
+  tx: Tx,
+  id: ConversationId,
+  meta: ConversationMetaState,
+): Promise<Restored> {
+  if (meta.archivedAt === undefined) return { restored: [], conversations: [id] };
   await unarchive(tx, [id]);
   return { restored: [id], conversations: [id] };
 }
 
 /**
- * A chat from before bots, restored: a cobot under MiPi, named from its title or else its first line, on its own profile, or `default` for
- * the relay's old `pidu`, which no live chat newly keeps. It stays out of the bot name index and the active bot limit.
- * Its reminders, which ran in MiPi while it was archived (`routeSchedule`), run in it again from this commit.
+ * A chat from before bots, restored: a side chat (MIPI-136) under no bot, named from its title or else its first line,
+ * on its own profile, or `default` for the relay's old `pidu`, which no live chat newly keeps. It acts for no bot, so its
+ * tools leave out the vault's (`setProfile`). It stays out of the bot name index and the active bot limit. Its reminders,
+ * which ran in MiPi while it was archived (`routeSchedule`), run in it again from this commit.
  */
 async function restoreEarlierChat(
   tx: Tx,
@@ -312,16 +339,22 @@ async function restoreEarlierChat(
   if (meta.archivedAt === undefined && !archivedIn(bots, id)) {
     throw new Error("Only an archived chat can be restored.");
   }
-  meta.kind = "cobot";
-  meta.bot = bots.mainId;
+  meta.kind = "chat";
+  delete meta.bot;
   meta.name = earlierChatName(meta.title ?? firstLine);
   meta.createdBy ??= "owner";
-  if (profileOf(meta) === RELAY_PROFILE) await setProfile(tx, id, DEFAULT_PROFILE, profiles);
+  // Its tools again for a side chat: the kind is part of what a profile offers (`Profiles.toolsFor`).
+  await setProfile(
+    tx,
+    id,
+    profileOf(meta) === RELAY_PROFILE ? DEFAULT_PROFILE : profileOf(meta),
+    profiles,
+  );
   await unarchive(tx, [id]);
   return { restored: [id], conversations: [id] };
 }
 
-/** A restored earlier chat's cobot name: its title or first line, cut to a name's length. */
+/** A restored earlier chat's side chat name: its title or first line, cut to a name's length. */
 function earlierChatName(text: string | undefined): string {
   const line = firstLineOf(text ?? "") ?? "";
   if (line.length === 0) return "Earlier chat";

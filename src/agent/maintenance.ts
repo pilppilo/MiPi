@@ -24,6 +24,11 @@ export type MetaKey =
   | "pi_durable_version"
   | "schema_version"
   | "task_versions"
+  /**
+   * Which conversation kinds the data is written with (MIPI-136): "2" once side chats (`chat`) are split from cobots.
+   * The startup guard refuses data with a higher number than the build knows.
+   */
+  | "conversation_kinds"
   | "alarm_lost_at"
   | "maintenance"
   /** When the running export or restore began (ms since the epoch). */

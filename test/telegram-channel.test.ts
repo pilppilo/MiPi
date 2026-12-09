@@ -368,7 +368,10 @@ describe("Telegram admission", () => {
         await agent.settle();
         expect(await boundId(agent.harness)).toBe(after);
         expect(await userTexts(agent.harness, after)).toEqual([]);
-        expect(agent.sent.map(({ text: sent }) => sent)).toEqual(["First", "Started a new cobot."]);
+        expect(agent.sent.map(({ text: sent }) => sent)).toEqual([
+          "First",
+          "Started a new side chat.",
+        ]);
       } finally {
         await agent.close();
       }
@@ -388,7 +391,7 @@ describe("Telegram admission", () => {
         release.resolve();
         await agent.settle();
         expect(agent.sent).toEqual([
-          { chatId: CHAT, text: "Started a new cobot." },
+          { chatId: CHAT, text: "Started a new side chat." },
           { chatId: CHAT, text: "Late answer" },
         ]);
       } finally {
@@ -529,7 +532,7 @@ describe("Telegram /bot (COD-197)", () => {
         expect(await userTexts(agent.harness, digest)).toEqual(["hello"]);
         expect(await userTexts(agent.harness, main)).toEqual([]);
 
-        // A renamed MiPi answers to its new name. /new from a cobot keeps the same parent.
+        // A renamed MiPi answers to its new name. /new starts a side chat of the owner's own, under no bot (MIPI-136).
         await agent.harness.commit((tx) => renameBot(tx, main as never, "Mia"), ctx);
         await agent.channel.admit(command(6, "new", "Morning"));
         const first = await boundId(agent.harness);
@@ -540,13 +543,10 @@ describe("Telegram /bot (COD-197)", () => {
           [first, "Morning"],
           [second, "Evening"],
         ] as const) {
-          expect(await agent.harness.snapshot(ConversationMeta, id as never, ctx)).toMatchObject({
-            kind: "cobot",
-            bot: digest,
-            name,
-            purpose: "Summarise my day.\nKeep it short.",
-            profile: "default",
-          });
+          const stored = await agent.harness.snapshot(ConversationMeta, id as never, ctx);
+          expect(stored).toMatchObject({ kind: "chat", name, profile: "default" });
+          expect(stored?.bot).toBeUndefined();
+          expect(stored?.purpose).toBeUndefined();
         }
         await agent.channel.admit(command(8, "bot"));
         await agent.channel.admit(command(9, "bot", "mia"));
@@ -554,7 +554,7 @@ describe("Telegram /bot (COD-197)", () => {
         const [, , ownChat, toMia] = agent.sent.slice(-4).map(({ text: sent }) => sent);
         expect(ownChat).toBe(
           "Bots:\n• Mia\n• Daily Digest — Summarise my day.\n\n" +
-            "This chat is on Evening, a cobot under Daily Digest.\n\nSwitch with /bot <name>.",
+            "This chat is on Evening, a side chat.\n\nSwitch with /bot <name>.",
         );
         expect(toMia).toBe("Now talking to Mia.");
         expect(await boundId(agent.harness)).toBe(main);
@@ -706,7 +706,7 @@ describe("Telegram commands", () => {
         await agent.channel.admit(command(2, "help"));
         await agent.channel.admit(command(3, "version"));
         await agent.settle();
-        expect(HELP_TEXT).toContain("/new [name] starts a cobot");
+        expect(HELP_TEXT).toContain("/new [name] starts a side chat");
         expect(agent.sent.map(({ text: sent }) => sent)).toEqual([
           HELP_TEXT,
           HELP_TEXT,
@@ -1210,7 +1210,7 @@ describe("Telegram bursts (COD-174)", () => {
         expect(await userTexts(agent.harness, before)).toEqual(["old"]);
         expect(await userTexts(agent.harness, after)).toEqual(["new"]);
         expect(agent.sent.map(({ text: sent }) => sent).sort()).toEqual(
-          ["New answer", "Old answer", "Started a new cobot."].sort(),
+          ["New answer", "Old answer", "Started a new side chat."].sort(),
         );
       } finally {
         await agent.close();
@@ -1237,7 +1237,7 @@ describe("Telegram bursts (COD-174)", () => {
         await agent.settle();
         const texts = agent.sent
           .map(({ text: sent }) => sent)
-          .filter((sent) => sent !== "Started a new cobot.");
+          .filter((sent) => sent !== "Started a new side chat.");
         expect(texts.slice(0, 2)).toEqual([BUSY_REPLY, BUSY_REPLY]);
         expect(texts[2]).toMatch(/^Profile: default /);
         expect(texts.slice(3)).toEqual([BUSY_REPLY, "Done", "Profile set to empty."]);

@@ -613,8 +613,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         settingsToggleRef={settingsToggleRef}
         onCloseDrawer={() => dispatchDrawer({ type: "close" })}
         onHide={hideSidebar}
-        onStartCobot={settleSettings}
-        onCobotCreated={() => {
+        onStartSideChat={settleSettings}
+        onSideChatCreated={() => {
           // Asked before naming it already; asked again if a Settings page took changes meanwhile (MIPI-130 review).
           leaveSettings(() => exitSettings());
           pickedFromDrawer();

@@ -110,7 +110,7 @@ it("lists archived bots, cobots and earlier chats in Settings, each to open or r
   expect(html).toContain('aria-label="Open Plan the trip read-only"');
   expect(html).toMatch(/aria-label="Restore Plan the trip"><span class="ui-pill-text">Restore</);
   // A side chat whose bot is archived says so, and its Restore waits for the bot.
-  expect(html).toContain("Side chat · Restore Garden first.");
+  expect(html).toContain("Cobot · Restore Garden first.");
   expect(html).toMatch(
     /disabled=""[^>]*aria-label="Restore Seedlings" title="Restore Garden first."/,
   );

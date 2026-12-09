@@ -6,8 +6,10 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
 import {
   botNameRefusal,
+  COBOT_LIMIT,
   createBot,
   createCobot,
+  createSideChat,
   ensureBots,
   liveBots,
   MAIN_BOT_NAME,
@@ -19,7 +21,11 @@ import {
   ChannelBindings,
   ConversationMeta,
   profileRefusal,
+  syncProfileTools,
 } from "../src/agent/conversations.ts";
+import { configure } from "../src/agent/pi/durable.ts";
+import { AgentSettings } from "../src/agent/settings.ts";
+import { resolveBotId } from "../src/agent/vault.ts";
 import { archiveBot, restoreBot } from "../src/agent/archive.ts";
 import { listVisible, OWNER_SCOPE } from "../src/agent/visibility.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
@@ -182,7 +188,7 @@ describe("the main bot (COD-197)", () => {
     expect(profileRefusal({ kind: "bot" }, "pidu")).toBeDefined();
   });
 
-  it("gives cobots independent names, fixed instructions and allowed profiles", async () => {
+  it("lets a bot make cobots of its own purpose and profile, capped and uniquely named (MIPI-136)", async () => {
     const harness = await open();
     try {
       const root = await harness.root(ctx);
@@ -203,36 +209,192 @@ describe("the main bot (COD-197)", () => {
           ),
         ctx,
       );
-      const make = (bot: ConversationId, name: string) =>
-        harness.commit((tx) => createCobot(tx, bot, name, PROFILES), ctx);
+      const make = (bot: ConversationId, name: string, profile: "default" | "empty" = "empty") =>
+        harness.commit(
+          (tx) => createCobot(tx, bot, { name, purpose: `Water the ${name}.`, profile }, PROFILES),
+          ctx,
+        );
       const cobot = await make(parent, "MiPi");
-      expect(await meta(harness, cobot)).toMatchObject({
+      expect(await meta(harness, cobot)).toEqual({
         kind: "cobot",
         name: "MiPi",
         bot: parent,
         profile: "empty",
-        purpose: "Look after the garden.",
+        purpose: "Water the MiPi.",
+        createdBy: "bot:Garden",
       });
       const child = (await harness.conversation(cobot, ctx))!;
-      expect((await child.agent(ctx)).instructions).toBe("Look after the garden.");
+      expect((await child.agent(ctx)).instructions).toBe("Water the MiPi.");
       expect((await child.agent(ctx)).tools).toEqual([]);
+      // A cobot's name is its bot's business: it leaves the bot index alone.
       await harness.commit((tx) => renameBot(tx, cobot, "Garden"), ctx);
       expect((await meta(harness, cobot))?.name).toBe("Garden");
       expect((await harness.snapshot(Bots, ctx))?.names).toEqual({ ...names, garden: parent });
       expect((await harness.commit(liveBots, ctx)).map(({ id }) => id)).toEqual([mainId, parent]);
 
-      const mainCobot = await make(mainId! as ConversationId, "MiPi");
-      expect(await meta(harness, mainCobot)).toMatchObject({ kind: "cobot", profile: "default" });
+      // MiPi's cobot on default acts for MiPi: it has the vault's tools, never MiPi's bot management.
+      const mainCobot = await make(mainId! as ConversationId, "Roses", "default");
+      expect(await meta(harness, mainCobot)).toMatchObject({
+        kind: "cobot",
+        profile: "default",
+        createdBy: "bot:MiPi",
+      });
+      const tools = (await (await harness.conversation(mainCobot, ctx))!.agent(ctx)).tools.map(
+        ({ name }) => name,
+      );
+      expect(tools).toContain("vault_list");
+      expect(tools).not.toContain("create_cobot");
+      expect(tools).not.toContain("create_bot");
+
+      // Unique among the bot's live cobots, ignoring case; another bot's may share it.
+      await expect(make(parent, " garden ")).rejects.toThrow(
+        "There is already a live cobot named garden.",
+      );
+      await expect(
+        harness.commit((tx) => renameBot(tx, mainCobot, "MIPI"), ctx),
+      ).resolves.toBeUndefined();
+      const tulips = await make(parent, "Tulips");
+      await expect(harness.commit((tx) => renameBot(tx, tulips, "GARDEN"), ctx)).rejects.toThrow(
+        "There is already a live cobot named GARDEN.",
+      );
+      // Refused: a cobot making cobots, a chat from before bots, a profile no picker offers.
+      await expect(make(cobot, "Nested")).rejects.toThrow("A cobot can't make cobots of its own.");
+      await expect(make(root.id, "Old chat")).rejects.toThrow(
+        "Only MiPi or a live purpose bot can make cobots.",
+      );
+      await expect(
+        harness.commit(
+          (tx) => createCobot(tx, parent, { name: "Bad", purpose: "x", profile: "main" }, PROFILES),
+          ctx,
+        ),
+      ).rejects.toThrow("main can't be a cobot's profile");
+
+      // At most COBOT_LIMIT live cobots per bot; archiving one makes room.
+      for (let index = 2; index < COBOT_LIMIT; index++) await make(parent, `Bed ${index}`);
+      await expect(make(parent, "One too many")).rejects.toThrow(
+        `Garden already has ${COBOT_LIMIT} live cobots.`,
+      );
+      await harness.commit((tx) => archiveBot(tx, tulips, NOW + 1), ctx);
+      await make(parent, "One more");
+
       const visible = () =>
         harness.commit(async (tx) => (await listVisible(tx, OWNER_SCOPE)).map(({ id }) => id), ctx);
       expect(await visible()).toContain(cobot);
-      await expect(make(cobot, "Nested cobot")).rejects.toThrow("A cobot needs a live parent bot.");
-      await expect(make(root.id, "Old chat")).rejects.toThrow("A cobot needs a live parent bot.");
-      await harness.commit((tx) => archiveBot(tx, parent, NOW + 1), ctx);
+      await harness.commit((tx) => archiveBot(tx, parent, NOW + 2), ctx);
       expect(await visible()).not.toContain(cobot);
-      await expect(make(parent, "Archived")).rejects.toThrow("A cobot needs a live parent bot.");
+      await expect(make(parent, "Archived")).rejects.toThrow(
+        "Only MiPi or a live purpose bot can make cobots.",
+      );
       await harness.commit((tx) => restoreBot(tx, parent, PROFILES), ctx);
       expect(await visible()).toContain(cobot);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("opens side chats under no bot, with everyday tools but never the vault's or a bot's (MIPI-136)", async () => {
+    const harness = await open();
+    try {
+      await ensureBots(harness, PROFILES, NOW);
+      const chat = await harness.commit(
+        (tx) => createSideChat(tx, " Notes ", "default", PROFILES),
+        ctx,
+      );
+      expect(await meta(harness, chat)).toEqual({
+        kind: "chat",
+        name: "Notes",
+        profile: "default",
+        createdBy: "owner",
+      });
+      const tools = (await (await harness.conversation(chat, ctx))!.agent(ctx)).tools.map(
+        ({ name }) => name,
+      );
+      expect(tools).toEqual([...PROFILE_TABLE.default.tools]);
+      expect(tools.some((name) => name.startsWith("vault_") || name.startsWith("secret_"))).toBe(
+        false,
+      );
+      // Its names needn't be unique; it renames as a side chat.
+      await harness.commit((tx) => createSideChat(tx, "Notes", "empty", PROFILES), ctx);
+      await harness.commit((tx) => renameBot(tx, chat, "Ideas"), ctx);
+      expect((await meta(harness, chat))?.name).toBe("Ideas");
+      await expect(
+        harness.commit((tx) => createSideChat(tx, "  ", "default", PROFILES), ctx),
+      ).rejects.toThrow("A side chat needs a name.");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("splits the side chats an older build stored as cobots, once (MIPI-136)", async () => {
+    const harness = await open();
+    try {
+      await ensureBots(harness, PROFILES, NOW);
+      const { mainId } = (await harness.snapshot(Bots, ctx))!;
+      const bot = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "Garden",
+              purpose: "Garden.",
+              profile: "default",
+              createdBy: "owner",
+            },
+            PROFILES,
+          ),
+        ctx,
+      );
+      // As an older build left them: two side chats stored as cobots, one archived with its bot, on default's tools.
+      const older = async (parent: number) =>
+        harness.commit(async (tx) => {
+          const id = await createSideChat(tx, "Old side chat", "default", PROFILES);
+          const stored = await tx.doc(ConversationMeta, id);
+          stored.kind = "cobot";
+          stored.bot = parent;
+          await configure(tx, id, { tools: PROFILES.toolsFor("default", "cobot") });
+          return id;
+        }, ctx);
+      const live = await older(mainId!);
+      const archived = await older(bot);
+      await harness.commit(async (tx) => {
+        await archiveBot(tx, bot, NOW + 1);
+        delete (await tx.doc(Bots)).chatsSplitAt;
+        delete (await tx.doc(AgentSettings)).profileTools;
+      }, ctx);
+
+      expect(await ensureBots(harness, PROFILES, NOW + 2)).toBe(false);
+      expect((await harness.snapshot(Bots, ctx))?.chatsSplitAt).toBe(NOW + 2);
+      for (const id of [live, archived]) {
+        expect(await meta(harness, id)).toMatchObject({ kind: "chat", name: "Old side chat" });
+        expect((await meta(harness, id))?.bot).toBeUndefined();
+        expect(await harness.commit((tx) => resolveBotId(tx, id), ctx)).toBeUndefined();
+      }
+      // The startup sync takes the vault's tools away.
+      expect((await syncProfileTools(harness, PROFILES)).sort()).toEqual([live, archived].sort());
+      const tools = (await (await harness.conversation(live, ctx))!.agent(ctx)).tools.map(
+        ({ name }) => name,
+      );
+      expect(tools).toEqual([...PROFILE_TABLE.default.tools]);
+      // Archived with its bot, it now stays archived when the bot comes back, and comes back on its own.
+      await harness.commit((tx) => restoreBot(tx, bot, PROFILES), ctx);
+      expect((await meta(harness, archived))?.archivedAt).toBe(NOW + 1);
+      await harness.commit((tx) => restoreBot(tx, archived, PROFILES), ctx);
+      expect((await meta(harness, archived))?.archivedAt).toBeUndefined();
+      // Archiving the bot again never takes a side chat with it.
+      await harness.commit((tx) => archiveBot(tx, bot, NOW + 3), ctx);
+      expect((await meta(harness, archived))?.archivedAt).toBeUndefined();
+
+      // Once only: a cobot made since stays one.
+      await harness.commit((tx) => restoreBot(tx, bot, PROFILES), ctx);
+      const cobot = await harness.commit(
+        (tx) =>
+          createCobot(tx, bot, { name: "Worker", purpose: "Work.", profile: "empty" }, PROFILES),
+        ctx,
+      );
+      await ensureBots(harness, PROFILES, NOW + 4);
+      expect((await meta(harness, cobot))?.kind).toBe("cobot");
+      expect((await harness.snapshot(Bots, ctx))?.chatsSplitAt).toBe(NOW + 2);
     } finally {
       await harness.close(ctx);
     }

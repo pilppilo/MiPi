@@ -22,11 +22,11 @@ import {
 } from "../../agent/pi/durable.ts";
 import { isArchived } from "../../agent/archive.ts";
 import {
-  cobotNameRefusal,
+  createSideChat,
   findLiveBot,
   type LiveBot,
   liveBots,
-  prepareCobot,
+  sideChatNameRefusal,
 } from "../../agent/bots.ts";
 import {
   bindChannel,
@@ -109,7 +109,7 @@ export const USAGE_REPLY = "Usage is in Settings → Usage in the web app.";
 export const HELP_TEXT =
   "Hi, I'm MiPi. Send me a message and I'll answer here.\n\n" +
   "/bot lists the bots; /bot <name> switches this chat to one\n" +
-  "/new [name] starts a cobot under this chat’s bot\n" +
+  "/new [name] starts a side chat of your own\n" +
   "/profile shows or sets the tool profile\n" +
   "/model shows or sets the model\n" +
   "/usage points to Settings → Usage in the web app\n" +
@@ -121,25 +121,40 @@ const shortPurpose = (purpose: string): string => {
   return [...line].length > 80 ? `${[...line].slice(0, 79).join("")}…` : line;
 };
 
+/** What this Telegram chat is on when it isn't a bot (MIPI-136): a bot's cobot, or a side chat of the owner's. */
+export type BoundElsewhere =
+  | { readonly kind: "cobot"; readonly name: string; readonly bot: number }
+  | { readonly kind: "chat"; readonly name: string };
+
 /** `/bot`'s answer: the live bots in the web list's order, this chat's marked, and how to switch. */
-export function botList(
-  bots: readonly LiveBot[],
-  current: number,
-  cobot?: { readonly name: string; readonly bot: number },
-): string {
+export function botList(bots: readonly LiveBot[], current: number, here?: BoundElsewhere): string {
   const lines = bots.map(
     (bot) =>
       `${bot.id === current ? "▸" : "•"} ${bot.name}` +
       (bot.purpose === undefined ? "" : ` — ${shortPurpose(bot.purpose)}`),
   );
-  const parent = bots.find(({ id }) => id === cobot?.bot);
-  const here =
-    cobot !== undefined && parent !== undefined
-      ? ["", `This chat is on ${cobot.name}, a cobot under ${parent.name}.`]
-      : bots.some((bot) => bot.id === current)
-        ? []
-        : ["", "This chat is on a conversation of its own."];
-  return ["Bots:", ...lines, ...here, "", "Switch with /bot <name>."].join("\n");
+  const where = (): string[] => {
+    switch (here?.kind) {
+      case "cobot": {
+        const parent = bots.find(({ id }) => id === here.bot);
+        if (parent !== undefined)
+          return ["", `This chat is on ${here.name}, a cobot under ${parent.name}.`];
+        break;
+      }
+      case "chat":
+        return ["", `This chat is on ${here.name}, a side chat.`];
+      case undefined:
+        break;
+      default: {
+        const _: never = here;
+        break;
+      }
+    }
+    return bots.some((bot) => bot.id === current)
+      ? []
+      : ["", "This chat is on a conversation of its own."];
+  };
+  return ["Bots:", ...lines, ...where(), "", "Switch with /bot <name>."].join("\n");
 }
 
 export const NON_TEXT_HINT = "I can only read text messages for now.";
@@ -746,24 +761,21 @@ export class TelegramChannelRuntime {
         await this.#reply(updateId, chatId, () => USAGE_REPLY);
         return;
       case "new":
-        await this.#switchChat(updateId, chatId, async (tx) => {
-          const name = argument || "New cobot";
-          const refused = cobotNameRefusal(name);
+        // A side chat of the owner's own (MIPI-136), under no bot: only bots make cobots.
+        await this.#switchChat(updateId, chatId, async () => {
+          const name = argument || "New side chat";
+          const refused = sideChatNameRefusal(name);
           if (refused !== undefined) return { reply: refused };
-          const meta = await tx.doc(ConversationMeta, conversationId);
-          const bots = await liveBots(tx);
-          const target = meta.kind === "cobot" ? meta.bot : conversationId;
-          // Old /new chats have no parent. A bot archived since admission also falls back to MiPi.
-          const parent =
-            bots.find(({ id }) => id === target) ?? bots.find(({ kind }) => kind === "main");
-          if (parent === undefined)
-            return { reply: "Switch to a live bot with /bot <name> first." };
-          const create = await prepareCobot(tx, parent.id, name, this.#options.profiles);
           return {
-            reply: "Started a new cobot.",
+            reply: "Started a new side chat.",
             rebind: async (tx) => {
-              const cobot = await create();
-              await bindChannel(tx, telegramBinding(chatId), cobot);
+              const chat = await createSideChat(
+                tx,
+                name,
+                this.#options.profile,
+                this.#options.profiles,
+              );
+              await bindChannel(tx, telegramBinding(chatId), chat);
             },
           };
         });
@@ -772,11 +784,15 @@ export class TelegramChannelRuntime {
         await this.#switchChat(updateId, chatId, async (tx) => {
           const bots = await liveBots(tx);
           const meta = await tx.doc(ConversationMeta, conversationId);
-          const cobot =
-            meta.kind === "cobot" && meta.name !== undefined && meta.bot !== undefined
-              ? { name: meta.name, bot: meta.bot }
-              : undefined;
-          const list = botList(bots, conversationId, cobot);
+          const here: BoundElsewhere | undefined =
+            meta.name === undefined
+              ? undefined
+              : meta.kind === "cobot" && meta.bot !== undefined
+                ? { kind: "cobot", name: meta.name, bot: meta.bot }
+                : meta.kind === "chat"
+                  ? { kind: "chat", name: meta.name }
+                  : undefined;
+          const list = botList(bots, conversationId, here);
           if (argument.length === 0) return { reply: list };
           const bot = await findLiveBot(tx, argument);
           if (bot === undefined) {

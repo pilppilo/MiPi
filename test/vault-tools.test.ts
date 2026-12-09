@@ -331,7 +331,12 @@ describe("vault tools", () => {
 
       const cobot = await harness.commit(async (tx) => {
         await renameBot(tx, reader, "Renamed");
-        return createCobot(tx, reader, "Side chat", composition.profiles);
+        return createCobot(
+          tx,
+          reader,
+          { name: "Worker", purpose: "Read.", profile: "default" },
+          composition.profiles,
+        );
       }, ctx);
       for (const conversation of [reader, cobot]) {
         const allowed = await turn(conversation, "web", [call("vault_list")], [get(id)]);

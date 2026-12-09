@@ -1,10 +1,9 @@
 import { type MouseEvent, type Ref, useState } from "react";
 import type { ApprovalSummary, ConversationSummary } from "../protocol.ts";
-import { CobotNameForm } from "./CobotNameForm.tsx";
+import { NameForm } from "./NameForm.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
 import {
   BotMark,
-  ChevronIcon,
   MiPiLogo,
   PlusIcon,
   SearchIcon,
@@ -14,7 +13,7 @@ import {
 } from "./marks.tsx";
 import { switcherShortcut } from "./keys.ts";
 import { conversationLabel } from "./names.ts";
-import { type BotActivity, conversationBranch, type listedBots } from "./session/bots-list.ts";
+import { type BotActivity, type listedBots } from "./session/bots-list.ts";
 import { type availableSpaces, conversationHref, type SpaceId } from "./spaces.ts";
 import type { PiSession } from "./usePiSession.ts";
 
@@ -41,8 +40,8 @@ interface SidebarProps {
   /** Hides the sidebar on a wide screen, or closes the drawer. */
   readonly onHide: () => void;
   /** Runs `then` once an open Settings page's unsaved changes are settled: naming a side chat ends in closing it. */
-  readonly onStartCobot: (then: () => void) => void;
-  readonly onCobotCreated: () => void;
+  readonly onStartSideChat: (then: () => void) => void;
+  readonly onSideChatCreated: () => void;
   readonly onPickSpace: (space: SpaceId) => void;
   readonly onFollowLink: (event: MouseEvent<HTMLAnchorElement>, conversationId: number) => void;
   readonly onToggleNewBot: () => void;
@@ -77,34 +76,20 @@ export function Sidebar({
   settingsToggleRef,
   onCloseDrawer,
   onHide,
-  onStartCobot,
-  onCobotCreated,
+  onStartSideChat,
+  onSideChatCreated,
   onPickSpace,
   onFollowLink,
   onToggleNewBot,
   onToggleSettings,
   onOpenSwitcher,
 }: SidebarProps) {
-  const [helpersOpen, setHelpersOpen] = useState<"open" | "closed">("closed");
-  const [namingUnder, setNamingUnder] = useState<number>();
+  const [naming, setNaming] = useState(false);
   const { activeConversationId } = session;
   const isConnected = session.status === "connected";
   const byId = new Map(session.conversations.map((summary) => [summary.id, summary]));
-  const branch =
-    activeConversationId === undefined ? [] : [...conversationBranch(byId, activeConversationId)];
-  // A new side chat goes under the open bot, or the open side chat's bot; MiPi while an archived one is open.
-  const botHere = topBots.find(({ id }) => branch.includes(id)) ?? listed.main;
-  const inBranchOrder = (id: number): readonly ConversationSummary[] =>
-    (listed.children.get(id) ?? []).flatMap((child) => [child, ...inBranchOrder(child.id)]);
-  const children = topBots.flatMap(({ id }) => inBranchOrder(id));
-  const sideChats = children.filter(({ kind }) => kind === "cobot");
-  // Conversations a bot's own tools made (a history search). They pile up, so they stay folded until one is open.
-  const helpers = children.filter(({ owner }) => owner !== undefined);
-  const helperHere = helpers.some(({ id }) => id === activeConversationId);
-  const showHelpers = helperHere || helpersOpen === "open";
 
   const renderConversationLink = (summary: ConversationSummary) => {
-    const bot = summary.kind === "cobot" ? byId.get(summary.bot ?? 0) : undefined;
     const here = summary.id === activeConversationId;
     return (
       <a
@@ -117,9 +102,6 @@ export function Sidebar({
           <BotMark summary={summary} activity={activity.get(summary.id)} />
         ) : null}
         <span className="bot-name">{conversationLabel(summary)}</span>
-        {bot === undefined || bot.kind === "main" ? null : (
-          <span className="bot-note">{conversationLabel(bot)}</span>
-        )}
         {here || (session.drafts.get(summary.id) ?? "").trim().length === 0 ? null : (
           <span className="bot-note">Draft</span>
         )}
@@ -137,6 +119,26 @@ export function Sidebar({
       {summaries.map((summary) => (
         <li key={summary.id}>{renderConversationLink(summary)}</li>
       ))}
+    </ul>
+  );
+
+  // Each bot with the cobots it made branched under it (MIPI-136). Helpers stay off the sidebar: the Workbench has them.
+  const renderBotTree = (bots: readonly ConversationSummary[]) => (
+    <ul>
+      {bots.map((bot) => {
+        const cobots = listed.cobots.get(bot.id) ?? [];
+        return (
+          <li key={bot.id}>
+            {renderConversationLink(bot)}
+            {cobots.length === 0
+              ? null
+              : renderList(cobots, {
+                  className: "bot-cobots",
+                  "aria-label": `${conversationLabel(bot)}'s cobots`,
+                })}
+          </li>
+        );
+      })}
     </ul>
   );
 
@@ -188,26 +190,25 @@ export function Sidebar({
             {switcherShortcut(typeof navigator === "undefined" ? "" : navigator.userAgent)}
           </kbd>
         </button>
-        {botHere === undefined ? null : namingUnder === botHere.id ? (
-          <CobotNameForm
-            key={botHere.id}
-            label={`New side chat with ${conversationLabel(botHere)}`}
+        {naming ? (
+          <NameForm
+            label="New side chat"
             disabled={!isConnected}
             onSave={async (name) => {
-              if (await session.createCobot(botHere.id, name)) {
-                setNamingUnder(undefined);
-                onCobotCreated();
+              if (await session.createSideChat(name)) {
+                setNaming(false);
+                onSideChatCreated();
               }
             }}
-            onCancel={() => setNamingUnder(undefined)}
+            onCancel={() => setNaming(false)}
           />
         ) : (
           <button
             className="side-row side-row--outlined"
             type="button"
-            title={`A side chat with ${conversationLabel(botHere)}`}
+            title="A chat of your own, under no bot"
             disabled={!isConnected}
-            onClick={() => onStartCobot(() => setNamingUnder(botHere.id))}
+            onClick={() => onStartSideChat(() => setNaming(true))}
           >
             <PlusIcon />
             New side chat
@@ -275,32 +276,17 @@ export function Sidebar({
         {topBots.length === 0 ? (
           <p className="conversation-list-empty">No bots yet.</p>
         ) : (
-          renderList(topBots)
+          renderBotTree(topBots)
         )}
-        {sideChats.length === 0 ? null : (
+        {listed.sideChats.length === 0 ? null : (
           <>
             <div className="side-heading">
-              <h2>Side chats</h2>
+              <h2 id="side-chats-heading">Side chats</h2>
             </div>
-            {renderList(sideChats, { className: "side-chats" })}
-          </>
-        )}
-        {helpers.length === 0 ? null : (
-          <>
-            <button
-              className="side-heading helpers-toggle"
-              type="button"
-              aria-expanded={showHelpers}
-              aria-controls="helper-chats"
-              disabled={helperHere}
-              onClick={() => setHelpersOpen(showHelpers ? "closed" : "open")}
-            >
-              Helpers ({helpers.length})
-              <ChevronIcon />
-            </button>
-            {showHelpers
-              ? renderList(helpers, { className: "side-chats", id: "helper-chats" })
-              : null}
+            {renderList(listed.sideChats, {
+              className: "side-chats",
+              "aria-labelledby": "side-chats-heading",
+            })}
           </>
         )}
       </nav>

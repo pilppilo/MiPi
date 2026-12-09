@@ -12,6 +12,7 @@ import { Harness, createRegistry } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import type { AdminStatus } from "../src/agent/agent-do.ts";
+import { CONVERSATION_KINDS_VERSION } from "../src/agent/guard.ts";
 import {
   exportPage,
   isStaleExport,
@@ -715,6 +716,26 @@ describe("startup guard", () => {
         }),
       ]),
     );
+  });
+
+  it("refuses conversation kinds newer than this build's, or unreadable (MIPI-136)", async () => {
+    // What this build writes, it opens again.
+    const { call: fine } = forOwner("guard-kinds-ok");
+    await seed("guard-kinds-ok", "hello");
+    expect((await fine<AdminStatus>("GET", "/api/admin/status")).meta.conversation_kinds).toBe(
+      String(CONVERSATION_KINDS_VERSION),
+    );
+    const newer = String(CONVERSATION_KINDS_VERSION + 1);
+    const { body } = await refusedAfter("guard-kinds", (sql) =>
+      sql.exec("UPDATE app_meta SET value = ? WHERE key = 'conversation_kinds'", newer),
+    );
+    expect(body.reason).toContain(
+      `Stored conversation kinds ${newer} are newer than this build's ${CONVERSATION_KINDS_VERSION}`,
+    );
+    const { body: garbled } = await refusedAfter("guard-kinds-garbled", (sql) =>
+      sql.exec("UPDATE app_meta SET value = 'two' WHERE key = 'conversation_kinds'"),
+    );
+    expect(garbled.reason).toContain("Stored conversation kinds two");
   });
 
   it("refuses tasks written by a newer Pi Durable, and still allows an export", async () => {

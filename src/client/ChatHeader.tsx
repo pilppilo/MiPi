@@ -1,6 +1,6 @@
 import { type Ref, type RefObject, useEffect, useState } from "react";
 import { BOT_MARKS_CAPABILITY, type ConversationSummary } from "../protocol.ts";
-import { CobotNameForm } from "./CobotNameForm.tsx";
+import { NameForm } from "./NameForm.tsx";
 import { ConversationDetails } from "./ConversationDetails.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
 import { LookEditor } from "./LookEditor.tsx";
@@ -56,7 +56,7 @@ export function ChatHeader({
   onPickSpace,
   detailsRef,
 }: ChatHeaderProps) {
-  const [renamingCobot, setRenamingCobot] = useState<number>();
+  const [renaming, setRenaming] = useState<number>();
   const [confirmingArchive, setConfirmingArchive] = useState<number>();
   const [lookFor, setLookFor] = useState<number>();
   const { activeConversation } = session;
@@ -71,6 +71,13 @@ export function ChatHeader({
   const canLook =
     hasMarks && !readOnly && (activeSummary?.kind === "main" || activeSummary?.kind === "bot");
   const showLook = canLook && lookFor === activeSummary?.id;
+  // A cobot or a side chat is renamed here (MIPI-136); a bot keeps the name it was made with.
+  const renameLabel =
+    activeSummary?.kind === "cobot"
+      ? "Rename cobot"
+      : activeSummary?.kind === "chat"
+        ? "Rename side chat"
+        : undefined;
 
   // The open chat's own run counts too: an agent without the activity graph still shows it working.
   const botActivity =
@@ -187,28 +194,28 @@ export function ChatHeader({
                 />
               )}
               <div className="bot-profile-links">
-                {activeSummary?.kind !== "cobot" ||
-                activeSummary.archivedAt !== undefined ? null : renamingCobot ===
-                  activeSummary.id ? (
-                  <CobotNameForm
+                {renameLabel === undefined ||
+                activeSummary === undefined ||
+                activeSummary.archivedAt !== undefined ? null : renaming === activeSummary.id ? (
+                  <NameForm
                     key={activeSummary.id}
-                    label="Rename cobot"
+                    label={renameLabel}
                     name={activeSummary.name ?? ""}
                     disabled={!isConnected}
                     onSave={(name) => {
                       session.renameBot(activeSummary.id, name);
-                      setRenamingCobot(undefined);
+                      setRenaming(undefined);
                     }}
-                    onCancel={() => setRenamingCobot(undefined)}
+                    onCancel={() => setRenaming(undefined)}
                   />
                 ) : (
                   <button
                     className="text-button"
                     type="button"
                     disabled={!isConnected}
-                    onClick={() => setRenamingCobot(activeSummary.id)}
+                    onClick={() => setRenaming(activeSummary.id)}
                   >
-                    Rename cobot
+                    {renameLabel}
                   </button>
                 )}
                 {archiveQuestion === undefined ||
@@ -236,7 +243,11 @@ export function ChatHeader({
                     disabled={!isConnected}
                     onClick={() => setConfirmingArchive(activeSummary.id)}
                   >
-                    {activeSummary.kind === "cobot" ? "Archive cobot" : "Archive bot"}
+                    {activeSummary.kind === "cobot"
+                      ? "Archive cobot"
+                      : activeSummary.kind === "chat"
+                        ? "Archive side chat"
+                        : "Archive bot"}
                   </button>
                 )}
               </div>
