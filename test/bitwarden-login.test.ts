@@ -534,7 +534,19 @@ describe("the Bitwarden Password Manager client", () => {
       .resolveLogin(OWN_ITEM, refused)
       .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(VaultProviderError);
-    expect(String(error)).toMatch(/refused the API key/);
+    expect(String(error)).toMatch(/refused the API key \(invalid_client\)/);
+    expect(String(error)).not.toContain(CLIENT_SECRET);
+  });
+
+  it("drops a reason that repeats the secret", async () => {
+    const echoed = async () =>
+      new Response(`{"error_description":"bad ${CLIENT_SECRET}","error":"invalid_client"}`, {
+        status: 400,
+      });
+    const error = await client()
+      .resolveLogin(OWN_ITEM, echoed)
+      .catch((caught: unknown) => caught);
+    expect(String(error)).toMatch(/\(invalid_client\)/);
     expect(String(error)).not.toContain(CLIENT_SECRET);
   });
 });
@@ -710,7 +722,28 @@ describe("connecting Bitwarden", () => {
     const refused = fakeBitwarden({ login: () => new Response("", { status: 400 }) });
     await expect(
       finishSetup(fields(), await masterKeyFor(PASSWORD, EMAIL), IDENTITY, refused.fetcher),
-    ).rejects.toThrow(/Bitwarden refused the API key/);
+    ).rejects.toThrow(/refused the API key: check the client_id/);
+    // Bitwarden's own reason, and which server refused it: an EU account's key is refused by bitwarden.com.
+    const explained = fakeBitwarden({
+      login: () =>
+        new Response(
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: "Device verification required.",
+          }),
+          { status: 400 },
+        ),
+    });
+    const reason = await finishSetup(
+      fields(),
+      await masterKeyFor(PASSWORD, EMAIL),
+      IDENTITY,
+      explained.fetcher,
+    ).catch((caught: unknown) => String(caught));
+    expect(reason).toContain(`(${new URL(IDENTITY).host}) refused the API key`);
+    expect(reason).toContain("(Device verification required.)");
+    expect(reason).toContain("BITWARDEN_IDENTITY_URL");
+    expect(reason).not.toContain(CLIENT_SECRET);
     const bw = fakeBitwarden();
     const master = await masterKeyFor(PASSWORD, EMAIL);
     await expect(

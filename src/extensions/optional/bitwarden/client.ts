@@ -49,6 +49,42 @@ export async function readJson(response: Response, what: string): Promise<Record
   throw new VaultProviderError(`Bitwarden's ${what} answer isn't the expected JSON`);
 }
 
+/**
+ * Bitwarden's own reason for refusing a login (MIPI-125 follow-up): "invalid_client" alone said nothing, and a valid
+ * key refused for another reason (the account's region, a new-device check) looked like a wrong one. Only its known
+ * error fields are read, cut short, kept to plain text, and dropped if they hold any of `secrets`.
+ */
+export async function refusalReason(
+  response: Response,
+  secrets: readonly string[],
+): Promise<string | undefined> {
+  const { bytes } = await readCapped(response, 16 * 1024);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed)) return undefined;
+  const model = parsed.ErrorModel ?? parsed.errorModel;
+  const candidates = [
+    parsed.error_description,
+    isRecord(model) ? (model.Message ?? model.message) : undefined,
+    parsed.error,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const text = candidate
+      .replace(/[^\p{L}\p{N} .,:;'()_\-/?!]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+    if (text === "" || secrets.some((secret) => secret !== "" && text.includes(secret))) continue;
+    return text;
+  }
+  return undefined;
+}
+
 /** A redirect, a network failure or an abort, as a short reason. */
 export async function send(
   fetcher: FetchLike,

@@ -25,7 +25,7 @@ import {
   VaultProviderError,
 } from "../../../agent/vault-connector.ts";
 import type { VaultChoice, VaultChoiceKind } from "../../../lib/vault.ts";
-import { EXPIRY_MARGIN_MS, isRecord, readJson, send, under } from "./client.ts";
+import { EXPIRY_MARGIN_MS, isRecord, readJson, refusalReason, send, under } from "./client.ts";
 import {
   decryptText,
   type EncKeys,
@@ -221,11 +221,16 @@ export class BitwardenLoginClient {
       "login",
     );
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      if (response.status !== 400 && response.status !== 401) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new VaultProviderError(`Bitwarden's login failed (${response.status})`);
+      }
+      const reason = await refusalReason(response, [
+        this.#token.clientSecret,
+        this.#token.clientId,
+      ]);
       throw new VaultProviderError(
-        response.status === 400 || response.status === 401
-          ? "Bitwarden refused the API key; it may be rotated or the account disabled: connect it again in Vault"
-          : `Bitwarden's login failed (${response.status})`,
+        `Bitwarden refused the API key${reason === undefined ? "" : ` (${reason})`}; it may be rotated or the account disabled: connect it again in Vault`,
       );
     }
     const body = await readJson(response, "login");
