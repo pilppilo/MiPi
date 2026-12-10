@@ -679,7 +679,7 @@ describe("chat application", () => {
       await first.run({ type: "conversation.open", conversationId: cobot });
       // A side chat falls back to everyday tools, never the vault's (MIPI-136).
       expect(first.messages.views.get(cobot)?.docs["pi.agent"]).toMatchObject({
-        tools: ["schedule", "search_history", "remember", "forget", "web_fetch"],
+        tools: ["schedule", "search_history", "remember", "forget", "web_fetch", "web_search"],
       });
       await first.run({ type: "conversation.open", conversationId: bot });
       await first.run({
@@ -2244,6 +2244,7 @@ describe("chat application", () => {
               "remember",
               "forget",
               "web_fetch",
+              "web_search",
               "vault_list",
               "secret_get",
               "secret_request",

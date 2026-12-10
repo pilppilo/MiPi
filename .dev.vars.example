@@ -35,3 +35,13 @@ MIPI_VAULT_KEY_PREVIOUS=
 # Only for Bitwarden's EU cloud (https://identity.bitwarden.eu, https://api.bitwarden.eu) or a self-hosted server.
 BITWARDEN_IDENTITY_URL=
 BITWARDEN_API_URL=
+# Web search (MIPI-145), optional: set any of these and web_search tries them in order, moving on when one is out of
+# quota, rate limited, refuses its key or is down. All have free tiers with no card. Empty or "off": that one is off.
+EXA_API_KEY=
+TAVILY_API_KEY=
+TINYFISH_API_KEY=
+# A self-hosted SearXNG (https only, with JSON output on in its settings.yml), and its bearer token if it wants one.
+SEARXNG_URL=
+SEARXNG_API_KEY=
+# Optional order or subset, by name: exa, tavily, tinyfish, searxng (default: that order).
+WEB_SEARCH_PROVIDERS=

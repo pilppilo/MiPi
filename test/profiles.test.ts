@@ -206,6 +206,7 @@ describe("tool profiles", () => {
         "schedule",
         "search_history",
         "web_fetch",
+        "web_search",
       ]);
 
       await harness.commit((tx) => setProfile(tx, root.id, "empty", PROFILES), ctx);
@@ -351,6 +352,7 @@ describe("profile tools at startup", () => {
         "schedule",
         "search_history",
         "web_fetch",
+        "web_search",
       ]);
       expect(agent.model).toEqual({ provider: "faux", modelId: "faux-2" });
       expect((await (await harness.conversation(plain, ctx))!.agent(ctx)).tools).toEqual([]);

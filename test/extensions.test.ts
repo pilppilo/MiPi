@@ -37,6 +37,9 @@ import { MEMORY_IDLE_MS, MemoryPassRuntime } from "../src/extensions/builtin/mem
 
 const ctx = BACKGROUND_CONTEXT;
 
+/** The default profile's tools with memory switched off, sorted. */
+const EVERYDAY_WITHOUT_MEMORY = ["schedule", "search_history", "web_fetch", "web_search"];
+
 const tool = (name: string): ToolRegistration => ({
   name,
   description: `${name} (test)`,
@@ -257,6 +260,15 @@ describe("input origin", () => {
     expect(connectorsOf(full.options.registry.snapshot()).origins.prefixes()).toContain("sched");
   });
 
+  it("gives tools the lane's bindings through the connectors, and none outside a Durable Object (MIPI-145)", () => {
+    const lane = composeMipi({ readEnv: (name) => (name === "SOME_KEY" ? "value" : undefined) });
+    expect(connectorsOf(lane.options.registry.snapshot()).readEnv("SOME_KEY")).toBe("value");
+    expect(connectorsOf(lane.options.registry.snapshot()).readEnv("OTHER")).toBeUndefined();
+    expect(connectorsOf(composeMipi().options.registry.snapshot()).readEnv("SOME_KEY")).toBe(
+      undefined,
+    );
+  });
+
   it("keeps the stored reminder destination as a delivery destination", () => {
     const stored: ReminderDestination[] = [
       { kind: "telegram", chatId: 42 },
@@ -278,6 +290,7 @@ describe("input origin", () => {
       "plug_call",
       "plug_add",
       "plug_connect",
+      "web_search",
     ]);
     // Bound per agent: a bare one declares none, and composing it leaves the other as it was.
     const bare = composeMipi({ extensions: [] });
@@ -292,6 +305,7 @@ describe("input origin", () => {
       "plug_call",
       "plug_add",
       "plug_connect",
+      "web_search",
     ]);
   });
 });
@@ -363,7 +377,7 @@ describe("switching an extension off for one conversation", () => {
       await harness.commit((tx) => composition.switchOff(tx, off.id, ["memory"]), ctx);
       await (await off.submit({ type: "input", content: "hi" }, ctx)).wait(ctx);
       const offPrompt = offered(requests.at(-1)!);
-      expect(offPrompt.tools).toEqual(["schedule", "search_history", "web_fetch"]);
+      expect(offPrompt.tools).toEqual(["schedule", "search_history", "web_fetch", "web_search"]);
       expect(offPrompt.prompt).not.toContain("The owner drinks tea.");
 
       const other = await create();
@@ -377,6 +391,7 @@ describe("switching an extension off for one conversation", () => {
         "schedule",
         "search_history",
         "web_fetch",
+        "web_search",
       ]);
 
       // Switched back on: the default selection again.
@@ -414,14 +429,14 @@ describe("switching an extension off for one conversation", () => {
       await harness.commit((tx) => composition.switchOff(tx, conversation.id, ["memory"]), ctx);
       await harness.commit((tx) => setProfile(tx, conversation.id, "empty", profiles), ctx);
       await harness.commit((tx) => setProfile(tx, conversation.id, "default", profiles), ctx);
-      expect(await toolsOf(conversation.id)).toEqual(["schedule", "search_history", "web_fetch"]);
+      expect(await toolsOf(conversation.id)).toEqual(EVERYDAY_WITHOUT_MEMORY);
 
       // A boot after a profile change runs the sync over every conversation: it finds nothing to give back.
       await harness.commit(async (tx) => {
         delete (await tx.doc(AgentSettings)).profileTools;
       }, ctx);
       expect(await syncProfileTools(harness, profiles)).toEqual([]);
-      expect(await toolsOf(conversation.id)).toEqual(["schedule", "search_history", "web_fetch"]);
+      expect(await toolsOf(conversation.id)).toEqual(EVERYDAY_WITHOUT_MEMORY);
     } finally {
       await harness.close(ctx);
     }
@@ -546,11 +561,7 @@ describe("the startup profile sync with an extension switched off", () => {
       }, ctx);
       expect(await syncProfileTools(harness, profiles)).toEqual([conversation.id]);
       const agent = await (await harness.conversation(conversation.id, ctx))!.agent(ctx);
-      expect(agent.tools.map(({ name }) => name).sort()).toEqual([
-        "schedule",
-        "search_history",
-        "web_fetch",
-      ]);
+      expect(agent.tools.map(({ name }) => name).sort()).toEqual(EVERYDAY_WITHOUT_MEMORY);
       expect(agent.extensions.map(({ name }) => name)).not.toContain("memory");
       // And it doesn't keep rewriting: the next run finds it as expected.
       await harness.commit(async (tx) => {
