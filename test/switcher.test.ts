@@ -230,7 +230,7 @@ describe("Messages (MIPI-132)", () => {
       SCAN_LIMIT_NOTE,
     );
     expect(messageProvider(done({ matches: [] }), conversations, label)(query)).toMatchObject({
-      items: [],
+      items: [{ kind: "search", busy: false }],
       note: "No messages found.",
     });
     const failed = messageProvider(

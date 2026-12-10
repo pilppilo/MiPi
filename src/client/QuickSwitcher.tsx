@@ -60,6 +60,8 @@ export function QuickSwitcher({
 }: QuickSwitcherProps) {
   const [text, setText] = useState("");
   const [search, setSearch] = useState<MessageSearch>(NO_MESSAGE_SEARCH);
+  // A search just answered: once drawn, Enter opens its first message, if it still answers what's typed.
+  const toFirstMessageRef = useRef(false);
   // Off each time it opens (decision 6): archived chats are there only when asked for.
   const [includeArchived, setIncludeArchived] = useState(false);
   const [selected, setSelected] = useState(0);
@@ -86,15 +88,10 @@ export function QuickSwitcher({
       switch (outcome.kind) {
         case "superseded":
           return;
-        case "done": {
+        case "done":
+          toFirstMessageRef.current = true;
           setSearch({ status: "done", answer: outcome.answer });
-          // The first message found is the one Enter opens next.
-          const before = sections
-            .filter(({ id: section }) => section !== "messages")
-            .reduce((count, section) => count + section.items.length, 0);
-          setSelected(before);
           return;
-        }
         case "failed":
           setSearch({ status: "failed", ...asked, message: outcome.message });
           return;
@@ -106,6 +103,15 @@ export function QuickSwitcher({
     });
   };
   const activeId = current === undefined ? undefined : optionId(items[current]!);
+
+  // A search answered: Enter opens its first message next. Only when that answer is still drawn (nothing typed or
+  // switched since) and found something; otherwise the selection stays where it was.
+  const firstMessage = items.findIndex(({ kind }) => kind === "message");
+  useEffect(() => {
+    if (!toFirstMessageRef.current) return;
+    toFirstMessageRef.current = false;
+    if (firstMessage >= 0) setSelected(firstMessage);
+  }, [search, firstMessage]);
 
   // Opened to be typed into.
   useEffect(() => inputRef.current?.focus(), []);
@@ -199,7 +205,12 @@ export function QuickSwitcher({
             setSelected(0);
           }}
         />
-        <div id={listId} className="switcher-list" role="listbox" aria-label="Bots and chats">
+        <div
+          id={listId}
+          className="switcher-list"
+          role="listbox"
+          aria-label={messages === undefined ? "Bots and chats" : "Bots, chats and messages"}
+        >
           {sections.map((section) => (
             <div key={section.id} role="group" aria-labelledby={`${id}-${section.id}`}>
               <div id={`${id}-${section.id}`} className="switcher-heading" role="presentation">

@@ -47,7 +47,14 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const autoScrollStartedAtRef = useRef(0);
   const firstEntryRef = useRef<number | undefined>(undefined);
   const lastSendingRef = useRef<string | undefined>(undefined);
+  // A jump to a search hit (MIPI-132): scrolling to it, so position tracking mustn't pin to the latest meanwhile; and the
+  // row marked, with the timer that unmarks it.
+  const jumpingRef = useRef(false);
+  const markedRef = useRef<{ row: HTMLElement; timer: number } | undefined>(undefined);
   const { activeConversation, activeConversationId } = session;
+  const jump = session.jump;
+  const jumpReady =
+    jump !== undefined && jump.status === "ready" && jump.conversationId === activeConversationId;
   const live = activeConversation?.live ?? null;
   // Behind a running reply, a message on its way shows in the composer's queue instead.
   const sending =
@@ -96,9 +103,63 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     autoScrollFrameRef.current = requestAnimationFrame(step);
   };
 
+  /** Takes the mark off the row a jump marked, and stops its timer. */
+  const unmark = (): void => {
+    const marked = markedRef.current;
+    if (marked === undefined) return;
+    window.clearTimeout(marked.timer);
+    marked.row.classList.remove("transcript-jumped", "transcript-jumped--still");
+    markedRef.current = undefined;
+  };
+
+  /** A jump's scroll is over, or the owner took over: position tracking counts again. */
+  const endJumpScroll = (): void => {
+    jumpingRef.current = false;
+  };
+
+  /**
+   * A message a search found (MIPI-132): to the middle of the view, which stops following the latest message, and
+   * marked for a moment. A row the quiet chat folded or hid has no place of its own: the next row shown stands in for
+   * it, else the one before. Runs before the bottom-pinning below, so nothing scrolls to the latest first.
+   */
+  const scrollToJump = (transcript: HTMLElement, entryId: number): void => {
+    const rows = [...transcript.querySelectorAll<HTMLElement>("[data-entry-id]")];
+    const idOf = (row: HTMLElement): number => Number(row.dataset["entryId"]);
+    const row =
+      rows.find((each) => idOf(each) === entryId) ??
+      rows.find((each) => idOf(each) > entryId) ??
+      rows.findLast((each) => idOf(each) < entryId);
+    if (row === undefined) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    pinToLatestRef.current = false;
+    stopAutoScroll();
+    unmark();
+    jumpingRef.current = !reduced;
+    if (!reduced) {
+      // Smooth scrolling passes near the latest message on its way up: tracking waits until it ends.
+      transcript.addEventListener("scrollend", endJumpScroll, { once: true });
+      window.setTimeout(endJumpScroll, 1_000);
+    }
+    row.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+    const mark = reduced ? "transcript-jumped--still" : "transcript-jumped";
+    // Restarts the animation when the same row is marked again.
+    void row.offsetWidth;
+    row.classList.add(mark);
+    markedRef.current = { row, timer: window.setTimeout(unmark, 1_500) };
+  };
+
   useLayoutEffect(() => {
     const transcript = transcriptRef.current;
     if (transcript === null) return;
+
+    if (jumpReady && jump !== undefined) {
+      renderedConversationRef.current = activeConversationId;
+      firstEntryRef.current = activeConversation?.entries[0]?.id;
+      transcriptHeightRef.current = transcript.scrollHeight;
+      scrollToJump(transcript, jump.entryId);
+      session.clearJump();
+      return;
+    }
 
     const firstEntry = activeConversation?.entries[0]?.id;
     const previousFirst = firstEntryRef.current;
@@ -139,33 +200,14 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     followLatest(transcript);
   });
 
-  useEffect(() => () => stopAutoScroll(), []);
+  useEffect(
+    () => () => {
+      stopAutoScroll();
+      unmark();
+    },
+    [],
+  );
 
-  // A message a search found (MIPI-132): once loaded, it goes to the middle of the view, the view stops following the
-  // latest message, and the message is marked for a moment. A row the quiet chat folded away has no place of its own,
-  // so the next row shown stands in for it.
-  const jump = session.jump;
-  const jumpReady =
-    jump !== undefined && jump.status === "ready" && jump.conversationId === activeConversationId;
-  useEffect(() => {
-    const transcript = transcriptRef.current;
-    if (!jumpReady || transcript === null || jump === undefined) return;
-    const rows = [...transcript.querySelectorAll<HTMLElement>("[data-entry-id]")];
-    const row =
-      rows.find((each) => Number(each.dataset["entryId"]) === jump.entryId) ??
-      rows.find((each) => Number(each.dataset["entryId"]) > jump.entryId);
-    session.clearJump();
-    if (row === undefined) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    pinToLatestRef.current = false;
-    stopAutoScroll();
-    row.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
-    row.classList.add(reduced ? "transcript-jumped--still" : "transcript-jumped");
-    window.setTimeout(
-      () => row.classList.remove("transcript-jumped", "transcript-jumped--still"),
-      1_500,
-    );
-  }, [jumpReady, jump, session.clearJump]);
   const jumpMissing =
     jump !== undefined && jump.status === "missing" && jump.conversationId === activeConversationId;
 
@@ -184,12 +226,14 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
   const trackTranscriptPosition = (): void => {
     const transcript = transcriptRef.current;
-    if (transcript === null || autoScrollingRef.current) return;
+    if (transcript === null || autoScrollingRef.current || jumpingRef.current) return;
     pinToLatestRef.current = atLatest(transcript);
   };
 
   const interruptAutoScroll = (): void => {
     if (autoScrollingRef.current) stopAutoScroll();
+    // The owner scrolls or touches: where they go is theirs to track.
+    endJumpScroll();
   };
 
   /** Scrolling up stops following at once: the next word of a reply can't pull the view back down first. */

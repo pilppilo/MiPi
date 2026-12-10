@@ -227,10 +227,11 @@ export function messageProvider(
           ];
         });
         const notes = [
-          ...(items.length === 0 ? ["No messages found."] : []),
           ...(answer.moreMatches ? [MORE_MATCHES_NOTE] : []),
           ...(answer.scanLimitHit ? [SCAN_LIMIT_NOTE] : []),
         ];
+        // Nothing found: the search row stays, so the selection stays on it and it can run again.
+        if (items.length === 0) return searchRow(false, ["No messages found.", ...notes].join(" "));
         return {
           id: "messages",
           title: "Messages",

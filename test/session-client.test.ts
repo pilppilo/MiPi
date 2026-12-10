@@ -1248,4 +1248,66 @@ describe("message search and jumping to a message (MIPI-132)", () => {
     client.openConversation(1);
     expect(client.getState().jump).toBeUndefined();
   });
+
+  it("refuses text the agent would close the connection over, without sending it (review of #149)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(SEARCH));
+    transport.clear();
+    await expect(client.searchHistory("a\u0000b", false)).resolves.toMatchObject({
+      kind: "failed",
+    });
+    await expect(client.searchHistory("half \uD800", false)).resolves.toMatchObject({
+      kind: "failed",
+    });
+    expect(transport.sent).toEqual([]);
+  });
+
+  it("fails a jump whose conversation won't open, instead of waiting (review of #149)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(
+      snapshot(SEARCH, [
+        { id: 1, kind: "main" },
+        { id: 2, kind: "bot" },
+      ]),
+    );
+    transport.clear();
+    const jumping = client.openEntry(2, 30);
+    const open = transport.sent.find(({ type }) => type === "conversation.open")!;
+    transport.receive({
+      type: "command.result",
+      command: "conversation.open",
+      requestId: open["requestId"],
+      ok: false,
+      error: { code: "not_found", message: "No such conversation" },
+    });
+    await jumping;
+    expect(client.getState().jump).toBeUndefined();
+    expect(client.getState().session.error).toBe("No such conversation");
+  });
+
+  it("waits for a fresh view of a chat seen earlier, and jumps into an archived one too (review of #149)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(
+      snapshot(SEARCH, [
+        { id: 1, kind: "main" },
+        { id: 2, kind: "bot", name: "Garden", archivedAt: 5 },
+      ]),
+    );
+    // Seen before, then left: its held view is stale.
+    client.openConversation(2);
+    transport.receive(view(2, [10]));
+    client.openConversation(1);
+    transport.clear();
+    const jumping = client.openEntry(2, 12);
+    await Promise.resolve();
+    // Nothing loaded from the stale view: the jump waits for the view the switch asked for.
+    expect(transport.types()).toEqual(["conversation.open"]);
+    transport.receive(view(2, [10, 11, 12]));
+    await jumping;
+    expect(client.getState().jump).toEqual({ conversationId: 2, entryId: 12, status: "ready" });
+    expect(transport.types()).toEqual(["conversation.open"]);
+  });
 });

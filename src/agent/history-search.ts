@@ -10,7 +10,8 @@
  *
  * Fair, recency-first scanning: main MiPi first, then the other conversations newest-created first, one page each per
  * round, newest entries first, each page in a commit of its own so a scan never holds the commit line for long. One
- * busy old chat can't starve the rest, and the hard caps (`maxMatches`, `maxEntriesScanned`) bound the work.
+ * busy old chat can't starve the rest: the match cap is checked between rounds, so every conversation's newest page is
+ * read; the entry cap (`maxEntriesScanned`) is checked before each page.
  */
 import type { Message } from "./pi/ai.ts";
 import type { Context } from "./pi/context.ts";
@@ -95,22 +96,31 @@ const callsAny = (entry: EntryRecord, tools: ReadonlySet<string>): boolean =>
   ) ??
     false);
 
-/** The entry's match for `needle` (lowercase), or undefined. A user entry is searched without its time stamp. */
-function matchOf(entry: EntryRecord, needle: string): HistoryMatch | undefined {
+/** `text` as a regular expression that matches it literally. */
+const literal = (text: string): RegExp =>
+  new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+
+/**
+ * The entry's match for `pattern`, or undefined. A user entry is searched without its time stamp. The match is found
+ * in the text itself, never in a lowercased copy: lowercasing can change a string's length (`İ` becomes two code
+ * units), which would put the highlight in the wrong place.
+ */
+function matchOf(entry: EntryRecord, pattern: RegExp): HistoryMatch | undefined {
   const role = UserEntry.is(entry) ? "user" : AssistantEntry.is(entry) ? "assistant" : undefined;
   if (role === undefined) return undefined;
   const message = entry.model?.[0];
   const raw = messageText(message);
   const text = role === "user" ? parseStamp(raw).text : raw;
-  const index = text.toLowerCase().indexOf(needle);
-  if (index === -1) return undefined;
+  const found = pattern.exec(text);
+  if (found === null) return undefined;
+  const index = found.index;
   const timestamp =
     message !== undefined && message.role !== "toolResult" ? message.timestamp : undefined;
   return {
     conversationId: entry.conversationId,
     entryId: entry.id,
     role,
-    ...snippetOf(text, index, needle.length),
+    ...snippetOf(text, index, found[0].length),
     ...(typeof timestamp === "number" && Number.isFinite(timestamp) ? { timestamp } : {}),
   };
 }
@@ -128,8 +138,9 @@ export async function searchConversations(
   context: Context,
   options: HistorySearchOptions,
 ): Promise<HistorySearchResult> {
-  const needle = term.trim().toLowerCase();
+  const needle = term.trim();
   if (needle.length === 0) throw new Error("Search term must contain text");
+  const pattern = literal(needle);
   const { scope, maxMatches, maxEntriesScanned, skipToolCalls } = options;
 
   const order = await api.commit(async (tx) => {
@@ -144,7 +155,7 @@ export async function searchConversations(
   const takeTurn = (turn: readonly EntryRecord[]) => {
     if (skipToolCalls !== undefined && turn.some((entry) => callsAny(entry, skipToolCalls))) return;
     for (const entry of turn) {
-      const match = matchOf(entry, needle);
+      const match = matchOf(entry, pattern);
       if (match !== undefined) found.push(match);
     }
   };
@@ -155,8 +166,6 @@ export async function searchConversations(
   rounds: while (active.length > 0) {
     const next: Scan[] = [];
     for (const scan of active) {
-      // One match past the cap is enough to know there are more.
-      if (found.length > maxMatches) break rounds;
       if (maxEntriesScanned !== undefined && scanned >= maxEntriesScanned) {
         scanLimitHit = true;
         break rounds;
@@ -170,9 +179,19 @@ export async function searchConversations(
         context,
       );
       scanned += page.items.length;
+      let inherited = false;
       for (const entry of page.items) {
-        // A fork's scan includes its inherited history; count each entry once, in the conversation that wrote it.
-        if (entry.conversationId !== scan.id) continue;
+        // A fork's scan goes on into its inherited history, all of it older: those entries are matched once, in the
+        // conversation that wrote it, so this fork's scan ends here.
+        if (entry.conversationId !== scan.id) {
+          inherited = true;
+          break;
+        }
+        // Nothing to skip: each entry stands alone, so a scan that stops mid-turn still keeps what it read.
+        if (skipToolCalls === undefined) {
+          takeTurn([entry]);
+          continue;
+        }
         // Entries are newest-first. Reaching the user entry completes one whole turn.
         scan.turn.push(entry);
         if (UserEntry.is(entry)) {
@@ -180,7 +199,7 @@ export async function searchConversations(
           scan.turn = [];
         }
       }
-      if (page.next === undefined) {
+      if (page.next === undefined || inherited) {
         // The oldest turn may start before any user entry (a greeting): it is still a turn.
         takeTurn(scan.turn);
         scan.turn = [];
@@ -190,6 +209,9 @@ export async function searchConversations(
       }
     }
     active = next;
+    // Checked once a round, so every conversation's newest page is read before the cap stops the search: one past
+    // the cap is enough to know there are more.
+    if (found.length > maxMatches) break;
   }
 
   const sorted = found.sort((a, b) => b.entryId - a.entryId);

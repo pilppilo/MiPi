@@ -175,4 +175,41 @@ describe("core message search", () => {
     expect(whole).toMatchObject({ moreMatches: false, scanLimitHit: false });
     expect(whole.matches).toHaveLength(5);
   });
+
+  it("keeps the highlight inside the text when lowercasing would change its length (review of #149)", async () => {
+    const h = await open();
+    // "İ" lowercases to two code units: an offset from a lowercased copy would land past the end.
+    await conversation(h, [{ user: "İİİİabc" }]);
+    const [found] = (await search(h, "ABC")).matches;
+    expect(found).toMatchObject({ snippet: "İİİİabc", matchStart: 4, matchLength: 3 });
+    // Special characters are searched literally.
+    await conversation(h, [{ user: "costs $5 (maybe)" }]);
+    expect((await search(h, "$5 (may")).matches).toHaveLength(1);
+  });
+
+  it("reads every chat's newest page before the match cap stops it (review of #149)", async () => {
+    const h = await open();
+    const main = await conversation(
+      h,
+      Array.from({ length: 40 }, (_, index) => ({ user: `old tulip ${index}` })),
+    );
+    // The newest message of all, in a bot read after MiPi.
+    const bot = await conversation(h, [{ user: "tulip today" }]);
+    await h.commit(async (tx) => {
+      (await tx.doc(Bots)).mainId = main.id;
+    }, ctx);
+    // MiPi is read first and alone holds more than the cap: the bot's newest page is still read in that round.
+    const found = await search(h, "tulip", { maxMatches: 30 });
+    expect(found.moreMatches).toBe(true);
+    expect(found.matches[0]).toMatchObject({ conversationId: bot.id, snippet: "tulip today" });
+  });
+
+  it("keeps an answer read just before the entry cap, when no turn is skipped (review of #149)", async () => {
+    const h = await open();
+    await conversation(h, [{ user: "hello", assistant: "the tulip answer" }]);
+    // One entry read: the answer, newest; its turn's user entry is never reached.
+    const found = await search(h, "tulip", { maxEntriesScanned: 1 });
+    expect(found.matches.map(({ role }) => role)).toEqual(["assistant"]);
+    expect(found.scanLimitHit).toBe(true);
+  });
 });

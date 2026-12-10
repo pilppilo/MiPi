@@ -518,16 +518,20 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   };
 
   /**
-   * A message a search found (MIPI-132): its conversation opens over Settings, as a picked chat does, at that message.
-   * The transcript scrolls to it once it's loaded (`session.jump`), so focus goes to the conversation's heading.
+   * A message a search found (MIPI-132): its conversation opens over Settings, as a picked chat does, at that message,
+   * in Chat whichever space was shown: only the transcript can show a message (as `askMiPiNow`). The transcript scrolls
+   * to it once it's loaded (`session.jump`), so focus goes to the conversation's heading.
    */
   const pickMessageFromSwitcher = (conversationId: number, entryId: number): void => {
     setSwitcherOpen(false);
     switcherReturnRef.current = null;
     leaveSettings(() => {
       exitSettings(() => {
+        setChosenSpace("chat");
         if (conversationId !== session.activeConversationId) {
-          window.history.pushState(null, "", conversationHref(conversationId, space));
+          window.history.pushState(null, "", conversationHref(conversationId, "chat"));
+        } else if (space !== "chat") {
+          window.history.replaceState(null, "", conversationHref(conversationId, "chat"));
         }
         void session.openEntry(conversationId, entryId);
       });

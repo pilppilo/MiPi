@@ -240,6 +240,8 @@ export class SessionClient {
   >();
   // The newest jump asked for: an older one that finishes later changes nothing.
   #jumpToken = 0;
+  // The `conversation.open` a jump sent, so a refused open fails the jump instead of leaving it waiting.
+  #jumpOpen: { readonly requestId: string; readonly conversationId: number } | undefined;
   // The newest `usage.read` in flight: an older one's answer is dropped.
   #usageRequest: string | undefined;
   // A view asked for usage on an open socket whose first snapshot hasn't arrived: that snapshot decides.
@@ -545,6 +547,15 @@ export class SessionClient {
       else this.#dispatch({ type: "error", message: parsed.error.message });
       return;
     }
+    if (
+      parsed.type === "command.result" &&
+      parsed.command === "conversation.open" &&
+      parsed.requestId === this.#jumpOpen?.requestId
+    ) {
+      const { conversationId } = this.#jumpOpen;
+      this.#jumpOpen = undefined;
+      if (!parsed.ok) this.#failViewWaiters(conversationId, new Error(parsed.error.message));
+    }
     if (parsed.type === "command.result" && parsed.command === "history.search") {
       const complete = this.#searches.get(parsed.requestId);
       this.#searches.delete(parsed.requestId);
@@ -726,11 +737,14 @@ export class SessionClient {
     this.#select(conversationId);
   };
 
-  /** Switches the open conversation, leaving any jump as it is. */
-  #select(conversationId: number): void {
+  /** Switches the open conversation, leaving any jump as it is: the open's request id, or undefined unsent. */
+  #select(conversationId: number): string | undefined {
     this.#selectedConversation = conversationId;
     this.#dispatch({ type: "select", conversationId });
-    this.#send({ type: "conversation.open", requestId: this.#platform.randomId(), conversationId });
+    const requestId = this.#platform.randomId();
+    return this.#send({ type: "conversation.open", requestId, conversationId })
+      ? requestId
+      : undefined;
   }
 
   // Message search and jumping to a message (MIPI-132).
@@ -753,6 +767,13 @@ export class SessionClient {
       return Promise.resolve({
         kind: "failed",
         message: `Search for 1 to ${MAX_HISTORY_QUERY_CHARACTERS} characters.`,
+      });
+    }
+    // The agent's own rule (`parseClientCommand`): sent anyway, such text would close the connection.
+    if (text.includes("\0") || /[\uD800-\uDFFF]/u.test(text)) {
+      return Promise.resolve({
+        kind: "failed",
+        message: "That text has characters MiPi can't search for.",
       });
     }
     const transport = this.#open();
@@ -780,9 +801,18 @@ export class SessionClient {
     });
   };
 
-  /** The conversation's first view on this socket, or at once when one was merged already. */
-  #viewOf(conversationId: number): Promise<void> {
-    if (this.#views.has(conversationId) && this.#transcripts.has(conversationId)) {
+  #failViewWaiters(conversationId: number, error: Error): void {
+    const waiters = this.#viewWaiters.get(conversationId);
+    this.#viewWaiters.delete(conversationId);
+    for (const { reject } of waiters ?? []) reject(error);
+  }
+
+  /**
+   * The conversation's view: the next one to arrive when `fresh` (a switch just asked for it, and one held from an
+   * earlier visit may be stale), else the one held, if any.
+   */
+  #viewOf(conversationId: number, fresh: boolean): Promise<void> {
+    if (!fresh && this.#views.has(conversationId) && this.#transcripts.has(conversationId)) {
       return Promise.resolve();
     }
     return new Promise((resolve, reject) => {
@@ -808,9 +838,19 @@ export class SessionClient {
     const token = ++this.#jumpToken;
     const current = (): boolean => token === this.#jumpToken;
     this.#setJump({ conversationId, entryId, status: "loading" });
-    if (this.#selectedConversation !== conversationId) this.#select(conversationId);
+    let fresh = false;
+    if (this.#selectedConversation !== conversationId) {
+      const requestId = this.#select(conversationId);
+      if (requestId === undefined) {
+        // Offline: `#send` put that on the error line. Nothing is waiting.
+        this.#setJump(undefined);
+        return;
+      }
+      this.#jumpOpen = { requestId, conversationId };
+      fresh = true;
+    }
     try {
-      await this.#viewOf(conversationId);
+      await this.#viewOf(conversationId, fresh);
       if (!current()) return;
       if (this.#holds(conversationId, entryId)) {
         this.#setJump({ conversationId, entryId, status: "ready" });
