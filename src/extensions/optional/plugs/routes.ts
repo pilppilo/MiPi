@@ -18,9 +18,21 @@ import type {
   PlugOAuthError,
   PlugOAuthStart,
   PlugOAuthStatus,
+  PlugRefresh,
+  PlugRefreshAccepted,
   PlugView,
 } from "../../../lib/plugs.ts";
 import { forgetSession, listTools, type McpPost, publicPost, sessionKey } from "./mcp.ts";
+import {
+  acceptedPermissions,
+  diffTools,
+  forgetReviews,
+  hasChanges,
+  putReview,
+  REVIEW_TOKEN,
+  REVIEW_TTL_MS,
+  takeReview,
+} from "./review.ts";
 import {
   authorizeUrl,
   type Client,
@@ -59,6 +71,8 @@ export const PLUGS_PREFIX = "/api/plugs";
 const ITEM = /^\/(plg_[0-9a-f]{16})$/;
 const REFRESH = /^\/(plg_[0-9a-f]{16})\/refresh$/;
 const TOOLS = /^\/(plg_[0-9a-f]{16})\/tools$/;
+const REFRESH_ACCEPT = /^\/(plg_[0-9a-f]{16})\/refresh\/accept$/;
+const REFRESH_DISCARD = /^\/(plg_[0-9a-f]{16})\/refresh\/discard$/;
 
 const json = (body: unknown, status = 200): Response => Response.json(body, { status });
 const error = (message: string, status: number): Response => json({ error: message }, status);
@@ -285,6 +299,7 @@ async function update(
     // Another server or sign-in: the old session means nothing to it.
     if (next.url !== current.url || JSON.stringify(next.auth) !== JSON.stringify(current.auth)) {
       forgetSession(sessionKey(current));
+      forgetReviews(id);
     }
     // Another server: its tools are not this one's.
     if (next.url !== current.url) {
@@ -331,6 +346,7 @@ async function remove(id: string, context: ExtensionRouteContext): Promise<Respo
   }, BACKGROUND_CONTEXT);
   if (removed === undefined) return error("No such plug", 404);
   forgetSession(sessionKey(removed));
+  forgetReviews(id);
   // Its OAuth sign-in was the plug's alone. A header secret it used is the owner's own, and stays.
   const signedIn = oauthSecretOf(removed);
   if (signedIn !== undefined) context.vault?.removeOAuthCredential(signedIn);
@@ -347,7 +363,11 @@ async function tools(id: string, context: ExtensionRouteContext): Promise<Respon
   return json({ tools: found.map(({ name, description }) => ({ name, description })) });
 }
 
-/** Lists a plug's tools now, as the owner, and keeps them (the owner reviews changes before keeping in slice 3). */
+/**
+ * Lists a plug's tools now, as the owner. The first list is kept as it comes. A later one that changes nothing only
+ * notes when MiPi looked; one that adds, removes or changes a tool keeps nothing until the owner accepts its review
+ * (`review.ts`), since an allowed tool would otherwise run, changed, without a card.
+ */
 async function refresh(id: string, context: ExtensionRouteContext): Promise<Response> {
   const { plug, ownHosts } = await context.harness.commit(async (tx) => {
     const doc = await tx.doc(PlugsDoc);
@@ -423,7 +443,7 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     }
     kept.push(one);
   }
-  const saved = await context.harness.commit(async (tx) => {
+  const found = await context.harness.commit(async (tx) => {
     // The plug may have been removed or moved while its server answered: then these tools aren't its tools.
     const plugs = await tx.doc(PlugsDoc);
     const index = plugs.plugs.findIndex((one) => one.id === id);
@@ -434,36 +454,33 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     if (JSON.stringify(current.auth) !== JSON.stringify(plug.auth))
       return { kind: "moved" as const };
     const doc = await tx.doc(PlugTools, id, null);
-    const before = new Map(doc.tools.map((tool) => [tool.name, tool]));
-    const after = new Map(kept.map((tool) => [tool.name, tool]));
-    const changes = {
-      added: kept.filter(({ name }) => !before.has(name)).map(({ name }) => name),
-      removed: [...before.keys()].filter((name) => !after.has(name)),
-      changed: kept
-        .filter((tool) => {
-          const old = before.get(tool.name);
-          return (
-            old !== undefined &&
-            (old.description !== tool.description || old.inputSchema !== tool.inputSchema)
-          );
-        })
-        .map(({ name }) => name),
-    };
-    doc.tools = kept;
-    doc.fetchedAt = Date.now();
-    doc.protocolVersion = listed.protocolVersion;
-    // A tool that's gone loses its setting: should the service bring one back by that name, it starts on the default.
-    if (changes.removed.some((name) => Object.hasOwn(current.toolPermissions, name))) {
-      plugs.plugs[index] = {
-        ...current,
-        toolPermissions: Object.fromEntries(
-          Object.entries(current.toolPermissions).filter(([name]) => after.has(name)),
-        ),
-      };
+    const before = plain(doc.tools);
+    const diff = diffTools(current, before, kept);
+    // The first list is kept as it comes: there is nothing yet to compare, and every tool starts on the default.
+    // A later one that changes nothing only notes when MiPi looked.
+    const first = doc.fetchedAt === undefined;
+    if (first || !hasChanges(diff)) {
+      if (first) doc.tools = kept;
+      doc.fetchedAt = Date.now();
+      doc.protocolVersion = listed.protocolVersion;
+      if (first) {
+        plugs.plugs[index] = {
+          ...current,
+          toolPermissions: acceptedPermissions(current, kept, [], false),
+        };
+      }
+      return { kind: first ? ("saved" as const) : ("unchanged" as const), diff };
     }
-    return { kind: "kept" as const, changes };
+    // Anything added, removed or changed waits for the owner: nothing is kept yet.
+    return { kind: "review" as const, diff, base: JSON.stringify(before), current };
   }, BACKGROUND_CONTEXT);
-  switch (saved.kind) {
+  const common = {
+    dropped,
+    more: listed.more,
+    protocolVersion: listed.protocolVersion,
+    tools: kept.map(({ name, description }) => ({ name, description })),
+  };
+  switch (found.kind) {
     case "missing":
       return error("No such plug", 404);
     case "moved":
@@ -471,22 +488,138 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
         `${plug.name}'s address or sign-in changed while refreshing: refresh it again`,
         409,
       );
-    case "kept":
-      break;
+    case "saved":
+    case "unchanged": {
+      const answer: PlugRefresh = { kind: found.kind, ...found.diff, ...common };
+      return json(answer);
+    }
+    case "review": {
+      const expiresAt = Date.now() + REVIEW_TTL_MS;
+      const previewToken = putReview({
+        plugId: id,
+        url: found.current.url,
+        auth: JSON.stringify(found.current.auth),
+        base: found.base,
+        tools: kept,
+        protocolVersion: listed.protocolVersion,
+        dropped,
+        more: listed.more,
+        expiresAt,
+      });
+      const answer: PlugRefresh = {
+        kind: "review",
+        previewToken,
+        expiresAt,
+        ...found.diff,
+        ...common,
+      };
+      return json(answer);
+    }
     default: {
-      const _: never = saved;
+      const _: never = found;
       return error("Unknown result", 500);
     }
   }
-  const diff = saved.changes;
-  return json({
-    ...diff,
-    unchanged: kept.length - diff.added.length - diff.changed.length,
-    dropped,
-    more: listed.more,
-    tools: kept.map(({ name, description }) => ({ name, description })),
-    protocolVersion: listed.protocolVersion,
-  });
+}
+
+/** The review a request names, checked as a client sent it: a token of the right form, and nothing else unknown. */
+function reviewInput(
+  request: ExtensionRouteRequest,
+  fields: readonly string[],
+): { readonly previewToken: string; readonly input: Record<string, unknown> } | string {
+  const input = bodyOf(request);
+  if (input === undefined) return "Send the review as JSON";
+  const unknownField = Object.keys(input).find((key) => !fields.includes(key));
+  if (unknownField !== undefined) return `"${unknownField}" isn't a review field`;
+  const previewToken = input["previewToken"];
+  if (typeof previewToken !== "string" || !REVIEW_TOKEN.test(previewToken)) {
+    return "Name the review to answer";
+  }
+  return { previewToken, input };
+}
+
+/**
+ * `POST /api/plugs/:id/refresh/accept`: keeps the tools a review showed. Only once, only within its ten minutes, only
+ * for the plug it was made for, still at the same address with the same sign-in, and only while the tools kept are
+ * still the ones it was compared with: otherwise nothing changes and the owner refreshes again. A removed tool's
+ * setting goes; with `askChanged`, a changed tool that was allowed goes back to Ask first.
+ */
+async function acceptReview(
+  id: string,
+  request: ExtensionRouteRequest,
+  context: ExtensionRouteContext,
+): Promise<Response> {
+  const checked = reviewInput(request, ["previewToken", "askChanged"]);
+  if (typeof checked === "string") return error(checked, 400);
+  const askChanged = checked.input["askChanged"];
+  if (askChanged !== undefined && typeof askChanged !== "boolean") {
+    return error("askChanged is true or false", 400);
+  }
+  const review = takeReview(checked.previewToken, Date.now());
+  if (review === undefined) {
+    return error("This review has expired or was already answered: refresh again", 410);
+  }
+  if (review.plugId !== id) return error("That review is for another plug", 409);
+  const result = await context.harness.commit(async (tx) => {
+    const plugs = await tx.doc(PlugsDoc);
+    const index = plugs.plugs.findIndex((one) => one.id === id);
+    const current = index < 0 ? undefined : plain(plugs.plugs[index]!);
+    if (current === undefined) return { kind: "missing" as const };
+    if (current.url !== review.url || JSON.stringify(current.auth) !== review.auth) {
+      return { kind: "moved" as const };
+    }
+    const doc = await tx.doc(PlugTools, id, null);
+    const before = plain(doc.tools);
+    if (JSON.stringify(before) !== review.base) return { kind: "stale" as const };
+    const diff = diffTools(current, before, review.tools);
+    doc.tools = plain(review.tools) as CachedTool[];
+    doc.fetchedAt = Date.now();
+    doc.protocolVersion = review.protocolVersion;
+    const toolPermissions = acceptedPermissions(
+      current,
+      review.tools,
+      diff.changed,
+      askChanged === true,
+    );
+    plugs.plugs[index] = { ...current, toolPermissions, updatedAt: Date.now() };
+    return { kind: "kept" as const, diff, toolPermissions: plain(toolPermissions) };
+  }, BACKGROUND_CONTEXT);
+  switch (result.kind) {
+    case "missing":
+      return error("No such plug", 404);
+    case "moved":
+      return error("The plug's address or sign-in changed since this review: refresh again", 409);
+    case "stale":
+      return error("The plug's tools changed since this review: refresh again", 409);
+    case "kept": {
+      const answer: PlugRefreshAccepted = {
+        kind: "saved",
+        ...result.diff,
+        toolPermissions: result.toolPermissions,
+        dropped: review.dropped,
+        more: review.more,
+        protocolVersion: review.protocolVersion,
+        tools: review.tools.map(({ name, description }) => ({ name, description })),
+      };
+      return json(answer);
+    }
+    default: {
+      const _: never = result;
+      return error("Unknown result", 500);
+    }
+  }
+}
+
+/** `POST /api/plugs/:id/refresh/discard`: forgets a review; the tools kept stay as they were. */
+function discardReview(id: string, request: ExtensionRouteRequest): Response {
+  const checked = reviewInput(request, ["previewToken"]);
+  if (typeof checked === "string") return error(checked, 400);
+  const review = takeReview(checked.previewToken, Date.now());
+  // Taken either way: a token sent with the wrong plug is used up, never left to be tried again.
+  if (review !== undefined && review.plugId !== id) {
+    return error("That review is for another plug", 409);
+  }
+  return new Response(null, { status: 204 });
 }
 
 // ---- OAuth 2.1 (slice 2) ----
@@ -706,7 +839,8 @@ async function oauthCallback(
       auth: { ...current.auth, secretId: saved.id },
       updatedAt: Date.now(),
     };
-    return { kind: "linked" as const, replaced, bots: [...current.bots] };
+    const fetched = (await tx.doc(PlugTools, plug.id, null)).fetchedAt !== undefined;
+    return { kind: "linked" as const, replaced, bots: [...current.bots], fetched };
   }, BACKGROUND_CONTEXT);
   if (linked.kind === "moved") {
     vault.removeOAuthCredential(saved.id);
@@ -718,7 +852,11 @@ async function oauthCallback(
   // Bots changed while the owner signed in: the sign-in follows the plug.
   vault.syncOAuthBots(saved.id, linked.bots);
   forgetSession(sessionKey(plug));
-  // Best effort: the sign-in stands even if the service won't list its tools yet.
+  // A review made under the old sign-in can't be accepted now (its sign-in changed): it goes.
+  forgetReviews(plug.id);
+  // A reconnect keeps the tools it had: the owner refreshes and reviews changes as always (slice 3).
+  if (linked.fetched) return backToSettings(plug.id, "ok");
+  // A first connect lists them, best effort: the sign-in stands even if the service won't list its tools yet.
   try {
     const listed = await refresh(plug.id, context);
     if (!listed.ok) {
@@ -767,6 +905,7 @@ async function oauthDisconnect(id: string, context: ExtensionRouteContext): Prom
     case "signed-out":
       if (result.dropped !== undefined) context.vault?.removeOAuthCredential(result.dropped);
       forgetSession(sessionKey(result.before));
+      forgetReviews(id);
       return json(result.plug);
     default: {
       const _: never = result;
@@ -805,6 +944,14 @@ export const plugsRoutes: ExtensionRouteRegistration = {
       if (method === "PATCH") return update(item, request, context);
       if (method === "DELETE") return remove(item, context);
       return notAllowed("PATCH, DELETE");
+    }
+    const accepting = REFRESH_ACCEPT.exec(subpath)?.[1];
+    if (accepting !== undefined) {
+      return method === "POST" ? acceptReview(accepting, request, context) : notAllowed("POST");
+    }
+    const discarding = REFRESH_DISCARD.exec(subpath)?.[1];
+    if (discarding !== undefined) {
+      return method === "POST" ? discardReview(discarding, request) : notAllowed("POST");
     }
     const refreshed = REFRESH.exec(subpath)?.[1];
     if (refreshed !== undefined)

@@ -267,6 +267,9 @@ export function checkToolPermissions(value: unknown): Checked<Record<string, Too
   return { ok: true, value: Object.fromEntries(entries) as Record<string, ToolPermission> };
 }
 
+/** Names a tool may not have, since a tool's name is a key in its plug's `toolPermissions`. */
+const RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
 /** A server's tool, cut to what is kept; undefined when it has no usable name or schema. */
 export function keptTool(tool: unknown): CachedTool | undefined {
   if (tool === null || typeof tool !== "object") return undefined;
@@ -275,6 +278,8 @@ export function keptTool(tool: unknown): CachedTool | undefined {
     return undefined;
   // Colons too: many servers namespace their tools (`service:action`).
   if (!/^[A-Za-z0-9_.\-/:]+$/.test(name)) return undefined;
+  // Never a name that is also an object key with a meaning of its own: tool settings are kept in a plain object.
+  if (RESERVED_TOOL_NAMES.has(name)) return undefined;
   const schema =
     inputSchema !== null && typeof inputSchema === "object" && !Array.isArray(inputSchema)
       ? JSON.stringify(inputSchema)

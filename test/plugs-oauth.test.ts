@@ -1020,7 +1020,7 @@ describe("Settings → Plugs over OAuth", () => {
     }));
 
   it("follows the plug: bots sync, a new address or sign-in drops it, disconnect and removal remove it", () =>
-    withAgent("lifecycle", async ({ dispatch, harness, vault, bot }) => {
+    withAgent("lifecycle", async ({ dispatch, harness, vault, bot, server }) => {
       const writer = await bot("Writer");
       const other = await bot("Other");
       const created = await dispatch(
@@ -1064,8 +1064,12 @@ describe("Settings → Plugs over OAuth", () => {
       await dispatch(request(`/api/plugs/${id}`, "PATCH", { name: "Cloudflare" }));
       expect(vault.botSecret(first)?.name).toBe("Cloudflare");
 
-      // Reconnecting replaces the sign-in: the old one goes.
+      // Reconnecting replaces the sign-in: the old one goes. It keeps the tools it had, and lists none.
+      const lists = () =>
+        server.seen.filter(({ body }) => body.includes('"method":"tools/list"')).length;
+      const listed = lists();
       const second = await connectNow();
+      expect(lists()).toBe(listed);
       expect(second).not.toBe(first);
       expect(vault.oauthCredentialInfo(first)).toBeUndefined();
 

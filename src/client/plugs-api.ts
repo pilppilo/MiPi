@@ -4,6 +4,8 @@ import type {
   PlugInput,
   PlugOAuthStart,
   PlugRefresh,
+  PlugRefreshAccept,
+  PlugRefreshAccepted,
   PlugsList,
   PlugToolSummary,
 } from "../lib/plugs.ts";
@@ -47,6 +49,15 @@ export const plugsApi = {
   remove: (id: string) => request<void>(itemPath(id), { method: "DELETE" }),
   refresh: (id: string) =>
     request<PlugRefresh>(`${itemPath(id)}/refresh`, { method: "POST", body: {} }),
+  /** Keeps the tools a refresh's review showed (slice 3). */
+  acceptRefresh: (id: string, answer: PlugRefreshAccept) =>
+    request<PlugRefreshAccepted>(`${itemPath(id)}/refresh/accept`, {
+      method: "POST",
+      body: answer,
+    }),
+  /** Forgets a refresh's review: the tools kept stay as they were. */
+  discardRefresh: (id: string, previewToken: string) =>
+    request<void>(`${itemPath(id)}/refresh/discard`, { method: "POST", body: { previewToken } }),
   tools: (id: string, signal?: AbortSignal) =>
     request<{ tools: PlugToolSummary[] }>(`${itemPath(id)}/tools`, { signal }),
   /** Where the browser goes to sign in. A client secret typed in Advanced is sent here only, never saved with the plug. */
