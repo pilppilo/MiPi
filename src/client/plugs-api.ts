@@ -5,6 +5,7 @@ import type {
   PlugOAuthStart,
   PlugRefresh,
   PlugRefreshAccept,
+  PlugRefreshAccepted,
   PlugsList,
   PlugToolSummary,
 } from "../lib/plugs.ts";
@@ -50,7 +51,7 @@ export const plugsApi = {
     request<PlugRefresh>(`${itemPath(id)}/refresh`, { method: "POST", body: {} }),
   /** Keeps the tools a refresh's review showed (slice 3). */
   acceptRefresh: (id: string, answer: PlugRefreshAccept) =>
-    request<Extract<PlugRefresh, { kind: "saved" }>>(`${itemPath(id)}/refresh/accept`, {
+    request<PlugRefreshAccepted>(`${itemPath(id)}/refresh/accept`, {
       method: "POST",
       body: answer,
     }),

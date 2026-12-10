@@ -181,7 +181,17 @@ function RefreshReview({
       )}
       <Group
         caption="Review tool changes"
-        footnote={`Nothing changes until you accept. This review lasts until ${new Date(review.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`}
+        footnote={[
+          ...(review.dropped > 0
+            ? [
+                `${review.dropped} tool${review.dropped === 1 ? "" : "s"} the service listed can't be kept (no usable name, too large, or past MiPi's limit).`,
+              ]
+            : []),
+          ...(review.more
+            ? ["The service listed more tools than MiPi reads: the rest are left out."]
+            : []),
+          `Nothing changes until you accept. This review lasts until ${new Date(review.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`,
+        ].join(" ")}
       >
         {changes.map((change) => (
           <InfoRow
@@ -603,8 +613,11 @@ function PlugForm({
       if (accept) {
         const result = await plugsApi.acceptRefresh(plug.id, {
           previewToken: review.previewToken,
-          askChanged,
+          // Only ever about allowed tools that changed: with none, the box isn't shown and nothing is reset.
+          askChanged: askChanged && review.changed.some(({ allowed }) => allowed),
         });
+        // The settings as the accept left them, so a tool set back to Ask first never shows Allow meanwhile.
+        setToolPermissions(result.toolPermissions);
         setTools(result.tools);
         setRefreshNote(refreshSummary(result));
         changed?.();
@@ -646,6 +659,8 @@ function PlugForm({
     setError(undefined);
     try {
       await plugsApi.oauthDisconnect(plug.id);
+      // A review made under the old sign-in can't be accepted any more.
+      setReview(undefined);
       changed?.();
     } catch (failure) {
       setError(errorText(failure));
@@ -895,7 +910,8 @@ function PlugForm({
                 title={tool.name}
                 detail={tool.description.slice(0, 160)}
                 value={toolSetting(shown, tool.name)}
-                disabled={locked}
+                // Settings wait while a review does: a change now would change what the review flags as allowed.
+                disabled={locked || review !== undefined}
                 options={TOOL_CHOICES.map(({ value, label: text, detail }) => ({
                   value,
                   label: text,

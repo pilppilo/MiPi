@@ -19,6 +19,7 @@ import type {
   PlugOAuthStart,
   PlugOAuthStatus,
   PlugRefresh,
+  PlugRefreshAccepted,
   PlugView,
 } from "../../../lib/plugs.ts";
 import { forgetSession, listTools, type McpPost, publicPost, sessionKey } from "./mcp.ts";
@@ -574,17 +575,14 @@ async function acceptReview(
     doc.tools = plain(review.tools) as CachedTool[];
     doc.fetchedAt = Date.now();
     doc.protocolVersion = review.protocolVersion;
-    plugs.plugs[index] = {
-      ...current,
-      toolPermissions: acceptedPermissions(
-        current,
-        review.tools,
-        diff.changed,
-        askChanged === true,
-      ),
-      updatedAt: Date.now(),
-    };
-    return { kind: "kept" as const, diff };
+    const toolPermissions = acceptedPermissions(
+      current,
+      review.tools,
+      diff.changed,
+      askChanged === true,
+    );
+    plugs.plugs[index] = { ...current, toolPermissions, updatedAt: Date.now() };
+    return { kind: "kept" as const, diff, toolPermissions: plain(toolPermissions) };
   }, BACKGROUND_CONTEXT);
   switch (result.kind) {
     case "missing":
@@ -594,9 +592,10 @@ async function acceptReview(
     case "stale":
       return error("The plug's tools changed since this review: refresh again", 409);
     case "kept": {
-      const answer: PlugRefresh = {
+      const answer: PlugRefreshAccepted = {
         kind: "saved",
         ...result.diff,
+        toolPermissions: result.toolPermissions,
         dropped: review.dropped,
         more: review.more,
         protocolVersion: review.protocolVersion,
@@ -840,7 +839,8 @@ async function oauthCallback(
       auth: { ...current.auth, secretId: saved.id },
       updatedAt: Date.now(),
     };
-    return { kind: "linked" as const, replaced, bots: [...current.bots] };
+    const fetched = (await tx.doc(PlugTools, plug.id, null)).fetchedAt !== undefined;
+    return { kind: "linked" as const, replaced, bots: [...current.bots], fetched };
   }, BACKGROUND_CONTEXT);
   if (linked.kind === "moved") {
     vault.removeOAuthCredential(saved.id);
@@ -852,7 +852,11 @@ async function oauthCallback(
   // Bots changed while the owner signed in: the sign-in follows the plug.
   vault.syncOAuthBots(saved.id, linked.bots);
   forgetSession(sessionKey(plug));
-  // Best effort: the sign-in stands even if the service won't list its tools yet.
+  // A review made under the old sign-in can't be accepted now (its sign-in changed): it goes.
+  forgetReviews(plug.id);
+  // A reconnect keeps the tools it had: the owner refreshes and reviews changes as always (slice 3).
+  if (linked.fetched) return backToSettings(plug.id, "ok");
+  // A first connect lists them, best effort: the sign-in stands even if the service won't list its tools yet.
   try {
     const listed = await refresh(plug.id, context);
     if (!listed.ok) {
@@ -901,6 +905,7 @@ async function oauthDisconnect(id: string, context: ExtensionRouteContext): Prom
     case "signed-out":
       if (result.dropped !== undefined) context.vault?.removeOAuthCredential(result.dropped);
       forgetSession(sessionKey(result.before));
+      forgetReviews(id);
       return json(result.plug);
     default: {
       const _: never = result;

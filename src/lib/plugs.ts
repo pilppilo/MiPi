@@ -152,6 +152,11 @@ export type PlugRefresh =
       readonly expiresAt: number;
     } & RefreshDiff);
 
+/** What `…/refresh/accept` answers: the tools kept, and the tool settings as they stand after it. */
+export type PlugRefreshAccepted = Extract<PlugRefresh, { kind: "saved" }> & {
+  readonly toolPermissions: Record<string, ToolPermission>;
+};
+
 /** `POST /api/plugs/:id/refresh/accept`. */
 export type PlugRefreshAccept = {
   readonly previewToken: string;

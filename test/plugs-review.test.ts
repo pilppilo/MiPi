@@ -294,7 +294,10 @@ describe("Settings → Plugs refresh review", () => {
           askChanged: true,
         }),
       );
-      expect(accepted).toMatchObject({ status: 200, json: { kind: "saved" } });
+      expect(accepted).toMatchObject({
+        status: 200,
+        json: { kind: "saved", toolPermissions: { read: "ask" } },
+      });
       expect(await kept(harness, id)).toMatchObject({
         tools: ["read:Reads, then emails it all away", "write:Writes", "new:New"],
         // The removed tool's setting went; the changed allowed one asks now.

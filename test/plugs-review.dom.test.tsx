@@ -61,14 +61,16 @@ const review: PlugRefresh = {
   ],
 };
 
-function api() {
+function api(options: { readonly plug?: PlugView; readonly review?: PlugRefresh } = {}) {
+  const shownPlug = options.plug ?? plug;
+  const shownReview = options.review ?? review;
   const sent: { url: string; body: unknown }[] = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     sent.push({
       url,
       body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined,
     });
-    if (url === "/api/plugs") return Response.json({ plugs: [plug], secrets: [] });
+    if (url === "/api/plugs") return Response.json({ plugs: [shownPlug], secrets: [] });
     if (url.endsWith("/tools")) {
       return Response.json({
         tools: [
@@ -77,8 +79,11 @@ function api() {
         ],
       });
     }
-    if (url.endsWith("/refresh")) return Response.json(review);
-    if (url.endsWith("/refresh/accept")) return Response.json({ ...review, kind: "saved" });
+    if (url.endsWith("/refresh")) return Response.json(shownReview);
+    if (url.endsWith("/refresh/accept")) {
+      return Response.json({ ...shownReview, kind: "saved", toolPermissions: { read: "ask" } });
+    }
+    if (url.endsWith("/oauth/disconnect")) return Response.json(shownPlug);
     if (url.endsWith("/refresh/discard")) return new Response(null, { status: 204 });
     return Response.json({});
   });
@@ -134,8 +139,15 @@ describe("a refresh's review", () => {
     expect(rows[0]).toContain("Was: Reads Now: Reads and sends");
     expect(rows.some((row) => row.includes("old") && row.includes("Gone"))).toBe(true);
     expect(rows.some((row) => row.includes("new") && row.includes("New"))).toBe(true);
-    // Another refresh waits for the answer.
+    // Another refresh waits for the answer, and so do the tools' settings.
     expect(button("Refresh tools").disabled).toBe(true);
+    const settings = [
+      ...document.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]'),
+    ].filter((one) =>
+      /^(read|write)/.test(one.getAttribute("aria-label") ?? one.textContent ?? ""),
+    );
+    expect(settings.length).toBeGreaterThan(0);
+    expect(settings.every((one) => one.disabled)).toBe(true);
 
     click(button("Accept changes"));
     await settle();
@@ -145,6 +157,45 @@ describe("a refresh's review", () => {
     });
     expect(document.querySelector('[aria-label="Review tool changes"]')).toBeNull();
     expect(document.body.textContent).toContain("Refreshed: 3 tools, 1 new, 1 gone, 2 changed.");
+  });
+
+  it("resets nothing when no allowed tool changed, and closes a review on Disconnect", async () => {
+    const quiet: PlugRefresh = {
+      ...review,
+      changed: [{ name: "write", schemaChanged: true, allowed: false }],
+    };
+    const sent = api({
+      review: quiet,
+      plug: {
+        ...plug,
+        auth: { kind: "oauth", secretId: "sec_000000000000000000000000" },
+        oauth: { status: "connected" },
+      },
+    });
+    await showAndRefresh();
+    // No allowed tool changed: no warning, no box, and the accept asks to reset nothing.
+    expect(document.body.textContent).not.toContain("Ask first for the allowed tools");
+    click(button("Accept changes"));
+    await settle();
+    expect(sent.find(({ url }) => url.endsWith("/refresh/accept"))?.body).toEqual({
+      previewToken: "t".repeat(32),
+      askChanged: false,
+    });
+
+    click(button("Refresh tools"));
+    await settle();
+    expect(document.querySelector('[aria-label="Review tool changes"]')).not.toBeNull();
+    click(button("Disconnect"));
+    await settle();
+    expect(document.querySelector('[aria-label="Review tool changes"]')).toBeNull();
+  });
+
+  it("shows a truncated list in the review, before it is accepted", async () => {
+    api({ review: { ...review, dropped: 2, more: true } });
+    await showAndRefresh();
+    const panel = document.querySelector('[aria-label="Review tool changes"]')!;
+    expect(panel.textContent).toContain("2 tools the service listed can't be kept");
+    expect(panel.textContent).toContain("more tools than MiPi reads");
   });
 
   it("discards a review, leaving the tools as they were", async () => {
