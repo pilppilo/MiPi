@@ -15,6 +15,10 @@ MIPI-139 (slice 3): Plugs show what a refresh changed, and keep nothing until th
 - Reconnecting an OAuth plug keeps the tools it had instead of listing them again (the owner refreshes and reviews as always); signing in again or disconnecting drops a waiting review. While a review waits, the tools' own settings can't be changed, and accepting returns the settings as they stand, so the page shows them at once.
 - `POST /api/plugs/:id/refresh` answers `kind: "saved"` (the first list, kept as it comes), `"unchanged"` (only `fetchedAt` and the protocol version updated) or `"review"` (nothing kept). Added tools carry their description and whether the plug's default allows them; changed tools say what changed and whether they're allowed.
 
+**Fixed**
+
+- A server's tool named `__proto__`, `constructor` or `prototype` is no longer kept (it counts as dropped), and accepting a review defines a changed tool's Ask first setting instead of assigning it, so no tool name can reach a settings object's prototype.
+
 **Pi Durable**
 
 - No version change and no ledger change.

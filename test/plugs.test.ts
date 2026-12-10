@@ -330,6 +330,12 @@ describe("plug checks", () => {
     expect(keptTool({ name: "bad name" })).toBeUndefined();
   });
 
+  it("refuses tool names that are special object keys", () => {
+    for (const name of ["__proto__", "constructor", "prototype"]) {
+      expect(keptTool({ name, inputSchema: { type: "object" } })).toBeUndefined();
+    }
+  });
+
   it("keeps structured content when the text beside it is empty", () => {
     const plug = { name: "Plane" } as PlugConfig;
     const shaped = shapeResult(plug, "workitem", {

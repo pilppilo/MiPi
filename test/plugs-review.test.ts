@@ -106,6 +106,18 @@ describe("a refresh's diff", () => {
     });
   });
 
+  it("sends a changed allowed tool named like an object key back to Ask first as its own setting", () => {
+    const current = {
+      permission: "allow" as const,
+      toolPermissions: {},
+    };
+    const changed = [{ name: "__proto__", schemaChanged: true, allowed: true }];
+    const next = acceptedPermissions(current, [tool("__proto__")], changed, true);
+    expect(Object.hasOwn(next, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(next)).toBe(Object.prototype);
+    expect(JSON.parse(JSON.stringify(next))).toEqual(JSON.parse('{"__proto__":"ask"}'));
+  });
+
   it("keeps a review once, only on time, and one per plug", () => {
     const review = {
       plugId: "plg_aaaaaaaaaaaaaaaa",

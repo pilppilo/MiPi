@@ -136,7 +136,16 @@ export function acceptedPermissions(
     Object.entries(plug.toolPermissions).filter(([name]) => kept.has(name)),
   );
   if (askChanged) {
-    for (const { name, allowed } of changed) if (allowed) next[name] = "ask";
+    // Defined, not assigned: a plain assignment to a key such as `__proto__` would set the prototype instead.
+    for (const { name, allowed } of changed) {
+      if (allowed)
+        Object.defineProperty(next, name, {
+          value: "ask",
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+    }
   }
   return next;
 }
