@@ -2504,6 +2504,20 @@ export class Vault implements AgentVault, EphemeralRows {
     );
   }
 
+  renameOAuthCredential(id: string, name: string): boolean {
+    const row = this.#row(id);
+    if (row === undefined || !storedOAuth(row)) return false;
+    if (secretMetadataRefusal({ name }) !== undefined) return false;
+    return (
+      this.#sql.exec(
+        `UPDATE ${VAULT_ITEMS_TABLE} SET name = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
+        name.trim(),
+        this.#now(),
+        id,
+      ).rowsWritten > 0
+    );
+  }
+
   oauthCredentialInfo(id: string): OAuthCredentialInfo | undefined {
     const info = this.botSecret(id);
     const oauth = info?.policy.oauth;

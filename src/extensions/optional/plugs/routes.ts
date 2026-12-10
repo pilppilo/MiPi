@@ -223,6 +223,7 @@ async function update(
   // A sign-in the change ends (another address, another way to sign in), and the bots a kept one now serves.
   let dropped: string | undefined;
   let keptSignIn: { readonly secretId: string; readonly bots: readonly number[] } | undefined;
+  let renamed: { readonly secretId: string; readonly name: string } | undefined;
   if ("bots" in input) {
     const checked = checkBots(input["bots"]);
     if (!checked.ok) return error(checked.reason, 400);
@@ -276,6 +277,10 @@ async function update(
     if (kept !== undefined && patch.bots !== undefined) {
       keptSignIn = { secretId: kept, bots: [...next.bots] };
     }
+    // The Vault names a sign-in after its plug: a renamed plug renames it.
+    if (kept !== undefined && next.name !== current.name) {
+      renamed = { secretId: kept, name: next.name };
+    }
     doc.plugs[index] = next;
     // Another server or sign-in: the old session means nothing to it.
     if (next.url !== current.url || JSON.stringify(next.auth) !== JSON.stringify(current.auth)) {
@@ -301,6 +306,8 @@ async function update(
       if (keptSignIn !== undefined) {
         context.vault?.syncOAuthBots(keptSignIn.secretId, keptSignIn.bots);
       }
+      if (renamed !== undefined)
+        context.vault?.renameOAuthCredential(renamed.secretId, renamed.name);
       return json(result.plug);
     default: {
       const _: never = result;
@@ -546,6 +553,7 @@ async function oauthStart(
       redirectUri,
       ownHosts,
       (input, init) => fetch(input, init),
+      discovered.tokenAuthMethods,
     );
     if (registered.kind === "refused") {
       return error(`Signing in to ${plug.name} failed: ${registered.reason}`, 502);
@@ -712,7 +720,19 @@ async function oauthCallback(
   forgetSession(sessionKey(plug));
   // Best effort: the sign-in stands even if the service won't list its tools yet.
   try {
-    await refresh(plug.id, context);
+    const listed = await refresh(plug.id, context);
+    if (!listed.ok) {
+      // The route's own words: MiPi's reason, never a token (the Vault scrubbed the answer).
+      const said = (await listed.json().catch(() => ({}))) as { error?: unknown };
+      context.diag.emit({
+        level: "warn",
+        source: "plugs",
+        kind: "plugs.oauth_refresh_failed",
+        outcome: "refused",
+        summary: `Listing a plug's tools after signing in failed (${listed.status}): ${typeof said.error === "string" ? said.error.slice(0, 300) : "no reason"}`,
+        detail: { plugId: plug.id, status: listed.status },
+      });
+    }
   } catch (failed) {
     context.diag.emit({
       level: "warn",

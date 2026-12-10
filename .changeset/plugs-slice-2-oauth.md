@@ -18,6 +18,9 @@ MIPI-139 (slice 2): Plugs sign in with OAuth 2.1, and the tokens live in the one
 
 - An OAuth sign-in is only for the plug that connected it: `vault_list` leaves it out, `secret_get` and `secret_request` refuse it (`SecretCall.oauth`), it isn't a header secret in any picker, and `/api/vault/items` won't create, edit, convert or delete one. Its bots follow the plug's; changing the plug's address, switching it away from OAuth, removing it or disconnecting it removes the sign-in from the Vault. A client can never name a plug's Vault sign-in: only the return sets it.
 - The temporary-login sweeper only ends rows that belong to a run (temporary logins, card grants): chats and reminders running while the owner signs in leave an in-flight sign-in alone, and its own time ends it.
+- The spike-token cookie is `SameSite=Lax` instead of `Strict`, so an OAuth sign-in's return arrives signed in on spike-token lanes too. Lax still withholds it from every cross-site POST, PUT, PATCH, DELETE, fetch and frame, and mutations still check `Origin` and `Sec-Fetch-Site`.
+- Dynamic registration asks to be a public client when the server allows it (or doesn't say), and otherwise as the server prefers, instead of always asking for `none`.
+- Renaming an OAuth plug renames its sign-in in the Vault.
 - Plug tools that start together share one MCP handshake instead of racing two; one another call opened is shared only when it worked.
 - A refresh whose plug was signed in again or out while the server answered keeps nothing (409), as for a moved plug.
 - The landing page keeps its query when it opens the session, so the sign-in's return reaches Settings.
@@ -29,4 +32,4 @@ MIPI-139 (slice 2): Plugs sign in with OAuth 2.1, and the tokens live in the one
 **Migration**
 
 - No schema change. OAuth sign-ins are rows in `app_vault_items` (in exports and backups, so a restore keeps them signed in); in-flight sign-ins are rows in `app_vault_ephemeral` (never exported). Rolling back works: an older build reads an OAuth sign-in's policy as invalid and refuses it, and its plugs show no sign-in. Not one-way.
-- Spike-cookie lanes can't complete the return (`SameSite=Strict`): use Cloudflare Access for OAuth plugs, or `MIPI_ACCESS_SKIP` locally.
+- A spike-token cookie set before this release is still `Strict` until the owner unlocks again; unlock once (or wait for it to expire) before connecting an OAuth plug on a spike-token lane.

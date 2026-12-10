@@ -93,10 +93,13 @@ export async function handleUnlock(
     logRefusedRequest("auth.refused", request, 401, "wrong unlock token");
     return json({ error: "Wrong token" }, 401);
   }
+  // Lax, not Strict (MIPI-139): an OAuth sign-in returns to MiPi with a top-level GET from the service's site, and must
+  // arrive signed in. Lax still withholds the cookie from every cross-site POST, PUT, PATCH, DELETE, fetch and frame;
+  // mutations also check Origin and Sec-Fetch-Site, and extension GETs refuse cross-site except a declared callback.
   return new Response(null, {
     status: 204,
     headers: {
-      "Set-Cookie": `${SPIKE_COOKIE}=${encodeURIComponent(token)}; Path=/api; Max-Age=${COOKIE_MAX_AGE_SECONDS}; HttpOnly; Secure; SameSite=Strict`,
+      "Set-Cookie": `${SPIKE_COOKIE}=${encodeURIComponent(token)}; Path=/api; Max-Age=${COOKIE_MAX_AGE_SECONDS}; HttpOnly; Secure; SameSite=Lax`,
     },
   });
 }

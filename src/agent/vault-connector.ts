@@ -234,6 +234,8 @@ export interface AgentVault {
   removeOAuthCredential(id: string): boolean;
   /** Sets the bots that may use an OAuth sign-in (the extension's own grants changed). */
   syncOAuthBots(id: string, bots: readonly number[]): boolean;
+  /** Renames an OAuth sign-in (its connector's own name for it changed). */
+  renameOAuthCredential(id: string, name: string): boolean;
   /** An OAuth sign-in's state for Settings: never a token or a client secret. Undefined when there is none. */
   oauthCredentialInfo(id: string): OAuthCredentialInfo | undefined;
   /**

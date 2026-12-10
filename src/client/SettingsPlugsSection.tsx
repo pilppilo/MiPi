@@ -508,7 +508,10 @@ function PlugForm({
 
   // Connect signs in as the plug is saved: a form changed since then is saved first.
   const savedOAuth =
-    plug?.auth.kind === "oauth" && auth === "oauth" && clientId.trim() === savedClientId.trim();
+    plug?.auth.kind === "oauth" &&
+    auth === "oauth" &&
+    url.trim() === plug.url &&
+    (advanced ? clientId.trim() : "") === savedClientId.trim();
 
   const locked = disabled || busy;
   return (

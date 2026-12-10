@@ -191,8 +191,12 @@ export async function discover(
   const challengeScope = challengeParameter(challenge, "scope");
 
   const path = trimmed(plug.pathname);
+  // The plug's own pointer must be an address: one that isn't is refused, never guessed around.
+  const pointed = named === undefined ? undefined : URL.parse(named, plugUrl);
+  if (pointed === null)
+    return refused("the service named its sign-in metadata with an address that isn't one");
   const candidates = [
-    ...(named === undefined ? [] : [new URL(named, plugUrl).toString()]),
+    ...(pointed === undefined ? [] : [pointed.toString()]),
     ...(path === "" ? [] : [`${plug.origin}/.well-known/oauth-protected-resource${path}`]),
     `${plug.origin}/.well-known/oauth-protected-resource`,
   ];
@@ -288,12 +292,24 @@ export type Client = {
 
 const CLIENT_ID = /^[\x21-\x7e]{1,512}$/;
 
+/**
+ * How MiPi asks to prove itself when it registers: as a public client (`none`, PKCE alone) when the server allows it or
+ * doesn't say, otherwise with a client secret the way the server prefers (RFC 8414: absent means basic).
+ */
+export function registrationAuth(methods: readonly string[] | undefined): OAuthTokenAuth {
+  if (methods === undefined || methods.includes("none")) return "none";
+  if (methods.includes("client_secret_basic")) return "client_secret_basic";
+  if (methods.includes("client_secret_post")) return "client_secret_post";
+  return "client_secret_basic";
+}
+
 /** Registers MiPi with the authorization server (RFC 7591), as a public client when the server allows it. */
 export async function register(
   endpoint: string,
   redirectUri: string,
   ownHosts: readonly string[],
   fetcher: Fetcher,
+  tokenAuthMethods?: readonly string[],
 ): Promise<{ readonly kind: "registered"; readonly client: Client } | Refused> {
   const answer = await reach(endpoint, ownHosts, fetcher, {
     method: "POST",
@@ -303,7 +319,7 @@ export async function register(
       redirect_uris: [redirectUri],
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
-      token_endpoint_auth_method: "none",
+      token_endpoint_auth_method: registrationAuth(tokenAuthMethods),
     }),
   });
   if (answer.kind === "refused") return answer;
@@ -326,7 +342,13 @@ export async function register(
       client: {
         clientId,
         clientSecret: secret,
-        tokenAuth: method === "client_secret_post" ? "client_secret_post" : "client_secret_basic",
+        // What the server registered, else what MiPi asked for.
+        tokenAuth:
+          method === "client_secret_post" || method === "client_secret_basic"
+            ? method
+            : registrationAuth(tokenAuthMethods) === "client_secret_post"
+              ? "client_secret_post"
+              : "client_secret_basic",
         dcr: true,
       },
     };

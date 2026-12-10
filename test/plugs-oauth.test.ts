@@ -32,6 +32,8 @@ import {
   challengeParameter,
   discover,
   metadataAddresses,
+  register,
+  registrationAuth,
   resourceCovers,
 } from "../src/extensions/optional/plugs/oauth.ts";
 import {
@@ -688,6 +690,55 @@ describe("finding a service's sign-in", () => {
     });
   });
 
+  it("refuses a challenge whose metadata pointer isn't an address, instead of failing", async () => {
+    const server = service();
+    expect(
+      await discover(
+        MCP,
+        [],
+        fetcher(async (request) =>
+          new URL(request.url).pathname === "/mcp"
+            ? new Response("sign in", {
+                status: 401,
+                headers: { "WWW-Authenticate": 'Bearer resource_metadata="http://[broken"' },
+              })
+            : server.handle(request),
+        ),
+      ),
+    ).toMatchObject({ kind: "refused", reason: expect.stringContaining("isn't one") });
+  });
+
+  it("registers as a public client when the server allows it, else as the server prefers", async () => {
+    expect(registrationAuth(undefined)).toBe("none");
+    expect(registrationAuth(["client_secret_basic", "none"])).toBe("none");
+    expect(registrationAuth(["client_secret_post"])).toBe("client_secret_post");
+    expect(registrationAuth(["private_key_jwt"])).toBe("client_secret_basic");
+    const asked: unknown[] = [];
+    const registered = await register(
+      `${AS}/register`,
+      "https://mipi.example/api/plugs/oauth/callback",
+      [],
+      async (_input, init) => {
+        asked.push(JSON.parse(String(init?.body)));
+        return Response.json(
+          { client_id: "confidential", client_secret: CLIENT_SECRET },
+          { status: 201 },
+        );
+      },
+      ["client_secret_post"],
+    );
+    expect(asked[0]).toMatchObject({ token_endpoint_auth_method: "client_secret_post" });
+    expect(registered).toEqual({
+      kind: "registered",
+      client: {
+        clientId: "confidential",
+        clientSecret: CLIENT_SECRET,
+        tokenAuth: "client_secret_post",
+        dcr: true,
+      },
+    });
+  });
+
   it("falls back to OpenID metadata", async () => {
     const server = service();
     const found = await discover(
@@ -1008,6 +1059,10 @@ describe("Settings → Plugs over OAuth", () => {
       ).toBe(200);
       expect(await linked()).toBe(first);
       expect(vault.oauthCredentialInfo(first)).toMatchObject({ bots: [writer, other] });
+
+      // Renaming the plug renames its sign-in in the Vault.
+      await dispatch(request(`/api/plugs/${id}`, "PATCH", { name: "Cloudflare" }));
+      expect(vault.botSecret(first)?.name).toBe("Cloudflare");
 
       // Reconnecting replaces the sign-in: the old one goes.
       const second = await connectNow();

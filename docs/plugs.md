@@ -32,7 +32,7 @@ Behind the scenes, MiPi follows MCP's authorization spec: it finds the service's
 
 ### Which lanes can sign in
 
-The return from the service is a cross-site redirect. It works on lanes behind Cloudflare Access, and in local development with `MIPI_ACCESS_SKIP`. On a lane that still signs in with the spike cookie, the browser doesn't send that cookie on a redirect from another site (`SameSite=Strict`), so the return is refused: use Access for OAuth plugs.
+The return from the service is a cross-site redirect back to MiPi. It works on every lane: behind Cloudflare Access, with the spike token (its cookie is `SameSite=Lax`, so the browser sends it on that redirect but on no cross-site request that changes anything), and in local development with `MIPI_ACCESS_SKIP`.
 
 ### Cloudflare
 

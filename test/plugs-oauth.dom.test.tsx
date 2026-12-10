@@ -16,7 +16,7 @@ import type { BotSecretInfo } from "../src/lib/vault.ts";
 import { type SettingsNav, SettingsNavContext } from "../src/client/settings-nav.tsx";
 import type { PlugsList, PlugView } from "../src/lib/plugs.ts";
 import { ROOT_CONVERSATION_ID } from "../src/protocol.ts";
-import { choiceTrigger, choicesOf, cleanup, click, mount } from "./helpers/dom.tsx";
+import { choiceTrigger, choicesOf, cleanup, click, mount, type } from "./helpers/dom.tsx";
 
 afterEach(() => {
   cleanup();
@@ -129,6 +129,23 @@ describe("Settings → Plugs over OAuth", () => {
     const start = sent.find(({ url }) => url.endsWith("/oauth/start"));
     expect(start).toMatchObject({ method: "POST", body: { clientSecret: "client-secret-value" } });
     expect(go).toHaveBeenCalledWith("https://dash.cloudflare.com/oauth2/auth?state=x");
+  });
+
+  it("asks for a save before Connect when the address or the client changed", async () => {
+    api({ plugs: [plug({ auth: { kind: "oauth", manualClientId: "my-client" } })], secrets: [] });
+    await show({ initialPlug: ID });
+    expect(button("Connect").disabled).toBe(false);
+    const address = document.querySelector<HTMLInputElement>('input[type="url"]')!;
+    type(address, "https://mcp.cloudflare.com/other");
+    expect(button("Connect").disabled).toBe(true);
+    type(address, "https://mcp.cloudflare.com/mcp");
+    expect(button("Connect").disabled).toBe(false);
+    // Unticking "Use my own client" drops the saved client: saved first, then Connect.
+    const own = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+      (box) => box.closest("label")?.textContent?.includes("Use my own client") === true,
+    )!;
+    click(own);
+    expect(button("Connect").disabled).toBe(true);
   });
 
   it("shows a connected plug's state and disconnects it", async () => {
