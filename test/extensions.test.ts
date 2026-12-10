@@ -276,6 +276,8 @@ describe("input origin", () => {
       "plug_list",
       "plug_schema",
       "plug_call",
+      "plug_add",
+      "plug_connect",
     ]);
     // Bound per agent: a bare one declares none, and composing it leaves the other as it was.
     const bare = composeMipi({ extensions: [] });
@@ -288,6 +290,8 @@ describe("input origin", () => {
       "plug_list",
       "plug_schema",
       "plug_call",
+      "plug_add",
+      "plug_connect",
     ]);
   });
 });

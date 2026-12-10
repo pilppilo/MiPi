@@ -120,6 +120,22 @@ describe("tool profiles", () => {
     expect(() => new Profiles(table(["post"]), new Map([["post", gated]]))).not.toThrow();
   });
 
+  it("offers adding plugs only to MiPi and purpose bots, asking first (MIPI-142)", () => {
+    const manage = ["plug_add", "plug_connect"];
+    expect(PROFILE_TABLE.default.tools).not.toEqual(expect.arrayContaining([manage[0]]));
+    expect(PROFILE_TABLE.default.botScopedTools).not.toEqual(expect.arrayContaining([manage[0]]));
+    expect(PROFILE_TABLE.default.botTools).toEqual(expect.arrayContaining(manage));
+    expect(PROFILE_TABLE.main.tools).toEqual(expect.arrayContaining(manage));
+    for (const name of ["empty", "pidu"] as const) {
+      for (const tool of manage) expect(PROFILE_TABLE[name].tools).not.toContain(tool);
+    }
+    for (const tool of manage) {
+      const registered = PROFILES.toolsFor("main").find(({ name }) => name === tool);
+      expect(registered?.writesOutside, tool).toBe(true);
+      expect(registered?.approval?.kind, tool).toBe("self");
+    }
+  });
+
   it("offers the plug tools only to bots: bot-scoped on default, in main, never in empty or pidu (MIPI-139)", () => {
     const plugs = ["plug_list", "plug_schema", "plug_call"];
     expect(PROFILE_TABLE.default.tools).not.toEqual(expect.arrayContaining([plugs[0]]));
@@ -254,6 +270,9 @@ describe("profile tools at startup", () => {
       "create_cobot",
       "list_cobots",
       "message_cobot",
+      // Adding plugs from chat (MIPI-142): the purpose bot, never its cobot.
+      "plug_add",
+      "plug_connect",
     ].sort();
     try {
       expect(PROFILES.toolsFor("default").map(({ name }) => name)).not.toContain("list_cobots");

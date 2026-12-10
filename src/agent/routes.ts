@@ -13,6 +13,7 @@
 import type { Harness } from "./pi/durable.ts";
 import type { ReadEnv } from "./pi/models.ts";
 import type { AgentVault } from "./vault-connector.ts";
+import type { Connectors } from "./connectors.ts";
 import { type DiagSink, errorText } from "./diag.ts";
 import { readCapped } from "../lib/read-capped.ts";
 
@@ -69,6 +70,16 @@ export interface ExtensionRouteContext {
   /** The agent's diagnostic log, tagged `source: "ext:<name>"`. */
   readonly diag: DiagSink;
   readonly readEnv: ReadEnv;
+  /**
+   * The agent's connectors (origin, delivery), when the composition made them: a route that admits an input to a
+   * conversation (an OAuth return waking the chat that started it) delivers its answer through them.
+   */
+  readonly connectors?: Connectors;
+  /**
+   * Arms the agent's alarm, as the doors do before they admit an input: call it before a commit that admits one, so the
+   * run is never left waiting for the next wake. A no-op where nothing runs the alarm (tests).
+   */
+  readonly armAlarm: () => Promise<void>;
 }
 
 export interface ExtensionRouteRegistration {
@@ -120,6 +131,8 @@ interface MountedRoute {
 export interface ExtensionRouteRuntime {
   readonly harness: Harness;
   readonly diag: DiagSink;
+  /** Arms the agent's alarm (`ExtensionRouteContext.armAlarm`). Default: nothing. */
+  readonly armAlarm?: () => Promise<void>;
 }
 
 export interface ExtensionRoutes {
@@ -197,7 +210,11 @@ export interface RouteOwners {
 export function createExtensionRoutes(
   installed: readonly OwnedRoute[],
   owners: RouteOwners,
-  context: { readonly vault?: AgentVault; readonly readEnv: ReadEnv },
+  context: {
+    readonly vault?: AgentVault;
+    readonly readEnv: ReadEnv;
+    readonly connectors?: Connectors;
+  },
 ): ExtensionRoutes {
   const { active, replacements } = owners;
   const replaced = (a: string, b: string) =>
@@ -272,6 +289,8 @@ export function createExtensionRoutes(
             ...(context.vault === undefined ? {} : { vault: context.vault }),
             diag,
             readEnv: context.readEnv,
+            ...(context.connectors === undefined ? {} : { connectors: context.connectors }),
+            armAlarm: runtime.armAlarm ?? (async () => {}),
           },
         );
       } catch (error) {

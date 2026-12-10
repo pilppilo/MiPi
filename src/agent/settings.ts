@@ -29,6 +29,12 @@ export const AgentSettings = defineDoc<
      * can't make MiPi fetch itself (its Access login, its open routes). Recorded by the Durable Object as requests arrive.
      */
     ownHosts?: string[];
+    /**
+     * The web address (scheme, host and port) the owner last reached this agent on from a browser. A tool that runs
+     * from chat or Telegram, with no request of its own, builds a link back to MiPi from it (an OAuth return address).
+     * Recorded by the Durable Object from web requests only. Absent until the owner first opens MiPi on the web.
+     */
+    ownOrigin?: string;
   }
 >({
   kind: AGENT_SETTINGS_KIND,
@@ -54,6 +60,21 @@ export function withOwnHost(
   const current = hosts ?? [];
   if (current.includes(normal)) return undefined;
   return [...current, normal].slice(-OWN_HOSTS_KEPT);
+}
+
+/**
+ * The origin to keep after a web request reached this agent on `origin`: an `https:` one is never replaced by an
+ * `http:` one (a local proxy), otherwise the newest wins. Undefined when nothing changes or the origin isn't a web one.
+ */
+export function withOwnOrigin(current: string | undefined, origin: string): string | undefined {
+  const parsed = URL.parse(origin);
+  if (parsed === null || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
+    return undefined;
+  }
+  const next = parsed.origin;
+  if (next === current) return undefined;
+  if (parsed.protocol === "http:" && current?.startsWith("https:") === true) return undefined;
+  return next;
 }
 
 /** Set the model and clamp the selected or existing effort in the same transaction, whichever door asked. */

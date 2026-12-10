@@ -22,6 +22,9 @@ import type {
   PlugRefreshAccepted,
   PlugView,
 } from "../../../lib/plugs.ts";
+import { addPlugIn, cutTools, ownHostsIn, PLUG_OAUTH_CALLBACK, startSignIn } from "./ops.ts";
+import { DATA_NOTE, fenceToolList } from "./tools.ts";
+import { attemptOf, PLUG_ORIGIN_PREFIX, type WakeMessage, wakeChat } from "./wake.ts";
 import { forgetSession, listTools, type McpPost, publicPost, sessionKey } from "./mcp.ts";
 import {
   acceptedPermissions,
@@ -33,17 +36,7 @@ import {
   REVIEW_TTL_MS,
   takeReview,
 } from "./review.ts";
-import {
-  authorizeUrl,
-  type Client,
-  discover,
-  manualClient,
-  newPkce,
-  OAUTH_STATE_TTL_MS,
-  type Pending,
-  readPending,
-  register,
-} from "./oauth.ts";
+import { readPending } from "./oauth.ts";
 import {
   type CachedTool,
   checkAuth,
@@ -52,10 +45,6 @@ import {
   checkPermission,
   checkToolPermissions,
   checkUrl,
-  keptTool,
-  MAX_PLUGS,
-  MAX_TOOLS,
-  newPlugId,
   oauthSecretOf,
   plain,
   type PlugConfig,
@@ -180,28 +169,21 @@ async function create(
   if (!bots.ok) return error(bots.reason, 400);
   const permission = checkPermission(input["permission"]);
   if (!permission.ok) return error(permission.reason, 400);
-  const now = Date.now();
-  const created = await context.harness.commit(async (tx) => {
-    const doc = await tx.doc(PlugsDoc);
-    if (doc.plugs.length >= MAX_PLUGS)
-      return { ok: false as const, reason: `At most ${MAX_PLUGS} plugs` };
-    if (doc.plugs.some((plug) => plug.name.toLowerCase() === name.value.toLowerCase())) {
-      return { ok: false as const, reason: "Another plug has that name" };
-    }
-    const plug: PlugConfig = {
-      id: newPlugId(),
-      name: name.value,
-      url: url.value,
-      auth: auth.value,
-      bots: [...bots.value],
-      permission: permission.value,
-      toolPermissions: {},
-      createdAt: now,
-      updatedAt: now,
-    };
-    doc.plugs.push(plug);
-    return { ok: true as const, plug: plain(plug) };
-  }, BACKGROUND_CONTEXT);
+  const created = await context.harness.commit(
+    (tx) =>
+      addPlugIn(
+        tx,
+        {
+          name: name.value,
+          url: url.value,
+          auth: auth.value,
+          bots: bots.value,
+          permission: permission.value,
+        },
+        Date.now(),
+      ),
+    BACKGROUND_CONTEXT,
+  );
   return created.ok ? json(created.plug, 201) : error(created.reason, 409);
 }
 
@@ -429,20 +411,7 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
       return error("Unknown result", 500);
     }
   }
-  const kept: CachedTool[] = [];
-  let dropped = 0;
-  for (const tool of listed.tools) {
-    const one = keptTool(tool);
-    if (
-      one === undefined ||
-      kept.length >= MAX_TOOLS ||
-      kept.some(({ name }) => name === one.name)
-    ) {
-      dropped += 1;
-      continue;
-    }
-    kept.push(one);
-  }
+  const { kept, dropped } = cutTools(listed.tools);
   const found = await context.harness.commit(async (tx) => {
     // The plug may have been removed or moved while its server answered: then these tools aren't its tools.
     const plugs = await tx.doc(PlugsDoc);
@@ -625,7 +594,7 @@ function discardReview(id: string, request: ExtensionRouteRequest): Response {
 // ---- OAuth 2.1 (slice 2) ----
 
 const CALLBACK_SUBPATH = "/oauth/callback";
-export const PLUG_OAUTH_CALLBACK = `${PLUGS_PREFIX}${CALLBACK_SUBPATH}`;
+export { PLUG_OAUTH_CALLBACK };
 
 /**
  * `POST /api/plugs/:id/oauth/start`: finds the plug's authorization server, registers MiPi with it (or takes the
@@ -657,75 +626,19 @@ async function oauthStart(
   const { plug, ownHosts } = await context.harness.commit(async (tx) => {
     const doc = await tx.doc(PlugsDoc);
     const found = doc.plugs.find((one) => one.id === id);
-    return {
-      plug: found === undefined ? undefined : plain(found),
-      ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
-    };
+    return { plug: found === undefined ? undefined : plain(found), ownHosts: await ownHostsIn(tx) };
   }, BACKGROUND_CONTEXT);
   if (plug === undefined) return error("No such plug", 404);
-  if (plug.auth.kind !== "oauth") return error(`${plug.name} doesn't sign in with OAuth`, 409);
-  if (secret !== undefined && plug.auth.manualClientId === undefined) {
-    return error("A client secret goes with a client ID: add the client ID first", 400);
-  }
-  const redirectUri = `${new URL(request.url).origin}${PLUG_OAUTH_CALLBACK}`;
-  const found = await discover(plug.url, ownHosts, (input, init) => fetch(input, init));
-  if (found.kind === "refused") {
-    return error(`Signing in to ${plug.name} failed: ${found.reason}`, 502);
-  }
-  const { discovered } = found;
-  let client: Client;
-  if (plug.auth.manualClientId !== undefined) {
-    client = manualClient(
-      plug.auth.manualClientId,
-      secret as string | undefined,
-      discovered.tokenAuthMethods,
-    );
-  } else if (discovered.registrationEndpoint !== undefined) {
-    const registered = await register(
-      discovered.registrationEndpoint,
-      redirectUri,
-      ownHosts,
-      (input, init) => fetch(input, init),
-      discovered.tokenAuthMethods,
-    );
-    if (registered.kind === "refused") {
-      return error(`Signing in to ${plug.name} failed: ${registered.reason}`, 502);
-    }
-    client = registered.client;
-  } else {
-    return error(
-      `${plug.name}'s service doesn't let MiPi register itself: register a client with the service, then add its client ID under Advanced`,
-      409,
-    );
-  }
-  const pkce = await newPkce();
-  const pending: Pending = {
-    plugId: plug.id,
-    plugUrl: plug.url,
-    redirectUri,
-    verifier: pkce.verifier,
-    resource: discovered.resource,
-    authorizationEndpoint: discovered.authorizationEndpoint,
-    tokenEndpoint: discovered.tokenEndpoint,
-    ...(discovered.registrationEndpoint === undefined
-      ? {}
-      : { registrationEndpoint: discovered.registrationEndpoint }),
-    clientId: client.clientId,
-    ...(client.clientSecret === undefined ? {} : { clientSecret: client.clientSecret }),
-    tokenAuth: client.tokenAuth,
-    dcr: client.dcr,
-  };
-  const kept = await vault.putOAuthPending(
-    pkce.state,
-    JSON.stringify(pending),
-    OAUTH_STATE_TTL_MS,
-    plugHost(plug),
-  );
-  if (!kept) return error("The Vault is locked: it can't keep a sign-in", 409);
-  const start: PlugOAuthStart = {
-    authorizeUrl: authorizeUrl(discovered, client, redirectUri, pkce),
-  };
-  return json(start);
+  const started = await startSignIn({
+    plug,
+    origin: new URL(request.url).origin,
+    ownHosts,
+    vault,
+    ...(secret === undefined ? {} : { clientSecret: secret as string }),
+  });
+  if (started.kind === "refused") return error(started.reason, started.status);
+  const answer: PlugOAuthStart = { authorizeUrl: started.authorizeUrl };
+  return json(answer);
 }
 
 /** Back to Settings → Plugs, on the plug, with how the sign-in went: MiPi's own words only. */
@@ -760,9 +673,20 @@ async function oauthCallback(
   const text = await vault.consumeOAuthPending(state);
   const pending = text === undefined ? undefined : readPending(text);
   if (pending === undefined) return backToSettings(undefined, "expired");
+  /** Back to Settings, after telling the chat that started the sign-in (if a bot did) why it didn't finish. */
+  const failed = async (outcome: Exclude<PlugOAuthError, "expired">): Promise<Response> => {
+    if (pending.wake !== undefined) {
+      await wakeChat(
+        context,
+        pending.wake,
+        await failureMessage(context, pending.plugId, outcome, await attemptOf(state)),
+      );
+    }
+    return backToSettings(pending.plugId, outcome);
+  };
   const code = params.get("code");
   if (params.get("error") !== null || code === null || code === "" || code.length > 4096) {
-    return backToSettings(pending.plugId, "denied");
+    return failed("denied");
   }
   const { plug, ownHosts } = await context.harness.commit(async (tx) => {
     const doc = await tx.doc(PlugsDoc);
@@ -773,7 +697,7 @@ async function oauthCallback(
     };
   }, BACKGROUND_CONTEXT);
   if (plug === undefined || plug.url !== pending.plugUrl || plug.auth.kind !== "oauth") {
-    return backToSettings(pending.plugId, "moved");
+    return failed("moved");
   }
   const exchanged = await oauthTokenRequest(
     pending,
@@ -799,7 +723,7 @@ async function oauthCallback(
       summary: `Signing in to a plug failed: ${exchanged.reason}`,
       detail: { plugId: plug.id },
     });
-    return backToSettings(plug.id, "exchange");
+    return failed("exchange");
   }
   const saved = await vault.saveOAuthCredential({
     name: plug.name,
@@ -824,7 +748,7 @@ async function oauthCallback(
       ...(pending.clientSecret === undefined ? {} : { clientSecret: pending.clientSecret }),
     },
   });
-  if (!saved.ok) return backToSettings(plug.id, "vault");
+  if (!saved.ok) return failed("vault");
   // The plug may have changed while the service answered: then this sign-in is for no plug, and goes.
   const linked = await context.harness.commit(async (tx) => {
     const doc = await tx.doc(PlugsDoc);
@@ -844,7 +768,7 @@ async function oauthCallback(
   }, BACKGROUND_CONTEXT);
   if (linked.kind === "moved") {
     vault.removeOAuthCredential(saved.id);
-    return backToSettings(plug.id, "moved");
+    return failed("moved");
   }
   if (linked.replaced !== undefined && linked.replaced !== saved.id) {
     vault.removeOAuthCredential(linked.replaced);
@@ -854,12 +778,28 @@ async function oauthCallback(
   forgetSession(sessionKey(plug));
   // A review made under the old sign-in can't be accepted now (its sign-in changed): it goes.
   forgetReviews(plug.id);
+  const requestId = `${PLUG_ORIGIN_PREFIX}:oauth:${plug.id}:${saved.id}`;
+  const label = `The sign-in to ${plug.name}`;
   // A reconnect keeps the tools it had: the owner refreshes and reviews changes as always (slice 3).
-  if (linked.fetched) return backToSettings(plug.id, "ok");
+  if (linked.fetched) {
+    if (pending.wake !== undefined) {
+      const words = `Signing in to the plug ${plug.name} again finished. It keeps the tools it had: if its service changed them, the owner reviews that with Refresh tools in Settings → Plugs.`;
+      await wakeChat(context, pending.wake, {
+        requestId,
+        label,
+        plain: words,
+        text: `${words} Tell the owner it's connected again.`,
+      });
+    }
+    return backToSettings(plug.id, "ok");
+  }
   // A first connect lists them, best effort: the sign-in stands even if the service won't list its tools yet.
+  let firstList: FirstList = { kind: "failed" };
   try {
     const listed = await refresh(plug.id, context);
-    if (!listed.ok) {
+    if (listed.ok) {
+      firstList = firstListOf((await listed.json().catch(() => ({}))) as RefreshAnswer);
+    } else {
       // The route's own words: MiPi's reason, never a token (the Vault scrubbed the answer).
       const said = (await listed.json().catch(() => ({}))) as { error?: unknown };
       context.diag.emit({
@@ -871,17 +811,145 @@ async function oauthCallback(
         detail: { plugId: plug.id, status: listed.status },
       });
     }
-  } catch (failed) {
+  } catch (thrown) {
     context.diag.emit({
       level: "warn",
       source: "plugs",
       kind: "plugs.oauth_refresh_failed",
       outcome: "fault",
       summary: "Listing a plug's tools after signing in failed",
-      detail: { plugId: plug.id, error: failed instanceof Error ? failed.name : "error" },
+      detail: { plugId: plug.id, error: thrown instanceof Error ? thrown.name : "error" },
     });
   }
+  if (pending.wake !== undefined) {
+    await wakeChat(context, pending.wake, firstConnectMessage(plug, firstList, requestId, label));
+  }
   return backToSettings(plug.id, "ok");
+}
+
+/**
+ * A first connect's tool list, as the refresh answered it. Only a list that was kept counts: one held for the owner's
+ * review (another refresh kept tools meanwhile) isn't live, so the chat hears it as a reconnect would.
+ */
+type FirstList =
+  | {
+      readonly kind: "kept";
+      readonly tools: readonly { readonly name: string; readonly description: string }[];
+      readonly dropped: number;
+      readonly more: boolean;
+    }
+  | { readonly kind: "review" }
+  | { readonly kind: "failed" };
+
+/** The refresh route's answer, read back by the callback: its own JSON, so only the fields it needs. */
+type RefreshAnswer = {
+  readonly kind?: PlugRefresh["kind"];
+  readonly tools?: readonly { readonly name: string; readonly description: string }[];
+  readonly dropped?: number;
+  readonly more?: boolean;
+};
+
+function firstListOf(answer: RefreshAnswer): FirstList {
+  switch (answer.kind) {
+    case "saved":
+    case "unchanged":
+      return {
+        kind: "kept",
+        tools: (answer.tools ?? []).map(({ name, description }) => ({ name, description })),
+        dropped: answer.dropped ?? 0,
+        more: answer.more === true,
+      };
+    case "review":
+      return { kind: "review" };
+    case undefined:
+      return { kind: "failed" };
+    default: {
+      const _: never = answer.kind;
+      return { kind: "failed" };
+    }
+  }
+}
+
+/** What the chat hears after a first connect: the tools kept, fenced; a review waiting; or that listing failed. */
+function firstConnectMessage(
+  plug: PlugConfig,
+  listed: FirstList,
+  requestId: string,
+  label: string,
+): WakeMessage {
+  const words = `Signing in to the plug ${plug.name} finished.`;
+  switch (listed.kind) {
+    case "kept": {
+      const { tools, dropped, more } = listed;
+      const notes = [
+        ...(dropped > 0
+          ? [
+              `${dropped} tool${dropped === 1 ? " was" : "s were"} left out (no usable name or schema, or too many).`,
+            ]
+          : []),
+        ...(more ? ["The service had more tools than MiPi reads."] : []),
+      ];
+      const noted = notes.length === 0 ? "" : ` ${notes.join(" ")}`;
+      return {
+        requestId,
+        label,
+        plain: `${words} It offers ${tools.length} tool${tools.length === 1 ? "" : "s"}, each set to Ask first.${noted}`,
+        text: `${words} Its tools, each set to Ask first until the owner allows it in Settings → Plugs:\n${fenceToolList(plug, tools)}\n${DATA_NOTE}${noted} Tell the owner it's connected and what it offers.`,
+        fromHost: plugHost(plug),
+      };
+    }
+    case "review": {
+      const said = `${words} Its tool list changed since it was last kept: the owner reviews it with Refresh tools in Settings → Plugs.`;
+      return { requestId, label, plain: said, text: `${said} Tell the owner.` };
+    }
+    case "failed": {
+      const said = `${words} Listing its tools failed: the owner can choose Get tools on it in Settings → Plugs.`;
+      return { requestId, label, plain: said, text: `${said} Tell the owner.` };
+    }
+    default: {
+      const _: never = listed;
+      return { requestId, label, plain: words, text: words };
+    }
+  }
+}
+
+/** What the chat hears when a sign-in it started didn't finish: MiPi's own words, never the service's. */
+async function failureMessage(
+  context: ExtensionRouteContext,
+  plugId: string,
+  outcome: Exclude<PlugOAuthError, "expired">,
+  attempt: string,
+): Promise<WakeMessage> {
+  const name = await context.harness.commit(
+    async (tx) => (await tx.doc(PlugsDoc)).plugs.find(({ id }) => id === plugId)?.name,
+    BACKGROUND_CONTEXT,
+  );
+  const plug = name === undefined ? "the plug" : `the plug ${name}`;
+  let words: string;
+  switch (outcome) {
+    case "denied":
+      words = `Signing in to ${plug} didn't finish: it was cancelled, or the service turned it down.`;
+      break;
+    case "exchange":
+      words = `Signing in to ${plug} didn't finish: its service didn't accept the sign-in.`;
+      break;
+    case "vault":
+      words = `Signing in to ${plug} didn't finish: the Vault couldn't keep it (it may be locked).`;
+      break;
+    case "moved":
+      words = `Signing in to ${plug} didn't finish: the plug changed or was removed meanwhile.`;
+      break;
+    default: {
+      const _: never = outcome;
+      words = `Signing in to ${plug} didn't finish.`;
+    }
+  }
+  return {
+    requestId: `${PLUG_ORIGIN_PREFIX}:oauth:${plugId}:${attempt}`,
+    label: name === undefined ? "The plug sign-in" : `The sign-in to ${name}`,
+    plain: words,
+    text: `${words} Tell the owner, and offer to try again with plug_connect.`,
+  };
 }
 
 /** `POST /api/plugs/:id/oauth/disconnect`: the plug's sign-in leaves the Vault; the plug stays, signed out. */
