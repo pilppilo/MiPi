@@ -186,6 +186,42 @@ describe("Available models (MIPI-137)", () => {
   });
 });
 
+it("saves an available model with the discovered API and efforts", async () => {
+  const save = actions();
+  provider("gateway", {
+    actions: save,
+    keys: keys({
+      discover: vi.fn(async () => ({
+        status: "ok" as const,
+        checkedAt: 0,
+        models: [
+          {
+            ...fallback("new-reasoner"),
+            name: "New reasoner",
+            api: "openai-responses" as const,
+            reasoning: true,
+            supportedThinkingLevels: ["low", "high", "max"] as const,
+          },
+        ],
+      })),
+    }),
+  });
+  click(button("Fetch available models"));
+  await settle();
+  act(() => check("New reasoner").click());
+  click(top().querySelector("button.ui-back")!);
+  click(button("Save"));
+  await settle();
+  expect(save.saveModel).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: "new-reasoner",
+      api: "openai-responses",
+      reasoning: true,
+      supportedThinkingLevels: ["low", "high", "max"],
+    }),
+  );
+});
+
 describe("Add model (MIPI-137)", () => {
   it("adds a typed ID no catalog knows without opening Fine-tune", async () => {
     const lookup = keys();

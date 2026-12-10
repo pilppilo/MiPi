@@ -15,6 +15,7 @@ import {
   clampThinkingLevel,
   MODEL_PROVIDER,
   type ReadEnv,
+  type ModelPayloadTransform,
 } from "./pi/models.ts";
 import { ConversationMeta, setExtensionsOff } from "./conversations.ts";
 import {
@@ -52,7 +53,8 @@ import {
 } from "./vault-connector.ts";
 
 export interface HarnessConfig {
-  readonly providerSafetyIdentifier?: string;
+  /** Stable identity of the single owner, supplied by the Durable Object. */
+  readonly ownerId?: string;
   /** The model id for new conversations (`MIPI_MODEL`), at the model seam's provider. */
   readonly modelId?: string;
   /** Reads Worker bindings, for the model seam's API keys. Default: none, so models are unauthenticated. */
@@ -118,6 +120,7 @@ export interface AgentComposition {
   readonly connectors: Connectors;
   /** The provider pieces (usage readers, model lists) the extensions in use registered. */
   readonly providers: Providers;
+  readonly modelPayload: ModelPayloadTransform | undefined;
   /** The vault providers the extensions in use registered (`vault.ts`). */
   readonly vaultProviders: VaultProviders;
   /** The agent's vault, when the config made one; tools reach it through `vaultOf(api.registry)`. */
@@ -198,12 +201,14 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const registry = createRegistry();
   // Every extension is installed, a replaced one too, so the tasks and documents it stored keep resolving.
   for (const extension of extensions.installed) registry.install(extension);
+  const modelPayload =
+    config.ownerId === undefined ? undefined : providers.modelPayload(config.ownerId);
   const models =
     config.models ??
     createGoModels(
       config.readEnv ?? (() => undefined),
       vault === undefined ? undefined : (id) => vault.providerKey(id),
-      config.providerSafetyIdentifier,
+      modelPayload,
     );
   const currentModels = () => (typeof models === "function" ? models() : models);
   const fallbackModel = config.model ?? {
@@ -255,6 +260,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     profiles,
     connectors,
     providers,
+    modelPayload,
     vaultProviders,
     ...(vault === undefined ? {} : { vault }),
     routes,

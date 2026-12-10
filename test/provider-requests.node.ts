@@ -1,18 +1,46 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createProviders } from "../src/agent/providers.ts";
+import { opencodeGoExtension } from "../src/extensions/optional/opencode-go/index.ts";
 import {
   createGoModels,
   getSupportedThinkingLevels,
   MODEL_PROVIDER,
+  parseDiscoveredModels,
   ProviderRuntime,
 } from "../src/agent/pi/models.ts";
 
 test("OpenCode Muse requests send the owner identity and the selected reasoning effort", async () => {
-  const identifier = "opaque-test-owner";
+  const ownerId = "test-owner";
   const apiKey = "test-opencode-key";
   const ember = "muse-ember-1.1-free";
-  const models = createGoModels(() => apiKey, undefined, identifier);
-  const runtime = new ProviderRuntime(models, undefined, identifier);
+  const owner = opencodeGoExtension.name;
+  const registrations = opencodeGoExtension.providers!.map((registration) => ({
+    owner,
+    registration,
+  }));
+  const modelPayload = createProviders(registrations).modelPayload(ownerId);
+  const models = createGoModels(() => apiKey, undefined, modelPayload);
+  const runtime = new ProviderRuntime(models, undefined, modelPayload);
+  const efforts = ["minimal", "low", "medium", "high", "xhigh", "max"];
+  const [discovered] = parseDiscoveredModels(
+    {
+      data: [
+        {
+          id: ember,
+          name: "Muse Ember 1.1 Free",
+          capabilities: { reasoning: { supported: true, effort: efforts } },
+          recommended_api: "responses",
+          api: { responses: { base_url: "https://opencode.ai/inference/go/openai/v1" } },
+        },
+      ],
+    },
+    MODEL_PROVIDER,
+  );
+  assert.ok(discovered);
+  const { contextWindow, maxTokens, reasoning, input } = discovered;
+  assert.ok(contextWindow && maxTokens && reasoning && input);
+  const emberSettings = { ...discovered, contextWindow, maxTokens, reasoning, input };
   runtime.apply({
     providers: [
       {
@@ -24,35 +52,30 @@ test("OpenCode Muse requests send the owner identity and the selected reasoning 
         enabled: true,
       },
     ],
-    models: [MODEL_PROVIDER, "proxy"].map((provider) => ({
-      kind: "custom",
-      provider,
-      id: ember,
-      name: "Muse Ember 1.1 Free",
-      contextWindow: 128_000,
-      maxTokens: 16_000,
-      reasoning: false,
-      input: ["text"],
-    })),
+    models: [
+      { ...emberSettings, kind: "custom", provider: MODEL_PROVIDER },
+      {
+        ...emberSettings,
+        kind: "custom",
+        provider: "proxy",
+        reasoning: false,
+        supportedThinkingLevels: ["off"],
+      },
+    ],
   });
-  const savedEmber = models.getModel(MODEL_PROVIDER, ember)!;
-  assert.deepEqual(getSupportedThinkingLevels(savedEmber), [
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-  ]);
+  const addedEmber = models.getModel(MODEL_PROVIDER, ember)!;
+  assert.deepEqual(getSupportedThinkingLevels(addedEmber), efforts);
+  assert.deepEqual(getSupportedThinkingLevels(models.getModel("proxy", ember)!), ["off"]);
 
+  let museIdentifier: string | undefined;
   const cases = [
-    [MODEL_PROVIDER, ember, "xhigh", identifier],
-    [MODEL_PROVIDER, ember, "max", identifier],
-    [MODEL_PROVIDER, "muse-spark-1.2-contributor", "high", identifier],
-    [MODEL_PROVIDER, "gpt-6-luna", "high", undefined],
-    ["proxy", ember, undefined, undefined],
+    [MODEL_PROVIDER, ember, "xhigh", true],
+    [MODEL_PROVIDER, ember, "max", true],
+    [MODEL_PROVIDER, "muse-spark-1.2-contributor", "high", true],
+    [MODEL_PROVIDER, "gpt-6-luna", "high", false],
+    ["proxy", ember, undefined, false],
   ] as const;
-  for (const [index, [provider, id, reasoning, expectedIdentifier]] of cases.entries()) {
+  for (const [index, [provider, id, reasoning, expectsIdentifier]] of cases.entries()) {
     const model = models.getModel(provider, id)!;
     const reply = await models.completeSimple(
       model,
@@ -68,9 +91,19 @@ test("OpenCode Muse requests send the owner identity and the selected reasoning 
             url.pathname,
             provider === "proxy" ? "/v1/responses" : "/inference/go/openai/v1/responses",
           );
-          const body = JSON.parse(String(init?.body));
-          assert.equal(body.safety_identifier, expectedIdentifier);
-          if (expectedIdentifier !== undefined) assert.equal(body.reasoning.effort, reasoning);
+          const body = JSON.parse(String(init?.body)) as {
+            safety_identifier?: string;
+            reasoning?: { effort: string };
+          };
+          if (expectsIdentifier) {
+            assert.ok(body.safety_identifier);
+            assert.match(body.safety_identifier, /^[a-f0-9]{64}$/);
+            assert.equal(body.reasoning?.effort, reasoning);
+            museIdentifier ??= body.safety_identifier;
+            assert.equal(body.safety_identifier, museIdentifier);
+          } else {
+            assert.equal(body.safety_identifier, undefined);
+          }
           return Response.json({ error: { message: "checked payload" } }, { status: 400 });
         },
       },
