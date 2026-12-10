@@ -1461,6 +1461,7 @@ export class MipiAgent extends DurableObject<Env> {
   #compose(): AgentComposition {
     const composition = composeMipi({
       diag: this.#diag,
+      providerSafetyIdentifier: this.ctx.id.toString(),
       modelId: this.env.MIPI_MODEL,
       modelDefaults: () => this.#modelDefaults,
       profile: profileOrDefault(this.env.MIPI_PROFILE),
@@ -1754,6 +1755,7 @@ export class MipiAgent extends DurableObject<Env> {
       this.#providers = new ProviderRuntime(
         this.#models,
         (id) => composition.vault?.providerKey(id) ?? Promise.resolve(undefined),
+        this.ctx.id.toString(),
       );
     const providers = this.#providers;
     const read = (name: string) => this.#setting(name);

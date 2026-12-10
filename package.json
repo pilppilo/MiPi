@@ -12,7 +12,7 @@
     "deploy": "pnpm build && wrangler deploy",
     "dev": "vite",
     "preview": "vite preview",
-    "test": "node --test test/arch-map-scanner.node.ts test/arch-map.node.ts test/boundaries.node.ts test/choice-menu.node.ts test/ts-extract.node.ts && vitest --run",
+    "test": "node --test test/arch-map-scanner.node.ts test/arch-map.node.ts test/boundaries.node.ts test/choice-menu.node.ts test/provider-requests.node.ts test/ts-extract.node.ts && vitest --run",
     "eval:proactive": "node scripts/eval-proactive.ts",
     "changeset": "changeset",
     "lint": "oxlint --deny-warnings",

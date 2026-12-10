@@ -52,6 +52,7 @@ import {
 } from "./vault-connector.ts";
 
 export interface HarnessConfig {
+  readonly providerSafetyIdentifier?: string;
   /** The model id for new conversations (`MIPI_MODEL`), at the model seam's provider. */
   readonly modelId?: string;
   /** Reads Worker bindings, for the model seam's API keys. Default: none, so models are unauthenticated. */
@@ -201,6 +202,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     createGoModels(
       config.readEnv ?? (() => undefined),
       vault === undefined ? undefined : (id) => vault.providerKey(id),
+      config.providerSafetyIdentifier,
     );
   const currentModels = () => (typeof models === "function" ? models() : models);
   const fallbackModel = config.model ?? {

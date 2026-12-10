@@ -601,6 +601,42 @@ describe("live model discovery", () => {
     expect(() => parseDiscoveredModels("text", "custom")).toThrow("isn't a model list");
   });
 
+  it("uses explicit live effort levels and route for new models outside the catalog", () => {
+    const model = (id: string, effort: string[]) => ({
+      id,
+      capabilities: { reasoning: { supported: true, effort } },
+      limit: { context: 128_000, output: 32_000 },
+      modalities: { input: ["text", "image/png"] },
+      recommended_api: "responses",
+      api: { responses: { base_url: "https://opencode.ai/inference/go/openai/v1" } },
+    });
+    const found = parseDiscoveredModels(
+      {
+        data: [
+          model("muse-ember-1.1-free", ["minimal", "low", "medium", "high", "xhigh", "max"]),
+          model("subq-savant-1.4-free", ["low", "high", "max"]),
+          model("future-reasoner", ["none", "high", "unsupported"]),
+        ],
+      },
+      MODEL_PROVIDER,
+    );
+    expect(found.map(({ supportedThinkingLevels }) => supportedThinkingLevels)).toEqual([
+      ["minimal", "low", "medium", "high", "xhigh", "max"],
+      ["low", "high", "max"],
+      ["off", "high"],
+    ]);
+    for (const entry of found) {
+      expect(entry).toMatchObject({
+        api: "openai-responses",
+        contextWindow: 128_000,
+        maxTokens: 32_000,
+        reasoning: true,
+        input: ["text", "image"],
+        inCatalog: false,
+      });
+    }
+  });
+
   it("sends each API's key header, and fails in its own words without the key or the answer", async () => {
     const key = "discovery-key-that-must-not-leak";
     const sent: { url: string; headers: Headers }[] = [];
