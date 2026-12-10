@@ -2306,7 +2306,10 @@ export class MipiAgent extends DurableObject<Env> {
         [["Retry-After", "60"]],
       );
     }
-    await this.#noteHost(new URL(input.url).hostname, new URL(input.url).origin);
+    // Only a signed-in request names MiPi's own address: a public read (MIPI-148) came from anyone.
+    if (input.public !== true) {
+      await this.#noteHost(new URL(input.url).hostname, new URL(input.url).origin);
+    }
     try {
       const harness = this.#harness;
       return await composition.routes.dispatch(input, {

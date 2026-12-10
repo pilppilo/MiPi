@@ -808,7 +808,7 @@ describe("signing in from chat", () => {
   it("keeps the tools on a reconnect from plug_connect, and tells the chat when a sign-in is cancelled", () =>
     withAgent(
       "connect",
-      async ({ bot, decide, dispatch, faux, harness, knowOrigin, plugs, turn }) => {
+      async ({ bot, decide, dispatch, faux, harness, knowOrigin, plugs, settle, turn }) => {
         const writer = await bot("Writer");
         await knowOrigin();
         const adding = await turn(writer, [
@@ -851,6 +851,28 @@ describe("signing in from chat", () => {
         expect(
           await harness.commit((tx) => readOrigins(tx, writer as ConversationId), ctx),
         ).toEqual([]);
+
+        // A return naming another issuer (RFC 9207, MIPI-148): refused before the code is used, and the chat hears it.
+        expect(await settle(writer, requestId)).toBe("done");
+        const again = await turn(writer, [call("plug_connect", { plug: "cloud" })]);
+        await decide("approve");
+        const [restarted] = await again();
+        const second = linkIn(restarted!.text).state;
+        faux.setResponses([fauxAssistantMessage([fauxText("Sorry.")])]);
+        const forged = await dispatch(
+          `/api/plugs/oauth/callback?code=the-code&iss=${encodeURIComponent("https://evil.example")}&state=${encodeURIComponent(second)}`,
+        );
+        expect(forged.status).toBe(302);
+        expect(forged.headers.find(([name]) => name.toLowerCase() === "location")?.[1]).toContain(
+          "reason=issuer",
+        );
+        const issuerWake = `plug:oauth:${plug!.id}:${await attemptOf(second)}`;
+        expect(
+          await harness.commit(
+            async (tx) => (await tx.submissionByRequest(writer as ConversationId, issuerWake))?.id,
+            ctx,
+          ),
+        ).toBeDefined();
       },
     ));
 });

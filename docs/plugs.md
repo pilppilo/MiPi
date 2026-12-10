@@ -62,7 +62,16 @@ A service that isn't listed still works: give its HTTPS address.
 2. Open the plug and choose **Connect**. Your browser goes to the service's own sign-in page. Sign in there and allow MiPi.
 3. The service sends you back to **Settings → Plugs**, on the plug, with **Connected** under **Connection**. MiPi lists the plug's tools straight away when the service lets it.
 
-Behind the scenes, MiPi follows MCP's authorization spec: it finds the service's authorization server from the plug's address (RFC 9728, then RFC 8414 or OpenID metadata), registers itself as a client (RFC 7591), and signs you in with PKCE (S256). Every address a service names must be `https`, a public host, and never MiPi's own, and MiPi never follows a redirect to reach one. A service that doesn't offer PKCE with S256 is refused.
+Behind the scenes, MiPi follows MCP's authorization spec: it finds the service's authorization server from the plug's address (RFC 9728, then RFC 8414 or OpenID metadata), picks the client it signs in as, and signs you in with PKCE (S256). Every address a service names must be `https`, a public host, and never MiPi's own, and MiPi never follows a redirect to reach one. A service that doesn't offer PKCE with S256 is refused.
+
+MiPi picks its client in the spec's order:
+
+1. **Your own client**, when you added one under **Advanced**.
+2. **MiPi's client metadata document**, when the authorization server says it takes one (`client_id_metadata_document_supported`) and MiPi is on `https`. MiPi's client ID is then the document's own address, `https://<your MiPi address>/api/plugs/oauth-client.json`, and there's nothing to register: the server fetches the document when you sign in. The document holds no secret, only MiPi's name, its address and its sign-in return address. With Cloudflare Access, that path needs a Bypass policy: see [Cloudflare Access](cloudflare-access.md).
+3. **A client MiPi registers** with the server (RFC 7591), when the server offers that.
+4. Otherwise, the service has no one-click sign-in: see **Your own client** below.
+
+When the authorization server says it sends `iss` on its return (RFC 9207), MiPi requires it and checks it names the same server the sign-in started at; any `iss` that names another server is refused, even from a server that didn't say. Either way the code is never used, and Settings (or the chat that started the sign-in) says the sign-in came back from a different server.
 
 - **Where the sign-in lives.** The tokens go straight into the Vault, encrypted like any secret, and they're in your backups. They're not a secret you can pick or edit: the Vault lists them under **Connected sign-ins**, read-only, and `secret_get` and `secret_request` refuse them. No bot sees them.
 - **Renewing.** MiPi renews the access token with its refresh token before it runs out, and once more if the service answers 401. Two calls at once never renew twice. If the service refuses the refresh token for good, the plug shows **Needs reconnect**: choose **Reconnect**.

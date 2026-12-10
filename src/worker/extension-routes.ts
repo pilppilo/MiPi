@@ -7,6 +7,9 @@
  * route may have. Every reply, errors included, is a fresh `Response` with `Cache-Control: no-store` and
  * `Vary: Origin, Sec-Fetch-Site`, and never carries an extension's `Set-Cookie`. The owner's credentials (cookies, the
  * Access JWT) are checked here and never forwarded.
+ *
+ * A declared public path (MIPI-148) is the one exception to the sign-in: its `GET` or `HEAD` goes to the agent before
+ * any is checked, marked public, and a `200` carries the `Cache-Control` the route declared (the agent says which).
  */
 import { logRefusedRequest, logWorkerDiag } from "../agent/diag.ts";
 import {
@@ -41,8 +44,8 @@ const WITHHELD_HEADERS = new Set(["authorization", "cookie", "cf-access-jwt-asse
 /** Headers an extension's reply may not set: cookies on the owner's site, and those the Worker sets itself. */
 const DROPPED_HEADERS = new Set(["set-cookie", "cache-control", "vary"]);
 
-export function withExtensionHeaders(response: Response): Response {
-  response.headers.set("Cache-Control", "no-store");
+export function withExtensionHeaders(response: Response, cacheControl = "no-store"): Response {
+  response.headers.set("Cache-Control", cacheControl);
   response.headers.set("Vary", "Origin, Sec-Fetch-Site");
   return response;
 }
@@ -61,13 +64,30 @@ export function extensionResponse(reply: RpcRouteReply, method: string): Respons
   const nullBody = method === "HEAD" || [101, 204, 205, 304].includes(reply.status);
   return withExtensionHeaders(
     new Response(nullBody ? null : reply.body, { status: reply.status, headers }),
+    // Core's, from a public path's registration, and only on a 200 (`src/agent/routes.ts`).
+    reply.status === 200 && typeof reply.cacheControl === "string" ? reply.cacheControl : undefined,
   );
 }
 
-/** An owner's request to an extension route: the caller has already checked the sign-in. */
+/**
+ * Whether a request reads one of the extensions' public paths (`publicRoutePaths`): a `GET` or `HEAD` that goes to the
+ * agent before any sign-in. Any other method on the path is the owner's, as before.
+ */
+export const isPublicExtensionRead = (
+  request: Request,
+  publicPaths: ReadonlySet<string>,
+): boolean =>
+  (request.method === "GET" || request.method === "HEAD") &&
+  publicPaths.has(new URL(request.url).pathname);
+
+/**
+ * A request to an extension route. The caller has already checked the owner's sign-in, unless `public` says it is a
+ * public path's read (`isPublicExtensionRead`), which the agent serves only for such a path.
+ */
 export async function handleExtensionRoute(
   request: Request,
   agent: () => ExtensionRouteAgent,
+  options: { readonly public?: boolean } = {},
 ): Promise<Response> {
   const mutation = request.method !== "GET" && request.method !== "HEAD";
   if (mutation && !isSameOriginBrowserRequest(request)) {
@@ -90,6 +110,7 @@ export async function handleExtensionRoute(
       headers: [...request.headers].filter(([name]) => !WITHHELD_HEADERS.has(name.toLowerCase())),
       body,
       sameOriginBrowser: isSameOriginBrowserRequest(request),
+      ...(options.public === true ? { public: true } : {}),
     });
     return extensionResponse(reply, request.method);
   } catch (failure) {

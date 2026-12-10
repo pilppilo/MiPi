@@ -28,10 +28,13 @@ import {
   addPlugIn,
   afterRemove,
   afterUpdate,
+  clientDocumentUrl,
   cutTools,
   ownHostsIn,
   PLUG_OAUTH_CALLBACK,
+  PLUG_OAUTH_CLIENT_DOCUMENT,
   type PlugPatch,
+  redirectUriOf,
   removePlugIn,
   startSignIn,
   updatePlugIn,
@@ -49,7 +52,7 @@ import {
   REVIEW_TTL_MS,
   takeReview,
 } from "./review.ts";
-import { readPending } from "./oauth.ts";
+import { clientMetadataDocument, readPending } from "./oauth.ts";
 import {
   type CachedTool,
   checkAuth,
@@ -534,6 +537,7 @@ function discardReview(id: string, request: ExtensionRouteRequest): Response {
 // ---- OAuth 2.1 (slice 2) ----
 
 const CALLBACK_SUBPATH = "/oauth/callback";
+const CLIENT_DOCUMENT_SUBPATH = PLUG_OAUTH_CLIENT_DOCUMENT.slice(PLUGS_PREFIX.length);
 export { PLUG_OAUTH_CALLBACK };
 
 /**
@@ -624,6 +628,26 @@ async function oauthCallback(
     }
     return backToSettings(pending.plugId, outcome);
   };
+  // RFC 9207 (MIPI-148): the return must come from the server the sign-in started at, checked before anything else
+  // it says is used. Required when the server said it sends `iss`; checked whenever one comes.
+  const iss = params.get("iss");
+  if (
+    pending.issuer !== undefined &&
+    ((pending.requireIss === true && iss === null) || (iss !== null && iss !== pending.issuer))
+  ) {
+    context.diag.emit({
+      level: "warn",
+      source: "plugs",
+      kind: "plugs.oauth_issuer_mismatch",
+      outcome: "refused",
+      summary:
+        iss === null
+          ? "A plug's sign-in came back without the issuer its server said it sends"
+          : "A plug's sign-in came back naming another issuer than its server",
+      detail: { plugId: pending.plugId },
+    });
+    return failed("issuer");
+  }
   const code = params.get("code");
   if (params.get("error") !== null || code === null || code === "" || code.length > 4096) {
     return failed("denied");
@@ -879,6 +903,9 @@ async function failureMessage(
     case "moved":
       words = `Signing in to ${plug} didn't finish: the plug changed or was removed meanwhile.`;
       break;
+    case "issuer":
+      words = `Signing in to ${plug} didn't finish: the sign-in came back from a different server than the one it started at, so MiPi didn't use it.`;
+      break;
     default: {
       const _: never = outcome;
       words = `Signing in to ${plug} didn't finish.`;
@@ -922,6 +949,18 @@ async function oauthDisconnect(id: string, context: ExtensionRouteContext): Prom
   }
 }
 
+/**
+ * `GET /api/plugs/oauth-client.json`: MiPi's OAuth client metadata document (MIPI-148), public so an authorization
+ * server can fetch it. Its address and MiPi's come from the request's own URL, never a header; only an https one is
+ * served (`404` in local development, where no server could fetch it anyway).
+ */
+function clientDocument(request: ExtensionRouteRequest): Response {
+  const origin = new URL(request.url).origin;
+  const documentUrl = clientDocumentUrl(origin);
+  if (documentUrl === undefined) return error("Not found", 404);
+  return json(clientMetadataDocument(documentUrl, origin, redirectUriOf(origin)));
+}
+
 const OAUTH_START = /^\/(plg_[0-9a-f]{16})\/oauth\/start$/;
 const OAUTH_DISCONNECT = /^\/(plg_[0-9a-f]{16})\/oauth\/disconnect$/;
 
@@ -929,8 +968,15 @@ export const plugsRoutes: ExtensionRouteRegistration = {
   prefix: PLUGS_PREFIX,
   // The OAuth return is the only path another site may send the owner to.
   callbackPath: PLUG_OAUTH_CALLBACK,
+  // MiPi's client metadata document, the one path anyone may read: it holds nothing of the owner's.
+  publicPaths: [{ path: PLUG_OAUTH_CLIENT_DOCUMENT, cacheControl: "public, max-age=3600" }],
   handler: async (request, context) => {
     const { method, subpath } = request;
+    if (subpath === CLIENT_DOCUMENT_SUBPATH) {
+      return method === "GET" || method === "HEAD" ? clientDocument(request) : notAllowed("GET");
+    }
+    // Core sends nothing else unsigned here; refused all the same, so no other path ever answers anyone.
+    if (request.public) return error("Not found", 404);
     if (subpath === "" || subpath === "/") {
       if (method === "GET") return list(context);
       if (method === "POST") return create(request, context);

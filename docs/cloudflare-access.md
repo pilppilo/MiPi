@@ -2,6 +2,8 @@
 
 Configure staging first in Cloudflare Zero Trust under **Access controls → Applications**. Add a **Self-hosted** application for the staging hostname with an Allow policy for the owner's sign-in identity. Use the hostname application for WebSocket support. Add a separate application for the exact `/api/health` path with a Bypass policy. When the Telegram and relay handlers are deployed, configure path bypass applications for them and verify each handler's own authentication (see [Telegram](telegram.md) and [the PiDu relay](relay.md)).
 
+With Plugs on, add one more exact-path application with a Bypass policy: `/api/plugs/oauth-client.json`, MiPi's OAuth client metadata document (MIPI-148). An authorization server fetches it from its own servers, with no sign-in, and must not follow a redirect, so Access's sign-in redirect would break signing in to any service that uses it. The document holds nothing secret, and the Worker serves only that exact path, and only to `GET` and `HEAD`, without a sign-in. Every other `/api/plugs` path stays behind Access. Verify that signed out, `GET /api/plugs/oauth-client.json` returns its JSON with `Cache-Control: public, max-age=3600`, and that `GET /api/plugs` is still denied.
+
 Create a service token under **Access controls → Service credentials → Service Tokens**. On the staging hostname application, add a Service Auth policy selecting that token. Keep the exact-path health application on its Bypass policy. In the matching GitHub Environment, set:
 
 - Variables `ACCESS_TEAM_DOMAIN` (the team's Access domain), `ACCESS_AUD` (the application's AUD), `ACCESS_OWNER_EMAIL` (the exact email in the owner's Access identity), and `ACCESS_SERVICE_CLIENT_ID` (the service token's client ID).
