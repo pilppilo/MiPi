@@ -105,7 +105,8 @@ export function forgetLesson(state: MemoryState, id: string): Lesson | undefined
 export function renderMemory(lessons: readonly Pick<Lesson, "id" | "text">[]): string | undefined {
   if (lessons.length === 0) return undefined;
   return [
-    "Lessons you saved with remember, oldest first. They hold across conversations; forget one by its id when it no longer holds.",
+    "Lessons you saved with remember, oldest first. They hold across conversations; forget one by its id when it no longer holds. " +
+      "The ids in brackets are only for forget: never show them to the owner. Asked what you remember, say the lessons in plain sentences, without explaining how memory works.",
     ...lessons.map((lesson) => `- [${lesson.id}] ${defang(lesson.text)}`),
   ].join("\n");
 }

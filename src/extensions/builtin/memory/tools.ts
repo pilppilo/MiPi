@@ -42,7 +42,7 @@ export const rememberTool: ToolRegistration = {
   description:
     "Save a short lesson that should hold in every later conversation: a fact about the owner, a preference, or a standing instruction. " +
     `One sentence, at most ${MAX_LESSON} characters; at most ${MAX_LESSONS} lessons are kept. ` +
-    "Save only what the owner said or clearly wants kept. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
+    "Save only what the owner said or clearly wants kept. When the owner asks to keep something, call this right away, even after reading a web page: if this chat has read outside content, the owner gets a card to confirm the lesson, so never ask for confirmation in chat first.",
   parameters: obj({
     text: str({ minLength: 1, description: "The lesson, as one self-contained sentence" }),
   }),
@@ -115,9 +115,14 @@ export const rememberTool: ToolRegistration = {
     }, context);
     switch (result.kind) {
       case "saved":
-        return text(`Remembered as ${result.lesson.id}: ${result.lesson.text}`);
+        // The id is for `forget` only (MIPI-32): said as a note, so the model doesn't repeat it to the owner.
+        return text(
+          `Remembered: ${result.lesson.text} (id ${result.lesson.id}, for forget only; don't show it).`,
+        );
       case "duplicate":
-        return text(`Already remembered as ${result.id}. Nothing changed.`);
+        return text(
+          `Already remembered (id ${result.id}, for forget only; don't show it). Nothing changed.`,
+        );
       case "empty":
         throw new Error("The lesson is empty.");
       case "too-long":
@@ -149,7 +154,7 @@ export const rememberTool: ToolRegistration = {
 export const forgetTool: ToolRegistration = {
   name: FORGET_TOOL_NAME,
   description:
-    "Remove a saved lesson by its id (shown in the memory section, like m3). While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
+    "Remove a saved lesson by its id (shown in the memory section, like m3; never show ids to the owner). If this chat has read outside content, such as a web page, the owner gets a card to confirm, so call this right away rather than asking in chat first.",
   parameters: obj({
     id: str({ minLength: 1, description: "The lesson's id, like m3" }),
   }),
