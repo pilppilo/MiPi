@@ -199,8 +199,9 @@ export function ChatHeader({
               {(activeSummary?.kind !== "bot" && activeSummary?.kind !== "cobot") ||
               activeSummary.purpose === undefined ? null : (
                 <p className="bot-purpose">
+                  {/* The space keeps the label and the purpose apart for screen readers and copy and paste. */}
                   <span className="bot-purpose-label">Purpose</span>
-                  {activeSummary.purpose}
+                  {` ${activeSummary.purpose}`}
                 </p>
               )}
               {activeConversation === undefined ? null : (

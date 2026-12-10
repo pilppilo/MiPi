@@ -28,22 +28,29 @@ const conversation: ConversationSnapshot = {
   agent: { model: { provider: "opencode-go", modelId: "deepseek" } },
 };
 
+type Result = { readonly ok: true } | { readonly ok: false; readonly message: string };
+
+const details = (
+  personality: { readonly value: BotPersonality | undefined } | undefined,
+  onConfigure: () => Promise<Result>,
+) => (
+  <ConversationDetails
+    conversation={conversation}
+    profile="default"
+    fixedProfile={false}
+    options={options}
+    configurable
+    disabled={false}
+    onConfigure={onConfigure}
+    {...(personality === undefined ? {} : { personality })}
+  />
+);
+
 const panel = (
   personality: { readonly value: BotPersonality | undefined } | undefined,
-  onConfigure = vi.fn(async () => ({ ok: true as const })),
+  onConfigure = vi.fn(async (): Promise<Result> => ({ ok: true })),
 ) => {
-  const mounted = mount(
-    <ConversationDetails
-      conversation={conversation}
-      profile="default"
-      fixedProfile={false}
-      options={options}
-      configurable
-      disabled={false}
-      onConfigure={onConfigure}
-      {...(personality === undefined ? {} : { personality })}
-    />,
-  );
+  const mounted = mount(details(personality, onConfigure));
   return { ...mounted, onConfigure };
 };
 
@@ -118,5 +125,73 @@ describe("a bot's personality settings", () => {
     expect(document.querySelector('.bot-personality [role="alert"]')?.textContent).toBe(
       "Only MiPi and purpose bots",
     );
+  });
+
+  it("keeps an unsaved note draft when a preset is picked (MIPI-147 review)", async () => {
+    const { onConfigure, rerender } = panel({ value: { preset: "default", note: "Short." } });
+    typeNote("Short. And dry.");
+    pickChoice(choiceTrigger("Personality"), "Warm");
+    await settle();
+    expect(onConfigure).toHaveBeenLastCalledWith({
+      personality: { preset: "warm", note: "Short." },
+    });
+    // The snapshot comes back with the new preset and the same saved note: the draft stays.
+    rerender(details({ value: { preset: "warm", note: "Short." } }, onConfigure));
+    expect(noteBox().value).toBe("Short. And dry.");
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("keeps the saved note in the box when clearing it fails (MIPI-147 review)", async () => {
+    const { onConfigure } = panel(
+      { value: { preset: "playful", note: "Puns welcome." } },
+      vi.fn(async (): Promise<Result> => ({ ok: false, message: "Offline" })),
+    );
+    click(button("Clear"));
+    await settle();
+    expect(onConfigure).toHaveBeenCalledTimes(1);
+    expect(noteBox().value).toBe("Puns welcome.");
+    expect(button("Save").disabled).toBe(true);
+    expect(document.querySelector('.bot-personality [role="alert"]')?.textContent).toBe("Offline");
+  });
+
+  it("drops an unsaved draft and its error on Clear, and clears the error while typing (MIPI-147 review)", async () => {
+    const { onConfigure } = panel({ value: { preset: "formal" } });
+    const alert = () => document.querySelector('.bot-personality [role="alert"]');
+    typeNote("x".repeat(501));
+    click(button("Save"));
+    await settle();
+    expect(alert()).not.toBeNull();
+    typeNote("x".repeat(500));
+    expect(alert()).toBeNull();
+    typeNote("x".repeat(501));
+    click(button("Save"));
+    await settle();
+    expect(alert()).not.toBeNull();
+    click(button("Clear"));
+    await settle();
+    expect(noteBox().value).toBe("");
+    expect(alert()).toBeNull();
+    expect(onConfigure).not.toHaveBeenCalled();
+  });
+
+  it("counts the note as the agent does, after normalizing (MIPI-147 review)", async () => {
+    const { onConfigure } = panel({ value: { preset: "formal" } });
+    typeNote(`${"x".repeat(500)}\n\u200b`);
+    click(button("Save"));
+    await settle();
+    expect(document.querySelector('.bot-personality [role="alert"]')).toBeNull();
+    expect(onConfigure).toHaveBeenLastCalledWith({
+      personality: { preset: "formal", note: "x".repeat(500) },
+    });
+  });
+
+  it("shows the note as it was kept when it normalizes to the saved one (MIPI-147 review)", async () => {
+    panel({ value: { preset: "formal", note: "Short." } });
+    typeNote("  Short.  ");
+    click(button("Save"));
+    await settle();
+    expect(noteBox().value).toBe("Short.");
+    expect(button("Save").disabled).toBe(true);
+    expect(document.querySelector('.bot-personality [role="status"]')?.textContent).toBe("Saved.");
   });
 });

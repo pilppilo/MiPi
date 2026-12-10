@@ -214,7 +214,13 @@ export async function createCobot(
     },
     profiles,
   );
-  if (personality !== undefined) (await tx.doc(ConversationMeta, id)).personality = personality;
+  // A plain copy, not the parent's live document state (as `conversationSummary` does in agent-do.ts).
+  if (personality !== undefined) {
+    (await tx.doc(ConversationMeta, id)).personality = {
+      preset: personality.preset,
+      ...(personality.note === undefined ? {} : { note: personality.note }),
+    };
+  }
   return id;
 }
 

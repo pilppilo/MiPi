@@ -325,22 +325,30 @@ function BotPersonalitySettings({
   const [error, setError] = useState<string | undefined>();
   const [notice, setNotice] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
-  // Saved here or in another tab: the note follows.
-  useResetOn(JSON.stringify([preset, savedNote]), () => {
+  // The saved note changed, here or in another tab: the box follows. Keyed on the note alone, so picking a preset
+  // keeps a draft the owner hasn't saved yet (another bot remounts this through its key).
+  useResetOn(savedNote, () => {
     setNote(savedNote);
   });
-  const send = async (next: BotPersonality, done: string) => {
+  /** Sends a change; true once the agent took it. */
+  const send = async (next: BotPersonality, done: string): Promise<boolean> => {
     setBusy(true);
     setError(undefined);
     setNotice(undefined);
     const result = await onConfigure({ personality: next });
     setBusy(false);
-    if (result !== undefined && !result.ok) setError(result.message);
-    else setNotice(done);
+    if (result !== undefined && !result.ok) {
+      setError(result.message);
+      return false;
+    }
+    setNotice(done);
+    return true;
   };
   const withNote = (p: PersonalityPreset, text: string | undefined): BotPersonality =>
     text === undefined ? { preset: p } : { preset: p, note: text };
-  const length = [...note].length;
+  // Counted as the agent counts it (`parseBotPersonality`): after normalizing.
+  const normalized = normalizePersonalityNote(note);
+  const length = normalized === undefined ? 0 : [...normalized].length;
   const tooLong = length > MAX_PERSONALITY_NOTE_CHARACTERS;
   return (
     <div className="bot-personality">
@@ -374,7 +382,10 @@ function BotPersonalitySettings({
             setError(`Keep style notes to ${MAX_PERSONALITY_NOTE_CHARACTERS} characters.`);
             return;
           }
-          void send(withNote(preset, normalizePersonalityNote(note)), "Saved.");
+          void send(withNote(preset, normalized), "Saved.").then((ok) => {
+            // Show the note as it was kept, even when it normalizes to the saved one and no update comes back.
+            if (ok) setNote(normalized ?? "");
+          });
         }}
       >
         <label className="section-label" htmlFor="personality-note">
@@ -390,6 +401,7 @@ function BotPersonalitySettings({
           onChange={(event) => {
             setNote(event.target.value);
             setNotice(undefined);
+            setError(undefined);
           }}
         />
         <p className="detail-note">
@@ -404,8 +416,17 @@ function BotPersonalitySettings({
             className="text-button"
             disabled={disabled || busy || (savedNote === "" && note === "")}
             onClick={() => {
-              setNote("");
-              if (savedNote !== "") void send({ preset }, "Cleared.");
+              if (savedNote === "") {
+                // Only an unsaved draft: drop it, and any error it had.
+                setNote("");
+                setError(undefined);
+                setNotice(undefined);
+                return;
+              }
+              // The box empties only once the agent has cleared the note, so a failure keeps it.
+              void send({ preset }, "Cleared.").then((ok) => {
+                if (ok) setNote("");
+              });
             }}
           >
             Clear

@@ -22,7 +22,7 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it, vi } from "vitest";
 import { withSpikeToken } from "./spike.ts";
-import { Bots, ConversationMeta } from "../src/agent/conversations.ts";
+import { Bots, clearBotFields, ConversationMeta } from "../src/agent/conversations.ts";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { PROFILES } from "./mipi.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
@@ -627,6 +627,109 @@ describe("chat application", () => {
     } finally {
       socket.close(1000, "test complete");
     }
+  });
+
+  it("refuses a personality for a cobot, a fork and an archived bot, and keeps the bot's (MIPI-147 review)", async () => {
+    const sessionId = "personality-refusals";
+    const { garden, cobot, fork, archived } = await seedSession(
+      sessionId,
+      createHarnessOptions(),
+      async (harness) => {
+        const garden = await seedGarden(harness);
+        await harness.commit(async (tx) => {
+          (await tx.doc(ConversationMeta, garden)).personality = { preset: "warm", note: "Dry." };
+        }, BACKGROUND_CONTEXT);
+        const cobot = await seedCobot(harness, garden, "Seedlings", "default");
+        // A fork's meta, as `conversation.fork` leaves it: a bot's meta with `clearBotFields` applied.
+        const fork = await harness.commit(async (tx) => {
+          const id = await createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "Forked",
+              purpose: "Fork me.",
+              profile: "default",
+              createdBy: "owner",
+            },
+            PROFILES,
+          );
+          clearBotFields(await tx.doc(ConversationMeta, id));
+          return id;
+        }, BACKGROUND_CONTEXT);
+        const archived = await harness.commit(
+          (tx) =>
+            createBot(
+              tx,
+              {
+                kind: "bot",
+                name: "Old",
+                purpose: "Archive me.",
+                profile: "default",
+                createdBy: "owner",
+              },
+              PROFILES,
+            ),
+          BACKGROUND_CONTEXT,
+        );
+        return { garden, cobot, fork, archived };
+      },
+    );
+    const response = await openSession(
+      sessionSocketUrl(sessionId, "Alice", "personality-refusals"),
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    const send = async (command: Record<string, unknown>) => {
+      const requestId = crypto.randomUUID();
+      socket.send(JSON.stringify({ ...command, requestId }));
+      return messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+    };
+    const configure = (conversationId: number) =>
+      send({
+        type: "conversation.configure",
+        conversationId,
+        personality: { preset: "playful" },
+      });
+    try {
+      expect(await send({ type: "bot.archive", conversationId: archived })).toMatchObject({
+        ok: true,
+      });
+      for (const id of [cobot, fork]) {
+        expect(await configure(id), String(id)).toMatchObject({
+          ok: false,
+          error: { message: expect.stringContaining("Only MiPi and purpose bots") },
+        });
+      }
+      expect(await configure(archived)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("archived") },
+      });
+    } finally {
+      socket.close(1000, "test complete");
+    }
+    // Nothing changed: the cobot keeps the copy it was made with, and the others have none.
+    const kept = await seedSession(sessionId, createHarnessOptions(), (harness) =>
+      harness.commit(
+        async (tx) =>
+          Promise.all(
+            [garden, cobot, fork, archived].map(async (id) => {
+              const personality = (await tx.doc(ConversationMeta, id)).personality;
+              return personality === undefined ? undefined : { ...personality };
+            }),
+          ),
+        BACKGROUND_CONTEXT,
+      ),
+    );
+    expect(kept).toEqual([
+      { preset: "warm", note: "Dry." },
+      { preset: "warm", note: "Dry." },
+      undefined,
+      undefined,
+    ]);
   });
 
   it("publishes and persists model defaults and configures a bot through the session protocol", async () => {

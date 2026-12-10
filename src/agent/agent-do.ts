@@ -3168,8 +3168,9 @@ export class MipiAgent extends DurableObject<Env> {
             if (meta.kind !== "main" && meta.kind !== "bot") {
               throw new Error("Only MiPi and purpose bots have a personality to change");
             }
-            if (isDefaultPersonality(command.personality ?? undefined)) delete meta.personality;
-            else meta.personality = command.personality!;
+            if (command.personality === null || isDefaultPersonality(command.personality))
+              delete meta.personality;
+            else meta.personality = command.personality;
           }
           if (command.model !== undefined || command.thinkingLevel !== undefined) {
             const defaults = await tx.doc(AgentSettings);
