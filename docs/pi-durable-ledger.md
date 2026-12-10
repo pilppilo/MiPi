@@ -175,8 +175,16 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** choice
 - **Since:** 0.2.0-alpha.1
 - **Upstream:** pi-ai scopes catalog models to a provider. A compatible gateway can offer the same model under a bare or vendor-prefixed ID.
-- **MiPi:** `lookupCatalogModel` (`src/agent/pi/models.ts`, MIPI-137) looks a discovered or typed ID up in the provider's own catalog, then in the other shipped catalogs, then once more without one leading `vendor/` segment. A match in another provider's catalog lends its limits, input types and thinking support; the target provider keeps its own API, and pricing starts blank.
+- **MiPi:** `lookupCatalogModel` (`src/agent/pi/models.ts`, MIPI-137) looks a discovered or typed ID up in the provider's own catalog, then in the other shipped catalogs, then once more without one leading `vendor/` segment. A match in another provider's catalog lends its limits, input types and thinking support; the target provider keeps its own API, and pricing starts blank. MIPI-143 uses the target’s published discovery facts ahead of borrowed facts when available.
 - **Revisit when:** pi-ai exposes provider-neutral catalog facts that model discovery can use.
+
+### L21 · Supply the OpenCode Muse end-user identifier
+
+- **Kind:** workaround
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** pi-ai 1.8.0 sends the OpenCode session header but has no separate end-user identity option for Responses. OpenCode reports this as a missing identifier on Muse ([issue #43593](https://github.com/anomalyco/opencode/issues/43593)).
+- **MiPi:** the OpenCode optional extension (MIPI-143) registers a payload adapter that sends a provider-scoped hash of the Durable Object's ID on official Muse Responses routes. The model seam calls the adapter through pi-ai's public payload hook for both request entry points.
+- **Remove when:** pi-ai accepts and sends a stable end-user identity for this route.
 
 ## Closed
 

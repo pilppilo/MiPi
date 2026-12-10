@@ -8,10 +8,12 @@
  *   cached for five minutes, a failure too, and never stored.
  * - its live model list: which of the models pi-ai knows it serves now (`model-list.ts`).
  *
+ * - request payload fields: an optional adapter for the provider's request protocol.
+ *
  * Core code: it names no provider. A provider's URLs, key names and response shapes live in its optional extension.
  */
 import type { ProviderUsage } from "../protocol.ts";
-import type { Api, Model, ReadEnv, ReadProviderKey } from "./pi/models.ts";
+import type { Api, Model, ModelPayloadTransform, ReadEnv, ReadProviderKey } from "./pi/models.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import { RedirectRefused } from "../lib/fetch-no-redirect.ts";
 import type { VaultResult } from "../lib/vault.ts";
@@ -69,6 +71,7 @@ export interface ProviderRegistration {
   readonly usage?: (readEnv: ReadEnv) => UsageSource | undefined;
   readonly models?: (readEnv: ReadEnv) => ModelListSource;
   readonly limit?: LimitParser;
+  readonly requestPayload?: (ownerId: string) => ModelPayloadTransform;
 }
 
 /** The registered providers, as the agent composed them. */
@@ -78,10 +81,12 @@ export interface Providers {
   usageSources(readEnv: ReadEnv): UsageSource[];
   /** Every provider with a model list, in default extension order (slot, then name). */
   modelSources(readEnv: ReadEnv): ModelListSource[];
+  /** The first registered adapter that applies to the outbound model and payload. */
+  modelPayload(ownerId: string): ModelPayloadTransform | undefined;
 }
 
 /**
- * Collects the registrations of the extensions in use. One provider's usage reader or model list registered twice is
+ * Collects the registrations of the extensions in use. A provider's piece registered twice is
  * a wiring mistake and throws, so the agent refuses to open. Pi's replacement rule doesn't apply: no tool is involved.
  */
 export function createProviders(
@@ -91,7 +96,7 @@ export function createProviders(
   const claim = (
     owner: string,
     provider: string,
-    piece: "usage reader" | "model list" | "limit parser",
+    piece: "usage reader" | "model list" | "limit parser" | "request payload adapter",
   ) => {
     const key = `${provider}/${piece}`;
     const other = claimed.get(key);
@@ -110,6 +115,8 @@ export function createProviders(
     }
     if (registration.usage !== undefined) claim(owner, registration.provider, "usage reader");
     if (registration.models !== undefined) claim(owner, registration.provider, "model list");
+    if (registration.requestPayload !== undefined)
+      claim(owner, registration.provider, "request payload adapter");
   }
   const built = <T extends { readonly provider: string }>(
     registration: ProviderRegistration,
@@ -125,6 +132,19 @@ export function createProviders(
   };
   return {
     limitParsers,
+    modelPayload(ownerId) {
+      const adapters = registrations.flatMap(({ registration }) =>
+        registration.requestPayload === undefined ? [] : [registration.requestPayload(ownerId)],
+      );
+      if (adapters.length === 0) return undefined;
+      return async (payload, model) => {
+        for (const adapt of adapters) {
+          const replacement = await adapt(payload, model);
+          if (replacement !== undefined) return replacement;
+        }
+        return undefined;
+      };
+    },
     usageSources: (readEnv) =>
       registrations.flatMap(({ registration }) =>
         built(registration, registration.usage?.(readEnv)),

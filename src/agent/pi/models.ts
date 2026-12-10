@@ -59,10 +59,49 @@ export function goModels() {
  * Worker's own bindings instead, so `OPENCODE_API_KEY` resolves without `nodejs_compat`.
  */
 // pi-ledger L1: keys from Worker bindings, not process.env.
-export function createGoModels(readEnv: ReadEnv, readKey?: ReadProviderKey): MutableModels {
+export function createGoModels(
+  readEnv: ReadEnv,
+  readKey?: ReadProviderKey,
+  modelPayload?: ModelPayloadTransform,
+): MutableModels {
   const models = createModels({ authContext: workerAuthContext(readEnv) });
-  models.setProvider(withVaultAuth(opencodeGoProvider(), readKey));
+  models.setProvider(withVaultAuth(withModelPayload(opencodeGoProvider(), modelPayload), readKey));
   return models;
+}
+
+/** A provider extension can fill request fields through pi-ai's public payload callback. */
+export type ModelPayloadTransform = (
+  payload: unknown,
+  model: Model<Api>,
+) => unknown | Promise<unknown>;
+
+// pi-ledger L21: adapt registered provider request fields to pi-ai's payload callback.
+function withModelPayload(
+  provider: Provider,
+  transform: ModelPayloadTransform | undefined,
+): Provider {
+  if (transform === undefined) return provider;
+  const onPayload =
+    <T extends Model<Api>>(previous: ((payload: unknown, model: T) => unknown) | undefined) =>
+    async (payload: unknown, model: T): Promise<unknown> => {
+      const replacement = await previous?.(payload, model);
+      const body = replacement === undefined ? payload : replacement;
+      const updated = await transform(body, model);
+      return updated === undefined ? body : updated;
+    };
+  return {
+    ...provider,
+    stream: (model, context, options) =>
+      provider.stream(model, context, {
+        ...options,
+        onPayload: onPayload(options?.onPayload),
+      } as typeof options),
+    streamSimple: (model, context, options) =>
+      provider.streamSimple(model, context, {
+        ...options,
+        onPayload: onPayload(options?.onPayload),
+      }),
+  };
 }
 
 function workerAuthContext(readEnv: ReadEnv): AuthContext {
@@ -380,6 +419,59 @@ export class DiscoveryFailed extends Error {
   }
 }
 
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+const discoveryApis = {
+  "chat-completions": "openai-completions",
+  responses: "openai-responses",
+  messages: "anthropic-messages",
+  "generate-content": "google-generative-ai",
+} as const;
+
+function discoveredCapabilities(entry: Record<string, unknown>) {
+  const limit = asRecord(entry.limit);
+  const reasoning = asRecord(asRecord(entry.capabilities)?.reasoning);
+  const effort: unknown = reasoning?.effort;
+  const levels = Array.isArray(effort)
+    ? MODEL_THINKING_LEVELS.filter(
+        (level) => effort.includes(level === "off" ? "none" : level) || effort.includes(level),
+      )
+    : [];
+  const modalities = asRecord(entry.modalities)?.input;
+  const input = Array.isArray(modalities)
+    ? modalities.some(
+        (item: unknown) =>
+          typeof item === "string" && (item === "image" || item.startsWith("image/")),
+      )
+      ? (["text", "image"] as const)
+      : (["text"] as const)
+    : undefined;
+  const routes = asRecord(entry.api);
+  const routeNames = Object.keys(routes ?? {});
+  const route = entry.recommended_api ?? (routeNames.length === 1 ? routeNames[0] : undefined);
+  const api = Object.entries(discoveryApis).find(
+    ([name]) => name === route && asRecord(routes?.[name]) !== undefined,
+  )?.[1];
+  const hasEfforts = reasoning?.supported !== false && levels.some((level) => level !== "off");
+  return {
+    contextWindow: positive(limit?.context),
+    maxTokens: positive(limit?.output),
+    // `supported: true` with no `effort` list still means the model thinks: its levels come from the catalog or pi-ai.
+    reasoning:
+      hasEfforts || reasoning?.supported === true
+        ? true
+        : reasoning?.supported === false
+          ? false
+          : undefined,
+    supportedThinkingLevels: hasEfforts ? levels : undefined,
+    input,
+    api,
+  };
+}
+
 const positive = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 const shortText = (value: unknown, max: number): string | undefined =>
@@ -416,11 +508,24 @@ export function parseDiscoveredModels(body: unknown, provider: string): SeamDisc
       shortText(entry.displayName, 200) ??
       (entry.id === undefined ? undefined : shortText(entry.name, 200)) ??
       rawId;
+    const capabilities = discoveredCapabilities(entry);
+    const api = capabilities.api;
+    // Only a built-in provider takes a discovered API, and only one its own catalog supplies endpoints for. A custom
+    // provider keeps the API the owner configured: its base URL serves that one protocol, whatever its list advertises.
+    const acceptsApi =
+      api !== undefined &&
+      shippedProvider(provider) !== undefined &&
+      builtinApis(provider).includes(api);
     found.push(
       discoveredModelDefaults(rawId, provider, {
+        ...capabilities,
+        api: acceptsApi ? api : undefined,
         name,
-        contextWindow: positive(entry.inputTokenLimit) ?? positive(entry.context_length),
-        maxTokens: positive(entry.outputTokenLimit),
+        contextWindow:
+          capabilities.contextWindow ??
+          positive(entry.inputTokenLimit) ??
+          positive(entry.context_length),
+        maxTokens: capabilities.maxTokens ?? positive(entry.outputTokenLimit),
       }),
     );
   }
@@ -677,10 +782,18 @@ export function discoveredModelDefaults(
     readonly name: string;
     readonly contextWindow: number | undefined;
     readonly maxTokens: number | undefined;
+    readonly reasoning?: boolean | undefined;
+    readonly supportedThinkingLevels?: readonly ModelThinkingLevel[] | undefined;
+    readonly input?: readonly ("text" | "image")[] | undefined;
+    readonly api?: string | undefined;
   },
 ): SeamDiscoveredModel {
+  // pi-ledger L20: the live list may supply its own facts ahead of a borrowed catalog match.
   const known = lookupCatalogModel(id, provider);
-  if (known !== undefined) {
+  if (
+    known?.match === "provider" ||
+    (known !== undefined && supplied?.api === undefined && supplied?.reasoning === undefined)
+  ) {
     const { match, model } = known;
     return {
       id,
@@ -694,14 +807,24 @@ export function discoveredModelDefaults(
       inCatalog: match === "provider",
     };
   }
-  const contextWindow = supplied?.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  const reasoning = supplied?.reasoning ?? known?.model.reasoning ?? false;
+  const levels =
+    supplied?.supportedThinkingLevels ??
+    (reasoning && known !== undefined ? getSupportedThinkingLevels(known.model) : undefined);
+  const contextWindow =
+    supplied?.contextWindow ?? known?.model.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
   return {
     id,
     name: supplied?.name ?? id,
     contextWindow,
-    maxTokens: Math.min(supplied?.maxTokens ?? DEFAULT_MODEL_MAX_TOKENS, contextWindow),
-    reasoning: false,
-    input: ["text"],
+    maxTokens: Math.min(
+      supplied?.maxTokens ?? known?.model.maxTokens ?? DEFAULT_MODEL_MAX_TOKENS,
+      contextWindow,
+    ),
+    reasoning,
+    ...(levels === undefined ? {} : { supportedThinkingLevels: levels }),
+    input: supplied?.input ?? known?.model.input ?? ["text"],
+    ...(supplied?.api === undefined ? {} : { api: supplied.api }),
     inCatalog: false,
   };
 }
@@ -746,6 +869,7 @@ export function builtinApis(provider: string): readonly string[] {
 export class ProviderRuntime {
   readonly #models: MutableModels;
   readonly #readKey: ReadProviderKey | undefined;
+  readonly #modelPayload: ModelPayloadTransform | undefined;
   /** The models this runtime changes. */
   readonly target: MutableModels;
   /** The built-in providers registered before any setting: on unless a setting turns them off. */
@@ -759,9 +883,14 @@ export class ProviderRuntime {
   /** The owner's endpoint override of each built-in provider that is on with one. */
   #endpoints = new Map<string, string>();
 
-  constructor(models: MutableModels, readKey?: ReadProviderKey) {
+  constructor(
+    models: MutableModels,
+    readKey?: ReadProviderKey,
+    modelPayload?: ModelPayloadTransform,
+  ) {
     this.#models = models;
     this.#readKey = readKey;
+    this.#modelPayload = modelPayload;
     this.target = models;
     this.#defaultOn = new Set(
       Object.keys(BUILTIN_PROVIDERS).filter((id) => models.getProvider(id) !== undefined),
@@ -834,7 +963,11 @@ export class ProviderRuntime {
       );
       // A moved built-in answers only with a Vault key saved for its new endpoint, never the lane's binding.
       this.#models.setProvider(
-        withVaultAuth(provider, this.#readKey, builtin?.baseUrl !== undefined),
+        withVaultAuth(
+          withModelPayload(provider, this.#modelPayload),
+          this.#readKey,
+          builtin?.baseUrl !== undefined,
+        ),
       );
       if (builtin?.baseUrl !== undefined) endpoints.set(id, builtin.baseUrl);
       if (setting !== undefined && !this.#defaultOn.has(id)) {
@@ -857,7 +990,13 @@ export class ProviderRuntime {
         api: customApis(),
       });
       this.#models.setProvider(
-        withVaultAuth(withModels(base, added.get(setting.id) ?? [], adjust), this.#readKey),
+        withVaultAuth(
+          withModelPayload(
+            withModels(base, added.get(setting.id) ?? [], adjust),
+            this.#modelPayload,
+          ),
+          this.#readKey,
+        ),
       );
       configured.push({ id: setting.id, name: setting.name });
     }
