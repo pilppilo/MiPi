@@ -580,6 +580,8 @@ describe("a change the owner allowed outright (MIPI-139)", () => {
     const go = (facts: AskFacts = OWNER_FACTS, access: "auto" | "first-use" | "approve" = "auto") =>
       askDecision(access, "change", facts, false, "api.example.com", true);
     expect(go()).toBe("allow");
+    // The contract: an owner's Allow stands in for first-use host approval, which a change never earns (only a clean
+    // read remembers a site), so a hostless first-use secret goes unasked on a host it never approved.
     expect(go(OWNER_FACTS, "first-use")).toBe("allow");
     expect(go(OWNER_FACTS, "approve")).toBe("ask");
     // As with an MCP tool set to Allow in Claude: the turn's source and what the chat read don't matter.

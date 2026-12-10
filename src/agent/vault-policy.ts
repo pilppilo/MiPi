@@ -728,7 +728,9 @@ export function askDecision(
   target: string,
   /**
    * The owner allowed this change outright in the caller's own settings (`SecretCall.allowlisted`): it goes unasked
-   * unless it would carry private data to another host or the secret is "Always ask". Ignored for a read.
+   * unless it would carry private data to another host or the secret is "Always ask". Ignored for a read. It does not
+   * wait for `hostApproved`: the caller's setting already pinned the destination, and a change never records a host
+   * approval, so requiring one would make Allow ask every time under "first-use".
    */
   allowlisted = false,
 ): "allow" | "ask" {

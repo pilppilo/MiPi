@@ -107,7 +107,8 @@ grants, and your side chats never use the Vault) and when MiPi asks you:
 - **No bot access**: nobody may use it until you allow a bot.
 
 Whatever you choose, changes (POST, PUT, PATCH and DELETE) always ask, except a call to a plug tool you set to Allow
-([Plugs](plugs.md); never under **Ask every time**, and never to carry private data to another site). Any other use
+([Plugs](plugs.md); never under **Ask every time**, and never to carry private data to another site). That Allow
+counts as your approval of the plug's address, so a secret that lists no sites doesn't ask for it as a new site first. Any other use
 asks in a turn that came from a
 reminder, the relay or another bot, or in a chat where MiPi can still see untrusted content: a web page, or the
 response to an earlier secret request, read in this turn or an earlier one. That lasts until a fresh chat (`/new`), not

@@ -26,7 +26,7 @@ Plane's tools each cover one kind of item and take an `action` argument (such as
 
 Plugs work like MCP connectors in Claude: each tool has a setting of its own.
 
-- **Allow**: the tool runs without asking.
+- **Allow**: the tool runs without asking. For a signed-in plug, this also counts as approving the plug's address for its Vault secret: a secret that lists no sites won't ask about the site first. List the plug's host on the secret if you want the Vault to refuse every other site.
 - **Ask first**: it waits for your yes on a card that shows the plug, the tool and its arguments.
 - **Block**: it never runs, and bots don't see it: not in the plug's list, and not its description or schema, even if a bot asks for it by name.
 

@@ -274,6 +274,12 @@ export interface SecretCall {
    * it goes without a card. Only for a change: a read follows the secret's access as always. The vault still checks
    * everything else, asks when it would carry private data to another host (MIPI-119) or under "Always ask"
    * (`approve`), and audits it under the caller's tool name.
+   *
+   * The contract a caller takes on by setting this: the owner's own setting in that extension already pinned both the
+   * destination (an address the owner typed, such as a plug's URL) and the action (one named tool). So it stands in
+   * for "first-use" host approval, which a change can never earn (only a clean read remembers a site): a secret with
+   * no fixed hosts under "first-use" goes unasked to that destination. Set it only from a setting the owner made for
+   * this exact destination and action, never from anything the model or a server chose.
    */
   readonly allowlisted?: boolean;
 }

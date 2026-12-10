@@ -17,7 +17,7 @@ MIPI-139 (slice 1): Plugs, an optional extension that lets bots call tools on re
 
 **Changed**
 
-- The Vault can let a change go without the owner's card (`SecretCall.allowlisted`) when the owner allowed it outright in the calling extension's settings (a plug tool set to Allow) and it is a `POST`. It still asks when the call would carry private data to another host, or under "Always ask". Every other check still runs, and the call is audited under the caller's tool name. Before, every change asked.
+- The Vault can let a change go without the owner's card (`SecretCall.allowlisted`) when the owner allowed it outright in the calling extension's settings (a plug tool set to Allow) and it is a `POST`. It still asks when the call would carry private data to another host, or under "Always ask". Every other check still runs, and the call is audited under the caller's tool name. Before, every change asked. The Allow stands in for "first-use" host approval (a change never records one), so a secret with no fixed hosts goes unasked to the plug's address; the contract is written on `SecretCall.allowlisted` and `askDecision`.
 - `Vault.fetchAsOwner`: the owner's own use of a header secret from Settings (a plug's refresh), with every check but the ask, audited with no conversation as `settings:<action>`. Site logins and temporary logins are refused there.
 - `docs/vault.md` and the README say when a change goes without asking.
 
