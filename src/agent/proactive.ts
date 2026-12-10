@@ -919,10 +919,12 @@ function settledEvent(
   bot: boolean,
   reason: string | undefined,
 ): DiagInput {
-  const what = bot ? "A bot follow-up" : "A reminder";
+  // A labelled input is an extension's own wake, not a reminder; its label stays out of the log, like an instruction.
+  const kind = bot ? "bot" : typeof input.label === "string" ? "wake" : "reminder";
+  const what = kind === "bot" ? "A bot follow-up" : kind === "wake" ? "A wake" : "A reminder";
   const detail = {
     outcome,
-    origin: bot ? "bot" : "reminder",
+    origin: kind,
     submission: input.submissionId,
     ...(reason === undefined ? {} : { reason }),
   };

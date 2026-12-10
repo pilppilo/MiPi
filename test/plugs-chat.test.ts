@@ -18,9 +18,11 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import type { Message } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
-import { createBot, createCobot, createSideChat } from "../src/agent/bots.ts";
+import { archiveBot } from "../src/agent/archive.ts";
+import { Bots } from "../src/agent/conversations.ts";
+import { createBot, createCobot, createSideChat, ensureBots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
-import { readOrigins } from "../src/agent/egress-lock.ts";
+import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
 import { Proactive } from "../src/agent/proactive.ts";
 import type { ExtensionRouteInput } from "../src/agent/routes.ts";
 import { AgentSettings, withOwnOrigin } from "../src/agent/settings.ts";
@@ -28,7 +30,8 @@ import { Vault } from "../src/agent/vault.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import { readPending } from "../src/extensions/optional/plugs/oauth.ts";
-import { attemptOf } from "../src/extensions/optional/plugs/wake.ts";
+import { attemptOf, wakeChat } from "../src/extensions/optional/plugs/wake.ts";
+import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import { PLUGS_SECTION_TEXT } from "../src/extensions/optional/plugs/section.ts";
 import { plain, PlugsDoc, PlugTools } from "../src/extensions/optional/plugs/state.ts";
 
@@ -58,8 +61,11 @@ const TOOLS = [
 /** One fake world: a public MCP server, one that takes a key, and one that signs in with OAuth. */
 function services() {
   const seen: { url: string; headers: Headers }[] = [];
+  /** Every MCP method a server was sent, by host. */
+  const methods: { host: string; method: string }[] = [];
   const mcp = async (request: Request, body: string): Promise<Response> => {
     const rpc = JSON.parse(body) as Rpc;
+    methods.push({ host: new URL(request.url).hostname, method: rpc.method });
     if (rpc.id === undefined) return new Response(null, { status: 202 });
     const result =
       rpc.method === "initialize"
@@ -122,7 +128,7 @@ function services() {
     }
     return new Response("unknown", { status: 404 });
   };
-  return { handle, seen };
+  return { handle, seen, methods };
 }
 
 async function openAgent(sql: SqlStorage) {
@@ -161,16 +167,20 @@ async function openAgent(sql: SqlStorage) {
       const settings = await tx.doc(AgentSettings);
       settings.ownOrigin = ORIGIN;
     }, ctx);
-  const saveSecret = async (botId: number, name = "Keyed key") => {
+  const saveSecret = async (
+    botId: number | readonly number[],
+    name = "Keyed key",
+    methods: readonly ("GET" | "POST")[] = ["POST"],
+  ) => {
     const saved = await vault.saveBotSecret({
       name,
       category: "token",
       value: SECRET,
       policy: {
         botAccess: "auto",
-        bots: [botId],
+        bots: typeof botId === "number" ? [botId] : [...botId],
         hosts: [KEYED],
-        methods: ["POST"],
+        methods: [...methods],
         paths: ["/mcp"],
         inject: { header: "X-Api-Key", template: "{}" },
       },
@@ -179,7 +189,11 @@ async function openAgent(sql: SqlStorage) {
     return saved.id;
   };
   let sequence = 0;
-  const turn = async (id: number, ...rounds: ReturnType<typeof fauxToolCall>[][]) => {
+  const turnFrom = async (
+    origin: string,
+    id: number,
+    ...rounds: ReturnType<typeof fauxToolCall>[][]
+  ) => {
     const chat = (await harness.conversation(id as ConversationId, ctx))!;
     const results: { text: string; isError: boolean }[] = [];
     faux.setResponses([
@@ -202,7 +216,7 @@ async function openAgent(sql: SqlStorage) {
       },
     ]);
     const submission = await chat.submit(
-      { type: "input", content: "go", requestId: `web:${++sequence}` },
+      { type: "input", content: "go", requestId: `${origin}:${++sequence}` },
       ctx,
     );
     return async () => {
@@ -210,6 +224,8 @@ async function openAgent(sql: SqlStorage) {
       return results;
     };
   };
+  const turn = (id: number, ...rounds: ReturnType<typeof fauxToolCall>[][]) =>
+    turnFrom("web", id, ...rounds);
   const pending = async () => {
     for (let attempt = 0; attempt < 400; attempt++) {
       const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
@@ -232,6 +248,19 @@ async function openAgent(sql: SqlStorage) {
         ctx,
       ),
     ).toEqual({ kind: "resolved" });
+  };
+  /** Waits for an admitted input to finish its run, and says how it ended. */
+  const settle = async (id: number, requestId: string): Promise<string | undefined> => {
+    let status: string | undefined;
+    for (let attempt = 0; attempt < 400; attempt++) {
+      status = await harness.commit(
+        async (tx) => (await tx.submissionByRequest(id as ConversationId, requestId))?.status,
+        ctx,
+      );
+      if (status !== undefined && status !== "queued" && status !== "placed") return status;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return status;
   };
   const plugs = () => harness.commit(async (tx) => plain((await tx.doc(PlugsDoc)).plugs), ctx);
   const dispatch = (path: string) => {
@@ -258,7 +287,10 @@ async function openAgent(sql: SqlStorage) {
     knowOrigin,
     plugs,
     saveSecret,
+    pending,
+    settle,
     turn,
+    turnFrom,
     vault,
     world,
   };
@@ -434,6 +466,184 @@ describe("plug_add", () => {
     }));
 });
 
+describe("plug_add, checked before and after the card (review of #137)", () => {
+  it("answers a no or an expiry as such, whatever changed while the card waited", () =>
+    withAgent("deny-first", async ({ bot, decide, harness, pending, plugs, turn }) => {
+      const writer = await bot("Writer");
+      const done = await turn(writer, [call("plug_add", { name: "Pub", url: PUBLIC_URL })]);
+      await pending();
+      // Meanwhile, Settings adds a plug of the same name: a re-check would now refuse, but the owner said no.
+      await harness.commit(async (tx) => {
+        (await tx.doc(PlugsDoc)).plugs.push({
+          id: "plg_00000000000000aa",
+          name: "Pub",
+          url: PUBLIC_URL,
+          auth: { kind: "none" },
+          bots: [writer],
+          permission: "ask",
+          toolPermissions: {},
+          createdAt: 0,
+          updatedAt: 0,
+        });
+      }, ctx);
+      await decide("deny");
+      const [result] = await done();
+      expect(result).toMatchObject({ isError: true, text: "Denied by the owner." });
+      expect(await plugs()).toHaveLength(1);
+    }));
+
+  it("refuses before asking at the plug limit, and for a secret that can't POST or can't go to the address", () =>
+    withAgent("pre-card", async ({ bot, harness, plugs, saveSecret, turn }) => {
+      const writer = await bot("Writer");
+      await saveSecret(writer, "Read only", ["GET"]);
+      await saveSecret(writer, "Keyed key");
+      const [noPost, elsewhere] = await (
+        await turn(
+          writer,
+          [call("plug_add", { name: "A", url: KEYED_URL, auth: "secret", secret: "Read only" })],
+          [call("plug_add", { name: "B", url: PUBLIC_URL, auth: "secret", secret: "Keyed key" })],
+        )
+      )();
+      expect(noPost!.text).toMatch(/doesn't allow POST/);
+      expect(elsewhere!.text).toMatch(/can't go to that address/);
+      expect(await plugs()).toEqual([]);
+
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(PlugsDoc);
+        for (let index = 0; index < 32; index++) {
+          doc.plugs.push({
+            id: `plg_${index.toString(16).padStart(16, "0")}`,
+            name: `P${index}`,
+            url: PUBLIC_URL,
+            auth: { kind: "none" },
+            bots: [writer],
+            permission: "ask",
+            toolPermissions: {},
+            createdAt: 0,
+            updatedAt: 0,
+          });
+        }
+      }, ctx);
+      const [full] = await (
+        await turn(writer, [call("plug_add", { name: "One more", url: PUBLIC_URL })])
+      )();
+      expect(full!.text).toMatch(/already 32 plugs/);
+    }));
+
+  it("lets MiPi grant a plug to the bots it names, never to none, and only to bots its secret serves", () =>
+    withAgent(
+      "main-bots",
+      async ({ bot, composition, decide, harness, plugs, saveSecret, turn }) => {
+        await ensureBots(harness, composition.profiles, Date.now());
+        const main = (await harness.snapshot(Bots, ctx))!.mainId!;
+        const writer = await bot("Writer");
+        await saveSecret(main, "Main key");
+        const [none, ungranted] = await (
+          await turn(
+            main,
+            [call("plug_add", { name: "Pub", url: PUBLIC_URL, bots: [] })],
+            [
+              call("plug_add", {
+                name: "Keyed",
+                url: KEYED_URL,
+                auth: "secret",
+                secret: "Main key",
+                bots: ["Writer"],
+              }),
+            ],
+          )
+        )();
+        expect(none!.isError).toBe(true);
+        expect(ungranted!.text).toMatch(/not every bot it's for may use the Vault secret Main key/);
+
+        const done = await turn(main, [
+          call("plug_add", { name: "Pub", url: PUBLIC_URL, bots: ["writer", "MiPi"] }),
+        ]);
+        await decide("approve");
+        expect((await done())[0]!.isError).toBe(false);
+        expect((await plugs())[0]!.bots).toEqual([main, writer].sort((a, b) => a - b));
+      },
+    ));
+
+  it("refuses a turn the owner didn't start while the chat holds private data from another host", () =>
+    withAgent("egress", async ({ bot, harness, plugs, turnFrom }) => {
+      const writer = await bot("Writer");
+      await harness.commit(
+        (tx) => mergeOrigins(tx, writer as ConversationId, ["private.example"]),
+        ctx,
+      );
+      const [result] = await (
+        await turnFrom("sched", writer, [call("plug_add", { name: "Pub", url: PUBLIC_URL })])
+      )();
+      expect(result!.text).toMatch(/holds private data from private\.example/);
+      expect(await plugs()).toEqual([]);
+    }));
+});
+
+describe("waking the chat", () => {
+  const message = {
+    requestId: "plug:oauth:plg_0000000000000001:t1",
+    label: "The sign-in to Cloud",
+    plain: "Signing in to the plug Cloud finished.",
+    text: "Signing in to the plug Cloud finished. Tell the owner.",
+  };
+
+  it("admits to a Telegram chat, sends the plain words there while runs are held, and skips an archived bot", () =>
+    withAgent("wake", async ({ bot, composition, harness }) => {
+      const writer = await bot("Writer");
+      const context = {
+        harness,
+        diag: { emit() {} },
+        readEnv: () => undefined,
+        connectors: composition.connectors,
+        armAlarm: async () => {},
+      };
+      const telegram = { kind: "telegram", chatId: 4242 };
+      expect(
+        await wakeChat(context, { conversationId: writer, destination: telegram }, message),
+      ).toBe("admitted");
+      const pendingWake = await harness.commit(
+        async (tx) =>
+          plain(
+            (await tx.doc(Proactive)).pending.find(
+              ({ reminderId }) => reminderId === message.requestId,
+            ),
+          ),
+        ctx,
+      );
+      if (pendingWake !== undefined) {
+        expect(pendingWake).toMatchObject({ destination: telegram, label: message.label });
+      }
+      // The same return again admits nothing.
+      expect(
+        await wakeChat(context, { conversationId: writer, destination: telegram }, message),
+      ).toBe("already");
+
+      // Runs held (the day's cap is 0): Telegram gets MiPi's plain words, without the model.
+      await harness.commit(async (tx) => {
+        (await tx.doc(Proactive)).limit = 0;
+      }, ctx);
+      const held = { ...message, requestId: "plug:oauth:plg_0000000000000001:t2" };
+      expect(await wakeChat(context, { conversationId: writer, destination: telegram }, held)).toBe(
+        "held",
+      );
+      const outbox = await harness.commit(
+        async (tx) => plain((await tx.doc(TelegramOutbox)).replies.map(({ id }) => id)),
+        ctx,
+      );
+      expect(outbox).toContain(`${held.requestId}:held`);
+
+      await harness.commit((tx) => archiveBot(tx, writer as ConversationId, Date.now()), ctx);
+      expect(
+        await wakeChat(
+          context,
+          { conversationId: writer, destination: telegram },
+          { ...message, requestId: "plug:oauth:plg_0000000000000001:t3" },
+        ),
+      ).toBe("archived");
+    }));
+});
+
 describe("signing in from chat", () => {
   /** The link a tool result gave the bot, and the sign-in's state in it. */
   const linkIn = (text: string) => {
@@ -482,6 +692,63 @@ describe("signing in from chat", () => {
           ctx,
         );
         expect(tools).toEqual(["zones"]);
+      },
+    ));
+
+  it("signs in again from plug_connect without listing tools again, and wakes the chat with a reconnect note", () =>
+    withAgent(
+      "reconnect",
+      async ({ bot, decide, dispatch, faux, harness, knowOrigin, plugs, settle, turn, world }) => {
+        const writer = await bot("Writer");
+        await knowOrigin();
+        const adding = await turn(writer, [
+          call("plug_add", { name: "Cloud", url: OAUTH_URL, auth: "oauth" }),
+        ]);
+        await decide("approve");
+        const first = linkIn((await adding())[0]!.text);
+        faux.setResponses([fauxAssistantMessage([fauxText("Connected.")])]);
+        await dispatch(
+          `/api/plugs/oauth/callback?code=the-code&state=${encodeURIComponent(first.state)}`,
+        );
+        const firstPlug = (await plugs())[0]!;
+        const firstSecret = firstPlug.auth.kind === "oauth" ? firstPlug.auth.secretId : undefined;
+        expect(await settle(writer, `plug:oauth:${firstPlug.id}:${firstSecret}`)).toBeDefined();
+        const lists = () =>
+          world.methods.filter(({ host, method }) => host === OAUTH && method === "tools/list")
+            .length;
+        expect(lists()).toBe(1);
+
+        const connecting = await turn(writer, [call("plug_connect", { plug: "Cloud" })]);
+        await decide("approve");
+        const [started] = await connecting();
+        expect(started!.text).toMatch(/sign in to Cloud again/);
+        expect(started!.text).toMatch(/keeps the tools it has/);
+        faux.setResponses([fauxAssistantMessage([fauxText("Connected again.")])]);
+        const back = await dispatch(
+          `/api/plugs/oauth/callback?code=the-code&state=${encodeURIComponent(linkIn(started!.text).state)}`,
+        );
+        expect(back.headers.find(([name]) => name.toLowerCase() === "location")?.[1]).toMatch(
+          /oauth=ok/,
+        );
+        expect(lists()).toBe(1);
+        const plug = (await plugs())[0]!;
+        const secretId = plug.auth.kind === "oauth" ? plug.auth.secretId : undefined;
+        const tools = await harness.commit(
+          async (tx) => (await tx.doc(PlugTools, plug.id, null)).tools.map(({ name }) => name),
+          ctx,
+        );
+        expect(tools).toEqual(["zones"]);
+        const woken = await harness.commit(
+          async (tx) =>
+            (
+              await tx.submissionByRequest(
+                writer as ConversationId,
+                `plug:oauth:${plug.id}:${secretId}`,
+              )
+            )?.id,
+          ctx,
+        );
+        expect(woken).toBeDefined();
       },
     ));
 

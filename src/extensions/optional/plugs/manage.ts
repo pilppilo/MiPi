@@ -29,15 +29,16 @@ import type {
 import { map, obj, oneOf, opt, str, arr } from "../../../agent/pi/schema.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
 import { askFacts, vaultOf } from "../../../agent/vault.ts";
-import type { AskFacts } from "../../../agent/vault-policy.ts";
+import { type AskFacts, urlRefusal } from "../../../agent/vault-policy.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
-import { MAX_APPROVAL_ARGUMENTS_CHARACTERS, ROOT_CONVERSATION_ID } from "../../../protocol.ts";
+import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { listTools, publicPost, sessionKey } from "./mcp.ts";
 import { addPlugIn, cutTools, keepFirstTools, ownHostsIn, startSignIn } from "./ops.ts";
 import {
   checkAuth,
   checkName,
   checkUrl,
+  MAX_PLUGS,
   plain,
   type PlugAuth,
   type PlugConfig,
@@ -208,6 +209,11 @@ async function planAdd(
   if (!name.ok) return refuse(name.reason);
   const url = checkUrl(args.url, manager.ownHosts);
   if (!url.ok) return refuse(url.reason);
+  if (manager.plugs.length >= MAX_PLUGS) {
+    return refuse(
+      `there are already ${MAX_PLUGS} plugs, the most MiPi keeps: the owner removes one in Settings → Plugs first`,
+    );
+  }
   if (manager.plugs.some((plug) => plug.name.toLowerCase() === name.value.toLowerCase())) {
     return refuse(
       `another plug is already called ${name.value}: see plug_list, or choose another name`,
@@ -226,6 +232,8 @@ async function planAdd(
 
   let auth: PlugAuth;
   let secret: Planned["secret"];
+  /** The bots the named Vault secret serves: every bot the plug is for must be one of them. */
+  let secretBots: readonly number[] | undefined;
   switch (kind) {
     case "none":
       auth = { kind: "none" };
@@ -283,8 +291,21 @@ async function planAdd(
           `the ${clash} header carries the Vault secret: leave it out of the other headers`,
         );
       }
+      // The plug only ever POSTs to its own address: a secret that can't go there would make a plug that never works.
+      if (!found.policy.methods.includes("POST")) {
+        return refuse(
+          `the Vault secret ${found.name} doesn't allow POST, which every MCP call is: the owner allows it in Settings → Vault`,
+        );
+      }
+      const where = urlRefusal(url.value, found.policy, manager.ownHosts);
+      if (where.kind === "refused") {
+        return refuse(
+          `the Vault secret ${found.name} can't go to that address (${where.reason}): the owner changes its sites or paths in Settings → Vault`,
+        );
+      }
       auth = checked.value;
       secret = { id: found.id, name: found.name, header };
+      secretBots = found.policy.bots;
       break;
     }
     case "oauth": {
@@ -309,7 +330,8 @@ async function planAdd(
   }
 
   // Who may use it: a purpose bot itself; MiPi itself, or the live bots it names.
-  let bots: number[] = [manager.main ? ROOT_CONVERSATION_ID : manager.botId];
+  // The asking bot's own id: for MiPi that is the root conversation, but nothing here assumes it.
+  let bots: number[] = [manager.botId];
   if (args.bots !== undefined) {
     const named = await api.commit(async (tx) => {
       const ids: number[] = [];
@@ -324,6 +346,14 @@ async function planAdd(
       return refuse(`there's no live bot called "${clip(named.name, 40)}": see list_bots`);
     }
     bots = [...new Set(named.ids)].sort((a, b) => a - b);
+  }
+  if (secretBots !== undefined) {
+    const without = bots.filter((bot) => !secretBots!.includes(bot));
+    if (without.length > 0) {
+      return refuse(
+        `not every bot it's for may use the Vault secret ${secret!.name}: the owner grants it to them in Settings → Vault, or leave them out`,
+      );
+    }
   }
   return {
     kind: "ok",
@@ -342,9 +372,13 @@ function describeAdd(args: CallArguments, context?: ApprovalDescribeContext) {
   const { name, url, auth, secret, connect } = args as Partial<AddArgs>;
   const plug = typeof name === "string" ? clip(name, 80) : "a plug";
   const host = typeof url === "string" ? (URL.parse(url)?.hostname ?? "an address") : "an address";
+  // A secret named by its id reads as its name on the card, when the Vault knows it.
+  const secretName =
+    typeof secret === "string" ? (context?.secretName?.(secret.trim()) ?? secret) : undefined;
+  const header = typeof secret === "string" ? context?.secretHeader?.(secret.trim()) : undefined;
   const how =
     auth === "secret"
-      ? `It signs in with the Vault secret ${typeof secret === "string" ? `"${clip(secret, 80)}"` : "named below"}.`
+      ? `It signs in with the Vault secret ${secretName === undefined ? "named below" : `"${clip(secretName, 80)}"`}${header === undefined ? "" : `, sent in the ${header} header`}.`
       : auth === "oauth"
         ? connect === false
           ? "It signs in with OAuth later."
@@ -431,6 +465,7 @@ export const plugAddTool: ToolRegistration = {
     ),
     bots: opt(
       arr(str({ minLength: 1, maxLength: 40 }), {
+        minItems: 1,
         maxItems: 16,
         description: "MiPi only: the live bots that may use it, by name. Default: MiPi",
       }),
@@ -446,21 +481,24 @@ export const plugAddTool: ToolRegistration = {
   approval: { kind: "self", describe: describeAdd },
   execute: async (rawArgs, api, context) => {
     const args = rawArgs as AddArgs;
+    // Back from the card: the owner's answer comes first. A "no" or a card left to expire says so, whatever changed
+    // while it waited; only an approval checks everything again.
+    if (api.wake !== undefined) {
+      const answered = await approval(api, context);
+      if (answered !== undefined) return answered;
+    }
     const asked = await managerOf(api, context);
     if (asked.kind === "refused") return toolText(asked.text, true);
     const { manager } = asked;
     const planned = await planAdd(api, context, manager, args);
     if (planned.kind === "refused") return toolText(planned.text, true);
     const { plan } = planned;
-    const host = new URL(plan.url).hostname;
 
     if (api.wake === undefined) {
-      const problem = cardProblem(manager, host, rawArgs as CallArguments);
+      const problem = cardProblem(manager, plugHost(plan), rawArgs as CallArguments);
       if (problem !== undefined) return toolText(`Adding the plug refused: ${problem}.`, true);
       return (await approval(api, context))!;
     }
-    const answered = await approval(api, context);
-    if (answered !== undefined) return answered;
 
     const destination = plan.connect ? await replyDestination(api, context) : undefined;
     const added = await api.commit(
@@ -567,6 +605,11 @@ export const plugConnectTool: ToolRegistration = {
   approval: { kind: "self", describe: describeConnect },
   execute: async (rawArgs, api, context) => {
     const { plug: ref } = rawArgs as ConnectArgs;
+    // Back from the card: the owner's answer comes first, as in plug_add.
+    if (api.wake !== undefined) {
+      const answered = await approval(api, context);
+      if (answered !== undefined) return answered;
+    }
     const asked = await managerOf(api, context);
     if (asked.kind === "refused") return toolText(asked.text, true);
     const { manager } = asked;
@@ -591,8 +634,6 @@ export const plugConnectTool: ToolRegistration = {
       if (refused !== undefined) return toolText(`Signing in refused: ${refused}.`, true);
       return (await approval(api, context))!;
     }
-    const answered = await approval(api, context);
-    if (answered !== undefined) return answered;
 
     const again = plug.auth.secretId !== undefined;
     const fetched =

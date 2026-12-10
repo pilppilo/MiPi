@@ -794,19 +794,11 @@ async function oauthCallback(
     return backToSettings(plug.id, "ok");
   }
   // A first connect lists them, best effort: the sign-in stands even if the service won't list its tools yet.
-  let tools: readonly { readonly name: string; readonly description: string }[] | undefined;
+  let firstList: FirstList = { kind: "failed" };
   try {
     const listed = await refresh(plug.id, context);
     if (listed.ok) {
-      const answer = (await listed.json().catch(() => ({}))) as { tools?: unknown };
-      tools = Array.isArray(answer.tools)
-        ? answer.tools.flatMap((tool: unknown) => {
-            const { name, description } = (tool ?? {}) as { name?: unknown; description?: unknown };
-            return typeof name === "string" && typeof description === "string"
-              ? [{ name, description }]
-              : [];
-          })
-        : undefined;
+      firstList = firstListOf((await listed.json().catch(() => ({}))) as RefreshAnswer);
     } else {
       // The route's own words: MiPi's reason, never a token (the Vault scrubbed the answer).
       const said = (await listed.json().catch(() => ({}))) as { error?: unknown };
@@ -830,27 +822,95 @@ async function oauthCallback(
     });
   }
   if (pending.wake !== undefined) {
-    const words = `Signing in to the plug ${plug.name} finished.`;
-    await wakeChat(
-      context,
-      pending.wake,
-      tools === undefined
-        ? {
-            requestId,
-            label,
-            plain: `${words} Listing its tools failed: the owner can choose Get tools on it in Settings → Plugs.`,
-            text: `${words} Listing its tools failed: the owner can choose Get tools on it in Settings → Plugs. Tell the owner.`,
-          }
-        : {
-            requestId,
-            label,
-            plain: `${words} It offers ${tools.length} tool${tools.length === 1 ? "" : "s"}, each set to Ask first.`,
-            text: `${words} Its tools, each set to Ask first until the owner allows it in Settings → Plugs:\n${fenceToolList(plug, tools)}\n${DATA_NOTE} Tell the owner it's connected and what it offers.`,
-            fromHost: plugHost(plug),
-          },
-    );
+    await wakeChat(context, pending.wake, firstConnectMessage(plug, firstList, requestId, label));
   }
   return backToSettings(plug.id, "ok");
+}
+
+/**
+ * A first connect's tool list, as the refresh answered it. Only a list that was kept counts: one held for the owner's
+ * review (another refresh kept tools meanwhile) isn't live, so the chat hears it as a reconnect would.
+ */
+type FirstList =
+  | {
+      readonly kind: "kept";
+      readonly tools: readonly { readonly name: string; readonly description: string }[];
+      readonly dropped: number;
+      readonly more: boolean;
+    }
+  | { readonly kind: "review" }
+  | { readonly kind: "failed" };
+
+/** The refresh route's answer, read back by the callback: its own JSON, so only the fields it needs. */
+type RefreshAnswer = {
+  readonly kind?: PlugRefresh["kind"];
+  readonly tools?: readonly { readonly name: string; readonly description: string }[];
+  readonly dropped?: number;
+  readonly more?: boolean;
+};
+
+function firstListOf(answer: RefreshAnswer): FirstList {
+  switch (answer.kind) {
+    case "saved":
+    case "unchanged":
+      return {
+        kind: "kept",
+        tools: (answer.tools ?? []).map(({ name, description }) => ({ name, description })),
+        dropped: answer.dropped ?? 0,
+        more: answer.more === true,
+      };
+    case "review":
+      return { kind: "review" };
+    case undefined:
+      return { kind: "failed" };
+    default: {
+      const _: never = answer.kind;
+      return { kind: "failed" };
+    }
+  }
+}
+
+/** What the chat hears after a first connect: the tools kept, fenced; a review waiting; or that listing failed. */
+function firstConnectMessage(
+  plug: PlugConfig,
+  listed: FirstList,
+  requestId: string,
+  label: string,
+): WakeMessage {
+  const words = `Signing in to the plug ${plug.name} finished.`;
+  switch (listed.kind) {
+    case "kept": {
+      const { tools, dropped, more } = listed;
+      const notes = [
+        ...(dropped > 0
+          ? [
+              `${dropped} tool${dropped === 1 ? " was" : "s were"} left out (no usable name or schema, or too many).`,
+            ]
+          : []),
+        ...(more ? ["The service had more tools than MiPi reads."] : []),
+      ];
+      const noted = notes.length === 0 ? "" : ` ${notes.join(" ")}`;
+      return {
+        requestId,
+        label,
+        plain: `${words} It offers ${tools.length} tool${tools.length === 1 ? "" : "s"}, each set to Ask first.${noted}`,
+        text: `${words} Its tools, each set to Ask first until the owner allows it in Settings → Plugs:\n${fenceToolList(plug, tools)}\n${DATA_NOTE}${noted} Tell the owner it's connected and what it offers.`,
+        fromHost: plugHost(plug),
+      };
+    }
+    case "review": {
+      const said = `${words} Its tool list changed since it was last kept: the owner reviews it with Refresh tools in Settings → Plugs.`;
+      return { requestId, label, plain: said, text: `${said} Tell the owner.` };
+    }
+    case "failed": {
+      const said = `${words} Listing its tools failed: the owner can choose Get tools on it in Settings → Plugs.`;
+      return { requestId, label, plain: said, text: `${said} Tell the owner.` };
+    }
+    default: {
+      const _: never = listed;
+      return { requestId, label, plain: words, text: words };
+    }
+  }
 }
 
 /** What the chat hears when a sign-in it started didn't finish: MiPi's own words, never the service's. */

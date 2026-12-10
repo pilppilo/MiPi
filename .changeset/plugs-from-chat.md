@@ -20,6 +20,13 @@ MIPI-142: Plugs from chat. MiPi and purpose bots add MCP servers as plugs, start
 - Plugs: adding a plug, keeping its first tools and starting its sign-in are one shared module (`ops.ts`) for the routes and the chat tools.
 - `docs/plugs.md`: Add a plug from chat.
 
+**Fixed**
+
+- Review of #137: back from the card, `plug_add` and `plug_connect` read the owner's answer first, so a "no" or an expired card says so even if something changed while it waited. Only an approval checks everything again.
+- `plug_add` now refuses before the card at the plug limit, for a Vault secret that doesn't allow `POST` or can't go to the plug's address, for an empty `bots`, and when MiPi names a bot that the secret doesn't serve. A plug's bots default to the asking bot's own id.
+- A first connect's wake only reports tools that were kept (a list held for review is reported as such), and says when tools were left out or the service had more.
+- Diagnostics log a labelled wake as "A wake" (`origin: "wake"`), not as a reminder. The `plug_add` card names a secret given by id by its name and header.
+
 **Pi Durable**
 
 - No version change. No ledger change.
