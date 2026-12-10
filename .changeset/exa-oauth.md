@@ -14,4 +14,4 @@ MIPI-151: Exa in the plugs directory signs in with OAuth.
 
 **Migration**
 
-- None in code. An Exa plug already added keyless keeps its address: switch it to sign in with OAuth at `https://mcp.exa.ai/mcp?login` (in Settings → Plugs, or ask the bot to fix it), or remove it and add it again.
+- None in code. An Exa plug already added keyless keeps its address. To move it to `https://mcp.exa.ai/mcp?login` with OAuth, edit it in Settings → Plugs, or remove it and add it again (a bot can do this with `plug_remove` then `plug_add`). A bot's `plug_update` can switch the auth to OAuth but can't change the address.
