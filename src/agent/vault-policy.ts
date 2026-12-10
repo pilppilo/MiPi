@@ -712,7 +712,8 @@ export const crossHost = (facts: Pick<AskFacts, "privateOrigins">, target: strin
   facts.privateOrigins.some((host) => host !== target);
 
 /**
- * Whether a call that passed every check may go now or must ask the owner. A change always asks. A read asks under
+ * Whether a call that passed every check may go now or must ask the owner. A change asks, unless the caller's allow
+ * rules cover it on a clean turn and the secret isn't "Always ask". A read asks under
  * `approve`; under `first-use` on a host the owner hasn't approved yet (MIPI-116); and under `auto` and `first-use`
  * too when the chat can still see untrusted content, holds private data from another host (MIPI-119), answers a
  * non-owner input, or is automated. `none` never gets here: it is
@@ -725,10 +726,15 @@ export function askDecision(
   hostApproved: boolean,
   /** The call's destination host, normalized. */
   target: string,
+  /**
+   * The caller's own allow rules cover this change (`SecretCall.allowlisted`): it goes unasked on a clean turn, unless
+   * the secret is "Always ask". Ignored for a read.
+   */
+  allowlisted = false,
 ): "allow" | "ask" {
-  if (intent === "change") return "ask";
   const clean =
     !facts.untrustedRun && !facts.nonOwnerInput && !facts.automated && !crossHost(facts, target);
+  if (intent === "change") return allowlisted && clean && botAccess !== "approve" ? "allow" : "ask";
   switch (botAccess) {
     case "approve":
       return "ask";

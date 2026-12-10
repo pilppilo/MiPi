@@ -31,6 +31,7 @@ import {
   Segmented,
 } from "./settings-ui.tsx";
 import { SettingsUsageSection, type UsageProps } from "./SettingsUsageSection.tsx";
+import { SettingsPlugsSection } from "./SettingsPlugsSection.tsx";
 import { SettingsVaultSection } from "./SettingsVaultSection.tsx";
 import { setTheme, useTheme } from "./theme.ts";
 import { formatCost } from "./usage.ts";
@@ -43,7 +44,14 @@ import { vaultApi } from "./vault-api.ts";
  * the left; on a phone it slides up as a sheet whose root lists them. Every section but General and Archived appears
  * only with its capability (COD-246).
  */
-export type SettingsSection = "general" | "models" | "vault" | "usage" | "diagnostics" | "archived";
+export type SettingsSection =
+  | "general"
+  | "models"
+  | "vault"
+  | "plugs"
+  | "usage"
+  | "diagnostics"
+  | "archived";
 
 const SECTIONS: readonly {
   readonly id: SettingsSection;
@@ -53,6 +61,7 @@ const SECTIONS: readonly {
   { id: "general", label: "General", icon: ICONS.general },
   { id: "models", label: "Models & Providers", icon: ICONS.models },
   { id: "vault", label: "Vault", icon: ICONS.vault },
+  { id: "plugs", label: "Plugs", icon: ICONS.plugs },
   { id: "usage", label: "Usage", icon: ICONS.usage },
   { id: "diagnostics", label: "Diagnostics", icon: ICONS.diagnostics },
   { id: "archived", label: "Archived", icon: ICONS.archived },
@@ -121,6 +130,7 @@ export function SettingsPanel({
   diagnostics,
   models,
   vault = false,
+  plugs = false,
   usage,
   label = defaultLabel,
   initialSection,
@@ -142,6 +152,8 @@ export function SettingsPanel({
   readonly models?: ModelsProps;
   /** Whether the agent has a vault: then Settings has a Vault section (MIPI-114). */
   readonly vault?: boolean;
+  /** Whether the agent has Plugs (MIPI-139): then Settings has a Plugs section. */
+  readonly plugs?: boolean;
   /** Without it, Settings has no Usage section. */
   readonly usage?: UsageProps;
   /** How a bot is named in the Vault's access lists. */
@@ -165,6 +177,7 @@ export function SettingsPanel({
       (id !== "diagnostics" || diagnostics !== undefined) &&
       (id !== "models" || models !== undefined) &&
       (id !== "vault" || vault) &&
+      (id !== "plugs" || plugs) &&
       (id !== "usage" || usage !== undefined),
   );
   // A section that went away while shown (an agent without diagnostics, COD-246) falls back to General.
@@ -281,6 +294,7 @@ export function SettingsPanel({
       diagnostics={diagnostics}
       models={models}
       vault={vault}
+      plugs={plugs}
       usage={usage}
       label={label}
     />
@@ -403,6 +417,7 @@ function SectionPage({
   diagnostics,
   models,
   vault,
+  plugs,
   usage,
   label,
 }: {
@@ -416,6 +431,7 @@ function SectionPage({
   readonly diagnostics: DiagnosticsProps | undefined;
   readonly models: ModelsProps | undefined;
   readonly vault: boolean;
+  readonly plugs: boolean;
   readonly usage: UsageProps | undefined;
   readonly label: (conversation: ConversationSummary) => string;
 }) {
@@ -434,6 +450,10 @@ function SectionPage({
     case "vault":
       return vault ? (
         <SettingsVaultSection disabled={disabled} conversations={conversations} label={label} />
+      ) : null;
+    case "plugs":
+      return plugs ? (
+        <SettingsPlugsSection disabled={disabled} conversations={conversations} label={label} />
       ) : null;
     case "usage":
       // Mounted only while shown: mounting it reads the usage, which asks providers over HTTP.
@@ -577,6 +597,7 @@ function SettingsRoot({
         return archived === 0 ? undefined : archived.toString();
       case "general":
       case "diagnostics":
+      case "plugs":
         return undefined;
       default: {
         const _: never = id;

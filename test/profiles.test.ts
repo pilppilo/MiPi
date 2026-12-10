@@ -120,6 +120,21 @@ describe("tool profiles", () => {
     expect(() => new Profiles(table(["post"]), new Map([["post", gated]]))).not.toThrow();
   });
 
+  it("offers the plug tools only to bots: bot-scoped on default, in main, never in empty or pidu (MIPI-139)", () => {
+    const plugs = ["plug_list", "plug_schema", "plug_call"];
+    expect(PROFILE_TABLE.default.tools).not.toEqual(expect.arrayContaining([plugs[0]]));
+    expect(PROFILE_TABLE.default.botScopedTools).toEqual(expect.arrayContaining(plugs));
+    expect(PROFILE_TABLE.main.tools).toEqual(expect.arrayContaining(plugs));
+    for (const name of ["empty", "pidu"] as const) {
+      for (const tool of plugs)
+        expect(PROFILE_TABLE[name].tools, `${name} ${tool}`).not.toContain(tool);
+    }
+    // plug_call writes outside MiPi, so it asks the owner first (a self approval).
+    const call = PROFILES.toolsFor("main").find(({ name }) => name === "plug_call");
+    expect(call?.writesOutside).toBe(true);
+    expect(call?.approval?.kind).toBe("self");
+  });
+
   it.each(PROFILE_NAMES)("offers a %s conversation exactly its profile's tools", async (name) => {
     const { harness, requests } = await openRecording();
     try {

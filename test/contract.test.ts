@@ -290,7 +290,16 @@ describe("Pi seam contract", () => {
       "applyImmutable",
       "assertValidOp",
     ]);
-    expect(runtimeNames(schema)).toEqual(["arr", "int", "map", "obj", "oneOf", "opt", "str"]);
+    expect(runtimeNames(schema)).toEqual([
+      "arr",
+      "int",
+      "map",
+      "obj",
+      "oneOf",
+      "opt",
+      "str",
+      "unknown",
+    ]);
     expect(runtimeNames(ai)).toEqual(["isRetryableErrorText"]);
     expect(ai.isRetryableErrorText("429 Too Many Requests")).toBe(true);
     expect(ai.isRetryableErrorText("429 GoUsageLimitError")).toBe(false);
@@ -505,6 +514,7 @@ describe("Pi seam contract", () => {
           mode: schema.oneOf(["plain", "loud"]),
           headers: schema.opt(schema.map(schema.str())),
           tags: schema.arr(schema.str(), { minItems: 1 }),
+          extra: schema.opt(schema.map(schema.unknown())),
         }),
         replay: "safe",
         execute: async (args: { text: string; times?: number }, api, context) => {
@@ -1033,14 +1043,15 @@ describe("Pi seam contract", () => {
       const snapshot = parseServerEventEnvelope(String((await message).data));
       expect(snapshot.type).toBe("session.snapshot");
       if (snapshot.type !== "session.snapshot") throw new Error("Expected a session snapshot");
-      // COD-246: core's capabilities and the web door's (MIPI-39), sorted, in every snapshot (no built-in extension
-      // adds one yet).
+      // COD-246: core's capabilities, the web door's (MIPI-39) and the optional extensions' (Plugs, MIPI-139), sorted,
+      // in every snapshot (no built-in extension adds one yet).
       expect(snapshot.session.capabilities).toEqual([
         "activity",
         "approvals",
         "bot.marks",
         "diagnostics",
         "models.configure",
+        "plugs",
         "run.control",
         "usage",
         "vault",

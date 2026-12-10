@@ -273,6 +273,9 @@ describe("input origin", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "plug_list",
+      "plug_schema",
+      "plug_call",
     ]);
     // Bound per agent: a bare one declares none, and composing it leaves the other as it was.
     const bare = composeMipi({ extensions: [] });
@@ -282,6 +285,9 @@ describe("input origin", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "plug_list",
+      "plug_schema",
+      "plug_call",
     ]);
   });
 });

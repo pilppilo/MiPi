@@ -1,0 +1,39 @@
+/** Settings → Plugs (MIPI-139): how the page reads and writes a plug's headers, and what a plug's row says. */
+import { describe, expect, it } from "vitest";
+import { headersText, parseHeaders, plugDetail } from "../src/client/SettingsPlugsSection.tsx";
+import type { PlugView } from "../src/lib/plugs.ts";
+
+describe("Settings → Plugs", () => {
+  it("reads one Name: value header per line, and refuses a line without a colon", () => {
+    expect(parseHeaders("X-Workspace-Slug: acme\n\n  X-Other:  two words  ")).toEqual({
+      ok: true,
+      headers: { "X-Workspace-Slug": "acme", "X-Other": "two words" },
+    });
+    expect(parseHeaders("just text")).toEqual({ ok: false, line: "just text" });
+    expect(parseHeaders(": value")).toEqual({ ok: false, line: ": value" });
+    expect(headersText({ "X-A": "1", "X-B": "2" })).toBe("X-A: 1\nX-B: 2");
+    expect(parseHeaders(headersText({ "X-A": "a: b" }))).toEqual({
+      ok: true,
+      headers: { "X-A": "a: b" },
+    });
+  });
+
+  it("says where a plug is and how many tools it has, or that it was never refreshed", () => {
+    const plug = {
+      id: "plg_0000000000000000",
+      name: "Plane",
+      url: "https://mcp.plane.so/mcp",
+      auth: { kind: "none" },
+      bots: [1],
+      permission: "ask",
+      allowRules: [],
+      createdAt: 0,
+      updatedAt: 0,
+      host: "mcp.plane.so",
+      toolCount: 0,
+    } satisfies PlugView;
+    expect(plugDetail(plug)).toBe("mcp.plane.so · not refreshed yet");
+    expect(plugDetail({ ...plug, fetchedAt: 1, toolCount: 1 })).toBe("mcp.plane.so · 1 tool");
+    expect(plugDetail({ ...plug, fetchedAt: 1, toolCount: 12 })).toBe("mcp.plane.so · 12 tools");
+  });
+});

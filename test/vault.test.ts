@@ -22,6 +22,7 @@ import {
   keptApprovals,
   methodRefusal,
   pathMatches,
+  type AskFacts,
   type SecretPolicy,
   urlRefusal,
   valueRefusal,
@@ -571,6 +572,154 @@ describe("the ask decision", () => {
     ).toBe("ask");
     // "Ask every time" stays: an approved host changes nothing.
     expect(askDecision("approve", "read", OWNER_FACTS, true, "api.example.com")).toBe("ask");
+  });
+});
+
+describe("a change the caller's allow rules cover (MIPI-139)", () => {
+  it("goes unasked only on a clean turn, never under approve, and is ignored for a read", () => {
+    const go = (facts: AskFacts = OWNER_FACTS, access: "auto" | "first-use" | "approve" = "auto") =>
+      askDecision(access, "change", facts, false, "api.example.com", true);
+    expect(go()).toBe("allow");
+    expect(go(OWNER_FACTS, "first-use")).toBe("allow");
+    expect(go(OWNER_FACTS, "approve")).toBe("ask");
+    for (const tainted of [
+      { untrustedRun: true },
+      { nonOwnerInput: true },
+      { automated: true },
+      { privateOrigins: ["other.example"] },
+    ]) {
+      expect(go({ ...OWNER_FACTS, ...tainted }), JSON.stringify(tainted)).toBe("ask");
+    }
+    expect(go({ ...OWNER_FACTS, privateOrigins: ["api.example.com"] })).toBe("allow");
+    // A read follows the access mode alone.
+    expect(askDecision("first-use", "read", OWNER_FACTS, false, "api.example.com", true)).toBe(
+      "ask",
+    );
+  });
+
+  it("sends an allowlisted POST without asking and audits it under the caller's tool; other methods still ask", async () => {
+    await withSql("vault-allowlisted", async (sql) => {
+      const { vault, id, sent } = await seeded(sql, () => Response.json({ ok: true }));
+      const url = "https://api.github.com/repos/pilppilo/mipi";
+      const change = (method: string, allowlisted: boolean) =>
+        get(id, url, { intent: "change", method, body: "{}", allowlisted });
+      const tool = "plug_call:github/create";
+
+      expect(await vault.fetchWithSecret(change("POST", false), caller({ tool }))).toMatchObject({
+        kind: "ask",
+      });
+      expect(await vault.fetchWithSecret(change("DELETE", true), caller({ tool }))).toMatchObject({
+        kind: "ask",
+      });
+      expect(
+        await vault.fetchWithSecret(
+          change("POST", true),
+          caller({ tool, facts: { ...OWNER_FACTS, untrustedRun: true } }),
+        ),
+      ).toMatchObject({ kind: "ask" });
+      expect(sent).toHaveLength(0);
+
+      const result = await vault.fetchWithSecret(change("POST", true), caller({ tool }));
+      expect(result).toMatchObject({ kind: "response", status: 200 });
+      expect(sent).toHaveLength(1);
+      expect(vault.readAudit().at(-1)).toMatchObject({ tool, decision: "allowed", method: "POST" });
+    });
+  });
+
+  it("still asks under approve, and still refuses a host or path outside the policy", async () => {
+    await withSql("vault-allowlisted-approve", async (sql) => {
+      const { vault, id, sent } = await seeded(sql, () => new Response("ok"), {
+        botAccess: "approve",
+      });
+      expect(
+        await vault.fetchWithSecret(
+          get(id, "https://api.github.com/repos/pilppilo/mipi", {
+            intent: "change",
+            method: "POST",
+            allowlisted: true,
+          }),
+          caller(),
+        ),
+      ).toMatchObject({ kind: "ask" });
+      expect(
+        await vault.fetchWithSecret(
+          get(id, "https://api.github.com/orgs/other", {
+            intent: "change",
+            method: "POST",
+            allowlisted: true,
+          }),
+          caller(),
+        ),
+      ).toMatchObject({ kind: "refused" });
+      expect(sent).toHaveLength(0);
+    });
+  });
+});
+
+describe("the owner's own use from Settings (fetchAsOwner)", () => {
+  it("sends without asking, scrubs, and audits with no conversation under settings:<action>", async () => {
+    await withSql("vault-owner", async (sql) => {
+      const { vault, id, sent } = await seeded(
+        sql,
+        (request) => new Response(`echo ${request.headers.get("Authorization")}`),
+        { botAccess: "approve", bots: [] },
+      );
+      const result = await vault.fetchAsOwner(
+        {
+          secretId: id,
+          method: "POST",
+          url: "https://api.github.com/repos/pilppilo/mipi",
+          headers: { Accept: "application/json" },
+          body: "{}",
+        },
+        { action: "refresh", ownHosts: [] },
+      );
+      expect(result).toMatchObject({ kind: "response", body: `echo Bearer [REDACTED:${id}]` });
+      expect(sent[0]!.headers.get("Authorization")).toBe(`Bearer ${SECRET}`);
+      expect(vault.readAudit().at(-1)).toMatchObject({
+        conversationId: null,
+        tool: "settings:refresh",
+        decision: "approved",
+        status: 200,
+      });
+    });
+  });
+
+  it("refuses a host outside the policy, MiPi's own host, and a locked vault", async () => {
+    await withSql("vault-owner-refusals", async (sql) => {
+      const { vault, id, sent } = await seeded(sql);
+      const call = (url: string) => ({ secretId: id, method: "GET", url });
+      expect(
+        await vault.fetchAsOwner(call("https://evil.example/repos/pilppilo"), {
+          action: "refresh",
+          ownHosts: [],
+        }),
+      ).toMatchObject({ kind: "refused" });
+      expect(
+        await vault.fetchAsOwner(call("https://api.github.com/repos/pilppilo"), {
+          action: "refresh",
+          ownHosts: ["api.github.com"],
+        }),
+      ).toMatchObject({ kind: "refused" });
+      expect(sent).toHaveLength(0);
+      expect(vault.readAudit().every(({ conversationId }) => conversationId === null)).toBe(true);
+    });
+  });
+
+  it("lists header secrets for a picker, never a value", async () => {
+    await withSql("vault-owner-list", async (sql) => {
+      const { vault, id } = await seeded(sql);
+      expect(vault.headerSecrets()).toEqual([
+        {
+          id,
+          name: "GitHub token",
+          header: "Authorization",
+          hosts: ["api.github.com"],
+          bots: [BOT],
+        },
+      ]);
+      expect(JSON.stringify(vault.headerSecrets())).not.toContain(SECRET);
+    });
   });
 });
 

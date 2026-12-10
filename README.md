@@ -13,7 +13,8 @@ MiPi runs in your own Cloudflare account, so your conversations stay with you an
 - **Remember what you tell it to.** Ask it to keep a preference or a fact about you, and it carries that into every later conversation. If it read a web page in that turn, it asks you to approve first, on the web, so a page can't put words in your memory.
 - **Let a bot bring in help.** MiPi or one of your purpose bots can start cobots, workers of its own with their own purpose, and hand them work. They show under their bot, and you can archive them at any time. Your own side chats stay separate and never use the Vault.
 - **Look back.** Ask what you decided about something last month, and it searches your past conversations for the answer.
-- **Use bot secrets on approved sites.** Grant a bot access to an API key or token in Settings → Vault so it can make requests within the rules you set. Requests that change data always ask you first. [Using bot secrets](docs/vault.md).
+- **Use bot secrets on approved sites.** Grant a bot access to an API key or token in Settings → Vault so it can make requests within the rules you set. Requests that change data ask you first, unless you allowed that plug call yourself. [Using bot secrets](docs/vault.md).
+- **Connect remote services.** Add a service's MCP address in Settings → Plugs, such as Plane, and choose which bots may use it. A plug can sign in with a Vault secret, and each call asks you first unless you allow it. [Plugs](docs/plugs.md).
 
 MiPi only does what it has been given tools for. It cannot read your files or run programs on your computer.
 

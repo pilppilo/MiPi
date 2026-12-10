@@ -5,8 +5,10 @@
 import type { MipiExtension } from "../agent/extensions.ts";
 import { bitwardenExtension } from "./optional/bitwarden/index.ts";
 import { opencodeGoExtension } from "./optional/opencode-go/index.ts";
+import { plugsExtension } from "./optional/plugs/index.ts";
 
 export const OPTIONAL_EXTENSIONS: readonly MipiExtension[] = [
   opencodeGoExtension,
   bitwardenExtension,
+  plugsExtension,
 ];

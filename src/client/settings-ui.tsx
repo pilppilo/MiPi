@@ -37,6 +37,7 @@ export const ICONS = {
   general: "M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6",
   models: "M8 8h8v8H8zM5 10h3M5 14h3M16 10h3M16 14h3M10 5v3M14 5v3M10 16v3M14 16v3",
   vault: "M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3",
+  plugs: "M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0zM12 17v4",
   usage: "M12 5a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM12 13l3-4",
   diagnostics: "M3 12h4l2-6 4 12 2-6h6",
   archived: "M4 5h16v4H4zM5 9v10h14V9M10 13h4",
