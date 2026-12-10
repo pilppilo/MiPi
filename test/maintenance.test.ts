@@ -321,6 +321,7 @@ describe("export and restore", () => {
         "reminders",
         "vault",
         "web-fetch",
+        "web-search",
         "memory",
       ],
       replaced: [],

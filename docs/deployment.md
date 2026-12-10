@@ -110,6 +110,13 @@ For a self-hosted server, use its `/identity` and `/api` base URLs. Without over
   you think a backup and its lane key have leaked, change its master password with **Rotate account encryption key**
   ticked.
 
+## Web search (optional)
+
+`web_search` (MIPI-145) uses whichever of Exa, Tavily, TinyFish and a self-hosted SearXNG the lane configures, with
+failover between them. Its Environment secrets are `EXA_API_KEY`, `TAVILY_API_KEY`, `TINYFISH_API_KEY` and
+`SEARXNG_API_KEY`, and its variables `SEARXNG_URL` and `WEB_SEARCH_PROVIDERS`. With none set, the tool refuses with a
+setup message. Setup and failover are in [Web search](web-search.md).
+
 ## Spend cap, pause and usage
 
 MiPi estimates what it spends from each conversation's recorded usage, at pi-ai's list prices, whatever the provider bills. The web app and the admin status (`usage`) show today's estimate beside each provider's own figures where MiPi can read them, with all-time usage by model and tool for the lane; Telegram `/usage` points to the web app's Settings → Usage.

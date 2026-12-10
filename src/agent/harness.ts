@@ -160,6 +160,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     config.doors,
     config.extensions.flatMap((extension) => extension.origins ?? []),
     config.diag,
+    config.readEnv ?? (() => undefined),
   );
   bindConnectors(core[0]!, connectors);
   // A replaced extension isn't running, so its providers aren't registered (as with wake sources).

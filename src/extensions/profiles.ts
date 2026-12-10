@@ -5,7 +5,15 @@
  */
 import type { ProfileTable } from "../agent/profiles.ts";
 
-const EVERYDAY = ["schedule", "search_history", "remember", "forget", "web_fetch"] as const;
+const EVERYDAY = [
+  "schedule",
+  "search_history",
+  "remember",
+  "forget",
+  "web_fetch",
+  // MIPI-145: optional; offers nothing in a build without the web-search extension.
+  "web_search",
+] as const;
 
 const VAULT = [
   "vault_list",
@@ -28,7 +36,7 @@ export const PROFILE_TABLE: ProfileTable = {
   default: {
     label: "Everyday",
     description:
-      "Everyday tools: scheduling, history search, memory and web pages, with vault access for bots",
+      "Everyday tools: scheduling, history search, memory, web pages and web search, with vault access for bots",
     tools: EVERYDAY,
     // Only a conversation that acts for a bot (MiPi, a purpose bot, a cobot) uses a bot's vault grants (MIPI-136): a
     // side chat is never offered these.

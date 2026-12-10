@@ -14,6 +14,7 @@ import { CORE_EXTENSION_NAME } from "./untrusted.ts";
 import { BOT_ORIGIN } from "./bot-hops.ts";
 import { botReplyDelivery } from "./bot-messages.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
+import type { ReadEnv } from "./pi/models.ts";
 
 /** One input a door admitted and answers: a "direct" expectation, delivered to `destination` when it settles. */
 export type PendingInput = {
@@ -56,6 +57,11 @@ export interface Connectors {
   readonly pendingDocKinds: ReadonlySet<string>;
   /** Where diagnostic events go: the agent's log, or nowhere (`NOOP_DIAG`) outside a Durable Object. */
   readonly diag: DiagSink;
+  /**
+   * The lane's Worker bindings (MIPI-145), for a tool that reads its own settings when it runs: an optional extension's
+   * keys and addresses stay in its folder, and core reads none of them. Nothing outside a Durable Object: none.
+   */
+  readonly readEnv: ReadEnv;
 }
 
 /** Builds an agent's connectors from its doors and its extensions' origins. Duplicates throw. */
@@ -63,6 +69,7 @@ export function createConnectors(
   doors: readonly DoorRegistration[],
   extensionOrigins: readonly OriginRegistration[],
   diag: DiagSink = NOOP_DIAG,
+  readEnv: ReadEnv = () => undefined,
 ): Connectors {
   const names = new Set<string>();
   for (const { name } of doors) {
@@ -91,6 +98,7 @@ export function createConnectors(
     pending,
     pendingDocKinds: new Set(pending.flatMap(({ docKinds }) => docKinds)),
     diag,
+    readEnv,
   };
 }
 
