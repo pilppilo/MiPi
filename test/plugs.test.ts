@@ -372,7 +372,7 @@ describe("plug checks", () => {
     }
     expect(checkStaticHeaders({ "X-A": "a\r\nB: c" })).toMatchObject({ ok: false });
     expect(checkAuth({ kind: "secret", secretId: "nope" })).toMatchObject({ ok: false });
-    expect(checkAuth({ kind: "oauth" })).toMatchObject({ ok: false });
+    expect(checkAuth({ kind: "password" })).toMatchObject({ ok: false });
   });
 });
 

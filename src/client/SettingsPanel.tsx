@@ -31,7 +31,10 @@ import {
   Segmented,
 } from "./settings-ui.tsx";
 import { SettingsUsageSection, type UsageProps } from "./SettingsUsageSection.tsx";
-import { SettingsPlugsSection } from "./SettingsPlugsSection.tsx";
+import { type PlugOAuthNotice, SettingsPlugsSection } from "./SettingsPlugsSection.tsx";
+
+/** Settings → Plugs opened on a plug, as an OAuth sign-in's return links to it (MIPI-139). */
+export type PlugsLink = { readonly plug?: string; readonly notice?: PlugOAuthNotice };
 import { SettingsVaultSection } from "./SettingsVaultSection.tsx";
 import { setTheme, useTheme } from "./theme.ts";
 import { formatCost } from "./usage.ts";
@@ -134,6 +137,7 @@ export function SettingsPanel({
   usage,
   label = defaultLabel,
   initialSection,
+  plugsLink,
 }: {
   readonly conversations: readonly ConversationSummary[];
   readonly disabled: boolean;
@@ -160,6 +164,8 @@ export function SettingsPanel({
   readonly label?: (conversation: ConversationSummary) => string;
   /** The section open at first: General on a desktop, the list on a phone. */
   readonly initialSection?: SettingsSection;
+  /** A plug to open in the Plugs section, and how its sign-in went: the return from an OAuth sign-in (MIPI-139). */
+  readonly plugsLink?: PlugsLink;
 }) {
   const wide = useMedia(WIDE_LAYOUT);
   const phone = !wide;
@@ -295,6 +301,7 @@ export function SettingsPanel({
       models={models}
       vault={vault}
       plugs={plugs}
+      plugsLink={plugsLink}
       usage={usage}
       label={label}
     />
@@ -418,6 +425,7 @@ function SectionPage({
   models,
   vault,
   plugs,
+  plugsLink,
   usage,
   label,
 }: {
@@ -432,6 +440,7 @@ function SectionPage({
   readonly models: ModelsProps | undefined;
   readonly vault: boolean;
   readonly plugs: boolean;
+  readonly plugsLink: PlugsLink | undefined;
   readonly usage: UsageProps | undefined;
   readonly label: (conversation: ConversationSummary) => string;
 }) {
@@ -453,7 +462,13 @@ function SectionPage({
       ) : null;
     case "plugs":
       return plugs ? (
-        <SettingsPlugsSection disabled={disabled} conversations={conversations} label={label} />
+        <SettingsPlugsSection
+          disabled={disabled}
+          conversations={conversations}
+          label={label}
+          {...(plugsLink?.plug === undefined ? {} : { initialPlug: plugsLink.plug })}
+          {...(plugsLink?.notice === undefined ? {} : { oauthNotice: plugsLink.notice })}
+        />
       ) : null;
     case "usage":
       // Mounted only while shown: mounting it reads the usage, which asks providers over HTTP.

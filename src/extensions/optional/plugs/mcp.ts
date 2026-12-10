@@ -60,6 +60,7 @@ const sessions = new Map<string, Session>();
 /** Forgets a plug's session (its address or sign-in changed, or it was removed). */
 export function forgetSession(key: string): void {
   sessions.delete(key);
+  opening.delete(key);
 }
 
 export const sessionKey = (plug: { readonly id: string; readonly url: string }): string =>
@@ -245,6 +246,37 @@ async function initialize(
   return { kind: "session", session };
 }
 
+type Opened = Awaited<ReturnType<typeof initialize>>;
+
+/** Handshakes in flight, by plug: calls that start together share one instead of racing two (slice 2 review). */
+const opening = new Map<string, Promise<Opened>>();
+
+/**
+ * A plug's session: the kept one, the one another call is opening now, or a new one. A handshake another call started
+ * is shared only when it succeeds: it went out with that call's sign-in and approval, so a refusal or an ask is that
+ * call's answer, and this one shakes hands on its own instead.
+ */
+async function openSession(
+  key: string,
+  post: McpPost,
+  extra: Readonly<Record<string, string>>,
+): Promise<Opened> {
+  const kept = sessions.get(key);
+  if (kept !== undefined) return { kind: "session", session: kept };
+  const inFlight = opening.get(key);
+  if (inFlight !== undefined) {
+    const shared = await inFlight;
+    if (shared.kind === "session") return shared;
+  }
+  const mine = initialize(key, post, extra);
+  opening.set(key, mine);
+  try {
+    return await mine;
+  } finally {
+    if (opening.get(key) === mine) opening.delete(key);
+  }
+}
+
 /** One MCP request on a plug's session: initializes when there is none, and once more when the server forgot it. */
 export async function mcpRequest(
   key: string,
@@ -254,12 +286,9 @@ export async function mcpRequest(
   extra: Readonly<Record<string, string>> = {},
 ): Promise<McpOutcome> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    let session = sessions.get(key);
-    if (session === undefined) {
-      const opened = await initialize(key, post, extra);
-      if (opened.kind !== "session") return opened;
-      session = opened.session;
-    }
+    const opened = await openSession(key, post, extra);
+    if (opened.kind !== "session") return opened;
+    const session = opened.session;
     const answer = await exchange(post, method, params, session, extra);
     if (answer.kind === "stale") {
       sessions.delete(key);

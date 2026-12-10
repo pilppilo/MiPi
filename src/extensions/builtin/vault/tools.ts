@@ -66,6 +66,8 @@ export const vaultListTool: ToolRegistration = {
       botId !== undefined &&
       policy.bots.includes(botId) &&
       policy.botAccess !== "none" &&
+      // A connected OAuth sign-in is its connector's own (MIPI-139): secret_get and secret_request refuse it.
+      policy.oauth === undefined &&
       (policy.expiresAt === undefined || policy.expiresAt > now)
         ? [
             {

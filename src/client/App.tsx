@@ -23,6 +23,20 @@ export function App() {
   );
 }
 
+/**
+ * The session's address with the landing page's own query kept (MIPI-139): an OAuth sign-in returns to `/` with
+ * `?settings=plugs&…`, and the session reads it from there. A parameter the session's address already sets wins.
+ */
+export function withQuery(sessionUrl: string, search: string): string {
+  const url = new URL(sessionUrl, window.location.origin);
+  for (const [name, value] of new URLSearchParams(search)) {
+    if (!url.searchParams.has(name)) url.searchParams.append(name, value);
+  }
+  return url.origin === window.location.origin
+    ? `${url.pathname}${url.search}${url.hash}`
+    : url.toString();
+}
+
 /** There is one session, the owner's: the landing page only opens it. */
 function LandingPage() {
   const [error, setError] = useState<string>();
@@ -35,7 +49,7 @@ function LandingPage() {
       const result = (await response.json()) as { readonly url?: unknown };
       if (typeof result.url !== "string")
         throw new Error("The server returned an invalid session URL");
-      window.location.assign(result.url);
+      window.location.assign(withQuery(result.url, window.location.search));
     } catch (error) {
       setError(error instanceof Error ? error.message : "Opening MiPi failed");
     }

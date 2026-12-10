@@ -1,0 +1,447 @@
+/**
+ * Signing in to a plug with OAuth 2.1 (MIPI-139, slice 2), as MCP's authorization spec describes it: find the
+ * service's authorization server (RFC 9728 protected resource metadata, then RFC 8414 or OpenID metadata), register
+ * MiPi as a client (RFC 7591) or use the one the owner typed in, and send the owner's own browser to sign in with PKCE
+ * (S256) and the `resource` parameter (RFC 8707). The tokens go straight into the Vault; nothing here keeps one.
+ *
+ * Every address a server names is checked before MiPi reaches it: https, a public host, never MiPi's own, never
+ * through a redirect, with one deadline and a capped answer. Nothing a server says reaches the owner as it said it.
+ */
+import { FETCH_TIMEOUT_MS, readCapped, refusedUrl } from "../../../agent/outbound.ts";
+import { fetchNoRedirect, RedirectRefused } from "../../../lib/fetch-no-redirect.ts";
+import type { OAuthTokenAuth } from "../../../lib/vault.ts";
+import { MIPI_VERSION } from "../../../version.ts";
+import { PROTOCOL_VERSIONS } from "./mcp.ts";
+
+/** How long the owner has to sign in, from Connect to the return. */
+export const OAUTH_STATE_TTL_MS = 10 * 60_000;
+/** The most of a metadata or registration answer read. */
+const MAX_METADATA_BYTES = 64 * 1024;
+
+export type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** What MiPi learned about a service's sign-in: the endpoints, each checked, and what it asks for. */
+export type Discovered = {
+  /** The protected resource, as its metadata names it: what the tokens are for (`resource`). */
+  readonly resource: string;
+  readonly authorizationEndpoint: string;
+  readonly tokenEndpoint: string;
+  readonly registrationEndpoint?: string;
+  /** The scopes to ask for, when the service named any. */
+  readonly scope?: string;
+  /** How the authorization server lets a client prove itself at the token endpoint, when it says. */
+  readonly tokenAuthMethods?: readonly string[];
+};
+
+export type Refused = { readonly kind: "refused"; readonly reason: string };
+const refused = (reason: string): Refused => ({ kind: "refused", reason });
+
+/** Why an address a server named can't be reached, or undefined: https, public, not MiPi's own, no fragment. */
+export function addressRefusal(raw: unknown, ownHosts: readonly string[]): string | undefined {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048)
+    return "it isn't an address";
+  const url = URL.parse(raw);
+  if (url === null) return "it isn't an address";
+  if (url.protocol !== "https:") return "it isn't https";
+  if (url.hash !== "") return "it holds a fragment";
+  return refusedUrl(url, ownHosts);
+}
+
+type Fetched =
+  | {
+      readonly kind: "answer";
+      readonly status: number;
+      readonly headers: Headers;
+      readonly json: unknown;
+    }
+  | Refused;
+
+/** One request to an address a server named, checked first; the answer read capped, as JSON when it is. */
+async function reach(
+  address: string,
+  ownHosts: readonly string[],
+  fetcher: Fetcher,
+  init: RequestInit = {},
+): Promise<Fetched> {
+  const problem = addressRefusal(address, ownHosts);
+  if (problem !== undefined) return refused(`${hostOf(address)}: ${problem}`);
+  try {
+    const response = await fetchNoRedirect(
+      address,
+      {
+        ...init,
+        headers: {
+          Accept: "application/json",
+          ...(init.headers as Readonly<Record<string, string>> | undefined),
+        },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+      fetcher,
+    );
+    const { bytes, cut } = await readCapped(response, MAX_METADATA_BYTES);
+    let json: unknown;
+    if (!cut) {
+      try {
+        json = JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        json = undefined;
+      }
+    }
+    return { kind: "answer", status: response.status, headers: response.headers, json };
+  } catch (error) {
+    if (error instanceof RedirectRefused) {
+      return refused(`${hostOf(address)} answered with a redirect, which MiPi doesn't follow`);
+    }
+    return refused(`${hostOf(address)} couldn't be reached`);
+  }
+}
+
+const hostOf = (address: string): string => URL.parse(address)?.host ?? "the server";
+
+const objectOf = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+const stringsOf = (value: unknown): string[] | undefined =>
+  Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : undefined;
+
+/** A `WWW-Authenticate` parameter's value (quoted or a token), from a Bearer challenge. */
+export function challengeParameter(header: string | null, name: string): string | undefined {
+  if (header === null) return undefined;
+  const pattern = new RegExp(
+    `(?:^|[\\s,])${name}\\s*=\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|([^\\s,]+))`,
+    "i",
+  );
+  const found = pattern.exec(header);
+  if (found === null) return undefined;
+  return found[1] === undefined ? found[2] : found[1].replace(/\\(.)/g, "$1");
+}
+
+/** Without its trailing slashes, for comparing two addresses of one resource. */
+const trimmed = (address: string): string => address.replace(/\/+$/, "");
+
+/**
+ * Whether a protected resource's metadata is for this plug (RFC 9728 §3.3, MCP's canonical server URI): the same
+ * origin, and the plug's address is the resource itself or under it on whole path segments.
+ */
+export function resourceCovers(resource: string, plugUrl: string): boolean {
+  const named = URL.parse(resource);
+  const plug = URL.parse(plugUrl);
+  if (named === null || plug === null || named.origin !== plug.origin || named.search !== "") {
+    return false;
+  }
+  const base = trimmed(named.pathname);
+  const path = trimmed(plug.pathname);
+  return base === "" || path === base || path.startsWith(`${base}/`);
+}
+
+/** Where an issuer's metadata may be (RFC 8414 §3, then OpenID Connect's two places), in that order. */
+export function metadataAddresses(issuer: string): string[] {
+  const url = new URL(issuer);
+  const path = trimmed(url.pathname);
+  return path === ""
+    ? [
+        `${url.origin}/.well-known/oauth-authorization-server`,
+        `${url.origin}/.well-known/openid-configuration`,
+      ]
+    : [
+        `${url.origin}/.well-known/oauth-authorization-server${path}`,
+        `${url.origin}/.well-known/openid-configuration${path}`,
+        `${url.origin}${path}/.well-known/openid-configuration`,
+      ];
+}
+
+/** The MCP request MiPi probes with: the same `initialize` it opens a session with. */
+const probeBody = (): string =>
+  JSON.stringify({
+    jsonrpc: "2.0",
+    id: 0,
+    method: "initialize",
+    params: {
+      protocolVersion: PROTOCOL_VERSIONS[0],
+      capabilities: {},
+      clientInfo: { name: "MiPi", version: MIPI_VERSION },
+    },
+  });
+
+/**
+ * Finds a plug's sign-in. The plug's own answer to an unsigned request names its metadata (`WWW-Authenticate`
+ * `resource_metadata`); failing that, its well-known address. The metadata must be for this plug. A service with no
+ * protected resource metadata at all (MCP 2025-03-26) has its authorization server at its own origin.
+ */
+export async function discover(
+  plugUrl: string,
+  ownHosts: readonly string[],
+  fetcher: Fetcher,
+): Promise<{ readonly kind: "found"; readonly discovered: Discovered } | Refused> {
+  const plug = new URL(plugUrl);
+  const probe = await reach(plugUrl, ownHosts, fetcher, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: probeBody(),
+  });
+  const challenge =
+    probe.kind === "answer" && (probe.status === 401 || probe.status === 403)
+      ? probe.headers.get("WWW-Authenticate")
+      : null;
+  const named = challengeParameter(challenge, "resource_metadata");
+  const challengeScope = challengeParameter(challenge, "scope");
+
+  const path = trimmed(plug.pathname);
+  const candidates = [
+    ...(named === undefined ? [] : [new URL(named, plugUrl).toString()]),
+    ...(path === "" ? [] : [`${plug.origin}/.well-known/oauth-protected-resource${path}`]),
+    `${plug.origin}/.well-known/oauth-protected-resource`,
+  ];
+  let resource: string | undefined;
+  let issuer: string | undefined;
+  let supported: string[] | undefined;
+  for (const address of candidates) {
+    const answer = await reach(address, ownHosts, fetcher);
+    // The address the plug itself named must answer; a well-known guess may just not be there.
+    if (answer.kind === "refused") {
+      if (address === candidates[0] && named !== undefined) return answer;
+      continue;
+    }
+    const metadata = objectOf(answer.json);
+    if (answer.status !== 200 || metadata === undefined) continue;
+    const said = metadata["resource"];
+    if (typeof said !== "string" || !resourceCovers(said, plugUrl)) {
+      return refused("the service's sign-in metadata is for another address than this plug's");
+    }
+    const servers = stringsOf(metadata["authorization_servers"]) ?? [];
+    if (servers.length === 0) return refused("the service names no authorization server");
+    resource = said;
+    issuer = servers[0];
+    supported = stringsOf(metadata["scopes_supported"]);
+    break;
+  }
+  if (resource === undefined || issuer === undefined) {
+    // MCP 2025-03-26: no resource metadata, the authorization server at the service's own origin.
+    resource = plug.toString();
+    issuer = plug.origin;
+  }
+  const issuerProblem = addressRefusal(issuer, ownHosts);
+  if (issuerProblem !== undefined) return refused(`the authorization server: ${issuerProblem}`);
+
+  let server: Record<string, unknown> | undefined;
+  for (const address of metadataAddresses(issuer)) {
+    const answer = await reach(address, ownHosts, fetcher);
+    if (answer.kind === "refused") return answer;
+    const metadata = objectOf(answer.json);
+    if (answer.status === 200 && metadata !== undefined) {
+      server = metadata;
+      break;
+    }
+  }
+  if (server === undefined) return refused("the authorization server publishes no metadata");
+  const said = server["issuer"];
+  if (typeof said === "string" && trimmed(said) !== trimmed(issuer)) {
+    return refused("the authorization server's metadata names another issuer");
+  }
+  // MCP requires PKCE with S256, and a server that doesn't list it may not check it: refused.
+  if (!(stringsOf(server["code_challenge_methods_supported"]) ?? []).includes("S256")) {
+    return refused("the authorization server doesn't offer PKCE with S256, which MiPi requires");
+  }
+  const endpoints: Record<string, string> = {};
+  for (const [field, name] of [
+    ["authorization_endpoint", "authorization"],
+    ["token_endpoint", "token"],
+  ] as const) {
+    const value = server[field];
+    const problem = addressRefusal(value, ownHosts);
+    if (problem !== undefined) return refused(`the ${name} endpoint: ${problem}`);
+    endpoints[name] = value as string;
+  }
+  const registration = server["registration_endpoint"];
+  if (registration !== undefined) {
+    const problem = addressRefusal(registration, ownHosts);
+    if (problem !== undefined) return refused(`the registration endpoint: ${problem}`);
+  }
+  const scope =
+    challengeScope ??
+    (supported === undefined || supported.length === 0 ? undefined : supported.join(" "));
+  const methods = stringsOf(server["token_endpoint_auth_methods_supported"]);
+  return {
+    kind: "found",
+    discovered: {
+      resource,
+      authorizationEndpoint: endpoints["authorization"]!,
+      tokenEndpoint: endpoints["token"]!,
+      ...(typeof registration === "string" ? { registrationEndpoint: registration } : {}),
+      ...(scope === undefined || scope.trim() === "" ? {} : { scope: scope.trim() }),
+      ...(methods === undefined ? {} : { tokenAuthMethods: methods }),
+    },
+  };
+}
+
+/** A client MiPi signs in as: its id, how it proves itself, and its secret when it has one. */
+export type Client = {
+  readonly clientId: string;
+  readonly clientSecret?: string;
+  readonly tokenAuth: OAuthTokenAuth;
+  readonly dcr: boolean;
+};
+
+const CLIENT_ID = /^[\x21-\x7e]{1,512}$/;
+
+/** Registers MiPi with the authorization server (RFC 7591), as a public client when the server allows it. */
+export async function register(
+  endpoint: string,
+  redirectUri: string,
+  ownHosts: readonly string[],
+  fetcher: Fetcher,
+): Promise<{ readonly kind: "registered"; readonly client: Client } | Refused> {
+  const answer = await reach(endpoint, ownHosts, fetcher, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_name: "MiPi",
+      redirect_uris: [redirectUri],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+  if (answer.kind === "refused") return answer;
+  const client = objectOf(answer.json);
+  if ((answer.status !== 200 && answer.status !== 201) || client === undefined) {
+    return refused(`the service refused to register MiPi (${answer.status})`);
+  }
+  const clientId = client["client_id"];
+  if (typeof clientId !== "string" || !CLIENT_ID.test(clientId)) {
+    return refused("the service registered MiPi without a usable client ID");
+  }
+  const secret = client["client_secret"];
+  const method = client["token_endpoint_auth_method"];
+  if (typeof secret === "string" && secret.length > 0) {
+    if (secret.length > 8192 || /[\r\n\0]/.test(secret)) {
+      return refused("the service registered MiPi with a client secret MiPi can't keep");
+    }
+    return {
+      kind: "registered",
+      client: {
+        clientId,
+        clientSecret: secret,
+        tokenAuth: method === "client_secret_post" ? "client_secret_post" : "client_secret_basic",
+        dcr: true,
+      },
+    };
+  }
+  if (method !== undefined && method !== "none") {
+    return refused("the service wants a client secret but registered MiPi without one");
+  }
+  return { kind: "registered", client: { clientId, tokenAuth: "none", dcr: true } };
+}
+
+/** How a client the owner typed in proves itself: with its secret if given, as the server prefers. */
+export function manualClient(
+  clientId: string,
+  clientSecret: string | undefined,
+  methods: readonly string[] | undefined,
+): Client {
+  if (clientSecret === undefined) return { clientId, tokenAuth: "none", dcr: false };
+  // RFC 8414: absent means client_secret_basic.
+  const tokenAuth: OAuthTokenAuth =
+    methods === undefined || methods.includes("client_secret_basic")
+      ? "client_secret_basic"
+      : methods.includes("client_secret_post")
+        ? "client_secret_post"
+        : "client_secret_basic";
+  return { clientId, clientSecret, tokenAuth, dcr: false };
+}
+
+const base64url = (bytes: Uint8Array): string =>
+  btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+
+/** A fresh `state` and PKCE pair (RFC 7636): 32 random bytes each, the challenge their S256. */
+export async function newPkce(): Promise<{
+  readonly state: string;
+  readonly verifier: string;
+  readonly challenge: string;
+}> {
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return {
+    state: base64url(crypto.getRandomValues(new Uint8Array(32))),
+    verifier,
+    challenge: base64url(new Uint8Array(digest)),
+  };
+}
+
+/** Where the owner's browser goes to sign in: the endpoint's own query kept, MiPi's parameters added. */
+export function authorizeUrl(
+  discovered: Pick<Discovered, "authorizationEndpoint" | "resource" | "scope">,
+  client: Pick<Client, "clientId">,
+  redirectUri: string,
+  pkce: { readonly state: string; readonly challenge: string },
+): string {
+  const url = new URL(discovered.authorizationEndpoint);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", client.clientId);
+  url.searchParams.set("redirect_uri", redirectUri);
+  url.searchParams.set("code_challenge", pkce.challenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("state", pkce.state);
+  url.searchParams.set("resource", discovered.resource);
+  if (discovered.scope !== undefined) url.searchParams.set("scope", discovered.scope);
+  return url.toString();
+}
+
+/** What MiPi keeps, encrypted in the Vault, while the owner signs in: everything the return needs, bound to one plug. */
+export type Pending = {
+  readonly plugId: string;
+  readonly plugUrl: string;
+  readonly redirectUri: string;
+  readonly verifier: string;
+  readonly resource: string;
+  readonly authorizationEndpoint: string;
+  readonly tokenEndpoint: string;
+  readonly registrationEndpoint?: string;
+  readonly clientId: string;
+  readonly clientSecret?: string;
+  readonly tokenAuth: OAuthTokenAuth;
+  readonly dcr: boolean;
+};
+
+/** A pending sign-in read back from the Vault, as data: it was written by `start`, but is checked all the same. */
+export function readPending(text: string): Pending | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const value = objectOf(parsed);
+  if (value === undefined) return undefined;
+  const strings = [
+    "plugId",
+    "plugUrl",
+    "redirectUri",
+    "verifier",
+    "resource",
+    "authorizationEndpoint",
+    "tokenEndpoint",
+    "clientId",
+  ] as const;
+  if (strings.some((field) => typeof value[field] !== "string")) return undefined;
+  const { registrationEndpoint, clientSecret, tokenAuth, dcr } = value;
+  if (registrationEndpoint !== undefined && typeof registrationEndpoint !== "string")
+    return undefined;
+  if (clientSecret !== undefined && typeof clientSecret !== "string") return undefined;
+  if (
+    tokenAuth !== "none" &&
+    tokenAuth !== "client_secret_basic" &&
+    tokenAuth !== "client_secret_post"
+  ) {
+    return undefined;
+  }
+  if (typeof dcr !== "boolean") return undefined;
+  return value as Pending;
+}

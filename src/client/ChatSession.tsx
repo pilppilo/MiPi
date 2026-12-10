@@ -38,10 +38,12 @@ import { conversationProvider } from "./session/switcher.ts";
 import { readVaultLock } from "./SettingsModelsSection.tsx";
 import {
   openSettingsEntry,
+  type PlugsLink,
   SettingsPanel,
   type SettingsHandle,
   settingsDepth,
 } from "./SettingsPanel.tsx";
+import { oauthNoticeOf } from "./SettingsPlugsSection.tsx";
 import { settingsHistory } from "./settings-history.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import {
@@ -80,6 +82,29 @@ function useUnread(
 
 const SIDEBAR_KEY = "mipi:sidebar";
 
+/**
+ * Settings → Plugs as an OAuth sign-in's return names it (MIPI-139): `?settings=plugs&plug=<id>&oauth=ok|error`. Read
+ * before anything rewrites the address.
+ */
+export const plugsLinkFromLocation = (search: string): PlugsLink | undefined => {
+  const params = new URLSearchParams(search);
+  if (params.get("settings") !== "plugs") return undefined;
+  const plug = params.get("plug");
+  const notice = oauthNoticeOf(params);
+  return {
+    ...(plug !== null && /^plg_[0-9a-f]{16}$/.test(plug) ? { plug } : {}),
+    ...(notice === undefined ? {} : { notice }),
+  };
+};
+
+/** The address without the sign-in return's parameters, so a reload doesn't show its notice again. */
+export const withoutPlugsLink = (search: string): string => {
+  const params = new URLSearchParams(search);
+  for (const name of ["settings", "plug", "oauth", "reason"]) params.delete(name);
+  const query = params.toString();
+  return query.length === 0 ? "" : `?${query}`;
+};
+
 const conversationIdFromLocation = (): number | undefined => {
   const value = new URLSearchParams(window.location.search).get("conversation");
   if (value === null || !/^\d+$/.test(value)) return undefined;
@@ -93,12 +118,16 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [showSystem, setShowSystem] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
+  // Back from an OAuth sign-in (MIPI-139): Settings opens on the plug, once.
+  const [plugsLink, setPlugsLink] = useState(() => plugsLinkFromLocation(window.location.search));
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The phone's sheet slides away after it closes (MIPI-130): it stays drawn, inert, for its 420 ms.
   const [settingsLeaving, setSettingsLeaving] = useState(false);
   const [settingsWasOpen, setSettingsWasOpen] = useState(settingsOpen);
   if (settingsWasOpen !== settingsOpen) {
     setSettingsWasOpen(settingsOpen);
+    // The sign-in's return is shown once: Settings opened again later opens as usual.
+    if (!settingsOpen) setPlugsLink(undefined);
     setSettingsLeaving(
       !settingsOpen &&
         !window.matchMedia(WIDE_LAYOUT).matches &&
@@ -110,6 +139,18 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     const timer = window.setTimeout(() => setSettingsLeaving(false), 420);
     return () => window.clearTimeout(timer);
   }, [settingsLeaving]);
+  // Back from an OAuth sign-in: its parameters leave the address, and Settings opens on Plugs.
+  const openPlugsLink = useEffectEvent(() => {
+    if (plugsLink === undefined) return;
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${withoutPlugsLink(window.location.search)}`,
+    );
+    settingsHistory.after(openSettingsEntry);
+    setSettingsOpen(true);
+  });
+  useEffect(() => openPlugsLink(), []);
   // The quick switcher (MIPI-131), and what had focus before it opened, to give it back.
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherReturnRef = useRef<HTMLElement | null>(null);
@@ -848,6 +889,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             }
             vault={hasVault}
             plugs={hasPlugs}
+            {...(plugsLink === undefined ? {} : { initialSection: "plugs" as const, plugsLink })}
             usage={
               hasUsage
                 ? {

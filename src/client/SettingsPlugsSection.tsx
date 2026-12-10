@@ -1,19 +1,23 @@
 /**
- * Settings → Plugs (MIPI-139, slice 1): the remote services (MCP servers) MiPi's bots may call. A plug is an HTTPS
- * address, how MiPi signs in (nothing, or a Vault secret sent in its header), and the bots that may use it. Shown only
- * while the agent advertises the `plugs` capability. A secret's value never comes here: a plug names its secret.
+ * Settings → Plugs (MIPI-139): the remote services (MCP servers) MiPi's bots may call. A plug is an HTTPS address,
+ * how MiPi signs in (nothing, a Vault secret sent in its header, or OAuth 2.1 in the owner's own browser), and the bots
+ * that may use it. Shown only while the agent advertises the `plugs` capability. A secret's value never comes here: a
+ * plug names its secret, and an OAuth plug only shows whether it is signed in.
  *
- * Each tool is Allow, Ask first or Block, as with MCP connectors in Claude. Signing in with OAuth (slice 2) and a review
- * of changed tools before they are kept (slice 3) come later.
+ * Each tool is Allow, Ask first or Block, as with MCP connectors in Claude. A review of changed tools before they are
+ * kept (slice 3) comes later.
  */
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { type ConversationSummary, ROOT_CONVERSATION_ID } from "../protocol.ts";
-import type {
-  PlugPermission,
-  PlugsList,
-  PlugToolSummary,
-  PlugView,
-  ToolPermission,
+import {
+  type PlugInput,
+  PLUG_OAUTH_ERRORS,
+  type PlugOAuthError,
+  type PlugPermission,
+  type PlugsList,
+  type PlugToolSummary,
+  type PlugView,
+  type ToolPermission,
 } from "../lib/plugs.ts";
 import { plugsApi } from "./plugs-api.ts";
 import { keyedPage, Page, PageStack, usePages } from "./settings-nav.tsx";
@@ -25,6 +29,7 @@ import {
   FieldRow,
   Footnote,
   Group,
+  InfoRow,
   NavRow,
   Notice,
   Pill,
@@ -70,6 +75,47 @@ export function nextToolPermissions(
   };
 }
 
+/** Where Connect sends the browser: the page itself, so tests can watch it without leaving. */
+export const browser = { go: (url: string): void => window.location.assign(url) };
+
+/** What a sign-in's return says, as Settings → Plugs opens on the plug (`?settings=plugs&plug=…&oauth=…`). */
+export type PlugOAuthNotice =
+  | { readonly kind: "ok" }
+  | { readonly kind: "error"; readonly reason: PlugOAuthError | undefined };
+
+/** The sign-in return's notice, from its query: MiPi's own codes only, anything else read as no reason. */
+export function oauthNoticeOf(params: URLSearchParams): PlugOAuthNotice | undefined {
+  const outcome = params.get("oauth");
+  if (outcome === "ok") return { kind: "ok" };
+  if (outcome !== "error") return undefined;
+  const reason = params.get("reason");
+  return {
+    kind: "error",
+    reason:
+      reason !== null && Object.hasOwn(PLUG_OAUTH_ERRORS, reason)
+        ? (reason as PlugOAuthError)
+        : undefined,
+  };
+}
+
+/** The notice's words: MiPi's own, never the service's. */
+export const oauthNoticeText = (notice: PlugOAuthNotice): string =>
+  notice.kind === "ok"
+    ? "Signed in."
+    : `Signing in failed. ${notice.reason === undefined ? "Try again." : PLUG_OAUTH_ERRORS[notice.reason]}`;
+
+/** An OAuth plug's sign-in, in a word, for its row; nothing for a plug that signs in some other way or is signed in. */
+export function signInState(plug: PlugView): string | undefined {
+  switch (plug.oauth?.status) {
+    case "needs-sign-in":
+      return "Sign in";
+    case "needs-reconnect":
+      return "Reconnect";
+    default:
+      return undefined;
+  }
+}
+
 /** A plug's second line: where it is and how much it offers. */
 export function plugDetail(plug: PlugView): string {
   const tools =
@@ -109,15 +155,30 @@ export function SettingsPlugsSection({
   disabled,
   conversations,
   label,
+  initialPlug,
+  oauthNotice,
 }: {
   readonly disabled: boolean;
   readonly conversations: readonly ConversationSummary[];
   readonly label: (conversation: ConversationSummary) => string;
+  /** The plug to open at once: the one a sign-in just returned to. */
+  readonly initialPlug?: string;
+  /** How that sign-in went. */
+  readonly oauthNotice?: PlugOAuthNotice;
 }) {
   const [list, setList] = useState<PlugsList>();
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const { pages, open, back } = usePages<PlugsPage>();
+  // Opened once, when the list first arrives: going back to the list afterwards stays there.
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (opened || list === undefined) return;
+    setOpened(true);
+    if (initialPlug !== undefined && list.plugs.some(({ id }) => id === initialPlug)) {
+      open({ kind: "plug", id: initialPlug });
+    }
+  }, [list, opened, initialPlug, open]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -149,6 +210,13 @@ export function SettingsPlugsSection({
             {error}
           </Notice>
         )}
+        {oauthNotice === undefined ||
+        (initialPlug !== undefined &&
+          list?.plugs.some(({ id }) => id === initialPlug) === true) ? null : (
+          <Notice {...(oauthNotice.kind === "ok" ? {} : { tone: "danger" as const })} role="status">
+            {oauthNoticeText(oauthNotice)}
+          </Notice>
+        )}
         {list === undefined ? (
           error === undefined ? (
             <Footnote role="status">Loading plugs…</Footnote>
@@ -166,7 +234,7 @@ export function SettingsPlugsSection({
                   key={plug.id}
                   title={plug.name}
                   detail={plugDetail(plug)}
-                  value={plug.permission === "allow" ? "Allowed" : undefined}
+                  value={signInState(plug) ?? (plug.permission === "allow" ? "Allowed" : undefined)}
                   onClick={() => open({ kind: "plug", id: plug.id })}
                 />
               ))}
@@ -198,7 +266,15 @@ export function SettingsPlugsSection({
       case "plug": {
         const plug = list.plugs.find(({ id }) => id === page.id);
         return plug === undefined ? null : (
-          <PlugForm key={plug.id} plug={plug} {...common} changed={reload} />
+          <PlugForm
+            key={plug.id}
+            plug={plug}
+            {...common}
+            changed={reload}
+            {...(plug.id === initialPlug && oauthNotice !== undefined
+              ? { notice: oauthNotice }
+              : {})}
+          />
         );
       }
       default: {
@@ -223,8 +299,11 @@ function PlugForm({
   disabled,
   saved,
   changed,
+  notice,
 }: {
   readonly plug?: PlugView;
+  /** How a sign-in that just returned here went. */
+  readonly notice?: PlugOAuthNotice;
   readonly list: PlugsList;
   readonly conversations: readonly ConversationSummary[];
   readonly label: (conversation: ConversationSummary) => string;
@@ -232,10 +311,22 @@ function PlugForm({
   readonly saved: () => void;
   readonly changed?: () => void;
 }) {
-  const ids = { name: useId(), url: useId(), headers: useId() };
+  const ids = {
+    name: useId(),
+    url: useId(),
+    headers: useId(),
+    clientId: useId(),
+    clientSecret: useId(),
+  };
   const [name, setName] = useState(plug?.name ?? "");
   const [url, setUrl] = useState(plug?.url ?? "https://");
-  const [auth, setAuth] = useState<"none" | "secret">(plug?.auth.kind ?? "none");
+  const [auth, setAuth] = useState<PlugView["auth"]["kind"]>(plug?.auth.kind ?? "none");
+  // OAuth's Advanced: a client the owner registered by hand. Its secret is never saved with the plug: it goes with
+  // Connect, straight to the Vault, and the field starts empty every time.
+  const savedClientId = plug?.auth.kind === "oauth" ? (plug.auth.manualClientId ?? "") : "";
+  const [clientId, setClientId] = useState(savedClientId);
+  const [clientSecret, setClientSecret] = useState("");
+  const [advanced, setAdvanced] = useState(savedClientId !== "");
   const [secretId, setSecretId] = useState(plug?.auth.kind === "secret" ? plug.auth.secretId : "");
   const [headers, setHeaders] = useState(
     headersText(plug?.auth.kind === "secret" ? plug.auth.staticHeaders : undefined),
@@ -266,6 +357,33 @@ function PlugForm({
       (kind === "main" || kind === "bot") && (archivedAt === undefined || bots.includes(id)),
   );
 
+  /** The sign-in as the form sends it. An OAuth plug's Vault link is never sent: only signing in sets it. */
+  const authInput = (): PlugInput["auth"] => {
+    switch (auth) {
+      case "none":
+        return { kind: "none" };
+      case "secret": {
+        const parsed = parseHeaders(headers);
+        return {
+          kind: "secret",
+          secretId,
+          ...(parsed.ok && Object.keys(parsed.headers).length > 0
+            ? { staticHeaders: parsed.headers }
+            : {}),
+        };
+      }
+      case "oauth":
+        return {
+          kind: "oauth",
+          ...(advanced && clientId.trim() !== "" ? { manualClientId: clientId.trim() } : {}),
+        };
+      default: {
+        const _: never = auth;
+        return _;
+      }
+    }
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(undefined);
@@ -281,16 +399,7 @@ function PlugForm({
     const input = {
       name,
       url,
-      auth:
-        auth === "none"
-          ? { kind: "none" as const }
-          : {
-              kind: "secret" as const,
-              secretId,
-              ...(Object.keys(parsed.headers).length === 0
-                ? {}
-                : { staticHeaders: parsed.headers }),
-            },
+      auth: authInput(),
       bots,
       permission,
     };
@@ -365,6 +474,42 @@ function PlugForm({
     }
   };
 
+  /** Sends the owner's browser to the service to sign in; it comes back to this plug. */
+  const connect = async () => {
+    if (plug === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { authorizeUrl } = await plugsApi.oauthStart(
+        plug.id,
+        advanced && clientSecret !== "" ? clientSecret : undefined,
+      );
+      setClientSecret("");
+      browser.go(authorizeUrl);
+    } catch (failure) {
+      setError(errorText(failure));
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async () => {
+    if (plug === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await plugsApi.oauthDisconnect(plug.id);
+      changed?.();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Connect signs in as the plug is saved: a form changed since then is saved first.
+  const savedOAuth =
+    plug?.auth.kind === "oauth" && auth === "oauth" && clientId.trim() === savedClientId.trim();
+
   const locked = disabled || busy;
   return (
     <Page
@@ -377,6 +522,11 @@ function PlugForm({
       }
     >
       <form id={ids.name + "-form"} onSubmit={(event) => void submit(event)}>
+        {notice === undefined ? null : (
+          <Notice {...(notice.kind === "ok" ? {} : { tone: "danger" as const })} role="status">
+            {oauthNoticeText(notice)}
+          </Notice>
+        )}
         {error === undefined ? null : (
           <Notice tone="danger" role="alert">
             {error}
@@ -415,8 +565,9 @@ function PlugForm({
             options={[
               { value: "none", label: "Nothing", detail: "A public service" },
               { value: "secret", label: "A Vault secret", detail: "An API key sent in its header" },
+              { value: "oauth", label: "OAuth 2.1", detail: "You sign in to the service" },
             ]}
-            onChange={(value) => setAuth(value === "secret" ? "secret" : "none")}
+            onChange={(value) => setAuth(value === "secret" || value === "oauth" ? value : "none")}
           />
           {auth === "secret" ? (
             <ChoiceRow
@@ -435,6 +586,56 @@ function PlugForm({
             />
           ) : null}
         </Group>
+        {auth === "oauth" ? (
+          <>
+            <Group caption="Advanced">
+              <CheckRow
+                title="Use my own client"
+                checked={advanced}
+                disabled={locked}
+                onChange={(event) => setAdvanced(event.currentTarget.checked)}
+              />
+              {advanced ? (
+                <>
+                  <FieldRow label="Client ID" htmlFor={ids.clientId}>
+                    <input
+                      id={ids.clientId}
+                      value={clientId}
+                      maxLength={512}
+                      autoComplete="off"
+                      disabled={locked}
+                      onChange={(event) => setClientId(event.currentTarget.value)}
+                    />
+                  </FieldRow>
+                  {plug === undefined ? null : (
+                    <FieldRow label="Client secret" htmlFor={ids.clientSecret}>
+                      <input
+                        id={ids.clientSecret}
+                        type="password"
+                        value={clientSecret}
+                        autoComplete="off"
+                        placeholder="Only if the client has one"
+                        disabled={locked}
+                        onChange={(event) => setClientSecret(event.currentTarget.value)}
+                      />
+                    </FieldRow>
+                  )}
+                </>
+              ) : null}
+            </Group>
+            <Footnote>
+              {advanced
+                ? "For a service that doesn't let MiPi register itself. Register a client there with the address below as its redirect URI. A client secret goes to the Vault when you connect, and is never shown again."
+                : "MiPi registers itself with the service when you connect. Save the plug, then connect it."}
+              {advanced ? (
+                <>
+                  {" "}
+                  <code>{`${window.location.origin}/api/plugs/oauth/callback`}</code>
+                </>
+              ) : null}
+            </Footnote>
+          </>
+        ) : null}
         {auth === "secret" ? (
           <>
             <Group caption="Other headers">
@@ -493,6 +694,38 @@ function PlugForm({
         </Footnote>
       </form>
 
+      {plug?.oauth === undefined ? null : (
+        <Group
+          caption="Connection"
+          footnote={
+            savedOAuth
+              ? "You sign in on the service's own page; MiPi keeps the sign-in in the Vault and no bot ever sees it."
+              : "Save your changes first, then connect."
+          }
+        >
+          <InfoRow
+            title="Status"
+            value={
+              plug.oauth.status === "connected"
+                ? "Connected"
+                : plug.oauth.status === "needs-reconnect"
+                  ? "Needs reconnect"
+                  : "Not signed in"
+            }
+            {...(plug.oauth.scopes === undefined || plug.oauth.scopes.length === 0
+              ? {}
+              : { detail: `Scopes: ${plug.oauth.scopes.join(" ")}` })}
+          />
+          <ActionRow disabled={locked || !savedOAuth} onClick={() => void connect()}>
+            {plug.oauth.status === "needs-sign-in" ? "Connect" : "Reconnect"}
+          </ActionRow>
+          {plug.oauth.status === "needs-sign-in" ? null : (
+            <ActionRow disabled={locked} onClick={() => void disconnect()}>
+              Disconnect
+            </ActionRow>
+          )}
+        </Group>
+      )}
       {plug === undefined ? null : (
         <>
           <Group caption="Tools" footnote={refreshNote}>
@@ -519,7 +752,11 @@ function PlugForm({
             label="Remove plug"
             verb="Remove"
             name={plug.name}
-            note="Its tools go with it. The Vault secret it used stays."
+            note={
+              plug.auth.kind === "oauth"
+                ? "Its tools and its sign-in go with it."
+                : "Its tools go with it. The Vault secret it used stays."
+            }
             disabled={locked}
             onDelete={async () => {
               await plugsApi.remove(plug.id);

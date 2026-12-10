@@ -10,7 +10,25 @@ export type PlugAuth =
       readonly secretId: string;
       /** Headers that aren't secret, sent with every request (a workspace slug). */
       readonly staticHeaders?: Record<string, string>;
+    }
+  | {
+      /**
+       * OAuth 2.1 (slice 2): the owner signs in from Settings in their own browser. `secretId` names the Vault item
+       * holding the tokens, set only by the sign-in's return (never sent by a client); absent until the first sign-in.
+       */
+      readonly kind: "oauth";
+      readonly secretId?: string;
+      /** A client the owner registered with the service by hand, for a server without dynamic registration. */
+      readonly manualClientId?: string;
     };
+
+/** An OAuth plug's sign-in, as Settings shows it: never a token or a client secret. */
+export type PlugOAuthStatus = {
+  readonly status: "connected" | "needs-sign-in" | "needs-reconnect";
+  readonly scopes?: readonly string[];
+  /** Whether the client was registered dynamically, or typed in by the owner. */
+  readonly dcr?: boolean;
+};
 
 /**
  * What a call to one tool does, as in Claude's MCP settings: run without asking, ask the owner each time, or never
@@ -41,7 +59,25 @@ export type PlugView = PlugConfig & {
   readonly toolCount: number;
   readonly fetchedAt?: number;
   readonly protocolVersion?: string;
+  /** For a plug that signs in with OAuth: whether it is signed in. */
+  readonly oauth?: PlugOAuthStatus;
 };
+
+/** `POST /api/plugs/:id/oauth/start`: where the browser goes to sign in. */
+export type PlugOAuthStart = { readonly authorizeUrl: string };
+
+/**
+ * Why an OAuth sign-in's return failed, as `?oauth=error&reason=` carries it back to Settings: MiPi's own codes, never
+ * the service's text.
+ */
+export const PLUG_OAUTH_ERRORS = {
+  denied: "The service said no, or the sign-in was cancelled.",
+  expired: "The sign-in took too long or was already used. Try again.",
+  moved: "The plug changed or was removed while you signed in.",
+  exchange: "The service didn't hand over a sign-in MiPi can use.",
+  vault: "The Vault couldn't keep the sign-in (is it locked?).",
+} as const;
+export type PlugOAuthError = keyof typeof PLUG_OAUTH_ERRORS;
 
 /** A header secret a plug can sign in with, as the picker shows it. */
 export type PlugSecretChoice = {

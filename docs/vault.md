@@ -246,6 +246,14 @@ to MiPi on the web; never send a password in Telegram.
 If the site needs a real browser to sign in (a CAPTCHA or a script-only form) and no browser is turned on, the bot says
 so plainly instead of trying.
 
+## Connected sign-ins
+
+A plug that signs in with OAuth (see [Plugs](plugs.md#sign-in-with-oauth)) keeps its tokens in the Vault, encrypted under the lane key like every secret, and in every backup. The Vault lists them under **Connected sign-ins**, read-only: you connect, reconnect and disconnect them in **Settings → Plugs**, and the Vault's own add, edit and delete refuse them.
+
+Only the plug that connected one uses it. It never shows in a bot's `vault_list`, `secret_get` and `secret_request` refuse it, and it isn't offered as a header secret. MiPi sends its access token as `Authorization: Bearer`, renews it with the refresh token (one renewal at a time), and hides every token it holds, old and new, from anything the service sends back. A plug tool set to **Allow** runs without a card; **Ask first** asks, as for any plug.
+
+While you sign in, MiPi keeps the half-finished sign-in (its PKCE verifier and client details) for ten minutes, encrypted and bound to that sign-in's `state`. It is never backed up, it can be used once, and chats and reminders running meanwhile leave it alone.
+
 ## Check how an item was used
 
 Each card shows its latest use, or **Never used**. Choose **View audit** to see the calling bot, tool, HTTP method,
