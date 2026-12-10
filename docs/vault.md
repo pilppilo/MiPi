@@ -68,8 +68,14 @@ By default MiPi loads `https://<site>/login`, posts the form back to the same ad
 - **Session cookie**: the cookie the site sets once you're signed in. Naming it makes the check exact.
 
 Some sites can't be signed in to this way. When the login asks for a CAPTCHA, a second factor (2FA) or a bot check,
-or needs JavaScript, MiPi refuses with that reason instead of trying to get past it. Those sites need a real browser,
-which will come as an optional extension (MIPI-118).
+or needs JavaScript, MiPi refuses with that reason instead of trying to get past it. Before it sends your password,
+MiPi loads the login page and checks that it holds a sign-in form with a password field. If the page isn't there, or
+is built with JavaScript, MiPi stops without sending the form, so a site never counts a failed sign-in against you.
+Those sites need a real browser, which will come as an optional extension (MIPI-118). MiPi remembers which sites
+needed one, for when a browser is turned on.
+
+A login can also be marked as a browser login: it has no password, and you sign in yourself in the browser (single
+sign-on, a passkey). Until a browser is turned on, a bot that tries one is told plainly that no browser is available.
 
 ## Add a secret
 

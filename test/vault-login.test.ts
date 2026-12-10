@@ -131,7 +131,7 @@ function forum(
         if (options.anonymousSid === true) headers.append("Set-Cookie", "sid=anonymous-visitor-1");
         return new Response(
           options.page ??
-            `<form><input type="hidden" name="csrf_token" value="${CSRF}"><input name="user"></form>`,
+            `<form><input type="hidden" name="csrf_token" value="${CSRF}"><input name="user"><input type="password" name="pass"></form>`,
           { headers },
         );
       }
@@ -697,7 +697,10 @@ describe("fetchWithSecret with a site login", () => {
         /^couldn't sign in to Forum 2: the site asks for a CAPTCHA; this site needs a real browser to sign in, and MiPi has no browser turned on$/,
       );
 
-      const noToken = await seeded(sql, forum({ page: "<form></form>" }));
+      const noToken = await seeded(
+        sql,
+        forum({ page: '<form><input type="password" name="pass"></form>' }),
+      );
       expect(await noToken.vault.fetchWithSecret(get(noToken.id), caller())).toEqual({
         kind: "refused",
         reason:
