@@ -12,7 +12,7 @@ MIPI-139 (slice 2): Plugs sign in with OAuth 2.1, and the tokens live in the one
 - Vault OAuth sign-ins (`category: "oauth"`, `policy.oauth`): one host, `botAccess: "auto"`, `POST`, and `OAUTH_INJECT` (no `{}`, so an older build refuses the row). The access token goes as `Authorization: Bearer`; one due within a minute is renewed first, and a `401` renews once and sends again. Renewals run one at a time per sign-in, so calls that start together never race a rotating refresh token. Every token the call saw, old and new, and the client secret, are scrubbed from answers and errors. A refusal the server gives for good (`invalid_grant`, `invalid_client`, `unauthorized_client`) marks the sign-in **Needs reconnect**, and every call refuses until the owner reconnects.
 - An in-flight sign-in (its PKCE verifier and client details) is kept for ten minutes in `app_vault_ephemeral`, encrypted under the data key and bound to its `state`; the row is named by a hash of the state, used once, never exported, and wakes the alarm for its expiry.
 - Settings → Vault lists OAuth sign-ins under **Connected sign-ins**, read-only.
-- `docs/plugs.md` (signing in, renewing, your own client, which lanes can sign in, Cloudflare, Plane) and `docs/vault.md` (connected sign-ins).
+- `docs/plugs.md` (signing in, renewing, your own client, which lanes can sign in) and `docs/vault.md` (connected sign-ins).
 
 **Changed**
 
