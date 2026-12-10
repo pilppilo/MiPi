@@ -13,7 +13,7 @@ Plugs connect MiPi's bots to remote services that speak MCP (the Model Context P
    - **A Vault secret**, for a service that takes an API key in a header. Add the key in **Settings → Vault** first, as a secret sent the way the service expects (most take `Authorization: Bearer <key>`). The secret must allow `POST` to the plug's address, and its bots must include the bots that will use the plug. Headers that aren't secret, such as a workspace slug, go in **Other headers**; the header the secret itself goes in can't be one of them.
    - **OAuth 2.1**, for a service you sign in to, such as Cloudflare. See [Sign in with OAuth](#sign-in-with-oauth).
 4. Tick the bots that may use it. MiPi is ticked by default. A cobot uses its bot's plugs; a side chat uses none.
-5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes. MiPi reads up to 10 pages of a service's tool list and says so when it had more. A tool the service drops loses its setting, and a new address starts every tool on the default again.
+5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes: see [Review changed tools](#review-changed-tools). MiPi reads up to 10 pages of a service's tool list and says so when it had more. A new address clears the plug's tools and starts every tool on the default again.
 
 ## Sign in with OAuth
 
@@ -48,6 +48,17 @@ Plane's developer docs say its OAuth address (`https://mcp.plane.so/http/mcp`) o
 - Other headers: `X-Workspace-slug: <your workspace slug>`.
 
 Plane's tools each cover one kind of item and take an `action` argument (such as `list` or `create`).
+
+## Review changed tools
+
+A service can change its tools whenever it likes: a new description, new arguments, a tool added or taken away. A tool you set to **Allow** would then run, changed, without asking you. So **Refresh tools** keeps nothing new until you've looked:
+
+- **Nothing changed:** MiPi says **No tool changes** and notes when it looked.
+- **Something changed:** MiPi shows what. Changed tools come first, then new tools, then tools that are gone. For a changed tool it says whether its description, its arguments or both changed, and shows the old and new description. An allowed tool that changed is called out at the top, since it would run without a card.
+  - **Accept changes** keeps the new list. A tool that's gone loses its setting. **Ask first for the allowed tools that changed** is ticked by default, and sets those tools back to Ask first; untick it to keep them on Allow.
+  - **Discard** keeps the tools as they were.
+- A review lasts ten minutes and can be answered once. It's refused if the plug moved, signed in again or out, or had its tools changed some other way in the meantime: refresh again.
+- The first **Get tools** keeps what it finds, with every tool on the plug's default.
 
 ## Permissions
 

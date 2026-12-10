@@ -4,8 +4,8 @@
  * that may use it. Shown only while the agent advertises the `plugs` capability. A secret's value never comes here: a
  * plug names its secret, and an OAuth plug only shows whether it is signed in.
  *
- * Each tool is Allow, Ask first or Block, as with MCP connectors in Claude. A review of changed tools before they are
- * kept (slice 3) comes later.
+ * Each tool is Allow, Ask first or Block, as with MCP connectors in Claude. A refresh that finds tools added, removed or
+ * changed keeps nothing until the owner reviews and accepts it (slice 3).
  */
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { type ConversationSummary, ROOT_CONVERSATION_ID } from "../protocol.ts";
@@ -14,7 +14,9 @@ import {
   PLUG_OAUTH_ERRORS,
   type PlugOAuthError,
   type PlugPermission,
+  type PlugRefresh,
   type PlugsList,
+  type PlugToolChange,
   type PlugToolSummary,
   type PlugView,
   type ToolPermission,
@@ -114,6 +116,115 @@ export function signInState(plug: PlugView): string | undefined {
     default:
       return undefined;
   }
+}
+
+/** What a kept refresh says under the tools: how many, and what changed. */
+export function refreshSummary(result: Exclude<PlugRefresh, { kind: "review" }>): string {
+  const count = `${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`;
+  const extra = [
+    ...(result.dropped > 0 ? [`${result.dropped} left out`] : []),
+    ...(result.more ? ["the service listed more than MiPi reads"] : []),
+  ];
+  if (result.kind === "unchanged") {
+    return `No tool changes: ${[count, ...extra].join(", ")}.`;
+  }
+  const parts = [
+    count,
+    ...(result.added.length > 0 ? [`${result.added.length} new`] : []),
+    ...(result.removed.length > 0 ? [`${result.removed.length} gone`] : []),
+    ...(result.changed.length > 0 ? [`${result.changed.length} changed`] : []),
+    ...extra,
+  ];
+  return `Refreshed: ${parts.join(", ")}.`;
+}
+
+/** A changed tool's second line: what changed, its new description when that did. */
+export function changeDetail(change: PlugToolChange): string {
+  const what = [
+    ...(change.description === undefined ? [] : ["description"]),
+    ...(change.schemaChanged ? ["arguments"] : []),
+  ].join(" and ");
+  return change.description === undefined
+    ? `Changed: ${what}.`
+    : `Changed: ${what}. Was: ${change.description.before || "(none)"} Now: ${change.description.after || "(none)"}`;
+}
+
+/**
+ * A refresh that found changes (slice 3): what the service added, removed and changed, the allowed tools that changed
+ * called out first, and Accept or Discard. Nothing is kept until the owner accepts.
+ */
+function RefreshReview({
+  review,
+  askChanged,
+  onAskChanged,
+  disabled,
+  onAnswer,
+}: {
+  readonly review: Extract<PlugRefresh, { kind: "review" }>;
+  readonly askChanged: boolean;
+  readonly onAskChanged: (value: boolean) => void;
+  readonly disabled: boolean;
+  readonly onAnswer: (accept: boolean) => void;
+}) {
+  const allowedChanged = review.changed.filter(({ allowed }) => allowed);
+  const allowedAdded = review.added.filter(({ allowed }) => allowed);
+  // Allowed ones first: they would run changed without a card.
+  const changes = [...review.changed].sort((a, b) => Number(b.allowed) - Number(a.allowed));
+  return (
+    <section aria-label="Review tool changes">
+      {allowedChanged.length === 0 ? null : (
+        <Notice tone="danger" role="alert">
+          {allowedChanged.length === 1
+            ? `${allowedChanged[0]!.name} is allowed and changed: it runs without asking. Check it before you accept.`
+            : `${allowedChanged.length} allowed tools changed: they run without asking. Check them before you accept.`}
+        </Notice>
+      )}
+      <Group
+        caption="Review tool changes"
+        footnote={`Nothing changes until you accept. This review lasts until ${new Date(review.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`}
+      >
+        {changes.map((change) => (
+          <InfoRow
+            key={`changed:${change.name}`}
+            title={change.name}
+            detail={changeDetail(change)}
+            value={change.allowed ? "Allowed · changed" : "Changed"}
+            {...(change.allowed ? { valueTone: "danger" as const } : {})}
+          />
+        ))}
+        {review.added.map((tool) => (
+          <InfoRow
+            key={`added:${tool.name}`}
+            title={tool.name}
+            detail={tool.description.slice(0, 160)}
+            value={tool.allowed ? "New · Allowed" : "New"}
+          />
+        ))}
+        {review.removed.map((name) => (
+          <InfoRow key={`removed:${name}`} title={name} value="Gone" />
+        ))}
+        {allowedChanged.length === 0 ? null : (
+          <CheckRow
+            title="Ask first for the allowed tools that changed"
+            checked={askChanged}
+            disabled={disabled}
+            onChange={(event) => onAskChanged(event.currentTarget.checked)}
+          />
+        )}
+        <ActionRow disabled={disabled} onClick={() => onAnswer(true)}>
+          Accept changes
+        </ActionRow>
+        <ActionRow disabled={disabled} onClick={() => onAnswer(false)}>
+          Discard
+        </ActionRow>
+      </Group>
+      {allowedAdded.length === 0 ? null : (
+        <Footnote>
+          {`New tools follow the plug's default, Allow: ${allowedAdded.map(({ name }) => name).join(", ")} would run without asking. Set them after you accept.`}
+        </Footnote>
+      )}
+    </section>
+  );
 }
 
 /** A plug's second line: where it is and how much it offers. */
@@ -337,6 +448,9 @@ function PlugForm({
   const [busy, setBusy] = useState(false);
   const [tools, setTools] = useState<readonly PlugToolSummary[]>();
   const [refreshNote, setRefreshNote] = useState<string>();
+  // A refresh that found changes (slice 3): shown for review, kept only once the owner accepts it.
+  const [review, setReview] = useState<Extract<PlugRefresh, { kind: "review" }>>();
+  const [askChanged, setAskChanged] = useState(true);
 
   useEffect(() => {
     if (plug === undefined || plug.fetchedAt === undefined) return;
@@ -454,20 +568,54 @@ function PlugForm({
     setBusy(true);
     setError(undefined);
     setRefreshNote(undefined);
+    setReview(undefined);
     try {
       const result = await plugsApi.refresh(plug.id);
-      setTools(result.tools);
-      const parts = [
-        `${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`,
-        ...(result.added.length > 0 ? [`${result.added.length} new`] : []),
-        ...(result.removed.length > 0 ? [`${result.removed.length} gone`] : []),
-        ...(result.changed.length > 0 ? [`${result.changed.length} changed`] : []),
-        ...(result.dropped > 0 ? [`${result.dropped} left out`] : []),
-        ...(result.more ? ["the service listed more than MiPi reads"] : []),
-      ];
-      setRefreshNote(`Refreshed: ${parts.join(", ")}.`);
-      changed?.();
+      switch (result.kind) {
+        case "saved":
+        case "unchanged":
+          setTools(result.tools);
+          setRefreshNote(refreshSummary(result));
+          changed?.();
+          break;
+        case "review":
+          // Nothing is kept yet: the owner reads what changed, then accepts or discards it.
+          setReview(result);
+          setAskChanged(true);
+          break;
+        default: {
+          const _: never = result;
+          return _;
+        }
+      }
     } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const answerReview = async (accept: boolean) => {
+    if (plug === undefined || review === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (accept) {
+        const result = await plugsApi.acceptRefresh(plug.id, {
+          previewToken: review.previewToken,
+          askChanged,
+        });
+        setTools(result.tools);
+        setRefreshNote(refreshSummary(result));
+        changed?.();
+      } else {
+        await plugsApi.discardRefresh(plug.id, review.previewToken);
+        setRefreshNote("Changes discarded: the tools stay as they were.");
+      }
+      setReview(undefined);
+    } catch (failure) {
+      // An expired or stale review can't be answered: it goes, and the owner refreshes again.
+      setReview(undefined);
       setError(errorText(failure));
     } finally {
       setBusy(false);
@@ -729,6 +877,15 @@ function PlugForm({
           )}
         </Group>
       )}
+      {plug === undefined || review === undefined ? null : (
+        <RefreshReview
+          review={review}
+          askChanged={askChanged}
+          onAskChanged={setAskChanged}
+          disabled={locked}
+          onAnswer={(accept) => void answerReview(accept)}
+        />
+      )}
       {plug === undefined ? null : (
         <>
           <Group caption="Tools" footnote={refreshNote}>
@@ -747,7 +904,7 @@ function PlugForm({
                 onChange={(value) => void setTool(tool.name, value)}
               />
             ))}
-            <ActionRow disabled={locked} onClick={() => void refresh()}>
+            <ActionRow disabled={locked || review !== undefined} onClick={() => void refresh()}>
               {plug.fetchedAt === undefined ? "Get tools" : "Refresh tools"}
             </ActionRow>
           </Group>

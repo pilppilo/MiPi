@@ -848,7 +848,8 @@ describe("Settings → Plugs routes", () => {
       expect(refreshed).toMatchObject({
         status: 200,
         json: {
-          added: ["workitem", "ping"],
+          kind: "saved",
+          added: [{ name: "workitem" }, { name: "ping" }],
           removed: [],
           changed: [],
           protocolVersion: "2025-06-18",

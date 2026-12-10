@@ -107,16 +107,54 @@ export type PlugInput = {
 /** A tool as Settings lists it. */
 export type PlugToolSummary = { readonly name: string; readonly description: string };
 
-/** `POST /api/plugs/:id/refresh`: what changed, and the tools kept. */
-export type PlugRefresh = {
-  readonly added: readonly string[];
+/** A tool a refresh found changed (slice 3): what changed, and whether it runs without asking now. */
+export type PlugToolChange = {
+  readonly name: string;
+  /** Its description before and after, when that changed (each cut to `MAX_SHOWN_DESCRIPTION`). */
+  readonly description?: { readonly before: string; readonly after: string };
+  /** Whether its input schema (the arguments it takes) changed. */
+  readonly schemaChanged: boolean;
+  /** It is set to Allow, by its own setting or the plug's default: it would run changed without a card. */
+  readonly allowed: boolean;
+};
+
+/** The most of a description a refresh's review shows. */
+export const MAX_SHOWN_DESCRIPTION = 500;
+
+/** What a refresh found, against the tools kept before. */
+type RefreshDiff = {
+  /** New tools, with their descriptions, and whether the plug's default would allow them. */
+  readonly added: readonly (PlugToolSummary & { readonly allowed: boolean })[];
   readonly removed: readonly string[];
-  readonly changed: readonly string[];
+  readonly changed: readonly PlugToolChange[];
   readonly unchanged: number;
   /** Tools the server listed that MiPi couldn't keep (no usable name, too large a schema, or past the cap). */
   readonly dropped: number;
   /** The server had more pages of tools than MiPi reads in one refresh: the tools past them are left out. */
   readonly more: boolean;
-  readonly tools: readonly PlugToolSummary[];
   readonly protocolVersion: string;
+  /** The tools as they are kept after this answer: the new list, or for a review, the list it would keep. */
+  readonly tools: readonly PlugToolSummary[];
+};
+
+/**
+ * `POST /api/plugs/:id/refresh` and `…/refresh/accept`. A first refresh keeps what it finds (`saved`), as does an
+ * accepted review. A later refresh that finds nothing new only notes when it looked (`unchanged`). One that finds tools
+ * added, removed or changed keeps nothing yet (`review`): the owner accepts or discards it with its token.
+ */
+export type PlugRefresh =
+  | ({ readonly kind: "saved" } & RefreshDiff)
+  | ({ readonly kind: "unchanged" } & RefreshDiff)
+  | ({
+      readonly kind: "review";
+      /** Single use, for this plug at this address and with these tools only. */
+      readonly previewToken: string;
+      readonly expiresAt: number;
+    } & RefreshDiff);
+
+/** `POST /api/plugs/:id/refresh/accept`. */
+export type PlugRefreshAccept = {
+  readonly previewToken: string;
+  /** Set each changed tool that was allowed back to Ask first. */
+  readonly askChanged?: boolean;
 };
