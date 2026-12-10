@@ -1,6 +1,14 @@
 import { useState } from "react";
 import { ChoiceMenu } from "./ChoiceMenu.tsx";
-import type { CompactionPolicy, Options } from "../protocol.ts";
+import {
+  type BotPersonality,
+  type CompactionPolicy,
+  MAX_PERSONALITY_NOTE_CHARACTERS,
+  normalizePersonalityNote,
+  type Options,
+  PERSONALITY_PRESET_INFO,
+  type PersonalityPreset,
+} from "../protocol.ts";
 import {
   clampEffort,
   compactionForm,
@@ -134,8 +142,14 @@ export function ConversationDetails({
   disabled,
   onConfigure,
   fixedProfile,
+  personality,
 }: {
   readonly conversation: ConversationSnapshot;
+  /**
+   * MiPi's or a purpose bot's personality (MIPI-147), on an agent with `bot.personality`; absent elsewhere, and the
+   * rows don't show. `value` unset is the default.
+   */
+  readonly personality?: { readonly value: BotPersonality | undefined };
   readonly profile: string | undefined;
   /** MiPi always runs on `main`, which no picker offers: shown as text, not a select that falls back to another. */
   readonly fixedProfile: boolean;
@@ -240,6 +254,16 @@ export function ConversationDetails({
         {summary === undefined ? null : <p className="detail-note">{summary}</p>}
       </div>
 
+      {personality === undefined ? null : (
+        <BotPersonalitySettings
+          // Another bot starts over; this bot's own changes refill the note in place (`useResetOn`).
+          key={conversation.id}
+          value={personality.value}
+          disabled={disabled}
+          onConfigure={onConfigure}
+        />
+      )}
+
       {configurable && providerAware !== undefined ? (
         <BotContextOptions
           // Another bot starts over; this bot's own changes refill the form in place (`useResetOn`).
@@ -279,6 +303,148 @@ export function ConversationDetails({
         <p className="detail-stats">Thinking: {thinkingName(agent?.thinkingLevel ?? "off")}</p>
       )}
     </section>
+  );
+}
+
+/**
+ * How a bot sounds (MIPI-147): a preset, saved as soon as it's picked, and an optional style note with its own Save
+ * and Clear. Picking a preset keeps the saved note; clearing the note keeps the preset.
+ */
+function BotPersonalitySettings({
+  value,
+  disabled,
+  onConfigure,
+}: {
+  readonly value: BotPersonality | undefined;
+  readonly disabled: boolean;
+  readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
+}) {
+  const preset: PersonalityPreset = value?.preset ?? "default";
+  const savedNote = value?.note ?? "";
+  const [note, setNote] = useState(savedNote);
+  const [error, setError] = useState<string | undefined>();
+  const [notice, setNotice] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  // The saved note changed, here or in another tab: the box follows. Keyed on the note alone, so picking a preset
+  // keeps a draft the owner hasn't saved yet (another bot remounts this through its key).
+  useResetOn(savedNote, () => {
+    setNote(savedNote);
+  });
+  /** Sends a change; true once the agent took it. */
+  const send = async (next: BotPersonality, done: string): Promise<boolean> => {
+    setBusy(true);
+    setError(undefined);
+    setNotice(undefined);
+    const result = await onConfigure({ personality: next });
+    setBusy(false);
+    if (result !== undefined && !result.ok) {
+      setError(result.message);
+      return false;
+    }
+    setNotice(done);
+    return true;
+  };
+  const withNote = (p: PersonalityPreset, text: string | undefined): BotPersonality =>
+    text === undefined ? { preset: p } : { preset: p, note: text };
+  // Counted as the agent counts it (`parseBotPersonality`): after normalizing.
+  const normalized = normalizePersonalityNote(note);
+  const length = normalized === undefined ? 0 : [...normalized].length;
+  const tooLong = length > MAX_PERSONALITY_NOTE_CHARACTERS;
+  return (
+    <div className="bot-personality">
+      <div className="detail-rows">
+        <div className="detail-row">
+          <label className="detail-label" htmlFor="personality-picker">
+            Personality
+          </label>
+          <ChoiceMenu
+            id="personality-picker"
+            value={preset}
+            disabled={disabled || busy}
+            onChange={(choice) => {
+              const next = PERSONALITY_PRESET_INFO.find(({ id }) => id === choice);
+              if (next === undefined || next.id === preset) return;
+              void send(withNote(next.id, value?.note), "Saved.");
+            }}
+            options={PERSONALITY_PRESET_INFO.map((info) => ({
+              value: info.id,
+              label: info.label,
+              detail: info.description,
+            }))}
+          />
+        </div>
+      </div>
+      <form
+        className="vault-fields"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (tooLong) {
+            setError(`Keep style notes to ${MAX_PERSONALITY_NOTE_CHARACTERS} characters.`);
+            return;
+          }
+          void send(withNote(preset, normalized), "Saved.").then((ok) => {
+            // Show the note as it was kept, even when it normalizes to the saved one and no update comes back.
+            if (ok) setNote(normalized ?? "");
+          });
+        }}
+      >
+        <label className="section-label" htmlFor="personality-note">
+          Style notes
+        </label>
+        <textarea
+          id="personality-note"
+          rows={3}
+          value={note}
+          disabled={disabled || busy}
+          placeholder="Dry humor, push back on weak assumptions, keep replies under 3 sentences"
+          aria-invalid={tooLong}
+          onChange={(event) => {
+            setNote(event.target.value);
+            setNotice(undefined);
+            setError(undefined);
+          }}
+        />
+        <p className="detail-note">
+          How it sounds, never what it may do. {length}/{MAX_PERSONALITY_NOTE_CHARACTERS}
+        </p>
+        <div className="vault-actions">
+          <button type="submit" disabled={disabled || busy || note === savedNote}>
+            Save
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            disabled={disabled || busy || (savedNote === "" && note === "")}
+            onClick={() => {
+              if (savedNote === "") {
+                // Only an unsaved draft: drop it, and any error it had.
+                setNote("");
+                setError(undefined);
+                setNotice(undefined);
+                return;
+              }
+              // The box empties only once the agent has cleared the note, so a failure keeps it.
+              void send({ preset }, "Cleared.").then((ok) => {
+                if (ok) setNote("");
+              });
+            }}
+          >
+            Clear
+          </button>
+        </div>
+        {error === undefined ? (
+          notice === undefined ? null : (
+            <p className="vault-muted" role="status">
+              {notice}
+            </p>
+          )
+        ) : (
+          <p className="vault-error" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </div>
   );
 }
 

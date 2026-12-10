@@ -6,7 +6,7 @@ import { BotMark, SettingsIcon } from "../src/client/marks.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
 
 /** Which conversation the mocked session has open. */
-const open = vi.hoisted(() => ({ id: 4, waiting: false }));
+const open = vi.hoisted(() => ({ id: 4, waiting: false, personality: false }));
 
 vi.mock("../src/client/usePiSession.ts", () => ({
   usePiSession: (): Pick<
@@ -27,7 +27,13 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     marks: new Map(),
     drafts: new Map(),
     sending: [],
-    capabilities: new Set(["activity", "approvals", "diagnostics", "usage"]),
+    capabilities: new Set([
+      "activity",
+      "approvals",
+      "diagnostics",
+      "usage",
+      ...(open.personality ? ["bot.personality"] : []),
+    ]),
     conversations: [
       { id: 1, archivedAt: 5, title: "Old chat" },
       { id: 4, kind: "main", name: "Mia", profile: "main", latestEntryId: 3 },
@@ -42,6 +48,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
       { id: 8, owner: { conversationId: 7 } },
       { id: 10, owner: { conversationId: 1 } },
       { id: 11, kind: "chat", name: "Notes" },
+      // A fork: a chat of its own, with no bot kind (`clearBotFields`).
+      { id: 12, title: "Forked groceries" },
     ],
     approvals: open.waiting
       ? [
@@ -135,13 +143,13 @@ it.each([
     // A purpose bot's details say what it's for (COD-244).
     if (id === 6) {
       expect(html).toMatch(
-        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose">Keep the shopping list.<\/p>/,
+        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose"><span class="bot-purpose-label">Purpose<\/span> Keep the shopping list.<\/p>/,
       );
     }
     // So does a cobot's: the purpose its bot gave it (MIPI-136).
     if (id === 7) {
       expect(html).toMatch(
-        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose">Plan the week&#x27;s dinners.<\/p>/,
+        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose"><span class="bot-purpose-label">Purpose<\/span> Plan the week&#x27;s dinners.<\/p>/,
       );
     }
     if (id === 11) expect(html).not.toContain('class="bot-purpose"');
@@ -150,6 +158,34 @@ it.each([
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  [4, true],
+  [6, true],
+  [7, false],
+  [11, false],
+  [12, false],
+])(
+  "shows the Personality rows only for MiPi and purpose bots on an agent that takes them (MIPI-147)",
+  (id, shown) => {
+    vi.stubGlobal("window", { location: { search: "" } });
+    open.id = id;
+    try {
+      open.personality = false;
+      const older = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
+      expect(older).not.toContain('class="bot-personality"');
+      open.personality = true;
+      const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
+      // The details render for each, so a missing row means the gate, not a missing panel.
+      expect(html, String(id)).toContain('id="profile-picker"');
+      expect(html.includes('class="bot-personality"'), String(id)).toBe(shown);
+    } finally {
+      open.id = 4;
+      open.personality = false;
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("puts the cobot approval above the composer and marks it and its parent", () => {
   vi.stubGlobal("window", { location: { search: "" } });

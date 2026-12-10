@@ -33,6 +33,7 @@ import {
   type PromptMode,
   type ProviderSetting,
   type UsageReadout,
+  type BotPersonality,
 } from "../../protocol.ts";
 import { CommandOutbox, type RetriableCommand } from "./command-outbox.ts";
 import {
@@ -89,6 +90,8 @@ export type ConversationChange = {
   readonly thinkingLevel?: ModelThinkingLevel | null;
   readonly compaction?: Partial<CompactionPolicy> | null;
   readonly profile?: string | null;
+  /** MIPI-147: MiPi's or a purpose bot's; null goes back to the default. Needs `bot.personality`. */
+  readonly personality?: BotPersonality | null;
 };
 
 /** The settings commands whose results come back to their caller (COD-273), not to the session's error line. */

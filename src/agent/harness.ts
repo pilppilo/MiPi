@@ -9,6 +9,7 @@ import {
 import { AgentSettings, DEFAULT_THINKING_LEVEL, type ModelDefaults } from "./settings.ts";
 import { compactionSettings } from "./pi/compaction.ts";
 import { STAMP_INSTRUCTIONS } from "./stamp.ts";
+import { personalitySection } from "./personality.ts";
 import {
   createGoModels,
   DEFAULT_MODEL_ID,
@@ -122,6 +123,8 @@ export function createCoreExtension(profiles: () => Profiles): Extension {
         tag: false,
       }),
       section("bots", (input) => botsSectionText(input.agent.tools.map((tool) => tool.name))),
+      // MIPI-147: how this bot sounds; static between the owner's edits.
+      personalitySection,
     ],
   });
 }

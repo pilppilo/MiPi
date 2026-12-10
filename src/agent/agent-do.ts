@@ -197,6 +197,7 @@ import {
   type ServerEvent,
   type SessionSnapshot,
   type UsageReadout,
+  isDefaultPersonality,
 } from "../protocol.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
@@ -414,6 +415,15 @@ const conversationSummary = (
   ...(meta?.kind === undefined ? {} : { kind: meta.kind }),
   ...(meta?.name === undefined ? {} : { name: meta.name }),
   ...(meta?.purpose === undefined ? {} : { purpose: meta.purpose }),
+  // A plain copy: the meta is a document read, which can't be read once its commit settles.
+  ...(meta?.personality === undefined
+    ? {}
+    : {
+        personality: {
+          preset: meta.personality.preset,
+          ...(meta.personality.note === undefined ? {} : { note: meta.personality.note }),
+        },
+      }),
   ...(meta?.bot === undefined ? {} : { bot: meta.bot }),
   ...(meta?.archivedAt === undefined ? {} : { archivedAt: meta.archivedAt }),
   ...(latestEntryId === undefined ? {} : { latestEntryId }),
@@ -3151,6 +3161,17 @@ export class MipiAgent extends DurableObject<Env> {
           // Read-only while archived (COD-201): nothing about it changes until it is restored.
           const archived = await archivedRefusal(tx, conversation.id);
           if (archived !== undefined) throw new Error(archived);
+          if (command.personality !== undefined) {
+            // MIPI-147: the owner's choice for MiPi or a purpose bot only. A cobot copies its bot's when it's made,
+            // and a side chat or fork has no bot voice of its own to set.
+            const meta = await tx.doc(ConversationMeta, conversation.id);
+            if (meta.kind !== "main" && meta.kind !== "bot") {
+              throw new Error("Only MiPi and purpose bots have a personality to change");
+            }
+            if (command.personality === null || isDefaultPersonality(command.personality))
+              delete meta.personality;
+            else meta.personality = command.personality;
+          }
           if (command.model !== undefined || command.thinkingLevel !== undefined) {
             const defaults = await tx.doc(AgentSettings);
             const current = await tx.doc(AgentDoc, conversation.id);

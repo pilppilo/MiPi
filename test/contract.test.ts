@@ -1049,6 +1049,7 @@ describe("Pi seam contract", () => {
         "activity",
         "approvals",
         "bot.marks",
+        "bot.personality",
         "diagnostics",
         "models.configure",
         "plugs",

@@ -6,6 +6,12 @@ import {
   type MissingSecretRequest,
   type SecretRequest,
 } from "./lib/vault.ts";
+import {
+  type BotPersonality,
+  isPersonalityPreset,
+  MAX_PERSONALITY_NOTE_CHARACTERS,
+  normalizePersonalityNote,
+} from "./lib/personality.ts";
 import { assertValidOp, MODEL_THINKING_LEVELS, type Op } from "./agent/pi/shared.ts";
 import type {
   BlockedReason,
@@ -62,6 +68,17 @@ export type {
   TranscriptView,
   UsageState,
 } from "./agent/pi/shared.ts";
+
+// Bot personalities (MIPI-147): one source for core and the web client.
+export {
+  type BotPersonality,
+  isDefaultPersonality,
+  MAX_PERSONALITY_NOTE_CHARACTERS,
+  normalizePersonalityNote,
+  PERSONALITY_PRESET_INFO,
+  PERSONALITY_PRESETS,
+  type PersonalityPreset,
+} from "./lib/personality.ts";
 
 export const ROOT_CONVERSATION_ID = 1;
 export const MAX_PROMPT_CHARACTERS = 100_000;
@@ -264,6 +281,8 @@ export interface ConversationSummary {
   readonly kind?: BotKind;
   readonly name?: string;
   readonly purpose?: string;
+  /** How the bot sounds (MIPI-147), when it isn't the default. Only on an agent with `bot.personality`. */
+  readonly personality?: BotPersonality;
   /** A cobot's bot. A side chat has none. */
   readonly bot?: number;
   /** When it was archived; an archived conversation isn't a live bot. */
@@ -814,6 +833,7 @@ export type {
 export const CORE_CAPABILITIES = [
   "activity",
   "approvals",
+  "bot.personality",
   "diagnostics",
   "models.configure",
   "run.control",
@@ -1120,6 +1140,8 @@ export type ClientCommand =
       readonly thinkingLevel?: ModelThinkingLevel | null;
       readonly compaction?: Partial<CompactionPolicy> | null;
       readonly profile?: string | null;
+      /** A main or purpose bot's personality (MIPI-147); null or the default with no note goes back to the default. */
+      readonly personality?: BotPersonality | null;
     }
   | {
       /**
@@ -1567,6 +1589,40 @@ function parseHeaders(value: unknown): Record<string, string> | undefined {
 function onlyKeys(value: Record<string, unknown>, keys: readonly string[], name: string): void {
   const extra = Object.keys(value).find((key) => !keys.includes(key));
   if (extra !== undefined) throw new InvalidClientCommand(`${name} has an unknown field: ${extra}`);
+}
+
+/**
+ * A personality from the client (MIPI-147): only `preset` and `note`, a known preset, and a note at most
+ * `MAX_PERSONALITY_NOTE_CHARACTERS` code points once normalized (an empty one is dropped).
+ */
+export function parseBotPersonality(value: unknown): BotPersonality {
+  if (!isRecord(value)) throw new InvalidClientCommand("personality must be an object");
+  refuseSecretFields(value, "A personality");
+  onlyKeys(value, ["preset", "note"], "A personality");
+  if (!isPersonalityPreset(value.preset)) {
+    throw new InvalidClientCommand("personality.preset must be default, warm, playful or formal");
+  }
+  if (value.note !== undefined && typeof value.note !== "string") {
+    throw new InvalidClientCommand("personality.note must be text");
+  }
+  const note = value.note === undefined ? undefined : normalizePersonalityNote(value.note);
+  if (note !== undefined && [...note].length > MAX_PERSONALITY_NOTE_CHARACTERS) {
+    throw new InvalidClientCommand(
+      `personality.note cannot exceed ${MAX_PERSONALITY_NOTE_CHARACTERS} characters`,
+    );
+  }
+  return { preset: value.preset, ...(note === undefined ? {} : { note }) };
+}
+
+/**
+ * A personality read back off the wire or from storage, forgivingly: a preset this build doesn't know (from a newer
+ * one) reads as the default, and a note that isn't text is dropped. Never throws.
+ */
+export function readBotPersonality(value: unknown): BotPersonality | undefined {
+  if (!isRecord(value)) return undefined;
+  const preset = isPersonalityPreset(value.preset) ? value.preset : "default";
+  const note = typeof value.note === "string" ? normalizePersonalityNote(value.note) : undefined;
+  return { preset, ...(note === undefined ? {} : { note }) };
 }
 
 /** A provider setting's shape. Its URL, headers and references are checked by the agent (`provider-config.ts`). */
@@ -2179,6 +2235,8 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   }
   if (typeof value.name === "string") summary.name = value.name;
   if (typeof value.purpose === "string") summary.purpose = value.purpose;
+  const personality = readBotPersonality(value.personality);
+  if (personality !== undefined) summary.personality = personality;
   if (value.bot !== undefined) summary.bot = requireId(value.bot, "conversation.bot");
   if (value.archivedAt !== undefined) {
     summary.archivedAt = finite(value.archivedAt, "conversation.archivedAt");
@@ -2659,11 +2717,13 @@ export function parseClientCommand(message: string): ClientCommand {
       const thinkingLevel = parseOptionalOverride(value.thinkingLevel, parseThinkingLevel);
       const compaction = parseOptionalOverride(value.compaction, parseCompaction);
       const profile = value.profile === null ? null : optionalChoiceId(value.profile, "profile");
+      const personality = parseOptionalOverride(value.personality, parseBotPersonality);
       if (
         model === undefined &&
         thinkingLevel === undefined &&
         compaction === undefined &&
-        profile === undefined
+        profile === undefined &&
+        personality === undefined
       ) {
         throw new InvalidClientCommand("conversation.configure needs at least one setting");
       }
@@ -2675,6 +2735,7 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
         ...(compaction === undefined ? {} : { compaction }),
         ...(profile === undefined ? {} : { profile }),
+        ...(personality === undefined ? {} : { personality }),
       };
     }
     case "approval.decide": {

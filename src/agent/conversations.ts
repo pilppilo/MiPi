@@ -13,6 +13,7 @@ import {
   type Harness,
 } from "./pi/durable.ts";
 import { AgentSettings } from "./settings.ts";
+import type { BotPersonality } from "../lib/personality.ts";
 import {
   DEFAULT_PROFILE,
   isProfileName,
@@ -52,6 +53,11 @@ export type ConversationMetaState = {
   purpose?: string;
   /** A cobot's bot (its conversation id). A side chat has none. */
   bot?: number;
+  /**
+   * How the bot sounds (MIPI-147); unset is the default. Set by the owner on MiPi or a purpose bot, copied to a cobot
+   * when it's made, and kept by a fork. Never set by a model tool.
+   */
+  personality?: BotPersonality;
   /** `owner`, or `bot:<name>` for a bot or cobot made by another bot. */
   createdBy?: string;
   /** When it was archived. A chat from before bots is archived when MiPi is made. */
@@ -96,6 +102,7 @@ export const ChannelBindings = defineDocFamily<{ conversationId?: number; bots?:
 
 /** Drops the bot fields from a conversation's meta: a fork is a chat of its own, not a copy of its bot. */
 export function clearBotFields(meta: ConversationMetaState): void {
+  // `personality` stays (MIPI-147): a fork keeps its parent's voice.
   delete meta.kind;
   delete meta.name;
   delete meta.purpose;

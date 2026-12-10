@@ -22,7 +22,7 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it, vi } from "vitest";
 import { withSpikeToken } from "./spike.ts";
-import { Bots, ConversationMeta } from "../src/agent/conversations.ts";
+import { Bots, clearBotFields, ConversationMeta } from "../src/agent/conversations.ts";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { PROFILES } from "./mipi.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
@@ -530,6 +530,206 @@ describe("chat application", () => {
       error: { message: expect.stringContaining("not a profile") },
     });
     socket.close(1000, "test complete");
+  });
+
+  it("sets a bot's personality from its settings, only on MiPi and purpose bots (MIPI-147)", async () => {
+    const response = await openSession(sessionSocketUrl("personality", "Alice", "personality-1"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const main = (
+      await messages.nextMatching<{ type: string; conversationId: number }>(
+        ({ type }) => type === "conversation.view",
+      )
+    ).conversationId;
+    type Summary = { id: number; personality?: unknown };
+    type Snapshot = { type: string; session?: { conversations: Summary[] } };
+    const send = async (command: Record<string, unknown>) => {
+      const requestId = crypto.randomUUID();
+      socket.send(JSON.stringify({ ...command, requestId }));
+      return messages.nextMatching<{
+        type: string;
+        requestId?: string;
+        ok?: boolean;
+        conversationId?: number;
+        error?: { message: string };
+        message?: string;
+      }>(
+        (message) =>
+          message.type === "error" ||
+          (message.type === "command.result" && message.requestId === requestId),
+      );
+    };
+    const summaryOf = (snapshot: Snapshot, id: number) =>
+      snapshot.session?.conversations.find((summary) => summary.id === id);
+    try {
+      const bot = (
+        await send({
+          type: "bot.create",
+          name: "Voice",
+          purpose: "Test voices.",
+          profile: "default",
+        })
+      ).conversationId!;
+      // Invisible characters and outer spaces go; the preset and note come back on the summary. The agent sends the
+      // snapshot before the command's result.
+      const configured = async (conversationId: number, personality: unknown) => {
+        const requestId = crypto.randomUUID();
+        socket.send(
+          JSON.stringify({
+            type: "conversation.configure",
+            requestId,
+            conversationId,
+            personality,
+          }),
+        );
+        // The result and the snapshot with the change, in either order.
+        let snapshot: Snapshot | undefined;
+        let result: { type: string; requestId?: string; ok?: boolean } | undefined;
+        while (snapshot === undefined || result === undefined) {
+          const frame = await messages.next<Snapshot & { requestId?: string; ok?: boolean }>();
+          if (frame.type === "session.snapshot" && summaryOf(frame, conversationId) !== undefined) {
+            snapshot = frame;
+          }
+          if (frame.type === "command.result" && frame.requestId === requestId) result = frame;
+        }
+        expect(result).toMatchObject({ ok: true });
+        return snapshot;
+      };
+      const set = await configured(bot, {
+        preset: "warm",
+        note: "  Dry\u200b humor\r\nShort replies  ",
+      });
+      expect(summaryOf(set, bot)?.personality).toEqual({
+        preset: "warm",
+        note: "Dry humor\nShort replies",
+      });
+      const formal = await configured(main, { preset: "formal" });
+      expect(summaryOf(formal, main)?.personality).toEqual({ preset: "formal" });
+
+      // A side chat has no bot voice of its own.
+      const side = (await send({ type: "chat.create", name: "Side" })).conversationId!;
+      expect(
+        await send({
+          type: "conversation.configure",
+          conversationId: side,
+          personality: { preset: "playful" },
+        }),
+      ).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("Only MiPi and purpose bots") },
+      });
+      // Back to the default: the summary carries none.
+      const cleared = await configured(bot, null);
+      expect(summaryOf(cleared, bot)).toBeDefined();
+      expect(summaryOf(cleared, bot)?.personality).toBeUndefined();
+      expect(summaryOf(cleared, main)?.personality).toEqual({ preset: "formal" });
+    } finally {
+      socket.close(1000, "test complete");
+    }
+  });
+
+  it("refuses a personality for a cobot, a fork and an archived bot, and keeps the bot's (MIPI-147 review)", async () => {
+    const sessionId = "personality-refusals";
+    const { garden, cobot, fork, archived } = await seedSession(
+      sessionId,
+      createHarnessOptions(),
+      async (harness) => {
+        const garden = await seedGarden(harness);
+        await harness.commit(async (tx) => {
+          (await tx.doc(ConversationMeta, garden)).personality = { preset: "warm", note: "Dry." };
+        }, BACKGROUND_CONTEXT);
+        const cobot = await seedCobot(harness, garden, "Seedlings", "default");
+        // A fork's meta, as `conversation.fork` leaves it: a bot's meta with `clearBotFields` applied.
+        const fork = await harness.commit(async (tx) => {
+          const id = await createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "Forked",
+              purpose: "Fork me.",
+              profile: "default",
+              createdBy: "owner",
+            },
+            PROFILES,
+          );
+          clearBotFields(await tx.doc(ConversationMeta, id));
+          return id;
+        }, BACKGROUND_CONTEXT);
+        const archived = await harness.commit(
+          (tx) =>
+            createBot(
+              tx,
+              {
+                kind: "bot",
+                name: "Old",
+                purpose: "Archive me.",
+                profile: "default",
+                createdBy: "owner",
+              },
+              PROFILES,
+            ),
+          BACKGROUND_CONTEXT,
+        );
+        return { garden, cobot, fork, archived };
+      },
+    );
+    const response = await openSession(
+      sessionSocketUrl(sessionId, "Alice", "personality-refusals"),
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    const send = async (command: Record<string, unknown>) => {
+      const requestId = crypto.randomUUID();
+      socket.send(JSON.stringify({ ...command, requestId }));
+      return messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+    };
+    const configure = (conversationId: number) =>
+      send({
+        type: "conversation.configure",
+        conversationId,
+        personality: { preset: "playful" },
+      });
+    try {
+      expect(await send({ type: "bot.archive", conversationId: archived })).toMatchObject({
+        ok: true,
+      });
+      for (const id of [cobot, fork]) {
+        expect(await configure(id), String(id)).toMatchObject({
+          ok: false,
+          error: { message: expect.stringContaining("Only MiPi and purpose bots") },
+        });
+      }
+      expect(await configure(archived)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("archived") },
+      });
+    } finally {
+      socket.close(1000, "test complete");
+    }
+    // Nothing changed: the cobot keeps the copy it was made with, and the others have none.
+    const kept = await seedSession(sessionId, createHarnessOptions(), (harness) =>
+      harness.commit(
+        async (tx) =>
+          Promise.all(
+            [garden, cobot, fork, archived].map(async (id) => {
+              const personality = (await tx.doc(ConversationMeta, id)).personality;
+              return personality === undefined ? undefined : { ...personality };
+            }),
+          ),
+        BACKGROUND_CONTEXT,
+      ),
+    );
+    expect(kept).toEqual([
+      { preset: "warm", note: "Dry." },
+      { preset: "warm", note: "Dry." },
+      undefined,
+      undefined,
+    ]);
   });
 
   it("publishes and persists model defaults and configures a bot through the session protocol", async () => {
@@ -2213,6 +2413,7 @@ describe("chat application", () => {
           "activity",
           "approvals",
           "bot.marks",
+          "bot.personality",
           "diagnostics",
           "models.configure",
           "plugs",
