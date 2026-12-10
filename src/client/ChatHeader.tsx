@@ -1,5 +1,9 @@
 import { type Ref, type RefObject, useEffect, useState } from "react";
-import { BOT_MARKS_CAPABILITY, type ConversationSummary } from "../protocol.ts";
+import {
+  BOT_MARKS_CAPABILITY,
+  type ConversationSummary,
+  type CoreCapability,
+} from "../protocol.ts";
 import { NameForm } from "./NameForm.tsx";
 import { ConversationDetails } from "./ConversationDetails.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
@@ -10,6 +14,9 @@ import { archivePrompt, type BotActivity, restoreHintFor } from "./session/bots-
 import { statusLabel } from "./Sidebar.tsx";
 import type { Space, SpaceId } from "./spaces.ts";
 import type { PiSession } from "./usePiSession.ts";
+
+/** MIPI-147: an agent that takes a bot's personality. An older one never shows the rows. */
+const PERSONALITY_CAPABILITY: CoreCapability = "bot.personality";
 
 interface ChatHeaderProps {
   readonly session: PiSession;
@@ -191,13 +198,20 @@ export function ChatHeader({
               {/* A purpose bot's purpose, or the one a bot gave its cobot (MIPI-136). */}
               {(activeSummary?.kind !== "bot" && activeSummary?.kind !== "cobot") ||
               activeSummary.purpose === undefined ? null : (
-                <p className="bot-purpose">{activeSummary.purpose}</p>
+                <p className="bot-purpose">
+                  <span className="bot-purpose-label">Purpose</span>
+                  {activeSummary.purpose}
+                </p>
               )}
               {activeConversation === undefined ? null : (
                 <ConversationDetails
                   conversation={activeConversation}
                   profile={activeSummary?.profile}
                   fixedProfile={activeSummary?.kind === "main"}
+                  {...(session.capabilities.has(PERSONALITY_CAPABILITY) &&
+                  (activeSummary?.kind === "main" || activeSummary?.kind === "bot")
+                    ? { personality: { value: activeSummary.personality } }
+                    : {})}
                   options={session.options}
                   configurable={session.capabilities.has("models.configure")}
                   disabled={!isConnected || readOnly}

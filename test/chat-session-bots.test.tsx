@@ -135,13 +135,13 @@ it.each([
     // A purpose bot's details say what it's for (COD-244).
     if (id === 6) {
       expect(html).toMatch(
-        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose">Keep the shopping list.<\/p>/,
+        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose"><span class="bot-purpose-label">Purpose<\/span>Keep the shopping list.<\/p>/,
       );
     }
     // So does a cobot's: the purpose its bot gave it (MIPI-136).
     if (id === 7) {
       expect(html).toMatch(
-        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose">Plan the week&#x27;s dinners.<\/p>/,
+        /class="bot-profile-panel"><div class="bot-profile-details"[^>]*><p class="bot-purpose"><span class="bot-purpose-label">Purpose<\/span>Plan the week&#x27;s dinners.<\/p>/,
       );
     }
     if (id === 11) expect(html).not.toContain('class="bot-purpose"');

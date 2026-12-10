@@ -1934,6 +1934,21 @@ ul.diagnostics {
   white-space: pre-wrap;
 }
 
+.bot-purpose-label {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.bot-personality textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}
+
 /* ── The New bot sheet ───────────────────────────────────────────────────────────────────────────────────── */
 
 .sheet-layer {

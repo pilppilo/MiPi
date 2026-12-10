@@ -532,6 +532,103 @@ describe("chat application", () => {
     socket.close(1000, "test complete");
   });
 
+  it("sets a bot's personality from its settings, only on MiPi and purpose bots (MIPI-147)", async () => {
+    const response = await openSession(sessionSocketUrl("personality", "Alice", "personality-1"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const main = (
+      await messages.nextMatching<{ type: string; conversationId: number }>(
+        ({ type }) => type === "conversation.view",
+      )
+    ).conversationId;
+    type Summary = { id: number; personality?: unknown };
+    type Snapshot = { type: string; session?: { conversations: Summary[] } };
+    const send = async (command: Record<string, unknown>) => {
+      const requestId = crypto.randomUUID();
+      socket.send(JSON.stringify({ ...command, requestId }));
+      return messages.nextMatching<{
+        type: string;
+        requestId?: string;
+        ok?: boolean;
+        conversationId?: number;
+        error?: { message: string };
+        message?: string;
+      }>(
+        (message) =>
+          message.type === "error" ||
+          (message.type === "command.result" && message.requestId === requestId),
+      );
+    };
+    const summaryOf = (snapshot: Snapshot, id: number) =>
+      snapshot.session?.conversations.find((summary) => summary.id === id);
+    try {
+      const bot = (
+        await send({
+          type: "bot.create",
+          name: "Voice",
+          purpose: "Test voices.",
+          profile: "default",
+        })
+      ).conversationId!;
+      // Invisible characters and outer spaces go; the preset and note come back on the summary. The agent sends the
+      // snapshot before the command's result.
+      const configured = async (conversationId: number, personality: unknown) => {
+        const requestId = crypto.randomUUID();
+        socket.send(
+          JSON.stringify({
+            type: "conversation.configure",
+            requestId,
+            conversationId,
+            personality,
+          }),
+        );
+        // The result and the snapshot with the change, in either order.
+        let snapshot: Snapshot | undefined;
+        let result: { type: string; requestId?: string; ok?: boolean } | undefined;
+        while (snapshot === undefined || result === undefined) {
+          const frame = await messages.next<Snapshot & { requestId?: string; ok?: boolean }>();
+          if (frame.type === "session.snapshot" && summaryOf(frame, conversationId) !== undefined) {
+            snapshot = frame;
+          }
+          if (frame.type === "command.result" && frame.requestId === requestId) result = frame;
+        }
+        expect(result).toMatchObject({ ok: true });
+        return snapshot;
+      };
+      const set = await configured(bot, {
+        preset: "warm",
+        note: "  Dry\u200b humor\r\nShort replies  ",
+      });
+      expect(summaryOf(set, bot)?.personality).toEqual({
+        preset: "warm",
+        note: "Dry humor\nShort replies",
+      });
+      const formal = await configured(main, { preset: "formal" });
+      expect(summaryOf(formal, main)?.personality).toEqual({ preset: "formal" });
+
+      // A side chat has no bot voice of its own.
+      const side = (await send({ type: "chat.create", name: "Side" })).conversationId!;
+      expect(
+        await send({
+          type: "conversation.configure",
+          conversationId: side,
+          personality: { preset: "playful" },
+        }),
+      ).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("Only MiPi and purpose bots") },
+      });
+      // Back to the default: the summary carries none.
+      const cleared = await configured(bot, null);
+      expect(summaryOf(cleared, bot)).toBeDefined();
+      expect(summaryOf(cleared, bot)?.personality).toBeUndefined();
+      expect(summaryOf(cleared, main)?.personality).toEqual({ preset: "formal" });
+    } finally {
+      socket.close(1000, "test complete");
+    }
+  });
+
   it("publishes and persists model defaults and configures a bot through the session protocol", async () => {
     const sessionId = "model-settings";
     const catalog = goModels();
@@ -2213,6 +2310,7 @@ describe("chat application", () => {
           "activity",
           "approvals",
           "bot.marks",
+          "bot.personality",
           "diagnostics",
           "models.configure",
           "plugs",

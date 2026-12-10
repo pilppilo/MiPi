@@ -200,7 +200,9 @@ export async function createCobot(
   if (request.purpose.trim().length === 0) throw new Error("A cobot needs a purpose.");
   const checked = await cobotRefusal(tx, parent, request.name);
   if (checked.kind === "refused") throw new Error(checked.reason);
-  return createBotConversation(
+  // MIPI-147: a cobot sounds like its bot, as the bot is now; later edits to the bot don't reach it.
+  const personality = (await tx.doc(ConversationMeta, parent)).personality;
+  const id = await createBotConversation(
     tx,
     {
       kind: "cobot",
@@ -212,6 +214,8 @@ export async function createCobot(
     },
     profiles,
   );
+  if (personality !== undefined) (await tx.doc(ConversationMeta, id)).personality = personality;
+  return id;
 }
 
 async function createBotConversation(
