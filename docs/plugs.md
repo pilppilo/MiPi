@@ -1,6 +1,6 @@
 # Plugs
 
-Plugs connect MiPi's bots to remote services that speak MCP (the Model Context Protocol), such as Plane. You add a service's address once in **Settings → Plugs**, choose which bots may use it, and those bots can list its tools and call them.
+Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Context Protocol). You add a service's address once in **Settings → Plugs**, choose which bots may use it, and those bots can list its tools and call them.
 
 > Plugs is new in alpha.
 
@@ -11,7 +11,7 @@ Plugs connect MiPi's bots to remote services that speak MCP (the Model Context P
 3. Choose how MiPi signs in:
    - **Nothing**, for a public service.
    - **A Vault secret**, for a service that takes an API key in a header. Add the key in **Settings → Vault** first, as a secret sent the way the service expects (most take `Authorization: Bearer <key>`). The secret must allow `POST` to the plug's address, and its bots must include the bots that will use the plug. Headers that aren't secret, such as a workspace slug, go in **Other headers**; the header the secret itself goes in can't be one of them.
-   - **OAuth 2.1**, for a service you sign in to, such as Cloudflare. See [Sign in with OAuth](#sign-in-with-oauth).
+   - **OAuth 2.1**, for a service you sign in to. See [Sign in with OAuth](#sign-in-with-oauth).
 4. Tick the bots that may use it. MiPi is ticked by default. A cobot uses its bot's plugs; a side chat uses none.
 5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes: see [Review changed tools](#review-changed-tools). MiPi reads up to 10 pages of a service's tool list and says so when it had more. A new address clears the plug's tools and starts every tool on the default again.
 
@@ -33,21 +33,6 @@ Behind the scenes, MiPi follows MCP's authorization spec: it finds the service's
 ### Which lanes can sign in
 
 The return from the service is a cross-site redirect back to MiPi. It works on every lane: behind Cloudflare Access, with the spike token (its cookie is `SameSite=Lax`, so the browser sends it on that redirect but on no cross-site request that changes anything), and in local development with `MIPI_ACCESS_SKIP`.
-
-### Cloudflare
-
-- Address: `https://mcp.cloudflare.com/mcp`
-- Sign in: OAuth 2.1, with MiPi registering itself.
-
-### Plane
-
-Plane's developer docs say its OAuth address (`https://mcp.plane.so/http/mcp`) only accepts sign-ins from the apps on its redirect list, which MiPi isn't on. Use its API key address instead:
-
-- Address: `https://mcp.plane.so/http/api-key/mcp`
-- Sign in: a Vault secret holding a Plane personal access token (Workspace Settings → API tokens), sent as `Authorization: Bearer <token>`, for host `mcp.plane.so`, method `POST`.
-- Other headers: `X-Workspace-slug: <your workspace slug>`.
-
-Plane's tools each cover one kind of item and take an `action` argument (such as `list` or `create`).
 
 ## Review changed tools
 

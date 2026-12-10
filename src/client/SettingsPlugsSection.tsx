@@ -322,9 +322,8 @@ export function SettingsPlugsSection({
     <Page title="Plugs">
       <section aria-label="Plugs">
         <Footnote>
-          Remote services MiPi's bots can call, such as Plane. MiPi sends a Vault secret for a plug
-          itself; no bot ever sees it. What a service says back is treated as data, never as
-          instructions.
+          Remote MCP servers MiPi's bots can call. MiPi sends a Vault secret for a plug itself; no
+          bot ever sees it. What a service says back is treated as data, never as instructions.
         </Footnote>
         {error === undefined ? null : (
           <Notice tone="danger" role="alert" action={<Pill onClick={reload}>Retry</Pill>}>
