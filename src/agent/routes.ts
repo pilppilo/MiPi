@@ -182,18 +182,32 @@ function mount(route: OwnedRoute): MountedRoute {
   };
 }
 
+/** Which installed extensions run, and which replaced which (`ResolvedExtensions`). */
+export interface RouteOwners {
+  readonly active: ReadonlySet<string>;
+  readonly replacements: readonly { readonly replaced: string; readonly by: string }[];
+}
+
 /**
  * Checks every installed extension's routes, a replaced one's too (as with untrusted tools), so a broken or clashing
  * prefix refuses to compose now instead of when its extension next becomes active. Mounts only the active ones'.
+ * The one overlap allowed is between an extension and the one it replaced: never mounted together, a replacement may
+ * keep its predecessor's prefix.
  */
 export function createExtensionRoutes(
   installed: readonly OwnedRoute[],
-  active: ReadonlySet<string>,
+  owners: RouteOwners,
   context: { readonly vault?: AgentVault; readonly readEnv: ReadEnv },
 ): ExtensionRoutes {
+  const { active, replacements } = owners;
+  const replaced = (a: string, b: string) =>
+    replacements.some(
+      ({ replaced: old, by }) => (old === a && by === b) || (old === b && by === a),
+    );
   const checked = installed.map(mount);
   for (const [index, route] of checked.entries()) {
     for (const other of checked.slice(0, index)) {
+      if (replaced(route.owner, other.owner)) continue;
       if (under(route.prefix, other.prefix) || under(other.prefix, route.prefix)) {
         throw new Error(
           `Route prefix "${route.prefix}" of extension "${route.owner}" overlaps "${other.prefix}" of "${other.owner}"`,
@@ -211,24 +225,38 @@ export function createExtensionRoutes(
       const route = routes.find(({ prefix }) => under(path, prefix));
       if (route === undefined) return errorReply(404, "Not found");
 
+      const source = `ext:${route.owner}`;
+      const diag: DiagSink = { emit: (event) => runtime.diag.emit({ ...event, source }) };
+      const fault = (kind: string, summary: string, detail: Record<string, unknown>) =>
+        diag.emit({ level: "error", source, kind, outcome: "fault", summary, detail });
+      // The path only: a callback's query holds an OAuth code and state.
+      const refuse = (kind: string, status: number, reason: string): ExtensionRouteReply => {
+        diag.emit({
+          level: "warn",
+          source,
+          kind,
+          outcome: "refused",
+          summary: `${input.method} ${path} refused (${status}): ${reason}`,
+          detail: { status, method: input.method, path },
+        });
+        return errorReply(status, reason);
+      };
+
       // Defence in depth: the Worker refuses these before it wakes the agent, and the agent refuses them again.
       if (isMutation(input.method)) {
-        if (!input.sameOriginBrowser) return errorReply(403, "Cross-site request refused");
+        if (!input.sameOriginBrowser)
+          return refuse("route.csrf", 403, "Cross-site request refused");
         if ((input.body?.byteLength ?? 0) > route.maxBodyBytes) {
-          return errorReply(413, "Request body too large");
+          return refuse("route.too_large", 413, "Request body too large");
         }
       } else {
         const site = headersOf(input.headers).get("Sec-Fetch-Site");
         const callback = input.method === "GET" && path === route.callbackPath;
         if (!callback && site !== null && site !== "same-origin") {
-          return errorReply(403, "Cross-site request refused");
+          return refuse("route.csrf", 403, "Cross-site request refused");
         }
       }
 
-      const source = `ext:${route.owner}`;
-      const diag: DiagSink = { emit: (event) => runtime.diag.emit({ ...event, source }) };
-      const fault = (kind: string, summary: string, detail: Record<string, unknown>) =>
-        diag.emit({ level: "error", source, kind, outcome: "fault", summary, detail });
       let response: Response;
       try {
         response = await route.handler(

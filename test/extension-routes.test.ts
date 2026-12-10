@@ -87,6 +87,7 @@ const recordingDiag = () => {
 
 const runtime = (diag = recordingDiag().diag) => ({ harness: {} as Harness, diag });
 const context = { readEnv: () => undefined };
+const owners = (...active: string[]) => ({ active: new Set(active), replacements: [] });
 const replyJson = (reply: { body: Uint8Array | null }) =>
   JSON.parse(decoder.decode(reply.body ?? new Uint8Array())) as Record<string, unknown>;
 
@@ -102,7 +103,7 @@ describe("composing extension routes", () => {
 
   it("refuses malformed prefixes, core's prefixes, overlaps and bad callback paths or limits", () => {
     const compose = (...routes: OwnedRoute[]) =>
-      createExtensionRoutes(routes, new Set(routes.map(({ owner }) => owner)), context);
+      createExtensionRoutes(routes, owners(...routes.map(({ owner }) => owner)), context);
     for (const prefix of [
       "/api",
       "/api/",
@@ -164,15 +165,34 @@ describe("composing extension routes", () => {
     expect((await composition.routes.dispatch(input("/api/kept/x"), runtime())).status).toBe(200);
   });
 
-  it("still checks a replaced extension's routes, so a clash refuses to compose", () => {
+  it("lets a replacement keep the prefix of the extension it replaced", async () => {
+    const composition = composeMipi({
+      extensions: [
+        keeper("keeper", { routes: [{ prefix: "/api/plugs", handler: recorder().handler }] }),
+        keeper("old", {
+          replaceable: true,
+          routes: [{ prefix: "/api/plugs", handler: recorder().handler }],
+        }),
+      ],
+    });
+    expect(composition.routes.mounted).toEqual([{ owner: "keeper", prefix: "/api/plugs" }]);
+    expect((await composition.routes.dispatch(input("/api/plugs/x"), runtime())).status).toBe(200);
+  });
+
+  it("still checks a replaced extension's routes, so a clash with any other refuses to compose", () => {
     expect(() =>
       composeMipi({
         extensions: [
-          keeper("keeper", { routes: [{ prefix: "/api/plugs", handler: recorder().handler }] }),
+          keeper("keeper"),
           keeper("old", {
             replaceable: true,
             routes: [{ prefix: "/api/plugs/old", handler: recorder().handler }],
           }),
+          {
+            name: "other",
+            tier: "optional",
+            routes: [{ prefix: "/api/plugs", handler: recorder().handler }],
+          },
         ],
       }),
     ).toThrow(/overlaps/);
@@ -196,7 +216,7 @@ describe("dispatching extension routes", () => {
     const { events, diag } = recordingDiag();
     const routes = createExtensionRoutes(
       [route("plugs", "/api/plugs", { handler })],
-      new Set(["plugs"]),
+      owners("plugs"),
       {
         readEnv: (name) => (name === "X" ? "x" : undefined),
       },
@@ -231,7 +251,7 @@ describe("dispatching extension routes", () => {
     const { seen, handler } = recorder();
     const routes = createExtensionRoutes(
       [route("plugs", "/api/plugs", { handler, callbackPath: "/api/plugs/oauth/callback" })],
-      new Set(["plugs"]),
+      owners("plugs"),
       context,
     );
     const status = async (value: ExtensionRouteInput) =>
@@ -254,6 +274,31 @@ describe("dispatching extension routes", () => {
     );
   });
 
+  it("logs refusals inside the agent under the extension, with the path and never the query", async () => {
+    const { events, diag } = recordingDiag();
+    const routes = createExtensionRoutes(
+      [route("plugs", "/api/plugs", { maxBodyBytes: 4 })],
+      owners("plugs"),
+      context,
+    );
+    await routes.dispatch(input("/api/plugs/x?code=secret", { site: "cross-site" }), runtime(diag));
+    await routes.dispatch(
+      input("/api/plugs/x", { method: "POST", sameOriginBrowser: false }),
+      runtime(diag),
+    );
+    await routes.dispatch(
+      input("/api/plugs/x", { method: "POST", body: new Uint8Array(5) }),
+      runtime(diag),
+    );
+    expect(events.map(({ source, kind, outcome }) => [source, kind, outcome])).toEqual([
+      ["ext:plugs", "route.csrf", "refused"],
+      ["ext:plugs", "route.csrf", "refused"],
+      ["ext:plugs", "route.too_large", "refused"],
+    ]);
+    expect(events[0]!.detail).toEqual({ status: 403, method: "GET", path: "/api/plugs/x" });
+    expect(JSON.stringify(events)).not.toContain("secret");
+  });
+
   it("holds each route to its own body limit", async () => {
     const routes = createExtensionRoutes(
       [
@@ -261,7 +306,7 @@ describe("dispatching extension routes", () => {
         route("big", "/api/big", { maxBodyBytes: 10 ** 9 }),
         route("plain", "/api/plain"),
       ],
-      new Set(["small", "big", "plain"]),
+      owners("small", "big", "plain"),
       context,
     );
     const post = (path: string, size: number) =>
@@ -284,7 +329,7 @@ describe("dispatching extension routes", () => {
           },
         }),
       ],
-      new Set(["plugs"]),
+      owners("plugs"),
       context,
     );
     const reply = await routes.dispatch(input("/api/plugs"), runtime(diag));
@@ -306,7 +351,7 @@ describe("dispatching extension routes", () => {
           handler: async () => new Response(new Uint8Array(MAX_EXTENSION_REPLY_BYTES)),
         }),
       ],
-      new Set(["big", "fits"]),
+      owners("big", "fits"),
       context,
     );
     const big = await routes.dispatch(input("/api/big"), runtime(diag));
@@ -325,7 +370,7 @@ describe("the Worker's extension route", () => {
   const owned = (handler = recorder().handler) => {
     const routes = createExtensionRoutes(
       [route("plugs", "/api/plugs", { handler, callbackPath: "/api/plugs/oauth/callback" })],
-      new Set(["plugs"]),
+      owners("plugs"),
       context,
     );
     const calls: ExtensionRouteInput[] = [];

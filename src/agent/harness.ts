@@ -181,7 +181,10 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     config.extensions.flatMap((extension) =>
       (extension.routes ?? []).map((registration) => ({ owner: extension.name, registration })),
     ),
-    new Set(extensions.active.map(({ name }) => name)),
+    {
+      active: new Set(extensions.active.map(({ name }) => name)),
+      replacements: extensions.replacements,
+    },
     {
       ...(vault === undefined ? {} : { vault }),
       readEnv: config.readEnv ?? (() => undefined),
