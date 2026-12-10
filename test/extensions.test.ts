@@ -290,6 +290,7 @@ describe("input origin", () => {
       "plug_call",
       "plug_add",
       "plug_connect",
+      "plug_update",
       "web_search",
     ]);
     // Bound per agent: a bare one declares none, and composing it leaves the other as it was.
@@ -305,6 +306,7 @@ describe("input origin", () => {
       "plug_call",
       "plug_add",
       "plug_connect",
+      "plug_update",
       "web_search",
     ]);
   });

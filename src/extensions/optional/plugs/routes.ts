@@ -20,9 +20,22 @@ import type {
   PlugOAuthStatus,
   PlugRefresh,
   PlugRefreshAccepted,
+  PlugsList,
   PlugView,
 } from "../../../lib/plugs.ts";
-import { addPlugIn, cutTools, ownHostsIn, PLUG_OAUTH_CALLBACK, startSignIn } from "./ops.ts";
+import { PLUG_DIRECTORY } from "./directory.ts";
+import {
+  addPlugIn,
+  afterRemove,
+  afterUpdate,
+  cutTools,
+  ownHostsIn,
+  PLUG_OAUTH_CALLBACK,
+  type PlugPatch,
+  removePlugIn,
+  startSignIn,
+  updatePlugIn,
+} from "./ops.ts";
 import { DATA_NOTE, fenceToolList } from "./tools.ts";
 import { attemptOf, PLUG_ORIGIN_PREFIX, type WakeMessage, wakeChat } from "./wake.ts";
 import { forgetSession, listTools, type McpPost, publicPost, sessionKey } from "./mcp.ts";
@@ -45,7 +58,6 @@ import {
   checkPermission,
   checkToolPermissions,
   checkUrl,
-  oauthSecretOf,
   plain,
   type PlugConfig,
   PLUG_ID,
@@ -127,8 +139,13 @@ async function list(context: ExtensionRouteContext): Promise<Response> {
     const oauth = oauthStatus(context, plug);
     return oauth === undefined ? plug : { ...plug, oauth };
   });
-  // The header secrets a plug can sign in with, for the picker: names and hosts, never a value.
-  return json({ plugs, secrets: context.vault?.headerSecrets() ?? [] });
+  // The header secrets a plug can sign in with, for the picker: names and hosts, never a value. The directory is the
+  // extension's own static list, for quick add (MIPI-144).
+  return json({
+    plugs,
+    secrets: context.vault?.headerSecrets() ?? [],
+    directory: PLUG_DIRECTORY,
+  } satisfies PlugsList);
 }
 
 /**
@@ -198,7 +215,7 @@ async function update(
   const known = new Set(["name", "url", "auth", "bots", "permission", "toolPermissions"]);
   const unknownField = Object.keys(input).find((key) => !known.has(key));
   if (unknownField !== undefined) return error(`"${unknownField}" can't be changed`, 400);
-  const patch: { -readonly [K in keyof PlugConfig]?: PlugConfig[K] } = {};
+  const patch: PlugPatch = {};
   if ("name" in input) {
     const checked = checkName(input["name"]);
     if (!checked.ok) return error(checked.reason, 400);
@@ -216,10 +233,6 @@ async function update(
     if (refused !== undefined) return error(refused, 400);
     patch.auth = checked.value;
   }
-  // A sign-in the change ends (another address, another way to sign in), and the bots a kept one now serves.
-  let dropped: string | undefined;
-  let keptSignIn: { readonly secretId: string; readonly bots: readonly number[] } | undefined;
-  let renamed: { readonly secretId: string; readonly name: string } | undefined;
   if ("bots" in input) {
     const checked = checkBots(input["bots"]);
     if (!checked.ok) return error(checked.reason, 400);
@@ -235,63 +248,10 @@ async function update(
     if (!checked.ok) return error(checked.reason, 400);
     patch.toolPermissions = checked.value;
   }
-  const result = await context.harness.commit(async (tx) => {
-    const doc = await tx.doc(PlugsDoc);
-    const index = doc.plugs.findIndex((plug) => plug.id === id);
-    if (index < 0) return { kind: "missing" as const };
-    const current = plain(doc.plugs[index]!);
-    if (
-      patch.name !== undefined &&
-      doc.plugs.some(
-        (plug) => plug.id !== id && plug.name.toLowerCase() === patch.name!.toLowerCase(),
-      )
-    ) {
-      return { kind: "taken" as const };
-    }
-    const moved = patch.url !== undefined && patch.url !== current.url;
-    // An OAuth sign-in belongs to the plug's address and to OAuth: it stays only while both do. A client never names
-    // one (`checkAuth`), so the stored link is carried over here.
-    const signedIn = oauthSecretOf(current);
-    let auth = patch.auth ?? current.auth;
-    if (signedIn !== undefined) {
-      if (auth.kind === "oauth" && !moved) {
-        auth = { ...auth, secretId: signedIn };
-      } else {
-        dropped = signedIn;
-      }
-    }
-    const next: PlugConfig = {
-      ...current,
-      ...patch,
-      auth,
-      // Another server: a setting for one of the old server's tools says nothing about a tool of the same name there,
-      // even one sent in the same change (it names tools the new server hasn't listed yet).
-      ...(moved ? { toolPermissions: {} } : {}),
-      updatedAt: Date.now(),
-    };
-    const kept = oauthSecretOf(next);
-    if (kept !== undefined && patch.bots !== undefined) {
-      keptSignIn = { secretId: kept, bots: [...next.bots] };
-    }
-    // The Vault names a sign-in after its plug: a renamed plug renames it.
-    if (kept !== undefined && next.name !== current.name) {
-      renamed = { secretId: kept, name: next.name };
-    }
-    doc.plugs[index] = next;
-    // Another server or sign-in: the old session means nothing to it.
-    if (next.url !== current.url || JSON.stringify(next.auth) !== JSON.stringify(current.auth)) {
-      forgetSession(sessionKey(current));
-      forgetReviews(id);
-    }
-    // Another server: its tools are not this one's.
-    if (next.url !== current.url) {
-      const tools = await tx.doc(PlugTools, id, null);
-      tools.tools = [];
-      delete tools.fetchedAt;
-      delete tools.protocolVersion;
-    }
-    return { kind: "saved" as const, plug: plain(next) };
-  }, BACKGROUND_CONTEXT);
+  const result = await context.harness.commit(
+    (tx) => updatePlugIn(tx, id, patch, Date.now()),
+    BACKGROUND_CONTEXT,
+  );
   switch (result.kind) {
     case "missing":
       return error("No such plug", 404);
@@ -299,12 +259,7 @@ async function update(
       return error("Another plug has that name", 409);
     case "saved":
       // The Vault follows the plug: an ended sign-in goes, and a kept one serves the plug's bots and no others.
-      if (dropped !== undefined) context.vault?.removeOAuthCredential(dropped);
-      if (keptSignIn !== undefined) {
-        context.vault?.syncOAuthBots(keptSignIn.secretId, keptSignIn.bots);
-      }
-      if (renamed !== undefined)
-        context.vault?.renameOAuthCredential(renamed.secretId, renamed.name);
+      afterUpdate(result, context.vault);
       return json(result.plug);
     default: {
       const _: never = result;
@@ -314,24 +269,9 @@ async function update(
 }
 
 async function remove(id: string, context: ExtensionRouteContext): Promise<Response> {
-  const removed = await context.harness.commit(async (tx) => {
-    const doc = await tx.doc(PlugsDoc);
-    const found = doc.plugs.find((one) => one.id === id);
-    if (found === undefined) return undefined;
-    const plug = plain(found);
-    doc.plugs = doc.plugs.filter((one) => one.id !== id);
-    const tools = await tx.doc(PlugTools, id, null);
-    tools.tools = [];
-    delete tools.fetchedAt;
-    delete tools.protocolVersion;
-    return plug;
-  }, BACKGROUND_CONTEXT);
+  const removed = await context.harness.commit((tx) => removePlugIn(tx, id), BACKGROUND_CONTEXT);
   if (removed === undefined) return error("No such plug", 404);
-  forgetSession(sessionKey(removed));
-  forgetReviews(id);
-  // Its OAuth sign-in was the plug's alone. A header secret it used is the owner's own, and stays.
-  const signedIn = oauthSecretOf(removed);
-  if (signedIn !== undefined) context.vault?.removeOAuthCredential(signedIn);
+  afterRemove(removed, context.vault);
   return new Response(null, { status: 204 });
 }
 

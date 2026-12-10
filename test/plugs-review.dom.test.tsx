@@ -70,7 +70,8 @@ function api(options: { readonly plug?: PlugView; readonly review?: PlugRefresh 
       url,
       body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined,
     });
-    if (url === "/api/plugs") return Response.json({ plugs: [shownPlug], secrets: [] });
+    if (url === "/api/plugs")
+      return Response.json({ plugs: [shownPlug], secrets: [], directory: [] });
     if (url.endsWith("/tools")) {
       return Response.json({
         tools: [

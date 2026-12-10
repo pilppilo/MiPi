@@ -10,6 +10,7 @@
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { type ConversationSummary, ROOT_CONVERSATION_ID } from "../protocol.ts";
 import {
+  type PlugDirectoryEntry,
   type PlugInput,
   PLUG_OAUTH_ERRORS,
   type PlugOAuthError,
@@ -248,6 +249,39 @@ export function plugDetail(plug: PlugView): string {
   return `${plug.host} · ${tools}`;
 }
 
+/**
+ * What a directory entry fills in on the Add plug form (MIPI-144): its name, address and sign-in, and a line for each
+ * header it needs besides its secret, left empty for the owner to fill.
+ */
+export function presetForm(entry: PlugDirectoryEntry): {
+  readonly name: string;
+  readonly url: string;
+  readonly auth: PlugView["auth"]["kind"];
+  readonly headers: string;
+} {
+  return {
+    name: entry.name,
+    url: entry.url,
+    auth: entry.auth,
+    headers: (entry.requiredHeaders ?? []).map(({ name }) => `${name}: `).join("\n"),
+  };
+}
+
+/** What the owner needs to know about a directory entry before saving it. */
+export function presetNote(entry: PlugDirectoryEntry): string {
+  const how =
+    entry.auth === "none"
+      ? "A public service: nothing to sign in with."
+      : entry.auth === "oauth"
+        ? "Signs in with OAuth: save, then Connect."
+        : `Signs in with a Vault secret${entry.secretHint === undefined ? "" : ` (${entry.secretHint})`}: add it in Settings → Vault first, allowing POST to ${URL.parse(entry.url)?.hostname ?? "its host"}.`;
+  const headers = (entry.requiredHeaders ?? []).map(
+    ({ name, placeholder, hint }) =>
+      `Fill in ${name} under Other headers: ${placeholder}${hint === undefined ? "" : ` (${hint})`}.`,
+  );
+  return [how, ...headers, `Docs: ${entry.docsUrl}`].join(" ");
+}
+
 /** Static headers as the form edits them: one `Name: value` per line. */
 export function headersText(headers: Readonly<Record<string, string>> | undefined): string {
   return Object.entries(headers ?? {})
@@ -453,6 +487,8 @@ function PlugForm({
   );
   const [bots, setBots] = useState<readonly number[]>(plug?.bots ?? [ROOT_CONVERSATION_ID]);
   const [permission, setPermission] = useState<PlugPermission>(plug?.permission ?? "ask");
+  // Quick add (MIPI-144): a directory entry the owner picked, which filled in the form.
+  const [preset, setPreset] = useState<PlugDirectoryEntry>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [tools, setTools] = useState<readonly PlugToolSummary[]>();
@@ -697,6 +733,36 @@ function PlugForm({
             {error}
           </Notice>
         )}
+        {plug === undefined && list.directory.length > 0 ? (
+          <>
+            <Group caption="Quick add">
+              <ChoiceRow
+                title="Service"
+                value={preset?.id ?? ""}
+                disabled={locked}
+                options={[
+                  { value: "", label: "Other", detail: "Type the address yourself" },
+                  ...list.directory.map((entry) => ({
+                    value: entry.id,
+                    label: entry.name,
+                    detail: entry.description,
+                  })),
+                ]}
+                onChange={(value) => {
+                  const entry = list.directory.find(({ id }) => id === value);
+                  setPreset(entry);
+                  if (entry === undefined) return;
+                  const filled = presetForm(entry);
+                  setName(filled.name);
+                  setUrl(filled.url);
+                  setAuth(filled.auth);
+                  setHeaders(filled.headers);
+                }}
+              />
+            </Group>
+            {preset === undefined ? null : <Footnote>{presetNote(preset)}</Footnote>}
+          </>
+        ) : null}
         <Group>
           <FieldRow label="Name" htmlFor={ids.name}>
             <input

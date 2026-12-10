@@ -6,7 +6,7 @@ Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Conte
 
 ## Add a plug
 
-1. In **Settings → Plugs**, choose **Add plug**.
+1. In **Settings → Plugs**, choose **Add plug**. Under **Quick add**, pick a well-known service from MiPi's built-in directory to fill in its name, address and sign-in (see [The directory](#the-directory)), or leave it on **Other**.
 2. Give it a name and the service's MCP address, starting with `https://`. MiPi uses MCP's Streamable HTTP transport. A service that only offers the older HTTP+SSE transport is refused, with a message saying so.
 3. Choose how MiPi signs in:
    - **Nothing**, for a public service.
@@ -17,19 +17,44 @@ Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Conte
 
 ## Add a plug from chat
 
-Ask MiPi, or a purpose bot, in its own chat: "connect the MCP server at https://…". It uses `plug_add`, and you approve on a card first. The card names the plug, its address and how it signs in. Nothing is added until you approve.
+Ask MiPi, or a purpose bot, in its own chat: "connect GitHub", or "connect the MCP server at https://…". For a service you name without an address, the bot looks it up in the built-in directory first (`plug_directory`), then on the web if it can search, before asking you. It uses `plug_add`, and you approve on a card first. The card names the plug, its full address, the bots it's for and how it signs in. Nothing is added, and the service isn't even contacted, until you approve.
+
+The bot names the plug after the service (GitHub, Cloudflare), never a nickname; left out, MiPi takes the directory's name or the service's own from its address.
+
+When the bot isn't sure how a service signs in, it asks for `auth: "auto"` (the default). After you approve, MiPi sends the service one unsigned MCP request and goes by its answer:
+
+- **It answers as an MCP server:** it's public. It's added and its tools listed.
+- **It asks for a sign-in and publishes OAuth metadata:** MiPi registers itself with the service, adds the plug and starts its sign-in, all in that one approval, and the bot sends you the link.
+- **It asks for a sign-in but has no OAuth MiPi can use:** it takes an API key. Nothing is added. The bot names the Vault secrets it could use (never their values), or asks you for one with a Vault request, then adds it again with that secret.
+- **Anything else** (the older HTTP+SSE transport, a redirect, an error): nothing is added, and the bot says why.
+
+A service that signs in with OAuth but doesn't let MiPi register itself (GitHub, for example) leaves nothing behind either: no half-made plug. The bot tells you, naming the service's host, that it has no one-click sign-in, and offers the two ways that work: an API key or personal access token in the Vault (fastest), or an OAuth app you register with the service yourself and add under **Settings → Plugs → Advanced**. It won't keep retrying the sign-in.
 
 - **A public service** is added and its tools are listed straight away.
 - **A service that takes an API key** signs in with a Vault secret the bot can already use: the bot names it (from `vault_list`), never the key itself. If there's none, the bot asks you for one with a Vault request first. Other headers that aren't secret, such as a workspace slug, go with it.
 - **A service that signs in with OAuth** (Cloudflare, for example) is added and its sign-in starts in the same approval. The bot sends you a link in the chat you asked from, web or Telegram. Open it in a browser where you're signed in to MiPi, within ten minutes, and sign in. When you come back, the chat hears how it went and the bot tells you which tools it found. If the sign-in fails or you cancel, the bot says so in MiPi's own words.
 - **Signing in again later**: ask the bot to reconnect the plug. It uses `plug_connect`, which also asks first. A reconnect keeps the tools the plug had; refresh it in Settings to review any change.
+- **Fixing a plug**: the bot renames a plug or changes how it signs in with `plug_update`, and removes one with `plug_remove`, instead of adding a duplicate. Both ask first. A changed sign-in on a plug that never listed its tools lists them; one that has tools keeps them until you choose **Refresh tools**. Switching away from OAuth, or removing the plug, removes its sign-in; a Vault secret it used stays.
 
 What stays in Settings:
 
 - Every new tool starts on **Ask first**. Allowing or blocking tools is yours, in **Settings → Plugs**.
-- A purpose bot adds plugs for itself only. MiPi adds them for itself, or for the live bots you name. Cobots and side chats can't add plugs.
+- A purpose bot adds plugs for itself only, and changes or removes only plugs that are its own alone. MiPi adds them for itself, or for the live bots you name, and may change or remove any plug. Cobots and side chats can't add, change or remove plugs.
 - A service whose OAuth client needs a client secret is connected in **Settings → Plugs → Advanced**: a secret never goes through chat.
 - Signing in from chat needs MiPi to know its own web address, which it learns the first time you open it in a browser. Until then the bot says so, and you can connect in Settings.
+
+## The directory
+
+MiPi ships a short list of well-known MCP services, each with its official Streamable HTTP address and the sign-in that works from chat. Settings' **Quick add** and the bots' `plug_directory` read the same list; it has no network access of its own.
+
+| Service                                                         | Signs in with                                                                                                                    |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare, Linear, Notion, Sentry, Stripe, Supabase, Atlassian | OAuth                                                                                                                            |
+| Cloudflare Docs, Exa, Context7, DeepWiki                        | Nothing (public)                                                                                                                 |
+| GitHub                                                          | A Vault secret: `Authorization: Bearer <personal access token>`. GitHub's MCP server doesn't let MiPi register itself for OAuth. |
+| Plane                                                           | A Vault secret: `Authorization: Bearer <API token>`, plus the `X-Workspace-slug` header                                          |
+
+A service that isn't listed still works: give its HTTPS address.
 
 ## Sign in with OAuth
 
@@ -43,7 +68,7 @@ Behind the scenes, MiPi follows MCP's authorization spec: it finds the service's
 - **Renewing.** MiPi renews the access token with its refresh token before it runs out, and once more if the service answers 401. Two calls at once never renew twice. If the service refuses the refresh token for good, the plug shows **Needs reconnect**: choose **Reconnect**.
 - **Bots.** The sign-in serves the plug's ticked bots, and follows them when you change them.
 - **Disconnect** removes the sign-in from the Vault; the plug stays, signed out. Changing the plug's address, switching it away from OAuth, or removing it removes the sign-in too.
-- **Your own client.** For a service that doesn't let MiPi register itself, register a client there yourself, with `https://<your MiPi address>/api/plugs/oauth/callback` as its redirect URI. Then open **Advanced**, tick **Use my own client**, and enter its client ID. A client secret, if it has one, goes in the field next to **Connect**: MiPi sends it to the Vault with the sign-in and never shows or saves it anywhere else.
+- **Your own client.** For a service that doesn't support one-click sign-in (it doesn't let MiPi register itself), register a client there yourself, with `https://<your MiPi address>/api/plugs/oauth/callback` as its redirect URI. Then open **Advanced**, tick **Use my own client**, and enter its client ID. A client secret, if it has one, goes in the field next to **Connect**: MiPi sends it to the Vault with the sign-in and never shows or saves it anywhere else.
 - **Ten minutes.** A sign-in you start and don't finish within ten minutes, or come back to twice, is refused. Start again.
 
 ### Which lanes can sign in

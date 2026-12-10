@@ -88,10 +88,41 @@ export type PlugSecretChoice = {
   readonly bots: readonly number[];
 };
 
+/** A static header a directory entry needs besides its secret (Plane's workspace slug). */
+export type PlugDirectoryHeader = {
+  readonly name: string;
+  /** What goes in it, as the owner reads it: never a value to send as is. */
+  readonly placeholder: string;
+  readonly hint?: string;
+};
+
+/**
+ * A well-known MCP service in MiPi's built-in directory (MIPI-144): where it is and how it signs in from chat. The
+ * directory itself lives in the plugs extension; this is only its shape on the wire.
+ */
+export type PlugDirectoryEntry = {
+  /** A stable lowercase slug, such as `github`. */
+  readonly id: string;
+  readonly name: string;
+  /** Lowercase search terms besides the name. */
+  readonly aliases: readonly string[];
+  /** Its official Streamable HTTP address. */
+  readonly url: string;
+  /** How it signs in cleanly from chat. */
+  readonly auth: "none" | "oauth" | "secret";
+  readonly requiredHeaders?: readonly PlugDirectoryHeader[];
+  /** For a `secret` entry: which header the key goes in, and what key. */
+  readonly secretHint?: string;
+  readonly description: string;
+  readonly docsUrl: string;
+};
+
 /** `GET /api/plugs`. */
 export type PlugsList = {
   readonly plugs: readonly PlugView[];
   readonly secrets: readonly PlugSecretChoice[];
+  /** The built-in directory, for Settings' quick add (MIPI-144). */
+  readonly directory: readonly PlugDirectoryEntry[];
 };
 
 /** `POST /api/plugs`, and `PATCH /api/plugs/:id` with any of these. */
