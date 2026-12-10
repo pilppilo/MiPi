@@ -22,6 +22,7 @@ import {
   failureStatus,
   PROVIDER_LABELS,
   readSearchConfig,
+  type SearchConfig,
   searchProvider,
   SETUP_BINDINGS,
 } from "./providers.ts";
@@ -73,24 +74,11 @@ export function createWebSearchTool(options: WebSearchOptions = {}): ToolRegistr
       const count = clampCount(wanted);
       const diag = diagOf(api.registry);
       const readEnv = options.readEnv ?? connectorsOf(api.registry).readEnv;
-      const ownHosts = (await api.snapshot(AgentSettings, context))?.ownHosts ?? [];
-      const config = readSearchConfig(readEnv, ownHosts);
-      for (const reason of config.ignored) {
-        diag.emit({
-          level: "warn",
-          source: DIAG_SOURCE,
-          kind: "web_search.setting_ignored",
-          outcome: "refused",
-          summary: `A web search setting was ignored: ${reason}`,
-        });
-      }
-      // Refused before any card: the owner is never asked about a search that can't run.
-      if (config.providers.length === 0) {
-        throw new Error(
-          `Web search isn't set up on this MiPi: the owner needs to set one of ${SETUP_BINDINGS.join(", ")}.` +
-            (config.ignored.length > 0 ? ` Ignored: ${config.ignored.join("; ")}.` : ""),
-        );
-      }
+      // Read when it is used: before the card (to refuse a search that can't run) and again once the owner approved,
+      // since a deploy in between can change the bindings. The owner's answer is honoured first.
+      const settings = async () =>
+        readSearchConfig(readEnv, (await api.snapshot(AgentSettings, context))?.ownHosts ?? []);
+      let config: SearchConfig | undefined;
       if (api.wake !== undefined) {
         // Woken from the park below: the owner answered this call, or the time ran out.
         const step = await awaitApproval(api, context);
@@ -107,6 +95,8 @@ export function createWebSearchTool(options: WebSearchOptions = {}): ToolRegistr
           }
         }
       } else {
+        // Refused before any card: the owner is never asked about a search that can't run.
+        config = usable(await settings(), diag);
         const locked = await api.commit(async (tx) => {
           const origins = await readOrigins(tx, api.conversationId);
           if (origins.length === 0) return false;
@@ -120,6 +110,9 @@ export function createWebSearchTool(options: WebSearchOptions = {}): ToolRegistr
           throw new Error("Not searched: the owner's approval could not be asked for.");
         }
       }
+      config ??= usable(await settings(), diag);
+      // Once per search that runs: a parked call logs its ignored settings when it runs, not when it asks.
+      noteIgnored(config, diag);
 
       const tried: string[] = [];
       for (const [index, provider] of config.providers.entries()) {
@@ -140,6 +133,31 @@ export function createWebSearchTool(options: WebSearchOptions = {}): ToolRegistr
       throw new Error(`Web search failed on every provider: ${tried.join("; ")}.`);
     },
   };
+}
+
+function noteIgnored(config: SearchConfig, diag: ReturnType<typeof diagOf>): void {
+  for (const reason of config.ignored) {
+    diag.emit({
+      level: "warn",
+      source: DIAG_SOURCE,
+      kind: "web_search.setting_ignored",
+      outcome: "refused",
+      summary: `A web search setting was ignored: ${reason}`,
+    });
+  }
+}
+
+/** The settings, or the refusal that says what to set: logged once, with the settings it ignored. */
+function usable(config: SearchConfig, diag: ReturnType<typeof diagOf>): SearchConfig {
+  if (config.providers.length > 0) return config;
+  noteIgnored(config, diag);
+  const excluded = config.excluded.map((name) => PROVIDER_LABELS[name]);
+  throw new Error(
+    excluded.length > 0
+      ? `Web search isn't usable on this MiPi: WEB_SEARCH_PROVIDERS leaves out every configured provider (${excluded.join(", ")}).`
+      : `Web search isn't set up on this MiPi: the owner needs to set one of ${SETUP_BINDINGS.join(", ")}.` +
+          (config.ignored.length > 0 ? ` Ignored: ${config.ignored.join("; ")}.` : ""),
+  );
 }
 
 const statusDetail = (status: number | undefined) => (status === undefined ? {} : { status });

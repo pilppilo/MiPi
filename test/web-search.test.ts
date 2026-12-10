@@ -203,6 +203,7 @@ describe("the settings", () => {
     );
     expect(config.providers.map(({ name }) => name)).toEqual(["tinyfish", "exa"]);
     expect(config.ignored).toEqual(["WEB_SEARCH_PROVIDERS names an unknown provider"]);
+    expect(config.excluded).toEqual(["tavily"]);
     // Nothing known in the list: the default order, with the warning.
     expect(
       readSearchConfig(envOf({ ...KEYS, WEB_SEARCH_PROVIDERS: "bing" })).providers.map(
@@ -217,6 +218,9 @@ describe("the settings", () => {
       ["https://search.example.org/", "https://search.example.org/search"],
       ["https://example.org/searx/", "https://example.org/searx/search"],
       ["https://search.example.org/search?q=x#y", "https://search.example.org/search"],
+      // No trailing slash, ever: a proxy's redirect from /search/ to /search would be refused.
+      ["https://search.example.org/search/", "https://search.example.org/search"],
+      ["https://search.example.org/search//", "https://search.example.org/search"],
     ] as const) {
       const endpoint = searxngEndpoint(value);
       expect(endpoint.kind === "ok" ? endpoint.url.toString() : endpoint.reason).toBe(url);
@@ -333,6 +337,7 @@ type Network = Record<
 >;
 
 async function openAgent(settings: Record<string, string>, network: Network) {
+  // Read live, so a test can change a binding between a park and its wake (a deploy in between).
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -447,7 +452,7 @@ async function openAgent(settings: Record<string, string>, network: Network) {
       ),
     ).toEqual({ kind: "resolved" });
   };
-  return { bot, composition, decide, events, harness, pending, sent, systems, turn };
+  return { bot, composition, decide, events, harness, pending, sent, settings, systems, turn };
 }
 
 type Agent = Awaited<ReturnType<typeof openAgent>>;
@@ -651,6 +656,58 @@ describe("web_search on the harness", () => {
       expect(await done()).toMatchObject([{ isError: false }]);
       expect(agent.sent).toHaveLength(1);
     }));
+
+  it("says when WEB_SEARCH_PROVIDERS leaves out every configured provider", () =>
+    withAgent(
+      "excluded",
+      { TINYFISH_API_KEY: KEYS.TINYFISH_API_KEY, WEB_SEARCH_PROVIDERS: "exa" },
+      {},
+      async (agent) => {
+        const reader = await agent.bot("Reader");
+        const [result] = await (await agent.turn(reader, [search()]))();
+        expect(result!.isError).toBe(true);
+        expect(result!.text).toContain(
+          "Web search isn't usable on this MiPi: WEB_SEARCH_PROVIDERS leaves out every configured provider (TinyFish).",
+        );
+        expect(agent.sent).toEqual([]);
+      },
+    ));
+
+  it("honours a denial after the keys were removed, and logs an ignored setting once per search", () =>
+    withAgent(
+      "wake-first",
+      { ...KEYS, WEB_SEARCH_PROVIDERS: "exa,bing" },
+      { "api.exa.ai": exaOk },
+      async (agent) => {
+        const reader = await agent.bot("Reader");
+        await agent.harness.commit((tx) => mergeOrigins(tx, reader, ["api.example.com"]), ctx);
+        const ignored = () =>
+          agent.events.filter(({ kind }) => kind === "web_search.setting_ignored").length;
+
+        // Approved: the ignored name is logged when the search runs, not also when it asked.
+        let done = await agent.turn(reader, [search("first")]);
+        await agent.decide(await agent.pending(), "approve");
+        expect(await done()).toMatchObject([{ isError: false }]);
+        expect(ignored()).toBe(1);
+
+        // A deploy removes every key while the card waits: the owner's no is still the answer.
+        done = await agent.turn(reader, [search("second")]);
+        const request = await agent.pending();
+        for (const name of Object.keys(KEYS)) delete agent.settings[name];
+        await agent.decide(request, "deny");
+        expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
+
+        // An approval after the keys went refuses with the setup message, sending nothing.
+        agent.settings["EXA_API_KEY"] = KEYS.EXA_API_KEY;
+        done = await agent.turn(reader, [search("third")]);
+        const third = await agent.pending();
+        agent.settings["EXA_API_KEY"] = "off";
+        await agent.decide(third, "approve");
+        const [refused] = await done();
+        expect(refused!.text).toContain("Web search isn't set up on this MiPi");
+        expect(agent.sent).toHaveLength(1);
+      },
+    ));
 
   it("puts its static section in every request where the tool is offered, and none on empty", () =>
     withAgent("section", KEYS, { "api.exa.ai": exaOk }, async (agent) => {

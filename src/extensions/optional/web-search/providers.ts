@@ -46,6 +46,8 @@ export interface SearchConfig {
   readonly providers: readonly ConfiguredProvider[];
   /** Settings that were ignored, for a warning: unknown provider names, an address that is refused. Safe to log. */
   readonly ignored: readonly string[];
+  /** Providers that are configured but left out by `WEB_SEARCH_PROVIDERS`. */
+  readonly excluded: readonly ProviderName[];
 }
 
 /** A binding's value; unset, blank and `off` all count as unset (as the deploy writes a removed secret). */
@@ -68,9 +70,9 @@ export function searxngEndpoint(
   if (refused !== undefined) return { kind: "bad", reason: `SEARXNG_URL is refused: ${refused}` };
   url.hash = "";
   url.search = "";
-  if (!url.pathname.replace(/\/+$/, "").endsWith("/search")) {
-    url.pathname = `${url.pathname.replace(/\/+$/, "")}/search`;
-  }
+  // Always without a trailing slash: a proxy redirecting `/search/` to `/search` would be refused (no redirects).
+  const base = url.pathname.replace(/\/+$/, "");
+  url.pathname = base.endsWith("/search") ? base : `${base}/search`;
   return { kind: "ok", url };
 }
 
@@ -120,6 +122,7 @@ export function readSearchConfig(readEnv: ReadEnv, ownHosts: readonly string[] =
       return provider === undefined ? [] : [provider];
     }),
     ignored,
+    excluded: [...configured.keys()].filter((name) => !order.includes(name)),
   };
 }
 
