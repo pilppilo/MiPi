@@ -175,16 +175,16 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** choice
 - **Since:** 0.2.0-alpha.1
 - **Upstream:** pi-ai scopes catalog models to a provider. A compatible gateway can offer the same model under a bare or vendor-prefixed ID.
-- **MiPi:** `lookupCatalogModel` (`src/agent/pi/models.ts`, MIPI-137) looks a discovered or typed ID up in the provider's own catalog, then in the other shipped catalogs, then once more without one leading `vendor/` segment. A match in another provider's catalog lends its limits, input types and thinking support; the target provider keeps its own API, and pricing starts blank.
+- **MiPi:** `lookupCatalogModel` (`src/agent/pi/models.ts`, MIPI-137) looks a discovered or typed ID up in the provider's own catalog, then in the other shipped catalogs, then once more without one leading `vendor/` segment. A match in another provider's catalog lends its limits, input types and thinking support; the target provider keeps its own API, and pricing starts blank. MIPI-95 uses the target’s published discovery facts ahead of borrowed facts when available.
 - **Revisit when:** pi-ai exposes provider-neutral catalog facts that model discovery can use.
 
-### L21 · Supply OpenCode Muse request identity and repair Ember model settings
+### L21 · Supply the OpenCode Muse end-user identifier
 
 - **Kind:** workaround
-- **Upstream:** pi-ai 1.8.0 supplies the OpenCode session header but no Responses end-user identifier. Its Go catalog predates Muse Ember 1.1 Free.
-- **Upstream link:** https://github.com/anomalyco/opencode/issues/43593
-- **MiPi:** OpenCode Muse Responses requests use the single-owner Durable Object's opaque ID as the safety identifier. Earlier saved Ember entries on OpenCode use Responses and the six published thinking efforts at runtime.
-- **Remove when:** pi-ai accepts and sends stable caller identity for this route. Remove the saved-model adjustment once previously added entries resolve to the correct catalog model.
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** pi-ai 1.8.0 sends the OpenCode session header but has no separate end-user identity option for Responses. OpenCode reports this as a missing identifier on Muse ([issue #43593](https://github.com/anomalyco/opencode/issues/43593)).
+- **MiPi:** the OpenCode optional extension registers a payload adapter that sends a provider-scoped hash of the Durable Object's ID on official Muse Responses routes. The model seam calls the adapter through pi-ai's public payload hook for both request entry points.
+- **Remove when:** pi-ai accepts and sends a stable end-user identity for this route.
 
 ## Closed
 

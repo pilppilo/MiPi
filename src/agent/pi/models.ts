@@ -62,65 +62,45 @@ export function goModels() {
 export function createGoModels(
   readEnv: ReadEnv,
   readKey?: ReadProviderKey,
-  safetyIdentifier?: string,
+  modelPayload?: ModelPayloadTransform,
 ): MutableModels {
   const models = createModels({ authContext: workerAuthContext(readEnv) });
-  models.setProvider(
-    withVaultAuth(withOpenCodeSafetyId(opencodeGoProvider(), safetyIdentifier), readKey),
-  );
+  models.setProvider(withVaultAuth(withModelPayload(opencodeGoProvider(), modelPayload), readKey));
   return models;
 }
 
-const OPENCODE_OPENAI = "https://opencode.ai/inference/openai/v1";
-const OPENCODE_GO = "https://opencode.ai/inference/go";
-const OPENCODE_GO_OPENAI = OPENCODE_GO + "/openai/v1";
-const EMBER_FREE = "muse-ember-1.1-free";
-const EMBER_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+/** A provider extension can fill request fields through pi-ai's public payload callback. */
+export type ModelPayloadTransform = (
+  payload: unknown,
+  model: Model<Api>,
+) => unknown | Promise<unknown>;
 
-function isOpenCodeOpenAI(baseUrl: string): boolean {
-  const url = baseUrl.replace(/\/+$/, "");
-  return url === OPENCODE_OPENAI || url === OPENCODE_GO_OPENAI;
-}
-
-// pi-ledger L21: pi-ai's OpenCode transport doesn't send the separate end-user identifier Muse requires.
-function withOpenCodeSafetyId(provider: Provider, identifier: string | undefined): Provider {
-  if (identifier === undefined) return provider;
-  const applies = (model: Model<Api>) =>
-    model.api === "openai-responses" &&
-    model.id.startsWith("muse-") &&
-    isOpenCodeOpenAI(model.baseUrl);
-  const addIdentifier =
-    <TModel>(
-      onPayload: ((payload: unknown, model: TModel) => unknown) | undefined,
-    ): ((payload: unknown, model: TModel) => Promise<unknown>) =>
-    async (payload, target) => {
-      const replacement = await onPayload?.(payload, target);
+// pi-ledger L21: adapt registered provider request fields to pi-ai's payload callback.
+function withModelPayload(
+  provider: Provider,
+  transform: ModelPayloadTransform | undefined,
+): Provider {
+  if (transform === undefined) return provider;
+  const onPayload =
+    <T extends Model<Api>>(previous: ((payload: unknown, model: T) => unknown) | undefined) =>
+    async (payload: unknown, model: T): Promise<unknown> => {
+      const replacement = await previous?.(payload, model);
       const body = replacement === undefined ? payload : replacement;
-      if (typeof body !== "object" || body === null) return body;
-      if (
-        "safety_identifier" in body &&
-        typeof body.safety_identifier === "string" &&
-        body.safety_identifier.trim() !== ""
-      )
-        return body;
-      return { ...body, safety_identifier: identifier };
+      const updated = await transform(body, model);
+      return updated === undefined ? body : updated;
     };
   return {
     ...provider,
     stream: (model, context, options) =>
-      provider.stream(
-        model,
-        context,
-        applies(model)
-          ? ({ ...options, onPayload: addIdentifier(options?.onPayload) } as typeof options)
-          : options,
-      ),
+      provider.stream(model, context, {
+        ...options,
+        onPayload: onPayload(options?.onPayload),
+      } as typeof options),
     streamSimple: (model, context, options) =>
-      provider.streamSimple(
-        model,
-        context,
-        applies(model) ? { ...options, onPayload: addIdentifier(options?.onPayload) } : options,
-      ),
+      provider.streamSimple(model, context, {
+        ...options,
+        onPayload: onPayload(options?.onPayload),
+      }),
   };
 }
 
@@ -523,9 +503,15 @@ export function parseDiscoveredModels(body: unknown, provider: string): SeamDisc
       (entry.id === undefined ? undefined : shortText(entry.name, 200)) ??
       rawId;
     const capabilities = discoveredCapabilities(entry);
+    const api = capabilities.api;
+    // A built-in provider can use only the APIs its own catalog supplies endpoints for.
+    const acceptsApi =
+      api !== undefined &&
+      (shippedProvider(provider) === undefined || builtinApis(provider).includes(api));
     found.push(
       discoveredModelDefaults(rawId, provider, {
         ...capabilities,
+        api: acceptsApi ? api : undefined,
         name,
         contextWindow:
           capabilities.contextWindow ??
@@ -794,6 +780,7 @@ export function discoveredModelDefaults(
     readonly api?: string | undefined;
   },
 ): SeamDiscoveredModel {
+  // pi-ledger L20: the live list may supply its own facts ahead of a borrowed catalog match.
   const known = lookupCatalogModel(id, provider);
   if (
     known?.match === "provider" ||
@@ -874,7 +861,7 @@ export function builtinApis(provider: string): readonly string[] {
 export class ProviderRuntime {
   readonly #models: MutableModels;
   readonly #readKey: ReadProviderKey | undefined;
-  readonly #safetyIdentifier: string | undefined;
+  readonly #modelPayload: ModelPayloadTransform | undefined;
   /** The models this runtime changes. */
   readonly target: MutableModels;
   /** The built-in providers registered before any setting: on unless a setting turns them off. */
@@ -888,10 +875,14 @@ export class ProviderRuntime {
   /** The owner's endpoint override of each built-in provider that is on with one. */
   #endpoints = new Map<string, string>();
 
-  constructor(models: MutableModels, readKey?: ReadProviderKey, safetyIdentifier?: string) {
+  constructor(
+    models: MutableModels,
+    readKey?: ReadProviderKey,
+    modelPayload?: ModelPayloadTransform,
+  ) {
     this.#models = models;
     this.#readKey = readKey;
-    this.#safetyIdentifier = safetyIdentifier;
+    this.#modelPayload = modelPayload;
     this.target = models;
     this.#defaultOn = new Set(
       Object.keys(BUILTIN_PROVIDERS).filter((id) => models.getProvider(id) !== undefined),
@@ -965,7 +956,7 @@ export class ProviderRuntime {
       // A moved built-in answers only with a Vault key saved for its new endpoint, never the lane's binding.
       this.#models.setProvider(
         withVaultAuth(
-          withOpenCodeSafetyId(provider, this.#safetyIdentifier),
+          withModelPayload(provider, this.#modelPayload),
           this.#readKey,
           builtin?.baseUrl !== undefined,
         ),
@@ -992,9 +983,9 @@ export class ProviderRuntime {
       });
       this.#models.setProvider(
         withVaultAuth(
-          withOpenCodeSafetyId(
+          withModelPayload(
             withModels(base, added.get(setting.id) ?? [], adjust),
-            this.#safetyIdentifier,
+            this.#modelPayload,
           ),
           this.#readKey,
         ),
@@ -1057,16 +1048,7 @@ export class ProviderRuntime {
   #customModel(model: Extract<SeamModel, { kind: "custom" }>, config: SeamConfig): Model<Api> {
     const provider = config.providers.find(({ id }) => id === model.provider);
     const custom = provider?.kind === "custom" ? provider : undefined;
-    // pi-ledger L21: repair entries saved before discovery read OpenCode's model capabilities.
-    const nativeEmber =
-      model.id === EMBER_FREE &&
-      (custom === undefined
-        ? model.provider === MODEL_PROVIDER &&
-          (provider?.baseUrl === undefined || provider.baseUrl.replace(/\/+$/, "") === OPENCODE_GO)
-        : isOpenCodeOpenAI(custom.baseUrl));
-    const api = nativeEmber
-      ? "openai-responses"
-      : (model.api ?? custom?.api ?? builtinApis(model.provider)[0]);
+    const api = model.api ?? custom?.api ?? builtinApis(model.provider)[0];
     // A built-in provider's endpoint for this API: its catalog's (`refusedModel` checks the API is one of them).
     const baseUrl =
       custom?.baseUrl ??
@@ -1076,18 +1058,14 @@ export class ProviderRuntime {
         `${model.provider}/${model.id} has no endpoint for ${api ?? "any API"}: its provider doesn't stream that API`,
       );
     }
-    const reasoning = nativeEmber || model.reasoning;
-    const thinkingLevelMap = thinkingLevelMapFor(
-      reasoning,
-      nativeEmber ? EMBER_EFFORTS : model.supportedThinkingLevels,
-    );
+    const thinkingLevelMap = thinkingLevelMapFor(model.reasoning, model.supportedThinkingLevels);
     return {
       id: model.id,
       name: model.name,
       api,
       provider: model.provider,
       baseUrl,
-      reasoning,
+      reasoning: model.reasoning,
       ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
       input: [...model.input],
       cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

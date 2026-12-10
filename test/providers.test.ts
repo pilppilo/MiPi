@@ -52,6 +52,7 @@ describe("providers connector", () => {
     const { providers } = composeMipi({ extensions: [] });
     expect(providers.usageSources(env({ OPENCODE_API_KEY: "k" }))).toEqual([]);
     expect(providers.modelSources(env({ OPENCODE_API_KEY: "k" }))).toEqual([]);
+    expect(providers.modelPayload("test-owner")).toBeUndefined();
   });
 
   it("refuses to compose when one provider's usage reader or model list is registered twice, key or not", () => {
@@ -80,6 +81,15 @@ describe("providers connector", () => {
       ],
     });
     expect(providers.usageSources(env({})).map(({ provider }) => provider)).toEqual(["p", "q"]);
+  });
+
+  it("refuses two payload adapters registered for the same provider", () => {
+    const adapter = providerExtension("copy", [
+      { provider: "opencode-go", requestPayload: () => () => undefined },
+    ]);
+    expect(() => composeMipi({ extensions: [opencodeGoExtension, adapter] })).toThrow(
+      /opencode-go.*request payload adapter.*registered by both/,
+    );
   });
 
   it("refuses a piece that names another provider than its registration", () => {
