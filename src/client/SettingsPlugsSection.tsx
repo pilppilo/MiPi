@@ -289,19 +289,24 @@ export function headersText(headers: Readonly<Record<string, string>> | undefine
     .join("\n");
 }
 
-/** The form's header lines back to names and values; a line without a colon is an error. */
+/**
+ * The form's header lines back to names and values. A line without a colon is an error, and so is one with nothing
+ * after it: a quick-add header left unfilled (MIPI-144) would otherwise be saved empty and break every call.
+ */
 export function parseHeaders(
   text: string,
 ):
   | { readonly ok: true; readonly headers: Record<string, string> }
-  | { readonly ok: false; readonly line: string } {
+  | { readonly ok: false; readonly line: string; readonly problem: "format" | "empty" } {
   const headers: Record<string, string> = {};
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (line === "") continue;
     const colon = line.indexOf(":");
-    if (colon <= 0) return { ok: false, line };
-    headers[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+    if (colon <= 0) return { ok: false, line, problem: "format" };
+    const value = line.slice(colon + 1).trim();
+    if (value === "") return { ok: false, line, problem: "empty" };
+    headers[line.slice(0, colon).trim()] = value;
   }
   return { ok: true, headers };
 }
@@ -548,7 +553,11 @@ function PlugForm({
     setError(undefined);
     const parsed = parseHeaders(headers);
     if (!parsed.ok) {
-      setError(`"${parsed.line}" isn't a header: write Name: value`);
+      setError(
+        parsed.problem === "empty"
+          ? `Fill in a value for "${parsed.line.replace(/:$/, "")}", or remove that line`
+          : `"${parsed.line}" isn't a header: write Name: value`,
+      );
       return;
     }
     if (auth === "secret" && secretId === "") {

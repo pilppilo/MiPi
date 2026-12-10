@@ -232,12 +232,20 @@ export async function prepareSignIn(options: {
     discovered.tokenAuthMethods,
   );
   if (registered.kind === "refused") {
-    return {
-      kind: "refused",
-      reason: `${noDcrReason(host)}: ${registered.reason}`,
-      status: 502,
-      noDcr: true,
-    };
+    // A registration that failed on the way (no answer, a 5xx) says nothing about the service: try again later.
+    // Only a service that answered no, or with nothing usable, has no one-click sign-in.
+    return registered.temporary === true
+      ? {
+          kind: "refused",
+          reason: `Signing in to ${name} failed for now: ${registered.reason}. Try again later`,
+          status: 502,
+        }
+      : {
+          kind: "refused",
+          reason: `${noDcrReason(host)}: ${registered.reason}`,
+          status: 502,
+          noDcr: true,
+        };
   }
   return { kind: "ready", ready: { discovered, client: registered.client } };
 }

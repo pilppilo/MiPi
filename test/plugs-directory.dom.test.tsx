@@ -119,6 +119,16 @@ describe("Settings → Plugs quick add", () => {
     expect(document.body.textContent).toContain("Fill in X-Workspace-slug under Other headers");
     expect(document.body.textContent).toContain("https://developers.plane.so/dev-tools/mcp-server");
 
+    // Saved with the slug left blank: refused in the form, never sent.
+    const save = [...document.querySelectorAll("button")].find(
+      (one) => one.textContent?.trim() === "Save",
+    )!;
+    click(save);
+    await settle();
+    expect(document.body.textContent).toContain(
+      'Fill in a value for "X-Workspace-slug", or remove that line',
+    );
+
     pickChoice(choiceTrigger("Service"), "Exa");
     await settle();
     expect(input("Address").value).toBe("https://mcp.exa.ai/mcp");

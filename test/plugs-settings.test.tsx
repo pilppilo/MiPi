@@ -15,8 +15,14 @@ describe("Settings → Plugs", () => {
       ok: true,
       headers: { "X-Workspace-Slug": "acme", "X-Other": "two words" },
     });
-    expect(parseHeaders("just text")).toEqual({ ok: false, line: "just text" });
-    expect(parseHeaders(": value")).toEqual({ ok: false, line: ": value" });
+    expect(parseHeaders("just text")).toEqual({ ok: false, line: "just text", problem: "format" });
+    expect(parseHeaders(": value")).toEqual({ ok: false, line: ": value", problem: "format" });
+    // A quick-add header left unfilled (MIPI-144) is refused, never saved empty.
+    expect(parseHeaders("X-Workspace-slug: ")).toEqual({
+      ok: false,
+      line: "X-Workspace-slug:",
+      problem: "empty",
+    });
     expect(headersText({ "X-A": "1", "X-B": "2" })).toBe("X-A: 1\nX-B: 2");
     expect(parseHeaders(headersText({ "X-A": "a: b" }))).toEqual({
       ok: true,

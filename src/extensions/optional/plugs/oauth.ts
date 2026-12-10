@@ -332,6 +332,12 @@ export function registrationAuth(methods: readonly string[] | undefined): OAuthT
   return "client_secret_basic";
 }
 
+/**
+ * A registration that didn't happen. `temporary` when the service couldn't be reached or failed on its side (no answer,
+ * a 5xx): trying again later may work. Without it, the service refused MiPi, or answered with nothing MiPi can use.
+ */
+export type RegisterRefused = Refused & { readonly temporary?: true };
+
 /** Registers MiPi with the authorization server (RFC 7591), as a public client when the server allows it. */
 export async function register(
   endpoint: string,
@@ -339,7 +345,7 @@ export async function register(
   ownHosts: readonly string[],
   fetcher: Fetcher,
   tokenAuthMethods?: readonly string[],
-): Promise<{ readonly kind: "registered"; readonly client: Client } | Refused> {
+): Promise<{ readonly kind: "registered"; readonly client: Client } | RegisterRefused> {
   const answer = await reach(endpoint, ownHosts, fetcher, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -351,7 +357,14 @@ export async function register(
       token_endpoint_auth_method: registrationAuth(tokenAuthMethods),
     }),
   });
-  if (answer.kind === "refused") return answer;
+  // Unreachable, timed out or redirected: a passing failure, never the service's answer.
+  if (answer.kind === "refused") return { ...answer, temporary: true };
+  if (answer.status >= 500) {
+    return {
+      ...refused(`the service's registration failed on its side (${answer.status})`),
+      temporary: true,
+    };
+  }
   const client = objectOf(answer.json);
   if ((answer.status !== 200 && answer.status !== 201) || client === undefined) {
     return refused(`the service refused to register MiPi (${answer.status})`);

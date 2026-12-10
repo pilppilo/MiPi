@@ -193,6 +193,24 @@ function signInProblem(manager: Manager, api: ToolExecutionApi): string | undefi
 const signInText = (plug: PlugConfig, url: string, again: boolean): string =>
   `Send the owner this link to sign in to ${plug.name}${again ? " again" : ""}. It works for ${SIGN_IN_MINUTES} minutes, and only in a browser where they're signed in to MiPi:\n${url}\nOnce they sign in, this chat hears how it went: nothing else is needed now.`;
 
+/**
+ * The Vault secrets to name for a plug: those the asking bot can pass back to `plug_add` or `plug_update`, which sign
+ * in as the asking bot too (`resolveSecret`), so it is always one of the bots the secret must serve.
+ */
+const suggestedSecrets = (
+  api: ToolExecutionApi,
+  manager: Manager,
+  url: string,
+  bots: readonly number[],
+): readonly SecretMatch[] =>
+  secretsFor(
+    vaultOf(api.registry),
+    url,
+    [...new Set([manager.botId, ...bots])],
+    manager.ownHosts,
+    api.now(),
+  );
+
 /** Vault secrets named for the bot: names and ids, never a value. */
 const secretList = (matches: readonly SecretMatch[]): string =>
   matches
@@ -714,7 +732,7 @@ async function addAuto(
             ? noDcrText(
                 host,
                 plan.url,
-                secretsFor(vaultOf(api.registry), plan.url, plan.bots, manager.ownHosts, api.now()),
+                suggestedSecrets(api, manager, plan.url, plan.bots),
                 "Nothing was added: ",
                 'add it again with plug_add, auth "secret" and that secret',
               )
@@ -725,13 +743,7 @@ async function addAuto(
       return addSignedIn(api, context, manager, plan, { kind: "oauth" }, prepared.ready);
     }
     case "key": {
-      const matches = secretsFor(
-        vaultOf(api.registry),
-        plan.url,
-        plan.bots,
-        manager.ownHosts,
-        api.now(),
-      );
+      const matches = suggestedSecrets(api, manager, plan.url, plan.bots);
       const lead = `Nothing was added: ${host} asks for a sign-in (${probed.status}) and offers no OAuth sign-in MiPi can use, so it takes an API key or token in a header.${keyHintFor(plan.url)}`;
       return toolText(
         matches.length > 0
@@ -895,13 +907,7 @@ export const plugAddTool: ToolRegistration = {
               ? noDcrText(
                   plugHost(plan),
                   plan.url,
-                  secretsFor(
-                    vaultOf(api.registry),
-                    plan.url,
-                    plan.bots,
-                    manager.ownHosts,
-                    api.now(),
-                  ),
+                  suggestedSecrets(api, manager, plan.url, plan.bots),
                   "Nothing was added: ",
                   'add it again with plug_add, auth "secret" and that secret',
                 )
@@ -1005,7 +1011,7 @@ export const plugConnectTool: ToolRegistration = {
           noDcrText(
             plugHost(plug),
             plug.url,
-            secretsFor(vaultOf(api.registry), plug.url, plug.bots, manager.ownHosts, api.now()),
+            suggestedSecrets(api, manager, plug.url, plug.bots),
             `Signing in to ${plug.name} failed: `,
             `switch the plug with plug_update, auth "secret" and that secret`,
           ),

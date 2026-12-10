@@ -139,11 +139,12 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     id: "atlassian",
     name: "Atlassian",
     aliases: ["jira", "confluence", "compass", "rovo"],
-    url: "https://mcp.atlassian.com/v1/mcp/authv2",
+    // Atlassian MCP v2: the address its v1-to-v2 upgrade guide names for every client (v1 and /v1/mcp/authv2 retire).
+    url: "https://mcp.atlassian.com/v2/mcp",
     auth: "oauth",
     description: "Jira issues, Confluence pages and Compass components (Atlassian Cloud).",
     docsUrl:
-      "https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/",
+      "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
   },
 ];
 

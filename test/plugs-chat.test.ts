@@ -30,6 +30,7 @@ import { Vault } from "../src/agent/vault.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import { readPending } from "../src/extensions/optional/plugs/oauth.ts";
+import { prepareSignIn } from "../src/extensions/optional/plugs/ops.ts";
 import { attemptOf, wakeChat } from "../src/extensions/optional/plugs/wake.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import { PLUGS_SECTION_TEXT } from "../src/extensions/optional/plugs/section.ts";
@@ -973,6 +974,9 @@ describe("the plugs directory (MIPI-144)", () => {
       for (const alias of entry.aliases) expect(alias, entry.id).toBe(alias.toLowerCase());
       if (entry.auth === "secret") expect(entry.secretHint, entry.id).toBeDefined();
     }
+    expect(PLUG_DIRECTORY.find(({ id }) => id === "atlassian")?.url).toBe(
+      "https://mcp.atlassian.com/v2/mcp",
+    );
     expect(PLUG_DIRECTORY.find(({ id }) => id === "github")).toMatchObject({
       url: "https://api.githubcopilot.com/mcp/",
       auth: "secret",
@@ -1211,6 +1215,79 @@ describe("plug_add with auth auto (MIPI-144)", () => {
       expect(withSecret!.text).not.toContain(SECRET);
       expect(await plugs()).toEqual([]);
     }));
+
+  it("names only secrets MiPi itself can pass back when it adds a plug for another bot (review of #142)", () =>
+    withAgent(
+      "auto-key-other-bot",
+      async ({ bot, composition, decide, harness, plugs, saveSecret, turn }) => {
+        await ensureBots(harness, composition.profiles, Date.now());
+        const main = (await harness.snapshot(Bots, ctx))!.mainId!;
+        const writer = await bot("Writer");
+        // Granted to Writer alone: plug_add from MiPi would refuse it, so it isn't suggested.
+        const writersOnly = await saveSecret(writer, "Writer key");
+        const first = await turn(main, [call("plug_add", { url: KEYED_URL, bots: ["Writer"] })]);
+        await decide("approve");
+        const [alone] = await first();
+        expect(alone!.text).not.toContain(writersOnly);
+        expect(alone!.text).toMatch(
+          /There's no Vault secret for mcp\.keyed\.example this bot can use/,
+        );
+
+        // Granted to both: suggested, and plug_add then takes it.
+        const shared = await saveSecret([main, writer], "Shared key");
+        const second = await turn(main, [call("plug_add", { url: KEYED_URL, bots: ["Writer"] })]);
+        await decide("approve");
+        const [both] = await second();
+        expect(both!.text).toContain(`"Shared key" (id ${shared}`);
+        expect(both!.text).not.toContain(writersOnly);
+        const adding = await turn(main, [
+          call("plug_add", { url: KEYED_URL, auth: "secret", secret: shared, bots: ["Writer"] }),
+        ]);
+        await decide("approve");
+        expect((await adding())[0]!.isError).toBe(false);
+        expect(await plugs()).toMatchObject([{ name: "Keyed", bots: [writer] }]);
+      },
+    ));
+
+  it("tells a registration that failed on the way from a service that refuses MiPi (review of #142)", async () => {
+    const discovered = {
+      resource: NODCR_URL,
+      authorizationEndpoint: `${NODCR_AS}/authorize`,
+      tokenEndpoint: `${NODCR_AS}/token`,
+      registrationEndpoint: `${NODCR_AS}/register`,
+    };
+    const prepare = () =>
+      prepareSignIn({
+        url: NODCR_URL,
+        name: "Nodcr",
+        origin: ORIGIN,
+        ownHosts: [],
+        discovered,
+      });
+    const answering = (response: () => Response | Promise<Response>) =>
+      vi.stubGlobal("fetch", async () => response());
+
+    answering(() => new Response("forbidden", { status: 403 }));
+    expect(await prepare()).toMatchObject({
+      kind: "refused",
+      noDcr: true,
+      reason: expect.stringMatching(/doesn't support one-click OAuth sign-in.*\(403\)/),
+    });
+    answering(() => new Response("down", { status: 503 }));
+    const down = await prepare();
+    expect(down).toMatchObject({
+      kind: "refused",
+      reason: expect.stringMatching(/failed for now.*\(503\).*Try again later/),
+    });
+    expect(down).not.toHaveProperty("noDcr");
+    answering(() => Promise.reject(new TypeError("network")));
+    const unreachable = await prepare();
+    expect(unreachable).toMatchObject({
+      kind: "refused",
+      reason: expect.stringMatching(/failed for now/),
+    });
+    expect(unreachable).not.toHaveProperty("noDcr");
+  });
 
   it("refuses the older HTTP+SSE transport, a redirect and a broken server, adding nothing", () =>
     withAgent("auto-refused", async ({ bot, decide, plugs, turn }) => {
