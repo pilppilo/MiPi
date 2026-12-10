@@ -33,7 +33,11 @@ import { readPending } from "../src/extensions/optional/plugs/oauth.ts";
 import { prepareSignIn } from "../src/extensions/optional/plugs/ops.ts";
 import { attemptOf, wakeChat } from "../src/extensions/optional/plugs/wake.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
-import { PLUGS_SECTION_TEXT } from "../src/extensions/optional/plugs/section.ts";
+import {
+  PLUGS_FOR_BOTS_SECTION_TEXT,
+  PLUGS_MANAGE_SECTION_TEXT,
+  PLUGS_SECTION_TEXT,
+} from "../src/extensions/optional/plugs/section.ts";
 import {
   checkName,
   checkUrl,
@@ -877,17 +881,22 @@ describe("the plugs prompt section", () => {
         ).wait(ctx);
       };
       expect(PLUGS_SECTION_TEXT).not.toMatch(/codemode|searchTools|tool search/i);
+      expect(PLUGS_MANAGE_SECTION_TEXT).not.toMatch(/codemode|searchTools|tool search/i);
       // MIPI-95: MiPi grants a plug to another bot itself instead of delegating the setup.
-      expect(PLUGS_SECTION_TEXT).toContain("call plug_add yourself with that bot's name in bots");
+      expect(PLUGS_FOR_BOTS_SECTION_TEXT).toContain(
+        "call plug_add yourself with that bot's name in bots",
+      );
       // MIPI-144: look services up, name them after themselves, let auto find the sign-in, fix rather than duplicate.
-      expect(PLUGS_SECTION_TEXT).toMatch(/plug_directory first/);
-      expect(PLUGS_SECTION_TEXT).toMatch(/never a nickname/);
-      expect(PLUGS_SECTION_TEXT).toMatch(/auth "auto"/);
-      expect(PLUGS_SECTION_TEXT).toMatch(/don't retry plug_connect/);
-      expect(PLUGS_SECTION_TEXT).toMatch(/plug_update or plug_remove, never by adding a duplicate/);
+      expect(PLUGS_MANAGE_SECTION_TEXT).toMatch(/plug_directory first/);
+      expect(PLUGS_MANAGE_SECTION_TEXT).toMatch(/never a nickname/);
+      expect(PLUGS_MANAGE_SECTION_TEXT).toMatch(/auth "auto"/);
+      expect(PLUGS_MANAGE_SECTION_TEXT).toMatch(/don't retry plug_connect/);
+      expect(PLUGS_MANAGE_SECTION_TEXT).toMatch(
+        /plug_update or plug_remove, never by adding a duplicate/,
+      );
       await ask(writer, 1);
       const before = systemOf(requests.at(-1)!);
-      expect(before).toContain("Plugs are remote MCP servers");
+      expect(before).toContain("Plugs connect this bot to the owner's other services");
       // Adding a plug changes nothing in the prompt: no names, addresses or times in it.
       await harness.commit(async (tx) => {
         (await tx.doc(PlugsDoc)).plugs.push({
@@ -905,7 +914,9 @@ describe("the plugs prompt section", () => {
       await ask(writer, 2);
       expect(systemOf(requests.at(-1)!)).toBe(before);
       await ask(side, 3);
-      expect(systemOf(requests.at(-1)!)).not.toContain("Plugs are remote MCP servers");
+      expect(systemOf(requests.at(-1)!)).not.toContain(
+        "Plugs connect this bot to the owner's other services",
+      );
     }));
 });
 
