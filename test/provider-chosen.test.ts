@@ -637,6 +637,40 @@ describe("live model discovery", () => {
     }
   });
 
+  it("keeps reasoning on when a model says it thinks but lists no effort levels", () => {
+    const [found] = parseDiscoveredModels(
+      {
+        data: [
+          {
+            id: "future-thinker",
+            capabilities: { reasoning: { supported: true } },
+            limit: { context: 64_000, output: 8_000 },
+          },
+        ],
+      },
+      MODEL_PROVIDER,
+    );
+    expect(found).toMatchObject({ reasoning: true, inCatalog: false });
+    expect(found?.supportedThinkingLevels).toBeUndefined();
+  });
+
+  it("leaves a custom provider on its configured API whatever its list advertises", () => {
+    const [found] = parseDiscoveredModels(
+      {
+        data: [
+          {
+            id: "gateway-model",
+            recommended_api: "responses",
+            api: { responses: { base_url: "https://gateway.example/v1" } },
+          },
+        ],
+      },
+      "my-gateway",
+    );
+    expect(found).toBeDefined();
+    expect(found?.api).toBeUndefined();
+  });
+
   it("sends each API's key header, and fails in its own words without the key or the answer", async () => {
     const key = "discovery-key-that-must-not-leak";
     const sent: { url: string; headers: Headers }[] = [];

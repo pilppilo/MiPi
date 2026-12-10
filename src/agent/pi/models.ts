@@ -459,7 +459,13 @@ function discoveredCapabilities(entry: Record<string, unknown>) {
   return {
     contextWindow: positive(limit?.context),
     maxTokens: positive(limit?.output),
-    reasoning: hasEfforts ? true : reasoning?.supported === false ? false : undefined,
+    // `supported: true` with no `effort` list still means the model thinks: its levels come from the catalog or pi-ai.
+    reasoning:
+      hasEfforts || reasoning?.supported === true
+        ? true
+        : reasoning?.supported === false
+          ? false
+          : undefined,
     supportedThinkingLevels: hasEfforts ? levels : undefined,
     input,
     api,
@@ -504,10 +510,12 @@ export function parseDiscoveredModels(body: unknown, provider: string): SeamDisc
       rawId;
     const capabilities = discoveredCapabilities(entry);
     const api = capabilities.api;
-    // A built-in provider can use only the APIs its own catalog supplies endpoints for.
+    // Only a built-in provider takes a discovered API, and only one its own catalog supplies endpoints for. A custom
+    // provider keeps the API the owner configured: its base URL serves that one protocol, whatever its list advertises.
     const acceptsApi =
       api !== undefined &&
-      (shippedProvider(provider) === undefined || builtinApis(provider).includes(api));
+      shippedProvider(provider) !== undefined &&
+      builtinApis(provider).includes(api);
     found.push(
       discoveredModelDefaults(rawId, provider, {
         ...capabilities,
