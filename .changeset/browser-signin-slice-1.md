@@ -18,6 +18,8 @@ MIPI-141 (MIPI-118 Slice 1, before the spike): the groundwork for signing in thr
 **Fixed**
 
 - Browser usage stops accruing at the idle or takeover deadline. Expired sessions free their concurrency slots before reconciliation and are billed only once.
+- A sign-in redirected to another host, from the login page or after the form is sent, takes the browser route only when MiPi may fetch that host: plain `http`, an IP address, a local name or MiPi's own address (`ownHosts`) is refused outright.
+- Settings → Vault: a server refusal about a browser login's sign-in settings no longer leaves the login's page stuck behind a sign-in page it doesn't have.
 
 **Pi Durable**
 

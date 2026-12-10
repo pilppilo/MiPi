@@ -2095,6 +2095,7 @@ export class Vault implements AgentVault, EphemeralRows {
               const checkedUrl = urlRefusal(url.toString(), forLogin, ownHosts);
               return checkedUrl.kind === "refused" ? checkedUrl.reason : undefined;
             },
+            ownHosts,
           });
         } catch (error) {
           const said = deadline.signal.aborted

@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { checkPolicy } from "../src/agent/vault-policy.ts";
 import {
   applySetCookies,
+  BROWSER_ROUTE,
   type CookieJar,
   inputValue,
   mentionsSecondFactor,
@@ -426,6 +427,66 @@ describe("signIn on its own", () => {
       options(async () => answer()),
     );
     expect(named.kind).toBe("session");
+  });
+
+  // MIPI-141 review: a redirect to another host goes to a browser only when that host is one MiPi may fetch.
+  const OWN = "mipi.example.org";
+  const UNSAFE = [
+    ["http", "http://sso.example.net/", /only https/],
+    ["an IP address", "https://127.0.0.1/login", /IP addresses are refused/],
+    ["a local name", "https://sso.internal/login", /local and internal/],
+    ["MiPi's own host", `https://${OWN}/login`, /its own address/],
+  ] as const;
+
+  it.each(UNSAFE)(
+    "refuses a login page redirect to %s without the browser route",
+    async (_name, location, reason) => {
+      const sent: string[] = [];
+      const result = await signIn({ ...direct, page: `https://${HOST}/start` }, PASSWORD, {
+        ...options(async (request) => {
+          sent.push(`${request.method} ${request.url}`);
+          return new Response(null, { status: 302, headers: { Location: location } });
+        }),
+        ownHosts: [OWN],
+      });
+      expect(result).toMatchObject({
+        kind: "refused",
+        needsBrowser: false,
+        reason: expect.stringMatching(reason),
+      });
+      expect(result.kind === "refused" && result.reason).not.toContain(BROWSER_ROUTE);
+      expect(sent).toEqual([`GET https://${HOST}/start`]);
+    },
+  );
+
+  it.each(UNSAFE)(
+    "refuses a form that sends the sign-in on to %s without the browser route",
+    async (_name, location, reason) => {
+      const result = await signIn(direct, PASSWORD, {
+        ...options(
+          async () => new Response(null, { status: 302, headers: { Location: location } }),
+        ),
+        ownHosts: [OWN],
+      });
+      expect(result).toMatchObject({
+        kind: "refused",
+        needsBrowser: false,
+        reason: expect.stringMatching(reason),
+      });
+      expect(result.kind === "refused" && result.reason).not.toContain(BROWSER_ROUTE);
+    },
+  );
+
+  it("still routes a safe https redirect to another host to a browser", async () => {
+    const result = await signIn({ ...direct, page: `https://${HOST}/start` }, PASSWORD, {
+      ...options(
+        async () =>
+          new Response(null, { status: 302, headers: { Location: "https://sso.example.net/" } }),
+      ),
+      ownHosts: [OWN],
+    });
+    expect(result).toMatchObject({ kind: "refused", needsBrowser: true });
+    expect(result.kind === "refused" && result.reason).toContain(BROWSER_ROUTE);
   });
 });
 

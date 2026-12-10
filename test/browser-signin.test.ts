@@ -270,7 +270,11 @@ describe("the GET form probe", () => {
     ).toBe(false);
   });
 
-  const signInWith = (owner: string, target: ReturnType<typeof site>) =>
+  const signInWith = (
+    owner: string,
+    target: ReturnType<typeof site>,
+    ownHosts: readonly string[] = [],
+  ) =>
     withSql(owner, async (sql) => {
       const vault = await opened(sql, target.fetch);
       const saved = await vault.saveBotSecret({
@@ -282,7 +286,7 @@ describe("the GET form probe", () => {
       if (!saved.ok) throw new Error(saved.reason);
       const result = await vault.fetchWithSecret(
         { secretId: saved.id, intent: "read", method: "GET", url: `https://${HOST}/me` },
-        caller,
+        { ...caller, ownHosts },
       );
       return { result, seen: target.seen, memory: vault.siteSignIns.get(HOST) };
     });
@@ -331,6 +335,28 @@ describe("the GET form probe", () => {
     expect(seen).toEqual(["GET /login"]);
     expect(memory).toBeUndefined();
   });
+
+  it.each([
+    ["http", "http://sso.example.net/"],
+    ["an IP address", "https://127.0.0.1/login"],
+    ["MiPi's own host", "https://mipi.example.org/login"],
+  ])(
+    "refuses a cross-host GET redirect to %s without the browser route",
+    async (_name, location) => {
+      const { result, seen, memory } = await signInWith(
+        `probe-unsafe-${_name.replaceAll(/\W/g, "-")}`,
+        site("", { status: 302, headers: { Location: location } }),
+        ["mipi.example.org"],
+      );
+      expect(result).toMatchObject({
+        kind: "refused",
+        reason: expect.stringContaining("refused address"),
+      });
+      expect(result.kind === "refused" && result.reason).not.toContain(BROWSER_ROUTE);
+      expect(seen).toEqual(["GET /login"]);
+      expect(memory).toBeUndefined();
+    },
+  );
 
   it.each([302, 401, 403])(
     "doesn't record form sign-in when the first read returns %s",
