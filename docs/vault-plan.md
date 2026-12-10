@@ -203,7 +203,11 @@ A bot secret can be a **site login**: its value is a password, and its policy ca
   becomes one, checked by the vault on every policy write, not only in the form.
 - **Signing in** (`src/agent/vault-login.ts`): only after every policy check and any approval, inside
   `fetchWithSecret`, like decrypting a header secret's value, within the request deadline. Every hop of the login page
-  is checked by the same URL rules; a redirect to another host refuses. The form's answer is judged in this order: a
+  is checked by the same URL rules. A redirect to another public HTTPS host returns the browser route without being
+  followed. The login page itself must answer below 400
+  and hold a `<form>` with a password field (`type=password`, or the configured name): a 404 or 410, or a page with no
+  such form, refuses with the browser route before any POST (the GET probe, MIPI-118), so a site never sees a failed
+  sign-in it could lock the account for. The form's answer is judged in this order: a
   CAPTCHA, a bot challenge (`cf-mitigated`, or a 403 "just a moment"), or a one-time-code field refuses and points to
   Vault 9; a status of 400 or more refuses; a redirect back to the login page refuses. Only then is it a sign-in: the
   form itself set the named session cookie, live, or with none named, set at least one live cookie. Words about 2FA
@@ -216,6 +220,15 @@ A bot secret can be a **site login**: its value is a password, and its policy ca
   site's answer and is returned as it is, and a redirect to the login page fails at once with a clear reason.
 - **Scrubbing:** the response is cleaned of the password and of every cookie value the session has seen, rotated or
   cleared ones included (the last 256, 8 characters or more as for any secret); `Set-Cookie` is never shown.
+- **Browser logins and site sign-in memory (MIPI-118, before the spike):** a `site-login` may be a browser login
+  (`login.mode: "browser"`): no password (its stored value is empty), form action or field names, the same policy,
+  list, audit and secret ID. Older builds refuse it (no `action`), and an edit never turns a form login into one or
+  back. With no browser built yet, a use refuses with the browser route before any card. `app_site_signin` keeps, per
+  host, the method confirmed by a successful read, the login page, approved sign-in provider hosts and `needsOwner`.
+  It holds no secret and is exported. Form sign-ins record their method after the Vault read succeeds. A refusal that
+  points to the browser does not write a successful browser method.
+  `app_browser_sessions` (not exported) and `app_browser_meter` (per UTC month, exported) track the browsers open for
+  a sign-in and the hours they cost (`browser-sessions.ts`).
 - **Not covered:** sites that need JavaScript, a CAPTCHA or 2FA (the browser route, Vault 9); a login's own POST is
   part of the one approved or allowed use, not a separate approval; no editor for fixed fields yet (a saved login
   keeps its own); the "secret needed" card can't ask for a site login yet.

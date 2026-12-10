@@ -177,6 +177,22 @@ describe("Logins and Secrets (MIPI-116)", () => {
     expect(loginHasAdvanced(login)).toBe(false);
   });
 
+  it("shows a browser login's account label and metadata without offering form settings", () => {
+    const item: BotSecretInfo = {
+      ...login,
+      policy: { ...login.policy, login: { mode: "browser", username: "work account" } },
+    };
+    const html = renderToStaticMarkup(
+      <VaultLoginForm {...form} item={item} locked={false} remove={async () => {}} />,
+    );
+    expect(html).toContain("This login uses a browser.");
+    expect(html).toContain('value="work account"');
+    expect(html).toContain('name="name"');
+    expect(html).not.toContain("How the site signs in");
+    expect(html).not.toContain(">Replace</");
+    expect(html).toContain(">Delete login</span>");
+  });
+
   it("leaves the site out of a login's subtitle when its name already says it, whatever the case", () => {
     expect(loginDetail({ ...login, name: "Forum.Example.com" })).toBe("jerome");
     expect(loginDetail({ ...login, name: "Forum" })).toBe("jerome · forum.example.com");

@@ -13,9 +13,9 @@
  *
  * Core code: it names no door, extension, provider or site.
  */
-import type { SiteLogin } from "../lib/vault.ts";
+import type { FormSiteLogin, SiteLogin } from "../lib/vault.ts";
 import { readCapped } from "../lib/read-capped.ts";
-import { MAX_REDIRECTS } from "./outbound.ts";
+import { MAX_REDIRECTS, refusedUrl } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { addressRefusal, rawPathOf, rawPathRefusal } from "./vault-policy.ts";
 
@@ -40,7 +40,15 @@ export type SignInResult =
       /** Every cookie value the sign-in saw, kept or not: the scrubber hides all of them. */
       readonly seen: ReadonlySet<string>;
     }
-  | { readonly kind: "refused"; readonly reason: string };
+  | {
+      readonly kind: "refused";
+      readonly reason: string;
+      /**
+       * Whether the site plainly needs a real browser (MIPI-118): a CAPTCHA, a bot challenge, a code field, a login
+       * page with no form to fill or none at all, or a sign-in sent on to another host. A wrong password is not one.
+       */
+      readonly needsBrowser: boolean;
+    };
 
 /** Sends one request with no redirect followed; the vault's own fetch, within its deadline. */
 export type LoginSend = (request: Request) => Promise<Response>;
@@ -135,7 +143,7 @@ export function inputValue(html: string, name: string): string | undefined {
 
 /** Whether a page has a field for a one-time code. */
 const hasCodeField = (html: string): boolean =>
-  inputs(html).some(
+  inputs(withoutInertMarkup(html)).some(
     (attributes) =>
       CODE_NAME.test(attributes.get("name") ?? "") ||
       CODE_AUTOCOMPLETE.test(attributes.get("autocomplete") ?? ""),
@@ -157,6 +165,36 @@ export function personNeeded(text: string, status: number, headers: Headers): st
   return undefined;
 }
 
+/** Ignore HTML comments and script bodies while looking for fields that a person can fill. */
+const withoutInertMarkup = (html: string): string =>
+  html.replace(
+    /<!--[\s\S]*?(?:-->|$)|<script(?=\s|>)(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/script\s*>|$)/gi,
+    "",
+  );
+
+/** Detect a real form containing a password input or the configured password field. */
+export function hasPasswordForm(html: string, passwordField: string): boolean {
+  let inForm = false;
+  // Consume complete tags to skip markup inside quoted attributes. Each opening form is visited once,
+  // including when the page leaves the form open at the end of the HTML.
+  const tags = withoutInertMarkup(html).matchAll(
+    /<(\/?)([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi,
+  );
+  for (const [tag, slash, name] of tags) {
+    const element = name?.toLowerCase();
+    if (element === "form") inForm = slash === "";
+    if (!inForm || slash !== "" || element !== "input") continue;
+    const [attributes] = inputs(tag);
+    if (
+      attributes?.get("type")?.toLowerCase() === "password" ||
+      attributes?.get("name") === passwordField
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Whether a failed sign-in's answer talks about a second factor. */
 export const mentionsSecondFactor = (text: string): boolean => SECOND_FACTOR_WORDS.test(text);
 
@@ -172,7 +210,8 @@ export function setCookieValues(lines: readonly string[]): string[] {
 
 /** Whether a URL is the login page or the form's address: a redirect there means the session ended. */
 export function isLoginAddress(url: URL, login: SiteLogin): boolean {
-  return [login.page, login.action].some((address) => {
+  const addresses = login.mode === "browser" ? [login.page] : [login.page, login.action];
+  return addresses.some((address) => {
     if (address === undefined) return false;
     const target = URL.parse(address);
     return (
@@ -209,6 +248,14 @@ interface SignInOptions {
   readonly userAgent: string;
   /** Whether a redirect target may be followed: the policy's URL rules. */
   readonly allowed: (url: URL) => string | undefined;
+  /** MiPi's own hostnames (`AgentSettings.ownHosts`): another host a redirect names is refused, not routed to a browser. */
+  readonly ownHosts?: readonly string[];
+}
+
+/** Why a redirect to another host is refused outright, or undefined when a browser may take it on. */
+function crossHostRefusal(next: URL, ownHosts: readonly string[]): string | undefined {
+  if (next.protocol !== "https:") return "only https is allowed with a login";
+  return refusedUrl(next, ownHosts) ?? rawPathRefusal(next.pathname);
 }
 
 /**
@@ -217,12 +264,16 @@ interface SignInOptions {
  */
 export async function signIn(
   // The username to sign in with: the stored one, or a login provider's, resolved for this sign-in (MIPI-112).
-  login: SiteLogin & { readonly username: string },
+  login: FormSiteLogin & { readonly username: string },
   password: string,
   options: SignInOptions,
 ): Promise<SignInResult> {
-  const refuse = (reason: string): SignInResult => ({ kind: "refused", reason });
-  const { send, now, userAgent, allowed } = options;
+  const refuse = (reason: string, needsBrowser = false): SignInResult => ({
+    kind: "refused",
+    reason,
+    needsBrowser,
+  });
+  const { send, now, userAgent, allowed, ownHosts = [] } = options;
   const jar: CookieJar = new Map();
   const seen = new Set<string>();
   const take = (lines: readonly string[]): void => {
@@ -269,16 +320,37 @@ export async function signIn(
         const next = URL.parse(location, url);
         if (next === null) return refuse("the login page redirects to an address that isn't a URL");
         if (normalHost(next.hostname) !== normalHost(url.hostname)) {
-          return refuse(`the login page redirects to ${normalHost(next.hostname)}, another host`);
+          const unsafeTarget = crossHostRefusal(next, ownHosts);
+          if (unsafeTarget !== undefined) {
+            return refuse(`the login page redirects to a refused address: ${unsafeTarget}`);
+          }
+          return refuse(
+            `the login page redirects to ${normalHost(next.hostname)}, another host; ${BROWSER_ROUTE}`,
+            true,
+          );
         }
         url = next;
         continue;
       }
       html = new TextDecoder().decode((await readCapped(response, MAX_LOGIN_BYTES)).bytes);
       const person = personNeeded(html, response.status, response.headers);
-      if (person !== undefined) return refuse(person);
+      if (person !== undefined) return refuse(person, true);
+      // No login page here: the site's sign-in is elsewhere, often behind a button only a browser follows (MIPI-118).
+      if (response.status === 404 || response.status === 410) {
+        return refuse(
+          `the login page answered ${response.status}: the site's sign-in is somewhere else; set the login page, or ${BROWSER_ROUTE}`,
+          true,
+        );
+      }
       if (response.status >= 400) {
         return refuse(`the login page answered ${response.status}`);
+      }
+      // The GET probe (MIPI-118): only a page with a form to fill is POSTed to.
+      if (!hasPasswordForm(html, login.passwordField)) {
+        return refuse(
+          `the login page has no sign-in form MiPi can fill (it may be built with JavaScript); ${BROWSER_ROUTE}`,
+          true,
+        );
       }
       break;
     }
@@ -318,9 +390,9 @@ export async function signIn(
   const answer = new TextDecoder().decode((await readCapped(response, MAX_LOGIN_BYTES)).bytes);
   // A person is needed: refuse first, whatever cookies came with it.
   const person = personNeeded(answer, response.status, response.headers);
-  if (person !== undefined) return refuse(person);
+  if (person !== undefined) return refuse(person, true);
   const secondFactor = mentionsSecondFactor(answer)
-    ? ` It mentions a second factor (2FA): ${BROWSER_ROUTE}.`
+    ? " The page mentions a second factor (2FA)."
     : "";
   if (response.status >= 400) {
     return refuse(
@@ -343,8 +415,15 @@ export async function signIn(
   ) {
     const next = URL.parse(location, action);
     if (next !== null && normalHost(next.hostname) !== normalHost(action.hostname)) {
+      const unsafeTarget = crossHostRefusal(next, ownHosts);
+      if (unsafeTarget !== undefined) {
+        return refuse(
+          `the site sent the sign-in on to a refused address: ${unsafeTarget}.${secondFactor}`,
+        );
+      }
       return refuse(
         `the site sent the sign-in on to ${normalHost(next.hostname)}, another host: name the session cookie if this is right, or ${BROWSER_ROUTE}.${secondFactor}`,
+        true,
       );
     }
   }
@@ -361,7 +440,7 @@ export async function signIn(
       ? "the form set no cookie"
       : `the form didn't set the "${login.sessionCookie}" cookie`;
   return refuse(
-    `${missing} (status ${response.status}): the username or password may be wrong, or the site may need JavaScript (${BROWSER_ROUTE}).${secondFactor}`,
+    `${missing} (status ${response.status}): check the username, password, or form settings.${secondFactor}`,
   );
 }
 

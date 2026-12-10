@@ -68,8 +68,17 @@ By default MiPi loads `https://<site>/login`, posts the form back to the same ad
 - **Session cookie**: the cookie the site sets once you're signed in. Naming it makes the check exact.
 
 Some sites can't be signed in to this way. When the login asks for a CAPTCHA, a second factor (2FA) or a bot check,
-or needs JavaScript, MiPi refuses with that reason instead of trying to get past it. Those sites need a real browser,
-which will come as an optional extension (MIPI-118).
+or needs JavaScript, MiPi refuses with that reason instead of trying to get past it. Before it sends your password,
+MiPi loads the configured login page and looks for a password field inside a sign-in form. If the page is missing,
+redirects to a sign-in provider, or lacks a password field (for example, a username-first sign-in), MiPi stops before
+sending the form. Those sites need a real browser, which will come as an optional extension (MIPI-118). A redirect to
+an address MiPi would never fetch (plain `http`, an IP address, a local name, or MiPi's own address) is refused
+outright instead, both from the login page and after the form is sent. A login with no configured page still submits
+the form directly. MiPi remembers a form sign-in once a read confirms it worked.
+
+A login can also be marked as a browser login: it has no password, and you sign in yourself in the browser (single
+sign-on, a passkey). Until a browser is turned on, a bot that tries one is told plainly that no browser is available.
+In Settings → Vault you can edit its name and access or delete it.
 
 ## Add a secret
 

@@ -71,7 +71,7 @@ type LoginPage = "bots" | "approved" | "signin" | "audit";
 /** Whether a saved Login has settings beyond the defaults, so its Advanced section opens. */
 export function loginHasAdvanced(item: BotSecretInfo): boolean {
   const { port, paths, methods, login } = item.policy;
-  if (login === undefined) return false;
+  if (login === undefined || login.mode === "browser") return false;
   const host = item.policy.hosts[0] ?? "";
   const page = login.page ?? "";
   return (
@@ -120,13 +120,15 @@ export function VaultLoginForm({
   const { page, stack, open, show, back } = useSubPage<LoginPage>();
   useDirty(dirty);
   const policy = item?.policy;
-  const login = policy?.login;
+  const savedLogin = policy?.login;
+  const browserLogin = savedLogin?.mode === "browser" ? savedLogin : undefined;
+  const login = savedLogin?.mode === "browser" ? undefined : savedLogin;
   const [site, setSite] = useState(policy?.hosts[0] ?? "");
   const [name, setName] = useState(item?.name ?? "");
-  const [username, setUsername] = useState(login?.username ?? "");
+  const [username, setUsername] = useState(savedLogin?.username ?? "");
   const [provider, setProvider] = useState(item?.provider ?? "mipi");
   const [replace, setReplace] = useState(false);
-  const replacing = item === undefined || (replace && !locked);
+  const replacing = browserLogin === undefined && (item === undefined || (replace && !locked));
   // Only the length of what is typed, for the short-password warning: the password never enters React state.
   const [valueLength, setValueLength] = useState(0);
   const [access, setAccess] = useState<BotAccess>(policy?.botAccess ?? NEW_ITEM_ACCESS);
@@ -150,12 +152,17 @@ export function VaultLoginForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
+  // A browser login has no sign-in sub-page (MIPI-141 review): an error that would open it stays on this page.
+  const showSignIn = (): void => {
+    if (browserLogin === undefined) show("signin");
+  };
   const offered = offeredProviders(providers, "login");
   const providerInfo = providers.find(({ id }) => id === provider);
   const builtIn = provider === "mipi";
   // A login provider gives the username with the password (MIPI-112): the username here is then only a label.
   // An existing login from an uninstalled source can keep an empty account label during edits.
   const usernameOptional =
+    browserLogin !== undefined ||
     providerInfo?.logins === true ||
     (!replacing &&
       !builtIn &&
@@ -224,17 +231,17 @@ export function VaultLoginForm({
       return;
     }
     if (methods.length === 0) {
-      show("signin");
+      showSignIn();
       setError("Select at least one HTTP method.");
       return;
     }
     if (pathPrefixes.some((path) => !path.startsWith("/"))) {
-      show("signin");
+      showSignIn();
       setError("Start each path prefix with /.");
       return;
     }
     if (csrfFrom !== "none" && (csrfName.trim() === "" || csrfAs.trim() === "")) {
-      show("signin");
+      showSignIn();
       setError("Name where the CSRF token comes from and where it goes.");
       return;
     }
@@ -254,7 +261,7 @@ export function VaultLoginForm({
       host,
       port,
     });
-    const siteLogin: SiteLogin = {
+    const siteLogin: SiteLogin = browserLogin ?? {
       ...(username.trim() === "" ? {} : { username: username.trim() }),
       // A direct-POST login (a form address, no login page, no CSRF token) keeps no login page.
       ...siteLoginAddresses({ ...addresses, csrf: csrfFrom !== "none", host, port }),
@@ -271,7 +278,10 @@ export function VaultLoginForm({
       category: SECRET_AUTH_TYPES["site-login"].category,
       // The name tells accounts apart; left blank, it's the site.
       name: (name.trim() || host).slice(0, 80),
-      hint: String(form.get("hint") ?? "").trim() || null,
+      hint:
+        browserLogin === undefined
+          ? String(form.get("hint") ?? "").trim() || null
+          : (item?.hint ?? null),
       policy: {
         ...accessFromForm(form, access, policy),
         hosts: [host],
@@ -293,7 +303,7 @@ export function VaultLoginForm({
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "Couldn't save the login.";
       // The login page and form address sit on the sign-in page: open it when the server refuses one.
-      if (message.includes("login:")) show("signin");
+      if (message.includes("login:")) showSignIn();
       setError(message);
     } finally {
       setBusy(false);
@@ -391,6 +401,7 @@ export function VaultLoginForm({
           <input
             name="site"
             value={site}
+            readOnly={browserLogin !== undefined}
             onChange={(event) => setSite(event.currentTarget.value)}
             autoComplete="off"
             spellCheck={false}
@@ -423,6 +434,7 @@ export function VaultLoginForm({
           <input
             name="username"
             value={username}
+            readOnly={browserLogin !== undefined}
             onChange={(event) => setUsername(event.currentTarget.value)}
             autoComplete="off"
             spellCheck={false}
@@ -444,7 +456,7 @@ export function VaultLoginForm({
             required={!usernameOptional}
           />
         </FieldRow>
-        {valueRows}
+        {browserLogin === undefined ? valueRows : null}
       </Group>
       {replacing && entry === "connect-first" && providerInfo !== undefined ? (
         <Footnote role="status">
@@ -489,8 +501,13 @@ export function VaultLoginForm({
           />
         ) : null}
       </Group>
+      {browserLogin === undefined ? null : (
+        <Footnote>This login uses a browser. You can edit its name and access here.</Footnote>
+      )}
       <Group label="More">
-        <NavRow title="How the site signs in" onClick={() => open("signin")} />
+        {browserLogin === undefined ? (
+          <NavRow title="How the site signs in" onClick={() => open("signin")} />
+        ) : null}
         {item === undefined ? null : (
           <NavRow title="Audit" value={lastUsedText(item)} onClick={() => open("audit")} />
         )}
@@ -688,7 +705,7 @@ export function VaultLoginForm({
                 {errorNote}
               </Page>,
             ],
-            ["signin", signIn],
+            ...(browserLogin === undefined ? ([["signin", signIn]] as const) : []),
             ...(item === undefined
               ? []
               : ([

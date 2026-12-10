@@ -761,6 +761,11 @@ describe("the owner Vault API", () => {
       { ...MOVE_LOGIN, category: "token" },
       { ...MOVE_LOGIN, policy: { ...MOVE_LOGIN.policy, bots: [] } },
       { ...MOVE_LOGIN, provider: "bitwarden" },
+      {
+        ...MOVE_LOGIN,
+        value: "",
+        policy: { ...MOVE_LOGIN.policy, login: { mode: "browser", username: "owner" } },
+      },
     ]) {
       expect(await metadata(await post(route, invalid), 400)).toMatchObject({
         error: "A move requires a login for MiPi.",
