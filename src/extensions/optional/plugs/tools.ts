@@ -3,10 +3,11 @@
  * of their tools. All three are untrusted: a server writes its tools' names, descriptions and schemas as well as its
  * results, so whatever the model reads from a plug is data, fenced, and keeps the chat out of memory.
  *
- * Only a bot (MiPi, a purpose bot, or a cobot for its bot) uses plugs, and only those the owner granted it. A call asks
- * the owner on one card unless the owner's allow rules cover it on a clean owner turn. A signed-in plug's call goes
- * through the Vault (`fetchWithSecret`), which applies the secret's own policy, asks for it, audits it and scrubs it;
- * a public plug's goes out directly, by the same outbound rules.
+ * Only a bot (MiPi, a purpose bot, or a cobot for its bot) uses plugs, and only those the owner granted it. Each tool is
+ * Allow, Ask first or Block, as with MCP connectors in Claude: an allowed tool runs whoever started the turn and whatever
+ * the chat read, unless the chat holds private data from another host (the egress lock asks). A signed-in plug's call
+ * goes through the Vault (`fetchWithSecret`), which applies the secret's own policy, asks for it, audits it and scrubs
+ * it; a public plug's goes out directly, by the same outbound rules.
  */
 import { awaitApproval, cardArguments, EXPIRED_TEXT } from "../../../agent/approvals.ts";
 import type { Context } from "../../../agent/pi/context.ts";
@@ -22,7 +23,7 @@ import { map, obj, opt, str, unknown } from "../../../agent/pi/schema.ts";
 import { describeOrigins, recordOrigin } from "../../../agent/egress-lock.ts";
 import { MAX_TEXT } from "../../../agent/outbound.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
-import { crossHost, type AskFacts } from "../../../agent/vault-policy.ts";
+import { crossHost } from "../../../agent/vault-policy.ts";
 import {
   askFacts,
   MAX_REQUEST_BODY,
@@ -33,16 +34,8 @@ import {
 import { attribute, clip, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
-import { argumentProblem, rulesAllow } from "./rules.ts";
-import {
-  type CachedTool,
-  type DefaultPermission,
-  type PlugConfig,
-  plain,
-  plugHost,
-  PlugsDoc,
-  PlugTools,
-} from "./state.ts";
+import { argumentProblem, toolPermission } from "./rules.ts";
+import { type CachedTool, type PlugConfig, plain, plugHost, PlugsDoc, PlugTools } from "./state.ts";
 
 export const PLUG_LIST_TOOL = "plug_list";
 export const PLUG_SCHEMA_TOOL = "plug_schema";
@@ -64,7 +57,6 @@ const findPlug = (plugs: readonly PlugConfig[], ref: string): PlugConfig | undef
 
 type BotView = {
   readonly botId: number | undefined;
-  readonly defaultPermission: DefaultPermission;
   readonly plugs: readonly PlugConfig[];
 };
 
@@ -75,7 +67,6 @@ async function botView(api: ToolExecutionApi, context: Context): Promise<BotView
     const doc = await tx.doc(PlugsDoc);
     return {
       botId,
-      defaultPermission: doc.defaultPermission,
       plugs: botId === undefined ? [] : plain(doc.plugs.filter(({ bots }) => bots.includes(botId))),
     };
   }, context);
@@ -108,10 +99,15 @@ export const plugListTool: ToolRegistration = {
         tools.length === 0
           ? "No tools yet: the owner refreshes the plug in Settings → Plugs."
           : tools
-              .map(
-                ({ name, description }) =>
-                  `- ${name}: ${clip(description.replace(/\s+/g, " "), 200)}`,
-              )
+              // A blocked tool isn't offered at all; the others say whether the owner is asked.
+              .flatMap(({ name, description }) => {
+                const permission = toolPermission(plug, name);
+                return permission === "block"
+                  ? []
+                  : [
+                      `- ${name}${permission === "ask" ? " (asks the owner)" : ""}: ${clip(description.replace(/\s+/g, " "), 200)}`,
+                    ];
+              })
               .join("\n");
       blocks.push(
         `<plug name="${attribute(plug.name)}" host="${attribute(plugHost(plug))}" sign_in="${plug.auth.kind === "none" ? "none" : "vault secret"}">\n${defang(lines)}\n</plug>`,
@@ -205,13 +201,10 @@ function shapeResult(plug: PlugConfig, tool: string, result: unknown): ToolExecu
   );
 }
 
-const cleanTurn = (facts: AskFacts, host: string): boolean =>
-  !facts.untrustedRun && !facts.nonOwnerInput && !facts.automated && !crossHost(facts, host);
-
 export const plugCallTool: ToolRegistration = {
   name: PLUG_CALL_TOOL,
   description:
-    "Call one tool on a plug (a remote service the owner connected). Check its arguments with plug_schema first. The owner approves each call unless their allow rules cover it. If the plug refuses, report its reason as given.",
+    "Call one tool on a plug (a remote service the owner connected). Check its arguments with plug_schema first. A tool marked (asks the owner) in plug_list waits for the owner's approval; the others run. If the plug refuses, report its reason as given.",
   parameters: obj({
     plug: str({ minLength: 1, maxLength: 128, description: "The plug's name, from plug_list" }),
     tool: str({ minLength: 1, maxLength: 128, description: "The tool's name, from plug_list" }),
@@ -294,13 +287,13 @@ export const plugCallTool: ToolRegistration = {
         true,
       );
     }
-    const allowed = rulesAllow(
-      view.defaultPermission,
-      plug.permission,
-      plug.allowRules,
-      tool.name,
-      toolArgs,
-    );
+    // The owner's setting for this tool, as in Claude's MCP settings. An allowed tool runs without a card whoever
+    // started the turn and whatever the chat read; only the egress lock still asks (MIPI-119).
+    const permission = toolPermission(plug, tool.name);
+    if (permission === "block") {
+      return toolText(`Plug call refused: the owner blocked ${tool.name} on ${plug.name}.`, true);
+    }
+    const allowed = permission === "allow";
     // One card for the call. The owner must see every word they approve: a call too long for it is refused, not cut.
     const ask = async (): Promise<ToolExecutionResult | ToolPark> => {
       if (cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS) {
@@ -317,8 +310,8 @@ export const plugCallTool: ToolRegistration = {
     let post: McpPost;
     switch (plug.auth.kind) {
       case "none":
-        // A public plug: only the owner's rules on a clean turn let it go, and the egress lock asks too (MIPI-119).
-        if (!approved && !(allowed && cleanTurn(facts, host))) return ask();
+        // A public plug: an allowed tool goes, unless the chat holds private data from another site (MIPI-119).
+        if (!approved && !(allowed && !crossHost(facts, host))) return ask();
         post = publicPost(plug.url, ownHosts);
         break;
       case "secret":

@@ -16,11 +16,11 @@ import type { PlugView } from "../../../lib/plugs.ts";
 import { forgetSession, listTools, type McpPost, publicPost, sessionKey } from "./mcp.ts";
 import {
   type CachedTool,
-  checkAllowRules,
   checkAuth,
   checkBots,
   checkName,
   checkPermission,
+  checkToolPermissions,
   checkUrl,
   keptTool,
   MAX_PLUGS,
@@ -79,7 +79,7 @@ async function list(context: ExtensionRouteContext): Promise<Response> {
         ...(tools.protocolVersion === undefined ? {} : { protocolVersion: tools.protocolVersion }),
       });
     }
-    return plain({ defaultPermission: doc.defaultPermission, plugs });
+    return plain({ plugs });
   }, BACKGROUND_CONTEXT);
   // The header secrets a plug can sign in with, for the picker: names and hosts, never a value.
   return json({ ...state, secrets: context.vault?.headerSecrets() ?? [] });
@@ -123,7 +123,7 @@ async function create(
       auth: auth.value,
       bots: [...bots.value],
       permission: permission.value,
-      allowRules: [],
+      toolPermissions: {},
       createdAt: now,
       updatedAt: now,
     };
@@ -141,7 +141,7 @@ async function update(
   const input = bodyOf(request);
   if (input === undefined || Object.keys(input).length === 0)
     return error("Send the changes as JSON", 400);
-  const known = new Set(["name", "url", "auth", "bots", "permission", "allowRules"]);
+  const known = new Set(["name", "url", "auth", "bots", "permission", "toolPermissions"]);
   const unknownField = Object.keys(input).find((key) => !known.has(key));
   if (unknownField !== undefined) return error(`"${unknownField}" can't be changed`, 400);
   const patch: { -readonly [K in keyof PlugConfig]?: PlugConfig[K] } = {};
@@ -173,10 +173,10 @@ async function update(
     if (!checked.ok) return error(checked.reason, 400);
     patch.permission = checked.value;
   }
-  if ("allowRules" in input) {
-    const checked = checkAllowRules(input["allowRules"]);
+  if ("toolPermissions" in input) {
+    const checked = checkToolPermissions(input["toolPermissions"]);
     if (!checked.ok) return error(checked.reason, 400);
-    patch.allowRules = checked.value;
+    patch.toolPermissions = checked.value;
   }
   const result = await context.harness.commit(async (tx) => {
     const doc = await tx.doc(PlugsDoc);
@@ -191,7 +191,14 @@ async function update(
     ) {
       return { kind: "taken" as const };
     }
-    const next: PlugConfig = { ...current, ...patch, updatedAt: Date.now() };
+    const moved = patch.url !== undefined && patch.url !== current.url;
+    const next: PlugConfig = {
+      ...current,
+      ...patch,
+      // Another server: a setting for one of the old server's tools says nothing about a tool of the same name there.
+      ...(moved && patch.toolPermissions === undefined ? { toolPermissions: {} } : {}),
+      updatedAt: Date.now(),
+    };
     doc.plugs[index] = next;
     // Another server or sign-in: the old session means nothing to it.
     if (next.url !== current.url || JSON.stringify(next.auth) !== JSON.stringify(current.auth)) {
@@ -236,19 +243,6 @@ async function remove(id: string, context: ExtensionRouteContext): Promise<Respo
   if (removed === undefined) return error("No such plug", 404);
   forgetSession(sessionKey(removed));
   return new Response(null, { status: 204 });
-}
-
-async function settings(
-  request: ExtensionRouteRequest,
-  context: ExtensionRouteContext,
-): Promise<Response> {
-  const input = bodyOf(request);
-  const value = input?.["defaultPermission"];
-  if (value !== "ask" && value !== "rules") return error("defaultPermission is ask or rules", 400);
-  await context.harness.commit(async (tx) => {
-    (await tx.doc(PlugsDoc)).defaultPermission = value;
-  }, BACKGROUND_CONTEXT);
-  return json({ defaultPermission: value });
 }
 
 async function tools(id: string, context: ExtensionRouteContext): Promise<Response> {
@@ -358,6 +352,21 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     doc.tools = kept;
     doc.fetchedAt = Date.now();
     doc.protocolVersion = listed.protocolVersion;
+    // A tool that's gone loses its setting: should the service bring one back by that name, it starts on the default.
+    const plugs = await tx.doc(PlugsDoc);
+    const index = plugs.plugs.findIndex((one) => one.id === id);
+    const current = index < 0 ? undefined : plain(plugs.plugs[index]!);
+    if (
+      current !== undefined &&
+      changes.removed.some((name) => Object.hasOwn(current.toolPermissions, name))
+    ) {
+      plugs.plugs[index] = {
+        ...current,
+        toolPermissions: Object.fromEntries(
+          Object.entries(current.toolPermissions).filter(([name]) => after.has(name)),
+        ),
+      };
+    }
     return changes;
   }, BACKGROUND_CONTEXT);
   return json({
@@ -379,9 +388,6 @@ export const plugsRoutes: ExtensionRouteRegistration = {
       if (method === "GET") return list(context);
       if (method === "POST") return create(request, context);
       return notAllowed("GET, POST");
-    }
-    if (subpath === "/settings") {
-      return method === "PATCH" ? settings(request, context) : notAllowed("PATCH");
     }
     const item = ITEM.exec(subpath)?.[1];
     if (item !== undefined && PLUG_ID.test(item)) {

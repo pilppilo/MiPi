@@ -1,6 +1,5 @@
 /** Settings → Plugs over `/api/plugs` (MIPI-139): same-origin JSON, never a secret's value. */
 import type {
-  DefaultPermission,
   PlugConfig,
   PlugInput,
   PlugRefresh,
@@ -45,11 +44,6 @@ export const plugsApi = {
   update: (id: string, patch: Partial<PlugInput>) =>
     request<PlugConfig>(itemPath(id), { method: "PATCH", body: patch }),
   remove: (id: string) => request<void>(itemPath(id), { method: "DELETE" }),
-  setDefault: (defaultPermission: DefaultPermission) =>
-    request<{ defaultPermission: DefaultPermission }>(`${ROOT}/settings`, {
-      method: "PATCH",
-      body: { defaultPermission },
-    }),
   refresh: (id: string) =>
     request<PlugRefresh>(`${itemPath(id)}/refresh`, { method: "POST", body: {} }),
   tools: (id: string, signal?: AbortSignal) =>

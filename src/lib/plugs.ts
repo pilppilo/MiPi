@@ -12,19 +12,13 @@ export type PlugAuth =
       readonly staticHeaders?: Record<string, string>;
     };
 
-/** Per plug: ask every call, allow the tools and argument values its rules name, or allow every tool. */
-export type PlugPermission = "ask" | "allow-selected" | "allow-all";
-/** For every plug: always ask, or use each plug's own permission. */
-export type DefaultPermission = "ask" | "rules";
-
-export type PlugAllowRule =
-  | { readonly kind: "tool"; readonly tool: string }
-  | {
-      readonly kind: "arg";
-      readonly tool: string;
-      readonly argument: string;
-      readonly values: string[];
-    };
+/**
+ * What a call to one tool does, as in Claude's MCP settings: run without asking, ask the owner each time, or never
+ * run. Even an allowed call asks while the chat holds private data from another site (the egress lock, MIPI-119).
+ */
+export type ToolPermission = "allow" | "ask" | "block";
+/** A plug's default, for every tool it has no setting for (one the service adds later too). */
+export type PlugPermission = "ask" | "allow";
 
 export type PlugConfig = {
   readonly id: string;
@@ -33,8 +27,10 @@ export type PlugConfig = {
   readonly auth: PlugAuth;
   /** The bots that may use it: MiPi by default. A cobot uses its bot's. */
   readonly bots: number[];
+  /** The default for its tools. */
   readonly permission: PlugPermission;
-  readonly allowRules: PlugAllowRule[];
+  /** Per tool, by name: overrides the default. */
+  readonly toolPermissions: Record<string, ToolPermission>;
   readonly createdAt: number;
   readonly updatedAt: number;
 };
@@ -58,7 +54,6 @@ export type PlugSecretChoice = {
 
 /** `GET /api/plugs`. */
 export type PlugsList = {
-  readonly defaultPermission: DefaultPermission;
   readonly plugs: readonly PlugView[];
   readonly secrets: readonly PlugSecretChoice[];
 };
@@ -70,6 +65,7 @@ export type PlugInput = {
   readonly auth: PlugAuth;
   readonly bots: readonly number[];
   readonly permission?: PlugPermission;
+  readonly toolPermissions?: Record<string, ToolPermission>;
 };
 
 /** A tool as Settings lists it. */

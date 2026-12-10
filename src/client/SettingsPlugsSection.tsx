@@ -3,16 +3,17 @@
  * address, how MiPi signs in (nothing, or a Vault secret sent in its header), and the bots that may use it. Shown only
  * while the agent advertises the `plugs` capability. A secret's value never comes here: a plug names its secret.
  *
- * Signing in with OAuth (slice 2) and per-tool allow rules with a review of changed tools (slice 3) come later.
+ * Each tool is Allow, Ask first or Block, as with MCP connectors in Claude. Signing in with OAuth (slice 2) and a review
+ * of changed tools before they are kept (slice 3) come later.
  */
 import { type FormEvent, useEffect, useId, useState } from "react";
 import type { ConversationSummary } from "../protocol.ts";
 import type {
-  DefaultPermission,
   PlugPermission,
   PlugsList,
   PlugToolSummary,
   PlugView,
+  ToolPermission,
 } from "../lib/plugs.ts";
 import { plugsApi } from "./plugs-api.ts";
 import { keyedPage, Page, PageStack, usePages } from "./settings-nav.tsx";
@@ -24,7 +25,6 @@ import {
   FieldRow,
   Footnote,
   Group,
-  InfoRow,
   NavRow,
   Notice,
   Pill,
@@ -35,20 +35,23 @@ type PlugsPage = { readonly kind: "add" } | { readonly kind: "plug"; readonly id
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "Plugs request failed.";
 
-const DEFAULT_CHOICES: readonly { value: DefaultPermission; label: string; detail: string }[] = [
-  { value: "ask", label: "Always ask", detail: "Every plug call asks you first" },
-  {
-    value: "rules",
-    label: "Use each plug's setting",
-    detail: "A plug set to allow calls goes without asking",
-  },
+const PERMISSION_LABELS: Record<PlugPermission, string> = {
+  ask: "Ask first",
+  allow: "Allow",
+};
+
+const TOOL_CHOICES: readonly { value: ToolPermission; label: string; detail: string }[] = [
+  { value: "allow", label: "Allow", detail: "Runs without asking" },
+  { value: "ask", label: "Ask first", detail: "Waits for your approval" },
+  { value: "block", label: "Block", detail: "Never runs" },
 ];
 
-const PERMISSION_LABELS: Record<PlugPermission, string> = {
-  ask: "Always ask",
-  "allow-selected": "Allow selected tools",
-  "allow-all": "Allow every tool",
-};
+/** A tool's setting: its own, or the plug's default. */
+export const toolSetting = (
+  plug: Pick<PlugView, "permission" | "toolPermissions">,
+  tool: string,
+): ToolPermission =>
+  Object.hasOwn(plug.toolPermissions, tool) ? plug.toolPermissions[tool]! : plug.permission;
 
 /** A plug's second line: where it is and how much it offers. */
 export function plugDetail(plug: PlugView): string {
@@ -97,7 +100,6 @@ export function SettingsPlugsSection({
   const [list, setList] = useState<PlugsList>();
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
-  const [saving, setSaving] = useState(false);
   const { pages, open, back } = usePages<PlugsPage>();
 
   useEffect(() => {
@@ -115,21 +117,6 @@ export function SettingsPlugsSection({
   const reload = () => {
     setError(undefined);
     setAttempt((current) => current + 1);
-  };
-
-  const setDefault = async (value: string) => {
-    if (value !== "ask" && value !== "rules") return;
-    setSaving(true);
-    try {
-      await plugsApi.setDefault(value);
-      setList((current) =>
-        current === undefined ? current : { ...current, defaultPermission: value },
-      );
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setSaving(false);
-    }
   };
 
   const root = (
@@ -151,19 +138,6 @@ export function SettingsPlugsSection({
           ) : null
         ) : (
           <>
-            <Group caption="Permissions">
-              <ChoiceRow
-                title="Plug calls"
-                value={list.defaultPermission}
-                disabled={disabled || saving}
-                options={DEFAULT_CHOICES.map(({ value, label: text, detail }) => ({
-                  value,
-                  label: text,
-                  detail,
-                }))}
-                onChange={(value) => void setDefault(value)}
-              />
-            </Group>
             <Group
               caption="Plugs"
               footnote={
@@ -175,7 +149,7 @@ export function SettingsPlugsSection({
                   key={plug.id}
                   title={plug.name}
                   detail={plugDetail(plug)}
-                  value={PERMISSION_LABELS[plug.permission]}
+                  value={plug.permission === "allow" ? "Allowed" : undefined}
                   onClick={() => open({ kind: "plug", id: plug.id })}
                 />
               ))}
@@ -306,6 +280,31 @@ function PlugForm({
       if (plug === undefined) await plugsApi.create(input);
       else await plugsApi.update(plug.id, input);
       saved();
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // A tool's setting saves at once, as in Claude's connector settings.
+  const [settings, setSettings] = useState<Pick<PlugView, "permission" | "toolPermissions">>({
+    permission: plug?.permission ?? "ask",
+    toolPermissions: plug?.toolPermissions ?? {},
+  });
+  const setTool = async (tool: string, value: string) => {
+    const choice = TOOL_CHOICES.find((option) => option.value === value)?.value;
+    if (plug === undefined || choice === undefined) return;
+    const toolPermissions: Record<string, ToolPermission> = {
+      ...settings.toolPermissions,
+      [tool]: choice,
+    };
+    setBusy(true);
+    setError(undefined);
+    try {
+      const updated = await plugsApi.update(plug.id, { toolPermissions });
+      setSettings({ permission: updated.permission, toolPermissions: updated.toolPermissions });
+      changed?.();
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -445,28 +444,23 @@ function PlugForm({
           ))}
         </Group>
 
-        <Group caption="Permission">
+        <Group caption="Permissions">
           <ChoiceRow
-            title="Calls"
+            title="New tools"
             value={permission}
             disabled={locked}
-            detail={
-              permission !== "ask" && list.defaultPermission === "ask"
-                ? "Plug calls are set to always ask, so this asks too"
-                : undefined
-            }
-            options={(Object.keys(PERMISSION_LABELS) as PlugPermission[])
-              .filter((value) => value !== "allow-selected" || permission === "allow-selected")
-              .map((value) => ({ value, label: PERMISSION_LABELS[value] }))}
+            options={(Object.keys(PERMISSION_LABELS) as PlugPermission[]).map((value) => ({
+              value,
+              label: PERMISSION_LABELS[value],
+            }))}
             onChange={(value) => {
-              if (value === "ask" || value === "allow-all" || value === "allow-selected")
-                setPermission(value);
+              if (value === "ask" || value === "allow") setPermission(value);
             }}
           />
         </Group>
         <Footnote>
-          Even when allowed, a call asks you if the chat read outside content, didn't start with
-          you, or holds private data from another site.
+          For tools without a setting of their own, including any the service adds later. Even an
+          allowed tool asks you while the chat holds private data from another site.
         </Footnote>
       </form>
 
@@ -474,7 +468,19 @@ function PlugForm({
         <>
           <Group caption="Tools" footnote={refreshNote}>
             {(tools ?? []).map((tool) => (
-              <InfoRow key={tool.name} title={tool.name} detail={tool.description.slice(0, 160)} />
+              <ChoiceRow
+                key={tool.name}
+                title={tool.name}
+                detail={tool.description.slice(0, 160)}
+                value={toolSetting(settings, tool.name)}
+                disabled={locked}
+                options={TOOL_CHOICES.map(({ value, label: text, detail }) => ({
+                  value,
+                  label: text,
+                  detail,
+                }))}
+                onChange={(value) => void setTool(tool.name, value)}
+              />
             ))}
             <ActionRow disabled={locked} onClick={() => void refresh()}>
               {plug.fetchedAt === undefined ? "Get tools" : "Refresh tools"}

@@ -106,8 +106,9 @@ grants, and your side chats never use the Vault) and when MiPi asks you:
 - **Allow reads without asking**: reads on the item's listed sites go without asking. It needs listed sites.
 - **No bot access**: nobody may use it until you allow a bot.
 
-Whatever you choose, changes (POST, PUT, PATCH and DELETE) always ask, except a plug call your own allow rules cover
-on a clean turn ([Plugs](plugs.md); never under **Ask every time**). Any use asks in a turn that came from a
+Whatever you choose, changes (POST, PUT, PATCH and DELETE) always ask, except a call to a plug tool you set to Allow
+([Plugs](plugs.md); never under **Ask every time**, and never to carry private data to another site). Any other use
+asks in a turn that came from a
 reminder, the relay or another bot, or in a chat where MiPi can still see untrusted content: a web page, or the
 response to an earlier secret request, read in this turn or an earlier one. That lasts until a fresh chat (`/new`), not
 just until the turn ends, and compaction doesn't clear it, since the summary is written from that content. So with

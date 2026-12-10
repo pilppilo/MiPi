@@ -1,6 +1,11 @@
 /** Settings → Plugs (MIPI-139): how the page reads and writes a plug's headers, and what a plug's row says. */
 import { describe, expect, it } from "vitest";
-import { headersText, parseHeaders, plugDetail } from "../src/client/SettingsPlugsSection.tsx";
+import {
+  headersText,
+  parseHeaders,
+  plugDetail,
+  toolSetting,
+} from "../src/client/SettingsPlugsSection.tsx";
 import type { PlugView } from "../src/lib/plugs.ts";
 
 describe("Settings → Plugs", () => {
@@ -26,7 +31,7 @@ describe("Settings → Plugs", () => {
       auth: { kind: "none" },
       bots: [1],
       permission: "ask",
-      allowRules: [],
+      toolPermissions: {},
       createdAt: 0,
       updatedAt: 0,
       host: "mcp.plane.so",
@@ -35,5 +40,12 @@ describe("Settings → Plugs", () => {
     expect(plugDetail(plug)).toBe("mcp.plane.so · not refreshed yet");
     expect(plugDetail({ ...plug, fetchedAt: 1, toolCount: 1 })).toBe("mcp.plane.so · 1 tool");
     expect(plugDetail({ ...plug, fetchedAt: 1, toolCount: 12 })).toBe("mcp.plane.so · 12 tools");
+  });
+
+  it("shows a tool's own setting, or the plug's default", () => {
+    const plug = { permission: "ask" as const, toolPermissions: { ping: "block" as const } };
+    expect(toolSetting(plug, "ping")).toBe("block");
+    expect(toolSetting(plug, "workitem")).toBe("ask");
+    expect(toolSetting({ ...plug, permission: "allow" }, "workitem")).toBe("allow");
   });
 });

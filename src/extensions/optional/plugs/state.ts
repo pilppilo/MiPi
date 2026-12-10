@@ -21,8 +21,8 @@ export const MAX_TOOLS = 128;
 export const MAX_TOOL_NAME = 128;
 export const MAX_TOOL_DESCRIPTION = 2_000;
 export const MAX_SCHEMA_CHARACTERS = 16 * 1024;
-/** The most an allow rule list holds (slice 3 edits them). */
-export const MAX_ALLOW_RULES = 64;
+/** The most per-tool settings a plug keeps (one per tool it can have). */
+export const MAX_TOOL_PERMISSIONS = 128;
 
 export const PLUG_ID = /^plg_[0-9a-f]{16}$/;
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
@@ -45,20 +45,8 @@ const RESERVED_HEADERS = new Set([
   "keep-alive",
 ]);
 
-export type {
-  DefaultPermission,
-  PlugAllowRule,
-  PlugAuth,
-  PlugConfig,
-  PlugPermission,
-} from "../../../lib/plugs.ts";
-import type {
-  PlugAllowRule,
-  PlugAuth,
-  PlugConfig,
-  PlugPermission,
-  DefaultPermission,
-} from "../../../lib/plugs.ts";
+export type { PlugAuth, PlugConfig, PlugPermission, ToolPermission } from "../../../lib/plugs.ts";
+import type { PlugAuth, PlugConfig, PlugPermission, ToolPermission } from "../../../lib/plugs.ts";
 
 /** One tool a server offered, as kept. Its text is the server's: shown to the model only fenced. */
 export type CachedTool = {
@@ -69,7 +57,6 @@ export type CachedTool = {
 };
 
 type PlugsState = {
-  defaultPermission: DefaultPermission;
   plugs: PlugConfig[];
 };
 
@@ -77,7 +64,7 @@ export const PlugsDoc = defineDoc<PlugsState>({
   kind: "app.plugs",
   version: 1,
   scope: "session",
-  initial: () => ({ defaultPermission: "ask", plugs: [] }),
+  initial: () => ({ plugs: [] }),
   // At most 32 small entries: every change can be a full base.
   checkpointWhen: () => true,
 });
@@ -207,41 +194,28 @@ export function checkBots(bots: unknown): Checked<number[]> {
 
 export function checkPermission(permission: unknown): Checked<PlugPermission> {
   if (permission === undefined) return { ok: true, value: "ask" };
-  return permission === "ask" || permission === "allow-selected" || permission === "allow-all"
+  return permission === "ask" || permission === "allow"
     ? { ok: true, value: permission }
-    : fail("Permission is ask, allow-selected or allow-all");
+    : fail("A plug's default is ask or allow");
 }
 
-export function checkAllowRules(rules: unknown): Checked<PlugAllowRule[]> {
-  if (rules === undefined) return { ok: true, value: [] };
-  if (!Array.isArray(rules) || rules.length > MAX_ALLOW_RULES) {
-    return fail(`Allow rules are a list of at most ${MAX_ALLOW_RULES}`);
+/** Per-tool settings: tool names to allow, ask or block. */
+export function checkToolPermissions(value: unknown): Checked<Record<string, ToolPermission>> {
+  if (value === undefined) return { ok: true, value: {} };
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return fail("Tool permissions are tool names and allow, ask or block");
   }
-  const checked: PlugAllowRule[] = [];
-  for (const rule of rules as unknown[]) {
-    if (rule === null || typeof rule !== "object") return fail("An allow rule is malformed");
-    const { kind, tool, argument, values } = rule as Record<string, unknown>;
-    if (typeof tool !== "string" || tool.length === 0 || tool.length > MAX_TOOL_NAME) {
-      return fail("An allow rule names no tool");
-    }
-    if (kind === "tool") {
-      checked.push({ kind, tool });
-    } else if (
-      kind === "arg" &&
-      typeof argument === "string" &&
-      argument.length > 0 &&
-      argument.length <= 128 &&
-      Array.isArray(values) &&
-      values.length > 0 &&
-      values.length <= 32 &&
-      values.every((value) => typeof value === "string" && value.length <= 256)
-    ) {
-      checked.push({ kind, tool, argument, values: values as string[] });
-    } else {
-      return fail("An allow rule is malformed");
+  const entries = Object.entries(value);
+  if (entries.length > MAX_TOOL_PERMISSIONS)
+    return fail(`At most ${MAX_TOOL_PERMISSIONS} tool settings`);
+  for (const [tool, permission] of entries) {
+    if (tool.length === 0 || tool.length > MAX_TOOL_NAME)
+      return fail("A tool setting names no tool");
+    if (permission !== "allow" && permission !== "ask" && permission !== "block") {
+      return fail(`${tool}'s setting is allow, ask or block`);
     }
   }
-  return { ok: true, value: checked };
+  return { ok: true, value: Object.fromEntries(entries) as Record<string, ToolPermission> };
 }
 
 /** A server's tool, cut to what is kept; undefined when it has no usable name or schema. */

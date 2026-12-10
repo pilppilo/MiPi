@@ -575,21 +575,19 @@ describe("the ask decision", () => {
   });
 });
 
-describe("a change the caller's allow rules cover (MIPI-139)", () => {
-  it("goes unasked only on a clean turn, never under approve, and is ignored for a read", () => {
+describe("a change the owner allowed outright (MIPI-139)", () => {
+  it("goes unasked on any turn but one that would carry private data elsewhere, never under approve, never for a read", () => {
     const go = (facts: AskFacts = OWNER_FACTS, access: "auto" | "first-use" | "approve" = "auto") =>
       askDecision(access, "change", facts, false, "api.example.com", true);
     expect(go()).toBe("allow");
     expect(go(OWNER_FACTS, "first-use")).toBe("allow");
     expect(go(OWNER_FACTS, "approve")).toBe("ask");
-    for (const tainted of [
-      { untrustedRun: true },
-      { nonOwnerInput: true },
-      { automated: true },
-      { privateOrigins: ["other.example"] },
-    ]) {
-      expect(go({ ...OWNER_FACTS, ...tainted }), JSON.stringify(tainted)).toBe("ask");
+    // As with an MCP tool set to Allow in Claude: the turn's source and what the chat read don't matter.
+    for (const turn of [{ untrustedRun: true }, { nonOwnerInput: true }, { automated: true }]) {
+      expect(go({ ...OWNER_FACTS, ...turn }), JSON.stringify(turn)).toBe("allow");
     }
+    // The egress lock still asks (MIPI-119).
+    expect(go({ ...OWNER_FACTS, privateOrigins: ["other.example"] })).toBe("ask");
     expect(go({ ...OWNER_FACTS, privateOrigins: ["api.example.com"] })).toBe("allow");
     // A read follows the access mode alone.
     expect(askDecision("first-use", "read", OWNER_FACTS, false, "api.example.com", true)).toBe(
@@ -614,7 +612,7 @@ describe("a change the caller's allow rules cover (MIPI-139)", () => {
       expect(
         await vault.fetchWithSecret(
           change("POST", true),
-          caller({ tool, facts: { ...OWNER_FACTS, untrustedRun: true } }),
+          caller({ tool, facts: { ...OWNER_FACTS, privateOrigins: ["other.example"] } }),
         ),
       ).toMatchObject({ kind: "ask" });
       expect(sent).toHaveLength(0);

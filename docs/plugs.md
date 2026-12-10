@@ -2,7 +2,7 @@
 
 Plugs connect MiPi's bots to remote services that speak MCP (the Model Context Protocol), such as Plane. You add a service's address once in **Settings → Plugs**, choose which bots may use it, and those bots can list its tools and call them.
 
-> Plugs is new in alpha. Signing in with OAuth (Cloudflare, for example) and allow rules for single tools come in later releases.
+> Plugs is new in alpha. Signing in with OAuth (Cloudflare, for example) comes in a later release.
 
 ## Add a plug
 
@@ -12,7 +12,7 @@ Plugs connect MiPi's bots to remote services that speak MCP (the Model Context P
    - **Nothing**, for a public service.
    - **A Vault secret**, for a service that takes an API key in a header. Add the key in **Settings → Vault** first, as a secret sent the way the service expects (most take `Authorization: Bearer <key>`). The secret must allow `POST` to the plug's address, and its bots must include the bots that will use the plug. Headers that aren't secret, such as a workspace slug, go in **Other headers**.
 4. Tick the bots that may use it. MiPi is ticked by default. A cobot uses its bot's plugs; a side chat uses none.
-5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes.
+5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes. A tool the service drops loses its setting, and a new address starts every tool on the default again.
 
 ### Plane
 
@@ -22,22 +22,27 @@ Plugs connect MiPi's bots to remote services that speak MCP (the Model Context P
 
 Plane's tools each cover one kind of item and take an `action` argument (such as `list` or `create`).
 
-## When MiPi asks you
+## Permissions
 
-A plug call can change things in another service, so it asks you first, on one card that shows the plug, the tool and its arguments. Under **Permission**, a plug set to **Allow every tool** lets its calls go without asking, but only when **Plug calls** at the top of Settings → Plugs is set to **Use each plug's setting**.
+Plugs work like MCP connectors in Claude: each tool has a setting of its own.
 
-Even then, a call asks you when:
+- **Allow**: the tool runs without asking.
+- **Ask first**: it waits for your yes on a card that shows the plug, the tool and its arguments.
+- **Block**: it never runs, and bots don't see it in the plug's list.
 
-- the chat has read outside content: a web page, a secret's response, or anything a plug said, since the last fresh chat (`/new`);
-- the turn didn't start with your message (a reminder, the relay, or another bot);
-- the chat holds private data from another site.
+Open a plug and set each tool under **Tools**; a change saves at once. **New tools** is the plug's default for any tool without a setting of its own, including ones the service adds later. It starts on **Ask first**. MiPi never trusts a service's own claim that a tool is read-only.
 
-A call whose arguments are too long to show on a card is refused instead of asked. A secret set to **Ask every time** always asks.
+An allowed tool runs whoever started the turn (you, a reminder, or another bot) and whatever the chat read before. Two things still ask:
+
+- **Private data from another site.** If the chat holds data a signed-in service returned from another site, any plug call asks first, so that data can't leave by accident. This lasts until a fresh chat (`/new`).
+- **A Vault secret set to Ask every time.** That's the secret's own setting, and it wins.
+
+A call whose arguments are too long to show on a card is refused instead of asked.
 
 ## What a plug can see and do
 
 - A bot never sees a plug's secret. MiPi sends it, by the same Vault rules as any secret, and hides it from anything the service sends back.
-- Everything a plug says (its tools' descriptions, their arguments, their results) is shown to the bot as data, never as instructions. Nothing from it can be remembered without asking you.
+- Everything a plug says (its tools' descriptions, their arguments, their results) is shown to the bot as data, never as instructions. Nothing from it can be remembered without asking you, and other tools that act outside the chat (scheduling, messaging another bot) still ask after it.
 - Once a chat reads a signed-in plug's answer, that chat holds private data from the plug's site: sending anything to another site asks you first.
 - Every signed-in call is in the secret's audit in **Settings → Vault**, under `plug_call:<plug>/<tool>`. A refresh from Settings is there as `settings:plug-refresh`.
 - Removing a plug removes its tools. The Vault secret it used stays.

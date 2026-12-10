@@ -270,9 +270,10 @@ export interface SecretCall {
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
   /**
-   * The calling extension's own allow rules cover this change (a `POST`), so on a clean owner turn it goes without the
-   * owner's card. Only for a change: a read follows the secret's access as always. The vault still checks everything
-   * else, never allows it under "Always ask" (`approve`), and audits it under the caller's tool name.
+   * The owner allowed this change (a `POST`) outright in the calling extension's settings, as a tool set to Allow, so
+   * it goes without a card. Only for a change: a read follows the secret's access as always. The vault still checks
+   * everything else, asks when it would carry private data to another host (MIPI-119) or under "Always ask"
+   * (`approve`), and audits it under the caller's tool name.
    */
   readonly allowlisted?: boolean;
 }
@@ -1794,7 +1795,7 @@ export class Vault implements AgentVault, EphemeralRows {
               bot.facts,
               policy.approvedHosts?.includes(target) === true,
               target,
-              // A caller's allow rules cover changes it sends as POST only, the one method they were written for.
+              // An owner's Allow covers changes sent as POST only: the one method a caller marks this way.
               call.allowlisted === true && method === "POST",
             );
     // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go

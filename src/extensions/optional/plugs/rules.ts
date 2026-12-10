@@ -1,10 +1,9 @@
 /**
  * Two checks `plug_call` makes before anything is sent (MIPI-139): the arguments against the tool's cached input
  * schema (the plain cases only: an object, its required properties, and their primitive types; the server checks the
- * rest), and whether the owner's allow rules cover the call. A server's hints (`readOnlyHint`) are never trusted: only
- * the owner's rules let a call go without a card.
+ * rest), and what the owner set for the tool: allow, ask or block.
  */
-import type { DefaultPermission, PlugAllowRule, PlugPermission } from "./state.ts";
+import type { PlugConfig, ToolPermission } from "./state.ts";
 
 type Schema = {
   readonly type?: unknown;
@@ -62,47 +61,11 @@ export function argumentProblem(schemaText: string, args: unknown): string | und
 }
 
 /**
- * Whether the owner's rules let this call go without a card (on a clean turn: the caller checks the turn). Under the
- * global "Always ask", nothing does. Otherwise the plug's own setting: ask, allow every tool, or allow the tools and
- * argument values its rules name. A rule on an argument matches only a string value it lists.
+ * What the owner set for a tool: its own setting, or the plug's default. A server's hints (`readOnlyHint`) never count.
  */
-export function rulesAllow(
-  defaultPermission: DefaultPermission,
-  permission: PlugPermission,
-  rules: readonly PlugAllowRule[],
+export function toolPermission(
+  plug: Pick<PlugConfig, "permission" | "toolPermissions">,
   tool: string,
-  args: unknown,
-): boolean {
-  if (defaultPermission === "ask") return false;
-  switch (permission) {
-    case "ask":
-      return false;
-    case "allow-all":
-      return true;
-    case "allow-selected": {
-      const given =
-        args !== null && typeof args === "object" && !Array.isArray(args)
-          ? (args as Record<string, unknown>)
-          : {};
-      return rules.some((rule) => {
-        if (rule.tool !== tool) return false;
-        switch (rule.kind) {
-          case "tool":
-            return true;
-          case "arg": {
-            const value = given[rule.argument];
-            return typeof value === "string" && rule.values.includes(value);
-          }
-          default: {
-            const _: never = rule;
-            return false;
-          }
-        }
-      });
-    }
-    default: {
-      const _: never = permission;
-      return false;
-    }
-  }
+): ToolPermission {
+  return Object.hasOwn(plug.toolPermissions, tool) ? plug.toolPermissions[tool]! : plug.permission;
 }

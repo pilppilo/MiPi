@@ -31,7 +31,7 @@ import {
   type McpPost,
   mcpRequest,
 } from "../src/extensions/optional/plugs/mcp.ts";
-import { argumentProblem, rulesAllow } from "../src/extensions/optional/plugs/rules.ts";
+import { argumentProblem, toolPermission } from "../src/extensions/optional/plugs/rules.ts";
 import {
   checkAuth,
   checkStaticHeaders,
@@ -270,23 +270,17 @@ describe("plug checks", () => {
     expect(argumentProblem("not json", { anything: true })).toBeUndefined();
   });
 
-  it("lets only the owner's rules skip the card, and nothing under the global Always ask", () => {
-    const rules = [
-      { kind: "tool" as const, tool: "ping" },
-      { kind: "arg" as const, tool: "workitem", argument: "action", values: ["list", "retrieve"] },
-    ];
-    expect(rulesAllow("ask", "allow-all", rules, "ping", {})).toBe(false);
-    expect(rulesAllow("rules", "ask", rules, "ping", {})).toBe(false);
-    expect(rulesAllow("rules", "allow-all", [], "anything", {})).toBe(true);
-    expect(rulesAllow("rules", "allow-selected", rules, "ping", {})).toBe(true);
-    expect(rulesAllow("rules", "allow-selected", rules, "workitem", { action: "list" })).toBe(true);
-    expect(rulesAllow("rules", "allow-selected", rules, "workitem", { action: "delete" })).toBe(
-      false,
-    );
-    expect(rulesAllow("rules", "allow-selected", rules, "workitem", { action: ["list"] })).toBe(
-      false,
-    );
-    expect(rulesAllow("rules", "allow-selected", rules, "other", {})).toBe(false);
+  it("reads a tool's own setting first, then the plug's default; a server's hints never count", () => {
+    const plug = {
+      permission: "ask" as const,
+      toolPermissions: { ping: "allow" as const, drop: "block" as const },
+    };
+    expect(toolPermission(plug, "ping")).toBe("allow");
+    expect(toolPermission(plug, "drop")).toBe("block");
+    expect(toolPermission(plug, "workitem")).toBe("ask");
+    expect(toolPermission({ ...plug, permission: "allow" }, "workitem")).toBe("allow");
+    // A tool named like an object's own property is still just a tool.
+    expect(toolPermission(plug, "constructor")).toBe("ask");
   });
 
   it("takes only HTTPS public addresses and plain, non-reserved headers", () => {
@@ -361,20 +355,16 @@ async function openAgent(sql: SqlStorage) {
     if (!saved.ok) throw new Error(saved.reason);
     return saved.id;
   };
-  const addPlug = (
-    plug: Partial<PlugConfig> & Pick<PlugConfig, "auth" | "bots">,
-    defaultPermission: "ask" | "rules" = "ask",
-  ) =>
+  const addPlug = (plug: Partial<PlugConfig> & Pick<PlugConfig, "auth" | "bots">) =>
     harness.commit(async (tx) => {
       const id = `plg_${Math.random().toString(16).slice(2, 10).padEnd(16, "0")}`;
       const doc = await tx.doc(PlugsDoc);
-      doc.defaultPermission = defaultPermission;
       doc.plugs.push({
         id,
         name: "Plane",
         url: URL_,
         permission: "ask",
-        allowRules: [],
+        toolPermissions: {},
         createdAt: 0,
         updatedAt: 0,
         ...plug,
@@ -547,8 +537,8 @@ describe("the plug tools", () => {
       ]);
     }));
 
-  it("lets the owner's allow rules skip the card on a clean owner turn, not on an automated one", () =>
-    withAgent("rules", async ({ addPlug, bot, decide, saveSecret, sent, turn, vault }) => {
+  it("runs an allowed tool without a card, on a reminder's turn and after the chat read plug output too", () =>
+    withAgent("allowed", async ({ addPlug, bot, pending, saveSecret, sent, turn, vault }) => {
       const writer = await bot("Writer");
       const scheduler = await bot("Scheduler");
       const secretId = await saveSecret(writer);
@@ -562,35 +552,54 @@ describe("the plug tools", () => {
           inject: { header: "X-Api-Key", template: "{}" },
         },
       });
-      await addPlug(
-        { auth: { kind: "secret", secretId }, bots: [writer, scheduler], permission: "allow-all" },
-        "rules",
-      );
-      const [result] = await (await turn(writer, "web", [plugCall()]))();
+      await addPlug({
+        auth: { kind: "secret", secretId },
+        bots: [writer, scheduler],
+        permission: "ask",
+        toolPermissions: { workitem: "allow" },
+      });
+      const [listed, result] = await (
+        await turn(writer, "web", [call("plug_list")], [plugCall()])
+      )();
+      expect(listed!.text).toContain("- workitem:");
+      expect(listed!.text).toContain("- ping (asks the owner):");
       expect(result!.isError).toBe(false);
-      expect(vault.readAudit().at(-1)).toMatchObject({ decision: "allowed" });
-      const before = sent.length;
-
-      // A fresh chat, so only the reminder makes the turn unclean.
-      const automated = await turn(scheduler, "sched", [plugCall()]);
-      await decide("approve");
-      expect((await automated())[0]!.isError).toBe(false);
-      expect(sent.length).toBeGreaterThan(before);
-      expect(vault.readAudit().at(-1)).toMatchObject({ decision: "approved" });
+      const [scheduled] = await (await turn(scheduler, "sched", [plugCall()]))();
+      expect(scheduled!.isError).toBe(false);
+      // The second call reuses the plug's session: initialize, initialized and two calls.
+      expect(sent.length).toBe(4);
+      expect(vault.readAudit().map(({ decision }) => decision)).toEqual(Array(4).fill("allowed"));
+      void pending;
     }));
 
-  it("asks for an allow-listed call once the chat has read a plug's output (untrusted, MIPI-122)", () =>
-    withAgent("tainted", async ({ addPlug, bot, decide, saveSecret, turn, vault }) => {
+  it("asks for a tool set to ask first, and never runs or lists a blocked one", () =>
+    withAgent("ask-block", async ({ addPlug, bot, decide, saveSecret, sent, turn }) => {
       const writer = await bot("Writer");
       const secretId = await saveSecret(writer);
-      await addPlug(
-        { auth: { kind: "secret", secretId }, bots: [writer], permission: "allow-all" },
-        "rules",
-      );
-      const done = await turn(writer, "web", [call("plug_list")], [plugCall()]);
+      await addPlug({
+        auth: { kind: "secret", secretId },
+        bots: [writer],
+        permission: "allow",
+        toolPermissions: { workitem: "ask", ping: "block" },
+      });
+      const asked = await turn(writer, "web", [plugCall()]);
       await decide("approve");
-      expect((await done())[1]!.isError).toBe(false);
-      expect(vault.readAudit().at(-1)).toMatchObject({ decision: "approved" });
+      expect((await asked())[0]!.isError).toBe(false);
+      const sentBefore = sent.length;
+      const [listed, blocked] = await (
+        await turn(
+          writer,
+          "web",
+          [call("plug_list")],
+          [call("plug_call", { plug: "Plane", tool: "ping" })],
+        )
+      )();
+      expect(listed!.text).not.toContain("ping");
+      expect(blocked).toEqual({
+        text: expect.stringContaining("the owner blocked ping"),
+        isError: true,
+      });
+      expect(sent.length).toBe(sentBefore);
     }));
 
   it("records a denial in the Vault's audit and sends nothing", () =>
@@ -612,10 +621,7 @@ describe("the plug tools", () => {
     withAgent("egress", async ({ addPlug, bot, decide, harness, server, turn }) => {
       const writer = await bot("Writer");
       const holder = await bot("Holder");
-      await addPlug(
-        { auth: { kind: "none" }, bots: [writer, holder], permission: "allow-all" },
-        "rules",
-      );
+      await addPlug({ auth: { kind: "none" }, bots: [writer, holder], permission: "allow" });
       vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) =>
         server.handle(new Request(input, init)),
       );
@@ -624,7 +630,7 @@ describe("the plug tools", () => {
       expect(clean!.isError).toBe(false);
       const calls = server.seen.length;
 
-      // A fresh chat that holds private data from another host and has read nothing untrusted: only the lock asks.
+      // A chat that holds private data from another host: even an allowed tool asks (the egress lock).
       await harness.commit(
         (tx) => mergeOrigins(tx, holder as ConversationId, ["private.example"]),
         ctx,
@@ -712,8 +718,9 @@ describe("Settings → Plugs routes", () => {
 
       const listed = await dispatch(request("/api/plugs"));
       expect(listed.json).toMatchObject({
-        defaultPermission: "ask",
-        plugs: [{ id, name: "Plane", host: HOST, toolCount: 0 }],
+        plugs: [
+          { id, name: "Plane", host: HOST, toolCount: 0, permission: "ask", toolPermissions: {} },
+        ],
         secrets: [{ id: secretId, name: "Plane key", header: "X-Api-Key" }],
       });
       expect(JSON.stringify(listed.json)).not.toContain(SECRET);
@@ -738,21 +745,36 @@ describe("Settings → Plugs routes", () => {
       });
 
       expect(
-        (await dispatch(request(`/api/plugs/${id}`, "PATCH", { permission: "allow-all" }))).json,
-      ).toMatchObject({
-        permission: "allow-all",
-      });
+        (
+          await dispatch(
+            request(`/api/plugs/${id}`, "PATCH", {
+              permission: "allow",
+              toolPermissions: { workitem: "block", ping: "ask" },
+            }),
+          )
+        ).json,
+      ).toMatchObject({ permission: "allow", toolPermissions: { workitem: "block", ping: "ask" } });
+      expect(
+        (
+          await dispatch(
+            request(`/api/plugs/${id}`, "PATCH", { toolPermissions: { ping: "maybe" } }),
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (await dispatch(request(`/api/plugs/${id}`, "PATCH", { permission: "allow-all" }))).status,
+      ).toBe(400);
       expect(
         (await dispatch(request(`/api/plugs/${id}`, "PATCH", { secretValue: "x" }))).status,
       ).toBe(400);
+      // A new address clears the old server's tools and their settings.
       expect(
-        (await dispatch(request("/api/plugs/settings", "PATCH", { defaultPermission: "rules" })))
-          .status,
-      ).toBe(200);
-      // A new address clears the old server's tools.
-      await dispatch(
-        request(`/api/plugs/${id}`, "PATCH", { url: "https://mcp.example.com/other" }),
-      );
+        (
+          await dispatch(
+            request(`/api/plugs/${id}`, "PATCH", { url: "https://mcp.example.com/other" }),
+          )
+        ).json,
+      ).toMatchObject({ toolPermissions: {} });
       expect((await dispatch(request(`/api/plugs/${id}/tools`))).json).toEqual({ tools: [] });
 
       expect((await dispatch(request(`/api/plugs/${id}`, "DELETE"))).status).toBe(204);
