@@ -27,10 +27,16 @@ const VAULT = [
 const PLUG_TOOLS = ["plug_list", "plug_schema", "plug_call"] as const;
 
 /**
- * Adding plugs and signing in to them from chat (MIPI-142): MiPi and purpose bots only, never a cobot or a side chat.
- * Both ask the owner first.
+ * Adding plugs, signing in to them, fixing and removing them from chat (MIPI-142, MIPI-144): MiPi and purpose bots only,
+ * never a cobot or a side chat. Each asks the owner first, except `plug_directory`, which only reads MiPi's own list.
  */
-const PLUG_MANAGE_TOOLS = ["plug_add", "plug_connect"] as const;
+const PLUG_MANAGE_TOOLS = [
+  "plug_directory",
+  "plug_add",
+  "plug_connect",
+  "plug_update",
+  "plug_remove",
+] as const;
 
 export const PROFILE_TABLE: ProfileTable = {
   default: {

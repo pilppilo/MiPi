@@ -95,7 +95,7 @@ const button = (text: string): HTMLButtonElement => {
 
 describe("Settings → Plugs over OAuth", () => {
   it("opens on the plug a sign-in returned to, with MiPi's own words for how it went", async () => {
-    api({ plugs: [plug()], secrets: [] });
+    api({ plugs: [plug()], secrets: [], directory: [] });
     await show({ initialPlug: ID, oauthNotice: { kind: "error", reason: "denied" } });
     expect(document.body.textContent).toContain("Signing in failed. The service said no");
     expect(document.body.textContent).toContain("Not signed in");
@@ -105,6 +105,7 @@ describe("Settings → Plugs over OAuth", () => {
     const sent = api({
       plugs: [plug({ auth: { kind: "oauth", manualClientId: "my-client" } })],
       secrets: [],
+      directory: [],
     });
     const go = vi.spyOn(browser, "go").mockImplementation(() => {});
     await show({ initialPlug: ID });
@@ -132,7 +133,11 @@ describe("Settings → Plugs over OAuth", () => {
   });
 
   it("asks for a save before Connect when the address or the client changed", async () => {
-    api({ plugs: [plug({ auth: { kind: "oauth", manualClientId: "my-client" } })], secrets: [] });
+    api({
+      plugs: [plug({ auth: { kind: "oauth", manualClientId: "my-client" } })],
+      secrets: [],
+      directory: [],
+    });
     await show({ initialPlug: ID });
     expect(button("Connect").disabled).toBe(false);
     const address = document.querySelector<HTMLInputElement>('input[type="url"]')!;
@@ -157,6 +162,7 @@ describe("Settings → Plugs over OAuth", () => {
         }),
       ],
       secrets: [],
+      directory: [],
     });
     await show({ initialPlug: ID, oauthNotice: { kind: "ok" } });
     expect(document.body.textContent).toContain("Signed in.");
@@ -168,7 +174,7 @@ describe("Settings → Plugs over OAuth", () => {
   });
 
   it("tells the owner to sign in from the list", async () => {
-    api({ plugs: [plug()], secrets: [] });
+    api({ plugs: [plug()], secrets: [], directory: [] });
     await show();
     expect(document.body.textContent).toContain("Sign in");
   });

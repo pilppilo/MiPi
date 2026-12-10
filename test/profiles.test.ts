@@ -120,8 +120,8 @@ describe("tool profiles", () => {
     expect(() => new Profiles(table(["post"]), new Map([["post", gated]]))).not.toThrow();
   });
 
-  it("offers adding plugs only to MiPi and purpose bots, asking first (MIPI-142)", () => {
-    const manage = ["plug_add", "plug_connect"];
+  it("offers managing plugs only to MiPi and purpose bots, asking first (MIPI-142, MIPI-144)", () => {
+    const manage = ["plug_directory", "plug_add", "plug_connect", "plug_update", "plug_remove"];
     expect(PROFILE_TABLE.default.tools).not.toEqual(expect.arrayContaining([manage[0]]));
     expect(PROFILE_TABLE.default.botScopedTools).not.toEqual(expect.arrayContaining([manage[0]]));
     expect(PROFILE_TABLE.default.botTools).toEqual(expect.arrayContaining(manage));
@@ -129,11 +129,17 @@ describe("tool profiles", () => {
     for (const name of ["empty", "pidu"] as const) {
       for (const tool of manage) expect(PROFILE_TABLE[name].tools).not.toContain(tool);
     }
-    for (const tool of manage) {
+    for (const tool of manage.filter((name) => name !== "plug_directory")) {
       const registered = PROFILES.toolsFor("main").find(({ name }) => name === tool);
       expect(registered?.writesOutside, tool).toBe(true);
       expect(registered?.approval?.kind, tool).toBe("self");
+      expect(registered?.replay, tool).toBe("unsafe");
     }
+    // The directory only reads MiPi's own static list: safe to replay, nothing written, no card.
+    const directory = PROFILES.toolsFor("main").find(({ name }) => name === "plug_directory");
+    expect(directory?.replay).toBe("safe");
+    expect(directory?.writesOutside).toBeFalsy();
+    expect(directory?.approval).toBeUndefined();
   });
 
   it("offers the plug tools only to bots: bot-scoped on default, in main, never in empty or pidu (MIPI-139)", () => {
@@ -271,9 +277,12 @@ describe("profile tools at startup", () => {
       "create_cobot",
       "list_cobots",
       "message_cobot",
-      // Adding plugs from chat (MIPI-142): the purpose bot, never its cobot.
+      // Managing plugs from chat (MIPI-142, MIPI-144): the purpose bot, never its cobot.
       "plug_add",
       "plug_connect",
+      "plug_directory",
+      "plug_remove",
+      "plug_update",
     ].sort();
     try {
       expect(PROFILES.toolsFor("default").map(({ name }) => name)).not.toContain("list_cobots");

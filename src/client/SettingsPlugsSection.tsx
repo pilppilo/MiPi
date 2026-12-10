@@ -10,6 +10,7 @@
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { type ConversationSummary, ROOT_CONVERSATION_ID } from "../protocol.ts";
 import {
+  type PlugDirectoryEntry,
   type PlugInput,
   PLUG_OAUTH_ERRORS,
   type PlugOAuthError,
@@ -248,6 +249,39 @@ export function plugDetail(plug: PlugView): string {
   return `${plug.host} · ${tools}`;
 }
 
+/**
+ * What a directory entry fills in on the Add plug form (MIPI-144): its name, address and sign-in, and a line for each
+ * header it needs besides its secret, left empty for the owner to fill.
+ */
+export function presetForm(entry: PlugDirectoryEntry): {
+  readonly name: string;
+  readonly url: string;
+  readonly auth: PlugView["auth"]["kind"];
+  readonly headers: string;
+} {
+  return {
+    name: entry.name,
+    url: entry.url,
+    auth: entry.auth,
+    headers: (entry.requiredHeaders ?? []).map(({ name }) => `${name}: `).join("\n"),
+  };
+}
+
+/** What the owner needs to know about a directory entry before saving it. */
+export function presetNote(entry: PlugDirectoryEntry): string {
+  const how =
+    entry.auth === "none"
+      ? "A public service: nothing to sign in with."
+      : entry.auth === "oauth"
+        ? "Signs in with OAuth: save, then Connect."
+        : `Signs in with a Vault secret${entry.secretHint === undefined ? "" : ` (${entry.secretHint})`}: add it in Settings → Vault first, allowing POST to ${URL.parse(entry.url)?.hostname ?? "its host"}.`;
+  const headers = (entry.requiredHeaders ?? []).map(
+    ({ name, placeholder, hint }) =>
+      `Fill in ${name} under Other headers: ${placeholder}${hint === undefined ? "" : ` (${hint})`}.`,
+  );
+  return [how, ...headers, `Docs: ${entry.docsUrl}`].join(" ");
+}
+
 /** Static headers as the form edits them: one `Name: value` per line. */
 export function headersText(headers: Readonly<Record<string, string>> | undefined): string {
   return Object.entries(headers ?? {})
@@ -255,19 +289,24 @@ export function headersText(headers: Readonly<Record<string, string>> | undefine
     .join("\n");
 }
 
-/** The form's header lines back to names and values; a line without a colon is an error. */
+/**
+ * The form's header lines back to names and values. A line without a colon is an error, and so is one with nothing
+ * after it: a quick-add header left unfilled (MIPI-144) would otherwise be saved empty and break every call.
+ */
 export function parseHeaders(
   text: string,
 ):
   | { readonly ok: true; readonly headers: Record<string, string> }
-  | { readonly ok: false; readonly line: string } {
+  | { readonly ok: false; readonly line: string; readonly problem: "format" | "empty" } {
   const headers: Record<string, string> = {};
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (line === "") continue;
     const colon = line.indexOf(":");
-    if (colon <= 0) return { ok: false, line };
-    headers[line.slice(0, colon).trim()] = line.slice(colon + 1).trim();
+    if (colon <= 0) return { ok: false, line, problem: "format" };
+    const value = line.slice(colon + 1).trim();
+    if (value === "") return { ok: false, line, problem: "empty" };
+    headers[line.slice(0, colon).trim()] = value;
   }
   return { ok: true, headers };
 }
@@ -453,6 +492,8 @@ function PlugForm({
   );
   const [bots, setBots] = useState<readonly number[]>(plug?.bots ?? [ROOT_CONVERSATION_ID]);
   const [permission, setPermission] = useState<PlugPermission>(plug?.permission ?? "ask");
+  // Quick add (MIPI-144): a directory entry the owner picked, which filled in the form.
+  const [preset, setPreset] = useState<PlugDirectoryEntry>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [tools, setTools] = useState<readonly PlugToolSummary[]>();
@@ -510,10 +551,17 @@ function PlugForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(undefined);
-    const parsed = parseHeaders(headers);
-    if (!parsed.ok) {
-      setError(`"${parsed.line}" isn't a header: write Name: value`);
-      return;
+    // Other headers only show (and are only sent) for a Vault secret: never refuse a hidden field.
+    if (auth === "secret") {
+      const parsed = parseHeaders(headers);
+      if (!parsed.ok) {
+        setError(
+          parsed.problem === "empty"
+            ? `Fill in a value for "${parsed.line.replace(/:$/, "")}", or remove that line`
+            : `"${parsed.line}" isn't a header: write Name: value`,
+        );
+        return;
+      }
     }
     if (auth === "secret" && secretId === "") {
       setError("Choose the Vault secret MiPi signs in with");
@@ -697,6 +745,36 @@ function PlugForm({
             {error}
           </Notice>
         )}
+        {plug === undefined && list.directory.length > 0 ? (
+          <>
+            <Group caption="Quick add">
+              <ChoiceRow
+                title="Service"
+                value={preset?.id ?? ""}
+                disabled={locked}
+                options={[
+                  { value: "", label: "Other", detail: "Type the address yourself" },
+                  ...list.directory.map((entry) => ({
+                    value: entry.id,
+                    label: entry.name,
+                    detail: entry.description,
+                  })),
+                ]}
+                onChange={(value) => {
+                  const entry = list.directory.find(({ id }) => id === value);
+                  setPreset(entry);
+                  if (entry === undefined) return;
+                  const filled = presetForm(entry);
+                  setName(filled.name);
+                  setUrl(filled.url);
+                  setAuth(filled.auth);
+                  setHeaders(filled.headers);
+                }}
+              />
+            </Group>
+            {preset === undefined ? null : <Footnote>{presetNote(preset)}</Footnote>}
+          </>
+        ) : null}
         <Group>
           <FieldRow label="Name" htmlFor={ids.name}>
             <input

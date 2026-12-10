@@ -7,12 +7,17 @@
  */
 import type { Tx } from "../../../agent/pi/durable.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
+import type { Vault } from "../../../agent/vault.ts";
 import type { AgentVault } from "../../../agent/vault-connector.ts";
-import { acceptedPermissions } from "./review.ts";
+import { urlRefusal } from "../../../agent/vault-policy.ts";
+import { MIPI_VERSION } from "../../../version.ts";
+import { findAnswer, forgetSession, PROTOCOL_VERSIONS, publicPost, sessionKey } from "./mcp.ts";
+import { acceptedPermissions, forgetReviews } from "./review.ts";
 import {
   authorizeUrl,
   type Client,
   discover,
+  type Discovered,
   manualClient,
   newPkce,
   OAUTH_STATE_TTL_MS,
@@ -26,6 +31,7 @@ import {
   MAX_PLUGS,
   MAX_TOOLS,
   newPlugId,
+  oauthSecretOf,
   plain,
   type PlugAuth,
   type PlugConfig,
@@ -146,69 +152,118 @@ export type SignInStart =
       readonly reason: string;
       /** The status Settings answers with: 400 for the request, 409 for the plug's state, 502 for the service. */
       readonly status: 400 | 409 | 502;
+      /**
+       * The service has no one-click sign-in for MiPi: no dynamic client registration, or it refused MiPi's. Only a
+       * client the owner registers by hand, or a Vault token, connects it; trying again changes nothing.
+       */
+      readonly noDcr?: true;
     };
 
+/** What a sign-in needs before any plug is kept: the service's endpoints and the client MiPi signs in as. */
+export type SignInClient = { readonly discovered: Discovered; readonly client: Client };
+
+type Prepared =
+  | { readonly kind: "ready"; readonly ready: SignInClient }
+  | Extract<SignInStart, { kind: "refused" }>;
+
+/** Where the owner's browser comes back to, below MiPi's own web address. */
+const redirectUriOf = (origin: string): string => `${origin}${PLUG_OAUTH_CALLBACK}`;
+
 /**
- * Starts signing in to an OAuth plug: finds its authorization server, registers MiPi with it (or takes the owner's own
- * client), and keeps what the return needs in the Vault for ten minutes, bound to a fresh `state`. Answers with the
- * address the owner's browser goes to. A client secret is taken only from the owner in Settings, never from chat.
+ * The plain words for a service with no one-click sign-in (MIPI-144), naming its host. Settings shows them as they are;
+ * a chat tool adds what the bot does next.
  */
-export async function startSignIn(options: {
-  readonly plug: PlugConfig;
-  /** MiPi's own web address: the return comes back below it. */
+export const noDcrReason = (host: string): string =>
+  `${host} doesn't support one-click OAuth sign-in from MiPi`;
+
+/**
+ * Finds a service's sign-in and the client MiPi signs in as: the owner's own (`manualClientId`), or one MiPi registers
+ * now (RFC 7591). Keeps nothing, so a chat tool can run it before it adds a plug and add nothing when it fails.
+ */
+export async function prepareSignIn(options: {
+  /** The service's MCP address. */
+  readonly url: string;
+  readonly name: string;
   readonly origin: string;
   readonly ownHosts: readonly string[];
-  readonly vault: AgentVault;
+  readonly manualClientId?: string;
   readonly clientSecret?: string;
-  readonly wake?: PendingWake;
-}): Promise<SignInStart> {
-  const { plug, ownHosts, vault, clientSecret, wake } = options;
-  if (plug.auth.kind !== "oauth") {
-    return { kind: "refused", reason: `${plug.name} doesn't sign in with OAuth`, status: 409 };
-  }
-  if (clientSecret !== undefined && plug.auth.manualClientId === undefined) {
+  /** The service's endpoints, when a probe already found them. */
+  readonly discovered?: Discovered;
+}): Promise<Prepared> {
+  const { url, name, ownHosts, manualClientId, clientSecret } = options;
+  if (clientSecret !== undefined && manualClientId === undefined) {
     return {
       kind: "refused",
       reason: "A client secret goes with a client ID: add the client ID first",
       status: 400,
     };
   }
-  const redirectUri = `${options.origin}${PLUG_OAUTH_CALLBACK}`;
-  const found = await discover(plug.url, ownHosts, (input, init) => fetch(input, init));
-  if (found.kind === "refused") {
-    return {
-      kind: "refused",
-      reason: `Signing in to ${plug.name} failed: ${found.reason}`,
-      status: 502,
-    };
-  }
-  const { discovered } = found;
-  let client: Client;
-  if (plug.auth.manualClientId !== undefined) {
-    client = manualClient(plug.auth.manualClientId, clientSecret, discovered.tokenAuthMethods);
-  } else if (discovered.registrationEndpoint !== undefined) {
-    const registered = await register(
-      discovered.registrationEndpoint,
-      redirectUri,
-      ownHosts,
-      (input, init) => fetch(input, init),
-      discovered.tokenAuthMethods,
-    );
-    if (registered.kind === "refused") {
+  let discovered = options.discovered;
+  if (discovered === undefined) {
+    const found = await discover(url, ownHosts, (input, init) => fetch(input, init));
+    if (found.kind === "refused") {
       return {
         kind: "refused",
-        reason: `Signing in to ${plug.name} failed: ${registered.reason}`,
+        reason: `Signing in to ${name} failed: ${found.reason}`,
         status: 502,
       };
     }
-    client = registered.client;
-  } else {
+    discovered = found.discovered;
+  }
+  const host = plugHost({ url });
+  if (manualClientId !== undefined) {
     return {
-      kind: "refused",
-      reason: `${plug.name}'s service doesn't let MiPi register itself: register a client with the service, then add its client ID under Advanced`,
-      status: 409,
+      kind: "ready",
+      ready: {
+        discovered,
+        client: manualClient(manualClientId, clientSecret, discovered.tokenAuthMethods),
+      },
     };
   }
+  if (discovered.registrationEndpoint === undefined) {
+    return { kind: "refused", reason: noDcrReason(host), status: 409, noDcr: true };
+  }
+  const registered = await register(
+    discovered.registrationEndpoint,
+    redirectUriOf(options.origin),
+    ownHosts,
+    (input, init) => fetch(input, init),
+    discovered.tokenAuthMethods,
+  );
+  if (registered.kind === "refused") {
+    // A registration that failed on the way (no answer, a 5xx) says nothing about the service: try again later.
+    // Only a service that answered no, or with nothing usable, has no one-click sign-in.
+    return registered.temporary === true
+      ? {
+          kind: "refused",
+          reason: `Signing in to ${name} failed for now: ${registered.reason}. Try again later`,
+          status: 502,
+        }
+      : {
+          kind: "refused",
+          reason: `${noDcrReason(host)}: ${registered.reason}`,
+          status: 502,
+          noDcr: true,
+        };
+  }
+  return { kind: "ready", ready: { discovered, client: registered.client } };
+}
+
+/**
+ * Starts a prepared sign-in for a kept OAuth plug: keeps what the return needs in the Vault for ten minutes, bound to
+ * a fresh `state`, and answers with the address the owner's browser goes to.
+ */
+export async function beginSignIn(options: {
+  readonly plug: PlugConfig;
+  readonly origin: string;
+  readonly vault: AgentVault;
+  readonly ready: SignInClient;
+  readonly wake?: PendingWake;
+}): Promise<SignInStart> {
+  const { plug, vault, wake } = options;
+  const { discovered, client } = options.ready;
+  const redirectUri = redirectUriOf(options.origin);
   const pkce = await newPkce();
   const pending: Pending = {
     plugId: plug.id,
@@ -237,4 +292,296 @@ export async function startSignIn(options: {
     return { kind: "refused", reason: "The Vault is locked: it can't keep a sign-in", status: 409 };
   }
   return { kind: "started", authorizeUrl: authorizeUrl(discovered, client, redirectUri, pkce) };
+}
+
+/**
+ * Starts signing in to an OAuth plug: finds its authorization server, registers MiPi with it (or takes the owner's own
+ * client), and keeps what the return needs in the Vault for ten minutes, bound to a fresh `state`. Answers with the
+ * address the owner's browser goes to. A client secret is taken only from the owner in Settings, never from chat.
+ */
+export async function startSignIn(options: {
+  readonly plug: PlugConfig;
+  /** MiPi's own web address: the return comes back below it. */
+  readonly origin: string;
+  readonly ownHosts: readonly string[];
+  readonly vault: AgentVault;
+  readonly clientSecret?: string;
+  readonly wake?: PendingWake;
+}): Promise<SignInStart> {
+  const { plug, ownHosts, vault, clientSecret, wake } = options;
+  if (plug.auth.kind !== "oauth") {
+    return { kind: "refused", reason: `${plug.name} doesn't sign in with OAuth`, status: 409 };
+  }
+  const prepared = await prepareSignIn({
+    url: plug.url,
+    name: plug.name,
+    origin: options.origin,
+    ownHosts,
+    ...(plug.auth.manualClientId === undefined ? {} : { manualClientId: plug.auth.manualClientId }),
+    ...(clientSecret === undefined ? {} : { clientSecret }),
+  });
+  if (prepared.kind === "refused") {
+    // Settings' own words: the owner is there, and Advanced is where a hand-registered client goes.
+    return prepared.noDcr === true
+      ? {
+          ...prepared,
+          reason: `${prepared.reason}. Register an OAuth app with the service and add its client ID under Advanced, or sign in with a Vault secret (an API key or personal access token) instead`,
+        }
+      : prepared;
+  }
+  return beginSignIn({
+    plug,
+    origin: options.origin,
+    vault,
+    ready: prepared.ready,
+    ...(wake === undefined ? {} : { wake }),
+  });
+}
+
+// ---- Finding out how a service signs in (MIPI-144) ----
+
+/** What an unsigned `initialize` found out about a service. */
+export type Probed =
+  /** It answered as an MCP server without a sign-in. */
+  | { readonly kind: "public" }
+  /** It wants a sign-in and publishes OAuth 2.1 metadata for it. */
+  | { readonly kind: "oauth"; readonly discovered: Discovered }
+  /** It wants a sign-in, but not OAuth MiPi can use: an API key or token in a header. */
+  | { readonly kind: "key"; readonly status: number }
+  /** Not a service MiPi can add: why, in MiPi's own words. */
+  | { readonly kind: "refused"; readonly reason: string };
+
+/**
+ * Sends one unsigned MCP `initialize` to a service and reads how it answered: a public server, one that signs in with
+ * OAuth (its metadata found as `discover` finds it), one that takes a key, or one MiPi can't add. Never keeps anything,
+ * and goes out only by `publicPost`'s rules: HTTPS, a public host, no redirect, one deadline, a capped answer.
+ */
+export async function probeAuth(url: string, ownHosts: readonly string[]): Promise<Probed> {
+  const host = plugHost({ url });
+  const id = 1;
+  const reply = await publicPost(url, ownHosts)(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "initialize",
+      params: {
+        protocolVersion: PROTOCOL_VERSIONS[0],
+        capabilities: {},
+        clientInfo: { name: "MiPi", version: MIPI_VERSION },
+      },
+    }),
+    { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+  );
+  switch (reply.kind) {
+    case "response":
+      break;
+    case "refused":
+    case "failed":
+      return { kind: "refused", reason: `${host}: ${reply.reason}` };
+    case "ask":
+      return { kind: "refused", reason: `${host} couldn't be reached` };
+    default: {
+      const _: never = reply;
+      return { kind: "refused", reason: "unknown answer" };
+    }
+  }
+  if (reply.status === 401 || reply.status === 403) {
+    const found = await discover(url, ownHosts, (input, init) => fetch(input, init));
+    return found.kind === "found"
+      ? { kind: "oauth", discovered: found.discovered }
+      : { kind: "key", status: reply.status };
+  }
+  if (reply.status === 404 || reply.status === 405) {
+    return {
+      kind: "refused",
+      reason: `${host} answered ${reply.status} to MCP's POST: check the address, or it may use the older HTTP+SSE transport, which MiPi doesn't support`,
+    };
+  }
+  if (reply.status !== 200) {
+    return { kind: "refused", reason: `${host} answered ${reply.status}, not as an MCP server` };
+  }
+  const contentType = reply.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1];
+  const found = findAnswer(reply.body, contentType, id);
+  switch (found.kind) {
+    case "legacy":
+      return {
+        kind: "refused",
+        reason: `${host} uses the older HTTP+SSE transport, which MiPi doesn't support`,
+      };
+    case "none":
+      return {
+        kind: "refused",
+        reason: `${host} didn't answer as an MCP server${reply.cut ? " (its answer was too large)" : ""}`,
+      };
+    case "message":
+      return found.message["result"] === undefined
+        ? { kind: "refused", reason: `${host} refused MCP's initialize` }
+        : { kind: "public" };
+    default: {
+      const _: never = found;
+      return { kind: "refused", reason: "unknown answer" };
+    }
+  }
+}
+
+/** A Vault header secret a plug could sign in with: its name and id, never its value. */
+export type SecretMatch = { readonly id: string; readonly name: string; readonly header: string };
+
+/**
+ * The Vault header secrets that could sign in to a plug at `url` for every one of `bots`: unexpired, not a login or an
+ * OAuth sign-in, allowed to `POST` there, and usable by each bot.
+ */
+export function secretsFor(
+  vault: Vault,
+  url: string,
+  bots: readonly number[],
+  ownHosts: readonly string[],
+  now: number,
+): readonly SecretMatch[] {
+  if (vault.lock.state !== "open") return [];
+  return vault
+    .listBotSecrets()
+    .filter(
+      ({ policy }) =>
+        policy.login === undefined &&
+        policy.oauth === undefined &&
+        policy.botAccess !== "none" &&
+        bots.every((bot) => policy.bots.includes(bot)) &&
+        (policy.expiresAt === undefined || policy.expiresAt > now) &&
+        policy.methods.includes("POST") &&
+        urlRefusal(url, policy, ownHosts).kind !== "refused",
+    )
+    .map(({ id, name, policy }) => ({ id, name, header: policy.inject.header }));
+}
+
+// ---- Removing and changing a plug, whoever asks ----
+
+/** Removes a plug and its kept tools in the caller's commit. Undefined when there is no such plug. */
+export async function removePlugIn(tx: Tx, id: string): Promise<PlugConfig | undefined> {
+  const doc = await tx.doc(PlugsDoc);
+  const found = doc.plugs.find((one) => one.id === id);
+  if (found === undefined) return undefined;
+  const plug = plain(found);
+  doc.plugs = doc.plugs.filter((one) => one.id !== id);
+  const tools = await tx.doc(PlugTools, id, null);
+  tools.tools = [];
+  delete tools.fetchedAt;
+  delete tools.protocolVersion;
+  return plug;
+}
+
+/**
+ * What follows a removal once its commit settled: the plug's session and reviews go, and its OAuth sign-in, which was
+ * the plug's alone. A header secret it used is the owner's own, and stays.
+ */
+export function afterRemove(plug: PlugConfig, vault: AgentVault | undefined): void {
+  forgetSession(sessionKey(plug));
+  forgetReviews(plug.id);
+  const signedIn = oauthSecretOf(plug);
+  if (signedIn !== undefined) vault?.removeOAuthCredential(signedIn);
+}
+
+/** A plug's fields as a change sets them, each already checked. */
+export type PlugPatch = { -readonly [K in keyof PlugConfig]?: PlugConfig[K] };
+
+export type Updated =
+  | { readonly kind: "missing" }
+  | { readonly kind: "taken" }
+  | {
+      readonly kind: "saved";
+      readonly plug: PlugConfig;
+      readonly before: PlugConfig;
+      /** An OAuth sign-in the change ended (another address, or no longer OAuth). */
+      readonly dropped?: string;
+      /** A kept sign-in whose bots changed. */
+      readonly keptSignIn?: { readonly secretId: string; readonly bots: readonly number[] };
+      /** A kept sign-in whose plug was renamed. */
+      readonly renamed?: { readonly secretId: string; readonly name: string };
+    };
+
+/**
+ * Changes a plug in the caller's commit. An OAuth sign-in stays only while the plug keeps its address and OAuth; a new
+ * address clears its tools and tool settings. Names stay unique, any case.
+ */
+export async function updatePlugIn(
+  tx: Tx,
+  id: string,
+  patch: PlugPatch,
+  now: number,
+): Promise<Updated> {
+  const doc = await tx.doc(PlugsDoc);
+  const index = doc.plugs.findIndex((plug) => plug.id === id);
+  if (index < 0) return { kind: "missing" };
+  const current = plain(doc.plugs[index]!);
+  if (
+    patch.name !== undefined &&
+    doc.plugs.some(
+      (plug) => plug.id !== id && plug.name.toLowerCase() === patch.name!.toLowerCase(),
+    )
+  ) {
+    return { kind: "taken" };
+  }
+  const moved = patch.url !== undefined && patch.url !== current.url;
+  // An OAuth sign-in belongs to the plug's address and to OAuth: it stays only while both do. A client never names
+  // one (`checkAuth`), so the stored link is carried over here.
+  const signedIn = oauthSecretOf(current);
+  let auth = patch.auth ?? current.auth;
+  let dropped: string | undefined;
+  if (signedIn !== undefined) {
+    if (auth.kind === "oauth" && !moved) {
+      auth = { ...auth, secretId: signedIn };
+    } else {
+      dropped = signedIn;
+    }
+  }
+  const next: PlugConfig = {
+    ...current,
+    ...patch,
+    auth,
+    // Another server: a setting for one of the old server's tools says nothing about a tool of the same name there,
+    // even one sent in the same change (it names tools the new server hasn't listed yet).
+    ...(moved ? { toolPermissions: {} } : {}),
+    updatedAt: now,
+  };
+  const kept = oauthSecretOf(next);
+  doc.plugs[index] = next;
+  // Another server or sign-in: the old session means nothing to it.
+  if (next.url !== current.url || JSON.stringify(next.auth) !== JSON.stringify(current.auth)) {
+    forgetSession(sessionKey(current));
+    forgetReviews(id);
+  }
+  // Another server: its tools are not this one's.
+  if (next.url !== current.url) {
+    const tools = await tx.doc(PlugTools, id, null);
+    tools.tools = [];
+    delete tools.fetchedAt;
+    delete tools.protocolVersion;
+  }
+  return {
+    kind: "saved",
+    plug: plain(next),
+    before: current,
+    ...(dropped === undefined ? {} : { dropped }),
+    ...(kept !== undefined && patch.bots !== undefined
+      ? { keptSignIn: { secretId: kept, bots: [...next.bots] } }
+      : {}),
+    // The Vault names a sign-in after its plug: a renamed plug renames it.
+    ...(kept !== undefined && next.name !== current.name
+      ? { renamed: { secretId: kept, name: next.name } }
+      : {}),
+  };
+}
+
+/** What follows a change once its commit settled: the Vault follows the plug's sign-in, bots and name. */
+export function afterUpdate(
+  updated: Extract<Updated, { kind: "saved" }>,
+  vault: AgentVault | undefined,
+): void {
+  if (updated.dropped !== undefined) vault?.removeOAuthCredential(updated.dropped);
+  if (updated.keptSignIn !== undefined) {
+    vault?.syncOAuthBots(updated.keptSignIn.secretId, updated.keptSignIn.bots);
+  }
+  if (updated.renamed !== undefined) {
+    vault?.renameOAuthCredential(updated.renamed.secretId, updated.renamed.name);
+  }
 }
