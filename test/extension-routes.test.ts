@@ -524,12 +524,14 @@ describe("extension routes through the Worker, with Access on", () => {
 
   it("lets the owner's cross-site callback GET through to the agent, and refuses a cross-site POST", async () => {
     const jwt = await key.sign(userClaims());
-    // No extension mounts routes in this build, so the agent answers 404: the Worker let it through.
+    // Plugs answers it (MIPI-139 slice 2): a state it never issued goes back to Settings, so the Worker let it through
+    // and kept the redirect.
     const callback = await call("/api/plugs/oauth/callback?state=s", {
       jwt,
       headers: { "Sec-Fetch-Site": "cross-site" },
     });
-    expect(callback.status).toBe(404);
+    expect(callback.status).toBe(302);
+    expect(callback.headers.get("Location")).toBe("/?settings=plugs&oauth=error&reason=expired");
     expect(callback.headers.get("Cache-Control")).toBe("no-store");
     await callback.body?.cancel();
 

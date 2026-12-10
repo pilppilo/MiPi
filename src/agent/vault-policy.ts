@@ -8,11 +8,14 @@ import {
   BOT_ACCESS,
   HTTP_METHODS,
   MAX_LOGIN_REQUEST_PATHS,
+  OAUTH_TOKEN_AUTH,
   PERSONAL_ONLY_CATEGORIES,
   usernameRefusal,
   type BotAccess,
   type HttpMethod,
   type LoginCsrf,
+  type OAuthPolicy,
+  type OAuthTokenAuth,
   type SecretPolicy,
   type SiteLogin,
 } from "../lib/vault.ts";
@@ -168,8 +171,25 @@ export function checkPolicy(
       if (!paths.includes(trimmed)) paths.push(trimmed);
     }
   }
-  // A login sets its own injection (the session in Cookie): whatever was given is replaced.
-  const inject = value.login === undefined ? value.inject : LOGIN_INJECT;
+  // An OAuth sign-in (MIPI-139): one service, its token in Authorization, bots use it without a card for each read.
+  let oauth: OAuthPolicy | undefined;
+  if (value.oauth !== undefined) {
+    if (value.login !== undefined)
+      return refuse("oauth: a sign-in is OAuth or a site login, not both");
+    if (hosts.length !== 1) return refuse("oauth: an OAuth sign-in is for exactly one host");
+    if (botAccess !== "auto") return refuse('oauth: an OAuth sign-in uses botAccess "auto"');
+    if (!methods.includes("POST")) return refuse("oauth: an OAuth sign-in allows POST");
+    const checkedOAuth = checkOAuth(value.oauth);
+    if (typeof checkedOAuth === "string") return refuse(`oauth: ${checkedOAuth}`);
+    if (normalHost(new URL(checkedOAuth.resource).hostname) !== hosts[0]) {
+      return refuse("oauth: the resource is on another host than the sign-in's");
+    }
+    oauth = checkedOAuth;
+  }
+  // A login sets its own injection (the session in Cookie), and so does an OAuth sign-in (its access token in
+  // Authorization): whatever was given is replaced.
+  const inject =
+    value.login !== undefined ? LOGIN_INJECT : oauth !== undefined ? OAUTH_INJECT : value.inject;
   if (typeof inject !== "object" || inject === null)
     return refuse("inject names a header and a template");
   const { header, template } = inject as Record<string, unknown>;
@@ -179,7 +199,7 @@ export function checkPolicy(
   if (UNINJECTABLE.has(header.toLowerCase())) return refuse(`the value can't go in ${header}`);
   if (
     typeof template !== "string" ||
-    (value.login === undefined && template.split("{}").length !== 2)
+    (value.login === undefined && oauth === undefined && template.split("{}").length !== 2)
   ) {
     return refuse("inject.template holds {} exactly once, where the value goes");
   }
@@ -209,8 +229,98 @@ export function checkPolicy(
       inject: { header, template },
       ...(expiresAt === undefined ? {} : { expiresAt: expiresAt as number }),
       ...(login === undefined ? {} : { login }),
+      ...(oauth === undefined ? {} : { oauth }),
       ...(approvedHosts.length === 0 ? {} : { approvedHosts }),
     },
+  };
+}
+
+/**
+ * Where an OAuth sign-in's access token goes: `Authorization`, which the model can never set. Like `LOGIN_INJECT`, the
+ * template holds no `{}`: the vault puts `Bearer <token>` there itself, and a build from before OAuth reads the row's
+ * policy as invalid and refuses it, where `{}` would have it send the stored token bundle as a header.
+ */
+export const OAUTH_INJECT = { header: "Authorization", template: "[oauth session]" } as const;
+
+const MAX_OAUTH_URL = 2048;
+const MAX_OAUTH_SCOPES = 32;
+
+/** An OAuth endpoint as stored: an https URL with no username or fragment, on a public host. */
+function oauthUrlRefusal(raw: unknown, what: string): string | undefined {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_OAUTH_URL) {
+    return `${what} is an https URL`;
+  }
+  const url = URL.parse(raw);
+  if (url === null || url.protocol !== "https:") return `${what} is an https URL`;
+  if (url.hash !== "") return `${what} can't hold a fragment`;
+  const refused = refusedUrl(url);
+  return refused === undefined ? undefined : `${what}: ${refused}`;
+}
+
+/** An OAuth sign-in's settings as given or stored, checked; or why they are refused. */
+export function checkOAuth(input: unknown): OAuthPolicy | string {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return "it isn't an object";
+  }
+  const value = input as Record<string, unknown>;
+  for (const field of ["resource", "authorizationEndpoint", "tokenEndpoint"] as const) {
+    const refused = oauthUrlRefusal(value[field], field);
+    if (refused !== undefined) return refused;
+  }
+  if (value.registrationEndpoint !== undefined) {
+    const refused = oauthUrlRefusal(value.registrationEndpoint, "registrationEndpoint");
+    if (refused !== undefined) return refused;
+  }
+  const { clientId, hasClientSecret, tokenAuth, scopes, dcr, reconnect } = value;
+  if (
+    typeof clientId !== "string" ||
+    // RFC 6749 §A.1: a client id is visible ASCII and spaces.
+    !/^[\x20-\x7e]{1,512}$/.test(clientId)
+  ) {
+    return "clientId is 1–512 printable characters";
+  }
+  if (typeof hasClientSecret !== "boolean") return "hasClientSecret is true or false";
+  if (
+    typeof tokenAuth !== "string" ||
+    !(OAUTH_TOKEN_AUTH as readonly string[]).includes(tokenAuth)
+  ) {
+    return `tokenAuth is one of ${OAUTH_TOKEN_AUTH.join(", ")}`;
+  }
+  if (tokenAuth !== "none" && !hasClientSecret)
+    return "a client secret is needed to sign in with one";
+  if (typeof dcr !== "boolean") return "dcr is true or false";
+  if (reconnect !== undefined && typeof reconnect !== "boolean")
+    return "reconnect is true or false";
+  let kept: string[] | undefined;
+  if (scopes !== undefined) {
+    if (
+      !Array.isArray(scopes) ||
+      scopes.length > MAX_OAUTH_SCOPES ||
+      !scopes.every(
+        (scope) =>
+          typeof scope === "string" &&
+          scope.length > 0 &&
+          scope.length <= 256 &&
+          !/[\s"\\]/.test(scope),
+      )
+    ) {
+      return `scopes are at most ${MAX_OAUTH_SCOPES} scope names`;
+    }
+    kept = [...new Set(scopes as string[])];
+  }
+  return {
+    resource: value.resource as string,
+    authorizationEndpoint: value.authorizationEndpoint as string,
+    tokenEndpoint: value.tokenEndpoint as string,
+    ...(value.registrationEndpoint === undefined
+      ? {}
+      : { registrationEndpoint: value.registrationEndpoint as string }),
+    clientId,
+    hasClientSecret,
+    tokenAuth: tokenAuth as OAuthTokenAuth,
+    ...(kept === undefined ? {} : { scopes: kept }),
+    dcr,
+    ...(reconnect === true ? { reconnect: true } : {}),
   };
 }
 

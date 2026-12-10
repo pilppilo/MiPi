@@ -47,7 +47,12 @@ import {
   type VaultLoginResult,
   type VaultProviderInfo,
   type VaultResult,
+  type OAuthCredentialInfo,
+  type OAuthPolicy,
+  type OAuthTokens,
 } from "../lib/vault.ts";
+import { KeyedSerialQueue } from "../lib/serial.ts";
+import { oauthTokenRequest } from "./oauth-token.ts";
 import { readMeta, writeMeta } from "./maintenance.ts";
 export type { AuditDecision, AuditRow, BotSecretInfo, NewBotSecret } from "../lib/vault.ts";
 import {
@@ -60,6 +65,8 @@ import {
 import {
   type AgentVault,
   type HeaderSecretSummary,
+  type NewOAuthCredential,
+  type OAuthSaveResult,
   type OwnerFetchResult,
   type OwnerSecretCall,
   boundVault,
@@ -93,6 +100,7 @@ import {
   checkPolicy,
   defaultSiteLogin,
   LOGIN_INJECT,
+  OAUTH_INJECT,
   keptApprovals,
   headerRefusal,
   methodRefusal,
@@ -282,6 +290,12 @@ export interface SecretCall {
    * this exact destination and action, never from anything the model or a server chose.
    */
   readonly allowlisted?: boolean;
+  /**
+   * The caller connected this secret as an OAuth sign-in and expects one (MIPI-139). An OAuth item refuses any call
+   * without it, so the generic secret tools (which never set it) can't use one; and a call with it refuses any other
+   * item, so a caller can't send a header secret where it expected a sign-in it renews itself.
+   */
+  readonly oauth?: boolean;
 }
 
 /** Who is calling, and what the turn is: the policy and the ask read these. */
@@ -419,6 +433,10 @@ export class Vault implements AgentVault, EphemeralRows {
   readonly #sessions = new LoginSessions();
   /** Audit appends, one at a time, so each reads the hash the one before it wrote. */
   #auditTail: Promise<unknown> = Promise.resolve();
+  /** OAuth renewals, one at a time per sign-in, so concurrent calls never race a rotating refresh token (MIPI-139). */
+  readonly #oauthRenewals = new KeyedSerialQueue<string>();
+  /** Told when a row is added to `app_vault_ephemeral`, so the alarm wakes for its expiry. */
+  #ephemeralWritten: () => void = () => {};
 
   constructor(sql: SqlStorage, options: VaultOptions = {}) {
     this.#sql = sql;
@@ -673,8 +691,11 @@ export class Vault implements AgentVault, EphemeralRows {
     }
     this.#dataKey = { key: await importAesKey(raw, ["encrypt", "decrypt"]), version };
     raw.fill(0);
-    // Temporary logins were encrypted under the old data key: they can't open any more (MIPI-117).
-    if (write === "update") this.#deleteEphemeral(this.#ephemeralRows("WHERE kind = 'login'"));
+    // Temporary logins and in-flight OAuth sign-ins were encrypted under the old data key: they can't open any more
+    // (MIPI-117, MIPI-139).
+    if (write === "update") {
+      this.#deleteEphemeral(this.#ephemeralRows("WHERE kind IN ('login', 'oauth-state')"));
+    }
   }
 
   #opened(change?: string): void {
@@ -774,6 +795,10 @@ export class Vault implements AgentVault, EphemeralRows {
     const checkedInput = checkPolicy(input.policy);
     if (!checkedInput.ok) return { ok: false, kind: "invalid", reason: checkedInput.reason };
     // A new secret has no approved hosts, whatever was sent (MIPI-116).
+    // An OAuth sign-in comes only from the extension that completed it (`saveOAuthCredential`, MIPI-139).
+    if (checkedInput.policy.oauth !== undefined) {
+      return { ok: false, kind: "invalid", reason: CONNECTED_SIGN_IN };
+    }
     const checked = {
       ok: true as const,
       policy: keptApprovals(undefined, checkedInput.policy, input.policy),
@@ -976,6 +1001,7 @@ export class Vault implements AgentVault, EphemeralRows {
   async updateBotSecret(id: string, patch: BotSecretPatch): Promise<VaultResult<VaultItem>> {
     const row = this.#row(id);
     if (row?.tier !== "bot") return { ok: false, kind: "missing", reason: "No such bot secret" };
+    if (storedOAuth(row)) return { ok: false, kind: "invalid", reason: CONNECTED_SIGN_IN };
     const refused = secretMetadataRefusal(patch);
     if (refused !== undefined) return { ok: false, kind: "invalid", reason: refused };
 
@@ -1081,10 +1107,15 @@ export class Vault implements AgentVault, EphemeralRows {
     };
   }
 
-  /** Deletes only bot secrets. Their audit rows stay, and a site login's session goes. */
+  /**
+   * Deletes only bot secrets. Their audit rows stay, and a site login's session goes. An OAuth sign-in isn't one: it
+   * goes with `removeOAuthCredential`, from where it was connected (MIPI-139).
+   */
   removeBotSecret(id: string): boolean {
     this.#sessions.drop(id);
     if (!tableExists(this.#sql, VAULT_ITEMS_TABLE)) return false;
+    const row = this.#row(id);
+    if (row !== undefined && storedOAuth(row)) return false;
     return (
       this.#sql.exec(`DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'bot'`, id)
         .rowsWritten > 0
@@ -1100,6 +1131,7 @@ export class Vault implements AgentVault, EphemeralRows {
     if (!checked.ok) return { ok: false, reason: checked.reason };
     const row = this.#row(id);
     if (row?.tier !== "bot") return { ok: false, reason: "no such bot secret" };
+    if (storedOAuth(row)) return { ok: false, reason: CONNECTED_SIGN_IN };
     const kindChange = loginKindChange(row, checked.policy);
     if (kindChange !== undefined) return { ok: false, reason: kindChange };
     if (checked.policy.login !== undefined) {
@@ -1401,6 +1433,7 @@ export class Vault implements AgentVault, EphemeralRows {
       expiresAt,
       input.readPaths === undefined ? null : JSON.stringify(input.readPaths),
     );
+    this.#ephemeralWritten();
     this.#diag.emit({
       level: "info",
       source: "vault",
@@ -1444,6 +1477,7 @@ export class Vault implements AgentVault, EphemeralRows {
       now + TEMPORARY_LOGIN_TTL_MS,
       input.readPaths === undefined ? null : JSON.stringify(input.readPaths),
     );
+    this.#ephemeralWritten();
   }
 
   /**
@@ -1540,11 +1574,15 @@ export class Vault implements AgentVault, EphemeralRows {
     return this.#deleteEphemeral(this.#ephemeralRows("WHERE expires_at <= ?", this.#now()));
   }
 
+  /**
+   * Run-scoped rows only (a temporary login, a card grant): an in-flight OAuth sign-in (MIPI-139) belongs to no run,
+   * and must outlive every chat and reminder that commits while the owner signs in. It goes with its time.
+   */
   ephemeralRuns(): readonly EphemeralRun[] {
     if (!tableExists(this.#sql, VAULT_EPHEMERAL_TABLE)) return [];
     return this.#sql
       .exec<{ conversation_id: number; run_first: number | null }>(
-        `SELECT DISTINCT conversation_id, run_first FROM ${VAULT_EPHEMERAL_TABLE}`,
+        `SELECT DISTINCT conversation_id, run_first FROM ${VAULT_EPHEMERAL_TABLE} WHERE ${RUN_KINDS}`,
       )
       .toArray()
       .map((row) => ({ conversationId: row.conversation_id, runFirst: row.run_first }));
@@ -1557,7 +1595,7 @@ export class Vault implements AgentVault, EphemeralRows {
         removed +
         this.#deleteEphemeral(
           this.#ephemeralRows(
-            "WHERE conversation_id = ? AND run_first IS ?",
+            `WHERE conversation_id = ? AND run_first IS ? AND ${RUN_KINDS}`,
             conversationId,
             runFirst,
           ),
@@ -1650,7 +1688,9 @@ export class Vault implements AgentVault, EphemeralRows {
 
   headerSecrets(): readonly HeaderSecretSummary[] {
     return this.listBotSecrets().flatMap(({ id, name, policy }) =>
-      policy.login === undefined
+      // A site login signs in through a form, and an OAuth sign-in is its connector's own (MIPI-139): neither is a
+      // header secret to pick.
+      policy.login === undefined && policy.oauth === undefined
         ? [
             {
               id,
@@ -1737,6 +1777,18 @@ export class Vault implements AgentVault, EphemeralRows {
       return refuse("no such secret");
     }
     const { policy } = info;
+    // An OAuth sign-in is used only by the extension path that connected it, which says so (MIPI-139): never by the
+    // generic secret tools, and that path never sends any other item.
+    if ((policy.oauth !== undefined) !== (call.oauth === true)) {
+      return refuse(
+        policy.oauth !== undefined
+          ? `${info.name} is a connected OAuth sign-in: only the service it was connected for uses it`
+          : `${info.name} isn't a connected OAuth sign-in`,
+      );
+    }
+    if (policy.oauth?.reconnect === true) {
+      return refuse(`${info.name} needs the owner to sign in again where it was connected`);
+    }
     if (bot !== undefined) {
       if (policy.botAccess === "none") return refuse(`${info.name} is not usable by the assistant`);
       if (bot.botId === undefined || !policy.bots.includes(bot.botId)) {
@@ -1892,6 +1944,23 @@ export class Vault implements AgentVault, EphemeralRows {
       }
     } catch {
       return refuse("the stored secret doesn't decrypt");
+    }
+    // An OAuth sign-in (MIPI-139): its token bundle, renewed when due, its access token as a bearer token.
+    if (policy.oauth !== undefined) {
+      if (provider !== undefined) {
+        return refuse(`${info.name}: an OAuth sign-in is kept in MiPi's own vault only`);
+      }
+      return this.#sendOAuth(
+        call,
+        method,
+        checked.url,
+        bound,
+        ownHosts,
+        info,
+        stored,
+        refuse,
+        (result) => this.#settle(result, allowed, audit),
+      );
     }
     let value = stored;
     if (provider !== undefined) {
@@ -2097,6 +2166,443 @@ export class Vault implements AgentVault, EphemeralRows {
         });
       }
     }
+  }
+
+  /**
+   * Sends one request with an OAuth sign-in (MIPI-139), every check already passed. The access token goes in
+   * `Authorization: Bearer`; one due to end within a minute is renewed first, and a `401` renews it once and sends
+   * again. Renewals are serialized per sign-in, so concurrent calls never race a rotating refresh token. Every token
+   * the call saw (the stored ones and any renewal's) is scrubbed from the response and errors, longest first.
+   */
+  async #sendOAuth(
+    call: SecretCall,
+    method: string,
+    url: URL,
+    policy: SecretPolicy,
+    ownHosts: readonly string[],
+    info: BotSecretInfo,
+    stored: string,
+    refuse: (reason: string) => Promise<SecretFetchResult>,
+    settle: (
+      result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
+    ) => Promise<SecretFetchResult>,
+  ): Promise<SecretFetchResult> {
+    let tokens = readOAuthTokens(stored);
+    if (tokens === undefined) return refuse(`${info.name}'s stored sign-in is unreadable`);
+    const seen = new Set<string>(tokenStrings(tokens));
+    const clean = (text: string): string =>
+      [...seen]
+        .filter((secret) => valueRefusal(secret, { login: true }) === undefined)
+        .sort((a, b) => b.length - a.length)
+        .reduce((cleaned, secret) => scrub(cleaned, scrubPattern(secret), info.id), text);
+    const renew = async (force: boolean) => {
+      const renewed = await this.#renewOAuth(info.id, tokens!, ownHosts, force);
+      if (renewed.kind === "renewed") {
+        for (const secret of tokenStrings(renewed.tokens)) seen.add(secret);
+      }
+      return renewed;
+    };
+    if (
+      tokens.refreshToken !== undefined &&
+      tokens.expiresAt !== undefined &&
+      this.#now() >= tokens.expiresAt - OAUTH_RENEW_SKEW_MS
+    ) {
+      const renewed = await renew(false);
+      if (renewed.kind === "refused") return refuse(clean(`${info.name}: ${renewed.reason}`));
+      tokens = renewed.tokens;
+    }
+    // The bearer form, for this call only: the stored policy keeps `OAUTH_INJECT`, which older builds refuse.
+    const bearer: SecretPolicy = {
+      ...policy,
+      inject: { header: "Authorization", template: "Bearer {}" },
+    };
+    const send = async (token: string) => {
+      const result = await this.#send(call, method, url, bearer, ownHosts, token, clean);
+      // Only a login's session can be signed out; a bearer token never gets here.
+      return result.kind === "signed-out"
+        ? { kind: "failed" as const, reason: "signed out" }
+        : result;
+    };
+    let result = await send(tokens.accessToken);
+    // A 401 may mean the token ended early or was revoked: renew once and send again. A request the server refused
+    // for its sign-in was never carried out, so sending it again does nothing twice.
+    if (result.kind === "response" && result.status === 401 && tokens.refreshToken !== undefined) {
+      const renewed = await renew(true);
+      if (renewed.kind === "refused") return refuse(clean(`${info.name}: ${renewed.reason}`));
+      result = await send(renewed.tokens.accessToken);
+    }
+    return settle(result);
+  }
+
+  /**
+   * Renews an OAuth sign-in's access token with its refresh token (MIPI-139), one renewal at a time per sign-in. A call
+   * that waited behind another's renewal takes the tokens it stored instead of renewing again. A refusal the server
+   * gives for good (`invalid_grant` and the like) marks the sign-in for the owner to reconnect; any other failure
+   * leaves it as it is. No reason quotes a token or the server's own text.
+   */
+  #renewOAuth(
+    id: string,
+    had: OAuthTokens,
+    ownHosts: readonly string[],
+    force: boolean,
+  ): Promise<
+    | { readonly kind: "renewed"; readonly tokens: OAuthTokens }
+    | { readonly kind: "refused"; readonly reason: string }
+  > {
+    return this.#oauthRenewals.run(id, async () => {
+      const current = await this.#oauthState(id);
+      if (current === undefined) return { kind: "refused", reason: "the sign-in is gone" };
+      const { oauth, tokens } = current;
+      if (oauth.reconnect === true) {
+        return {
+          kind: "refused",
+          reason: "the owner needs to sign in again where it was connected",
+        };
+      }
+      // Another call renewed it while this one waited: its tokens are new enough.
+      if (tokens.accessToken !== had.accessToken) return { kind: "renewed", tokens };
+      if (
+        !force &&
+        tokens.expiresAt !== undefined &&
+        this.#now() < tokens.expiresAt - OAUTH_RENEW_SKEW_MS
+      ) {
+        return { kind: "renewed", tokens };
+      }
+      if (tokens.refreshToken === undefined) {
+        return { kind: "refused", reason: "the sign-in can't be renewed: sign in again" };
+      }
+      const form = new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: tokens.refreshToken,
+        resource: oauth.resource,
+      });
+      const answer = await oauthTokenRequest(
+        oauth,
+        form,
+        tokens.clientSecret,
+        ownHosts,
+        (request) => this.#fetch(request),
+        this.#timeoutMs,
+        this.#now(),
+      );
+      switch (answer.kind) {
+        case "tokens": {
+          const next: OAuthTokens = {
+            accessToken: answer.accessToken,
+            // A server that doesn't rotate keeps the old refresh token in force.
+            ...((answer.refreshToken ?? tokens.refreshToken) === undefined
+              ? {}
+              : { refreshToken: answer.refreshToken ?? tokens.refreshToken }),
+            ...(answer.expiresAt === undefined ? {} : { expiresAt: answer.expiresAt }),
+            ...(tokens.clientSecret === undefined ? {} : { clientSecret: tokens.clientSecret }),
+          };
+          const saved = await this.#storeOAuthTokens(id, next, answer.scopes);
+          if (!saved) return { kind: "refused", reason: "the renewed sign-in couldn't be kept" };
+          this.#diag.emit({
+            level: "info",
+            source: "vault",
+            kind: "vault.oauth_renewed",
+            outcome: "ok",
+            summary: "An OAuth sign-in was renewed",
+            detail: { secretId: id },
+          });
+          return { kind: "renewed", tokens: next };
+        }
+        case "refused": {
+          if (answer.permanent) this.#markOAuthReconnect(id);
+          this.#diag.emit({
+            level: "warn",
+            source: "vault",
+            kind: "vault.oauth_renew_failed",
+            outcome: "refused",
+            summary: `Renewing an OAuth sign-in failed: ${answer.reason}`,
+            detail: { secretId: id, permanent: answer.permanent },
+          });
+          return {
+            kind: "refused",
+            reason: answer.permanent
+              ? "the service no longer accepts this sign-in: the owner needs to sign in again where it was connected"
+              : `renewing the sign-in failed (${answer.reason}): try again later`,
+          };
+        }
+        default: {
+          const _: never = answer;
+          return { kind: "refused", reason: "unknown renewal" };
+        }
+      }
+    });
+  }
+
+  /** An OAuth sign-in's settings and tokens, decrypted; undefined when it isn't one or doesn't open. */
+  async #oauthState(
+    id: string,
+  ): Promise<{ readonly oauth: OAuthPolicy; readonly tokens: OAuthTokens } | undefined> {
+    const dataKey = this.#dataKey;
+    if (this.#lock.state !== "open" || dataKey === undefined) return undefined;
+    const row = this.#row(id);
+    if (row?.tier !== "bot" || row.provider !== MIPI_PROVIDER) return undefined;
+    const read = botInfo(row);
+    if (read.kind === "bad" || read.info.policy.oauth === undefined) return undefined;
+    try {
+      const plain = await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: row.iv,
+          additionalData: itemAad(row.id, "bot", row.provider, row.key_version),
+        },
+        dataKey.key,
+        row.ciphertext,
+      );
+      const tokens = readOAuthTokens(new TextDecoder().decode(plain));
+      return tokens === undefined ? undefined : { oauth: read.info.policy.oauth, tokens };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Re-encrypts an OAuth sign-in's tokens under the current data key, and keeps any scopes the server named. */
+  async #storeOAuthTokens(
+    id: string,
+    tokens: OAuthTokens,
+    scopes: readonly string[] | undefined,
+  ): Promise<boolean> {
+    const row = this.#row(id);
+    if (row?.tier !== "bot") return false;
+    const read = botInfo(row);
+    if (read.kind === "bad" || read.info.policy.oauth === undefined) return false;
+    const encrypted = await this.#encryptValue(id, "bot", MIPI_PROVIDER, JSON.stringify(tokens));
+    if (encrypted === undefined) return false;
+    const policy =
+      scopes === undefined
+        ? undefined
+        : checkPolicy({ ...read.info.policy, oauth: { ...read.info.policy.oauth, scopes } });
+    return (
+      this.#sql.exec(
+        `UPDATE ${VAULT_ITEMS_TABLE}
+         SET ciphertext = ?, iv = ?, key_version = ?, policy = COALESCE(?, policy), updated_at = ?
+         WHERE id = ? AND tier = 'bot' AND provider = ?`,
+        encrypted.ciphertext,
+        encrypted.iv,
+        encrypted.version,
+        policy?.ok === true ? JSON.stringify(policy.policy) : null,
+        this.#now(),
+        id,
+        MIPI_PROVIDER,
+      ).rowsWritten > 0
+    );
+  }
+
+  /** Marks an OAuth sign-in as refused for good: every call refuses until the owner signs in again. */
+  #markOAuthReconnect(id: string): void {
+    const row = this.#row(id);
+    if (row?.tier !== "bot") return;
+    const read = botInfo(row);
+    if (read.kind === "bad" || read.info.policy.oauth === undefined) return;
+    const checked = checkPolicy({
+      ...read.info.policy,
+      oauth: { ...read.info.policy.oauth, reconnect: true },
+    });
+    if (!checked.ok) return;
+    this.#sql.exec(
+      `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
+      JSON.stringify(checked.policy),
+      this.#now(),
+      id,
+    );
+  }
+
+  // ---- OAuth sign-ins (MIPI-139) ----
+
+  async saveOAuthCredential(input: NewOAuthCredential): Promise<OAuthSaveResult> {
+    if (this.#lock.state !== "open" || this.#dataKey === undefined) {
+      return { ok: false, kind: "locked", reason: this.#lockReason() };
+    }
+    const refusedName = secretMetadataRefusal({ category: "oauth", name: input.name });
+    if (refusedName !== undefined) return { ok: false, kind: "invalid", reason: refusedName };
+    const tokens = readOAuthTokens(JSON.stringify(input.tokens));
+    if (tokens === undefined) {
+      return { ok: false, kind: "invalid", reason: "the service's tokens can't be kept" };
+    }
+    const resource = URL.parse(input.oauth.resource);
+    if (resource === null)
+      return { ok: false, kind: "invalid", reason: "the resource isn't a URL" };
+    if (input.oauth.hasClientSecret !== (tokens.clientSecret !== undefined)) {
+      return { ok: false, kind: "invalid", reason: "the client secret doesn't match its settings" };
+    }
+    const checked = checkPolicy({
+      botAccess: "auto",
+      bots: [...input.bots],
+      hosts: [resource.hostname],
+      methods: ["POST"],
+      inject: OAUTH_INJECT,
+      // A new sign-in is never one waiting to reconnect.
+      oauth: { ...input.oauth, reconnect: undefined },
+    });
+    if (!checked.ok) return { ok: false, kind: "invalid", reason: checked.reason };
+    const id = newSecretId();
+    const encrypted = await this.#encryptValue(id, "bot", MIPI_PROVIDER, JSON.stringify(tokens));
+    if (encrypted === undefined) return { ok: false, kind: "locked", reason: this.#lockReason() };
+    const now = this.#now();
+    this.#sql.exec(
+      `INSERT INTO ${VAULT_ITEMS_TABLE}
+         (id, tier, category, name, hint, policy, provider, ciphertext, iv, key_version, created_at, updated_at)
+       VALUES (?, 'bot', 'oauth', ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      input.name.trim(),
+      JSON.stringify(checked.policy),
+      MIPI_PROVIDER,
+      encrypted.ciphertext,
+      encrypted.iv,
+      encrypted.version,
+      now,
+      now,
+    );
+    this.#diag.emit({
+      level: "info",
+      source: "vault",
+      kind: "vault.oauth_connected",
+      outcome: "ok",
+      summary: `An OAuth sign-in was connected for ${checked.policy.hosts[0]}`,
+      detail: { secretId: id, host: checked.policy.hosts[0] },
+    });
+    return { ok: true, id };
+  }
+
+  removeOAuthCredential(id: string): boolean {
+    const row = this.#row(id);
+    if (row === undefined || !storedOAuth(row)) return false;
+    const removed =
+      this.#sql.exec(`DELETE FROM ${VAULT_ITEMS_TABLE} WHERE id = ? AND tier = 'bot'`, id)
+        .rowsWritten > 0;
+    if (removed) {
+      this.#diag.emit({
+        level: "info",
+        source: "vault",
+        kind: "vault.oauth_disconnected",
+        outcome: "ok",
+        summary: "An OAuth sign-in was removed",
+        detail: { secretId: id },
+      });
+    }
+    return removed;
+  }
+
+  syncOAuthBots(id: string, bots: readonly number[]): boolean {
+    const row = this.#row(id);
+    if (row?.tier !== "bot") return false;
+    const read = botInfo(row);
+    if (read.kind === "bad" || read.info.policy.oauth === undefined) return false;
+    const checked = checkPolicy({ ...read.info.policy, bots: [...bots] });
+    if (!checked.ok) return false;
+    return (
+      this.#sql.exec(
+        `UPDATE ${VAULT_ITEMS_TABLE} SET policy = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
+        JSON.stringify(checked.policy),
+        this.#now(),
+        id,
+      ).rowsWritten > 0
+    );
+  }
+
+  renameOAuthCredential(id: string, name: string): boolean {
+    const row = this.#row(id);
+    if (row === undefined || !storedOAuth(row)) return false;
+    if (secretMetadataRefusal({ name }) !== undefined) return false;
+    return (
+      this.#sql.exec(
+        `UPDATE ${VAULT_ITEMS_TABLE} SET name = ?, updated_at = ? WHERE id = ? AND tier = 'bot'`,
+        name.trim(),
+        this.#now(),
+        id,
+      ).rowsWritten > 0
+    );
+  }
+
+  oauthCredentialInfo(id: string): OAuthCredentialInfo | undefined {
+    const info = this.botSecret(id);
+    const oauth = info?.policy.oauth;
+    if (info === undefined || oauth === undefined) return undefined;
+    return {
+      status: oauth.reconnect === true ? "needs-reconnect" : "connected",
+      clientId: oauth.clientId,
+      dcr: oauth.dcr,
+      ...(oauth.scopes === undefined ? {} : { scopes: [...oauth.scopes] }),
+      bots: [...info.policy.bots],
+    };
+  }
+
+  async putOAuthPending(
+    state: string,
+    payload: string,
+    ttlMs: number,
+    host: string,
+  ): Promise<boolean> {
+    const dataKey = this.#dataKey;
+    if (this.#lock.state !== "open" || dataKey === undefined) return false;
+    if (state.length < 16 || state.length > 256) return false;
+    const iv = randomBytes(12);
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: oauthStateAad(state, dataKey.version) },
+      dataKey.key,
+      new TextEncoder().encode(payload),
+    );
+    const now = this.#now();
+    // No conversation, bot or run: an in-flight sign-in is the owner's, from Settings. The sweeper leaves it to its time.
+    this.#sql.exec(
+      `INSERT INTO ${VAULT_EPHEMERAL_TABLE}
+         (id, kind, secret_id, conversation_id, bot_id, host, run_first, since_entry, ciphertext, iv, key_version,
+          created_at, expires_at)
+       VALUES (?, 'oauth-state', '', 0, 0, ?, NULL, NULL, ?, ?, ?, ?, ?)`,
+      await oauthStateId(state),
+      clipText(host, 253),
+      ciphertext,
+      iv,
+      dataKey.version,
+      now,
+      now + ttlMs,
+    );
+    this.#ephemeralWritten();
+    return true;
+  }
+
+  async consumeOAuthPending(state: string): Promise<string | undefined> {
+    if (!tableExists(this.#sql, VAULT_EPHEMERAL_TABLE)) return undefined;
+    if (state.length < 16 || state.length > 256) return undefined;
+    const id = await oauthStateId(state);
+    const row = this.#sql
+      .exec<{ ciphertext: ArrayBuffer; iv: ArrayBuffer; key_version: number; expires_at: number }>(
+        `SELECT ciphertext, iv, key_version, expires_at FROM ${VAULT_EPHEMERAL_TABLE}
+         WHERE id = ? AND kind = 'oauth-state'`,
+        id,
+      )
+      .toArray()[0];
+    if (row === undefined) return undefined;
+    // Single use: gone before anything else is checked, so a replay finds nothing.
+    this.#sql.exec(`DELETE FROM ${VAULT_EPHEMERAL_TABLE} WHERE id = ?`, id);
+    const dataKey = this.#dataKey;
+    if (
+      row.expires_at <= this.#now() ||
+      this.#lock.state !== "open" ||
+      dataKey === undefined ||
+      row.key_version !== dataKey.version
+    ) {
+      return undefined;
+    }
+    try {
+      const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: row.iv, additionalData: oauthStateAad(state, row.key_version) },
+        dataKey.key,
+        row.ciphertext,
+      );
+      return new TextDecoder().decode(plain);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Tells `listener` each time a row is added to `app_vault_ephemeral`, so the alarm can wake for its expiry. */
+  onEphemeralWrite(listener: () => void): void {
+    this.#ephemeralWritten = listener;
   }
 
   /**
@@ -2769,6 +3275,9 @@ function readPathsOf(stored: string | null): { readonly readPaths?: readonly str
 
 type EphemeralKey = { id: string; kind: string; secret_id: string };
 
+/** The `app_vault_ephemeral` kinds that belong to a run and end with it (`EphemeralSweeper`). */
+const RUN_KINDS = "kind IN ('login', 'grant')";
+
 type EphemeralLoginRow = {
   id: string;
   kind: string;
@@ -2823,8 +3332,82 @@ function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
   if (!wasLogin && next.login !== undefined) {
     return "a secret can't become a login: add a new login instead";
   }
+  // Nothing becomes an OAuth sign-in by an edit (MIPI-139): only the extension that completed one saves it.
+  if (next.oauth !== undefined) return CONNECTED_SIGN_IN;
   return undefined;
 }
+
+/** Why the generic Vault routes won't make, edit or delete an OAuth sign-in (MIPI-139). Names no extension. */
+const CONNECTED_SIGN_IN =
+  "a connected OAuth sign-in is managed where it was connected: connect, reconnect or disconnect it there";
+
+/**
+ * Whether a stored row is an OAuth sign-in, read as data (an older or broken build may have written it): its policy
+ * names `oauth`, whether or not the rest of it reads back.
+ */
+function storedOAuth(row: ItemRow): boolean {
+  if (row.tier !== "bot" || row.policy === null) return false;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(row.policy);
+  } catch {
+    return false;
+  }
+  return (
+    typeof stored === "object" && stored !== null && "oauth" in stored && stored.oauth !== undefined
+  );
+}
+
+/** The ciphertext of an OAuth sign-in, read back as data: every token a string the vault can send. */
+function readOAuthTokens(text: string): OAuthTokens | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const { accessToken, refreshToken, expiresAt, clientSecret } = parsed as Record<string, unknown>;
+  if (typeof accessToken !== "string" || valueRefusal(accessToken) !== undefined) return undefined;
+  if (
+    refreshToken !== undefined &&
+    (typeof refreshToken !== "string" || valueRefusal(refreshToken) !== undefined)
+  ) {
+    return undefined;
+  }
+  if (expiresAt !== undefined && !Number.isSafeInteger(expiresAt)) return undefined;
+  if (
+    clientSecret !== undefined &&
+    (typeof clientSecret !== "string" || valueRefusal(clientSecret, { login: true }) !== undefined)
+  ) {
+    return undefined;
+  }
+  return {
+    accessToken,
+    ...(refreshToken === undefined ? {} : { refreshToken: refreshToken as string }),
+    ...(expiresAt === undefined ? {} : { expiresAt: expiresAt as number }),
+    ...(clientSecret === undefined ? {} : { clientSecret: clientSecret as string }),
+  };
+}
+
+/** Every secret string in a token bundle: what the scrubber hides from a response. */
+const tokenStrings = (tokens: OAuthTokens): string[] =>
+  [tokens.accessToken, tokens.refreshToken, tokens.clientSecret].filter(
+    (value): value is string => value !== undefined,
+  );
+
+/** The id an in-flight OAuth sign-in's row is kept under: a hash of its `state`, never the state itself. */
+async function oauthStateId(state: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state));
+  return `oauth:${hex(new Uint8Array(digest))}`;
+}
+
+/** The AAD of an in-flight OAuth sign-in (MIPI-139): its state and key version, so only that state's callback opens it. */
+const oauthStateAad = (state: string, keyVersion: number): Uint8Array =>
+  new TextEncoder().encode(`mipi-vault:oauth-state:v1\0${state}\0${keyVersion}`);
+
+/** A renewal tried within this much of an access token's end, so a call never goes out with one about to lapse. */
+const OAUTH_RENEW_SKEW_MS = 60_000;
 
 function secretMetadataRefusal({ category, name, hint }: BotSecretPatch): string | undefined {
   if (category !== undefined) {

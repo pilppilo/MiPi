@@ -1331,7 +1331,13 @@ export class MipiAgent extends DurableObject<Env> {
     return this.#withVault(async (vault) =>
       vault.removeBotSecret(id)
         ? { ok: true, data: null }
-        : { ok: false, kind: "missing", reason: "No such bot secret" },
+        : vault.botSecret(id)?.policy.oauth !== undefined
+          ? {
+              ok: false,
+              kind: "invalid",
+              reason: "A connected OAuth sign-in is removed where it was connected.",
+            }
+          : { ok: false, kind: "missing", reason: "No such bot secret" },
     );
   }
 
@@ -2070,6 +2076,10 @@ export class MipiAgent extends DurableObject<Env> {
       // The login card's temporary logins and grants (MIPI-117): gone when their run ends or their time is up.
       const vault = composition.vault;
       if (vault instanceof Vault) {
+        const onWakeChange = () =>
+          void this.#alarm
+            .schedule(harness.wake())
+            .catch(() => this.ctx.abort("Alarm write failed"));
         this.#wakeSources.register(
           new EphemeralSweeper({
             rows: vault,
@@ -2078,13 +2088,12 @@ export class MipiAgent extends DurableObject<Env> {
                 (tx) => liveRunFirst(tx, conversationId as ConversationId),
                 BACKGROUND_CONTEXT,
               ),
-            onWakeChange: () =>
-              void this.#alarm
-                .schedule(harness.wake())
-                .catch(() => this.ctx.abort("Alarm write failed")),
+            onWakeChange,
             report: reportError,
           }),
         );
+        // A new row (an in-flight OAuth sign-in has no run to end it, MIPI-139) wakes the alarm for its expiry.
+        vault.onEphemeralWrite(onWakeChange);
       }
       // Then each extension's background work, in default order (today the memory pass).
       const prepares: Array<() => Promise<void>> = [];

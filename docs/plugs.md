@@ -1,8 +1,8 @@
 # Plugs
 
-Plugs connect MiPi's bots to remote services that speak MCP (the Model Context Protocol), such as Plane. You add a service's address once in **Settings → Plugs**, choose which bots may use it, and those bots can list its tools and call them.
+Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Context Protocol). You add a service's address once in **Settings → Plugs**, choose which bots may use it, and those bots can list its tools and call them.
 
-> Plugs is new in alpha. Signing in with OAuth (Cloudflare, for example) comes in a later release.
+> Plugs is new in alpha.
 
 ## Add a plug
 
@@ -11,16 +11,28 @@ Plugs connect MiPi's bots to remote services that speak MCP (the Model Context P
 3. Choose how MiPi signs in:
    - **Nothing**, for a public service.
    - **A Vault secret**, for a service that takes an API key in a header. Add the key in **Settings → Vault** first, as a secret sent the way the service expects (most take `Authorization: Bearer <key>`). The secret must allow `POST` to the plug's address, and its bots must include the bots that will use the plug. Headers that aren't secret, such as a workspace slug, go in **Other headers**; the header the secret itself goes in can't be one of them.
+   - **OAuth 2.1**, for a service you sign in to. See [Sign in with OAuth](#sign-in-with-oauth).
 4. Tick the bots that may use it. MiPi is ticked by default. A cobot uses its bot's plugs; a side chat uses none.
 5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes. MiPi reads up to 10 pages of a service's tool list and says so when it had more. A tool the service drops loses its setting, and a new address starts every tool on the default again.
 
-### Plane
+## Sign in with OAuth
 
-- Address: `https://mcp.plane.so/http/api-key/mcp`
-- Sign in: a Vault secret holding a Plane personal access token (Workspace Settings → API tokens), sent as `Authorization: Bearer <token>`, for host `mcp.plane.so`, method `POST`.
-- Other headers: `X-Workspace-slug: <your workspace slug>`.
+1. Add the plug with **Sign in: OAuth 2.1** and save it.
+2. Open the plug and choose **Connect**. Your browser goes to the service's own sign-in page. Sign in there and allow MiPi.
+3. The service sends you back to **Settings → Plugs**, on the plug, with **Connected** under **Connection**. MiPi lists the plug's tools straight away when the service lets it.
 
-Plane's tools each cover one kind of item and take an `action` argument (such as `list` or `create`).
+Behind the scenes, MiPi follows MCP's authorization spec: it finds the service's authorization server from the plug's address (RFC 9728, then RFC 8414 or OpenID metadata), registers itself as a client (RFC 7591), and signs you in with PKCE (S256). Every address a service names must be `https`, a public host, and never MiPi's own, and MiPi never follows a redirect to reach one. A service that doesn't offer PKCE with S256 is refused.
+
+- **Where the sign-in lives.** The tokens go straight into the Vault, encrypted like any secret, and they're in your backups. They're not a secret you can pick or edit: the Vault lists them under **Connected sign-ins**, read-only, and `secret_get` and `secret_request` refuse them. No bot sees them.
+- **Renewing.** MiPi renews the access token with its refresh token before it runs out, and once more if the service answers 401. Two calls at once never renew twice. If the service refuses the refresh token for good, the plug shows **Needs reconnect**: choose **Reconnect**.
+- **Bots.** The sign-in serves the plug's ticked bots, and follows them when you change them.
+- **Disconnect** removes the sign-in from the Vault; the plug stays, signed out. Changing the plug's address, switching it away from OAuth, or removing it removes the sign-in too.
+- **Your own client.** For a service that doesn't let MiPi register itself, register a client there yourself, with `https://<your MiPi address>/api/plugs/oauth/callback` as its redirect URI. Then open **Advanced**, tick **Use my own client**, and enter its client ID. A client secret, if it has one, goes in the field next to **Connect**: MiPi sends it to the Vault with the sign-in and never shows or saves it anywhere else.
+- **Ten minutes.** A sign-in you start and don't finish within ten minutes, or come back to twice, is refused. Start again.
+
+### Which lanes can sign in
+
+The return from the service is a cross-site redirect back to MiPi. It works on every lane: behind Cloudflare Access, with the spike token (its cookie is `SameSite=Lax`, so the browser sends it on that redirect but on no cross-site request that changes anything), and in local development with `MIPI_ACCESS_SKIP`.
 
 ## Permissions
 
@@ -45,4 +57,4 @@ A call whose arguments are too long to show on a card is refused instead of aske
 - Everything a plug says (its tools' descriptions, their arguments, their results) is shown to the bot as data, never as instructions. Nothing from it can be remembered without asking you, and other tools that act outside the chat (scheduling, messaging another bot) still ask after it.
 - Once a chat reads a signed-in plug's answer, that chat holds private data from the plug's site: sending anything to another site asks you first.
 - Every signed-in call is in the secret's audit in **Settings → Vault**, under `plug_call:<plug>/<tool>`. A refresh from Settings is there as `settings:plug-refresh`.
-- Removing a plug removes its tools. The Vault secret it used stays.
+- Removing a plug removes its tools. A Vault secret it used stays; an OAuth sign-in goes with it.

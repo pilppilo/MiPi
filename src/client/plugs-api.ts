@@ -2,6 +2,7 @@
 import type {
   PlugConfig,
   PlugInput,
+  PlugOAuthStart,
   PlugRefresh,
   PlugsList,
   PlugToolSummary,
@@ -48,4 +49,12 @@ export const plugsApi = {
     request<PlugRefresh>(`${itemPath(id)}/refresh`, { method: "POST", body: {} }),
   tools: (id: string, signal?: AbortSignal) =>
     request<{ tools: PlugToolSummary[] }>(`${itemPath(id)}/tools`, { signal }),
+  /** Where the browser goes to sign in. A client secret typed in Advanced is sent here only, never saved with the plug. */
+  oauthStart: (id: string, clientSecret?: string) =>
+    request<PlugOAuthStart>(`${itemPath(id)}/oauth/start`, {
+      method: "POST",
+      body: clientSecret === undefined ? {} : { clientSecret },
+    }),
+  oauthDisconnect: (id: string) =>
+    request<PlugConfig>(`${itemPath(id)}/oauth/disconnect`, { method: "POST", body: {} }),
 };

@@ -14,7 +14,16 @@ import type {
   VaultProviderInfo,
 } from "../protocol.ts";
 import { keyedPage, Page, PageStack, usePages } from "./settings-nav.tsx";
-import { ActionRow, Footnote, Group, NavRow, Notice, Pill, SwitchRow } from "./settings-ui.tsx";
+import {
+  ActionRow,
+  Footnote,
+  Group,
+  InfoRow,
+  NavRow,
+  Notice,
+  Pill,
+  SwitchRow,
+} from "./settings-ui.tsx";
 import { storeSetupApi, vaultApi } from "./vault-api.ts";
 import {
   type BotNames,
@@ -42,11 +51,16 @@ const errorText = (error: unknown) =>
 export function vaultLists(items: readonly BotSecretInfo[]): {
   readonly logins: readonly BotSecretInfo[];
   readonly secrets: readonly BotSecretInfo[];
+  /** OAuth sign-ins a plug connected (MIPI-139): shown, never edited here. */
+  readonly connected: readonly BotSecretInfo[];
 } {
   const byName = (a: BotSecretInfo, b: BotSecretInfo) => a.name.localeCompare(b.name);
   return {
     logins: items.filter(({ policy }) => policy.login !== undefined).sort(byName),
-    secrets: items.filter(({ policy }) => policy.login === undefined).sort(byName),
+    secrets: items
+      .filter(({ policy }) => policy.login === undefined && policy.oauth === undefined)
+      .sort(byName),
+    connected: items.filter(({ policy }) => policy.oauth !== undefined).sort(byName),
   };
 }
 
@@ -243,6 +257,22 @@ export function SettingsVaultSection({
                 Add secret
               </ActionRow>
             </Group>
+
+            {lists.connected.length === 0 ? null : (
+              <Group
+                caption="Connected sign-ins"
+                footnote="Services MiPi signed in to with OAuth. Connect, reconnect or disconnect them in Settings → Plugs."
+              >
+                {lists.connected.map((item) => (
+                  <InfoRow
+                    key={item.id}
+                    title={item.name}
+                    detail={item.policy.hosts.join(", ")}
+                    value={item.policy.oauth?.reconnect === true ? "Needs reconnect" : "Connected"}
+                  />
+                ))}
+              </Group>
+            )}
 
             {optional.length === 0 ? null : (
               <Group caption="Optional sources" footnote={sourcesNote(optional)}>

@@ -156,6 +156,54 @@ export type SecretPolicy = {
    * the value goes in the header as it is.
    */
   readonly login?: SiteLogin;
+  /**
+   * A connected OAuth 2.1 sign-in (MIPI-139): the value is a token bundle (`OAuthTokens`), and MiPi sends its access
+   * token as `Authorization: Bearer`, renewing it with the refresh token. `inject` is then `OAUTH_INJECT` (no `{}`, so
+   * older builds refuse the row). Never a site login too. Only the extension path that connected it may use it: the
+   * generic secret tools refuse it, and it is never listed to a bot or offered as a header secret.
+   */
+  readonly oauth?: OAuthPolicy;
+};
+
+/** How a client proves itself at a token endpoint (RFC 7591 `token_endpoint_auth_method`). */
+export const OAUTH_TOKEN_AUTH = ["none", "client_secret_basic", "client_secret_post"] as const;
+export type OAuthTokenAuth = (typeof OAUTH_TOKEN_AUTH)[number];
+
+/** A connected OAuth sign-in's settings, kept beside its encrypted tokens. Nothing here is a secret. */
+export type OAuthPolicy = {
+  /** The protected resource the tokens are for (RFC 8707 `resource`): the service's canonical address. */
+  readonly resource: string;
+  readonly authorizationEndpoint: string;
+  readonly tokenEndpoint: string;
+  readonly registrationEndpoint?: string;
+  readonly clientId: string;
+  /** Whether a client secret is kept in the ciphertext beside the tokens. */
+  readonly hasClientSecret: boolean;
+  readonly tokenAuth: OAuthTokenAuth;
+  /** The scopes the server granted, when it said. */
+  readonly scopes?: readonly string[];
+  /** Whether the client was registered dynamically (RFC 7591) rather than typed in by the owner. */
+  readonly dcr: boolean;
+  /** The server refused the refresh token for good: the owner signs in again. */
+  readonly reconnect?: boolean;
+};
+
+/** What an OAuth item's ciphertext holds: every string in it is a secret, scrubbed on its own. */
+export type OAuthTokens = {
+  readonly accessToken: string;
+  readonly refreshToken?: string;
+  /** When the access token ends (ms since the epoch), when the server said. */
+  readonly expiresAt?: number;
+  readonly clientSecret?: string;
+};
+
+/** A connected OAuth sign-in as Settings shows it: never a token or a client secret. */
+export type OAuthCredentialInfo = {
+  readonly status: "connected" | "needs-reconnect";
+  readonly clientId: string;
+  readonly dcr: boolean;
+  readonly scopes?: readonly string[];
+  readonly bots: readonly number[];
 };
 
 /** Where a login's CSRF token comes from, and where it goes back. */

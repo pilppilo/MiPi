@@ -11,9 +11,27 @@ import type {
   ExtensionRouteRegistration,
   ExtensionRouteRequest,
 } from "../../../agent/routes.ts";
+import { oauthTokenRequest } from "../../../agent/oauth-token.ts";
+import { FETCH_TIMEOUT_MS } from "../../../agent/outbound.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
-import type { PlugView } from "../../../lib/plugs.ts";
+import type {
+  PlugOAuthError,
+  PlugOAuthStart,
+  PlugOAuthStatus,
+  PlugView,
+} from "../../../lib/plugs.ts";
 import { forgetSession, listTools, type McpPost, publicPost, sessionKey } from "./mcp.ts";
+import {
+  authorizeUrl,
+  type Client,
+  discover,
+  manualClient,
+  newPkce,
+  OAUTH_STATE_TTL_MS,
+  type Pending,
+  readPending,
+  register,
+} from "./oauth.ts";
 import {
   type CachedTool,
   checkAuth,
@@ -26,12 +44,15 @@ import {
   MAX_PLUGS,
   MAX_TOOLS,
   newPlugId,
+  oauthSecretOf,
   plain,
   type PlugConfig,
   PLUG_ID,
   plugHost,
+  plugSecretId,
   PlugsDoc,
   PlugTools,
+  staticHeadersOf,
 } from "./state.ts";
 
 export const PLUGS_PREFIX = "/api/plugs";
@@ -65,6 +86,24 @@ const ownHostsOf = async (context: ExtensionRouteContext): Promise<readonly stri
     BACKGROUND_CONTEXT,
   );
 
+/** An OAuth plug's sign-in as Settings shows it, from the Vault's metadata: never a token. */
+function oauthStatus(
+  context: ExtensionRouteContext,
+  plug: PlugConfig,
+): PlugOAuthStatus | undefined {
+  if (plug.auth.kind !== "oauth") return undefined;
+  const info =
+    plug.auth.secretId === undefined
+      ? undefined
+      : context.vault?.oauthCredentialInfo(plug.auth.secretId);
+  if (info === undefined) return { status: "needs-sign-in" };
+  return {
+    status: info.status,
+    dcr: info.dcr,
+    ...(info.scopes === undefined ? {} : { scopes: info.scopes }),
+  };
+}
+
 async function list(context: ExtensionRouteContext): Promise<Response> {
   const state = await context.harness.commit(async (tx) => {
     const doc = await tx.doc(PlugsDoc);
@@ -81,8 +120,12 @@ async function list(context: ExtensionRouteContext): Promise<Response> {
     }
     return plain({ plugs });
   }, BACKGROUND_CONTEXT);
+  const plugs: PlugView[] = state.plugs.map((plug) => {
+    const oauth = oauthStatus(context, plug);
+    return oauth === undefined ? plug : { ...plug, oauth };
+  });
   // The header secrets a plug can sign in with, for the picker: names and hosts, never a value.
-  return json({ ...state, secrets: context.vault?.headerSecrets() ?? [] });
+  return json({ plugs, secrets: context.vault?.headerSecrets() ?? [] });
 }
 
 /**
@@ -177,6 +220,10 @@ async function update(
     if (refused !== undefined) return error(refused, 400);
     patch.auth = checked.value;
   }
+  // A sign-in the change ends (another address, another way to sign in), and the bots a kept one now serves.
+  let dropped: string | undefined;
+  let keptSignIn: { readonly secretId: string; readonly bots: readonly number[] } | undefined;
+  let renamed: { readonly secretId: string; readonly name: string } | undefined;
   if ("bots" in input) {
     const checked = checkBots(input["bots"]);
     if (!checked.ok) return error(checked.reason, 400);
@@ -206,14 +253,34 @@ async function update(
       return { kind: "taken" as const };
     }
     const moved = patch.url !== undefined && patch.url !== current.url;
+    // An OAuth sign-in belongs to the plug's address and to OAuth: it stays only while both do. A client never names
+    // one (`checkAuth`), so the stored link is carried over here.
+    const signedIn = oauthSecretOf(current);
+    let auth = patch.auth ?? current.auth;
+    if (signedIn !== undefined) {
+      if (auth.kind === "oauth" && !moved) {
+        auth = { ...auth, secretId: signedIn };
+      } else {
+        dropped = signedIn;
+      }
+    }
     const next: PlugConfig = {
       ...current,
       ...patch,
+      auth,
       // Another server: a setting for one of the old server's tools says nothing about a tool of the same name there,
       // even one sent in the same change (it names tools the new server hasn't listed yet).
       ...(moved ? { toolPermissions: {} } : {}),
       updatedAt: Date.now(),
     };
+    const kept = oauthSecretOf(next);
+    if (kept !== undefined && patch.bots !== undefined) {
+      keptSignIn = { secretId: kept, bots: [...next.bots] };
+    }
+    // The Vault names a sign-in after its plug: a renamed plug renames it.
+    if (kept !== undefined && next.name !== current.name) {
+      renamed = { secretId: kept, name: next.name };
+    }
     doc.plugs[index] = next;
     // Another server or sign-in: the old session means nothing to it.
     if (next.url !== current.url || JSON.stringify(next.auth) !== JSON.stringify(current.auth)) {
@@ -234,6 +301,13 @@ async function update(
     case "taken":
       return error("Another plug has that name", 409);
     case "saved":
+      // The Vault follows the plug: an ended sign-in goes, and a kept one serves the plug's bots and no others.
+      if (dropped !== undefined) context.vault?.removeOAuthCredential(dropped);
+      if (keptSignIn !== undefined) {
+        context.vault?.syncOAuthBots(keptSignIn.secretId, keptSignIn.bots);
+      }
+      if (renamed !== undefined)
+        context.vault?.renameOAuthCredential(renamed.secretId, renamed.name);
       return json(result.plug);
     default: {
       const _: never = result;
@@ -257,6 +331,9 @@ async function remove(id: string, context: ExtensionRouteContext): Promise<Respo
   }, BACKGROUND_CONTEXT);
   if (removed === undefined) return error("No such plug", 404);
   forgetSession(sessionKey(removed));
+  // Its OAuth sign-in was the plug's alone. A header secret it used is the owner's own, and stays.
+  const signedIn = oauthSecretOf(removed);
+  if (signedIn !== undefined) context.vault?.removeOAuthCredential(signedIn);
   return new Response(null, { status: 204 });
 }
 
@@ -287,13 +364,16 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     case "none":
       post = publicPost(plug.url, ownHosts);
       break;
-    case "secret": {
+    case "secret":
+    case "oauth": {
       const vault = context.vault;
       if (vault === undefined) return error("This agent has no Vault", 503);
-      const secretId = plug.auth.secretId;
+      const secretId = plugSecretId(plug);
+      if (secretId === undefined) return error(`Sign in to ${plug.name} first`, 409);
+      const oauth = plug.auth.kind === "oauth";
       post = async (body, headers) => {
         const result = await vault.fetchAsOwner(
-          { secretId, method: "POST", url: plug.url, headers, body },
+          { secretId, method: "POST", url: plug.url, headers, body, ...(oauth ? { oauth } : {}) },
           { action: "plug-refresh", ownHosts },
         );
         return result.kind === "response"
@@ -313,11 +393,7 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
       return error("Unknown sign-in", 500);
     }
   }
-  const listed = await listTools(
-    sessionKey(plug),
-    post,
-    plug.auth.kind === "secret" ? (plug.auth.staticHeaders ?? {}) : {},
-  );
+  const listed = await listTools(sessionKey(plug), post, staticHeadersOf(plug));
   switch (listed.kind) {
     case "tools":
       break;
@@ -354,6 +430,9 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     const current = index < 0 ? undefined : plain(plugs.plugs[index]!);
     if (current === undefined) return { kind: "missing" as const };
     if (current.url !== plug.url) return { kind: "moved" as const };
+    // Signed in again meanwhile, or signed out: these tools came with a sign-in it no longer has.
+    if (JSON.stringify(current.auth) !== JSON.stringify(plug.auth))
+      return { kind: "moved" as const };
     const doc = await tx.doc(PlugTools, id, null);
     const before = new Map(doc.tools.map((tool) => [tool.name, tool]));
     const after = new Map(kept.map((tool) => [tool.name, tool]));
@@ -388,7 +467,10 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     case "missing":
       return error("No such plug", 404);
     case "moved":
-      return error(`${plug.name}'s address changed while refreshing: refresh it again`, 409);
+      return error(
+        `${plug.name}'s address or sign-in changed while refreshing: refresh it again`,
+        409,
+      );
     case "kept":
       break;
     default: {
@@ -407,16 +489,316 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
   });
 }
 
+// ---- OAuth 2.1 (slice 2) ----
+
+const CALLBACK_SUBPATH = "/oauth/callback";
+export const PLUG_OAUTH_CALLBACK = `${PLUGS_PREFIX}${CALLBACK_SUBPATH}`;
+
+/**
+ * `POST /api/plugs/:id/oauth/start`: finds the plug's authorization server, registers MiPi with it (or takes the
+ * owner's own client), and keeps what the return needs in the Vault for ten minutes, bound to a fresh `state`. Answers
+ * with the address the owner's browser goes to. A client secret the owner types is taken here only, and kept only in
+ * the Vault: never in the plug's settings.
+ */
+async function oauthStart(
+  id: string,
+  request: ExtensionRouteRequest,
+  context: ExtensionRouteContext,
+): Promise<Response> {
+  const input = request.body === undefined || request.body.byteLength === 0 ? {} : bodyOf(request);
+  if (input === undefined) return error("Send the sign-in as JSON", 400);
+  const extra = Object.keys(input).find((key) => key !== "clientSecret");
+  if (extra !== undefined) return error(`"${extra}" isn't a sign-in field`, 400);
+  const secret = input["clientSecret"];
+  if (
+    secret !== undefined &&
+    (typeof secret !== "string" ||
+      secret.length === 0 ||
+      secret.length > 8192 ||
+      /[\r\n\0]/.test(secret))
+  ) {
+    return error("A client secret is one line of at most 8,192 characters", 400);
+  }
+  const vault = context.vault;
+  if (vault === undefined) return error("This agent has no Vault", 503);
+  const { plug, ownHosts } = await context.harness.commit(async (tx) => {
+    const doc = await tx.doc(PlugsDoc);
+    const found = doc.plugs.find((one) => one.id === id);
+    return {
+      plug: found === undefined ? undefined : plain(found),
+      ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
+    };
+  }, BACKGROUND_CONTEXT);
+  if (plug === undefined) return error("No such plug", 404);
+  if (plug.auth.kind !== "oauth") return error(`${plug.name} doesn't sign in with OAuth`, 409);
+  if (secret !== undefined && plug.auth.manualClientId === undefined) {
+    return error("A client secret goes with a client ID: add the client ID first", 400);
+  }
+  const redirectUri = `${new URL(request.url).origin}${PLUG_OAUTH_CALLBACK}`;
+  const found = await discover(plug.url, ownHosts, (input, init) => fetch(input, init));
+  if (found.kind === "refused") {
+    return error(`Signing in to ${plug.name} failed: ${found.reason}`, 502);
+  }
+  const { discovered } = found;
+  let client: Client;
+  if (plug.auth.manualClientId !== undefined) {
+    client = manualClient(
+      plug.auth.manualClientId,
+      secret as string | undefined,
+      discovered.tokenAuthMethods,
+    );
+  } else if (discovered.registrationEndpoint !== undefined) {
+    const registered = await register(
+      discovered.registrationEndpoint,
+      redirectUri,
+      ownHosts,
+      (input, init) => fetch(input, init),
+      discovered.tokenAuthMethods,
+    );
+    if (registered.kind === "refused") {
+      return error(`Signing in to ${plug.name} failed: ${registered.reason}`, 502);
+    }
+    client = registered.client;
+  } else {
+    return error(
+      `${plug.name}'s service doesn't let MiPi register itself: register a client with the service, then add its client ID under Advanced`,
+      409,
+    );
+  }
+  const pkce = await newPkce();
+  const pending: Pending = {
+    plugId: plug.id,
+    plugUrl: plug.url,
+    redirectUri,
+    verifier: pkce.verifier,
+    resource: discovered.resource,
+    authorizationEndpoint: discovered.authorizationEndpoint,
+    tokenEndpoint: discovered.tokenEndpoint,
+    ...(discovered.registrationEndpoint === undefined
+      ? {}
+      : { registrationEndpoint: discovered.registrationEndpoint }),
+    clientId: client.clientId,
+    ...(client.clientSecret === undefined ? {} : { clientSecret: client.clientSecret }),
+    tokenAuth: client.tokenAuth,
+    dcr: client.dcr,
+  };
+  const kept = await vault.putOAuthPending(
+    pkce.state,
+    JSON.stringify(pending),
+    OAUTH_STATE_TTL_MS,
+    plugHost(plug),
+  );
+  if (!kept) return error("The Vault is locked: it can't keep a sign-in", 409);
+  const start: PlugOAuthStart = {
+    authorizeUrl: authorizeUrl(discovered, client, redirectUri, pkce),
+  };
+  return json(start);
+}
+
+/** Back to Settings → Plugs, on the plug, with how the sign-in went: MiPi's own words only. */
+function backToSettings(plugId: string | undefined, outcome: "ok" | PlugOAuthError): Response {
+  const query = new URLSearchParams({ settings: "plugs" });
+  if (plugId !== undefined && PLUG_ID.test(plugId)) query.set("plug", plugId);
+  if (outcome === "ok") query.set("oauth", "ok");
+  else {
+    query.set("oauth", "error");
+    query.set("reason", outcome);
+  }
+  return new Response(null, {
+    status: 302,
+    headers: { Location: `/?${query.toString()}`, "Cache-Control": "no-store" },
+  });
+}
+
+/**
+ * `GET /api/plugs/oauth/callback`: the owner's browser back from signing in. The `state` is taken from the Vault once
+ * (a replay, a stale one or a forged one finds nothing), the plug must still be the one it was for, and the code is
+ * exchanged with the PKCE verifier and `resource`. The tokens go into the Vault, the plug names the new sign-in, the
+ * one it replaces goes, and its tools are listed when the service answers. Then back to Settings.
+ */
+async function oauthCallback(
+  request: ExtensionRouteRequest,
+  context: ExtensionRouteContext,
+): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const state = params.get("state");
+  const vault = context.vault;
+  if (state === null || vault === undefined) return backToSettings(undefined, "expired");
+  const text = await vault.consumeOAuthPending(state);
+  const pending = text === undefined ? undefined : readPending(text);
+  if (pending === undefined) return backToSettings(undefined, "expired");
+  const code = params.get("code");
+  if (params.get("error") !== null || code === null || code === "" || code.length > 4096) {
+    return backToSettings(pending.plugId, "denied");
+  }
+  const { plug, ownHosts } = await context.harness.commit(async (tx) => {
+    const doc = await tx.doc(PlugsDoc);
+    const found = doc.plugs.find((one) => one.id === pending.plugId);
+    return {
+      plug: found === undefined ? undefined : plain(found),
+      ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
+    };
+  }, BACKGROUND_CONTEXT);
+  if (plug === undefined || plug.url !== pending.plugUrl || plug.auth.kind !== "oauth") {
+    return backToSettings(pending.plugId, "moved");
+  }
+  const exchanged = await oauthTokenRequest(
+    pending,
+    new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: pending.redirectUri,
+      code_verifier: pending.verifier,
+      resource: pending.resource,
+    }),
+    pending.clientSecret,
+    ownHosts,
+    (outgoing) => fetch(outgoing),
+    FETCH_TIMEOUT_MS,
+    Date.now(),
+  );
+  if (exchanged.kind === "refused") {
+    context.diag.emit({
+      level: "warn",
+      source: "plugs",
+      kind: "plugs.oauth_exchange_failed",
+      outcome: "refused",
+      summary: `Signing in to a plug failed: ${exchanged.reason}`,
+      detail: { plugId: plug.id },
+    });
+    return backToSettings(plug.id, "exchange");
+  }
+  const saved = await vault.saveOAuthCredential({
+    name: plug.name,
+    oauth: {
+      resource: pending.resource,
+      authorizationEndpoint: pending.authorizationEndpoint,
+      tokenEndpoint: pending.tokenEndpoint,
+      ...(pending.registrationEndpoint === undefined
+        ? {}
+        : { registrationEndpoint: pending.registrationEndpoint }),
+      clientId: pending.clientId,
+      hasClientSecret: pending.clientSecret !== undefined,
+      tokenAuth: pending.tokenAuth,
+      ...(exchanged.scopes === undefined ? {} : { scopes: exchanged.scopes }),
+      dcr: pending.dcr,
+    },
+    bots: plug.bots,
+    tokens: {
+      accessToken: exchanged.accessToken,
+      ...(exchanged.refreshToken === undefined ? {} : { refreshToken: exchanged.refreshToken }),
+      ...(exchanged.expiresAt === undefined ? {} : { expiresAt: exchanged.expiresAt }),
+      ...(pending.clientSecret === undefined ? {} : { clientSecret: pending.clientSecret }),
+    },
+  });
+  if (!saved.ok) return backToSettings(plug.id, "vault");
+  // The plug may have changed while the service answered: then this sign-in is for no plug, and goes.
+  const linked = await context.harness.commit(async (tx) => {
+    const doc = await tx.doc(PlugsDoc);
+    const index = doc.plugs.findIndex((one) => one.id === plug.id);
+    const current = index < 0 ? undefined : plain(doc.plugs[index]!);
+    if (current === undefined || current.url !== pending.plugUrl || current.auth.kind !== "oauth") {
+      return { kind: "moved" as const };
+    }
+    const replaced = current.auth.secretId;
+    doc.plugs[index] = {
+      ...current,
+      auth: { ...current.auth, secretId: saved.id },
+      updatedAt: Date.now(),
+    };
+    return { kind: "linked" as const, replaced, bots: [...current.bots] };
+  }, BACKGROUND_CONTEXT);
+  if (linked.kind === "moved") {
+    vault.removeOAuthCredential(saved.id);
+    return backToSettings(plug.id, "moved");
+  }
+  if (linked.replaced !== undefined && linked.replaced !== saved.id) {
+    vault.removeOAuthCredential(linked.replaced);
+  }
+  // Bots changed while the owner signed in: the sign-in follows the plug.
+  vault.syncOAuthBots(saved.id, linked.bots);
+  forgetSession(sessionKey(plug));
+  // Best effort: the sign-in stands even if the service won't list its tools yet.
+  try {
+    const listed = await refresh(plug.id, context);
+    if (!listed.ok) {
+      // The route's own words: MiPi's reason, never a token (the Vault scrubbed the answer).
+      const said = (await listed.json().catch(() => ({}))) as { error?: unknown };
+      context.diag.emit({
+        level: "warn",
+        source: "plugs",
+        kind: "plugs.oauth_refresh_failed",
+        outcome: "refused",
+        summary: `Listing a plug's tools after signing in failed (${listed.status}): ${typeof said.error === "string" ? said.error.slice(0, 300) : "no reason"}`,
+        detail: { plugId: plug.id, status: listed.status },
+      });
+    }
+  } catch (failed) {
+    context.diag.emit({
+      level: "warn",
+      source: "plugs",
+      kind: "plugs.oauth_refresh_failed",
+      outcome: "fault",
+      summary: "Listing a plug's tools after signing in failed",
+      detail: { plugId: plug.id, error: failed instanceof Error ? failed.name : "error" },
+    });
+  }
+  return backToSettings(plug.id, "ok");
+}
+
+/** `POST /api/plugs/:id/oauth/disconnect`: the plug's sign-in leaves the Vault; the plug stays, signed out. */
+async function oauthDisconnect(id: string, context: ExtensionRouteContext): Promise<Response> {
+  const result = await context.harness.commit(async (tx) => {
+    const doc = await tx.doc(PlugsDoc);
+    const index = doc.plugs.findIndex((one) => one.id === id);
+    if (index < 0) return { kind: "missing" as const };
+    const current = plain(doc.plugs[index]!);
+    if (current.auth.kind !== "oauth") return { kind: "not-oauth" as const, name: current.name };
+    const { secretId: dropped, ...auth } = current.auth;
+    const next: PlugConfig = { ...current, auth, updatedAt: Date.now() };
+    doc.plugs[index] = next;
+    return { kind: "signed-out" as const, dropped, plug: plain(next), before: current };
+  }, BACKGROUND_CONTEXT);
+  switch (result.kind) {
+    case "missing":
+      return error("No such plug", 404);
+    case "not-oauth":
+      return error(`${result.name} doesn't sign in with OAuth`, 409);
+    case "signed-out":
+      if (result.dropped !== undefined) context.vault?.removeOAuthCredential(result.dropped);
+      forgetSession(sessionKey(result.before));
+      return json(result.plug);
+    default: {
+      const _: never = result;
+      return error("Unknown result", 500);
+    }
+  }
+}
+
+const OAUTH_START = /^\/(plg_[0-9a-f]{16})\/oauth\/start$/;
+const OAUTH_DISCONNECT = /^\/(plg_[0-9a-f]{16})\/oauth\/disconnect$/;
+
 export const plugsRoutes: ExtensionRouteRegistration = {
   prefix: PLUGS_PREFIX,
-  // The OAuth return (slice 2) is the only path another site may send the owner to.
-  callbackPath: `${PLUGS_PREFIX}/oauth/callback`,
+  // The OAuth return is the only path another site may send the owner to.
+  callbackPath: PLUG_OAUTH_CALLBACK,
   handler: async (request, context) => {
     const { method, subpath } = request;
     if (subpath === "" || subpath === "/") {
       if (method === "GET") return list(context);
       if (method === "POST") return create(request, context);
       return notAllowed("GET, POST");
+    }
+    if (subpath === CALLBACK_SUBPATH) {
+      return method === "GET" ? oauthCallback(request, context) : notAllowed("GET");
+    }
+    const starting = OAUTH_START.exec(subpath)?.[1];
+    if (starting !== undefined) {
+      return method === "POST" ? oauthStart(starting, request, context) : notAllowed("POST");
+    }
+    const disconnecting = OAUTH_DISCONNECT.exec(subpath)?.[1];
+    if (disconnecting !== undefined) {
+      return method === "POST" ? oauthDisconnect(disconnecting, context) : notAllowed("POST");
     }
     const item = ITEM.exec(subpath)?.[1];
     if (item !== undefined && PLUG_ID.test(item)) {

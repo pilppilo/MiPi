@@ -62,7 +62,7 @@ describe("spike lock (M1, until Access)", () => {
     );
     expect(unlocked.status).toBe(204);
     const setCookie = unlocked.headers.get("Set-Cookie") ?? "";
-    for (const attribute of ["HttpOnly", "Secure", "SameSite=Strict", "Path=/api"]) {
+    for (const attribute of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/api"]) {
       expect(setCookie).toContain(attribute);
     }
     const cookie = setCookie.split(";")[0]!;

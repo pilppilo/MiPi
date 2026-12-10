@@ -25,6 +25,30 @@ export const MAX_SCHEMA_CHARACTERS = 16 * 1024;
 export const MAX_TOOL_PERMISSIONS = 128;
 
 export const PLUG_ID = /^plg_[0-9a-f]{16}$/;
+
+/** The Vault item a plug signs in with, if any: its header secret, or its OAuth sign-in once connected. */
+export const plugSecretId = (plug: Pick<PlugConfig, "auth">): string | undefined => {
+  switch (plug.auth.kind) {
+    case "none":
+      return undefined;
+    case "secret":
+      return plug.auth.secretId;
+    case "oauth":
+      return plug.auth.secretId;
+    default: {
+      const _: never = plug.auth;
+      return undefined;
+    }
+  }
+};
+
+/** The headers that aren't secret a plug sends with every request. */
+export const staticHeadersOf = (plug: Pick<PlugConfig, "auth">): Record<string, string> =>
+  plug.auth.kind === "secret" ? (plug.auth.staticHeaders ?? {}) : {};
+
+/** The Vault OAuth sign-in a plug holds, if it holds one. */
+export const oauthSecretOf = (plug: Pick<PlugConfig, "auth">): string | undefined =>
+  plug.auth.kind === "oauth" ? plug.auth.secretId : undefined;
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
 /** Headers a plug's static headers can't set: MiPi's own for the protocol, and those the Vault never takes. */
 const RESERVED_HEADERS = new Set([
@@ -176,8 +200,33 @@ export function checkAuth(auth: unknown): Checked<PlugAuth> {
         },
       };
     }
+    case "oauth": {
+      const { secretId, manualClientId, ...rest } = auth as {
+        secretId?: unknown;
+        manualClientId?: unknown;
+      };
+      // Only the sign-in's return links a Vault item: a client never names one (One Vault).
+      if (secretId !== undefined) return fail("An OAuth plug's sign-in is set by signing in");
+      if (Object.keys(rest).some((key) => key !== "kind")) {
+        return fail(
+          "An OAuth plug takes only a client ID; a client secret is given when signing in",
+        );
+      }
+      if (manualClientId === undefined || manualClientId === "") {
+        return { ok: true, value: { kind: "oauth" } };
+      }
+      if (
+        typeof manualClientId !== "string" ||
+        // RFC 6749 §A.1: a client id is visible ASCII and spaces.
+        !/^[\x20-\x7e]{1,512}$/.test(manualClientId) ||
+        manualClientId.trim() !== manualClientId
+      ) {
+        return fail("A client ID is at most 512 printable characters");
+      }
+      return { ok: true, value: { kind: "oauth", manualClientId } };
+    }
     default:
-      return fail("A plug signs in with nothing or a Vault secret");
+      return fail("A plug signs in with nothing, a Vault secret, or OAuth");
   }
 }
 

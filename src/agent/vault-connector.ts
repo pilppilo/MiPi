@@ -8,6 +8,9 @@
  */
 import type {
   BotAccess,
+  OAuthCredentialInfo,
+  OAuthPolicy,
+  OAuthTokens,
   PassphraseKdf,
   VaultChoice,
   VaultChoiceKind,
@@ -217,9 +220,45 @@ export interface AgentVault {
     call: OwnerSecretCall,
     owner: { readonly action: string; readonly ownHosts: readonly string[] },
   ): Promise<OwnerFetchResult>;
-  /** The header secrets, for a Settings picker: names, headers, hosts and bots, never a value. */
+  /** The header secrets, for a Settings picker: names, headers, hosts and bots, never a value. OAuth sign-ins aren't. */
   headerSecrets(): readonly HeaderSecretSummary[];
+
+  // ---- OAuth sign-ins (MIPI-139) ----
+
+  /**
+   * Keeps a new OAuth sign-in an extension completed: its tokens and client secret encrypted, its settings checked as a
+   * policy (one host, `auto`, `POST`). Returns its id. Fails closed while the vault is locked.
+   */
+  saveOAuthCredential(input: NewOAuthCredential): Promise<OAuthSaveResult>;
+  /** Deletes an OAuth sign-in. False when there is none by that id. Its audit rows stay. */
+  removeOAuthCredential(id: string): boolean;
+  /** Sets the bots that may use an OAuth sign-in (the extension's own grants changed). */
+  syncOAuthBots(id: string, bots: readonly number[]): boolean;
+  /** Renames an OAuth sign-in (its connector's own name for it changed). */
+  renameOAuthCredential(id: string, name: string): boolean;
+  /** An OAuth sign-in's state for Settings: never a token or a client secret. Undefined when there is none. */
+  oauthCredentialInfo(id: string): OAuthCredentialInfo | undefined;
+  /**
+   * Keeps an in-flight sign-in's state (PKCE verifier, client details) for `ttlMs`, encrypted under the vault's data
+   * key and bound to `state`; never exported. False while the vault is locked.
+   */
+  putOAuthPending(state: string, payload: string, ttlMs: number, host: string): Promise<boolean>;
+  /** Takes an in-flight sign-in's state back, once: the row goes whether it opens or not. */
+  consumeOAuthPending(state: string): Promise<string | undefined>;
 }
+
+/** A new OAuth sign-in, as an extension hands it to the vault. */
+export interface NewOAuthCredential {
+  readonly name: string;
+  /** The service's canonical address: its host is the one host the tokens go to. */
+  readonly oauth: OAuthPolicy;
+  readonly bots: readonly number[];
+  readonly tokens: OAuthTokens;
+}
+
+export type OAuthSaveResult =
+  | { readonly ok: true; readonly id: string }
+  | { readonly ok: false; readonly kind: "invalid" | "locked"; readonly reason: string };
 
 /** A call `fetchAsOwner` sends (`vault.ts`). */
 export interface OwnerSecretCall {
@@ -228,6 +267,8 @@ export interface OwnerSecretCall {
   readonly url: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
+  /** The caller connected this sign-in with OAuth and expects one (`SecretCall.oauth`). */
+  readonly oauth?: boolean;
 }
 
 /** What came of an owner's call: no ask, since the owner is the one acting. Nothing in it holds the value. */
