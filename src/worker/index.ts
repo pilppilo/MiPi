@@ -1,6 +1,7 @@
 import { handleVault, isVaultPath, withVaultHeaders } from "./vault.ts";
 import { handleAdmin } from "./admin.ts";
 import { handleRelay, isRelayPath } from "./relay.ts";
+import { handleExtensionRoute, isExtensionPath, withExtensionHeaders } from "./extension-routes.ts";
 import { handleTelegramWebhook } from "./telegram.ts";
 import { accessConfig, authenticate, handleUnlock, isSameOrigin, type Principal } from "./auth.ts";
 import { SUPPORTED_SCHEMA_VERSION } from "../agent/pi/storage.ts";
@@ -87,7 +88,10 @@ export default {
           : refuse(request, caller),
       );
     }
-    if (caller.kind !== "owner") return refuse(request, caller);
+    if (caller.kind !== "owner") {
+      const refused = refuse(request, caller);
+      return isExtensionPath(url.pathname) ? withExtensionHeaders(refused) : refused;
+    }
 
     if (url.pathname === "/api/spike/probe") {
       if (request.method !== "GET")
@@ -122,6 +126,11 @@ export default {
         return json({ error: "Not found" }, 404);
       }
       return ownerAgent(env).fetch(request);
+    }
+
+    // An owner's path no core route took, outside core's subtrees: an extension's (MIPI-140). Core's stay `404` here.
+    if (isExtensionPath(url.pathname)) {
+      return handleExtensionRoute(request, () => ownerAgent(env));
     }
 
     return json({ error: "Not found" }, 404);

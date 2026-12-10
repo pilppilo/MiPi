@@ -235,6 +235,34 @@
       }
     },
     {
+      "files": ["src/worker/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@earendil-works/*", "@earendil-works/**"],
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+              },
+              {
+                "group": ["**/doors/telegram/state*", "**/doors/telegram/outbox*"],
+                "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
+              },
+              {
+                "group": ["**/doors/web/state*"],
+                "message": "Only the web door reads or writes its documents (MIPI-39): bots' looks go through src/doors/web/marks.ts, which the composition root names."
+              },
+              {
+                "group": ["**/extensions/**"],
+                "message": "The Worker never names an extension (MIPI-140): an extension's /api routes reach the agent through the extension routes connector (src/agent/routes.ts, src/worker/extension-routes.ts)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/client/**"],
       "rules": {
         "no-restricted-imports": [

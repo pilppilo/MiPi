@@ -212,6 +212,7 @@ import { type HeartbeatStatus, readHeartbeat } from "./heartbeat.ts";
 import { WakeSources } from "./wake-sources.ts";
 import { approvalsIn, ApprovalWatch, resolveApproval, wireApprovalSummary } from "./approvals.ts";
 import { type DiagInput, DiagLog, type DiagQuery, errorText } from "./diag.ts";
+import { errorReply, type ExtensionRouteInput, type ExtensionRouteReply } from "./routes.ts";
 import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/channel.ts";
 import { botApiSender } from "../doors/telegram/bot-api.ts";
 import { RelayRuntime, type RelayResult } from "../doors/relay/relay.ts";
@@ -2264,6 +2265,40 @@ export class MipiAgent extends DurableObject<Env> {
         reqId: `relay:${key}`,
       });
       return { kind: "unavailable" };
+    }
+  }
+
+  /**
+   * Called by the Worker for an owner's `/api/*` request that no core route takes (MIPI-140): dispatches it to the
+   * active extension whose prefix it is under (`routes.ts`). The Worker has already checked the sign-in, the
+   * same-origin rule for mutations and the body size; dispatch checks them again, and caps the reply.
+   */
+  async handleExtensionRoute(input: ExtensionRouteInput): Promise<ExtensionRouteReply> {
+    this.#flushPendingAlarmLost();
+    await this.#reopenIfStaleExport();
+    const composition = this.#composition;
+    if (this.#state.kind !== "open" || composition === undefined) {
+      return errorReply(
+        503,
+        this.#state.kind === "maintenance" ? "Maintenance in progress" : "Unavailable",
+        [["Retry-After", "60"]],
+      );
+    }
+    await this.#noteHost(new URL(input.url).hostname);
+    try {
+      return await composition.routes.dispatch(input, { harness: this.#harness, diag: this.#diag });
+    } catch (error) {
+      // Dispatch catches a handler's throw; this is a failure reading its reply. Its text stays in the log.
+      reportError("An extension route failed", error, { method: input.method });
+      this.#diag.emit({
+        level: "error",
+        source: "do",
+        kind: "route.fault",
+        outcome: "fault",
+        summary: `An extension route failed: ${errorText(error)}`,
+        detail: { method: input.method, path: new URL(input.url).pathname },
+      });
+      return errorReply(503, "Unavailable");
     }
   }
 

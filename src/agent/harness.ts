@@ -43,6 +43,7 @@ import { providerLimitsExtension } from "./limits.ts";
 import { botTools } from "./bot-tools.ts";
 import { approvalsExtension } from "./approvals.ts";
 import type { DiagSink } from "./diag.ts";
+import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
 import {
   type AgentVault,
   bindVault,
@@ -120,6 +121,8 @@ export interface AgentComposition {
   readonly vaultProviders: VaultProviders;
   /** The agent's vault, when the config made one; tools reach it through `vaultOf(api.registry)`. */
   readonly vault?: AgentVault;
+  /** The active extensions' `/api/*` routes (`routes.ts`), for the Durable Object's `handleExtensionRoute`. */
+  readonly routes: ExtensionRoutes;
   readonly limitExtension: Extension;
   /** Every durable task of the installed extensions: the startup guard's version check (`APP_TASKS` before COD-209). */
   readonly tasks: ReturnType<typeof collectTasks>;
@@ -173,6 +176,20 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   );
   const vault = config.vault?.(vaultProviders);
   if (vault !== undefined) bindVault(core[0]!, vault);
+  // Every installed extension's routes are checked, a replaced one's too; only the active ones' are mounted.
+  const routes = createExtensionRoutes(
+    config.extensions.flatMap((extension) =>
+      (extension.routes ?? []).map((registration) => ({ owner: extension.name, registration })),
+    ),
+    {
+      active: new Set(extensions.active.map(({ name }) => name)),
+      replacements: extensions.replacements,
+    },
+    {
+      ...(vault === undefined ? {} : { vault }),
+      readEnv: config.readEnv ?? (() => undefined),
+    },
+  );
   const profiles = new Profiles(config.profiles, extensions.tools);
   const profile =
     config.profile === MAIN_PROFILE ? DEFAULT_PROFILE : (config.profile ?? DEFAULT_PROFILE);
@@ -237,6 +254,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     providers,
     vaultProviders,
     ...(vault === undefined ? {} : { vault }),
+    routes,
     limitExtension: core[2]!,
     tasks: collectTasks(extensions.installed),
     switchOff: async (tx, conversationId, names) => {
