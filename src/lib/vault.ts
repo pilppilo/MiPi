@@ -171,9 +171,32 @@ export type LoginCsrf = {
 };
 
 /**
- * How MiPi signs in to a site with a form, generically: no site is named in code. Every URL is on the policy's hosts.
+ * How MiPi signs in to a site: through its login form (`FormSiteLogin`), or in a real browser where the owner signs in
+ * themselves (`BrowserSiteLogin`, MIPI-118). Generic: no site is named in code. Every URL is on the policy's hosts.
  */
-export type SiteLogin = {
+export type SiteLogin = FormSiteLogin | BrowserSiteLogin;
+
+/**
+ * A browser-only login (MIPI-118): no password, form action or field names. The owner signs in in a browser (single
+ * sign-on, a passkey, a site that needs JavaScript); MiPi keeps the session. It has the same policy, list, audit and
+ * secret ID as a form login. A build from before browser logins refuses it: its stored login has no `action`.
+ */
+export type BrowserSiteLogin = {
+  readonly mode: "browser";
+  /** A display label only, so two accounts on one site can be told apart (MIPI-111). Never typed anywhere. */
+  readonly username?: string;
+  /** Where the browser opens; absent: the site's home page. */
+  readonly page?: string;
+  /** The success check: the cookie the site sets once signed in. */
+  readonly sessionCookie?: string;
+};
+
+/**
+ * A form login (MIPI-106). `mode` is absent on every login stored before browser logins, and stays absent on save, so
+ * a stored form login reads back the same on older builds.
+ */
+export type FormSiteLogin = {
+  readonly mode?: "form";
   /**
    * The account name, not a secret: shown to the owner on approval cards and to the model in `vault_list`, so two
    * accounts on one site can be told apart (MIPI-111). It isn't scrubbed from responses, where a handle or email is

@@ -417,12 +417,31 @@ export function checkLogin(
     return refuse("it isn't an object");
   }
   const value = input as Record<string, unknown>;
-  const { username, page, action, usernameField, passwordField, fields, csrf, sessionCookie } =
-    value;
+  const {
+    mode,
+    username,
+    page,
+    action,
+    usernameField,
+    passwordField,
+    fields,
+    csrf,
+    sessionCookie,
+  } = value;
+  // Stored data: `mode` is absent on form logins saved before browser logins (MIPI-118).
+  if (mode !== undefined && mode !== "form" && mode !== "browser") {
+    return refuse('mode is "form" or "browser"');
+  }
   // Optional here: whether a site login may leave it out depends on its provider (the vault checks, MIPI-112).
   if (username !== undefined) {
     const refused = usernameRefusal(username);
     if (refused !== undefined) return refuse(refused);
+  }
+  if (
+    sessionCookie !== undefined &&
+    (typeof sessionCookie !== "string" || !HEADER_NAME.test(sessionCookie))
+  ) {
+    return refuse("sessionCookie must be a cookie name");
   }
   const hostsOnly: SecretPolicy = {
     botAccess: "none",
@@ -444,6 +463,30 @@ export function checkLogin(
     const checked = address(page, "page");
     if (typeof checked !== "string") return refuse(checked.refused);
     pageUrl = checked;
+  }
+  if (mode === "browser") {
+    // The owner signs in in the browser: nothing of a form may come with it, so nothing is ever typed or POSTed.
+    const formPart = (
+      [
+        ["action", action],
+        ["usernameField", usernameField],
+        ["passwordField", passwordField],
+        ["fields", fields],
+        ["csrf", csrf],
+      ] as const
+    ).find(([, part]) => part !== undefined);
+    if (formPart !== undefined) {
+      return refuse(`a browser login has no ${formPart[0]}: the owner signs in in the browser`);
+    }
+    return {
+      ok: true,
+      login: {
+        mode: "browser",
+        ...(typeof username === "string" ? { username: username.trim() } : {}),
+        ...(pageUrl === undefined ? {} : { page: pageUrl }),
+        ...(sessionCookie === undefined ? {} : { sessionCookie: sessionCookie as string }),
+      },
+    };
   }
   const actionUrl = address(action, "action");
   if (typeof actionUrl !== "string") return refuse(actionUrl.refused);
@@ -504,12 +547,7 @@ export function checkLogin(
     }
     checkedCsrf = { from, name: name as string, to, as: as as string };
   }
-  if (
-    sessionCookie !== undefined &&
-    (typeof sessionCookie !== "string" || !HEADER_NAME.test(sessionCookie))
-  ) {
-    return refuse("sessionCookie must be a cookie name");
-  }
+  // A form login is stored without `mode`, as before browser logins (MIPI-118), so older builds read it the same.
   return {
     ok: true,
     login: {

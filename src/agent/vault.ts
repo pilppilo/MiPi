@@ -47,6 +47,7 @@ import {
   type VaultLoginResult,
   type VaultProviderInfo,
   type VaultResult,
+  type SiteLogin,
 } from "../lib/vault.ts";
 import { readMeta, writeMeta } from "./maintenance.ts";
 export type { AuditDecision, AuditRow, BotSecretInfo, NewBotSecret } from "../lib/vault.ts";
@@ -110,10 +111,13 @@ import {
   withApprovedHost,
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
+import { SiteSignIns } from "./site-signin.ts";
+import { BrowserSessions } from "./browser-sessions.ts";
 import { type EphemeralRows, type EphemeralRun, VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
 import type { FetchLike } from "./providers.ts";
 import {
   applySetCookies,
+  BROWSER_ROUTE,
   cookieHeader,
   type LoginSession,
   LoginSessions,
@@ -417,6 +421,10 @@ export class Vault implements AgentVault, EphemeralRows {
   #dataKey: { readonly key: CryptoKey; readonly version: number } | undefined;
   /** Site logins' sessions (MIPI-106): in memory only, lost on restart. */
   readonly #sessions = new LoginSessions();
+  /** What MiPi learned about signing in to each site (MIPI-118): kept outside the items, and exported. */
+  readonly #siteSignIns: SiteSignIns;
+  /** The browsers open for a sign-in and the monthly browser-hours meter (MIPI-118). */
+  readonly #browserSessions: BrowserSessions;
   /** Audit appends, one at a time, so each reads the hash the one before it wrote. */
   #auditTail: Promise<unknown> = Promise.resolve();
 
@@ -430,10 +438,22 @@ export class Vault implements AgentVault, EphemeralRows {
     this.#fetch = options.fetch ?? ((request) => fetch(request));
     this.#now = options.now ?? Date.now;
     this.#timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
+    this.#siteSignIns = new SiteSignIns(sql, this.#now);
+    this.#browserSessions = new BrowserSessions(sql);
   }
 
   get lock(): VaultLock {
     return this.#lock;
+  }
+
+  /** Site sign-in memory (MIPI-118), for Settings → Browser and, later, the browser's method picking. */
+  get siteSignIns(): SiteSignIns {
+    return this.#siteSignIns;
+  }
+
+  /** The browsers open for a sign-in, and the monthly meter the browser gate reads (MIPI-118). */
+  get browserSessions(): BrowserSessions {
+    return this.#browserSessions;
   }
 
   status(): VaultStatus {
@@ -522,6 +542,8 @@ export class Vault implements AgentVault, EphemeralRows {
     } catch {
       this.#sql.exec(`ALTER TABLE ${VAULT_EPHEMERAL_TABLE} ADD COLUMN read_paths TEXT`);
     }
+    this.#siteSignIns.ensureTable();
+    this.#browserSessions.ensureTables();
   }
 
   #locked(reason: string): void {
@@ -788,11 +810,7 @@ export class Vault implements AgentVault, EphemeralRows {
     ) {
       return { ok: false, kind: "invalid", reason: "A move requires a login for MiPi." };
     }
-    const refusedValue = this.#secretValueRefusal(
-      provider,
-      input.value,
-      checked.policy.login !== undefined,
-    );
+    const refusedValue = this.#secretValueRefusal(provider, input.value, checked.policy.login);
     if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
     const refusedFit = this.#providerFitRefusal(provider, checked.policy);
     if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
@@ -896,9 +914,18 @@ export class Vault implements AgentVault, EphemeralRows {
     return this.#providers.get(this.#canonicalProvider(id));
   }
 
-  /** Why a value can't be stored for a source: a local value and an external reference have different rules. */
-  #secretValueRefusal(id: string, value: string, login: boolean): string | undefined {
-    if (id === MIPI_PROVIDER) return valueRefusal(value, { login });
+  /**
+   * Why a value can't be stored for a source: a local value and an external reference have different rules. A browser
+   * login (MIPI-118) holds no password: MiPi's own, with an empty value, which is all it ever stores for one.
+   */
+  #secretValueRefusal(id: string, value: string, login: SiteLogin | undefined): string | undefined {
+    if (login?.mode === "browser") {
+      if (id !== MIPI_PROVIDER) return "a browser login is MiPi's own: it has no provider item";
+      return value === ""
+        ? undefined
+        : "a browser login has no password: the owner signs in in the browser";
+    }
+    if (id === MIPI_PROVIDER) return valueRefusal(value, { login: login !== undefined });
     const provider = this.#provider(id);
     if (provider === undefined) return `the provider "${id}" isn't installed`;
     if (!this.#enabledStores().has(provider.provider)) {
@@ -914,6 +941,8 @@ export class Vault implements AgentVault, EphemeralRows {
         return `${provider.label} doesn't support secrets. Replace or delete this secret in Settings → Vault`;
       }
     } else if (
+      // A browser login's username is only a label: nothing is typed (MIPI-118).
+      policy.login.mode !== "browser" &&
       policy.login.username === undefined &&
       (id === MIPI_PROVIDER || (provider !== undefined && provider.resolveLogin === undefined))
     ) {
@@ -1034,7 +1063,7 @@ export class Vault implements AgentVault, EphemeralRows {
     } else {
       const provider = this.#canonicalProvider(patch.provider ?? row.provider);
       // The value first, so a provider that isn't installed is named as such (MIPI-112).
-      const refusedValue = this.#secretValueRefusal(provider, patch.value, login);
+      const refusedValue = this.#secretValueRefusal(provider, patch.value, finalPolicy.login);
       if (refusedValue !== undefined) return { ok: false, kind: "invalid", reason: refusedValue };
       const refusedFit = this.#providerFitRefusal(provider, finalPolicy);
       if (refusedFit !== undefined) return { ok: false, kind: "invalid", reason: refusedFit };
@@ -1758,6 +1787,9 @@ export class Vault implements AgentVault, EphemeralRows {
     const misfit =
       temporary === undefined ? this.#providerFitRefusal(info.provider, policy) : undefined;
     if (misfit !== undefined) return refuse(`${info.name}: ${misfit}`);
+    // A browser login is signed in to in a browser (MIPI-118). None is built yet: refuse before anything is asked or
+    // decrypted, so the owner never approves a use that can't happen.
+    if (policy.login?.mode === "browser") return refuse(`${info.name}: ${BROWSER_ROUTE}`);
     // Off in Settings: refused before anything is asked, approved or decrypted (MIPI-116).
     if (provider !== undefined && !this.#enabledStores().has(provider.provider)) {
       return refuse(
@@ -2061,8 +2093,14 @@ export class Vault implements AgentVault, EphemeralRows {
         }
         if (signed.kind === "refused") {
           loginFailed();
+          // Remembered for the site (MIPI-118): with a browser turned on, its next sign-in goes there first.
+          if (signed.needsBrowser) this.#siteSignIns.record(target, { method: "browser" });
           return refuse(`couldn't sign in to ${info.name}: ${clean(signed.reason)}`);
         }
+        this.#siteSignIns.record(target, {
+          method: "form",
+          ...(login.page === undefined ? {} : { loginPage: login.page }),
+        });
         const seen = new Set(session.seen);
         remember(seen, signed.seen);
         session = { cookies: signed.cookies, seen };
@@ -2822,6 +2860,20 @@ function loginKindChange(row: ItemRow, next: SecretPolicy): string | undefined {
   }
   if (!wasLogin && next.login !== undefined) {
     return "a secret can't become a login: add a new login instead";
+  }
+  // A form login holds a password and a browser login holds none (MIPI-118): crossing would keep a password nothing
+  // uses, or leave a form login with no password. Stored data: `mode` is absent on a form login.
+  const storedLogin: unknown =
+    typeof stored === "object" && stored !== null && "login" in stored ? stored.login : undefined;
+  const wasBrowser =
+    typeof storedLogin === "object" &&
+    storedLogin !== null &&
+    "mode" in storedLogin &&
+    storedLogin.mode === "browser";
+  if (next.login !== undefined && wasBrowser !== (next.login.mode === "browser")) {
+    return wasBrowser
+      ? "a browser login can't become a form login: add a new login instead"
+      : "a form login can't become a browser login: add a new login instead";
   }
   return undefined;
 }

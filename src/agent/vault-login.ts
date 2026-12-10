@@ -13,7 +13,7 @@
  *
  * Core code: it names no door, extension, provider or site.
  */
-import type { SiteLogin } from "../lib/vault.ts";
+import type { FormSiteLogin, SiteLogin } from "../lib/vault.ts";
 import { readCapped } from "../lib/read-capped.ts";
 import { MAX_REDIRECTS } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
@@ -40,7 +40,15 @@ export type SignInResult =
       /** Every cookie value the sign-in saw, kept or not: the scrubber hides all of them. */
       readonly seen: ReadonlySet<string>;
     }
-  | { readonly kind: "refused"; readonly reason: string };
+  | {
+      readonly kind: "refused";
+      readonly reason: string;
+      /**
+       * Whether the site plainly needs a real browser (MIPI-118): a CAPTCHA, a bot challenge, a code field, a login
+       * page with no form to fill or none at all, or a sign-in sent on to another host. A wrong password is not one.
+       */
+      readonly needsBrowser: boolean;
+    };
 
 /** Sends one request with no redirect followed; the vault's own fetch, within its deadline. */
 export type LoginSend = (request: Request) => Promise<Response>;
@@ -157,6 +165,19 @@ export function personNeeded(text: string, status: number, headers: Headers): st
   return undefined;
 }
 
+/**
+ * Whether a login page holds a form MiPi can fill (MIPI-118): a `<form>` and a password field in the page (an input of
+ * type password, or named as the login's password field). A page built by JavaScript has neither in its HTML, so MiPi
+ * says the site needs a browser instead of POSTing a form it never saw: no failed sign-ins, so no lockout.
+ */
+export const hasPasswordForm = (html: string, passwordField: string): boolean =>
+  /<form\b/i.test(html) &&
+  inputs(html).some(
+    (attributes) =>
+      attributes.get("type")?.toLowerCase() === "password" ||
+      attributes.get("name") === passwordField,
+  );
+
 /** Whether a failed sign-in's answer talks about a second factor. */
 export const mentionsSecondFactor = (text: string): boolean => SECOND_FACTOR_WORDS.test(text);
 
@@ -172,7 +193,8 @@ export function setCookieValues(lines: readonly string[]): string[] {
 
 /** Whether a URL is the login page or the form's address: a redirect there means the session ended. */
 export function isLoginAddress(url: URL, login: SiteLogin): boolean {
-  return [login.page, login.action].some((address) => {
+  const addresses = login.mode === "browser" ? [login.page] : [login.page, login.action];
+  return addresses.some((address) => {
     if (address === undefined) return false;
     const target = URL.parse(address);
     return (
@@ -217,11 +239,15 @@ interface SignInOptions {
  */
 export async function signIn(
   // The username to sign in with: the stored one, or a login provider's, resolved for this sign-in (MIPI-112).
-  login: SiteLogin & { readonly username: string },
+  login: FormSiteLogin & { readonly username: string },
   password: string,
   options: SignInOptions,
 ): Promise<SignInResult> {
-  const refuse = (reason: string): SignInResult => ({ kind: "refused", reason });
+  const refuse = (reason: string, needsBrowser = false): SignInResult => ({
+    kind: "refused",
+    reason,
+    needsBrowser,
+  });
   const { send, now, userAgent, allowed } = options;
   const jar: CookieJar = new Map();
   const seen = new Set<string>();
@@ -276,9 +302,23 @@ export async function signIn(
       }
       html = new TextDecoder().decode((await readCapped(response, MAX_LOGIN_BYTES)).bytes);
       const person = personNeeded(html, response.status, response.headers);
-      if (person !== undefined) return refuse(person);
+      if (person !== undefined) return refuse(person, true);
+      // No login page here: the site's sign-in is elsewhere, often behind a button only a browser follows (MIPI-118).
+      if (response.status === 404 || response.status === 410) {
+        return refuse(
+          `the login page answered ${response.status}: the site's sign-in is somewhere else; set the login page, or ${BROWSER_ROUTE}`,
+          true,
+        );
+      }
       if (response.status >= 400) {
         return refuse(`the login page answered ${response.status}`);
+      }
+      // The GET probe (MIPI-118): only a page with a form to fill is POSTed to.
+      if (!hasPasswordForm(html, login.passwordField)) {
+        return refuse(
+          `the login page has no sign-in form MiPi can fill (it may be built with JavaScript); ${BROWSER_ROUTE}`,
+          true,
+        );
       }
       break;
     }
@@ -318,18 +358,19 @@ export async function signIn(
   const answer = new TextDecoder().decode((await readCapped(response, MAX_LOGIN_BYTES)).bytes);
   // A person is needed: refuse first, whatever cookies came with it.
   const person = personNeeded(answer, response.status, response.headers);
-  if (person !== undefined) return refuse(person);
-  const secondFactor = mentionsSecondFactor(answer)
-    ? ` It mentions a second factor (2FA): ${BROWSER_ROUTE}.`
-    : "";
+  if (person !== undefined) return refuse(person, true);
+  const twoFactor = mentionsSecondFactor(answer);
+  const secondFactor = twoFactor ? ` It mentions a second factor (2FA): ${BROWSER_ROUTE}.` : "";
   if (response.status >= 400) {
     return refuse(
       `the site refused the sign-in (status ${response.status}): check the username and password, or the form's field names.${secondFactor}`,
+      twoFactor,
     );
   }
   if (signedOut(response, action, login, "POST") !== undefined) {
     return refuse(
       `the site sent the form back to the login page: the username or password may be wrong.${secondFactor}`,
+      twoFactor,
     );
   }
   // Sent on to another host (single sign-on, a challenge) with no session cookie named: a cookie set on the way out is
@@ -345,6 +386,7 @@ export async function signIn(
     if (next !== null && normalHost(next.hostname) !== normalHost(action.hostname)) {
       return refuse(
         `the site sent the sign-in on to ${normalHost(next.hostname)}, another host: name the session cookie if this is right, or ${BROWSER_ROUTE}.${secondFactor}`,
+        true,
       );
     }
   }
@@ -362,6 +404,7 @@ export async function signIn(
       : `the form didn't set the "${login.sessionCookie}" cookie`;
   return refuse(
     `${missing} (status ${response.status}): the username or password may be wrong, or the site may need JavaScript (${BROWSER_ROUTE}).${secondFactor}`,
+    twoFactor,
   );
 }
 

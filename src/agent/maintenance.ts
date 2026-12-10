@@ -7,14 +7,17 @@
  * Cloudflare's internal `_cf_*` tables and SQLite's `sqlite_*` tables are skipped; they can't be written back. The
  * diagnostic log (`app_diag_events`, `diag.ts`) is skipped too: it is operational, not the agent's data, and a
  * restore starts it empty. So are the login card's temporary logins and grants (`app_vault_ephemeral`,
- * `vault-ephemeral.ts`, MIPI-117): they belong to one running task and must never reach a backup.
+ * `vault-ephemeral.ts`, MIPI-117): they belong to one running task and must never reach a backup. And so are the
+ * browsers open for a sign-in (`app_browser_sessions`, `browser-sessions.ts`, MIPI-118): a restored copy's browsers
+ * are gone. The browser-hours meter and site sign-in memory hold no secret and are kept.
  */
 import { DIAG_TABLE } from "./diag.ts";
 import { VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
+import { BROWSER_SESSIONS_TABLE } from "./browser-sessions.ts";
 
 /** Tables that are never exported or restored: operational, or for one task only. */
 export const isUnexportedTable = (name: string): boolean =>
-  name === DIAG_TABLE || name === VAULT_EPHEMERAL_TABLE;
+  name === DIAG_TABLE || name === VAULT_EPHEMERAL_TABLE || name === BROWSER_SESSIONS_TABLE;
 
 export const META_TABLE = "app_meta";
 

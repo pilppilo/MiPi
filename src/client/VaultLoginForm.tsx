@@ -71,7 +71,8 @@ type LoginPage = "bots" | "approved" | "signin" | "audit";
 /** Whether a saved Login has settings beyond the defaults, so its Advanced section opens. */
 export function loginHasAdvanced(item: BotSecretInfo): boolean {
   const { port, paths, methods, login } = item.policy;
-  if (login === undefined) return false;
+  // A browser login (MIPI-118) has no form settings; Settings → Browser edits it (Slice 2).
+  if (login === undefined || login.mode === "browser") return false;
   const host = item.policy.hosts[0] ?? "";
   const page = login.page ?? "";
   return (
@@ -120,7 +121,9 @@ export function VaultLoginForm({
   const { page, stack, open, show, back } = useSubPage<LoginPage>();
   useDirty(dirty);
   const policy = item?.policy;
-  const login = policy?.login;
+  // This form edits form logins only. A browser login (MIPI-118) opens with empty form settings, and the vault refuses
+  // to save it as a form login; its own editor comes with Settings → Browser (Slice 2).
+  const login = policy?.login?.mode === "browser" ? undefined : policy?.login;
   const [site, setSite] = useState(policy?.hosts[0] ?? "");
   const [name, setName] = useState(item?.name ?? "");
   const [username, setUsername] = useState(login?.username ?? "");
