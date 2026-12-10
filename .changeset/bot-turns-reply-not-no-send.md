@@ -6,7 +6,7 @@ MIPI-95: a bot asked to do something always answers, including when it's blocked
 
 **Fixed**
 
-- **Bot turns no longer swallow blockers.** The core preamble said a bot-only turn with "nothing useful to report" may reply NO_SEND, and the default model read that broadly: a bot asked to connect a server it had no address for stayed silent, and the weekly evals saw a finding dropped because it was already in the asking bot's message. Now a bot asked to do a task, answer a question or report a finding always replies visibly, saying what it did or found or what stopped it: a missing URL, account or credential, a source it couldn't read, or a need for the owner's input. NO_SEND is only for a quiet background check that found nothing and needs no action.
+- **Bot turns no longer swallow blockers.** The core preamble said a bot-only turn with "nothing useful to report" may reply NO_SEND, and the default model read that broadly: a bot asked to connect a server it had no address for stayed silent, and the weekly evals saw a finding dropped because it was already in the asking bot's message. Now a bot asked to do a task, answer a question or report a finding always replies visibly, saying what it did or found or what stopped it: a missing URL, account or credential, a source it couldn't read, or a need for the owner's input. NO_SEND is only for a bot asking for a report just in some case (a check or monitoring) when that case doesn't hold, judged from the facts in its message or the bot's own check.
 
 **Changed**
 

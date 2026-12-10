@@ -56,10 +56,11 @@ describe("proactive evals", () => {
   });
 
   it("keeps NO_SEND for quiet checks only, in a static preamble (MIPI-95)", () => {
+    expect(CORE_PREAMBLE).toContain("use the facts it gives as your source");
     expect(CORE_PREAMBLE).toContain(
-      "Reply with NO_SEND only when a quiet background check found nothing to report and needs no action.",
+      "Reply with NO_SEND only when the bot asked for a report just in some case",
     );
-    expect(CORE_PREAMBLE).toContain("always send a visible reply");
+    expect(CORE_PREAMBLE).toContain("Otherwise always send a visible reply");
     expect(CORE_PREAMBLE).not.toContain("nothing useful to report, reply with NO_SEND");
     // Cache-stable and extension-agnostic: no digits (times, dates) and no optional extension named.
     expect(CORE_PREAMBLE).not.toMatch(/\d|plug/iu);
