@@ -58,7 +58,12 @@ export interface BrowserSession {
    * configured names, then a password field and the visible text or email field before it), and checks the origin
    * again before the password on a two-step form. False when the fields weren't found: the owner takes over then.
    */
-  fillCredentials(origin: string, username: string, password: string): Promise<boolean>;
+  fillCredentials(
+    origin: string,
+    username: string,
+    password: string,
+    fields?: { readonly username?: string; readonly password?: string },
+  ): Promise<boolean>;
   /** Every cookie the browser holds; the vault keeps those for the login's host and scrubs all of them. */
   cookies(): Promise<readonly BrowserCookie[]>;
   /** The page's current address. */

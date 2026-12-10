@@ -47,6 +47,7 @@ import {
   type VaultLoginResult,
   type VaultProviderInfo,
   type VaultResult,
+  type FormSiteLogin,
   type SiteLogin,
 } from "../lib/vault.ts";
 import { readMeta, writeMeta } from "./maintenance.ts";
@@ -805,6 +806,7 @@ export class Vault implements AgentVault, EphemeralRows {
       personalId !== undefined &&
       (input.category !== "site-login" ||
         provider !== MIPI_PROVIDER ||
+        checked.policy.login?.mode === "browser" ||
         checked.policy.login?.username === undefined ||
         checked.policy.bots.length === 0)
     ) {
@@ -1787,9 +1789,6 @@ export class Vault implements AgentVault, EphemeralRows {
     const misfit =
       temporary === undefined ? this.#providerFitRefusal(info.provider, policy) : undefined;
     if (misfit !== undefined) return refuse(`${info.name}: ${misfit}`);
-    // A browser login is signed in to in a browser (MIPI-118). None is built yet: refuse before anything is asked or
-    // decrypted, so the owner never approves a use that can't happen.
-    if (policy.login?.mode === "browser") return refuse(`${info.name}: ${BROWSER_ROUTE}`);
     // Off in Settings: refused before anything is asked, approved or decrypted (MIPI-116).
     if (provider !== undefined && !this.#enabledStores().has(provider.provider)) {
       return refuse(
@@ -1813,6 +1812,9 @@ export class Vault implements AgentVault, EphemeralRows {
     const bound: SecretPolicy = policy.hosts.length === 0 ? { ...policy, hosts: [target] } : policy;
     const headerRefused = headerRefusal(call.headers ?? {}, bound);
     if (headerRefused !== undefined) return refuse(headerRefused);
+    // A browser login is signed in to in a browser (MIPI-118). None is built yet: refuse before anything is asked or
+    // decrypted, so the owner never approves a use that can't happen.
+    if (policy.login?.mode === "browser") return refuse(`${info.name}: ${BROWSER_ROUTE}`);
 
     // A login sharing its name with another for the same site always asks: the assistant can't tell the accounts
     // apart, and the card names the account (MIPI-116 review). A temporary login is never listed, so never shares.
@@ -1990,18 +1992,33 @@ export class Vault implements AgentVault, EphemeralRows {
       bot !== undefined &&
       allowed === "approved" &&
       !sharedName &&
-      call.intent === "read" &&
       !bot.facts.untrustedRun &&
       !bot.facts.nonOwnerInput &&
       !bot.facts.automated &&
       !crossHost(bot.facts, target);
-    // Remembered only once any sign-in and the read worked (MIPI-116, MIPI-117): a site that refuses, or needs a
-    // browser, is never remembered. A temporary login is never remembered at all.
+    // A successful read can confirm both first-use access and the form sign-in method. Only first-use access
+    // depends on the owner's approval above.
     const settle = async (
       result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
+      formLogin?: FormSiteLogin,
     ): Promise<SecretFetchResult> => {
-      if (rememberSite && result.kind === "response" && result.status < 400) {
-        this.approveHost(info.id, target);
+      if (call.intent === "read" && result.kind === "response" && result.status < 400) {
+        if (rememberSite) this.approveHost(info.id, target);
+        if (formLogin !== undefined) {
+          const page = formLogin.page;
+          const loginPage =
+            page !== undefined && normalHost(new URL(page).hostname) === target ? page : undefined;
+          const known = this.#siteSignIns.get(target);
+          if (
+            known?.method !== "form" ||
+            (loginPage !== undefined && known.loginPage !== loginPage)
+          ) {
+            this.#siteSignIns.record(target, {
+              method: "form",
+              ...(loginPage === undefined ? {} : { loginPage }),
+            });
+          }
+        }
       }
       return this.#settle(result, allowed, audit);
     };
@@ -2093,14 +2110,8 @@ export class Vault implements AgentVault, EphemeralRows {
         }
         if (signed.kind === "refused") {
           loginFailed();
-          // Remembered for the site (MIPI-118): with a browser turned on, its next sign-in goes there first.
-          if (signed.needsBrowser) this.#siteSignIns.record(target, { method: "browser" });
           return refuse(`couldn't sign in to ${info.name}: ${clean(signed.reason)}`);
         }
-        this.#siteSignIns.record(target, {
-          method: "form",
-          ...(login.page === undefined ? {} : { loginPage: login.page }),
-        });
         const seen = new Set(session.seen);
         remember(seen, signed.seen);
         session = { cookies: signed.cookies, seen };
@@ -2125,7 +2136,7 @@ export class Vault implements AgentVault, EphemeralRows {
         },
         readScope,
       );
-      if (result.kind !== "signed-out") return settle(result);
+      if (result.kind !== "signed-out") return settle(result, login);
       this.#sessions.drop(info.id);
       // Sent back to the login page by a session just made: signing in again would only repeat it.
       if (kept === undefined) {
