@@ -198,7 +198,10 @@ import {
   type SessionSnapshot,
   type UsageReadout,
   isDefaultPersonality,
+  MAX_HISTORY_MATCHES,
 } from "../protocol.ts";
+import { HISTORY_SEARCH_SCAN_LIMIT, searchConversations } from "./history-search.ts";
+import { OWNER_ALL_SCOPE, OWNER_SCOPE } from "./visibility.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
 import type { TelegramInbound } from "../doors/telegram/update.ts";
@@ -2623,6 +2626,35 @@ export class MipiAgent extends DurableObject<Env> {
           ok: true,
           conversationId: conversation.id,
           page: { items: page.items, ...(page.next === undefined ? {} : { next: page.next }) },
+        });
+        return;
+      }
+      case "history.search": {
+        // The owner's own search (MIPI-132): read from the transcripts, with no model and no subagent. Nothing is
+        // tainted (the egress lock is for what a bot reads), and no turn is skipped: it isn't evidence for a model.
+        const harness = this.#harness;
+        const result = await searchConversations(
+          { commit: (change, context) => harness.commit(change, context) },
+          command.query,
+          BACKGROUND_CONTEXT,
+          {
+            scope: command.includeArchived === true ? OWNER_ALL_SCOPE : OWNER_SCOPE,
+            maxMatches: MAX_HISTORY_MATCHES,
+            maxEntriesScanned: HISTORY_SEARCH_SCAN_LIMIT,
+          },
+        );
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          search: {
+            query: command.query,
+            includeArchived: command.includeArchived === true,
+            matches: result.matches,
+            moreMatches: result.moreMatches,
+            scanLimitHit: result.scanLimitHit,
+          },
         });
         return;
       }

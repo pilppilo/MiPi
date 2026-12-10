@@ -71,3 +71,28 @@ describe("the quick switcher (MIPI-131)", () => {
     expect(render()).toMatch(/class="switcher-hints" aria-hidden="true">.*<kbd>Esc<\/kbd> close/);
   });
 });
+
+describe("the quick switcher with message search (MIPI-132)", () => {
+  it("says it finds messages too, only where the agent offers it", () => {
+    const html = renderToStaticMarkup(
+      createElement(QuickSwitcher, {
+        providers: [conversationProvider(conversations, conversationLabel)],
+        activity: new Map(),
+        unread: new Set<number>(),
+        needsApproval: new Set<number>(),
+        onPick: () => {},
+        onClose: () => {},
+        messages: {
+          conversations,
+          label: conversationLabel,
+          search: async () => ({ kind: "superseded" as const }),
+          onPick: () => {},
+        },
+      }),
+    );
+    expect(html).toContain('aria-label="Go to a bot, chat or message"');
+    expect(html).toContain('placeholder="Go to a bot or chat, or search messages…"');
+    // Without the capability, the switcher is as before (the first test above).
+    expect(render()).toContain('placeholder="Go to a bot or chat…"');
+  });
+});

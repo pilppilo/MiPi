@@ -26,6 +26,8 @@ import type { Platform } from "./session/platform.ts";
 import {
   type ConversationChange,
   type DecisionResult,
+  type HistorySearchOutcome,
+  type JumpTarget,
   type MutationResult,
   SessionClient,
 } from "./session/session-client.ts";
@@ -126,6 +128,13 @@ export interface PiSession {
   loadEarlier(conversationId: number): void;
   /** Loads the next page of entries missing in `gap`. */
   fillGap(conversationId: number, gap: TranscriptGap): void;
+  /** Searches message text across the owner's conversations (MIPI-132), behind `history.search`. */
+  searchHistory(query: string, includeArchived: boolean): Promise<HistorySearchOutcome>;
+  /** Opens a conversation at one message: `jump` says when the transcript can scroll to it. */
+  openEntry(conversationId: number, entryId: number): Promise<void>;
+  /** The message a search hit is opening, until the transcript scrolled to it. */
+  readonly jump: JumpTarget | undefined;
+  clearJump(): void;
 }
 
 export function usePiSession(
@@ -151,8 +160,18 @@ export function usePiSession(
     client.start();
     return () => client.stop();
   }, [client]);
-  const { session, options, usage, usageLoading, usageError, diag, approvals, drafts, sending } =
-    useSyncExternalStore(client.subscribe, client.getState, client.getState);
+  const {
+    session,
+    options,
+    usage,
+    usageLoading,
+    usageError,
+    diag,
+    approvals,
+    drafts,
+    sending,
+    jump,
+  } = useSyncExternalStore(client.subscribe, client.getState, client.getState);
 
   return {
     status: session.status,
@@ -203,5 +222,9 @@ export function usePiSession(
     clearError: client.clearError,
     loadEarlier: client.loadEarlier,
     fillGap: client.fillGap,
+    searchHistory: client.searchHistory,
+    openEntry: client.openEntry,
+    jump,
+    clearJump: client.clearJump,
   };
 }

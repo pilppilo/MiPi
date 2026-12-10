@@ -1051,6 +1051,7 @@ describe("Pi seam contract", () => {
         "bot.marks",
         "bot.personality",
         "diagnostics",
+        "history.search",
         "models.configure",
         "plugs",
         "run.control",
@@ -1267,6 +1268,60 @@ describe("Pi seam contract", () => {
     expect(
       tasksNewerThanSupported({ "pi.tool": 5, "pi.generation": 3, "other.kind": 9 }, supported),
     ).toEqual([{ kind: "pi.tool", stored: 5, supported: 4 }]);
+  });
+
+  // pi-ledger L22: the web app's jump to a search hit merges a window far below the live one.
+  it("merges a window below the transcript's live one, with a gap up to it (MIPI-132)", async () => {
+    const conversation = { id: 1 } as unknown as durable.ConversationRecord;
+    const entry = (id: number) =>
+      ({ id, conversationId: 1, kind: "pi.user" }) as unknown as durable.EntryRecord;
+    const loads: unknown[] = [];
+    const transcript = new shared.ConversationTranscript(async (query) => {
+      loads.push(query);
+      return { items: [entry(31), entry(32)] };
+    });
+    // The live window: entries 200 and 201, with older ones before it.
+    transcript.merge({
+      conversation,
+      docs: {},
+      entries: [entry(200), entry(201)],
+      before: 199 as never,
+    });
+    expect(transcript.resume).toEqual({ from: 202 });
+    // A window around entry 30, far below.
+    const jumped = transcript.merge({
+      conversation,
+      docs: {},
+      entries: [entry(29), entry(30)],
+      before: 28 as never,
+    });
+    const kinds = jumped.items.map((item) =>
+      item.kind === "entry"
+        ? item.entry.id
+        : `${item.kind}${item.kind === "gap" ? `:${item.after}-${item.upTo}` : ""}`,
+    );
+    expect(kinds).toEqual(["earlier", 29, 30, "gap:30-200", 200, 201]);
+    // The tail and where a reconnect resumes stay the live window's.
+    expect(transcript.resume).toEqual({ from: 202 });
+    // The gap fills from its start.
+    const gap = jumped.items.find((item) => item.kind === "gap");
+    if (gap?.kind !== "gap") throw new Error("No gap");
+    const filled = await transcript.fillGap(gap, context.BACKGROUND_CONTEXT);
+    expect(loads).toEqual([{ minEntryId: 31, maxEntryId: 199, order: "ascending" }]);
+    expect(
+      filled.items
+        .filter((item) => item.kind === "entry")
+        .map((item) => (item.kind === "entry" ? item.entry.id : 0)),
+    ).toEqual([29, 30, 31, 32, 200, 201]);
+    // A later live view still appends at the tail.
+    const live = transcript.merge({
+      conversation,
+      docs: {},
+      entries: [entry(200), entry(201), entry(202)],
+      before: 199 as never,
+    });
+    expect(live.items.at(-1)).toMatchObject({ kind: "entry", entry: { id: 202 } });
+    expect(transcript.resume).toEqual({ from: 203 });
   });
 
   it("applies chord deltas the client receives", () => {

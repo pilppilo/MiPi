@@ -3,129 +3,66 @@
  * `search_conversations` and answers. Which conversations count is core's (`visibility.ts`).
  */
 import { inheritOrigins } from "../../../agent/egress-lock.ts";
+import {
+  type HistoryMatch,
+  messageText,
+  searchConversations as searchVisible,
+} from "../../../agent/history-search.ts";
 import type { Context } from "../../../agent/pi/context.ts";
-import type { AssistantMessage, Message } from "../../../agent/pi/ai.ts";
+import type { AssistantMessage } from "../../../agent/pi/ai.ts";
 import { obj, str } from "../../../agent/pi/schema.ts";
 import {
   AssistantEntry,
   configure,
   type ConversationId,
-  type Cursor,
   defineExtension,
-  type EntryRecord,
   type ToolExecutionApi,
   type ToolRegistration,
-  UserEntry,
 } from "../../../agent/pi/durable.ts";
-import { OWNER_SCOPE, visiblePage } from "../../../agent/visibility.ts";
+import { OWNER_SCOPE } from "../../../agent/visibility.ts";
 
 export const SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations";
 export const SEARCH_HISTORY_TOOL_NAME = "search_history";
 
-const PAGE_SIZE = 50;
 const MAX_MATCHES = 20;
-const SNIPPET_RADIUS = 80;
+/** A turn that asked for a history search is never evidence: its answer came from an earlier search. */
+const SKIPPED_TOOLS: ReadonlySet<string> = new Set([SEARCH_HISTORY_TOOL_NAME]);
 
-export type ConversationMatch = {
-  readonly conversationId: number;
-  readonly entryId: number;
-  readonly role: "user" | "assistant";
-  readonly snippet: string;
-};
-
-function messageText(message: Message | undefined): string {
-  if (message === undefined || message.role === "toolResult") return "";
-  if (typeof message.content === "string") return message.content;
-  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-}
-
-function snippet(text: string, index: number, length: number): string {
-  const start = Math.max(0, index - SNIPPET_RADIUS);
-  const end = Math.min(text.length, index + length + SNIPPET_RADIUS);
-  return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
-}
-
-function invokesHistorySearch(entry: EntryRecord): boolean {
-  if (!AssistantEntry.is(entry)) return false;
-  return (
-    entry.model?.some(
-      (message) =>
-        message.role === "assistant" &&
-        message.content.some(
-          (part) => part.type === "toolCall" && part.name === SEARCH_HISTORY_TOOL_NAME,
-        ),
-    ) ?? false
-  );
-}
-
-function match(entry: EntryRecord, term: string): ConversationMatch | undefined {
-  const role = UserEntry.is(entry) ? "user" : AssistantEntry.is(entry) ? "assistant" : undefined;
-  if (role === undefined) return undefined;
-  const text = messageText(entry.model?.[0]);
-  const index = text.toLowerCase().indexOf(term);
-  if (index === -1) return undefined;
-  return {
-    conversationId: entry.conversationId,
-    entryId: entry.id,
-    role,
-    snippet: snippet(text, index, term.length),
-  };
-}
+export type ConversationMatch = Pick<
+  HistoryMatch,
+  "conversationId" | "entryId" | "role" | "snippet"
+>;
 
 /**
- * Case-insensitive substring search over ordinary turns in the owner's visible conversations (`visibility.ts`: not a
- * subagent's). Every turn that invokes history search is skipped, so search questions and answers derived from earlier searches never
- * become evidence. Each page is read in its own commit so a scan never holds the Session's commit line for long.
+ * Case-insensitive substring search over ordinary turns in the owner's visible conversations (core's
+ * `history-search.ts` over `visibility.ts`: not a subagent's, not an archived one). Every turn that invokes history
+ * search is skipped, so search questions and answers derived from earlier searches never become evidence.
  */
 export async function searchConversations(
   api: Pick<ToolExecutionApi, "commit">,
   term: string,
   context: Context,
-): Promise<{ readonly matches: readonly ConversationMatch[]; readonly truncated: boolean }> {
-  const needle = term.trim().toLowerCase();
-  if (needle.length === 0) throw new Error("Search term must contain text");
-  const matches: ConversationMatch[] = [];
-  const appendTurn = (turn: readonly EntryRecord[]): boolean => {
-    if (turn.some(invokesHistorySearch)) return false;
-    for (const entry of turn) {
-      const found = match(entry, needle);
-      if (found === undefined) continue;
-      if (matches.length === MAX_MATCHES) return true;
-      matches.push(found);
-    }
-    return false;
+): Promise<{
+  readonly matches: readonly ConversationMatch[];
+  readonly moreMatches: boolean;
+  readonly scanLimitHit: boolean;
+}> {
+  const result = await searchVisible(api, term, context, {
+    scope: OWNER_SCOPE,
+    maxMatches: MAX_MATCHES,
+    skipToolCalls: SKIPPED_TOOLS,
+  });
+  return {
+    // The model needs where and what, not the highlight offsets the web app draws with.
+    matches: result.matches.map(({ conversationId, entryId, role, snippet }) => ({
+      conversationId,
+      entryId,
+      role,
+      snippet,
+    })),
+    moreMatches: result.moreMatches,
+    scanLimitHit: result.scanLimitHit,
   };
-  let conversationCursor: Cursor | undefined;
-  do {
-    const conversations = await api.commit(
-      (tx) => visiblePage(tx, OWNER_SCOPE, PAGE_SIZE, conversationCursor),
-      context,
-    );
-    for (const conversation of conversations.items) {
-      let turn: EntryRecord[] = [];
-      let entryCursor: Cursor | undefined;
-      do {
-        const entries = await api.commit(
-          (tx) => tx.scanEntries({ conversationId: conversation.id }, PAGE_SIZE, entryCursor),
-          context,
-        );
-        for (const entry of entries.items) {
-          // A fork's scan includes its inherited history; count each entry once, in the conversation that wrote it.
-          if (entry.conversationId !== conversation.id) continue;
-          // Entries are newest-first. Reaching the user entry completes one whole turn.
-          turn.push(entry);
-          if (UserEntry.is(entry)) {
-            if (appendTurn(turn)) return { matches, truncated: true };
-            turn = [];
-          }
-        }
-        entryCursor = entries.next;
-      } while (entryCursor !== undefined);
-      if (appendTurn(turn)) return { matches, truncated: true };
-    }
-    conversationCursor = conversations.next;
-  } while (conversationCursor !== undefined);
-  return { matches, truncated: false };
 }
 
 export const searchConversationsTool: ToolRegistration = {

@@ -39,7 +39,7 @@ Every PR in the redesign must preserve MiPi's enforced boundaries (`scripts/chec
 | Settings -> Diagnostics                                   | `diagnostics`                                                       | `SettingsPanel.tsx`, `DiagnosticsSection.tsx`                      |
 | Bot Look editor                                           | `bot.marks`                                                         | `LookEditor.tsx`, `ChatSession.tsx`                                |
 | Stop & Steer controls (MIPI-71)                           | `run.control`                                                       | `Composer.tsx`, `Workbench.tsx`, `SessionClient`                   |
-| Past message search (MIPI-132)                            | `history.search` _(proposed)_                                       | `Ctrl/Cmd+K` palette, `SessionClient`                              |
+| Past message search (MIPI-132)                            | `history.search`                                                    | `Ctrl/Cmd+K` palette, `SessionClient`                              |
 | Web Push toggle (MIPI-134)                                | `web.push` _(proposed; advertised only when VAPID secrets are set)_ | Settings, `SessionClient`                                          |
 
 **Hold alerts (not behind a capability):** pause and cap alerts from `session.snapshot`'s `holds` (MIPI-82, MIPI-126) render in the sidebar on wide screens and above the chat on a phone. The redesigned shell must keep both placements.

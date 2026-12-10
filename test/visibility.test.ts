@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 import { Origins } from "../src/agent/origin.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { ConversationMeta } from "../src/agent/conversations.ts";
-import { listVisible, OWNER_SCOPE, visiblePage } from "../src/agent/visibility.ts";
+import { listVisible, OWNER_ALL_SCOPE, OWNER_SCOPE, visiblePage } from "../src/agent/visibility.ts";
 import { MEMORY_IDLE_MS, MemoryPassRuntime } from "../src/extensions/builtin/memory/memory-pass.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -61,6 +61,17 @@ describe("conversation visibility", () => {
     expect((await listVisible(tx, OWNER_SCOPE, { recordsOnly: true })).map(({ id }) => id)).toEqual(
       [1, 3],
     );
+  });
+
+  it("keeps archived conversations in the owner-all scope, and still no subagent's (MIPI-132)", async () => {
+    const tx = scanning(
+      [{ id: 1 }, { id: 2 }, { id: 3, owner: { conversationId: 1, taskId: 9 } }],
+      10,
+      { "2": 1_000 },
+    );
+    expect(
+      (await listVisible(tx, OWNER_ALL_SCOPE, { recordsOnly: true })).map(({ id }) => id),
+    ).toEqual([1, 2]);
   });
 
   it("plans the memory pass's wake without reading any conversation's document", async () => {

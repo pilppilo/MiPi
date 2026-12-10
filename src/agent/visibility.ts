@@ -14,10 +14,15 @@ import type { ConversationRecord, Cursor, Tx } from "./pi/durable.ts";
 import { archivedIn } from "./archive.ts";
 import { Bots, type BotsState } from "./conversations.ts";
 
-/** Whose conversations: the owner's (ownerless, not archived). Bots add theirs later. */
-export type VisibilityScope = { readonly kind: "owner" };
+/**
+ * Whose conversations. `owner`: the owner's own (ownerless, not archived): MiPi, purpose bots, cobots and side chats.
+ * `owner-all`: the same with the archived ones too, for the owner's own search from the web app (MIPI-132), where an
+ * archived chat opens read-only. Neither ever holds a subagent's conversation. Bots add theirs later.
+ */
+export type VisibilityScope = { readonly kind: "owner" } | { readonly kind: "owner-all" };
 
 export const OWNER_SCOPE: VisibilityScope = { kind: "owner" };
+export const OWNER_ALL_SCOPE: VisibilityScope = { kind: "owner-all" };
 
 export interface VisibleOptions {
   /** Decide from conversation records (and session documents) only, reading no conversation's documents. */
@@ -37,8 +42,10 @@ function visible(
       // An archived conversation (COD-198), a chat from before bots included, is out of sight: from the session's
       // archive index, so `recordsOnly` holds.
       return record.owner === undefined && !archivedIn(bots, record.id);
+    case "owner-all":
+      return record.owner === undefined;
     default: {
-      const _: never = scope.kind;
+      const _: never = scope;
       throw new Error("Unknown visibility scope");
     }
   }

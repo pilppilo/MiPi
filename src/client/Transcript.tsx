@@ -141,6 +141,34 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
   useEffect(() => () => stopAutoScroll(), []);
 
+  // A message a search found (MIPI-132): once loaded, it goes to the middle of the view, the view stops following the
+  // latest message, and the message is marked for a moment. A row the quiet chat folded away has no place of its own,
+  // so the next row shown stands in for it.
+  const jump = session.jump;
+  const jumpReady =
+    jump !== undefined && jump.status === "ready" && jump.conversationId === activeConversationId;
+  useEffect(() => {
+    const transcript = transcriptRef.current;
+    if (!jumpReady || transcript === null || jump === undefined) return;
+    const rows = [...transcript.querySelectorAll<HTMLElement>("[data-entry-id]")];
+    const row =
+      rows.find((each) => Number(each.dataset["entryId"]) === jump.entryId) ??
+      rows.find((each) => Number(each.dataset["entryId"]) > jump.entryId);
+    session.clearJump();
+    if (row === undefined) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    pinToLatestRef.current = false;
+    stopAutoScroll();
+    row.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+    row.classList.add(reduced ? "transcript-jumped--still" : "transcript-jumped");
+    window.setTimeout(
+      () => row.classList.remove("transcript-jumped", "transcript-jumped--still"),
+      1_500,
+    );
+  }, [jumpReady, jump, session.clearJump]);
+  const jumpMissing =
+    jump !== undefined && jump.status === "missing" && jump.conversationId === activeConversationId;
+
   // The composer growing, or the window resizing, takes room from the transcript: the latest message stays in view.
   useEffect(() => {
     const transcript = transcriptRef.current;
@@ -193,6 +221,14 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
       onTouchStart={interruptAutoScroll}
       onPointerDown={interruptAutoScroll}
     >
+      {jumpMissing ? (
+        <p className="transcript-notice" role="status">
+          That message is no longer in this conversation.{" "}
+          <button className="text-button" type="button" onClick={session.clearJump}>
+            Dismiss
+          </button>
+        </p>
+      ) : null}
       {activeConversation === undefined ? (
         <p className="transcript-empty">Loading conversation…</p>
       ) : activeConversation.entries.length === 0 && live === null && sending.length === 0 ? (
@@ -356,7 +392,7 @@ export function TranscriptList({
     if (fold === "folded") return null;
     if (fold !== undefined) {
       return (
-        <li className="transcript-turn" key={entry.id}>
+        <li className="transcript-turn" key={entry.id} data-entry-id={entry.id}>
           {entry.toolCalls !== undefined && entry.text.length > 0 ? (
             <QuietMessage entry={entry} />
           ) : null}
@@ -393,7 +429,7 @@ export function TranscriptList({
     if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) {
       const results = resultsByRequest.get(entry.id);
       return (
-        <li className="transcript-turn" key={entry.id}>
+        <li className="transcript-turn" key={entry.id} data-entry-id={entry.id}>
           {entry.text.length > 0 ? (
             <TranscriptMessage
               entry={entry}
@@ -424,7 +460,7 @@ export function TranscriptList({
 
     if (quiet.has(entry.id)) {
       return (
-        <li key={entry.id}>
+        <li key={entry.id} data-entry-id={entry.id}>
           <p className="transcript-quiet" title={`Entry (id: ${entry.id}): NO_SEND`}>
             Nothing to report
           </p>
@@ -434,7 +470,7 @@ export function TranscriptList({
 
     if (entry.toolResult !== undefined) {
       return (
-        <li key={entry.id}>
+        <li key={entry.id} data-entry-id={entry.id}>
           <ToolExecution
             call={{
               callId: entry.toolResult.callId,
@@ -454,7 +490,7 @@ export function TranscriptList({
 
     if (hideSystem) {
       return (
-        <li key={entry.id}>
+        <li key={entry.id} data-entry-id={entry.id}>
           <QuietMessage
             entry={entry}
             last={entry.id === lastReply}
@@ -465,7 +501,7 @@ export function TranscriptList({
     }
 
     return (
-      <li key={entry.id}>
+      <li key={entry.id} data-entry-id={entry.id}>
         <TranscriptMessage
           entry={entry}
           showStamp={!hideSystem}

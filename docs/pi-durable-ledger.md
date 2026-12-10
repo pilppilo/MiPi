@@ -186,6 +186,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** the OpenCode optional extension (MIPI-143) registers a payload adapter that sends a provider-scoped hash of the Durable Object's ID on official Muse Responses routes. The model seam calls the adapter through pi-ai's public payload hook for both request entry points.
 - **Remove when:** pi-ai accepts and sends a stable end-user identity for this route.
 
+### L22 · A jump to an old message merges a window below the live one
+
+- **Kind:** internals
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.8.0's `ConversationTranscript` grows only from the live view (`merge`), downward one page at a time (`loadEarlier`), or into a gap (`fillGap`). It has no call to load a window around an entry far below what it holds.
+- **MiPi:** `SessionClient.openEntry` (`src/client/session/session-client.ts`, MIPI-132) loads up to 25 entries up to a search hit and 25 after it with `conversation.entries`, and passes them to `merge` as a view of their own, with the live view's `conversation` and `docs`. This relies on `merge` covering a range below the known one by opening a gap up to the entries held (`#cover`), keeping `resume` and the tail, and on the merged view being the last one only until the next live view arrives. `test/contract.test.ts` merges a lower window and checks the gap, `resume`, `fillGap` and a later live append.
+- **Remove when:** `ConversationTranscript` can load a window around an entry, or `merge` documents lower windows as supported.
+
 ## Closed
 
 None yet.
