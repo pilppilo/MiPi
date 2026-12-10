@@ -15,7 +15,7 @@
  */
 import type { FormSiteLogin, SiteLogin } from "../lib/vault.ts";
 import { readCapped } from "../lib/read-capped.ts";
-import { MAX_REDIRECTS } from "./outbound.ts";
+import { MAX_REDIRECTS, refusedUrl } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { addressRefusal, rawPathOf, rawPathRefusal } from "./vault-policy.ts";
 
@@ -143,7 +143,7 @@ export function inputValue(html: string, name: string): string | undefined {
 
 /** Whether a page has a field for a one-time code. */
 const hasCodeField = (html: string): boolean =>
-  inputs(html).some(
+  inputs(withoutInertMarkup(html)).some(
     (attributes) =>
       CODE_NAME.test(attributes.get("name") ?? "") ||
       CODE_AUTOCOMPLETE.test(attributes.get("autocomplete") ?? ""),
@@ -165,18 +165,35 @@ export function personNeeded(text: string, status: number, headers: Headers): st
   return undefined;
 }
 
-/**
- * Whether a login page holds a form MiPi can fill (MIPI-118): a `<form>` and a password field in the page (an input of
- * type password, or named as the login's password field). A page built by JavaScript has neither in its HTML, so MiPi
- * says the site needs a browser instead of POSTing a form it never saw: no failed sign-ins, so no lockout.
- */
-export const hasPasswordForm = (html: string, passwordField: string): boolean =>
-  /<form\b/i.test(html) &&
-  inputs(html).some(
-    (attributes) =>
-      attributes.get("type")?.toLowerCase() === "password" ||
-      attributes.get("name") === passwordField,
+/** Ignore HTML comments and script bodies while looking for fields that a person can fill. */
+const withoutInertMarkup = (html: string): string =>
+  html.replace(
+    /<!--[\s\S]*?(?:-->|$)|<script(?=\s|>)(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?(?:<\/script\s*>|$)/gi,
+    "",
   );
+
+/** Detect a real form containing a password input or the configured password field. */
+export function hasPasswordForm(html: string, passwordField: string): boolean {
+  let inForm = false;
+  // Consume complete tags to skip markup inside quoted attributes. Each opening form is visited once,
+  // including when the page leaves the form open at the end of the HTML.
+  const tags = withoutInertMarkup(html).matchAll(
+    /<(\/?)([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi,
+  );
+  for (const [tag, slash, name] of tags) {
+    const element = name?.toLowerCase();
+    if (element === "form") inForm = slash === "";
+    if (!inForm || slash !== "" || element !== "input") continue;
+    const [attributes] = inputs(tag);
+    if (
+      attributes?.get("type")?.toLowerCase() === "password" ||
+      attributes?.get("name") === passwordField
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Whether a failed sign-in's answer talks about a second factor. */
 export const mentionsSecondFactor = (text: string): boolean => SECOND_FACTOR_WORDS.test(text);
@@ -295,7 +312,16 @@ export async function signIn(
         const next = URL.parse(location, url);
         if (next === null) return refuse("the login page redirects to an address that isn't a URL");
         if (normalHost(next.hostname) !== normalHost(url.hostname)) {
-          return refuse(`the login page redirects to ${normalHost(next.hostname)}, another host`);
+          const unsafeTarget = refusedUrl(next) ?? rawPathRefusal(next.pathname);
+          if (next.protocol !== "https:" || unsafeTarget !== undefined) {
+            return refuse(
+              `the login page redirects to a refused address: ${unsafeTarget ?? "only https is allowed with a login"}`,
+            );
+          }
+          return refuse(
+            `the login page redirects to ${normalHost(next.hostname)}, another host; ${BROWSER_ROUTE}`,
+            true,
+          );
         }
         url = next;
         continue;
@@ -359,18 +385,17 @@ export async function signIn(
   // A person is needed: refuse first, whatever cookies came with it.
   const person = personNeeded(answer, response.status, response.headers);
   if (person !== undefined) return refuse(person, true);
-  const twoFactor = mentionsSecondFactor(answer);
-  const secondFactor = twoFactor ? ` It mentions a second factor (2FA): ${BROWSER_ROUTE}.` : "";
+  const secondFactor = mentionsSecondFactor(answer)
+    ? " The page mentions a second factor (2FA)."
+    : "";
   if (response.status >= 400) {
     return refuse(
       `the site refused the sign-in (status ${response.status}): check the username and password, or the form's field names.${secondFactor}`,
-      twoFactor,
     );
   }
   if (signedOut(response, action, login, "POST") !== undefined) {
     return refuse(
       `the site sent the form back to the login page: the username or password may be wrong.${secondFactor}`,
-      twoFactor,
     );
   }
   // Sent on to another host (single sign-on, a challenge) with no session cookie named: a cookie set on the way out is
@@ -403,8 +428,7 @@ export async function signIn(
       ? "the form set no cookie"
       : `the form didn't set the "${login.sessionCookie}" cookie`;
   return refuse(
-    `${missing} (status ${response.status}): the username or password may be wrong, or the site may need JavaScript (${BROWSER_ROUTE}).${secondFactor}`,
-    twoFactor,
+    `${missing} (status ${response.status}): check the username, password, or form settings.${secondFactor}`,
   );
 }
 

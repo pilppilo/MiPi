@@ -9,7 +9,9 @@
  *
  * Core code: it names no door, extension, provider or site.
  */
+import { refusedUrl } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
+import { addressRefusal, loginSiteCheck, rawPathOf, rawPathRefusal } from "./vault-policy.ts";
 
 export const SITE_SIGNIN_TABLE = "app_site_signin";
 
@@ -52,22 +54,46 @@ type Row = {
   updated_at: number;
 };
 
-const PROVIDER_HOST = /^(?:\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
-
-/** A provider host as kept: lowercase, no trailing dot; an exact host or `*.host`, never `*host` (MIPI-118). */
+/** A provider host as kept: lowercase, no trailing dot; an exact public host or its wildcard (MIPI-118). */
 export function providerHostOf(raw: string): string | undefined {
-  const trimmed = raw.trim().toLowerCase();
+  const trimmed = raw.trim();
   const wild = trimmed.startsWith("*.");
-  const host = normalHost(wild ? trimmed.slice(2) : trimmed);
-  const kept = wild ? `*.${host}` : host;
-  return PROVIDER_HOST.test(kept) ? kept : undefined;
+  const base = wild ? trimmed.slice(2) : trimmed;
+  if (/\s/.test(base)) return undefined;
+  const checked = loginSiteCheck(base, []);
+  if (!checked.ok) return undefined;
+  return wild ? `*.${checked.host}` : checked.host;
+}
+
+function loginPageOf(address: string, host: string): string | undefined {
+  const raw = rawPathOf(address);
+  if (
+    raw === undefined ||
+    addressRefusal(address) !== undefined ||
+    rawPathRefusal(raw) !== undefined
+  ) {
+    return undefined;
+  }
+  const url = URL.parse(address);
+  if (
+    url === null ||
+    url.protocol !== "https:" ||
+    normalHost(url.hostname) !== host ||
+    refusedUrl(url) !== undefined ||
+    rawPathRefusal(url.pathname) !== undefined
+  ) {
+    return undefined;
+  }
+  return url.toString();
 }
 
 const oneOf = <T extends string>(values: readonly T[], value: string | null): T | undefined =>
   value !== null && (values as readonly string[]).includes(value) ? (value as T) : undefined;
 
 /** A stored row read back as data: an older or broken build may have written it, so anything unknown is dropped. */
-function readRow(row: Row): SiteSignIn {
+function readRow(row: Row): SiteSignIn | undefined {
+  const site = loginSiteCheck(row.host, []);
+  if (!site.ok || site.host !== row.host) return undefined;
   let hosts: unknown = [];
   try {
     hosts = row.provider_hosts === null ? [] : JSON.parse(row.provider_hosts);
@@ -82,17 +108,14 @@ function readRow(row: Row): SiteSignIn {
     : [];
   const method = oneOf(SIGN_IN_METHODS, row.method);
   const needsOwner = oneOf(NEEDS_OWNER, row.needs_owner);
-  const loginPage = row.login_page === null ? undefined : URL.parse(row.login_page);
+  const loginPage = row.login_page === null ? undefined : loginPageOf(row.login_page, row.host);
   return {
     host: row.host,
     ...(method === undefined ? {} : { method }),
-    ...(loginPage === null ||
-    loginPage === undefined ||
-    loginPage.protocol !== "https:" ||
-    normalHost(loginPage.hostname) !== row.host
-      ? {}
-      : { loginPage: loginPage.toString() }),
-    providerHosts: [...new Set(providerHosts)],
+    ...(loginPage === undefined ? {} : { loginPage }),
+    providerHosts: [...new Set(providerHosts)]
+      .filter((host) => host !== row.host)
+      .slice(0, MAX_PROVIDER_HOSTS),
     ...(needsOwner === undefined ? {} : { needsOwner }),
     updatedAt: row.updated_at,
   };
@@ -142,7 +165,8 @@ export class SiteSignIns {
     return this.#sql
       .exec<Row>(`SELECT * FROM ${SITE_SIGNIN_TABLE} ORDER BY host`)
       .toArray()
-      .map(readRow);
+      .map(readRow)
+      .filter((row) => row !== undefined);
   }
 
   /**
@@ -150,15 +174,13 @@ export class SiteSignIns {
    * refused whole: nothing is written. Returns why, or undefined once written.
    */
   record(host: string, change: SiteSignInChange): string | undefined {
-    const site = normalHost(host);
-    if (site === "") return "no site";
+    const checked = loginSiteCheck(host, []);
+    if (!checked.ok) return checked.reason;
+    const site = checked.host;
     let loginPage: string | null | undefined = change.loginPage;
     if (typeof loginPage === "string") {
-      const url = URL.parse(loginPage);
-      if (url === null || url.protocol !== "https:" || normalHost(url.hostname) !== site) {
-        return `the login page must be an https address on ${site}`;
-      }
-      loginPage = url.toString();
+      loginPage = loginPageOf(loginPage, site);
+      if (loginPage === undefined) return `the login page must be a safe https address on ${site}`;
     }
     const added: string[] = [];
     for (const raw of change.providerHosts ?? []) {

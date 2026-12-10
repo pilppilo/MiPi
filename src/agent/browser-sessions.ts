@@ -120,8 +120,17 @@ export class BrowserSessions {
     );
   }
 
+  #tableExists(table: string): boolean {
+    return (
+      this.#sql
+        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table)
+        .toArray().length > 0
+    );
+  }
+
   /** The sessions not yet closed. */
   open(): OpenBrowserSession[] {
+    if (!this.#tableExists(BROWSER_SESSIONS_TABLE)) return [];
     return this.#sql
       .exec<SessionRow>(
         `SELECT * FROM ${BROWSER_SESSIONS_TABLE} WHERE closed_at IS NULL ORDER BY started_at`,
@@ -130,20 +139,26 @@ export class BrowserSessions {
       .map(sessionOf);
   }
 
-  /** Seconds used in `now`'s UTC month: closed sessions billed this month, plus the open ones so far. */
+  /** Seconds used in this UTC month, including sessions that have yet to be reconciled. */
   usedSeconds(now: number): number {
-    const billed =
-      this.#sql
-        .exec<{ seconds: number }>(
-          `SELECT seconds FROM ${BROWSER_METER_TABLE} WHERE month = ?`,
-          utcMonth(now),
-        )
-        .toArray()[0]?.seconds ?? 0;
-    const running = this.open().reduce(
-      (sum, session) => sum + Math.max(0, Math.ceil((now - session.startedAt) / 1000)),
-      0,
-    );
-    return billed + running;
+    return this.#usedSeconds(now, this.open());
+  }
+
+  #usedSeconds(now: number, sessions: readonly OpenBrowserSession[]): number {
+    const month = utcMonth(now);
+    const billed = this.#tableExists(BROWSER_METER_TABLE)
+      ? (this.#sql
+          .exec<{ seconds: number }>(
+            `SELECT seconds FROM ${BROWSER_METER_TABLE} WHERE month = ?`,
+            month,
+          )
+          .toArray()[0]?.seconds ?? 0)
+      : 0;
+    return sessions.reduce((sum, session) => {
+      const end = Math.min(now, endOf(session));
+      if (end <= session.startedAt || utcMonth(end) !== month) return sum;
+      return sum + Math.ceil((end - session.startedAt) / 1000);
+    }, billed);
   }
 
   /**
@@ -151,7 +166,8 @@ export class BrowserSessions {
    * nothing; `start` records the session once the backend opened it.
    */
   admit(now: number, limits: BrowserLimits = DEFAULT_BROWSER_LIMITS): BrowserAdmission {
-    const used = this.usedSeconds(now);
+    const sessions = this.open();
+    const used = this.#usedSeconds(now, sessions);
     if (used >= limits.hoursPerMonth * 3600) {
       return {
         ok: false,
@@ -160,7 +176,7 @@ export class BrowserSessions {
       };
     }
     const atOnce = Math.min(Math.max(1, Math.floor(limits.atOnce)), MAX_BROWSERS_AT_ONCE);
-    if (this.open().length >= atOnce) {
+    if (sessions.filter((session) => now < endOf(session)).length >= atOnce) {
       return {
         ok: false,
         hold: "browsers-at-once",
@@ -191,6 +207,7 @@ export class BrowserSessions {
 
   /** Moves an open session's deadlines (a new link minted, the browser kept alive). Nothing for a closed one. */
   touch(sessionId: string, deadlines: Partial<BrowserDeadlines>): boolean {
+    if (!this.#tableExists(BROWSER_SESSIONS_TABLE)) return false;
     return (
       this.#sql.exec(
         `UPDATE ${BROWSER_SESSIONS_TABLE}
@@ -211,6 +228,9 @@ export class BrowserSessions {
    * between them, so nothing else runs in the object in between.
    */
   close(sessionId: string, now: number): number | undefined {
+    if (!this.#tableExists(BROWSER_SESSIONS_TABLE) || !this.#tableExists(BROWSER_METER_TABLE)) {
+      return undefined;
+    }
     const row = this.#sql
       .exec<SessionRow>(
         `SELECT * FROM ${BROWSER_SESSIONS_TABLE} WHERE session_id = ? AND closed_at IS NULL`,
@@ -218,7 +238,7 @@ export class BrowserSessions {
       )
       .toArray()[0];
     if (row === undefined) return undefined;
-    const closedAt = Math.max(now, row.started_at);
+    const closedAt = Math.max(row.started_at, Math.min(now, endOf(sessionOf(row))));
     const changed = this.#sql.exec(
       `UPDATE ${BROWSER_SESSIONS_TABLE} SET closed_at = ? WHERE session_id = ? AND closed_at IS NULL`,
       closedAt,
@@ -243,7 +263,7 @@ export class BrowserSessions {
     const closed: string[] = [];
     for (const session of this.open()) {
       if (now < endOf(session) && stillParked(session.taskId)) continue;
-      if (this.close(session.sessionId, Math.min(now, endOf(session))) !== undefined) {
+      if (this.close(session.sessionId, now) !== undefined) {
         closed.push(session.sessionId);
       }
     }
@@ -258,6 +278,7 @@ export class BrowserSessions {
 
   /** Forgets closed sessions older than `before`: the meter keeps what they cost. */
   pruneClosed(before: number): number {
+    if (!this.#tableExists(BROWSER_SESSIONS_TABLE)) return 0;
     return this.#sql.exec(
       `DELETE FROM ${BROWSER_SESSIONS_TABLE} WHERE closed_at IS NOT NULL AND closed_at < ?`,
       before,

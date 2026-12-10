@@ -62,7 +62,7 @@ async function opened(sql: SqlStorage, fetch: (request: Request) => Promise<Resp
 }
 
 /** A site whose login page is `page` (status `status`); counts every request by method and path. */
-function site(page: string, status = 200) {
+function site(page: string, init: ResponseInit = {}, read = () => new Response("hello")) {
   const seen: string[] = [];
   return {
     seen,
@@ -70,7 +70,7 @@ function site(page: string, status = 200) {
       const url = new URL(request.url);
       seen.push(`${request.method} ${url.pathname}`);
       if (url.pathname === "/login" && request.method === "GET") {
-        return new Response(page, { status, headers: { "Content-Type": "text/html" } });
+        return new Response(page, init);
       }
       if (url.pathname === "/login" && request.method === "POST") {
         return new Response(null, {
@@ -78,7 +78,7 @@ function site(page: string, status = 200) {
           headers: { Location: "/", "Set-Cookie": "sid=session-value-123456; Path=/" },
         });
       }
-      return new Response("hello", { status: 200 });
+      return read();
     },
   };
 }
@@ -147,6 +147,14 @@ describe("a browser-only login in the vault", () => {
       expect(
         await vault.saveBotSecret({ ...base, policy: BROWSER_POLICY, value: "a-password" }),
       ).toMatchObject({ ok: false, reason: expect.stringMatching(/has no password/) });
+      expect(
+        await vault.saveBotSecret({
+          ...base,
+          policy: BROWSER_POLICY,
+          provider: "bitwarden",
+          value: "",
+        }),
+      ).toMatchObject({ ok: false, reason: expect.stringMatching(/has no provider item/) });
       const unlabelled = await vault.saveBotSecret({
         ...base,
         policy: { ...BROWSER_POLICY, login: { mode: "browser" } },
@@ -175,8 +183,28 @@ describe("a browser-only login in the vault", () => {
       );
       // "approve" would ask for every use: the refusal comes first, so the owner never approves what can't happen.
       expect(result).toEqual({ kind: "refused", reason: `App: ${BROWSER_ROUTE}` });
+      for (const [override, reason] of [
+        [{ method: "DELETE" }, /method|DELETE/i],
+        [{ url: "https://elsewhere.example.com/" }, /not a host/],
+        [{ headers: { Cookie: "other=value" } }, /cookie/i],
+      ] as const) {
+        expect(
+          await vault.fetchWithSecret(
+            {
+              secretId: saved.id,
+              intent: "read",
+              method: "GET",
+              url: `https://${HOST}/me`,
+              ...override,
+            },
+            caller,
+          ),
+        ).toMatchObject({ kind: "refused", reason: expect.stringMatching(reason) });
+      }
       expect(target.seen).toEqual([]);
-      expect(vault.readAudit().at(-1)).toMatchObject({
+      expect(
+        vault.readAudit().find(({ reason }) => reason === `App: ${BROWSER_ROUTE}`),
+      ).toMatchObject({
         secretId: saved.id,
         decision: "refused",
         reason: `App: ${BROWSER_ROUTE}`,
@@ -230,11 +258,20 @@ describe("the GET form probe", () => {
     );
     expect(hasPasswordForm('<input type="password">', "pass")).toBe(false);
     expect(hasPasswordForm('<form><input data-type="password"></form>', "pass")).toBe(false);
+    expect(hasPasswordForm('<form><input name="user"></form><input type="password">', "pass")).toBe(
+      false,
+    );
+    expect(hasPasswordForm('<!-- <form><input type="password"></form> -->', "pass")).toBe(false);
+    expect(
+      hasPasswordForm(
+        "<form><script>const html = '<input type=\"password\">';</script></form>",
+        "pass",
+      ),
+    ).toBe(false);
   });
 
-  const signInWith = (owner: string, page: string, status = 200) =>
+  const signInWith = (owner: string, target: ReturnType<typeof site>) =>
     withSql(owner, async (sql) => {
-      const target = site(page, status);
       const vault = await opened(sql, target.fetch);
       const saved = await vault.saveBotSecret({
         category: "site-login",
@@ -253,40 +290,115 @@ describe("the GET form probe", () => {
   it("refuses a page with no form to fill, with the browser route, and never POSTs", async () => {
     const { result, seen, memory } = await signInWith(
       "probe-js-shell",
-      '<div id="root"></div><script src="/app.js"></script>',
+      site('<div id="root"></div><script src="/app.js"></script>'),
     );
     expect(result).toMatchObject({ kind: "refused" });
     expect(result.kind === "refused" && result.reason).toContain("no sign-in form");
     expect(result.kind === "refused" && result.reason).toContain(BROWSER_ROUTE);
     expect(seen).toEqual(["GET /login"]);
-    expect(memory).toMatchObject({ host: HOST, method: "browser", providerHosts: [] });
+    expect(memory).toBeUndefined();
   });
 
   it("refuses a login page that isn't there, and never POSTs", async () => {
-    const { result, seen, memory } = await signInWith("probe-404", "Not found", 404);
+    const { result, seen, memory } = await signInWith(
+      "probe-404",
+      site("Not found", { status: 404 }),
+    );
     expect(result.kind === "refused" && result.reason).toMatch(/answered 404.*somewhere else/);
     expect(seen).toEqual(["GET /login"]);
-    expect(memory?.method).toBe("browser");
+    expect(memory).toBeUndefined();
   });
 
   it("signs in through a real form, and remembers the form and its page for the site", async () => {
     const { result, seen, memory } = await signInWith(
       "probe-form",
-      '<form method="post"><input name="user"><input type="password" name="pass"></form>',
+      site('<form method="post"><input name="user"><input type="password" name="pass"></form>'),
     );
     expect(result).toMatchObject({ kind: "response", status: 200 });
     expect(seen).toEqual(["GET /login", "POST /login", "GET /me"]);
     expect(memory).toMatchObject({ method: "form", loginPage: `https://${HOST}/login` });
   });
 
-  it("doesn't remember a wrong password as needing a browser", () =>
+  it("routes a cross-host GET redirect without following it or recording a browser method", async () => {
+    const { result, seen, memory } = await signInWith(
+      "probe-cross-host",
+      site("", { status: 302, headers: { Location: "https://sso.example.net/" } }),
+    );
+    expect(result).toMatchObject({
+      kind: "refused",
+      reason: expect.stringContaining(BROWSER_ROUTE),
+    });
+    expect(seen).toEqual(["GET /login"]);
+    expect(memory).toBeUndefined();
+  });
+
+  it.each([302, 401, 403])(
+    "doesn't record form sign-in when the first read returns %s",
+    async (status) => {
+      const { result, seen, memory } = await signInWith(
+        `probe-unconfirmed-${status}`,
+        site(
+          '<form><input type="password"></form>',
+          {},
+          () =>
+            new Response(null, {
+              status,
+              ...(status === 302 ? { headers: { Location: "/login" } } : {}),
+            }),
+        ),
+      );
+      if (status === 302)
+        expect(result).toMatchObject({
+          kind: "failed",
+          reason: expect.stringContaining("signed MiPi out"),
+        });
+      else expect(result).toMatchObject({ kind: "response", status });
+      expect(seen).toEqual(["GET /login", "POST /login", "GET /me"]);
+      expect(memory).toBeUndefined();
+    },
+  );
+
+  it("records a form session from a write only once a later read confirms it", () =>
+    withSql("probe-write-then-read", async (sql) => {
+      const target = site('<form><input type="password"></form>');
+      const vault = await opened(sql, target.fetch);
+      const saved = await vault.saveBotSecret({
+        category: "site-login",
+        name: "App",
+        policy: {
+          ...BROWSER_POLICY,
+          botAccess: "auto",
+          methods: ["GET", "POST"],
+          login: FORM_LOGIN,
+        },
+        value: "a-password",
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      const request = { secretId: saved.id, url: `https://${HOST}/me` };
+      const change = await vault.fetchWithSecret(
+        { ...request, intent: "change", method: "POST" },
+        { ...caller, tool: "secret_request" },
+        { approved: true },
+      );
+      expect(change).toMatchObject({ kind: "response", status: 200 });
+      expect(vault.siteSignIns.get(HOST)).toBeUndefined();
+      const read = await vault.fetchWithSecret(
+        { ...request, intent: "read", method: "GET" },
+        caller,
+      );
+      expect(read).toMatchObject({ kind: "response", status: 200 });
+      expect(vault.siteSignIns.get(HOST)?.method).toBe("form");
+      expect(target.seen).toEqual(["GET /login", "POST /login", "POST /me", "GET /me"]);
+    }));
+
+  it("doesn't treat generic 2FA help on a wrong-password response as a challenge", () =>
     withSql("probe-wrong-password", async (sql) => {
       const vault = await opened(sql, async (request) => {
         const url = new URL(request.url);
         if (request.method === "GET" && url.pathname === "/login") {
           return new Response('<form><input type="password" name="pass"></form>');
         }
-        return new Response("Wrong username or password", { status: 401 });
+        return new Response("Wrong username or password. See our 2FA help page.", { status: 401 });
       });
       const saved = await vault.saveBotSecret({
         category: "site-login",
@@ -299,7 +411,11 @@ describe("the GET form probe", () => {
         { secretId: saved.id, intent: "read", method: "GET", url: `https://${HOST}/me` },
         caller,
       );
-      expect(result.kind).toBe("refused");
+      expect(result).toMatchObject({
+        kind: "refused",
+        reason: expect.stringContaining("status 401"),
+      });
+      expect(result.kind === "refused" && result.reason).not.toContain(BROWSER_ROUTE);
       expect(vault.siteSignIns.get(HOST)).toBeUndefined();
     }));
 });
@@ -345,13 +461,33 @@ describe("site sign-in memory", () => {
       const memory = new SiteSignIns(sql);
       memory.ensureTable();
       expect(memory.record(HOST, { loginPage: "https://evil.example.net/login" })).toMatch(
-        /https address on app.example.com/,
+        /safe https address on app.example.com/,
       );
       expect(memory.record(HOST, { loginPage: `http://${HOST}/login` })).toBeDefined();
-      expect(memory.record(HOST, { providerHosts: ["*google.com"] })).toMatch(/isn't a host/);
+      expect(memory.record(HOST, { providerHosts: ["*google.com"] })).toMatch(/host name/);
       expect(memory.get(HOST)).toBeUndefined();
       expect(providerHostOf("*.Example.COM.")).toBe("*.example.com");
       expect(providerHostOf("evil*.example.com")).toBeUndefined();
+      for (const host of [
+        "127.0.0.1",
+        "169.254.169.254",
+        "printer.local",
+        "metadata.google.internal",
+      ]) {
+        expect(memory.record(host, { method: "form" })).toBeDefined();
+        expect(memory.record(HOST, { providerHosts: [host] })).toBeDefined();
+        expect(providerHostOf(`*.${host}`)).toBeUndefined();
+      }
+      expect(memory.record(HOST, { loginPage: `https://name@${HOST}/login` })).toBeDefined();
+      expect(memory.record(HOST, { loginPage: `https://${HOST}/a/../login` })).toBeDefined();
+      expect(memory.list()).toEqual([]);
+      expect(memory.record(HOST, { method: "form" })).toBeUndefined();
+      const old = memory.get(HOST);
+      const hosts = Array.from({ length: 17 }, (_, i) => `sso-${i}.example.net`);
+      expect(memory.record(HOST, { method: "browser", providerHosts: hosts })).toMatch(
+        /at most 16/,
+      );
+      expect(memory.get(HOST)).toEqual(old);
     }));
 
   it("reads a broken row back as data: unknown values are dropped", () =>
@@ -359,9 +495,14 @@ describe("site sign-in memory", () => {
       const memory = new SiteSignIns(sql);
       memory.ensureTable();
       sql.exec(
-        `INSERT INTO ${SITE_SIGNIN_TABLE} VALUES (?, 'teleport', 'https://evil.example.net/', '["ok.example.com", 3, "*bad"]', 'psychic', 5)`,
+        `INSERT INTO ${SITE_SIGNIN_TABLE} VALUES (?, 'teleport', 'https://app.example.com/%2e%2e/login', '["ok.example.com", 3, "*bad", "metadata.google.internal", "*.127.0.0.1"]', 'psychic', 5)`,
         HOST,
       );
+      sql.exec(
+        `INSERT INTO ${SITE_SIGNIN_TABLE} VALUES ('127.0.0.1', 'form', NULL, NULL, NULL, 5)`,
+      );
+      expect(memory.get("127.0.0.1")).toBeUndefined();
+      expect(memory.list()).toHaveLength(1);
       expect(memory.get(HOST)).toEqual({
         host: HOST,
         providerHosts: ["ok.example.com"],
@@ -416,28 +557,75 @@ describe("browser sessions and the monthly meter", () => {
       expect(kept.usedSeconds(Date.UTC(2026, 11, 1, 0, 1))).toBe(0);
     }));
 
-  it("holds a new browser past the month's hours or the browsers at once", () =>
-    withSql("browser-admit", async (sql) => {
+  it("meters an expired browser to its deadline even before reconciliation", () =>
+    withSql("browser-overdue", async (sql) => {
       const kept = sessions(sql);
-      const limits = { hoursPerMonth: 1, atOnce: 1 };
-      expect(kept.admit(DEC, limits)).toEqual({ ok: true });
+      kept.start({ ...open("a", DEC), linkExpiresAt: DEC + MINUTE });
+      expect(kept.admit(DEC + 5 * MINUTE)).toMatchObject({ hold: "browsers-at-once" });
+      const later = DEC + 2 * 24 * 60 * MINUTE;
+      expect(kept.usedSeconds(later)).toBe(600);
+      expect(kept.admit(later, { hoursPerMonth: 1, atOnce: 1 })).toEqual({ ok: true });
+      expect(kept.close("a", later)).toBe(600);
+      expect(kept.close("a", later)).toBeUndefined();
+      expect(kept.usedSeconds(later)).toBe(600);
+    }));
+
+  it("holds a new browser at the monthly hours cap, counting live and billed time", () =>
+    withSql("browser-admit-hours", async (sql) => {
+      const kept = sessions(sql);
+      for (let i = 0; i < 5; i++) {
+        const at = DEC + i * 10 * MINUTE;
+        const id = String(i);
+        kept.start(open(id, at));
+        kept.close(id, at + 10 * MINUTE);
+      }
+      const at = DEC + 50 * MINUTE;
+      kept.start({ ...open("live", at), waitUntil: at + 15 * MINUTE });
+      const limits = { hoursPerMonth: 1, atOnce: 2 };
+      expect(kept.admit(at + 9 * MINUTE, limits)).toEqual({ ok: true });
+      expect(kept.admit(at + 10 * MINUTE, limits)).toMatchObject({ hold: "browser-hours" });
+      kept.close("live", at + 10 * MINUTE);
+      expect(kept.admit(at + 11 * MINUTE, limits)).toMatchObject({ hold: "browser-hours" });
+    }));
+
+  it("limits concurrency to at most three live sessions", () =>
+    withSql("browser-admit-concurrency", async (sql) => {
+      const kept = sessions(sql);
       kept.start(open("a", DEC));
-      expect(kept.admit(DEC + MINUTE, limits)).toMatchObject({
-        ok: false,
-        hold: "browsers-at-once",
-      });
-      expect(kept.admit(DEC + MINUTE, { ...limits, atOnce: 2 })).toEqual({ ok: true });
-      // An open browser's time counts before it closes.
-      expect(kept.admit(DEC + 61 * MINUTE, { ...limits, atOnce: 2 })).toMatchObject({
-        ok: false,
-        hold: "browser-hours",
-      });
-      kept.close("a", DEC + 61 * MINUTE);
-      expect(kept.admit(DEC + 62 * MINUTE, { ...limits, atOnce: 2 })).toMatchObject({
-        hold: "browser-hours",
-      });
-      // At most three at once, whatever is asked.
-      expect(kept.admit(DEC, { hoursPerMonth: 100, atOnce: 9 })).toEqual({ ok: true });
+      expect(kept.admit(DEC)).toMatchObject({ hold: "browsers-at-once" });
+      kept.start(open("b", DEC));
+      const limits = { hoursPerMonth: 100, atOnce: 9 };
+      expect(kept.admit(DEC, limits)).toEqual({ ok: true });
+      kept.start(open("c", DEC));
+      expect(kept.admit(DEC, limits)).toMatchObject({ hold: "browsers-at-once" });
+    }));
+
+  it("treats absent tables as empty during startup or maintenance", () =>
+    withSql("browser-before-open", async (sql) => {
+      const kept = new BrowserSessions(sql);
+      expect(kept.open()).toEqual([]);
+      expect(kept.usedSeconds(DEC)).toBe(0);
+      expect(kept.admit(DEC)).toEqual({ ok: true });
+      expect(kept.touch("a", { waitUntil: DEC + MINUTE })).toBe(false);
+      expect(kept.close("a", DEC)).toBeUndefined();
+      expect(kept.reconcile(DEC, () => true)).toEqual([]);
+      expect(kept.nextDeadline()).toBeUndefined();
+      expect(kept.pruneClosed(DEC)).toBe(0);
+    }));
+
+  it("prunes old closed sessions and preserves live sessions and billed usage", () =>
+    withSql("browser-prune", async (sql) => {
+      const kept = sessions(sql);
+      kept.start(open("old", DEC));
+      kept.start(open("recent", DEC + MINUTE));
+      kept.start(open("live", DEC));
+      kept.close("old", DEC + MINUTE);
+      kept.close("recent", DEC + 2 * MINUTE);
+      const cutoff = DEC + 2 * MINUTE;
+      expect(kept.pruneClosed(cutoff)).toBe(1);
+      expect(kept.pruneClosed(cutoff)).toBe(0);
+      expect(kept.open().map(({ sessionId }) => sessionId)).toEqual(["live"]);
+      expect(kept.usedSeconds(cutoff)).toBe(240);
     }));
 
   it("keeps a takeover the object woke in the middle of, and closes expired or orphaned ones", () =>
