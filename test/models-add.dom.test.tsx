@@ -248,6 +248,65 @@ describe("Add model (MIPI-137)", () => {
     );
   });
 
+  it("takes a typed ID's facts from the provider's live list first, so its thinking levels are the real ones (MIPI-150)", async () => {
+    const lookup = keys({
+      discover: vi.fn(async () => ({
+        status: "ok" as const,
+        checkedAt: 0,
+        models: [
+          {
+            id: "muse-ember-1.1-free",
+            name: "Muse Ember 1.1 Free",
+            contextWindow: 1_048_576,
+            maxTokens: 270_000,
+            reasoning: true,
+            supportedThinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max"] as const,
+            input: ["text", "image"] as const,
+            inCatalog: false,
+          },
+        ],
+      })),
+    });
+    const save = actions();
+    provider("gateway", { actions: save, keys: lookup });
+    click(button("Add model"));
+    type(field("Model id"), "muse-ember-1.1-free");
+    click(button("Add"));
+    await settle();
+    expect(lookup.discover).toHaveBeenCalled();
+    // The live list answered: the shipped catalogs aren't asked.
+    expect(lookup.lookupModel).not.toHaveBeenCalled();
+    click(button("Save"));
+    await settle();
+    expect(save.saveModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "muse-ember-1.1-free",
+        contextWindow: 1_048_576,
+        maxTokens: 270_000,
+        reasoning: true,
+        supportedThinkingLevels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+      }),
+    );
+  });
+
+  it("falls back to the shipped catalogs when the live list can't be read (MIPI-150)", async () => {
+    const lookup = keys({
+      discover: vi.fn(async () => {
+        throw new Error("Could not reach the provider");
+      }),
+    });
+    provider("gateway", { actions: actions(), keys: lookup });
+    click(button("Add model"));
+    type(field("Model id"), "brand-new");
+    click(button("Add"));
+    await settle();
+    expect(lookup.lookupModel).toHaveBeenCalledWith(
+      { provider: "gateway", modelId: "brand-new" },
+      expect.any(AbortSignal),
+    );
+    expect(listed()).toContain("gateway/brand-new");
+  });
+
   it("shows another catalog's facts in Fine-tune, with this provider's API and blank pricing", async () => {
     const lookup = keys({
       lookupModel: vi.fn(async ({ modelId }) => ({
