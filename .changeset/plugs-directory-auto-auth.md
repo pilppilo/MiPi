@@ -25,9 +25,9 @@ MIPI-144: Plugs directory, sign-in auto-detection, and fixing plugs from chat. "
 
 - `plug_add` with OAuth (asked for, or found by `auto`) no longer saves a broken plug when the service won't register MiPi: registration runs before the plug is kept, and a sign-in that still can't start takes the plug back.
 - `plug_connect` after such a refusal tells the bot not to retry, and to switch the plug to a Vault token with `plug_update`.
-- A registration that fails on the way (no answer, a redirect, a 5xx) is reported as "failed for now, try again later", never as "no one-click sign-in": only a service that answers no, or with nothing usable, gets the switch-to-a-token advice.
+- A registration that fails on the way (no answer, a redirect, a 5xx, a 429 rate limit or a 408 timeout) is reported as "failed for now, try again later", never as "no one-click sign-in": only a service that answers no, or with nothing usable, gets the switch-to-a-token advice.
 - When MiPi adds a plug for other bots, the Vault secrets it names are only those MiPi itself can pass back to `plug_add` (granted to MiPi and to every bot the plug is for).
-- Settings → Plugs refuses a header line with no value (a quick-add header left unfilled) instead of saving it empty.
+- Settings → Plugs refuses a header line with no value (a quick-add header left unfilled) instead of saving it empty, but only while a Vault secret is chosen: switching to OAuth or Nothing no longer blocks Save over the hidden headers.
 
 **Pi Durable**
 

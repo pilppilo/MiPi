@@ -333,8 +333,8 @@ export function registrationAuth(methods: readonly string[] | undefined): OAuthT
 }
 
 /**
- * A registration that didn't happen. `temporary` when the service couldn't be reached or failed on its side (no answer,
- * a 5xx): trying again later may work. Without it, the service refused MiPi, or answered with nothing MiPi can use.
+ * A registration that didn't happen. `temporary` when the service couldn't be reached or failed for now (no answer,
+ * a 5xx, a 429 or a 408): trying again later may work. Without it, the service refused MiPi, or answered with nothing MiPi can use.
  */
 export type RegisterRefused = Refused & { readonly temporary?: true };
 
@@ -359,9 +359,10 @@ export async function register(
   });
   // Unreachable, timed out or redirected: a passing failure, never the service's answer.
   if (answer.kind === "refused") return { ...answer, temporary: true };
-  if (answer.status >= 500) {
+  // Server trouble, rate limiting or a request timeout: a passing failure, not "no one-click sign-in".
+  if (answer.status >= 500 || answer.status === 429 || answer.status === 408) {
     return {
-      ...refused(`the service's registration failed on its side (${answer.status})`),
+      ...refused(`the service's registration failed for now (${answer.status})`),
       temporary: true,
     };
   }

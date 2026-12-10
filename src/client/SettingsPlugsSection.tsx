@@ -551,14 +551,17 @@ function PlugForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(undefined);
-    const parsed = parseHeaders(headers);
-    if (!parsed.ok) {
-      setError(
-        parsed.problem === "empty"
-          ? `Fill in a value for "${parsed.line.replace(/:$/, "")}", or remove that line`
-          : `"${parsed.line}" isn't a header: write Name: value`,
-      );
-      return;
+    // Other headers only show (and are only sent) for a Vault secret: never refuse a hidden field.
+    if (auth === "secret") {
+      const parsed = parseHeaders(headers);
+      if (!parsed.ok) {
+        setError(
+          parsed.problem === "empty"
+            ? `Fill in a value for "${parsed.line.replace(/:$/, "")}", or remove that line`
+            : `"${parsed.line}" isn't a header: write Name: value`,
+        );
+        return;
+      }
     }
     if (auth === "secret" && secretId === "") {
       setError("Choose the Vault secret MiPi signs in with");

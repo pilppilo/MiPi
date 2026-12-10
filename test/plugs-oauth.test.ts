@@ -739,6 +739,19 @@ describe("finding a service's sign-in", () => {
     });
   });
 
+  it("treats a rate-limited or timed-out registration as passing, and a 4xx as a refusal", async () => {
+    const answer = (status: number) =>
+      register(`${AS}/register`, "https://mipi.example/api/plugs/oauth/callback", [], async () =>
+        Response.json({ error: "nope" }, { status }),
+      );
+    for (const status of [429, 408, 503]) {
+      expect(await answer(status)).toMatchObject({ kind: "refused", temporary: true });
+    }
+    const forbidden = await answer(403);
+    expect(forbidden).toMatchObject({ kind: "refused" });
+    expect(forbidden).not.toHaveProperty("temporary");
+  });
+
   it("falls back to OpenID metadata", async () => {
     const server = service();
     const found = await discover(

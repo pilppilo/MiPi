@@ -135,6 +135,34 @@ describe("Settings → Plugs quick add", () => {
     expect(choicesOf(choiceTrigger("With"))).toContain("✓ Nothing · A public service");
   });
 
+  it("doesn't refuse Save over headers hidden by switching away from a Vault secret", async () => {
+    for (const sign of ["Nothing", "OAuth 2.1"]) {
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+        if (init?.method === "POST" || init?.method === "PUT") {
+          sent.push(String(init.body));
+          return Response.json({ ok: true });
+        }
+        return Response.json({ plugs: [], secrets: [], directory: DIRECTORY });
+      });
+      await openAdd();
+      pickChoice(choiceTrigger("Service"), "Plane");
+      await settle();
+      expect(document.querySelector("textarea")?.value).toBe("X-Workspace-slug: ");
+      pickChoice(choiceTrigger("With"), sign);
+      await settle();
+      expect(document.querySelector("textarea")).toBeNull();
+      click(
+        [...document.querySelectorAll("button")].find((one) => one.textContent?.trim() === "Save")!,
+      );
+      await settle();
+      expect(document.body.textContent).not.toContain("Fill in a value for");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).not.toContain("X-Workspace-slug");
+      cleanup();
+    }
+  });
+
   it("has no quick add without a directory", async () => {
     api({ plugs: [], secrets: [], directory: [] });
     await openAdd();
