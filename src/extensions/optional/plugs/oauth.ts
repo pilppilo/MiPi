@@ -243,6 +243,8 @@ export async function discover(
     }
   }
   if (server === undefined) return refused("the authorization server publishes no metadata");
+  // RFC 8414 §3.3 requires `issuer`, but some servers omit it: a missing one is allowed (the endpoints below are
+  // still checked), and only one that names another issuer is refused.
   const said = server["issuer"];
   if (typeof said === "string" && trimmed(said) !== trimmed(issuer)) {
     return refused("the authorization server's metadata names another issuer");

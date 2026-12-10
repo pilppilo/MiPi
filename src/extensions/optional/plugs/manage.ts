@@ -497,7 +497,8 @@ export const plugAddTool: ToolRegistration = {
     if (api.wake === undefined) {
       const problem = cardProblem(manager, plugHost(plan), rawArgs as CallArguments);
       if (problem !== undefined) return toolText(`Adding the plug refused: ${problem}.`, true);
-      return (await approval(api, context))!;
+      const parked = await approval(api, context);
+      if (parked !== undefined) return parked;
     }
 
     const destination = plan.connect ? await replyDestination(api, context) : undefined;
@@ -632,7 +633,8 @@ export const plugConnectTool: ToolRegistration = {
     if (api.wake === undefined) {
       const refused = cardProblem(manager, plugHost(plug), rawArgs as CallArguments);
       if (refused !== undefined) return toolText(`Signing in refused: ${refused}.`, true);
-      return (await approval(api, context))!;
+      const parked = await approval(api, context);
+      if (parked !== undefined) return parked;
     }
 
     const again = plug.auth.secretId !== undefined;
