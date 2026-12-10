@@ -15,6 +15,9 @@ const VAULT = [
   "vault_request_login",
 ] as const;
 
+/** Plugs (MIPI-139): a bot's remote services, bot-scoped like the vault, since a plug may sign in with a secret. */
+const PLUG_TOOLS = ["plug_list", "plug_schema", "plug_call"] as const;
+
 export const PROFILE_TABLE: ProfileTable = {
   default: {
     label: "Everyday",
@@ -23,7 +26,7 @@ export const PROFILE_TABLE: ProfileTable = {
     tools: EVERYDAY,
     // Only a conversation that acts for a bot (MiPi, a purpose bot, a cobot) uses a bot's vault grants (MIPI-136): a
     // side chat is never offered these.
-    botScopedTools: VAULT,
+    botScopedTools: [...VAULT, ...PLUG_TOOLS],
     // A purpose bot on default makes and manages its own cobots (COD-233, MIPI-136); its cobots and side chats don't.
     botTools: ["create_cobot", "message_cobot", "list_cobots", "archive_cobot"],
   },
@@ -44,6 +47,7 @@ export const PROFILE_TABLE: ProfileTable = {
     tools: [
       ...EVERYDAY,
       ...VAULT,
+      ...PLUG_TOOLS,
       "create_bot",
       "bind_door",
       "message_bot",

@@ -59,6 +59,9 @@ import {
 } from "./pi/durable.ts";
 import {
   type AgentVault,
+  type HeaderSecretSummary,
+  type OwnerFetchResult,
+  type OwnerSecretCall,
   boundVault,
   MIPI_PROVIDER,
   type ProviderLogin,
@@ -266,6 +269,19 @@ export interface SecretCall {
   readonly url: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
+  /**
+   * The owner allowed this change (a `POST`) outright in the calling extension's settings, as a tool set to Allow, so
+   * it goes without a card. Only for a change: a read follows the secret's access as always. The vault still checks
+   * everything else, asks when it would carry private data to another host (MIPI-119) or under "Always ask"
+   * (`approve`), and audits it under the caller's tool name.
+   *
+   * The contract a caller takes on by setting this: the owner's own setting in that extension already pinned both the
+   * destination (an address the owner typed, such as a plug's URL) and the action (one named tool). So it stands in
+   * for "first-use" host approval, which a change can never earn (only a clean read remembers a site): a secret with
+   * no fixed hosts under "first-use" goes unasked to that destination. Set it only from a setting the owner made for
+   * this exact destination and action, never from anything the model or a server chose.
+   */
+  readonly allowlisted?: boolean;
 }
 
 /** Who is calling, and what the turn is: the policy and the ask read these. */
@@ -1601,17 +1617,71 @@ export class Vault implements AgentVault, EphemeralRows {
    * hand, each hop checked again; a hop to another host refuses and the secret goes nowhere else. The response, its
    * headers and any error are scrubbed. Every outcome but `ask` writes an audit row.
    */
-  async fetchWithSecret(
+  fetchWithSecret(
     call: SecretCall,
     caller: SecretCaller,
     options: { readonly approved?: boolean } = {},
   ): Promise<SecretFetchResult> {
+    return this.#fetchWithSecret(call, { kind: "bot", ...caller }, options);
+  }
+
+  /**
+   * The owner's own use of a header secret, from Settings (an extension's route: listing a service's tools with it).
+   * No bot and no turn, so nothing asks: the owner is the one acting. Every other check runs as for a bot: the lock,
+   * the row, the expiry, the provider, the method, the URL against the secret's hosts and paths and MiPi's own hosts,
+   * the headers. The response and errors are scrubbed, and one audit row is written with no conversation and the
+   * tool `settings:<action>`. A site login or a temporary login is refused: those are for a bot's task.
+   */
+  async fetchAsOwner(
+    call: OwnerSecretCall,
+    owner: { readonly action: string; readonly ownHosts: readonly string[] },
+  ): Promise<OwnerFetchResult> {
+    const method = call.method.toUpperCase();
+    const result = await this.#fetchWithSecret(
+      { ...call, intent: READ_METHODS.includes(method as HttpMethod) ? "read" : "change" },
+      { kind: "owner", tool: `settings:${owner.action}`, ownHosts: owner.ownHosts },
+      {},
+    );
+    // The owner's own call never asks (`#fetchWithSecret` decides "allow" for it); fail closed should that change.
+    return result.kind === "ask"
+      ? { kind: "refused", reason: "the owner's own call can't ask" }
+      : result;
+  }
+
+  headerSecrets(): readonly HeaderSecretSummary[] {
+    return this.listBotSecrets().flatMap(({ id, name, policy }) =>
+      policy.login === undefined
+        ? [
+            {
+              id,
+              name,
+              header: policy.inject.header,
+              hosts: [...policy.hosts],
+              bots: [...policy.bots],
+            },
+          ]
+        : [],
+    );
+  }
+
+  async #fetchWithSecret(
+    call: SecretCall,
+    caller:
+      | ({ readonly kind: "bot" } & SecretCaller)
+      | {
+          readonly kind: "owner";
+          readonly tool: string;
+          readonly ownHosts: readonly string[];
+        },
+    options: { readonly approved?: boolean },
+  ): Promise<SecretFetchResult> {
     const method = call.method.toUpperCase();
     const { host, path } = where(call.url);
+    const bot = caller.kind === "bot" ? caller : undefined;
     const audit = (decision: AuditDecision, status: number | null, reason: string | null) =>
       this.#appendAudit({
         secretId: clipText(call.secretId, 64),
-        conversationId: caller.conversationId,
+        conversationId: bot === undefined ? null : bot.conversationId,
         tool: clipText(caller.tool, 64),
         method: clipText(method, 16),
         host: clipText(host, 253),
@@ -1633,9 +1703,14 @@ export class Vault implements AgentVault, EphemeralRows {
     const row = this.#row(call.secretId);
     const temporary = row === undefined ? this.#temporary(call.secretId) : undefined;
     // A login card on this secret, for this conversation: on only for the run that asked (MIPI-117).
-    const grant = this.cardGrant(call.secretId, caller.conversationId);
-    if (grant !== undefined && caller.card?.sameRun !== true && !grant.temporary) {
-      this.removeEphemeral(call.secretId, caller.conversationId);
+    const grant = bot === undefined ? undefined : this.cardGrant(call.secretId, bot.conversationId);
+    if (
+      bot !== undefined &&
+      grant !== undefined &&
+      bot.card?.sameRun !== true &&
+      !grant.temporary
+    ) {
+      this.removeEphemeral(call.secretId, bot.conversationId);
     }
     let info: BotSecretInfo;
     if (row !== undefined) {
@@ -1646,10 +1721,10 @@ export class Vault implements AgentVault, EphemeralRows {
       info = read.info;
     } else if (temporary !== undefined) {
       // A temporary login is for the chat and the run it was entered in, and nothing else (MIPI-117).
-      if (temporary.conversation_id !== caller.conversationId) {
+      if (bot === undefined || temporary.conversation_id !== bot.conversationId) {
         return refuse("that temporary login was entered for another chat");
       }
-      if (caller.card?.sameRun !== true) {
+      if (bot.card?.sameRun !== true) {
         this.removeEphemeral(call.secretId);
         return refuse(
           `the temporary login for ${temporary.host} ended with the task it was entered for: ask the owner again with vault_request_login`,
@@ -1662,9 +1737,14 @@ export class Vault implements AgentVault, EphemeralRows {
       return refuse("no such secret");
     }
     const { policy } = info;
-    if (policy.botAccess === "none") return refuse(`${info.name} is not usable by the assistant`);
-    if (caller.botId === undefined || !policy.bots.includes(caller.botId)) {
-      return refuse(`this bot may not use ${info.name}`);
+    if (bot !== undefined) {
+      if (policy.botAccess === "none") return refuse(`${info.name} is not usable by the assistant`);
+      if (bot.botId === undefined || !policy.bots.includes(bot.botId)) {
+        return refuse(`this bot may not use ${info.name}`);
+      }
+    } else if (policy.login !== undefined) {
+      // Signing in is a bot's task, with its own card and session (MIPI-117): Settings sends header secrets only.
+      return refuse(`${info.name} is a site login: Settings can only use a header secret`);
     }
     if (policy.expiresAt !== undefined && this.#now() >= policy.expiresAt) {
       return refuse(`${info.name} has expired`);
@@ -1708,15 +1788,22 @@ export class Vault implements AgentVault, EphemeralRows {
       row !== undefined &&
       policy.login !== undefined &&
       this.#loginNameShared(row.id, info.name, policy.hosts[0] ?? "");
-    const decision = sharedName
-      ? "ask"
-      : askDecision(
-          policy.botAccess,
-          call.intent,
-          caller.facts,
-          policy.approvedHosts?.includes(target) === true,
-          target,
-        );
+    // The owner, from Settings, is the one acting: nothing to ask (`fetchAsOwner`).
+    const decision =
+      bot === undefined
+        ? "allow"
+        : // "none" was refused above; asking is the closed answer should it get here.
+          sharedName || policy.botAccess === "none"
+          ? "ask"
+          : askDecision(
+              policy.botAccess,
+              call.intent,
+              bot.facts,
+              policy.approvedHosts?.includes(target) === true,
+              target,
+              // An owner's Allow covers changes sent as POST only: the one method a caller marks this way.
+              call.allowlisted === true && method === "POST",
+            );
     // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go
     // without a second card, unless something untrusted was read after the owner answered. Changes still ask. A card
     // that warned the owner (the run read outside content, or didn't start with them) approves no read: signing in on
@@ -1725,18 +1812,19 @@ export class Vault implements AgentVault, EphemeralRows {
     // A card with read paths (MIPI-119) covers every read inside them for its run, not just the first, while nothing
     // else untrusted was read since (`cardFacts` leaves those reads out); a read outside them asks.
     const cardCovers =
+      bot !== undefined &&
       !sharedName &&
       grant !== undefined &&
       grant.coversFirstRead &&
       (grant.readPaths === undefined || inReadPaths(checked.url.pathname, grant.readPaths)) &&
-      caller.card?.sameRun === true &&
-      caller.card.cleanSinceCard &&
-      !caller.facts.nonOwnerInput &&
-      !caller.facts.automated &&
+      bot.card?.sameRun === true &&
+      bot.card.cleanSinceCard &&
+      !bot.facts.nonOwnerInput &&
+      !bot.facts.automated &&
       call.intent === "read" &&
       grant.host === target &&
       // Nor does it let a read carry data from another site to this one (MIPI-119).
-      !crossHost(caller.facts, target);
+      !crossHost(bot.facts, target);
     if (decision === "ask" && options.approved !== true && !cardCovers) {
       return {
         kind: "ask",
@@ -1746,7 +1834,7 @@ export class Vault implements AgentVault, EphemeralRows {
         path: checked.url.pathname,
       };
     }
-    const allowed: AuditDecision = decision === "ask" ? "approved" : "allowed";
+    const allowed: AuditDecision = decision === "ask" || bot === undefined ? "approved" : "allowed";
     // A read that goes only because the card's read paths cover it (MIPI-119) stays inside them on every redirect hop.
     const readScope =
       decision === "ask" && options.approved !== true && grant?.readPaths !== undefined
@@ -1864,17 +1952,17 @@ export class Vault implements AgentVault, EphemeralRows {
     // The owner approved a clean owner read under "first-use": once the value resolved, any sign-in worked and the site
     // answered below 400, later clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed
     // or automated turn, or one whose value never resolved, sign-in failed or site refused, is for that one call only.
-    const { facts } = caller;
     // Nor for a login sharing its name: it asks every time until renamed, so remembering its site would promise a
     // later read that never goes unasked (MIPI-116 review).
     const rememberSite =
+      bot !== undefined &&
       allowed === "approved" &&
       !sharedName &&
       call.intent === "read" &&
-      !facts.untrustedRun &&
-      !facts.nonOwnerInput &&
-      !facts.automated &&
-      !crossHost(facts, target);
+      !bot.facts.untrustedRun &&
+      !bot.facts.nonOwnerInput &&
+      !bot.facts.automated &&
+      !crossHost(bot.facts, target);
     // Remembered only once any sign-in and the read worked (MIPI-116, MIPI-117): a site that refuses, or needs a
     // browser, is never remembered. A temporary login is never remembered at all.
     const settle = async (

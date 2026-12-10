@@ -712,7 +712,8 @@ export const crossHost = (facts: Pick<AskFacts, "privateOrigins">, target: strin
   facts.privateOrigins.some((host) => host !== target);
 
 /**
- * Whether a call that passed every check may go now or must ask the owner. A change always asks. A read asks under
+ * Whether a call that passed every check may go now or must ask the owner. A change asks, unless the owner allowed it
+ * outright in the caller's settings, it stays on hosts the chat holds data from, and the secret isn't "Always ask". A read asks under
  * `approve`; under `first-use` on a host the owner hasn't approved yet (MIPI-116); and under `auto` and `first-use`
  * too when the chat can still see untrusted content, holds private data from another host (MIPI-119), answers a
  * non-owner input, or is automated. `none` never gets here: it is
@@ -725,10 +726,22 @@ export function askDecision(
   hostApproved: boolean,
   /** The call's destination host, normalized. */
   target: string,
+  /**
+   * The owner allowed this change outright in the caller's own settings (`SecretCall.allowlisted`): it goes unasked
+   * unless it would carry private data to another host or the secret is "Always ask". Ignored for a read. It does not
+   * wait for `hostApproved`: the caller's setting already pinned the destination, and a change never records a host
+   * approval, so requiring one would make Allow ask every time under "first-use".
+   */
+  allowlisted = false,
 ): "allow" | "ask" {
-  if (intent === "change") return "ask";
   const clean =
     !facts.untrustedRun && !facts.nonOwnerInput && !facts.automated && !crossHost(facts, target);
+  // The owner allowed this kind of call outright (a plug tool set to Allow): it goes whoever started the turn and
+  // whatever the chat read, except to a host other than one it holds private data from (MIPI-119), or under "Always
+  // ask", which is the secret's own setting.
+  if (intent === "change") {
+    return allowlisted && !crossHost(facts, target) && botAccess !== "approve" ? "allow" : "ask";
+  }
   switch (botAccess) {
     case "approve":
       return "ask";

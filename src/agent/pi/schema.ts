@@ -1,2 +1,2 @@
 /** pi-schema builders for tool parameter schemas. See `durable.ts` for why this seam exists. */
-export { arr, int, map, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+export { arr, int, map, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-schema";

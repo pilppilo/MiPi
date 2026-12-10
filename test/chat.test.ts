@@ -2146,6 +2146,9 @@ describe("chat application", () => {
       "secret_request",
       "vault_request_secret",
       "vault_request_login",
+      "plug_list",
+      "plug_schema",
+      "plug_call",
     ]) {
       expect(fork).not.toContain(tool);
     }
@@ -2210,6 +2213,7 @@ describe("chat application", () => {
           "bot.marks",
           "diagnostics",
           "models.configure",
+          "plugs",
           "run.control",
           "usage",
           "vault",
@@ -2243,6 +2247,9 @@ describe("chat application", () => {
               "secret_request",
               "vault_request_secret",
               "vault_request_login",
+              "plug_list",
+              "plug_schema",
+              "plug_call",
               "create_bot",
               "bind_door",
               "message_bot",

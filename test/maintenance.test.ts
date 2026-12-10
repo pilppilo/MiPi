@@ -317,6 +317,7 @@ describe("export and restore", () => {
         "bitwarden",
         "history-search",
         "opencode-go",
+        "plugs",
         "reminders",
         "vault",
         "web-fetch",

@@ -26,16 +26,19 @@ vi.mock("../src/client/SettingsPanel.tsx", () => ({
   SettingsPanel: ({
     diagnostics,
     vault,
+    plugs,
     usage,
   }: {
     readonly diagnostics?: unknown;
     readonly vault?: boolean;
+    readonly plugs?: boolean;
     readonly usage?: unknown;
   }) =>
     createElement("section", {
       id: "settings-panel",
       "data-diagnostics": diagnostics === undefined ? "off" : "on",
       "data-vault": vault === true ? "on" : "off",
+      "data-plugs": plugs === true ? "on" : "off",
       "data-usage": usage === undefined ? "off" : "on",
     }),
 }));
@@ -178,6 +181,11 @@ describe("capability-gated panels (COD-246)", () => {
     const older = render(CORE_CAPABILITIES);
     expect(older).not.toContain('role="tablist"');
     expect(older).toMatch(/class="bot-profile-details" id="bot-profile-details">/);
+  });
+
+  it("gives Settings a Plugs section only when the agent advertises plugs (MIPI-139)", () => {
+    expect(render(CORE_CAPABILITIES)).toContain('data-plugs="off"');
+    expect(render([...CORE_CAPABILITIES, "plugs"])).toContain('data-plugs="on"');
   });
 
   it("ignores a capability it has no panel for", () => {

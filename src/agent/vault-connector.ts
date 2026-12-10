@@ -209,6 +209,48 @@ export interface AgentVault {
   /** Whether a login shares its name with another login for its site, so it always asks (MIPI-116 review). */
   loginNameShared(id: string): boolean;
   providerKey(provider: string): Promise<string | undefined>;
+  /**
+   * The owner's own use of a header secret from Settings (`Vault.fetchAsOwner`): an extension's route reaches a
+   * service with it, every check but the ask applied, audited with no conversation.
+   */
+  fetchAsOwner(
+    call: OwnerSecretCall,
+    owner: { readonly action: string; readonly ownHosts: readonly string[] },
+  ): Promise<OwnerFetchResult>;
+  /** The header secrets, for a Settings picker: names, headers, hosts and bots, never a value. */
+  headerSecrets(): readonly HeaderSecretSummary[];
+}
+
+/** A call `fetchAsOwner` sends (`vault.ts`). */
+export interface OwnerSecretCall {
+  readonly secretId: string;
+  readonly method: string;
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: string;
+}
+
+/** What came of an owner's call: no ask, since the owner is the one acting. Nothing in it holds the value. */
+export type OwnerFetchResult =
+  | { readonly kind: "refused"; readonly reason: string }
+  | {
+      readonly kind: "response";
+      readonly url: string;
+      readonly status: number;
+      readonly statusText: string;
+      readonly headers: readonly (readonly [string, string])[];
+      readonly body: string;
+      readonly cut: boolean;
+    }
+  | { readonly kind: "failed"; readonly reason: string };
+
+/** A header secret as a Settings picker shows it. */
+export interface HeaderSecretSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly header: string;
+  readonly hosts: readonly string[];
+  readonly bots: readonly number[];
 }
 
 const bound = new WeakMap<Extension, AgentVault>();
