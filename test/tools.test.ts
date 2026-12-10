@@ -88,6 +88,19 @@ describe("custom tools", () => {
         { owner: undefined, background: true },
         { owner: undefined, background: true },
       ]);
+      // MIPI-32: the result still stops follow-up work, framed as a note the model shouldn't repeat to the owner.
+      const results = (await root.context(context)).messages.flatMap((message) =>
+        message.role === "toolResult"
+          ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+          : [],
+      );
+      expect(results).toHaveLength(3);
+      for (const result of results) {
+        expect(result).toContain("Note for you, not to repeat: it runs on its own");
+        expect(result).toContain("nothing further is needed now");
+        expect(result).toContain("confirm it to the owner briefly in your own words");
+      }
+      expect(results.filter((result) => result.includes("on its own every time"))).toHaveLength(1);
     } finally {
       await harness.close(context);
     }
