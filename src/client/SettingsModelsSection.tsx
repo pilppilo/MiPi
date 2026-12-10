@@ -1990,6 +1990,7 @@ function modelFormFromDiscovery(provider: string, model: DiscoveredModel): Custo
     provider,
     id: model.id,
     name: model.name,
+    api: model.api ?? "",
     contextWindow: String(contextWindow),
     maxTokens: String(maxTokens),
     reasoning: model.reasoning ?? false,

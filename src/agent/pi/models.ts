@@ -59,10 +59,69 @@ export function goModels() {
  * Worker's own bindings instead, so `OPENCODE_API_KEY` resolves without `nodejs_compat`.
  */
 // pi-ledger L1: keys from Worker bindings, not process.env.
-export function createGoModels(readEnv: ReadEnv, readKey?: ReadProviderKey): MutableModels {
+export function createGoModels(
+  readEnv: ReadEnv,
+  readKey?: ReadProviderKey,
+  safetyIdentifier?: string,
+): MutableModels {
   const models = createModels({ authContext: workerAuthContext(readEnv) });
-  models.setProvider(withVaultAuth(opencodeGoProvider(), readKey));
+  models.setProvider(
+    withVaultAuth(withOpenCodeSafetyId(opencodeGoProvider(), safetyIdentifier), readKey),
+  );
   return models;
+}
+
+const OPENCODE_OPENAI = "https://opencode.ai/inference/openai/v1";
+const OPENCODE_GO = "https://opencode.ai/inference/go";
+const OPENCODE_GO_OPENAI = OPENCODE_GO + "/openai/v1";
+const EMBER_FREE = "muse-ember-1.1-free";
+const EMBER_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+function isOpenCodeOpenAI(baseUrl: string): boolean {
+  const url = baseUrl.replace(/\/+$/, "");
+  return url === OPENCODE_OPENAI || url === OPENCODE_GO_OPENAI;
+}
+
+// pi-ledger L21: pi-ai's OpenCode transport doesn't send the separate end-user identifier Muse requires.
+function withOpenCodeSafetyId(provider: Provider, identifier: string | undefined): Provider {
+  if (identifier === undefined) return provider;
+  const applies = (model: Model<Api>) =>
+    model.api === "openai-responses" &&
+    model.id.startsWith("muse-") &&
+    isOpenCodeOpenAI(model.baseUrl);
+  const addIdentifier =
+    <TModel>(
+      onPayload: ((payload: unknown, model: TModel) => unknown) | undefined,
+    ): ((payload: unknown, model: TModel) => Promise<unknown>) =>
+    async (payload, target) => {
+      const replacement = await onPayload?.(payload, target);
+      const body = replacement === undefined ? payload : replacement;
+      if (typeof body !== "object" || body === null) return body;
+      if (
+        "safety_identifier" in body &&
+        typeof body.safety_identifier === "string" &&
+        body.safety_identifier.trim() !== ""
+      )
+        return body;
+      return { ...body, safety_identifier: identifier };
+    };
+  return {
+    ...provider,
+    stream: (model, context, options) =>
+      provider.stream(
+        model,
+        context,
+        applies(model)
+          ? ({ ...options, onPayload: addIdentifier(options?.onPayload) } as typeof options)
+          : options,
+      ),
+    streamSimple: (model, context, options) =>
+      provider.streamSimple(
+        model,
+        context,
+        applies(model) ? { ...options, onPayload: addIdentifier(options?.onPayload) } : options,
+      ),
+  };
 }
 
 function workerAuthContext(readEnv: ReadEnv): AuthContext {
@@ -380,6 +439,53 @@ export class DiscoveryFailed extends Error {
   }
 }
 
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+const discoveryApis = {
+  "chat-completions": "openai-completions",
+  responses: "openai-responses",
+  messages: "anthropic-messages",
+  "generate-content": "google-generative-ai",
+} as const;
+
+function discoveredCapabilities(entry: Record<string, unknown>) {
+  const limit = asRecord(entry.limit);
+  const reasoning = asRecord(asRecord(entry.capabilities)?.reasoning);
+  const effort: unknown = reasoning?.effort;
+  const levels = Array.isArray(effort)
+    ? MODEL_THINKING_LEVELS.filter(
+        (level) => effort.includes(level === "off" ? "none" : level) || effort.includes(level),
+      )
+    : [];
+  const modalities = asRecord(entry.modalities)?.input;
+  const input = Array.isArray(modalities)
+    ? modalities.some(
+        (item: unknown) =>
+          typeof item === "string" && (item === "image" || item.startsWith("image/")),
+      )
+      ? (["text", "image"] as const)
+      : (["text"] as const)
+    : undefined;
+  const routes = asRecord(entry.api);
+  const routeNames = Object.keys(routes ?? {});
+  const route = entry.recommended_api ?? (routeNames.length === 1 ? routeNames[0] : undefined);
+  const api = Object.entries(discoveryApis).find(
+    ([name]) => name === route && asRecord(routes?.[name]) !== undefined,
+  )?.[1];
+  const hasEfforts = reasoning?.supported !== false && levels.some((level) => level !== "off");
+  return {
+    contextWindow: positive(limit?.context),
+    maxTokens: positive(limit?.output),
+    reasoning: hasEfforts ? true : reasoning?.supported === false ? false : undefined,
+    supportedThinkingLevels: hasEfforts ? levels : undefined,
+    input,
+    api,
+  };
+}
+
 const positive = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 const shortText = (value: unknown, max: number): string | undefined =>
@@ -416,11 +522,16 @@ export function parseDiscoveredModels(body: unknown, provider: string): SeamDisc
       shortText(entry.displayName, 200) ??
       (entry.id === undefined ? undefined : shortText(entry.name, 200)) ??
       rawId;
+    const capabilities = discoveredCapabilities(entry);
     found.push(
       discoveredModelDefaults(rawId, provider, {
+        ...capabilities,
         name,
-        contextWindow: positive(entry.inputTokenLimit) ?? positive(entry.context_length),
-        maxTokens: positive(entry.outputTokenLimit),
+        contextWindow:
+          capabilities.contextWindow ??
+          positive(entry.inputTokenLimit) ??
+          positive(entry.context_length),
+        maxTokens: capabilities.maxTokens ?? positive(entry.outputTokenLimit),
       }),
     );
   }
@@ -677,10 +788,17 @@ export function discoveredModelDefaults(
     readonly name: string;
     readonly contextWindow: number | undefined;
     readonly maxTokens: number | undefined;
+    readonly reasoning?: boolean | undefined;
+    readonly supportedThinkingLevels?: readonly ModelThinkingLevel[] | undefined;
+    readonly input?: readonly ("text" | "image")[] | undefined;
+    readonly api?: string | undefined;
   },
 ): SeamDiscoveredModel {
   const known = lookupCatalogModel(id, provider);
-  if (known !== undefined) {
+  if (
+    known?.match === "provider" ||
+    (known !== undefined && supplied?.api === undefined && supplied?.reasoning === undefined)
+  ) {
     const { match, model } = known;
     return {
       id,
@@ -694,14 +812,24 @@ export function discoveredModelDefaults(
       inCatalog: match === "provider",
     };
   }
-  const contextWindow = supplied?.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  const reasoning = supplied?.reasoning ?? known?.model.reasoning ?? false;
+  const levels =
+    supplied?.supportedThinkingLevels ??
+    (reasoning && known !== undefined ? getSupportedThinkingLevels(known.model) : undefined);
+  const contextWindow =
+    supplied?.contextWindow ?? known?.model.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
   return {
     id,
     name: supplied?.name ?? id,
     contextWindow,
-    maxTokens: Math.min(supplied?.maxTokens ?? DEFAULT_MODEL_MAX_TOKENS, contextWindow),
-    reasoning: false,
-    input: ["text"],
+    maxTokens: Math.min(
+      supplied?.maxTokens ?? known?.model.maxTokens ?? DEFAULT_MODEL_MAX_TOKENS,
+      contextWindow,
+    ),
+    reasoning,
+    ...(levels === undefined ? {} : { supportedThinkingLevels: levels }),
+    input: supplied?.input ?? known?.model.input ?? ["text"],
+    ...(supplied?.api === undefined ? {} : { api: supplied.api }),
     inCatalog: false,
   };
 }
@@ -746,6 +874,7 @@ export function builtinApis(provider: string): readonly string[] {
 export class ProviderRuntime {
   readonly #models: MutableModels;
   readonly #readKey: ReadProviderKey | undefined;
+  readonly #safetyIdentifier: string | undefined;
   /** The models this runtime changes. */
   readonly target: MutableModels;
   /** The built-in providers registered before any setting: on unless a setting turns them off. */
@@ -759,9 +888,10 @@ export class ProviderRuntime {
   /** The owner's endpoint override of each built-in provider that is on with one. */
   #endpoints = new Map<string, string>();
 
-  constructor(models: MutableModels, readKey?: ReadProviderKey) {
+  constructor(models: MutableModels, readKey?: ReadProviderKey, safetyIdentifier?: string) {
     this.#models = models;
     this.#readKey = readKey;
+    this.#safetyIdentifier = safetyIdentifier;
     this.target = models;
     this.#defaultOn = new Set(
       Object.keys(BUILTIN_PROVIDERS).filter((id) => models.getProvider(id) !== undefined),
@@ -834,7 +964,11 @@ export class ProviderRuntime {
       );
       // A moved built-in answers only with a Vault key saved for its new endpoint, never the lane's binding.
       this.#models.setProvider(
-        withVaultAuth(provider, this.#readKey, builtin?.baseUrl !== undefined),
+        withVaultAuth(
+          withOpenCodeSafetyId(provider, this.#safetyIdentifier),
+          this.#readKey,
+          builtin?.baseUrl !== undefined,
+        ),
       );
       if (builtin?.baseUrl !== undefined) endpoints.set(id, builtin.baseUrl);
       if (setting !== undefined && !this.#defaultOn.has(id)) {
@@ -857,7 +991,13 @@ export class ProviderRuntime {
         api: customApis(),
       });
       this.#models.setProvider(
-        withVaultAuth(withModels(base, added.get(setting.id) ?? [], adjust), this.#readKey),
+        withVaultAuth(
+          withOpenCodeSafetyId(
+            withModels(base, added.get(setting.id) ?? [], adjust),
+            this.#safetyIdentifier,
+          ),
+          this.#readKey,
+        ),
       );
       configured.push({ id: setting.id, name: setting.name });
     }
@@ -917,7 +1057,16 @@ export class ProviderRuntime {
   #customModel(model: Extract<SeamModel, { kind: "custom" }>, config: SeamConfig): Model<Api> {
     const provider = config.providers.find(({ id }) => id === model.provider);
     const custom = provider?.kind === "custom" ? provider : undefined;
-    const api = model.api ?? custom?.api ?? builtinApis(model.provider)[0];
+    // pi-ledger L21: repair entries saved before discovery read OpenCode's model capabilities.
+    const nativeEmber =
+      model.id === EMBER_FREE &&
+      (custom === undefined
+        ? model.provider === MODEL_PROVIDER &&
+          (provider?.baseUrl === undefined || provider.baseUrl.replace(/\/+$/, "") === OPENCODE_GO)
+        : isOpenCodeOpenAI(custom.baseUrl));
+    const api = nativeEmber
+      ? "openai-responses"
+      : (model.api ?? custom?.api ?? builtinApis(model.provider)[0]);
     // A built-in provider's endpoint for this API: its catalog's (`refusedModel` checks the API is one of them).
     const baseUrl =
       custom?.baseUrl ??
@@ -927,14 +1076,18 @@ export class ProviderRuntime {
         `${model.provider}/${model.id} has no endpoint for ${api ?? "any API"}: its provider doesn't stream that API`,
       );
     }
-    const thinkingLevelMap = thinkingLevelMapFor(model.reasoning, model.supportedThinkingLevels);
+    const reasoning = nativeEmber || model.reasoning;
+    const thinkingLevelMap = thinkingLevelMapFor(
+      reasoning,
+      nativeEmber ? EMBER_EFFORTS : model.supportedThinkingLevels,
+    );
     return {
       id: model.id,
       name: model.name,
       api,
       provider: model.provider,
       baseUrl,
-      reasoning: model.reasoning,
+      reasoning,
       ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
       input: [...model.input],
       cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
