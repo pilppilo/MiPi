@@ -34,6 +34,7 @@ import { prepareSignIn } from "../src/extensions/optional/plugs/ops.ts";
 import { attemptOf, wakeChat } from "../src/extensions/optional/plugs/wake.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import {
+  PLUGS_FOR_BOTS_SECTION_TEXT,
   PLUGS_MANAGE_SECTION_TEXT,
   PLUGS_SECTION_TEXT,
 } from "../src/extensions/optional/plugs/section.ts";
@@ -882,7 +883,7 @@ describe("the plugs prompt section", () => {
       expect(PLUGS_SECTION_TEXT).not.toMatch(/codemode|searchTools|tool search/i);
       expect(PLUGS_MANAGE_SECTION_TEXT).not.toMatch(/codemode|searchTools|tool search/i);
       // MIPI-95: MiPi grants a plug to another bot itself instead of delegating the setup.
-      expect(PLUGS_MANAGE_SECTION_TEXT).toContain(
+      expect(PLUGS_FOR_BOTS_SECTION_TEXT).toContain(
         "call plug_add yourself with that bot's name in bots",
       );
       // MIPI-144: look services up, name them after themselves, let auto find the sign-in, fix rather than duplicate.

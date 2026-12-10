@@ -20,11 +20,13 @@ import {
 } from "../src/agent/harness.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { HISTORY_SEARCH_SECTION_TEXT } from "../src/extensions/builtin/history-search/index.ts";
+import { addLesson, MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { REMINDERS_SECTION_TEXT } from "../src/extensions/builtin/reminders/index.ts";
 import { VAULT_SECTION_TEXT } from "../src/extensions/builtin/vault/index.ts";
 import { WEB_FETCH_SECTION_TEXT } from "../src/extensions/builtin/web-fetch/index.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import {
+  PLUGS_FOR_BOTS_SECTION_TEXT,
   PLUGS_MANAGE_SECTION_TEXT,
   PLUGS_SECTION_TEXT,
   plugsSectionText,
@@ -41,6 +43,7 @@ const PLAYBOOKS = {
   cobots: COBOTS_SECTION_TEXT,
   plugs: PLUGS_SECTION_TEXT,
   plugsManage: PLUGS_MANAGE_SECTION_TEXT,
+  plugsForBots: PLUGS_FOR_BOTS_SECTION_TEXT,
   vault: VAULT_SECTION_TEXT,
   reminders: REMINDERS_SECTION_TEXT,
   webFetch: WEB_FETCH_SECTION_TEXT,
@@ -86,6 +89,11 @@ describe("playbook texts", () => {
     expect(plugsSectionText(["plug_list", "plug_add"])).toBe(
       `${PLUGS_SECTION_TEXT}\n${PLUGS_MANAGE_SECTION_TEXT}`,
     );
+    // The rule about plugs for other bots is MiPi's alone: a purpose bot has plug_add but not message_bot.
+    expect(plugsSectionText(["plug_list", "plug_add", "message_bot"])).toBe(
+      `${PLUGS_SECTION_TEXT}\n${PLUGS_MANAGE_SECTION_TEXT}\n${PLUGS_FOR_BOTS_SECTION_TEXT}`,
+    );
+    expect(PLUGS_MANAGE_SECTION_TEXT).not.toMatch(/another bot|message_bot/u);
   });
 });
 
@@ -194,12 +202,28 @@ describe("playbooks in the prompt", () => {
         expect(second.system, kind).toEqual(first.system);
       }
 
-      // Order: core first (preamble, then bots), the playbooks before memory, the purpose last.
+      // Order: core first (preamble, then bots), the playbooks before memory. A saved lesson puts memory in the prompt.
+      await commit(async (tx) => {
+        addLesson(
+          await tx.doc(MemoryDoc),
+          "Keep answers short.",
+          { source: "web", conversationId: 0 },
+          0,
+        );
+      });
       const order = Object.keys((await sectionsOf(ids.purpose)).sections);
       expect(order.slice(0, 2)).toEqual(["preamble", "bots"]);
-      for (const name of ["plugs", "vault", "reminders", "web-fetch", "web-search"]) {
-        if (order.includes("memory"))
-          expect(order.indexOf(name)).toBeLessThan(order.indexOf("memory"));
+      expect(order).toContain("memory");
+      for (const name of [
+        "plugs",
+        "vault",
+        "reminders",
+        "web-fetch",
+        "web-search",
+        "history-search",
+      ]) {
+        expect(order, name).toContain(name);
+        expect(order.indexOf(name), name).toBeLessThan(order.indexOf("memory"));
       }
     } finally {
       await harness.close(ctx);

@@ -3,7 +3,8 @@
  * owner it can't connect an MCP server. Static: it names no plug, no address and no time, so the system prompt is the
  * same bytes in every request and the provider's cache keeps the prefix (pi-ledger L3). Shown only where `plug_list` is
  * offered: never in a side chat, `empty` or `pidu`; the part about adding and fixing plugs only where `plug_add` is
- * (MIPI-146), so a cobot never reads it.
+ * (MIPI-146), so a cobot never reads it; and the rule about plugs for other bots only where `message_bot` is too, so
+ * only MiPi reads it.
  */
 import { section } from "../../../agent/pi/durable.ts";
 import { PLUG_DIRECTORY_TOOL } from "./directory.ts";
@@ -25,15 +26,21 @@ export const PLUGS_MANAGE_SECTION_TEXT = [
   `Name a plug after the service itself (GitHub, Cloudflare, Plane), never a nickname. When you aren't sure how a service signs in, call ${PLUG_ADD_TOOL} with auth "auto": MiPi works it out once the owner confirms, so don't guess or ask first.`,
   `A service that takes an API key uses a saved key from vault_list; never ask for a key in chat, use vault_request_secret if there is none. A service with its own sign-in page gives you a link to send the owner; ${PLUG_CONNECT_TOOL} starts a fresh sign-in later. This chat hears how a sign-in went once the owner finishes it.`,
   `If a service doesn't support one-click sign-in, don't retry ${PLUG_CONNECT_TOOL}: offer to use an API key or personal access token through vault_request_secret, or the owner can set up their own sign-in app in Settings → Plugs. Fix a misnamed or misconfigured plug with ${PLUG_UPDATE_TOOL} or ${PLUG_REMOVE_TOOL}, never by adding a duplicate.`,
-  `If you are MiPi and the owner asks to connect a plug for another bot, call ${PLUG_ADD_TOOL} yourself with that bot's name in bots; don't hand the setup to the bot with message_bot.`,
   'Connecting a service or signing in always waits for the owner to confirm, and its tools start on Ask first until the owner allows or blocks them in Settings → Plugs. Say it plainly, such as "I\'ve asked you to confirm connecting GitHub" or "Here\'s the link to sign in to Linear".',
 ].join("\n");
 
+/** The tool that only MiPi is offered (bot management, `src/agent/harness.ts`). Named here, so core stays plug-free. */
+const MESSAGE_BOT_TOOL = "message_bot";
+
+/** For MiPi alone (where `message_bot` is offered too): it grants plugs to other bots itself (MIPI-95). */
+export const PLUGS_FOR_BOTS_SECTION_TEXT = `When the owner asks to connect a plug for another bot, call ${PLUG_ADD_TOOL} yourself with that bot's name in bots; don't hand the setup to the bot with ${MESSAGE_BOT_TOOL}.`;
+
 export function plugsSectionText(toolNames: readonly string[]): string | undefined {
   if (!toolNames.includes(PLUG_LIST_TOOL)) return undefined;
-  return toolNames.includes(PLUG_ADD_TOOL)
-    ? `${PLUGS_SECTION_TEXT}\n${PLUGS_MANAGE_SECTION_TEXT}`
-    : PLUGS_SECTION_TEXT;
+  if (!toolNames.includes(PLUG_ADD_TOOL)) return PLUGS_SECTION_TEXT;
+  return toolNames.includes(MESSAGE_BOT_TOOL)
+    ? `${PLUGS_SECTION_TEXT}\n${PLUGS_MANAGE_SECTION_TEXT}\n${PLUGS_FOR_BOTS_SECTION_TEXT}`
+    : `${PLUGS_SECTION_TEXT}\n${PLUGS_MANAGE_SECTION_TEXT}`;
 }
 
 export const plugsSection = section("plugs", (input) =>
