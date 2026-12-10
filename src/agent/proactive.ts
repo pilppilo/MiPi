@@ -86,6 +86,11 @@ export type ProactiveState = {
     destination: DeliveryDestination;
     ownerReply?: DeliveryDestination;
     repeating?: true;
+    /**
+     * What a notice about this input calls it, when it isn't a reminder (an extension's own wake): "The sign-in to
+     * Cloud", say. Absent for a reminder, which is called by its instruction. An older build ignores it.
+     */
+    label?: string;
   }>;
   /** Recently settled transient failures, used to keep a recurring schedule from readmitting immediately. */
   transientFailures?: Array<{ submissionId: number; reminderId: string; until: number }>;
@@ -195,6 +200,8 @@ export async function expectProactive(
     readonly destination: DeliveryDestination;
     readonly ownerReply?: DeliveryDestination;
     readonly repeating?: true;
+    /** What notices call it, when it isn't a reminder (`ProactiveState["pending"][number].label`). */
+    readonly label?: string;
   },
   now: number,
 ): Promise<void> {
@@ -212,9 +219,17 @@ export async function expectProactive(
         ? {}
         : { ownerReply: { ...expectation.ownerReply } }),
       ...(expectation.repeating ? { repeating: true } : {}),
+      ...(expectation.label === undefined ? {} : { label: expectation.label }),
     },
   ];
 }
+
+/** What a notice calls a proactive input: its own label, or the reminder by its instruction. */
+const subjectOf = (input: { readonly instruction: string; readonly label?: unknown }): string =>
+  // Stored data an older build may have written: a label that isn't text is no label.
+  typeof input.label === "string"
+    ? input.label
+    : `The reminder "${reminderLabel(input.instruction)}"`;
 
 const bounded = <T>(items: T[]): T[] => items.slice(-RECORDS_KEPT);
 
@@ -634,7 +649,7 @@ export async function reconcileAnswers(
         if (prefer !== undefined) {
           await send(prefer, {
             id: `run-limit:${input.submissionId}`,
-            text: `The reminder "${reminderLabel(input.instruction)}" stopped after ${RUN_ROUND_LIMIT} rounds.`,
+            text: `${subjectOf(input)} stopped after ${RUN_ROUND_LIMIT} rounds.`,
           });
         }
         return;
@@ -735,9 +750,7 @@ export async function reconcileAnswers(
       }
       if (errors.length > 0) {
         const tools = [...new Set(errors.map(({ tool }) => tool))].join(", ");
-        const subject = isBot(input)
-          ? "The bot follow-up"
-          : `The reminder "${reminderLabel(input.instruction)}"`;
+        const subject = isBot(input) ? "The bot follow-up" : subjectOf(input);
         const notice = `${subject} hit a failed tool (${tools}): ${errors[0]!.reason}`;
         await send(destination, {
           id: `tool-error:${input.submissionId}`,
@@ -752,14 +765,17 @@ export async function reconcileAnswers(
           id: `empty:${input.submissionId}`,
           text: isBot(input)
             ? "The bot follow-up produced no answer."
-            : `The reminder "${reminderLabel(input.instruction)}" ran but produced no answer.`,
+            : `${subjectOf(input)} ran but produced no answer.`,
         });
         continue;
       }
       await send(destination, {
         id,
         text,
-        ...(isBot(input) ? {} : { proactive: { sourceId: input.reminderId } }),
+        // A reminder's answer joins the recent sends its next occurrences read; a labelled wake isn't a reminder's.
+        ...(isBot(input) || typeof input.label === "string"
+          ? {}
+          : { proactive: { sourceId: input.reminderId } }),
       });
     }
   }
@@ -845,7 +861,12 @@ export async function reconcileAnswers(
       }
     }
     if (destination === undefined) continue;
-    if (item.source === "proactive" && !item.input.repeating && notice?.limit.kind === "usage") {
+    if (
+      item.source === "proactive" &&
+      !item.input.repeating &&
+      typeof item.input.label !== "string" &&
+      notice?.limit.kind === "usage"
+    ) {
       await send(destination, {
         id: `reminder-limit:${item.input.submissionId}`,
         text: `Reminder: ${item.input.instruction} (sent without MiPi: ${notice.text.replace(/\.$/, "")}).`,
@@ -860,7 +881,7 @@ export async function reconcileAnswers(
         first: item.input.submissionId,
         reason: item.record.reason,
         ...(notice === undefined ? {} : { notice: notice.text }),
-        ...(item.source === "proactive" ? { reminder: item.input.instruction } : {}),
+        ...(item.source === "proactive" ? { reminder: subjectOf(item.input) } : {}),
       });
     }
   }
@@ -871,7 +892,7 @@ export async function reconcileAnswers(
         notice ??
         (reminder === undefined
           ? `I couldn't answer that (${reason}). Send it again to retry.`
-          : `The reminder "${reminderLabel(reminder)}" couldn't run (${reason}).`),
+          : `${reminder} couldn't run (${reason}).`),
     });
   }
 

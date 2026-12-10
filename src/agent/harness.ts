@@ -188,6 +188,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     {
       ...(vault === undefined ? {} : { vault }),
       readEnv: config.readEnv ?? (() => undefined),
+      connectors,
     },
   );
   const profiles = new Profiles(config.profiles, extensions.tools);

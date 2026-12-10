@@ -9,6 +9,7 @@
  */
 import { FETCH_TIMEOUT_MS, readCapped, refusedUrl } from "../../../agent/outbound.ts";
 import { fetchNoRedirect, RedirectRefused } from "../../../lib/fetch-no-redirect.ts";
+import type { DeliveryDestination } from "../../../agent/delivery.ts";
 import type { OAuthTokenAuth } from "../../../lib/vault.ts";
 import { MIPI_VERSION } from "../../../version.ts";
 import { PROTOCOL_VERSIONS } from "./mcp.ts";
@@ -290,6 +291,32 @@ export type Client = {
   readonly dcr: boolean;
 };
 
+export type PendingWake = {
+  readonly conversationId: number;
+  readonly destination: DeliveryDestination;
+};
+
+/** A stored wake, checked: a conversation id and a destination of plain fields. Undefined when it isn't one. */
+function readWake(value: unknown): PendingWake | undefined {
+  const wake = objectOf(value);
+  const destination = objectOf(wake?.["destination"]);
+  if (wake === undefined || destination === undefined) return undefined;
+  const conversationId = wake["conversationId"];
+  if (!Number.isSafeInteger(conversationId) || (conversationId as number) <= 0) return undefined;
+  if (typeof destination["kind"] !== "string") return undefined;
+  if (
+    !Object.values(destination).every(
+      (field) => typeof field === "string" || (typeof field === "number" && Number.isFinite(field)),
+    )
+  ) {
+    return undefined;
+  }
+  return {
+    conversationId: conversationId as number,
+    destination: destination as DeliveryDestination,
+  };
+}
+
 const CLIENT_ID = /^[\x21-\x7e]{1,512}$/;
 
 /**
@@ -430,6 +457,11 @@ export type Pending = {
   readonly clientSecret?: string;
   readonly tokenAuth: OAuthTokenAuth;
   readonly dcr: boolean;
+  /**
+   * The chat that started the sign-in (MIPI-142), when a bot did: the return wakes it with how the sign-in went, and
+   * its answer goes to `destination` (the Telegram chat it was asked from, or the conversation itself).
+   */
+  readonly wake?: PendingWake;
 };
 
 /** A pending sign-in read back from the Vault, as data: it was written by `start`, but is checked all the same. */
@@ -465,5 +497,6 @@ export function readPending(text: string): Pending | undefined {
     return undefined;
   }
   if (typeof dcr !== "boolean") return undefined;
+  if (value["wake"] !== undefined && readWake(value["wake"]) === undefined) return undefined;
   return value as Pending;
 }

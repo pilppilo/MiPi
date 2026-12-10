@@ -1,6 +1,6 @@
 # Plugs
 
-Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Context Protocol). You add a service's address once in **Settings → Plugs**, choose which bots may use it, and those bots can list its tools and call them.
+Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Context Protocol). You add a service's address once, in **Settings → Plugs** or by asking MiPi in chat, choose which bots may use it, and those bots can list its tools and call them.
 
 > Plugs is new in alpha.
 
@@ -14,6 +14,22 @@ Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Conte
    - **OAuth 2.1**, for a service you sign in to. See [Sign in with OAuth](#sign-in-with-oauth).
 4. Tick the bots that may use it. MiPi is ticked by default. A cobot uses its bot's plugs; a side chat uses none.
 5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes: see [Review changed tools](#review-changed-tools). MiPi reads up to 10 pages of a service's tool list and says so when it had more. A new address clears the plug's tools and starts every tool on the default again.
+
+## Add a plug from chat
+
+Ask MiPi, or a purpose bot, in its own chat: "connect the MCP server at https://…". It uses `plug_add`, and you approve on a card first. The card names the plug, its address and how it signs in. Nothing is added until you approve.
+
+- **A public service** is added and its tools are listed straight away.
+- **A service that takes an API key** signs in with a Vault secret the bot can already use: the bot names it (from `vault_list`), never the key itself. If there's none, the bot asks you for one with a Vault request first. Other headers that aren't secret, such as a workspace slug, go with it.
+- **A service that signs in with OAuth** (Cloudflare, for example) is added and its sign-in starts in the same approval. The bot sends you a link in the chat you asked from, web or Telegram. Open it in a browser where you're signed in to MiPi, within ten minutes, and sign in. When you come back, the chat hears how it went and the bot tells you which tools it found. If the sign-in fails or you cancel, the bot says so in MiPi's own words.
+- **Signing in again later**: ask the bot to reconnect the plug. It uses `plug_connect`, which also asks first. A reconnect keeps the tools the plug had; refresh it in Settings to review any change.
+
+What stays in Settings:
+
+- Every new tool starts on **Ask first**. Allowing or blocking tools is yours, in **Settings → Plugs**.
+- A purpose bot adds plugs for itself only. MiPi adds them for itself, or for the live bots you name. Cobots and side chats can't add plugs.
+- A service whose OAuth client needs a client secret is connected in **Settings → Plugs → Advanced**: a secret never goes through chat.
+- Signing in from chat needs MiPi to know its own web address, which it learns the first time you open it in a browser. Until then the bot says so, and you can connect in Settings.
 
 ## Sign in with OAuth
 

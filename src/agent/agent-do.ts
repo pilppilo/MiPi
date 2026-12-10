@@ -92,6 +92,7 @@ import {
   DEFAULT_THINKING_LEVEL,
   type ModelDefaults,
   withOwnHost,
+  withOwnOrigin,
 } from "./settings.ts";
 import { ownerTimeZone, stampInput } from "./stamp.ts";
 import { checkStoredData, CONVERSATION_KINDS_VERSION } from "./guard.ts";
@@ -2293,9 +2294,14 @@ export class MipiAgent extends DurableObject<Env> {
         [["Retry-After", "60"]],
       );
     }
-    await this.#noteHost(new URL(input.url).hostname);
+    await this.#noteHost(new URL(input.url).hostname, new URL(input.url).origin);
     try {
-      return await composition.routes.dispatch(input, { harness: this.#harness, diag: this.#diag });
+      const harness = this.#harness;
+      return await composition.routes.dispatch(input, {
+        harness,
+        diag: this.#diag,
+        armAlarm: () => this.#alarm.schedule({ ...harness.wake(), active: true }),
+      });
     } catch (error) {
       // Dispatch catches a handler's throw; this is a failure reading its reply. Its text stays in the log.
       reportError("An extension route failed", error, { method: input.method });
@@ -2315,13 +2321,24 @@ export class MipiAgent extends DurableObject<Env> {
    * Records a hostname this agent was reached on, for `web_fetch` to refuse (`AgentSettings.ownHosts`). Writes only
    * for a host not seen before; a failure is reported and never fails the request that brought it.
    */
-  async #noteHost(host: string | undefined): Promise<void> {
+  async #noteHost(host: string | undefined, webOrigin?: string): Promise<void> {
     if (host === undefined || this.#state.kind !== "open") return;
     try {
+      const settings = await this.#harness.snapshot(AgentSettings, BACKGROUND_CONTEXT);
+      // Writes only when something is new: most requests come from a host and origin already kept.
+      if (
+        withOwnHost(settings?.ownHosts, host) === undefined &&
+        (webOrigin === undefined || withOwnOrigin(settings?.ownOrigin, webOrigin) === undefined)
+      ) {
+        return;
+      }
       await this.#harness.commit(async (tx) => {
         const settings = await tx.doc(AgentSettings);
         const hosts = withOwnHost(settings.ownHosts, host);
         if (hosts !== undefined) settings.ownHosts = hosts;
+        const origin =
+          webOrigin === undefined ? undefined : withOwnOrigin(settings.ownOrigin, webOrigin);
+        if (origin !== undefined) settings.ownOrigin = origin;
       }, BACKGROUND_CONTEXT);
     } catch (error) {
       reportError("Recording this agent's hostname failed", error, { host });
@@ -2338,7 +2355,7 @@ export class MipiAgent extends DurableObject<Env> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
-    await this.#noteHost(new URL(request.url).hostname);
+    await this.#noteHost(new URL(request.url).hostname, new URL(request.url).origin);
 
     const pair = new WebSocketPair();
     const client = pair[0];

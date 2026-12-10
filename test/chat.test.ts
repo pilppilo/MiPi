@@ -2149,6 +2149,8 @@ describe("chat application", () => {
       "plug_list",
       "plug_schema",
       "plug_call",
+      "plug_add",
+      "plug_connect",
     ]) {
       expect(fork).not.toContain(tool);
     }
@@ -2250,6 +2252,8 @@ describe("chat application", () => {
               "plug_list",
               "plug_schema",
               "plug_call",
+              "plug_add",
+              "plug_connect",
               "create_bot",
               "bind_door",
               "message_bot",
