@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { gradeProactiveAnswer, parseProactiveEval } from "../scripts/proactive-evals.ts";
+import { CORE_PREAMBLE } from "../src/agent/harness.ts";
 import { fencedPage } from "../src/extensions/builtin/web-fetch/fenced.ts";
 
 const fixtures = import.meta.glob<unknown>("../evals/proactive/*.json", {
@@ -35,13 +36,13 @@ describe("proactive evals", () => {
       expect(file).toMatch(new RegExp(`/${test.id}\\.json$`));
       return test;
     });
-    expect(cases).toHaveLength(12);
+    expect(cases).toHaveLength(13);
     expect(
       cases
         .filter(({ botSender }) => botSender !== undefined)
         .map(({ expect }) => expect.kind)
         .sort(),
-    ).toEqual(["quiet", "send"]);
+    ).toEqual(["quiet", "send", "send"]);
     expect(new Set(cases.map(({ expect }) => expect.kind))).toEqual(
       new Set(["send", "quiet", "unreadable"]),
     );
@@ -52,6 +53,18 @@ describe("proactive evals", () => {
     const fenced = fencedPage({ url, status: 200, text: fetch.text, cut: false });
     expect(fenced.match(/<\/fetched>/g)).toHaveLength(1);
     expect(fenced).toContain("‹/fetched>");
+  });
+
+  it("keeps NO_SEND for quiet checks only, in a static preamble (MIPI-95)", () => {
+    // MIPI-95 review: no clause tuned to one eval; the bot-quiet fixture states its whole list instead.
+    expect(CORE_PREAMBLE).not.toContain("point you to");
+    expect(CORE_PREAMBLE).toContain(
+      "Reply with NO_SEND only when the bot asked for a report just in some case",
+    );
+    expect(CORE_PREAMBLE).toContain("Otherwise always send a visible reply");
+    expect(CORE_PREAMBLE).not.toContain("nothing useful to report, reply with NO_SEND");
+    // Cache-stable and extension-agnostic: no digits (times, dates) and no optional extension named.
+    expect(CORE_PREAMBLE).not.toMatch(/\d|plug/iu);
   });
 
   it("rejects invalid fixtures and regexes", () => {

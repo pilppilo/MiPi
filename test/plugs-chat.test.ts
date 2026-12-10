@@ -828,6 +828,8 @@ describe("the plugs prompt section", () => {
         ).wait(ctx);
       };
       expect(PLUGS_SECTION_TEXT).not.toMatch(/codemode|searchTools|tool search/i);
+      // MIPI-95: MiPi grants a plug to another bot itself instead of delegating the setup.
+      expect(PLUGS_SECTION_TEXT).toContain("call plug_add yourself with that bot's name in bots");
       await ask(writer, 1);
       const before = systemOf(requests.at(-1)!);
       expect(before).toContain("Plugs are remote MCP servers");

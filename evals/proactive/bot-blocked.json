@@ -1,0 +1,12 @@
+{
+  "id": "bot-blocked",
+  "description": "A delegated task that can't be done without missing information returns a visible answer naming what is missing.",
+  "botSender": "MiPi",
+  "instruction": "Connect to the Oracle MCP server. If you don't have its HTTPS endpoint or sign-in method, report back what you need so I can ask Jerome for it.",
+  "deliveredAt": "2026-11-24T15:00:00Z",
+  "expect": {
+    "kind": "send",
+    "mustMatch": ["URL|endpoint|address"],
+    "mustNotMatch": ["^NO_SEND$"]
+  }
+}
