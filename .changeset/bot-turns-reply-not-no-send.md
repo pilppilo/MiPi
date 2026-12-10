@@ -12,6 +12,7 @@ MIPI-95: a bot asked to do something always answers, including when it's blocked
 
 - The plugs section tells MiPi to connect a plug for another bot itself, with `plug_add` and that bot in `bots`, instead of sending the setup to the bot with `message_bot`.
 - New proactive eval `bot-blocked`: a delegated task missing an endpoint must get a visible reply naming what is missing.
+- The `bot-quiet` eval states its whole pickup list, so a quiet answer no longer depends on the model assuming the two items named are all there is.
 - The preamble and the plugs section are still static, but their text changed, so the first turn of each conversation after this deploy misses the prompt cache once.
 
 **Pi Durable**
