@@ -19,6 +19,7 @@ import type { ProviderRegistration } from "./providers.ts";
 import type { VaultProviderRegistration } from "./vault-connector.ts";
 import type { ReportSourceError, WakeSource } from "./wake-sources.ts";
 import type { DiagSink } from "./diag.ts";
+import type { ExtensionRouteRegistration } from "./routes.ts";
 import { capabilityList, isCapabilityId } from "../protocol.ts";
 
 /** `builtin` ships on by default; `optional` is added at build time (an npm extension is one too, on Workers). */
@@ -100,6 +101,11 @@ export interface MipiExtension {
    * extension is active: a replaced one advertises nothing.
    */
   readonly capabilities?: readonly string[];
+  /**
+   * Its own `/api/*` routes (`routes.ts`, MIPI-140), behind the owner's sign-in and core's same-origin and size rules.
+   * Checked for every installed extension; mounted only while the extension is active: a replaced one's return `404`.
+   */
+  readonly routes?: readonly ExtensionRouteRegistration[];
 }
 
 /** One replacement, for the startup report and the admin status. */
