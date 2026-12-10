@@ -85,10 +85,12 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     id: "exa",
     name: "Exa",
     aliases: ["exa.ai", "web search", "search"],
-    url: "https://mcp.exa.ai/mcp",
-    auth: "none",
-    description: "Web search and page contents. Public, no key needed for the free tier.",
-    docsUrl: "https://docs.exa.ai/reference/exa-mcp",
+    // MIPI-151: keyless Exa answers 403 to a network path it can't verify, as Cloudflare Workers' is; `?login` asks
+    // for Exa's OAuth sign-in (exa.ai/mcp), which registers MiPi itself (RFC 7591).
+    url: "https://mcp.exa.ai/mcp?login",
+    auth: "oauth",
+    description: "Web search and page contents. Signs in with your Exa account.",
+    docsUrl: "https://exa.ai/mcp",
   },
   {
     id: "context7",

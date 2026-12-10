@@ -47,12 +47,13 @@ What stays in Settings:
 
 MiPi ships a short list of well-known MCP services, each with its official Streamable HTTP address and the sign-in that works from chat. Settings' **Quick add** and the bots' `plug_directory` read the same list; it has no network access of its own.
 
-| Service                                                         | Signs in with                                                                                                                    |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Cloudflare, Linear, Notion, Sentry, Stripe, Supabase, Atlassian | OAuth                                                                                                                            |
-| Cloudflare Docs, Exa, Context7, DeepWiki                        | Nothing (public)                                                                                                                 |
-| GitHub                                                          | A Vault secret: `Authorization: Bearer <personal access token>`. GitHub's MCP server doesn't let MiPi register itself for OAuth. |
-| Plane                                                           | A Vault secret: `Authorization: Bearer <API token>`, plus the `X-Workspace-slug` header                                          |
+| Service                                                         | Signs in with                                                                                                                           |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare, Linear, Notion, Sentry, Stripe, Supabase, Atlassian | OAuth                                                                                                                                   |
+| Exa                                                             | OAuth, at `https://mcp.exa.ai/mcp?login`. Keyless Exa refuses (403) requests from networks it can't verify, such as Cloudflare Workers. |
+| Cloudflare Docs, Context7, DeepWiki                             | Nothing (public)                                                                                                                        |
+| GitHub                                                          | A Vault secret: `Authorization: Bearer <personal access token>`. GitHub's MCP server doesn't let MiPi register itself for OAuth.        |
+| Plane                                                           | A Vault secret: `Authorization: Bearer <API token>`, plus the `X-Workspace-slug` header                                                 |
 
 A service that isn't listed still works: give its HTTPS address.
 

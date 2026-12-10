@@ -28,6 +28,7 @@ import type { OAuthPolicy } from "../src/lib/vault.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import { forgetSession } from "../src/extensions/optional/plugs/mcp.ts";
+import { directoryEntryFor } from "../src/extensions/optional/plugs/directory.ts";
 import {
   challengeParameter,
   discover,
@@ -674,6 +675,19 @@ describe("finding a service's sign-in", () => {
   const fetcher =
     (handle: (request: Request) => Promise<Response>) => (input: string, init?: RequestInit) =>
       handle(new Request(input, init));
+
+  it("finds the sign-in of an address that asks for it in its query, as Exa's ?login does (MIPI-151)", async () => {
+    const server = service();
+    const found = await discover(`${MCP}?login`, [], fetcher(server.handle));
+    expect(found).toMatchObject({ kind: "found", discovered: { resource: MCP } });
+    expect(resourceCovers("https://mcp.exa.ai/mcp", "https://mcp.exa.ai/mcp?login")).toBe(true);
+    // An Exa plug kept at the plain address is still the directory's Exa, which now signs in.
+    expect(directoryEntryFor("https://mcp.exa.ai/mcp")).toMatchObject({
+      id: "exa",
+      url: "https://mcp.exa.ai/mcp?login",
+      auth: "oauth",
+    });
+  });
 
   it("follows the plug's challenge to its metadata, then the authorization server's", async () => {
     const server = service();
