@@ -152,6 +152,10 @@ export function VaultLoginForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
+  // A browser login has no sign-in sub-page (MIPI-141 review): an error that would open it stays on this page.
+  const showSignIn = (): void => {
+    if (browserLogin === undefined) show("signin");
+  };
   const offered = offeredProviders(providers, "login");
   const providerInfo = providers.find(({ id }) => id === provider);
   const builtIn = provider === "mipi";
@@ -227,17 +231,17 @@ export function VaultLoginForm({
       return;
     }
     if (methods.length === 0) {
-      show("signin");
+      showSignIn();
       setError("Select at least one HTTP method.");
       return;
     }
     if (pathPrefixes.some((path) => !path.startsWith("/"))) {
-      show("signin");
+      showSignIn();
       setError("Start each path prefix with /.");
       return;
     }
     if (csrfFrom !== "none" && (csrfName.trim() === "" || csrfAs.trim() === "")) {
-      show("signin");
+      showSignIn();
       setError("Name where the CSRF token comes from and where it goes.");
       return;
     }
@@ -299,7 +303,7 @@ export function VaultLoginForm({
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "Couldn't save the login.";
       // The login page and form address sit on the sign-in page: open it when the server refuses one.
-      if (message.includes("login:")) show("signin");
+      if (message.includes("login:")) showSignIn();
       setError(message);
     } finally {
       setBusy(false);

@@ -248,6 +248,14 @@ interface SignInOptions {
   readonly userAgent: string;
   /** Whether a redirect target may be followed: the policy's URL rules. */
   readonly allowed: (url: URL) => string | undefined;
+  /** MiPi's own hostnames (`AgentSettings.ownHosts`): another host a redirect names is refused, not routed to a browser. */
+  readonly ownHosts?: readonly string[];
+}
+
+/** Why a redirect to another host is refused outright, or undefined when a browser may take it on. */
+function crossHostRefusal(next: URL, ownHosts: readonly string[]): string | undefined {
+  if (next.protocol !== "https:") return "only https is allowed with a login";
+  return refusedUrl(next, ownHosts) ?? rawPathRefusal(next.pathname);
 }
 
 /**
@@ -265,7 +273,7 @@ export async function signIn(
     reason,
     needsBrowser,
   });
-  const { send, now, userAgent, allowed } = options;
+  const { send, now, userAgent, allowed, ownHosts = [] } = options;
   const jar: CookieJar = new Map();
   const seen = new Set<string>();
   const take = (lines: readonly string[]): void => {
@@ -312,11 +320,9 @@ export async function signIn(
         const next = URL.parse(location, url);
         if (next === null) return refuse("the login page redirects to an address that isn't a URL");
         if (normalHost(next.hostname) !== normalHost(url.hostname)) {
-          const unsafeTarget = refusedUrl(next) ?? rawPathRefusal(next.pathname);
-          if (next.protocol !== "https:" || unsafeTarget !== undefined) {
-            return refuse(
-              `the login page redirects to a refused address: ${unsafeTarget ?? "only https is allowed with a login"}`,
-            );
+          const unsafeTarget = crossHostRefusal(next, ownHosts);
+          if (unsafeTarget !== undefined) {
+            return refuse(`the login page redirects to a refused address: ${unsafeTarget}`);
           }
           return refuse(
             `the login page redirects to ${normalHost(next.hostname)}, another host; ${BROWSER_ROUTE}`,
@@ -409,6 +415,12 @@ export async function signIn(
   ) {
     const next = URL.parse(location, action);
     if (next !== null && normalHost(next.hostname) !== normalHost(action.hostname)) {
+      const unsafeTarget = crossHostRefusal(next, ownHosts);
+      if (unsafeTarget !== undefined) {
+        return refuse(
+          `the site sent the sign-in on to a refused address: ${unsafeTarget}.${secondFactor}`,
+        );
+      }
       return refuse(
         `the site sent the sign-in on to ${normalHost(next.hostname)}, another host: name the session cookie if this is right, or ${BROWSER_ROUTE}.${secondFactor}`,
         true,
