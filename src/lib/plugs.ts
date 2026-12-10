@@ -79,6 +79,8 @@ export type PlugRefresh = {
   readonly unchanged: number;
   /** Tools the server listed that MiPi couldn't keep (no usable name, too large a schema, or past the cap). */
   readonly dropped: number;
+  /** The server had more pages of tools than MiPi reads in one refresh: the tools past them are left out. */
+  readonly more: boolean;
   readonly tools: readonly PlugToolSummary[];
   readonly protocolVersion: string;
 };

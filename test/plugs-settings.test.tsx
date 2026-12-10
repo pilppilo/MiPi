@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   headersText,
+  nextToolPermissions,
   parseHeaders,
   plugDetail,
   toolSetting,
@@ -47,5 +48,16 @@ describe("Settings → Plugs", () => {
     expect(toolSetting(plug, "ping")).toBe("block");
     expect(toolSetting(plug, "workitem")).toBe("ask");
     expect(toolSetting({ ...plug, permission: "allow" }, "workitem")).toBe("allow");
+  });
+
+  it("never saves back a setting for a tool a refresh dropped", () => {
+    expect(
+      nextToolPermissions(
+        { gone: "block", ping: "ask" },
+        ["ping", "workitem"],
+        "workitem",
+        "allow",
+      ),
+    ).toEqual({ ping: "ask", workitem: "allow" });
   });
 });

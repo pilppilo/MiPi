@@ -42,7 +42,8 @@ export function argumentProblem(schemaText: string, args: unknown): string | und
   const given = args as Record<string, unknown>;
   if (Array.isArray(schema.required)) {
     const missing = schema.required.filter(
-      (name): name is string => typeof name === "string" && given[name] === undefined,
+      (name): name is string =>
+        typeof name === "string" && (!Object.hasOwn(given, name) || given[name] === undefined),
     );
     if (missing.length > 0)
       return `missing required argument${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`;
@@ -50,6 +51,8 @@ export function argumentProblem(schemaText: string, args: unknown): string | und
   if (schema.properties !== null && typeof schema.properties === "object") {
     const properties = schema.properties as Record<string, Schema>;
     for (const [name, value] of Object.entries(given)) {
+      // Own properties only: an argument named "toString" or "__proto__" isn't in every schema.
+      if (!Object.hasOwn(properties, name)) continue;
       const property = properties[name];
       if (property === undefined || property === null || typeof property !== "object") continue;
       if (property.type !== undefined && !fits(value, property.type)) {

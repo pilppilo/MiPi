@@ -27,15 +27,18 @@ import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import {
   findAnswer,
   forgetSession,
+  listTools,
   type McpHttpReply,
   type McpPost,
   mcpRequest,
 } from "../src/extensions/optional/plugs/mcp.ts";
+import { shapeResult } from "../src/extensions/optional/plugs/tools.ts";
 import { argumentProblem, toolPermission } from "../src/extensions/optional/plugs/rules.ts";
 import {
   checkAuth,
   checkStaticHeaders,
   checkUrl,
+  keptTool,
   type PlugConfig,
   PlugsDoc,
   PlugTools,
@@ -258,6 +261,49 @@ describe("the MCP client", () => {
       reason: expect.stringContaining("401"),
     });
   });
+
+  /** A `McpPost` whose `tools/list` answers come from `page`, after a plain handshake. */
+  const lister = (page: (cursor: unknown) => Record<string, unknown>) => {
+    let lists = 0;
+    const post: McpPost = async (body) => {
+      const rpc = JSON.parse(body) as Rpc;
+      const result =
+        rpc.method === "initialize"
+          ? { protocolVersion: "2025-06-18" }
+          : rpc.method === "tools/list"
+            ? (lists++, page(rpc.params?.["cursor"]))
+            : undefined;
+      return {
+        kind: "response",
+        status: rpc.id === undefined ? 202 : 200,
+        headers: [["content-type", "application/json"]],
+        body: rpc.id === undefined ? "" : JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }),
+        cut: false,
+      };
+    };
+    return { post, lists: () => lists };
+  };
+
+  it("stops listing when a server repeats a cursor, and says when it had more pages than MiPi reads", async () => {
+    forgetSession("loop");
+    const looping = lister(() => ({ tools: [{ name: "a" }], nextCursor: "same" }));
+    expect(await listTools("loop", looping.post)).toMatchObject({ kind: "tools", more: false });
+    // The first page, then the one the cursor named: no third trip for the same cursor.
+    expect(looping.lists()).toBe(2);
+
+    forgetSession("long");
+    const long = lister((cursor) => ({
+      tools: [{ name: `t${String(cursor ?? 0)}` }],
+      nextCursor: String(Number(cursor ?? 0) + 1),
+    }));
+    const listed = await listTools("long", long.post);
+    expect(listed).toMatchObject({ kind: "tools", more: true });
+    expect(long.lists()).toBe(10);
+
+    forgetSession("short");
+    const short = lister(() => ({ tools: [{ name: "only" }] }));
+    expect(await listTools("short", short.post)).toMatchObject({ kind: "tools", more: false });
+  });
 });
 
 describe("plug checks", () => {
@@ -268,6 +314,34 @@ describe("plug checks", () => {
     expect(argumentProblem(schema, { action: 3 })).toMatch(/action must be string/);
     expect(argumentProblem('{"properties":{"n":{"type":"number"}}}', { n: 2 })).toBeUndefined();
     expect(argumentProblem("not json", { anything: true })).toBeUndefined();
+    // Only own properties: names on Object.prototype are neither given nor described.
+    expect(argumentProblem('{"required":["toString"]}', {})).toMatch(
+      /missing required argument: toString/,
+    );
+    expect(
+      argumentProblem('{"properties":{}}', JSON.parse('{"constructor":1,"__proto__":2}')),
+    ).toBeUndefined();
+  });
+
+  it("keeps tools whose names a server namespaces with colons", () => {
+    expect(keptTool({ name: "service:action", inputSchema: { type: "object" } })).toMatchObject({
+      name: "service:action",
+    });
+    expect(keptTool({ name: "bad name" })).toBeUndefined();
+  });
+
+  it("keeps structured content when the text beside it is empty", () => {
+    const plug = { name: "Plane" } as PlugConfig;
+    const shaped = shapeResult(plug, "workitem", {
+      content: [{ type: "text", text: "" }],
+      structuredContent: { id: "W-1" },
+    });
+    expect(JSON.stringify(shaped.output)).toContain("W-1");
+    const texted = shapeResult(plug, "workitem", {
+      content: [{ type: "text", text: "said" }],
+      structuredContent: { id: "W-2" },
+    });
+    expect(JSON.stringify(texted.output)).not.toContain("W-2");
   });
 
   it("reads a tool's own setting first, then the plug's default; a server's hints never count", () => {
@@ -600,6 +674,34 @@ describe("the plug tools", () => {
         isError: true,
       });
       expect(sent.length).toBe(sentBefore);
+
+      // A blocked tool's schema isn't read either, even by a bot that knows its name.
+      const [schema] = await (
+        await turn(writer, "web", [call("plug_schema", { plug: "Plane", tool: "ping" })])
+      )();
+      expect(schema).toEqual({
+        text: expect.stringContaining("the owner blocked ping"),
+        isError: true,
+      });
+      expect(schema!.text).not.toContain("Input schema");
+    }));
+
+  it("refuses a blocked tool before checking its arguments", () =>
+    withAgent("block-first", async ({ addPlug, bot, saveSecret, sent, turn }) => {
+      const writer = await bot("Writer");
+      const secretId = await saveSecret(writer);
+      await addPlug({
+        auth: { kind: "secret", secretId },
+        bots: [writer],
+        toolPermissions: { workitem: "block" },
+      });
+      const [result] = await (await turn(writer, "web", [plugCall({ id: "1" })]))();
+      expect(result).toEqual({
+        text: expect.stringContaining("the owner blocked workitem"),
+        isError: true,
+      });
+      expect(result!.text).not.toContain("missing required");
+      expect(sent).toHaveLength(0);
     }));
 
   it("records a denial in the Vault's audit and sends nothing", () =>
@@ -715,6 +817,23 @@ describe("Settings → Plugs routes", () => {
       expect(
         (await dispatch(request("/api/plugs", "POST", { name: "plane", url: URL_ }))).status,
       ).toBe(409);
+      // Unknown fields are refused on create, as on edit; so is a header the secret itself goes in.
+      expect(
+        (
+          await dispatch(
+            request("/api/plugs", "POST", { name: "Other", url: URL_, secretValue: "x" }),
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        await dispatch(
+          request("/api/plugs", "POST", {
+            name: "Other",
+            url: URL_,
+            auth: { kind: "secret", secretId, staticHeaders: { "x-api-key": "x" } },
+          }),
+        ),
+      ).toMatchObject({ status: 400, json: { error: expect.stringContaining("Vault secret") } });
 
       const listed = await dispatch(request("/api/plugs"));
       expect(listed.json).toMatchObject({
@@ -767,6 +886,17 @@ describe("Settings → Plugs routes", () => {
       expect(
         (await dispatch(request(`/api/plugs/${id}`, "PATCH", { secretValue: "x" }))).status,
       ).toBe(400);
+      // A new address clears the old server's settings, even ones sent in the same change.
+      expect(
+        (
+          await dispatch(
+            request(`/api/plugs/${id}`, "PATCH", {
+              url: "https://mcp.example.com/moved",
+              toolPermissions: { workitem: "allow" },
+            }),
+          )
+        ).json,
+      ).toMatchObject({ url: "https://mcp.example.com/moved", toolPermissions: {} });
       // A new address clears the old server's tools and their settings.
       expect(
         (
@@ -781,4 +911,56 @@ describe("Settings → Plugs routes", () => {
       expect((await dispatch(request("/api/plugs"))).json).toMatchObject({ plugs: [] });
       expect((await dispatch(request(`/api/plugs/${id}`, "DELETE"))).status).toBe(404);
     }));
+
+  for (const change of ["removed", "moved"] as const) {
+    it(`keeps no tools from a refresh whose plug was ${change} while the server answered`, () =>
+      withAgent(`refresh-${change}`, async ({ composition, harness, server }) => {
+        const runtime = { harness, diag: { emit() {} } };
+        const dispatch = async (input: ExtensionRouteInput) => {
+          const reply = await composition.routes.dispatch(input, runtime);
+          const text = reply.body === null ? "" : new TextDecoder().decode(reply.body);
+          return {
+            status: reply.status,
+            json: text === "" ? undefined : (JSON.parse(text) as Record<string, unknown>),
+          };
+        };
+        // The server holds its tools/list answer until the plug has changed.
+        let listing: () => void = () => {};
+        const listed = new Promise<void>((resolve) => (listing = resolve));
+        let release: () => void = () => {};
+        const released = new Promise<void>((resolve) => (release = resolve));
+        vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if ((JSON.parse(await request.clone().text()) as Rpc).method === "tools/list") {
+            listing();
+            await released;
+          }
+          return server.handle(request);
+        });
+        const created = await dispatch(
+          request("/api/plugs", "POST", { name: "Public", url: URL_, bots: [1] }),
+        );
+        const id = created.json!["id"] as string;
+        const refreshing = dispatch(request(`/api/plugs/${id}/refresh`, "POST", {}));
+        await listed;
+        if (change === "removed") {
+          expect((await dispatch(request(`/api/plugs/${id}`, "DELETE"))).status).toBe(204);
+        } else {
+          expect(
+            (
+              await dispatch(
+                request(`/api/plugs/${id}`, "PATCH", { url: "https://mcp.example.com/other" }),
+              )
+            ).status,
+          ).toBe(200);
+        }
+        release();
+        expect((await refreshing).status).toBe(change === "removed" ? 404 : 409);
+        const kept = await harness.commit(
+          async (tx) => (await tx.doc(PlugTools, id, null)).tools.length,
+          ctx,
+        );
+        expect(kept).toBe(0);
+      }));
+  }
 });

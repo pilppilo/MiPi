@@ -283,12 +283,21 @@ export async function listTools(
   post: McpPost,
   extra: Readonly<Record<string, string>> = {},
 ): Promise<
-  | { readonly kind: "tools"; readonly tools: readonly unknown[]; readonly protocolVersion: string }
+  | {
+      readonly kind: "tools";
+      readonly tools: readonly unknown[];
+      readonly protocolVersion: string;
+      /** The server offered another page past `MAX_LIST_PAGES`. */
+      readonly more: boolean;
+    }
   | Exclude<McpOutcome, { readonly kind: "result" }>
 > {
   const tools: unknown[] = [];
   let cursor: string | undefined;
   let protocolVersion = "";
+  // A server that hands back a cursor it already gave would only repeat itself: stop there.
+  const seen = new Set<string>();
+  let more = false;
   for (let page = 0; page < MAX_LIST_PAGES; page++) {
     const outcome = await mcpRequest(
       key,
@@ -302,9 +311,12 @@ export async function listTools(
     const result = (outcome.result ?? {}) as { tools?: unknown; nextCursor?: unknown };
     if (Array.isArray(result.tools)) tools.push(...result.tools);
     if (typeof result.nextCursor !== "string" || result.nextCursor === "") break;
+    if (seen.has(result.nextCursor)) break;
+    seen.add(result.nextCursor);
     cursor = result.nextCursor;
+    more = page === MAX_LIST_PAGES - 1;
   }
-  return { kind: "tools", tools, protocolVersion };
+  return { kind: "tools", tools, protocolVersion, more };
 }
 
 /**

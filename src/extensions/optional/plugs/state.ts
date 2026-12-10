@@ -224,7 +224,8 @@ export function keptTool(tool: unknown): CachedTool | undefined {
   const { name, description, inputSchema } = tool as Record<string, unknown>;
   if (typeof name !== "string" || name.length === 0 || name.length > MAX_TOOL_NAME)
     return undefined;
-  if (!/^[A-Za-z0-9_.\-/]+$/.test(name)) return undefined;
+  // Colons too: many servers namespace their tools (`service:action`).
+  if (!/^[A-Za-z0-9_.\-/:]+$/.test(name)) return undefined;
   const schema =
     inputSchema !== null && typeof inputSchema === "object" && !Array.isArray(inputSchema)
       ? JSON.stringify(inputSchema)

@@ -7,7 +7,7 @@
  * of changed tools before they are kept (slice 3) come later.
  */
 import { type FormEvent, useEffect, useId, useState } from "react";
-import type { ConversationSummary } from "../protocol.ts";
+import { type ConversationSummary, ROOT_CONVERSATION_ID } from "../protocol.ts";
 import type {
   PlugPermission,
   PlugsList,
@@ -52,6 +52,23 @@ export const toolSetting = (
   tool: string,
 ): ToolPermission =>
   Object.hasOwn(plug.toolPermissions, tool) ? plug.toolPermissions[tool]! : plug.permission;
+
+/**
+ * The tool settings to save when the owner sets one tool: the saved ones for tools the plug lists now, plus this one.
+ * A setting for a tool that's gone is left out, so an edit never brings back what a refresh dropped.
+ */
+export function nextToolPermissions(
+  saved: Readonly<Record<string, ToolPermission>>,
+  listed: readonly string[],
+  tool: string,
+  choice: ToolPermission,
+): Record<string, ToolPermission> {
+  const kept = new Set(listed);
+  return {
+    ...Object.fromEntries(Object.entries(saved).filter(([name]) => kept.has(name))),
+    [tool]: choice,
+  };
+}
 
 /** A plug's second line: where it is and how much it offers. */
 export function plugDetail(plug: PlugView): string {
@@ -223,7 +240,7 @@ function PlugForm({
   const [headers, setHeaders] = useState(
     headersText(plug?.auth.kind === "secret" ? plug.auth.staticHeaders : undefined),
   );
-  const [bots, setBots] = useState<readonly number[]>(plug?.bots ?? [1]);
+  const [bots, setBots] = useState<readonly number[]>(plug?.bots ?? [ROOT_CONVERSATION_ID]);
   const [permission, setPermission] = useState<PlugPermission>(plug?.permission ?? "ask");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -237,7 +254,9 @@ function PlugForm({
       ({ tools: listed }) => {
         if (!controller.signal.aborted) setTools(listed);
       },
-      () => undefined,
+      (failure: unknown) => {
+        if (!controller.signal.aborted) setError(`Couldn't load the tools: ${errorText(failure)}`);
+      },
     );
     return () => controller.abort();
   }, [plug?.id, plug?.fetchedAt]);
@@ -287,23 +306,32 @@ function PlugForm({
     }
   };
 
-  // A tool's setting saves at once, as in Claude's connector settings.
-  const [settings, setSettings] = useState<Pick<PlugView, "permission" | "toolPermissions">>({
-    permission: plug?.permission ?? "ask",
-    toolPermissions: plug?.toolPermissions ?? {},
-  });
+  // A tool's setting saves at once, as in Claude's connector settings. The saved settings follow the plug as it
+  // reloads (a refresh drops a gone tool's setting on the server), so an edit never writes back a stale one.
+  const savedTools = plug?.toolPermissions;
+  const [toolPermissions, setToolPermissions] = useState<Readonly<Record<string, ToolPermission>>>(
+    savedTools ?? {},
+  );
+  const savedToolsKey = JSON.stringify(savedTools ?? {});
+  useEffect(() => {
+    setToolPermissions(JSON.parse(savedToolsKey) as Record<string, ToolPermission>);
+  }, [savedToolsKey]);
+  // Tool rows show the default as the form has it now, saved or not.
+  const shown = { permission, toolPermissions };
   const setTool = async (tool: string, value: string) => {
     const choice = TOOL_CHOICES.find((option) => option.value === value)?.value;
     if (plug === undefined || choice === undefined) return;
-    const toolPermissions: Record<string, ToolPermission> = {
-      ...settings.toolPermissions,
-      [tool]: choice,
-    };
+    const next = nextToolPermissions(
+      toolPermissions,
+      (tools ?? []).map(({ name: one }) => one),
+      tool,
+      choice,
+    );
     setBusy(true);
     setError(undefined);
     try {
-      const updated = await plugsApi.update(plug.id, { toolPermissions });
-      setSettings({ permission: updated.permission, toolPermissions: updated.toolPermissions });
+      const updated = await plugsApi.update(plug.id, { toolPermissions: next });
+      setToolPermissions(updated.toolPermissions);
       changed?.();
     } catch (failure) {
       setError(errorText(failure));
@@ -326,6 +354,7 @@ function PlugForm({
         ...(result.removed.length > 0 ? [`${result.removed.length} gone`] : []),
         ...(result.changed.length > 0 ? [`${result.changed.length} changed`] : []),
         ...(result.dropped > 0 ? [`${result.dropped} left out`] : []),
+        ...(result.more ? ["the service listed more than MiPi reads"] : []),
       ];
       setRefreshNote(`Refreshed: ${parts.join(", ")}.`);
       changed?.();
@@ -472,7 +501,7 @@ function PlugForm({
                 key={tool.name}
                 title={tool.name}
                 detail={tool.description.slice(0, 160)}
-                value={toolSetting(settings, tool.name)}
+                value={toolSetting(shown, tool.name)}
                 disabled={locked}
                 options={TOOL_CHOICES.map(({ value, label: text, detail }) => ({
                   value,

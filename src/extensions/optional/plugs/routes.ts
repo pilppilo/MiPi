@@ -85,10 +85,23 @@ async function list(context: ExtensionRouteContext): Promise<Response> {
   return json({ ...state, secrets: context.vault?.headerSecrets() ?? [] });
 }
 
-/** A Vault secret a plug names must be a header secret that exists now. */
-const secretMissing = (context: ExtensionRouteContext, auth: PlugConfig["auth"]): boolean =>
-  auth.kind === "secret" &&
-  !(context.vault?.headerSecrets() ?? []).some(({ id }) => id === auth.secretId);
+/**
+ * Why a plug's sign-in can't be kept: the Vault secret it names must be a header secret that exists now, and no
+ * static header may be the one the secret goes in (the Vault would refuse every call).
+ */
+function authProblem(context: ExtensionRouteContext, auth: PlugConfig["auth"]): string | undefined {
+  if (auth.kind !== "secret") return undefined;
+  const secret = (context.vault?.headerSecrets() ?? []).find(({ id }) => id === auth.secretId);
+  if (secret === undefined) return "That Vault secret isn't a header secret in the Vault";
+  const clash = Object.keys(auth.staticHeaders ?? {}).find(
+    (name) => name.toLowerCase() === secret.header.toLowerCase(),
+  );
+  return clash === undefined
+    ? undefined
+    : `The ${clash} header carries the Vault secret: remove it from the other headers`;
+}
+
+const CREATE_FIELDS = new Set(["name", "url", "auth", "bots", "permission"]);
 
 async function create(
   request: ExtensionRouteRequest,
@@ -96,14 +109,16 @@ async function create(
 ): Promise<Response> {
   const input = bodyOf(request);
   if (input === undefined) return error("Send the plug as JSON", 400);
+  const unknownField = Object.keys(input).find((key) => !CREATE_FIELDS.has(key));
+  if (unknownField !== undefined) return error(`"${unknownField}" isn't a plug field`, 400);
   const name = checkName(input["name"]);
   if (!name.ok) return error(name.reason, 400);
   const url = checkUrl(input["url"], await ownHostsOf(context));
   if (!url.ok) return error(url.reason, 400);
   const auth = checkAuth(input["auth"] ?? { kind: "none" });
   if (!auth.ok) return error(auth.reason, 400);
-  if (secretMissing(context, auth.value))
-    return error("That Vault secret isn't a header secret in the Vault", 400);
+  const authRefused = authProblem(context, auth.value);
+  if (authRefused !== undefined) return error(authRefused, 400);
   const bots = checkBots(input["bots"]);
   if (!bots.ok) return error(bots.reason, 400);
   const permission = checkPermission(input["permission"]);
@@ -158,9 +173,8 @@ async function update(
   if ("auth" in input) {
     const checked = checkAuth(input["auth"]);
     if (!checked.ok) return error(checked.reason, 400);
-    if (secretMissing(context, checked.value)) {
-      return error("That Vault secret isn't a header secret in the Vault", 400);
-    }
+    const refused = authProblem(context, checked.value);
+    if (refused !== undefined) return error(refused, 400);
     patch.auth = checked.value;
   }
   if ("bots" in input) {
@@ -195,8 +209,9 @@ async function update(
     const next: PlugConfig = {
       ...current,
       ...patch,
-      // Another server: a setting for one of the old server's tools says nothing about a tool of the same name there.
-      ...(moved && patch.toolPermissions === undefined ? { toolPermissions: {} } : {}),
+      // Another server: a setting for one of the old server's tools says nothing about a tool of the same name there,
+      // even one sent in the same change (it names tools the new server hasn't listed yet).
+      ...(moved ? { toolPermissions: {} } : {}),
       updatedAt: Date.now(),
     };
     doc.plugs[index] = next;
@@ -332,7 +347,13 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     }
     kept.push(one);
   }
-  const diff = await context.harness.commit(async (tx) => {
+  const saved = await context.harness.commit(async (tx) => {
+    // The plug may have been removed or moved while its server answered: then these tools aren't its tools.
+    const plugs = await tx.doc(PlugsDoc);
+    const index = plugs.plugs.findIndex((one) => one.id === id);
+    const current = index < 0 ? undefined : plain(plugs.plugs[index]!);
+    if (current === undefined) return { kind: "missing" as const };
+    if (current.url !== plug.url) return { kind: "moved" as const };
     const doc = await tx.doc(PlugTools, id, null);
     const before = new Map(doc.tools.map((tool) => [tool.name, tool]));
     const after = new Map(kept.map((tool) => [tool.name, tool]));
@@ -353,13 +374,7 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     doc.fetchedAt = Date.now();
     doc.protocolVersion = listed.protocolVersion;
     // A tool that's gone loses its setting: should the service bring one back by that name, it starts on the default.
-    const plugs = await tx.doc(PlugsDoc);
-    const index = plugs.plugs.findIndex((one) => one.id === id);
-    const current = index < 0 ? undefined : plain(plugs.plugs[index]!);
-    if (
-      current !== undefined &&
-      changes.removed.some((name) => Object.hasOwn(current.toolPermissions, name))
-    ) {
+    if (changes.removed.some((name) => Object.hasOwn(current.toolPermissions, name))) {
       plugs.plugs[index] = {
         ...current,
         toolPermissions: Object.fromEntries(
@@ -367,12 +382,26 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
         ),
       };
     }
-    return changes;
+    return { kind: "kept" as const, changes };
   }, BACKGROUND_CONTEXT);
+  switch (saved.kind) {
+    case "missing":
+      return error("No such plug", 404);
+    case "moved":
+      return error(`${plug.name}'s address changed while refreshing: refresh it again`, 409);
+    case "kept":
+      break;
+    default: {
+      const _: never = saved;
+      return error("Unknown result", 500);
+    }
+  }
+  const diff = saved.changes;
   return json({
     ...diff,
     unchanged: kept.length - diff.added.length - diff.changed.length,
     dropped,
+    more: listed.more,
     tools: kept.map(({ name, description }) => ({ name, description })),
     protocolVersion: listed.protocolVersion,
   });

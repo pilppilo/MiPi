@@ -10,9 +10,9 @@ Plugs connect MiPi's bots to remote services that speak MCP (the Model Context P
 2. Give it a name and the service's MCP address, starting with `https://`. MiPi uses MCP's Streamable HTTP transport. A service that only offers the older HTTP+SSE transport is refused, with a message saying so.
 3. Choose how MiPi signs in:
    - **Nothing**, for a public service.
-   - **A Vault secret**, for a service that takes an API key in a header. Add the key in **Settings → Vault** first, as a secret sent the way the service expects (most take `Authorization: Bearer <key>`). The secret must allow `POST` to the plug's address, and its bots must include the bots that will use the plug. Headers that aren't secret, such as a workspace slug, go in **Other headers**.
+   - **A Vault secret**, for a service that takes an API key in a header. Add the key in **Settings → Vault** first, as a secret sent the way the service expects (most take `Authorization: Bearer <key>`). The secret must allow `POST` to the plug's address, and its bots must include the bots that will use the plug. Headers that aren't secret, such as a workspace slug, go in **Other headers**; the header the secret itself goes in can't be one of them.
 4. Tick the bots that may use it. MiPi is ticked by default. A cobot uses its bot's plugs; a side chat uses none.
-5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes. A tool the service drops loses its setting, and a new address starts every tool on the default again.
+5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes. MiPi reads up to 10 pages of a service's tool list and says so when it had more. A tool the service drops loses its setting, and a new address starts every tool on the default again.
 
 ### Plane
 
@@ -28,7 +28,7 @@ Plugs work like MCP connectors in Claude: each tool has a setting of its own.
 
 - **Allow**: the tool runs without asking.
 - **Ask first**: it waits for your yes on a card that shows the plug, the tool and its arguments.
-- **Block**: it never runs, and bots don't see it in the plug's list.
+- **Block**: it never runs, and bots don't see it: not in the plug's list, and not its description or schema, even if a bot asks for it by name.
 
 Open a plug and set each tool under **Tools**; a change saves at once. **New tools** is the plug's default for any tool without a setting of its own, including ones the service adds later. It starts on **Ask first**. MiPi never trusts a service's own claim that a tool is read-only.
 
