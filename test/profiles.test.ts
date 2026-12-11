@@ -157,7 +157,7 @@ describe("tool profiles", () => {
     expect(call?.approval?.kind).toBe("self");
   });
 
-  it("offers the browser only on main, where opening, clicking and typing may run without a card (MIPI-118)", () => {
+  it("offers the browser only on main, where opening, clicking and typing ask only under the egress lock (MIPI-118)", () => {
     const browser = [
       "browser_open",
       "browser_snapshot",
@@ -177,6 +177,9 @@ describe("tool profiles", () => {
       .filter(({ writesOutside }) => writesOutside === true)
       .map(({ name }) => name);
     expect(writes).toEqual(["browser_open", "browser_click", "browser_type"]);
+    // They ask only under the egress lock (a self approval), so the table, not `Profiles`, keeps them on main.
+    for (const tool of PROFILES.toolsFor("main").filter(({ name }) => writes.includes(name)))
+      expect(tool.approval?.kind, tool.name).toBe("self");
   });
 
   it.each(PROFILE_NAMES)("offers a %s conversation exactly its profile's tools", async (name) => {
