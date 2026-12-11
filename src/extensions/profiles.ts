@@ -27,6 +27,18 @@ const VAULT = [
 const PLUG_TOOLS = ["plug_list", "plug_schema", "plug_call"] as const;
 
 /**
+ * The browser (MIPI-118): MiPi only, for now. `browser_open`, `browser_click` and `browser_type` can change things on
+ * sites and don't ask first, so `Profiles` refuses them anywhere but `main` until they do.
+ */
+const BROWSER = [
+  "browser_open",
+  "browser_snapshot",
+  "browser_click",
+  "browser_type",
+  "browser_screenshot",
+] as const;
+
+/**
  * Adding plugs, signing in to them, fixing and removing them from chat (MIPI-142, MIPI-144): MiPi and purpose bots only,
  * never a cobot or a side chat. Each asks the owner first, except `plug_directory`, which only reads MiPi's own list.
  */
@@ -75,6 +87,7 @@ export const PROFILE_TABLE: ProfileTable = {
       ...VAULT,
       ...PLUG_TOOLS,
       ...PLUG_MANAGE_TOOLS,
+      ...BROWSER,
       "create_bot",
       "bind_door",
       "message_bot",

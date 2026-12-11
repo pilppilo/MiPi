@@ -20,6 +20,7 @@ import type { VaultProviderRegistration } from "./vault-connector.ts";
 import type { ReportSourceError, WakeSource } from "./wake-sources.ts";
 import type { DiagSink } from "./diag.ts";
 import type { ExtensionRouteRegistration } from "./routes.ts";
+import type { BrowserBackendRegistration } from "./browser.ts";
 import { capabilityList, isCapabilityId } from "../protocol.ts";
 
 /** `builtin` ships on by default; `optional` is added at build time (an npm extension is one too, on Workers). */
@@ -106,6 +107,11 @@ export interface MipiExtension {
    * Checked for every installed extension; mounted only while the extension is active: a replaced one's return `404`.
    */
   readonly routes?: readonly ExtensionRouteRegistration[];
+  /**
+   * Browser backends (`browser.ts`, MIPI-118), made from the lane's bindings: one whose bindings are missing is off.
+   * Not registered for an extension that was replaced.
+   */
+  readonly browserBackends?: readonly BrowserBackendRegistration[];
 }
 
 /** One replacement, for the startup report and the admin status. */
