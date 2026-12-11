@@ -17,6 +17,7 @@ import {
 import { Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
+import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
 import {
   type BrowserBackendRegistration,
   createBrowserBackends,
@@ -26,7 +27,11 @@ import { createBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { mergeOrigins } from "../src/agent/egress-lock.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
-import { BROWSER_TOOL_NAMES, landedRefusal } from "../src/extensions/builtin/browser/tools.ts";
+import {
+  BROWSER_LOCK_REASON,
+  BROWSER_TOOL_NAMES,
+  landedRefusal,
+} from "../src/extensions/builtin/browser/tools.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
 import { sandboxBrowserBackend } from "../src/extensions/optional/cloudflare-sandbox/backend.ts";
@@ -609,8 +614,11 @@ async function openAgent(sandbox: FakeSandbox | undefined) {
   let sequence = 0;
   /** The door the next turn's input comes through: `relay` makes it an external turn. */
   const from = { door: "web" };
-  const turn = async (id: ConversationId, ...calls: ReturnType<typeof fauxToolCall>[]) => {
+  /** Starts a turn that makes `calls`, and returns what waits for it to end with their results. */
+  const start = async (id: ConversationId, ...calls: ReturnType<typeof fauxToolCall>[]) => {
     const chat = (await harness.conversation(id, ctx))!;
+    // This turn's calls only: a later turn's context still holds an earlier turn's results.
+    const ids = new Set(calls.map((made) => made.id));
     const results: { parts: Part[]; text: string; isError: boolean }[] = [];
     faux.setResponses([
       ...calls.map(
@@ -619,7 +627,7 @@ async function openAgent(sandbox: FakeSandbox | undefined) {
       ),
       ({ messages }: { messages: Message[] }) => {
         for (const message of messages) {
-          if (message.role === "toolResult") {
+          if (message.role === "toolResult" && ids.has(message.toolCallId)) {
             results.push({
               parts: message.content as Part[],
               text: message.content
@@ -636,10 +644,44 @@ async function openAgent(sandbox: FakeSandbox | undefined) {
       { type: "input", content: "go", requestId: `${from.door}:${++sequence}` },
       ctx,
     );
-    expect((await submission.wait(ctx)).status).toBe("done");
-    return results;
+    return async () => {
+      expect((await submission.wait(ctx)).status).toBe("done");
+      return results;
+    };
   };
-  return { composition, from, harness, main, turn };
+  const turn = async (id: ConversationId, ...calls: ReturnType<typeof fauxToolCall>[]) =>
+    (await start(id, ...calls))();
+  const graph = async () => {
+    const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+    observation.detach();
+    return observation.value;
+  };
+  /** Waits until a call waits on the owner, and returns it. */
+  const pending = async () => {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      const current = await graph();
+      const ref = approvalsIn(current)[0];
+      if (ref !== undefined) return { graph: current, ref };
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("No approval became pending");
+  };
+  const decide = async (
+    { graph: shown, ref }: Awaited<ReturnType<typeof pending>>,
+    decision: "approve" | "deny",
+  ) => {
+    expect(
+      await resolveApproval(
+        harness,
+        shown,
+        ref.id,
+        { decision, decidedBy: "web:owner" },
+        Date.now(),
+        ctx,
+      ),
+    ).toEqual({ kind: "resolved" });
+  };
+  return { composition, decide, from, graph, harness, main, pending, start, turn };
 }
 
 function withAgent(
@@ -740,20 +782,107 @@ describe("the browser tools on the harness", () => {
     });
   });
 
-  it("under the egress lock, refuses opening, clicking and typing but still reads the page", () => {
+  it.each([
+    [
+      "opening",
+      () => call("browser_open", { url: "https://example.com/start?q=1" }),
+      "Open example.com/start in the browser (with a query)",
+      "open https://example.com/start?q=1",
+    ],
+    [
+      "clicking",
+      () => call("browser_click", { ref: "e1" }),
+      "Click e1 on the page open in the browser",
+      "click e1",
+    ],
+    [
+      "typing",
+      () => call("browser_type", { ref: "e2", text: "my order 12345", submit: true }),
+      'Type "my order 12345" into e2 and press Enter',
+      'type e2 "my order 12345" true',
+    ],
+  ])(
+    "under the egress lock, asks before %s, and runs it only once the owner approves (MIPI-119)",
+    (name, make, summary, called) => {
+      const sandbox = new FakeSandbox();
+      return withAgent(`locked-${name}`, sandbox, async (agent) => {
+        await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, ["api.example.com"]), ctx);
+
+        // Denied: the browser is never touched.
+        let done = await agent.start(agent.main, make());
+        let request = await agent.pending();
+        expect(
+          (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
+        ).toBe(`${summary}. This chat holds private data from api.example.com.`);
+        expect(sandbox.calls).toEqual([]);
+        await agent.decide(request, "deny");
+        expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
+        expect(sandbox.calls).toEqual([]);
+
+        // Approved: it runs, once.
+        done = await agent.start(agent.main, make());
+        request = await agent.pending();
+        await agent.decide(request, "approve");
+        expect(await done()).toMatchObject([{ isError: false }]);
+        expect(sandbox.calls).toEqual([called]);
+      });
+    },
+  );
+
+  it("gives each acting tool the egress lock's card, and the reading tools none", () =>
+    withAgent("lock-policies", new FakeSandbox(), async ({ composition }) => {
+      const tools = composition.extensions.tools;
+      for (const name of ["browser_open", "browser_click", "browser_type"]) {
+        const tool = tools.get(name);
+        expect(tool?.approval?.kind, name).toBe("self");
+        const ask = tool?.approval?.describe({ url: "https://example.com/", ref: "e1" });
+        expect(ask?.reason, name).toBe(BROWSER_LOCK_REASON);
+      }
+      for (const name of ["browser_snapshot", "browser_screenshot"])
+        expect(tools.get(name)?.approval, name).toBeUndefined();
+    }));
+
+  it("under the egress lock, still reads the page without asking", () => {
     const sandbox = new FakeSandbox();
-    return withAgent("locked", sandbox, async ({ harness, main, turn }) => {
+    return withAgent("locked-read", sandbox, async ({ harness, main, turn }) => {
       await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+      const results = await turn(main, call("browser_snapshot"), call("browser_screenshot"));
+      expect(results.map(({ isError }) => isError)).toEqual([false, false]);
+      expect(sandbox.calls).toEqual(["snapshot 30000", "screenshot 250000"]);
+    });
+  });
+
+  it("under the egress lock, refuses typing too long to show on a card, without asking", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent("locked-long", sandbox, async ({ graph, harness, main, turn }) => {
+      await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+      const [result] = await turn(
+        main,
+        call("browser_type", { ref: "e2", text: "x".repeat(2_500) }),
+      );
+      expect(result!.isError).toBe(true);
+      expect(result!.text).toContain("too long to show in full on an approval card");
+      expect(approvalsIn(await graph())).toEqual([]);
+      expect(sandbox.calls).toEqual([]);
+    });
+  });
+
+  it("under the egress lock, still refuses a relay turn outright, with no card", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent("locked-relay", sandbox, async ({ from, graph, harness, main, turn }) => {
+      await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+      from.door = "relay";
       const results = await turn(
         main,
         call("browser_open", { url: "https://example.com/" }),
         call("browser_click", { ref: "e1" }),
-        call("browser_type", { ref: "e2", text: "data" }),
-        call("browser_snapshot"),
+        call("browser_type", { ref: "e2", text: "hi" }),
       );
-      expect(results.map(({ isError }) => isError)).toEqual([true, true, true, false]);
-      expect(results[0]!.text).toContain("this chat holds private data from api.example.com");
-      expect(sandbox.calls).toEqual(["snapshot 30000"]);
+      expect(results.map(({ isError }) => isError)).toEqual([true, true, true]);
+      for (const { text } of results)
+        expect(text).toContain("only the owner's own message can use the browser");
+      expect(approvalsIn(await graph())).toEqual([]);
+      expect(sandbox.calls).toEqual([]);
     });
   });
 
