@@ -386,15 +386,27 @@ async function onBrowser<T>(
 }
 
 /**
- * The cookies of a browser context: the page's own when it has one (Browser Run may not use the default context), the
- * default otherwise.
+ * The cookies of the sign-in tab's browser context. `Target.getTargets` gives every tab a `browserContextId`, the
+ * default profile's included, but `Storage.getCookies` accepts only a context `Target.getBrowserContexts` lists (one
+ * made with `Target.createBrowserContext`); the default's id fails with "Failed to find browser context". So the id is
+ * passed only when Chrome lists it, and the default context is read without one.
  */
 async function cookiesOf(cdp: Cdp, context?: string): Promise<CdpCookie[]> {
+  const created =
+    context === undefined ? [] : await browserContexts(cdp).catch(() => [] as string[]);
   const { cookies } = await cdp.send(
     "Storage.getCookies",
-    context === undefined ? {} : { browserContextId: context },
+    context !== undefined && created.includes(context) ? { browserContextId: context } : {},
   );
   return Array.isArray(cookies) ? (cookies as CdpCookie[]) : [];
+}
+
+/** The browser contexts made with `Target.createBrowserContext`: never the default one. */
+async function browserContexts(cdp: Cdp): Promise<string[]> {
+  const { browserContextIds } = await cdp.send("Target.getBrowserContexts");
+  return Array.isArray(browserContextIds)
+    ? browserContextIds.filter((id): id is string => typeof id === "string")
+    : [];
 }
 
 /** A page target as Chrome lists it now. */
