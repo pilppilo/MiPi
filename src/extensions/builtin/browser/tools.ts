@@ -139,11 +139,11 @@ function describeType(args: { readonly [key: string]: unknown }): string {
 type LockCheck = "clean" | "ask" | "too-long";
 
 /**
- * The egress lock (MIPI-119) for opening, clicking and typing: undefined to go ahead, or what `execute()` returns.
- * After the park, the owner's answer (approve goes ahead, deny or no answer stops). On a fresh call, read in one commit:
- * a clean chat goes straight through; a chat that holds private data parks on an approval card naming the step and the
- * hosts. A call the card can't show in full is refused instead, so the owner sees every word they approve. Called after
- * the tool's own checks, so the owner is never asked about a step that can't run.
+ * The egress lock (MIPI-119) for opening, clicking and typing, on a fresh call: undefined to go ahead, or what
+ * `execute()` returns. Read in one commit: a clean chat goes straight through; a chat that holds private data parks on
+ * an approval card naming the step and the hosts. A call the card can't show in full is refused instead, so the owner
+ * sees every word they approve. Called after the tool's own checks, so the owner is never asked about a step that
+ * can't run.
  */
 async function askUnderLock(
   api: Api,
@@ -152,21 +152,6 @@ async function askUnderLock(
   summary: string,
   args: unknown,
 ): Promise<ToolExecutionResult | ToolPark | undefined> {
-  if (api.wake !== undefined) {
-    const step = await awaitApproval(api, context);
-    switch (step.kind) {
-      case "approved":
-        return undefined;
-      case "refused":
-        return step.result;
-      case "park":
-        return step.park;
-      default: {
-        const _: never = step;
-        throw new Error("Unknown approval step");
-      }
-    }
-  }
   const check = await api.commit(async (tx): Promise<LockCheck> => {
     const origins = await readOrigins(tx, api.conversationId);
     if (origins.length === 0) return "clean";
@@ -190,6 +175,30 @@ async function askUnderLock(
     default: {
       const _: never = check;
       throw new Error("Unknown lock check");
+    }
+  }
+}
+
+/**
+ * A call woken from its card: the owner's answer, read before anything else (as `web_search`), so a deny or no answer
+ * is reported as such even if a deploy changed the browser or the address rules while the card waited. Undefined when
+ * the owner approved; the tool then runs its own checks again before acting.
+ */
+async function answerOnWake(
+  api: Api,
+  context: Context,
+): Promise<ToolExecutionResult | ToolPark | undefined> {
+  const step = await awaitApproval(api, context);
+  switch (step.kind) {
+    case "approved":
+      return undefined;
+    case "refused":
+      return step.result;
+    case "park":
+      return step.park;
+    default: {
+      const _: never = step;
+      throw new Error("Unknown approval step");
     }
   }
 }
@@ -283,9 +292,12 @@ export const browserOpenTool: ToolRegistration = {
   },
   execute: async (args, api, context) => {
     const { url } = args as { url: string };
-    // The owner-only refusal first: a relay, bot or scheduled turn learns nothing about the address, MiPi's own hosts
-    // included. A call woken from its card passed it before it asked.
-    if (api.wake === undefined) {
+    // Woken from its card: the owner's answer first. Otherwise the owner-only refusal first: a relay, bot or scheduled
+    // turn learns nothing about the address, MiPi's own hosts included. A woken call passed it before it asked.
+    if (api.wake !== undefined) {
+      const answered = await answerOnWake(api, context);
+      if (answered !== undefined) return answered;
+    } else {
       const refusal = await ownerRefusal(api, context, "opened");
       if (refusal !== undefined) return fail(refusal);
     }
@@ -300,8 +312,10 @@ export const browserOpenTool: ToolRegistration = {
     if (refused !== undefined) return fail(`Not opened: ${refused}.`);
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
-    const asked = await askUnderLock(api, context, "opened", describeOpen(url), args);
-    if (asked !== undefined) return asked;
+    if (api.wake === undefined) {
+      const asked = await askUnderLock(api, context, "opened", describeOpen(url), args);
+      if (asked !== undefined) return asked;
+    }
     return run(
       driver,
       ownHosts,
@@ -360,14 +374,20 @@ export const browserClickTool: ToolRegistration = {
   },
   execute: async (args, api, context) => {
     const { ref } = args as { ref: string };
-    if (api.wake === undefined) {
+    // Woken from its card: the owner's answer first. A woken call passed the owner-only check before it asked.
+    if (api.wake !== undefined) {
+      const answered = await answerOnWake(api, context);
+      if (answered !== undefined) return answered;
+    } else {
       const refusal = await ownerRefusal(api, context, "clicked");
       if (refusal !== undefined) return fail(refusal);
     }
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
-    const asked = await askUnderLock(api, context, "clicked", describeClick(ref), args);
-    if (asked !== undefined) return asked;
+    if (api.wake === undefined) {
+      const asked = await askUnderLock(api, context, "clicked", describeClick(ref), args);
+      if (asked !== undefined) return asked;
+    }
     return run(
       driver,
       await ownHostsOf(api, context),
@@ -407,20 +427,26 @@ export const browserTypeTool: ToolRegistration = {
   },
   execute: async (args, api, context) => {
     const { ref, text, submit } = args as { ref: string; text: string; submit?: boolean };
-    if (api.wake === undefined) {
+    // Woken from its card: the owner's answer first. A woken call passed the owner-only check before it asked.
+    if (api.wake !== undefined) {
+      const answered = await answerOnWake(api, context);
+      if (answered !== undefined) return answered;
+    } else {
       const refusal = await ownerRefusal(api, context, "typed");
       if (refusal !== undefined) return fail(refusal);
     }
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
-    const asked = await askUnderLock(
-      api,
-      context,
-      "typed",
-      describeType({ ref, text, submit }),
-      args,
-    );
-    if (asked !== undefined) return asked;
+    if (api.wake === undefined) {
+      const asked = await askUnderLock(
+        api,
+        context,
+        "typed",
+        describeType({ ref, text, submit }),
+        args,
+      );
+      if (asked !== undefined) return asked;
+    }
     return run(
       driver,
       await ownHostsOf(api, context),

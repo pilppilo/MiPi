@@ -829,6 +829,67 @@ describe("the browser tools on the harness", () => {
     },
   );
 
+  it("under the egress lock, reports the owner's answer first, then checks the address again once approved", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent("locked-wake-order", sandbox, async (agent) => {
+      const { harness, main } = agent;
+      await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+      // While each card waits, the address becomes one of MiPi's own (as a deploy could make it).
+      const ownedWhileWaiting = async () => {
+        const request = await agent.pending();
+        await harness.commit(async (tx) => {
+          (await tx.doc(AgentSettings)).ownHosts = ["example.com"];
+        }, ctx);
+        return request;
+      };
+
+      // Denied: the owner's answer, not the address rule.
+      let done = await agent.start(main, call("browser_open", { url: "https://example.com/" }));
+      await agent.decide(await ownedWhileWaiting(), "deny");
+      expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
+
+      // Approved: the address is checked again, and the browser never sees it.
+      await harness.commit(async (tx) => {
+        (await tx.doc(AgentSettings)).ownHosts = [];
+      }, ctx);
+      done = await agent.start(main, call("browser_open", { url: "https://example.com/" }));
+      await agent.decide(await ownedWhileWaiting(), "approve");
+      const [result] = await done();
+      expect(result!.isError).toBe(true);
+      expect(result!.text).toContain("Not opened: MiPi doesn't fetch its own address");
+      expect(sandbox.calls).toEqual([]);
+    });
+  });
+
+  it("under the egress lock, refuses a step that can't run without asking", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent("locked-pre-card", sandbox, async ({ graph, harness, main, turn }) => {
+      await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+      const [result] = await turn(main, call("browser_open", { url: "http://127.0.0.1/" }));
+      expect(result!.isError).toBe(true);
+      expect(result!.text).toContain("IP addresses are refused");
+      expect(approvalsIn(await graph())).toEqual([]);
+      expect(sandbox.calls).toEqual([]);
+    });
+  });
+
+  it("under the egress lock, refuses where no browser runs, without asking", () =>
+    withAgent("locked-no-browser", undefined, async ({ graph, harness, main, turn }) => {
+      await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+      const results = await turn(
+        main,
+        call("browser_open", { url: "https://example.com/" }),
+        call("browser_click", { ref: "e1" }),
+        call("browser_type", { ref: "e2", text: "hi", submit: false }),
+      );
+      expect(results.map(({ text }) => text)).toEqual([
+        NO_BROWSER_REASON,
+        NO_BROWSER_REASON,
+        NO_BROWSER_REASON,
+      ]);
+      expect(approvalsIn(await graph())).toEqual([]);
+    }));
+
   it("gives each acting tool the egress lock's card, and the reading tools none", () =>
     withAgent("lock-policies", new FakeSandbox(), async ({ composition }) => {
       const tools = composition.extensions.tools;
