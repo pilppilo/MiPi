@@ -231,8 +231,19 @@ export async function currentPage(cdp: CdpConnection, sessionId: string): Promis
   const entries = Array.isArray(history["entries"]) ? history["entries"].map(record) : [];
   const index = typeof history["currentIndex"] === "number" ? history["currentIndex"] : -1;
   const entry = entries[index] ?? {};
+  // The history keeps the address that was asked for even when Chromium showed its error page instead; only the main
+  // frame says so (`unreachableUrl`, or its own `chrome-error:` address). Report the error page, so the caller can
+  // tell a failed load from a page.
+  const { frameTree } = await cdp.send("Page.getFrameTree", {}, sessionId);
+  const frame = record(record(frameTree)["frame"]);
+  if (text(frame["unreachableUrl"]) !== "" || text(frame["url"]).startsWith("chrome-error:")) {
+    return { url: CHROME_ERROR_URL, title: "" };
+  }
   return { url: text(entry["url"]), title: text(entry["title"]) };
 }
+
+/** Where Chromium shows a page that failed to load. */
+export const CHROME_ERROR_URL = "chrome-error://chromewebdata/";
 
 /** How long a page may take to load after it was asked for. */
 export const LOAD_TIMEOUT_MS = 15_000;
@@ -245,7 +256,7 @@ export async function navigate(
   sessionId: string,
   url: string,
 ): Promise<PageInfo> {
-  const loaded = cdp.waitFor("Page.loadEventFired", sessionId, LOAD_TIMEOUT_MS);
+  const loaded = untilLoaded(cdp, sessionId, await mainFrameId(cdp, sessionId), LOAD_TIMEOUT_MS);
   const result = await cdp.send("Page.navigate", { url }, sessionId);
   const errorText = text(result["errorText"]);
   if (errorText !== "") {
@@ -258,6 +269,27 @@ export async function navigate(
   // A same-document navigation (a #hash, about:blank again) has no loader and fires no load event.
   if (text(result["loaderId"]) !== "") await loaded;
   return currentPage(cdp, sessionId);
+}
+
+/**
+ * Resolves when the main frame `frameId` has loaded or stopped loading, or after `timeoutMs`. A navigation that aborts,
+ * is blocked, answers 204 or starts a download never fires load, but it does stop loading; an iframe doesn't count.
+ */
+function untilLoaded(
+  cdp: CdpConnection,
+  sessionId: string,
+  frameId: string,
+  timeoutMs: number,
+): Promise<unknown> {
+  return Promise.race([
+    cdp.waitFor("Page.loadEventFired", sessionId, timeoutMs),
+    cdp.waitFor(
+      "Page.frameStoppedLoading",
+      sessionId,
+      timeoutMs,
+      (params) => params["frameId"] === frameId,
+    ),
+  ]);
 }
 
 /** The tab's main frame: the one whose navigation an action waits for. */
@@ -279,16 +311,7 @@ async function settle(
     NAVIGATION_START_MS,
     (params) => params["frameId"] === frameId,
   );
-  // A navigation that aborts, is blocked, answers 204 or starts a download never fires load; it does stop loading.
-  const finished = Promise.race([
-    cdp.waitFor("Page.loadEventFired", sessionId, LOAD_TIMEOUT_MS),
-    cdp.waitFor(
-      "Page.frameStoppedLoading",
-      sessionId,
-      LOAD_TIMEOUT_MS,
-      (params) => params["frameId"] === frameId,
-    ),
-  ]);
+  const finished = untilLoaded(cdp, sessionId, frameId, LOAD_TIMEOUT_MS);
   await act();
   if ((await started) !== undefined) await finished;
   return currentPage(cdp, sessionId);
@@ -303,10 +326,7 @@ export async function waitUntilLoaded(
   sessionId: string,
   timeoutMs: number,
 ): Promise<void> {
-  await Promise.race([
-    cdp.waitFor("Page.loadEventFired", sessionId, timeoutMs),
-    cdp.waitFor("Page.frameStoppedLoading", sessionId, timeoutMs),
-  ]);
+  await untilLoaded(cdp, sessionId, await mainFrameId(cdp, sessionId), timeoutMs);
 }
 
 /** Makes the tab's DOM available to node calls by `backendNodeId`. */

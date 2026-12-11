@@ -144,12 +144,12 @@ async function run<T>(
     const url = urlOf(value);
     // A page that failed to load shows Chromium's error page: a load failure, not a refused address.
     if (url.startsWith("chrome-error:")) {
-      await driver.blank();
+      await leave(driver);
       return fail("The page didn't load (a network error, or the address is blocked).");
     }
     const refused = landedRefusal(url, ownHosts);
     if (refused !== undefined) {
-      await driver.blank();
+      await leave(driver);
       const host = URL.parse(url)?.host || "another address";
       return fail(`The page went to ${host}, and ${refused}. The browser left it.`);
     }
@@ -158,6 +158,18 @@ async function run<T>(
     if (error instanceof BrowserError) return fail(error.message);
     console.error("browser.tool", String(error));
     return fail("The browser failed; try again.");
+  }
+}
+
+/**
+ * Leaves a refused or failed page. A failure here (the browser stopped meanwhile) is logged, not reported: the reason
+ * the page was left is what the model needs, and a stopped browser shows nothing anyway.
+ */
+async function leave(driver: BrowserDriver): Promise<void> {
+  try {
+    await driver.blank();
+  } catch (error) {
+    console.error("browser.blank", String(error));
   }
 }
 
@@ -182,6 +194,10 @@ export const browserOpenTool: ToolRegistration = {
   writesOutside: true,
   execute: async (args, api, context) => {
     const { url } = args as { url: string };
+    // The owner-only refusal first: a relay, bot or scheduled turn learns nothing about the address, MiPi's own hosts
+    // included.
+    const refusal = await browserRefusal(api, context, "opened", true);
+    if (refusal !== undefined) return fail(refusal);
     let parsed: URL;
     try {
       parsed = new URL(url.trim());
@@ -191,8 +207,6 @@ export const browserOpenTool: ToolRegistration = {
     const ownHosts = await ownHostsOf(api, context);
     const refused = refusedUrl(parsed, ownHosts);
     if (refused !== undefined) return fail(`Not opened: ${refused}.`);
-    const refusal = await browserRefusal(api, context, "opened", true);
-    if (refusal !== undefined) return fail(refusal);
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
     return run(

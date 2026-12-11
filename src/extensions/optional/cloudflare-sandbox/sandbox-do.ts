@@ -365,6 +365,10 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
         // Not up yet.
       }
       if (path === undefined) {
+        // Stopped meanwhile (stop(), a crash): nothing will answer, so don't poll out the deadline.
+        if (this.ctx.container?.running !== true) {
+          throw new CdpError("The cloud browser stopped; open the page again.");
+        }
         if (Date.now() >= deadline)
           throw new CdpError("The cloud browser didn't get ready in time.");
         await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
