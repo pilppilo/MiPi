@@ -15,6 +15,9 @@ RUN apt-get update \
   && mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix \
   && useradd --create-home --shell /bin/sh browser
 
+# start.sh relies on websockify's Origin check: fail the build, not the staging boot, if a package drops it.
+RUN python3 -c "import websockify.auth_plugins as p; assert hasattr(p, 'ExpectOrigin')"
+
 COPY --chmod=0755 start.sh /usr/local/bin/start.sh
 # Managed policy: no local files and no loopback hosts (the DevTools and noVNC ports live there).
 COPY --chmod=0644 policy.json /etc/chromium/policies/managed/mipi.json

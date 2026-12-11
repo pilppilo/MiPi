@@ -44,6 +44,7 @@ import {
   type CdpSocket,
 } from "../src/extensions/optional/cloudflare-sandbox/cdp.ts";
 import {
+  actAndFollow,
   attachToPage,
   clickNode,
   formatTree,
@@ -280,6 +281,25 @@ describe("page actions", () => {
     expect(press?.["params"]).toMatchObject({ x: 20, y: 30, button: "left", clickCount: 1 });
   });
 
+  it("doesn't wait for a load that an aborted or blocked navigation never fires", async () => {
+    const { socket } = scripted(
+      {
+        "DOM.getBoxModel": { model: { border: [0, 0, 10, 0, 10, 10, 0, 10] } },
+        "Page.getFrameTree": { frameTree: { frame: { id: "main" } } },
+        "Page.getNavigationHistory": history,
+      },
+      {
+        "Input.dispatchMouseEvent": () => [
+          { method: "Page.frameStartedLoading", params: { frameId: "main" }, sessionId: "s1" },
+          { method: "Page.frameStoppedLoading", params: { frameId: "main" }, sessionId: "s1" },
+        ],
+      },
+    );
+    const started = Date.now();
+    await clickNode(new CdpConnection(socket), "s1", 7);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
   it("names a hidden element plainly", async () => {
     const socket = new FakeSocket();
     socket.answer = (message) =>
@@ -289,6 +309,80 @@ describe("page actions", () => {
     await expect(clickNode(new CdpConnection(socket), "s1", 7)).rejects.toThrow(
       "That element has no size on the page (hidden or collapsed); take a new snapshot.",
     );
+  });
+
+  it("marks the refs stale when the tab moved, and keeps them when it didn't", async () => {
+    let url = "https://example.com/a";
+    const outcome = async (moveTo: string) => {
+      const socket = new FakeSocket();
+      socket.answer = (message) => ({
+        id: message["id"],
+        result:
+          message["method"] === "Target.getTargets"
+            ? { targetInfos: [{ targetId: "t1", type: "page", url }] }
+            : message["method"] === "Page.getNavigationHistory"
+              ? { currentIndex: 0, entries: [{ url, title: "" }] }
+              : {},
+      });
+      return actAndFollow(
+        new CdpConnection(socket),
+        { targetId: "t1", sessionId: "s1" },
+        async () => {
+          url = moveTo;
+          return { url, title: "" };
+        },
+        2_000,
+      );
+    };
+    expect(await outcome("https://example.com/a")).toEqual({
+      page: { url: "https://example.com/a", title: "" },
+      refsStale: false,
+    });
+    expect((await outcome("https://example.com/b")).refsStale).toBe(true);
+  });
+
+  it("follows a tab the action opened, closes the old one, and doesn't stall on a loaded page", async () => {
+    let tabs = [{ targetId: "t1", type: "page", url: "https://example.com/" }];
+    const socket = new FakeSocket();
+    socket.answer = (message) => {
+      const method = message["method"];
+      const result =
+        method === "Target.getTargets"
+          ? { targetInfos: tabs }
+          : method === "Target.attachToTarget"
+            ? { sessionId: "s2" }
+            : method === "Page.getNavigationHistory"
+              ? {
+                  currentIndex: 0,
+                  entries: [
+                    message["sessionId"] === "s2"
+                      ? { url: "https://docs.example/", title: "Docs" }
+                      : { url: "https://example.com/", title: "Home" },
+                  ],
+                }
+              : {};
+      return { id: message["id"], result };
+    };
+    const started = Date.now();
+    const outcome = await actAndFollow(
+      new CdpConnection(socket),
+      { targetId: "t1", sessionId: "s1" },
+      async () => {
+        tabs = [...tabs, { targetId: "t2", type: "page", url: "https://docs.example/" }];
+        return { url: "https://example.com/", title: "Home" };
+      },
+      200,
+    );
+    // The new tab had loaded already, so no load event came: the wait stops at its short cap.
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(outcome).toEqual({
+      page: { url: "https://docs.example/", title: "Docs", newTab: true },
+      refsStale: true,
+      tab: { targetId: "t2", sessionId: "s2" },
+    });
+    expect(socket.sent.find(({ method }) => method === "Target.closeTarget")?.["params"]).toEqual({
+      targetId: "t1",
+    });
   });
 
   it("stays on MiPi's tab when it is still open, and falls back to the first", async () => {
@@ -368,6 +462,7 @@ describe("browser backends", () => {
     ]) {
       expect(landedRefusal(address), address).toBeDefined();
     }
+    expect(landedRefusal("")).toBe("the browser didn't say where the page is");
     expect(landedRefusal("https://mipi.example.com/api/session", ["mipi.example.com"])).toBe(
       "MiPi doesn't fetch its own address",
     );
@@ -636,22 +731,54 @@ describe("the browser tools on the harness", () => {
     },
   );
 
-  it("refuses opening, clicking and typing on a relay turn, and still reads the open page", () => {
+  it.each([
+    ["relay", "a relayed message"],
+    ["bot", "another bot's message"],
+    ["sched", "a reminder"],
+  ])("refuses every browser tool on a %s turn (%s)", (door) => {
     const sandbox = new FakeSandbox();
-    return withAgent("relay", sandbox, async ({ from, main, turn }) => {
-      from.door = "relay";
+    return withAgent(`turn-${door}`, sandbox, async ({ from, main, turn }) => {
+      from.door = door;
       const results = await turn(
         main,
         call("browser_open", { url: "https://example.com/" }),
         call("browser_click", { ref: "e1" }),
         call("browser_type", { ref: "e2", text: "hi" }),
         call("browser_snapshot"),
+        call("browser_screenshot"),
       );
-      expect(results.map(({ isError }) => isError)).toEqual([true, true, true, false]);
-      expect(results[0]!.text).toContain("only the owner's own message can steer the browser");
-      expect(sandbox.calls).toEqual(["snapshot 30000"]);
+      expect(results.map(({ isError }) => isError)).toEqual([true, true, true, true, true]);
+      expect(results[0]!.text).toContain("only the owner's own message can use the browser");
+      expect(sandbox.calls).toEqual([]);
     });
   });
+
+  it("reports a page that failed to load as a load failure", () => {
+    const sandbox = new FakeSandbox();
+    sandbox.landing = "chrome-error://chromewebdata/";
+    return withAgent("load-failure", sandbox, async ({ main, turn }) => {
+      const [result] = await turn(main, call("browser_open", { url: "https://nowhere.example/" }));
+      expect(result).toMatchObject({
+        isError: true,
+        text: "The page didn't load (a network error, or the address is blocked).",
+      });
+      expect(sandbox.calls).toEqual(["open https://nowhere.example/", "blank"]);
+    });
+  });
+
+  it("names each tool for the owner", () =>
+    withAgent("labels", new FakeSandbox(), async ({ composition }) => {
+      const labels = BROWSER_TOOL_NAMES.map(
+        (name) => composition.extensions.tools.get(name)?.label,
+      );
+      expect(labels).toEqual([
+        "Open web pages",
+        "Read web pages",
+        "Click on pages",
+        "Type on pages",
+        "Page screenshots",
+      ]);
+    }));
 
   it("names an unexpected failure without its internal text", () => {
     const sandbox = new FakeSandbox();

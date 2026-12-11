@@ -279,10 +279,34 @@ async function settle(
     NAVIGATION_START_MS,
     (params) => params["frameId"] === frameId,
   );
-  const loaded = cdp.waitFor("Page.loadEventFired", sessionId, LOAD_TIMEOUT_MS);
+  // A navigation that aborts, is blocked, answers 204 or starts a download never fires load; it does stop loading.
+  const finished = Promise.race([
+    cdp.waitFor("Page.loadEventFired", sessionId, LOAD_TIMEOUT_MS),
+    cdp.waitFor(
+      "Page.frameStoppedLoading",
+      sessionId,
+      LOAD_TIMEOUT_MS,
+      (params) => params["frameId"] === frameId,
+    ),
+  ]);
   await act();
-  if ((await started) !== undefined) await loaded;
+  if ((await started) !== undefined) await finished;
   return currentPage(cdp, sessionId);
+}
+
+/**
+ * Waits up to `timeoutMs` for a tab MiPi just attached to finish loading: its load event, or its main frame stopping.
+ * A tab that already loaded fires neither, so this is the most it costs.
+ */
+export async function waitUntilLoaded(
+  cdp: CdpConnection,
+  sessionId: string,
+  timeoutMs: number,
+): Promise<void> {
+  await Promise.race([
+    cdp.waitFor("Page.loadEventFired", sessionId, timeoutMs),
+    cdp.waitFor("Page.frameStoppedLoading", sessionId, timeoutMs),
+  ]);
 }
 
 /** Makes the tab's DOM available to node calls by `backendNodeId`. */
@@ -410,4 +434,41 @@ export async function readTree(
 ): Promise<FormattedTree> {
   const { nodes } = await cdp.send("Accessibility.getFullAXTree", {}, sessionId);
   return formatTree(nodes, maxChars);
+}
+
+/** What a click or a key did to MiPi's tab, for the sandbox to record. */
+export interface ActOutcome {
+  readonly page: PageInfo & { readonly newTab?: boolean };
+  /** The refs of the latest snapshot no longer point into this page (it moved, or another tab took over). */
+  readonly refsStale: boolean;
+  /** The tab MiPi works in now, when the action opened a new one. */
+  readonly tab?: AttachedPage;
+}
+
+/**
+ * Runs a click or a key on `page`. When the tab moved to another address, the refs are stale: they belong to the page
+ * before, and a node id can be reused by the next one. When it opened a tab (a `target="_blank"` link), that tab
+ * becomes the one MiPi works in and the one before is closed, so tabs don't pile up in the container.
+ */
+export async function actAndFollow(
+  cdp: CdpConnection,
+  page: AttachedPage,
+  act: () => Promise<PageInfo>,
+  newTabLoadMs: number,
+): Promise<ActOutcome> {
+  const before = new Set(await pageTargets(cdp));
+  const startUrl = (await currentPage(cdp, page.sessionId)).url;
+  const result = await act();
+  const newest = (await pageTargets(cdp)).filter((id) => !before.has(id)).at(-1);
+  if (newest === undefined || newest === page.targetId) {
+    return { page: result, refsStale: result.url !== startUrl };
+  }
+  const tab = await attachToPage(cdp, newest);
+  await cdp.send("Target.closeTarget", { targetId: page.targetId }).catch(() => undefined);
+  await waitUntilLoaded(cdp, tab.sessionId, newTabLoadMs);
+  return {
+    page: { ...(await currentPage(cdp, tab.sessionId)), newTab: true },
+    refsStale: true,
+    tab,
+  };
 }

@@ -11,10 +11,10 @@
  * hosts too): a redirect, a link or a page that moved on its own to a refused address is left for `about:blank`, and
  * nothing it showed is returned.
  *
- * Acting (open, click, type) is refused on a relay or bot turn: only the owner's own message may steer MiPi's browser
- * (MIPI-120's external rule). And under the egress lock (MIPI-119), once the chat holds private data read with a vault
- * secret or site login, acting is refused until the chat is reset, since each can carry that data to a site. Reading
- * the page already open (snapshot, screenshot) sends nothing and stays allowed.
+ * Only the owner's own turn may use the browser (`browserRefusal`): it is shared with the owner's Live View, where a
+ * site may be signed in. And under the egress lock (MIPI-119), once the chat holds private data read with a vault
+ * secret or site login, acting (open, click, type) is refused until the chat is reset, since each can carry that data
+ * to a site. Reading the page already open (snapshot, screenshot) sends nothing and stays allowed.
  */
 import type { ToolExecutionResult, ToolRegistration } from "../../../agent/pi/durable.ts";
 import { bool, obj, str } from "../../../agent/pi/schema.ts";
@@ -86,18 +86,23 @@ const driverOf = (api: Api): BrowserDriver | undefined =>
   connectorsOf(api.registry).browsers.current?.driver;
 
 /**
- * Why this call may not act on the browser, or undefined: a relay or bot turn, or the egress lock. Read in one commit.
+ * Why this call may not use the browser, or undefined. Only an owner's own turn may (the web app, Telegram): a relay
+ * or bot message, a reminder, a plug's wake or a turn with no input is refused, as `requireOwner` refuses them. The
+ * browser is shared with the owner's Live View, so even reading it is the owner's. Acting (opening, clicking, typing)
+ * is refused under the egress lock too. Read in one commit.
  */
-async function actingRefusal(
+async function browserRefusal(
   api: Api,
   context: Context,
   action: string,
+  acting: boolean,
 ): Promise<string | undefined> {
   return api.commit(async (tx) => {
     const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
-    if (inputs.some(({ authority }) => authority === "external")) {
-      return `Not ${action}: only the owner's own message can steer the browser, not a relayed or bot message.`;
+    if (inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner")) {
+      return `Not ${action}: only the owner's own message can use the browser, not a relayed, bot or scheduled one.`;
     }
+    if (!acting) return undefined;
     const origins = await readOrigins(tx, api.conversationId);
     return origins.length === 0
       ? undefined
@@ -115,7 +120,8 @@ export function landedRefusal(
   address: string,
   ownHosts: readonly string[] = [],
 ): string | undefined {
-  if (address === "" || address === "about:blank") return undefined;
+  if (address === "about:blank") return undefined;
+  if (address === "") return "the browser didn't say where the page is";
   const url = URL.parse(address);
   if (url === null) return "it isn't a web address";
   return refusedUrl(url, ownHosts);
@@ -136,6 +142,11 @@ async function run<T>(
   try {
     const value = await act();
     const url = urlOf(value);
+    // A page that failed to load shows Chromium's error page: a load failure, not a refused address.
+    if (url.startsWith("chrome-error:")) {
+      await driver.blank();
+      return fail("The page didn't load (a network error, or the address is blocked).");
+    }
     const refused = landedRefusal(url, ownHosts);
     if (refused !== undefined) {
       await driver.blank();
@@ -154,7 +165,7 @@ const NEW_TAB_NOTE = " It opened a new tab, and the browser now works in that ta
 
 export const browserOpenTool: ToolRegistration = {
   name: BROWSER_OPEN_TOOL,
-  label: "Browser",
+  label: "Open web pages",
   description:
     "Open a public web page (http or https) in MiPi's cloud browser, a real browser that runs the page's scripts. " +
     "Use it when web_fetch can't read a page (it needs scripts, or you must click or fill something in). " +
@@ -180,7 +191,7 @@ export const browserOpenTool: ToolRegistration = {
     const ownHosts = await ownHostsOf(api, context);
     const refused = refusedUrl(parsed, ownHosts);
     if (refused !== undefined) return fail(`Not opened: ${refused}.`);
-    const refusal = await actingRefusal(api, context, "opened");
+    const refusal = await browserRefusal(api, context, "opened", true);
     if (refusal !== undefined) return fail(refusal);
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
@@ -199,7 +210,7 @@ export const browserOpenTool: ToolRegistration = {
 
 export const browserSnapshotTool: ToolRegistration = {
   name: BROWSER_SNAPSHOT_TOOL,
-  label: "Browser",
+  label: "Read web pages",
   description:
     "Read the page open in MiPi's cloud browser as text: its structure, text, links, buttons and fields. " +
     `Each element you can use carries a ref like [e12] for ${BROWSER_CLICK_TOOL} and ${BROWSER_TYPE_TOOL}; ` +
@@ -207,6 +218,8 @@ export const browserSnapshotTool: ToolRegistration = {
   parameters: obj({}),
   replay: "safe",
   execute: async (_args, api, context) => {
+    const refusal = await browserRefusal(api, context, "read", false);
+    if (refusal !== undefined) return fail(refusal);
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
     return run(
@@ -224,7 +237,7 @@ export const browserSnapshotTool: ToolRegistration = {
 
 export const browserClickTool: ToolRegistration = {
   name: BROWSER_CLICK_TOOL,
-  label: "Browser",
+  label: "Click on pages",
   description:
     `Click an element of the page open in MiPi's cloud browser, by its ref from the latest ${BROWSER_SNAPSHOT_TOOL}. ` +
     "Clicking can change things on the site (send a form, buy, delete): only click what the owner asked for.",
@@ -235,7 +248,7 @@ export const browserClickTool: ToolRegistration = {
   writesOutside: true,
   execute: async (args, api, context) => {
     const { ref } = args as { ref: string };
-    const refusal = await actingRefusal(api, context, "clicked");
+    const refusal = await browserRefusal(api, context, "clicked", true);
     if (refusal !== undefined) return fail(refusal);
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
@@ -259,7 +272,7 @@ export const browserClickTool: ToolRegistration = {
 
 export const browserTypeTool: ToolRegistration = {
   name: BROWSER_TYPE_TOOL,
-  label: "Browser",
+  label: "Type on pages",
   description:
     `Type into a field of the page open in MiPi's cloud browser, by its ref from the latest ${BROWSER_SNAPSHOT_TOOL}. ` +
     "The field's text is replaced. Set submit to press Enter afterwards. Never type a password or a secret: " +
@@ -273,7 +286,7 @@ export const browserTypeTool: ToolRegistration = {
   writesOutside: true,
   execute: async (args, api, context) => {
     const { ref, text, submit } = args as { ref: string; text: string; submit?: boolean };
-    const refusal = await actingRefusal(api, context, "typed");
+    const refusal = await browserRefusal(api, context, "typed", true);
     if (refusal !== undefined) return fail(refusal);
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
@@ -300,13 +313,15 @@ export const browserTypeTool: ToolRegistration = {
 
 export const browserScreenshotTool: ToolRegistration = {
   name: BROWSER_SCREENSHOT_TOOL,
-  label: "Browser",
+  label: "Page screenshots",
   description:
     "See the visible part of the page open in MiPi's cloud browser as an image. " +
     `Use it when layout or images matter; ${BROWSER_SNAPSHOT_TOOL} is cheaper for reading and finding elements.`,
   parameters: obj({}),
   replay: "safe",
   execute: async (_args, api, context) => {
+    const refusal = await browserRefusal(api, context, "taken", false);
+    if (refusal !== undefined) return fail(refusal);
     const driver = driverOf(api);
     if (driver === undefined) return fail(NO_BROWSER_REASON);
     return run(
