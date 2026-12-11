@@ -12,6 +12,7 @@ import {
   HOST_PATTERN,
   locationOf,
   pathMatches,
+  pickPage,
   sameSite,
   verdictOf,
 } from "../src/worker/browser-spike.ts";
@@ -139,26 +140,40 @@ describe("MIPI-118 spike: review 2 fixes", () => {
   it("reports a Cloudflare 403 challenge as challenged, not signed out", () => {
     expect(
       verdictOf({
-        stopped: false,
+        stopped: null,
         toLogin: false,
         status: 403,
         page: { ...signedIn, personNeeded: true },
       }),
     ).toBe("challenged (CAPTCHA, bot check or 2FA)");
-    expect(verdictOf({ stopped: false, toLogin: false, status: 403, page: signedIn })).toBe(
+    expect(verdictOf({ stopped: null, toLogin: false, status: 403, page: signedIn })).toBe(
       "signed out",
     );
     expect(
       verdictOf({
-        stopped: false,
+        stopped: null,
         toLogin: false,
         status: 200,
         page: { ...signedIn, expectFound: true },
       }),
     ).toBe("signed in");
-    expect(verdictOf({ stopped: true, toLogin: false, status: 302, page: null })).toBe(
-      "signed out",
-    );
+    expect(
+      verdictOf({
+        stopped: "redirects to another host (a.com)",
+        toLogin: false,
+        status: 302,
+        page: null,
+      }),
+    ).toBe("stopped: redirects to another host (a.com)");
+    // A redirect to the login page is still signed out, even where MiPi stopped.
+    expect(
+      verdictOf({
+        stopped: "redirects to another host (a.com)",
+        toLogin: true,
+        status: 302,
+        page: null,
+      }),
+    ).toBe("signed out");
   });
 
   it("expires cookies with a very negative Max-Age or a pre-1970 Expires", () => {
@@ -209,10 +224,10 @@ describe("MIPI-118 spike: review 2 fixes", () => {
 
 describe("MIPI-118 spike: review 3 fixes", () => {
   it("treats an unfollowed 3xx as an error, not signed in", () => {
-    expect(verdictOf({ stopped: false, toLogin: false, status: 302, page: null })).toBe("error");
+    expect(verdictOf({ stopped: null, toLogin: false, status: 302, page: null })).toBe("error");
     expect(
       verdictOf({
-        stopped: false,
+        stopped: null,
         toLogin: false,
         status: 304,
         page: { personNeeded: false, passwordForm: false, expectFound: null },
@@ -233,5 +248,22 @@ describe("MIPI-118 spike: review 3 fixes", () => {
     expect(at("/ui/login?next=x#y")).toBe("https://live.browser.run/ui/login");
     expect(at("https://other.example/a?b=c")).toBe("https://other.example/a");
     expect(at(null)).toBeNull();
+  });
+});
+
+describe("MIPI-118 spike: live targets (review 4)", () => {
+  const pages = [
+    { id: "A", at: "https://www.reddit.com/login", context: "ctx" },
+    { id: "B", at: "https://accounts.google.com/signin" },
+  ];
+
+  it("keeps the tab asked for while Chrome still lists it", () => {
+    expect(pickPage(pages, "B")).toEqual({ page: pages[1], replaced: false });
+  });
+
+  it("falls back to the first live page for an id Chrome no longer has, and says so", () => {
+    expect(pickPage(pages, "gone")).toEqual({ page: pages[0], replaced: true });
+    expect(pickPage(pages, undefined)).toEqual({ page: pages[0], replaced: false });
+    expect(pickPage([], "gone")).toEqual({ page: undefined, replaced: true });
   });
 });

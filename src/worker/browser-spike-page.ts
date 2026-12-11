@@ -107,7 +107,7 @@ $("read").onclick = async () => {
   if (!need()) return;
   const closing = $("closeFirst").checked;
   const data = await call(sessionPath("read"), {
-    readUrl: $("readUrl").value, expect: $("expect").value, loginUrl: current.loginUrl,
+    readUrl: $("readUrl").value, expect: $("expect").value, loginUrl: current.loginUrl, targetId: current.targetId,
     userAgent: $("asBrowser").checked ? "browser" : "mipi", close: closing,
   });
   // The browser is gone once a read closed it: so is its Live View.
@@ -132,7 +132,8 @@ export function spikePage(nonce: string): string {
 <h2>1. Start a browser at the login page</h2>
 <fieldset>
 <label>Login page<input type="text" id="url" placeholder="https://www.reddit.com/login"></label>
-<label>Extra allowed hosts (sign-in providers, the site's own subdomains), space or comma separated<input type="text" id="hosts" placeholder="*.reddit.com *.redditstatic.com accounts.google.com"></label>
+<label>Extra allowed hosts (sign-in providers, the site's own subdomains), space or comma separated<input type="text" id="hosts" placeholder="reddit.com *.reddit.com *.redditstatic.com accounts.google.com"></label>
+<p class="note"><code>*.reddit.com</code> does not cover <code>reddit.com</code> itself: list both.</p>
 <label><input type="checkbox" id="cdns" checked> Allow common CDNs</label>
 <label><input type="checkbox" id="handoff" checked> Send Cloudflare.handoff (shows Done / Failed in Live View)</label>
 <label>Keep alive (min, 1–20) <input type="number" id="keep" value="10"> Handoff wait (min, 5–30) <input type="number" id="wait" value="10"> Link opens for (min, 1–60) <input type="number" id="linkmin" value="5"></label>
@@ -156,7 +157,8 @@ export function spikePage(nonce: string): string {
 
 <h2>3. Replay the cookies over plain HTTP (step 1)</h2>
 <fieldset>
-<label>Signed-in page to read<input type="text" id="readUrl" placeholder="https://www.reddit.com/settings"></label>
+<label>Signed-in page to read<input type="text" id="readUrl" placeholder="https://www.reddit.com/api/v1/me.json"></label>
+<p class="note">Best is an address that answers with your account data, like Reddit's <code>/api/v1/me.json</code>: apps that build their pages in the browser (Plane, Kaneo, Exa, OpenRouter) send an empty shell to a plain request, signed in or not.</p>
 <label>Text that only appears when signed in (your username, say)<input type="text" id="expect"></label>
 <label><input type="checkbox" id="closeFirst" checked> Close the browser first</label>
 <label><input type="checkbox" id="asBrowser"> Send the browser's User-Agent instead of mipi/&lt;version&gt;</label>
