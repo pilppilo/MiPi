@@ -90,7 +90,7 @@ export function applySetCookie(
     if (at <= 0) continue;
     const name = pair.slice(0, at).trim();
     const value = pair.slice(at + 1).trim();
-    let domain = url.hostname;
+    let domain = url.hostname.toLowerCase();
     let path = "/";
     let expires = -1;
     let secure = false;
@@ -98,7 +98,7 @@ export function applySetCookie(
       const [key = "", raw = ""] = attribute.split("=", 2).map((part) => part.trim());
       switch (key.toLowerCase()) {
         case "domain":
-          if (raw !== "") domain = "." + raw.replace(/^\./, "");
+          if (raw !== "") domain = "." + raw.replace(/^\./, "").toLowerCase();
           break;
         case "path":
           if (raw.startsWith("/")) path = raw;
@@ -118,6 +118,8 @@ export function applySetCookie(
           break;
       }
     }
+    // RFC 6265 5.3 step 6: a `Domain` that doesn't cover the host that set it is ignored, cookie and all.
+    if (!domainMatches({ domain }, url.hostname)) continue;
     const index = cookies.findIndex(
       (cookie) => cookie.name === name && cookie.domain === domain && cookie.path === path,
     );
@@ -175,6 +177,9 @@ type CdpMessage = {
   readonly error?: { readonly message?: string };
 };
 
+/** Not a CDP event: what the client tells its own waiters when the socket closes. */
+const CLOSED = "mipi.closed";
+
 /** A minimal CDP client on one WebSocket: commands by id, events by name. */
 class Cdp {
   readonly #socket: WebSocket;
@@ -211,6 +216,8 @@ class Cdp {
         waiting.reject(new Error("the browser connection closed"));
       }
       this.#waiting.clear();
+      // A dropped connection ends every wait now, not after its full timeout.
+      for (const listener of this.#listeners) listener({ method: CLOSED });
     });
   }
 
@@ -259,10 +266,10 @@ class Cdp {
   waitFor(method: string, ms: number): Promise<Record<string, unknown> | undefined> {
     return new Promise((resolve) => {
       const listener = (message: CdpMessage) => {
-        if (message.method !== method) return;
+        if (message.method !== method && message.method !== CLOSED) return;
         clearTimeout(timer);
         this.#listeners.delete(listener);
-        resolve(message.params ?? {});
+        resolve(message.method === CLOSED ? undefined : (message.params ?? {}));
       };
       const timer = setTimeout(() => {
         this.#listeners.delete(listener);
@@ -281,34 +288,38 @@ class Cdp {
   }
 }
 
-async function allCookies(browser: BrowserRun, sessionId: string): Promise<CdpCookie[]> {
+/** Runs `work` on one browser-level connection and closes it. */
+async function onBrowser<T>(
+  browser: BrowserRun,
+  sessionId: string,
+  work: (cdp: Cdp) => Promise<T>,
+): Promise<T> {
   const cdp = await Cdp.open(browser, sessionId);
   try {
-    const { cookies } = await cdp.send("Storage.getCookies");
-    return Array.isArray(cookies) ? (cookies as CdpCookie[]) : [];
+    return await work(cdp);
   } finally {
     cdp.close();
   }
 }
 
-/** Every page target: a popup (SSO `window.open`) shows as a second one. Addresses without query or fragment. */
-async function pages(
-  browser: BrowserRun,
-  sessionId: string,
-): Promise<{ id: string; at: string }[]> {
-  const cdp = await Cdp.open(browser, sessionId);
-  try {
-    const { targetInfos } = await cdp.send("Target.getTargets");
-    const infos = Array.isArray(targetInfos)
-      ? (targetInfos as { targetId: string; type: string; url: string }[])
-      : [];
-    return infos
-      .filter((info) => info.type === "page")
-      .map((info) => ({ id: info.targetId, at: bare(info.url) }));
-  } finally {
-    cdp.close();
-  }
+async function cookiesOf(cdp: Cdp): Promise<CdpCookie[]> {
+  const { cookies } = await cdp.send("Storage.getCookies");
+  return Array.isArray(cookies) ? (cookies as CdpCookie[]) : [];
 }
+
+/** Every page target: a popup (SSO `window.open`) shows as a second one. Addresses without query or fragment. */
+async function pagesOf(cdp: Cdp): Promise<{ id: string; at: string }[]> {
+  const { targetInfos } = await cdp.send("Target.getTargets");
+  const infos = Array.isArray(targetInfos)
+    ? (targetInfos as { targetId: string; type: string; url: string }[])
+    : [];
+  return infos
+    .filter((info) => info.type === "page")
+    .map((info) => ({ id: info.targetId, at: bare(info.url) }));
+}
+
+/** How long a read or header check may wait for the site. */
+const FETCH_TIMEOUT_MS = 15_000;
 
 /** An address without its query or fragment: those can carry codes and tokens. */
 export function bare(address: string): string {
@@ -358,6 +369,17 @@ function publicHttps(address: string | undefined, ownHost: string): URL | string
 /** A guardrail pattern: a hostname, or `*.` and a hostname. Browser Run refuses the session on a bad one. */
 export const HOST_PATTERN = /^(\*\.)?([a-z0-9-]+\.)+[a-z0-9-]+$/;
 
+/**
+ * Why a guardrail host is refused, or undefined: the pattern, then the same address rules as any fetch (no IP literal,
+ * no private or internal name, never MiPi's own host), applied to the host under any `*.`.
+ */
+export function guardrailRefusal(pattern: string, ownHost: string): string | undefined {
+  if (!HOST_PATTERN.test(pattern)) return "not a host or *.host";
+  const base = URL.parse(`https://${pattern.replace(/^\*\./, "")}/`);
+  if (base === null) return "not a host";
+  return refusedUrl(base, [ownHost]);
+}
+
 // ── Routes ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const sessionRoute =
@@ -395,6 +417,8 @@ export async function handleBrowserSpike(request: Request, env: Env): Promise<Re
       return json({
         maxConcurrentSessions: limits.maxConcurrentSessions,
         activeSessions: limits.activeSessions.length,
+        // So a session started before a page reload can still be picked up or closed.
+        activeSessionIds: limits.activeSessions.map((s) => s.id),
         allowedBrowserAcquisitions: limits.allowedBrowserAcquisitions,
         usedBrowserTimeSeconds: limits.usedBrowserTimeSeconds ?? null,
       });
@@ -441,8 +465,10 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
   const hosts = [page.hostname, ...extra.map((h) => String(h).trim().toLowerCase())].filter(
     (h, i, all) => h !== "" && all.indexOf(h) === i,
   );
-  const bad = hosts.find((host) => !HOST_PATTERN.test(host));
-  if (bad !== undefined) return fail(`Not a host or *.host: ${bad}`);
+  for (const host of hosts) {
+    const refused = guardrailRefusal(host, ownHost);
+    if (refused !== undefined) return fail(`Allowed host ${host}: ${refused}`);
+  }
   if (hosts.length > 50) return fail("Browser Run allows at most 50 hosts");
   const commonCdns = body["commonCdns"] !== false;
   const keepAliveMs = minutes(body["keepAliveMinutes"], 1, 20, 10) * 60_000;
@@ -460,65 +486,86 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
       ...(commonCdns ? { allowedDomainSets: ["common-cdns"] } : {}),
     },
   });
-  const target = session.targets?.find((t) => t.type === "page");
-  if (target === undefined) {
-    await browser.closeSession(session.sessionId);
-    return fail("Browser Run started no page", 502);
-  }
-  const cdp = await Cdp.open(browser, session.sessionId, target.id);
-  let handoffId: string | null = null;
-  let loaded = false;
+  // From here on, any failure closes the browser: a session nobody holds an id for would run out its keep-alive.
   try {
-    await cdp.send("Page.enable");
-    const load = cdp.waitFor("Page.loadEventFired", LOAD_WAIT_MS);
-    await cdp.send("Page.navigate", { url: page.toString() });
-    loaded = (await load) !== undefined;
-    if (handoff) {
-      // The handoff's Done and Failed buttons are what spike step 4 watches after this connection closes.
-      const handed = await cdp.send("Cloudflare.handoff", {
-        instructions: "MiPi spike: sign in, then press Done.",
-        timeout: handoffMs,
+    const target = session.targets?.find((t) => t.type === "page");
+    if (target === undefined) throw new Error("Browser Run started no page");
+    const cdp = await Cdp.open(browser, session.sessionId, target.id);
+    let handoffId: string | null = null;
+    let loaded = false;
+    let landed = page;
+    try {
+      await cdp.send("Page.enable");
+      const load = cdp.waitFor("Page.loadEventFired", LOAD_WAIT_MS);
+      await cdp.send("Page.navigate", { url: page.toString() });
+      loaded = (await load) !== undefined;
+      // Where the login page settled (apex → www, `/login` → `/signin`): the host and URL the later checks compare to.
+      const evaluated = await cdp.send("Runtime.evaluate", {
+        expression: "location.href",
+        returnByValue: true,
       });
-      handoffId = typeof handed["handoffId"] === "string" ? handed["handoffId"] : null;
+      const href = (evaluated["result"] as { value?: unknown } | undefined)?.value;
+      const settled = typeof href === "string" ? URL.parse(href) : null;
+      if (settled !== null && settled.protocol === "https:") landed = settled;
+      if (handoff) {
+        // The handoff's Done and Failed buttons are what spike step 4 watches after this connection closes.
+        const handed = await cdp.send("Cloudflare.handoff", {
+          instructions: "MiPi spike: sign in, then press Done.",
+          timeout: handoffMs,
+        });
+        handoffId = typeof handed["handoffId"] === "string" ? handed["handoffId"] : null;
+      }
+    } finally {
+      // Closing here on purpose: every later step reconnects, as the real takeover would after a wake.
+      cdp.close();
     }
-  } finally {
-    // Closing here on purpose: every later step reconnects, as the real takeover would after a wake.
-    cdp.close();
+    const baseline = await describe(
+      (await onBrowser(browser, session.sessionId, cookiesOf)).filter((c) =>
+        domainMatches(c, landed.hostname),
+      ),
+    );
+    const view = await browser.getLiveView(session.sessionId, {
+      mode: "tab",
+      targetId: target.id,
+      expiresInMs: linkMs,
+    });
+    return json({
+      sessionId: session.sessionId,
+      targetId: target.id,
+      requested: bare(page.toString()),
+      loginUrl: bare(landed.toString()),
+      host: landed.hostname,
+      guardrails: hosts,
+      commonCdns,
+      loaded,
+      handoffId,
+      baseline,
+      liveView: view.devtoolsFrontendUrl,
+      liveViewExpiresAt: Date.now() + linkMs,
+      keepAliveMs,
+      startMs: Date.now() - started,
+    });
+  } catch (error) {
+    await browser.closeSession(session.sessionId).catch(() => undefined);
+    throw error;
   }
-  const baseline = await describe(
-    (await allCookies(browser, session.sessionId)).filter((c) => domainMatches(c, page.hostname)),
-  );
-  const view = await browser.getLiveView(session.sessionId, {
-    mode: "tab",
-    targetId: target.id,
-    expiresInMs: linkMs,
-  });
-  return json({
-    sessionId: session.sessionId,
-    targetId: target.id,
-    loginUrl: bare(page.toString()),
-    host: page.hostname,
-    guardrails: hosts,
-    commonCdns,
-    loaded,
-    handoffId,
-    baseline,
-    liveView: view.devtoolsFrontendUrl,
-    liveViewExpiresAt: Date.now() + linkMs,
-    keepAliveMs,
-    startMs: Date.now() - started,
-  });
 }
 
 /** Where the page is, the handoff, popups, and whether the design's candidate rule would fire (steps 2, 4, 5). */
 async function state(browser: BrowserRun, sessionId: string, request: Request): Promise<Response> {
   const body = (await readJson(request)) ?? {};
-  const targetId = text(body["targetId"]);
   const host = text(body["host"]);
   const loginUrl = text(body["loginUrl"]);
   const baseline = Array.isArray(body["baseline"]) ? (body["baseline"] as CookieInfo[]) : [];
   const info = await browser.getSession(sessionId);
   if (info === null) return json({ alive: false });
+  // One browser-level connection for the cookies and the pages.
+  const { cookies, pages } = await onBrowser(browser, sessionId, async (cdp) => ({
+    cookies: await cookiesOf(cdp),
+    pages: await pagesOf(cdp),
+  }));
+  // A session picked up by id after a reload has no target yet: its first page is the sign-in page.
+  const targetId = text(body["targetId"]) ?? pages[0]?.id;
 
   let at: string | null = null;
   let title: string | null = null;
@@ -545,7 +592,6 @@ async function state(browser: BrowserRun, sessionId: string, request: Request): 
       cdp.close();
     }
   }
-  const cookies = await allCookies(browser, sessionId);
   const hostCookies = host === undefined ? [] : cookies.filter((c) => domainMatches(c, host));
   const described = await describe(hostCookies);
   const changed = changedSince(baseline, described);
@@ -559,8 +605,9 @@ async function state(browser: BrowserRun, sessionId: string, request: Request): 
     at,
     title,
     pageError,
+    targetId: targetId ?? null,
     handoff: handoffState,
-    pages: await pages(browser, sessionId),
+    pages,
     cookies: {
       total: cookies.length,
       forHost: described.length,
@@ -591,28 +638,21 @@ async function read(
   const expect = text(body["expect"]);
   const loginUrl = text(body["loginUrl"]);
   const asBrowser = body["userAgent"] === "browser";
-  const scopeAll = body["scope"] === "all";
   const closeFirst = body["close"] === true;
 
-  const captured = await allCookies(browser, sessionId);
-  let browserAgent: string | undefined;
-  if (asBrowser) {
-    const cdp = await Cdp.open(browser, sessionId);
-    try {
-      const version = await cdp.send("Browser.getVersion");
-      browserAgent = typeof version["userAgent"] === "string" ? version["userAgent"] : undefined;
-    } finally {
-      cdp.close();
-    }
-  }
+  const { captured, browserAgent } = await onBrowser(browser, sessionId, async (cdp) => {
+    const cookies = await cookiesOf(cdp);
+    if (!asBrowser) return { captured: cookies, browserAgent: undefined };
+    const version = await cdp.send("Browser.getVersion");
+    const agent = version["userAgent"];
+    return { captured: cookies, browserAgent: typeof agent === "string" ? agent : undefined };
+  });
   let closed: string | null = null;
   if (closeFirst) closed = (await browser.closeSession(sessionId)).status;
 
   const now = () => Date.now() / 1000;
-  // Host scope: only cookies that cover the read's host, as the design's jar keeps. All: every cookie, to compare.
-  const jar: CdpCookie[] = scopeAll
-    ? captured.map((c) => ({ ...c, domain: "." + first.hostname }))
-    : captured.filter((c) => domainMatches(c, first.hostname));
+  // Only cookies that cover the read's host, as the design's jar keeps: a provider's (Google, GitHub) never goes out.
+  const jar: CdpCookie[] = captured.filter((c) => domainMatches(c, first.hostname));
   const hops: { at: string; status: number; sent: string[]; location: string | null }[] = [];
   let url = first;
   let response: Response | undefined;
@@ -626,7 +666,12 @@ async function read(
     if (sending.length > 0) {
       headers.set("Cookie", sending.map((c) => `${c.name}=${c.value}`).join("; "));
     }
-    response = await fetch(url, { method: "GET", headers, redirect: "manual" });
+    response = await fetch(url, {
+      method: "GET",
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
     applySetCookie(jar, response.headers.getSetCookie(), url, now());
     const location = response.headers.get("Location");
     const next =
@@ -643,6 +688,13 @@ async function read(
     await response.body?.cancel().catch(() => undefined);
     if (next.hostname !== url.hostname) {
       stopped = `redirects to another host (${next.hostname}); MiPi stops there`;
+      break;
+    }
+    // Same host is not enough: no step down to http, and the same address rules as the first request.
+    const refused =
+      next.protocol === "https:" ? refusedUrl(next, [ownHost]) : "it redirects to plain http";
+    if (refused !== undefined) {
+      stopped = `refused redirect: ${refused}`;
       break;
     }
     if (hop === MAX_HOPS) {
@@ -679,17 +731,18 @@ async function read(
     status === 403 ||
     page?.["passwordForm"] === true
       ? "signed out"
-      : status >= 400
-        ? "error"
-        : page?.["expectFound"] === false
-          ? "unclear: expected text missing"
-          : page?.["expectFound"] === true
-            ? "signed in"
-            : "probably signed in (no expected text given)";
+      : page !== null && page["personNeeded"] !== null
+        ? "challenged (CAPTCHA, bot check or 2FA)"
+        : status >= 400
+          ? "error"
+          : page?.["expectFound"] === false
+            ? "unclear: expected text missing"
+            : page?.["expectFound"] === true
+              ? "signed in"
+              : "probably signed in (no expected text given)";
   return json({
     verdict,
     userAgent: asBrowser ? "browser" : `mipi/${MIPI_VERSION}`,
-    scope: scopeAll ? "all" : "host",
     closedBrowserFirst: closed,
     captured: {
       total: captured.length,
@@ -731,7 +784,10 @@ async function headers(
     ...(targetId === undefined ? {} : { targetId }),
     expiresInMs: 60_000,
   });
-  const response = await fetch(view.devtoolsFrontendUrl, { redirect: "manual" });
+  const response = await fetch(view.devtoolsFrontendUrl, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
   await response.body?.cancel().catch(() => undefined);
   const csp = response.headers.get("Content-Security-Policy");
   return json({

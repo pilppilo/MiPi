@@ -44,11 +44,24 @@ $("start").onclick = async () => {
   const { liveView, ...rest } = data;
   show(rest);
   if (data.sessionId) {
+    const previousHost = current === null ? null : current.host;
     current = { sessionId: data.sessionId, targetId: data.targetId, host: data.host, loginUrl: data.loginUrl, baseline: data.baseline };
-    $("session").textContent = data.sessionId;
+    $("session").value = data.sessionId;
     setLink(liveView, data.liveViewExpiresAt);
-    if (!$("readUrl").value) $("readUrl").value = "https://" + data.host + "/";
+    // A new site gets a fresh read address and expected text, so one site's settings never test another.
+    if (!$("readUrl").value || previousHost !== data.host) {
+      $("readUrl").value = "https://" + data.host + "/";
+      $("expect").value = "";
+    }
   }
+};
+$("pick").onclick = () => {
+  const id = $("session").value.trim();
+  if (!id) { show({ error: "Paste a session id (Browser Run usage lists the active ones)" }); return; }
+  // Picked up after a reload: no baseline or login URL, so "candidate" can't be judged; the rest works.
+  current = { sessionId: id, targetId: undefined, host: undefined, loginUrl: undefined, baseline: [] };
+  $("link").replaceChildren();
+  show({ ok: true, note: "Session picked up. Use New Live View link to take over again." });
 };
 $("state").onclick = async () => { if (need()) show(await call(sessionPath("state"), current)); };
 $("relink").onclick = async () => {
@@ -67,7 +80,7 @@ $("read").onclick = async () => {
   if (!need()) return;
   show(await call(sessionPath("read"), {
     readUrl: $("readUrl").value, expect: $("expect").value, loginUrl: current.loginUrl,
-    userAgent: $("asBrowser").checked ? "browser" : "mipi", scope: $("all").checked ? "all" : "host", close: $("closeFirst").checked,
+    userAgent: $("asBrowser").checked ? "browser" : "mipi", close: $("closeFirst").checked,
   }));
 };
 $("close").onclick = async () => { if (need()) show(await call(sessionPath("close"), {})); };
@@ -94,7 +107,10 @@ export function spikePage(nonce: string): string {
 <label>Keep alive (min, 1–20) <input type="number" id="keep" value="10"> Handoff wait (min, 5–30) <input type="number" id="wait" value="10"> Link opens for (min, 1–60) <input type="number" id="linkmin" value="5"></label>
 <button id="start">Start</button>
 </fieldset>
-<p>Session: <code id="session">none</code></p>
+<fieldset>
+<label>Session id (filled by Start; paste one from Browser Run usage to pick it up after a reload)<input type="text" id="session"></label>
+<button id="pick">Use this session</button>
+</fieldset>
 <p id="link"></p>
 
 <h2>2. While signing in</h2>
@@ -113,7 +129,6 @@ export function spikePage(nonce: string): string {
 <label>Text that only appears when signed in (your username, say)<input type="text" id="expect"></label>
 <label><input type="checkbox" id="closeFirst" checked> Close the browser first</label>
 <label><input type="checkbox" id="asBrowser"> Send the browser's User-Agent instead of mipi/&lt;version&gt;</label>
-<label><input type="checkbox" id="all"> Send every cookie, not just the host's</label>
 <button id="read">Read</button>
 <p class="note">Untick "Close the browser first" to compare several reads (MiPi's User-Agent vs the browser's) before closing.</p>
 </fieldset>

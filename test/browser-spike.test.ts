@@ -7,6 +7,7 @@ import {
   changedSince,
   cookiesFor,
   domainMatches,
+  guardrailRefusal,
   HOST_PATTERN,
   pathMatches,
 } from "../src/worker/browser-spike.ts";
@@ -65,6 +66,20 @@ describe("MIPI-118 spike: cookie matching (RFC 6265)", () => {
     expect(jar.map((c) => c.name)).toEqual(["pref"]);
   });
 
+  it("lowercases Domain, and ignores a Set-Cookie whose Domain doesn't cover the host", () => {
+    const jar = [cookie({ name: "pref", domain: ".example.com", value: "a" })];
+    const url = new URL("https://www.example.com/");
+    applySetCookie(jar, ["pref=b; Domain=Example.COM"], url, 1_000);
+    expect(jar.map((c) => [c.name, c.value, c.domain])).toEqual([["pref", "b", ".example.com"]]);
+    applySetCookie(
+      jar,
+      ["sid=x; Domain=google.com", "sid2=y; Domain=api.www.example.com"],
+      url,
+      1_000,
+    );
+    expect(jar.map((c) => c.name)).toEqual(["pref"]);
+  });
+
   it("reports cookies changed since the baseline, by digest", () => {
     const base = [{ name: "csrf", domain: "a.com", path: "/", digest: "1" }];
     expect(
@@ -84,6 +99,16 @@ describe("MIPI-118 spike: cookie matching (RFC 6265)", () => {
     expect(HOST_PATTERN.test("accounts.google.com")).toBe(true);
     expect(HOST_PATTERN.test("https://a.com")).toBe(false);
     expect(HOST_PATTERN.test("*reddit.com")).toBe(false);
+  });
+
+  it("refuses guardrail hosts a fetch couldn't reach: IP literals, internal names, MiPi itself", () => {
+    const own = "mipi-staging.example.workers.dev";
+    expect(guardrailRefusal("*.reddit.com", own)).toBeUndefined();
+    expect(guardrailRefusal("accounts.google.com", own)).toBeUndefined();
+    for (const host of ["127.0.0.1", "169.254.169.254", "10.0.0.1", "printer.local", own]) {
+      expect(guardrailRefusal(host, own), host).toBeDefined();
+    }
+    expect(guardrailRefusal("https://a.com", own)).toBe("not a host or *.host");
   });
 });
 
