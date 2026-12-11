@@ -240,12 +240,17 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     return run === undefined ? ended : [...ended, { runId: run.runId, startedAt: run.startedAt }];
   }
 
-  /** Forgets ended runs the agent billed. */
-  async acknowledge(runIds: readonly string[]): Promise<void> {
-    const billed = new Set(runIds);
-    const ended = (await this.ctx.storage.get<SandboxRun[]>(ENDED_KEY)) ?? [];
-    const kept = ended.filter(({ runId }) => !billed.has(runId));
-    if (kept.length !== ended.length) await this.ctx.storage.put(ENDED_KEY, kept);
+  /**
+   * Forgets ended runs the agent billed. One writer at a time (`#serial`): a run a stop ends meanwhile must not be
+   * written over and lost before it is billed.
+   */
+  acknowledge(runIds: readonly string[]): Promise<void> {
+    return this.#serial(async () => {
+      const billed = new Set(runIds);
+      const ended = (await this.ctx.storage.get<SandboxRun[]>(ENDED_KEY)) ?? [];
+      const kept = ended.filter(({ runId }) => !billed.has(runId));
+      if (kept.length !== ended.length) await this.ctx.storage.put(ENDED_KEY, kept);
+    });
   }
 
   /**

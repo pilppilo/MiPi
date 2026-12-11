@@ -17,9 +17,18 @@ class FakeStorage {
   readonly values = new Map<string, unknown>();
   alarm: number | null = null;
 
+  /** A key whose next read returns what it held when asked, but only after a delay (to line a race up). */
+  slowNext: string | undefined;
+
   async get<T>(key: string): Promise<T | undefined> {
-    await Promise.resolve();
-    return structuredClone(this.values.get(key)) as T | undefined;
+    const value = structuredClone(this.values.get(key)) as T | undefined;
+    if (key === this.slowNext) {
+      this.slowNext = undefined;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } else {
+      await Promise.resolve();
+    }
+    return value;
   }
   async put(key: string, value: unknown): Promise<void> {
     await Promise.resolve();
@@ -123,5 +132,23 @@ describe("the sandbox's run record (PR 3b)", () => {
       expect(storage.values.get(ENDED_KEY)).toEqual<SandboxRun[]>([
         { runId: "r", startedAt: now - IDLE_MS - 1000, endedAt: now - 1 },
       ]);
+    }));
+
+  it("doesn't lose a run that a stop ends while the agent acknowledges older ones", () =>
+    withSandbox("acknowledge-race", async ({ box, storage, container }) => {
+      const now = Date.now();
+      await storage.put(ENDED_KEY, [
+        { runId: "old", startedAt: now - 7_200_000, endedAt: now - 3_600_000 },
+      ]);
+      await storage.put(RUN_KEY, {
+        runId: "new",
+        startedAt: now - 60_000,
+        idleUntil: now + IDLE_MS,
+      });
+      // The acknowledgment reads the ended runs, then the stop ends "new" before it writes them back.
+      storage.slowNext = ENDED_KEY;
+      await Promise.all([box.acknowledge(["old"]), box.stop()]);
+      expect(container.running).toBe(false);
+      expect(storage.values.get(ENDED_KEY)).toMatchObject([{ runId: "new" }]);
     }));
 });
