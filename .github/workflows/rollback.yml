@@ -69,10 +69,12 @@ jobs:
           echo "DEPLOYED=$deployed" >> "$GITHUB_ENV"
           echo "Deployed on $TARGET: $deployed"
 
+      # Staging also counts main's unreleased one-way changesets: it runs main, so a rollback from main's version crosses
+      # them, even back to that version's own tag. Production deploys releases, so it doesn't.
       - name: Check the rollback (main's CHANGELOG knows every release)
         run: |
           node scripts/deploy.ts check-rollback --from "$DEPLOYED" --to "$VERSION" \
-            ${{ inputs.force && '--force' || '' }}
+            ${{ inputs.force && '--force' || '' }} ${{ inputs.target == 'staging' && '--include-unreleased' || '' }}
 
       - name: Check out the release
         run: git checkout "refs/tags/$VERSION"

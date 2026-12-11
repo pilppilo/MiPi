@@ -8,6 +8,9 @@
  *   > **One-way:** Pi Durable 1.7 migrates storage; builds before this one can't open it.
  */
 
+/** The exact marker a one-way changeset or release carries. */
+export const ONE_WAY_MARKER = "**One-way:**";
+
 export interface Release {
   readonly version: string;
   readonly oneWay: boolean;
@@ -22,7 +25,7 @@ export function parseChangelog(changelog: string): readonly Release[] {
     const newline = section.indexOf("\n");
     const version = (newline === -1 ? section : section.slice(0, newline)).trim();
     const body = newline === -1 ? "" : section.slice(newline + 1);
-    releases.push({ version, oneWay: body.includes("**One-way:**"), body });
+    releases.push({ version, oneWay: body.includes(ONE_WAY_MARKER), body });
   }
   return releases;
 }
@@ -43,6 +46,34 @@ export function oneWayReleasesCrossed(
   if (toIndex < fromIndex)
     throw new Error(`${to} is newer than ${from}: that's an upgrade, not a rollback`);
   return releases.slice(fromIndex, toIndex).filter(({ oneWay }) => oneWay);
+}
+
+/** A changeset in `.changeset/` that no release has taken in yet: its file name and text. */
+export interface Changeset {
+  readonly name: string;
+  readonly body: string;
+}
+
+/** The unreleased changesets that are one-way, by file name, sorted. */
+export function oneWayChangesets(changesets: readonly Changeset[]): readonly string[] {
+  return changesets
+    .filter(({ body }) => body.includes(ONE_WAY_MARKER))
+    .map(({ name }) => name)
+    .sort();
+}
+
+/**
+ * The one-way warnings in `text` written some other way than the exact marker, such as `**One-way (staging):**` or
+ * `**one-way:**`. The release notes and the rollback check only see the exact marker, so these would pass unseen.
+ * Prose such as "Not one-way." isn't a marker and isn't returned.
+ */
+export function malformedOneWayMarkers(text: string): readonly string[] {
+  const found: string[] = [];
+  for (const { index } of text.matchAll(/\*\*one[- ]?way/gi)) {
+    const rest = text.slice(index);
+    if (!rest.startsWith(ONE_WAY_MARKER)) found.push(rest.split("\n", 1)[0]!.slice(0, 40));
+  }
+  return found;
 }
 
 /** The text of Pi Durable's changelog for versions after `from` up to and including `to`. */

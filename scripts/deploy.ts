@@ -9,6 +9,7 @@
  *   node scripts/deploy.ts restore         --url … --file backup.json --confirm <export's MiPi version>
  *   node scripts/deploy.ts restore-bookmark --url … --bookmark <bookmark>
  *   node scripts/deploy.ts check-rollback  --from <deployed version> --to <target version> [--force]
+ *                                           [--include-unreleased]   (staging: count `.changeset/` one-way changes)
  *   node scripts/deploy.ts vault-check     --url …   (refuses a deploy whose MIPI_VAULT_KEY would lock bot secrets)
  *
  * A backup pauses the agent for as long as the export takes (its harness is closed and doors answer 503), then
@@ -17,7 +18,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { adminClientFromEnv, hasAgentToBackUp } from "./admin-client.ts";
-import { oneWayReleasesCrossed, parseChangelog } from "./release-notes.ts";
+import { readChangesets } from "./changesets.ts";
+import { oneWayChangesets, oneWayReleasesCrossed, parseChangelog } from "./release-notes.ts";
 import { type DeployedVault, vaultDeployCheck } from "./vault-check.ts";
 
 interface ExportRow {
@@ -47,6 +49,7 @@ const { positionals, values: flags } = parseArgs({
     from: { type: "string" },
     to: { type: "string" },
     force: { type: "boolean", default: false },
+    "include-unreleased": { type: "boolean", default: false },
   },
 });
 
@@ -189,12 +192,19 @@ function checkRollback(): void {
     parseChangelog(readFileSync("CHANGELOG.md", "utf8")),
     from,
     to,
-  );
+  ).map(({ version }) => version);
+  // Staging runs main, which carries the changesets no release has taken in yet. When the deployed version is main's,
+  // a rollback crosses those too, even back to that same version's tag.
+  const main = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
+  if (flags["include-unreleased"] && from === main.version) {
+    const unreleased = oneWayChangesets(readChangesets()).map((name) => `${name} (unreleased)`);
+    crossed.unshift(...unreleased);
+  }
   if (crossed.length === 0) {
     console.log(`Rollback ${from} → ${to} crosses no one-way release.`);
     return;
   }
-  const list = crossed.map(({ version }) => version).join(", ");
+  const list = crossed.join(", ");
   if (!flags.force) {
     throw new Error(
       `Rollback ${from} → ${to} crosses one-way release(s) ${list}: ${to} can't read data written since. ` +

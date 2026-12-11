@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   compareVersions,
+  malformedOneWayMarkers,
+  oneWayChangesets,
   oneWayReleasesCrossed,
   parseChangelog,
   upstreamChanges,
@@ -87,5 +89,31 @@ describe("release notes", () => {
     expect(range).toContain("## [1.5.2]");
     expect(range).not.toContain("1.5.1]");
     expect(range).not.toContain("Unreleased");
+  });
+});
+
+describe("unreleased changesets", () => {
+  it("names the one-way changesets, sorted", () => {
+    expect(
+      oneWayChangesets([
+        { name: "vault.md", body: "> [!WARNING]\n> **One-way:** new vault fields." },
+        { name: "docs.md", body: "**Migration**\n\n- None. Not one-way." },
+        { name: "pi-1-8.md", body: "> **One-way:** SQLite schema v3." },
+      ]),
+    ).toEqual(["pi-1-8.md", "vault.md"]);
+  });
+
+  it("flags one-way warnings that aren't the exact marker", () => {
+    expect(malformedOneWayMarkers("> **One-way (staging):** staging gains a class.")).toEqual([
+      "**One-way (staging):** staging gains a c",
+    ]);
+    const variants = "> **one-way:** lower case\n> **One-way**: colon outside";
+    expect(malformedOneWayMarkers(variants)).toHaveLength(2);
+    expect(malformedOneWayMarkers("> **One way:** no hyphen")).toHaveLength(1);
+  });
+
+  it("accepts the exact marker and prose", () => {
+    expect(malformedOneWayMarkers("> **One-way:** Pi Durable 1.7 migrates storage.")).toEqual([]);
+    expect(malformedOneWayMarkers("- Nothing stored changes. Not one-way.")).toEqual([]);
   });
 });
