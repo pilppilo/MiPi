@@ -196,6 +196,32 @@ describe("the Workbench's Browser", () => {
     expect(document.body.textContent).not.toContain("Watching · read-only");
   });
 
+  it("offers Done before a take-over, for a step finished elsewhere (review)", async () => {
+    const sent = api(view());
+    await show([needsYou]);
+    // A push approved on the phone: nothing to do in the browser, so no Take over first.
+    click(button("Done"));
+    await settle();
+    const posts = sent.filter(({ method }) => method === "POST").map(({ url }) => url);
+    expect(posts).not.toContain("/api/browser/takeover");
+    expect(sent.find(({ url }) => url === "/api/browser/release")?.body).toEqual({
+      approvalId: "41",
+      decision: "approve",
+    });
+  });
+
+  it("doesn't ask for the viewer's link again while the one shown still fits (review)", async () => {
+    const sent = api(view());
+    const shown = mount(<WorkbenchBrowser requests={[]} disabled={false} />);
+    await settle();
+    // Another look (a card came): the browser is the same, still watched.
+    shown.rerender(<WorkbenchBrowser requests={[needsYou]} disabled={false} />);
+    await settle();
+    expect(sent.filter(({ url }) => url === "/api/browser").length).toBe(2);
+    expect(sent.filter(({ url }) => url === "/api/browser/live-view").length).toBe(1);
+    expect(frame()?.getAttribute("src")).toBe(WATCH);
+  });
+
   it("offers one Take over while a needs-you bar is up (review)", async () => {
     api(view());
     await show([needsYou]);

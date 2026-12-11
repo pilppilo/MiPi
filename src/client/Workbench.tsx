@@ -207,8 +207,9 @@ export function Workbench({
     onOpenBot(conversationId);
   };
 
-  // The Browser tab's dot: a "needs you" card waits on the owner in the browser.
-  const browserNeedsYou = waitingOnOwner.some(
+  // The Browser tab's dot: a "needs you" card waits on the owner in the browser. The browser is the owner's one
+  // browser whichever bot asked, so any bot's card counts, as the Browser panel shows them all.
+  const browserNeedsYou = approvals.some(
     ({ browserRequest }) => browserRequest?.kind === "takeover",
   );
   const switcher =

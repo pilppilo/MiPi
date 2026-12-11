@@ -209,4 +209,26 @@ describe("the sandbox's run record (PR 3b)", () => {
         now + IDLE_MS - 5_000,
       );
     }));
+
+  it("stops an open view's input once the owner hands the browser back (review)", () =>
+    withSandbox("hand-back", async ({ box, storage, container }) => {
+      const now = Date.now();
+      await storage.put(RUN_KEY, { runId: "r", startedAt: now - 60_000, idleUntil: now + 60_000 });
+      // Opened while the owner had the browser.
+      const response = await box.fetch(
+        new Request("https://sandbox/websockify", { headers: { Upgrade: "websocket" } }),
+      );
+      const socket = response.webSocket!;
+      socket.accept();
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+      socket.send(new Uint8Array(KEY).buffer);
+      await settle();
+      await box.viewOnly();
+      // Handed back: the same socket's keys no longer reach the browser; its screen requests still do.
+      socket.send(new Uint8Array(KEY).buffer);
+      socket.send(new Uint8Array(UPDATE_REQUEST).buffer);
+      await settle();
+      socket.close(1000, "done");
+      expect(container.upstream.map((frame) => new Uint8Array(frame)[0])).toEqual([4, 3]);
+    }));
 });

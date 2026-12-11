@@ -189,6 +189,8 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   #browserQueue: Promise<void> = Promise.resolve();
   /** When Live View input last moved the idle deadline. */
   #viewerTouchedAt = 0;
+  /** The open views that carry input (opened during a take-over), each with what makes it view-only (`viewOnly`). */
+  readonly #inputViews = new Set<() => void>();
   /**
    * The run record's writers, one at a time: a start, a stop, the idle alarm and a touch. A touch from Live View input
    * that raced the alarm's stop would otherwise write the run back after the stop ended it.
@@ -631,8 +633,14 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       }
     };
     const toUpstream = relay(upstream);
-    // Watching: the owner's keys, pointer and clipboard never reach the browser, and don't keep it awake.
-    const viewOnly = request.headers.get(BROWSER_VIEW_ONLY_HEADER) === "1";
+    // Watching: the owner's keys, pointer and clipboard never reach the browser, and don't keep it awake. A view
+    // opened during a take-over turns view-only when the owner hands the browser back (`viewOnly()`).
+    let viewOnly = request.headers.get(BROWSER_VIEW_ONLY_HEADER) === "1";
+    const downgrade = (): void => {
+      viewOnly = true;
+    };
+    if (!viewOnly) this.#inputViews.add(downgrade);
+    server.addEventListener("close", () => this.#inputViews.delete(downgrade));
     server.addEventListener("message", (event) => {
       const input = isViewerInput(event.data);
       if (viewOnly && input) return;
@@ -650,6 +658,12 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     const protocol = upstreamResponse.headers.get("Sec-WebSocket-Protocol");
     if (protocol !== null) replyHeaders.set("Sec-WebSocket-Protocol", protocol);
     return new Response(null, { status: 101, webSocket: viewer, headers: replyHeaders });
+  }
+
+  /** The owner handed the browser back: every open view stops carrying input. */
+  async viewOnly(): Promise<void> {
+    for (const downgrade of this.#inputViews) downgrade();
+    this.#inputViews.clear();
   }
 
   /** The owner used the Live View: the idle deadline moves on, at most once a minute. */

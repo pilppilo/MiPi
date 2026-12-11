@@ -2488,12 +2488,15 @@ function parseBrowserRequest(value: unknown): BrowserRequest | undefined {
       return typeof value.backendId === "string" &&
         typeof value.backendLabel === "string" &&
         typeof value.hoursPerMonth === "number" &&
-        Number.isFinite(value.hoursPerMonth)
+        Number.isFinite(value.hoursPerMonth) &&
+        (value.lockedFrom === undefined ||
+          (typeof value.lockedFrom === "string" && value.lockedFrom.length <= 1000))
         ? {
             kind: "enable",
             backendId: value.backendId,
             backendLabel: value.backendLabel,
             hoursPerMonth: value.hoursPerMonth,
+            ...(value.lockedFrom === undefined ? {} : { lockedFrom: value.lockedFrom }),
           }
         : undefined;
     default:

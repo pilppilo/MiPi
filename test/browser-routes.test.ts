@@ -190,6 +190,7 @@ describe("the Live View", () => {
           },
         });
       },
+      viewOnly: async () => {},
     };
     const agent = (() => ({
       browserViewBackend: async () => ({ id: "box", takenOver }),

@@ -4,6 +4,7 @@ import {
   type ApprovalSummary,
   MAX_APPROVAL_NOTE_CHARACTERS,
 } from "../protocol.ts";
+import { BROWSER_LOCK_REASON } from "../lib/browser.ts";
 import type { DecisionResult } from "./session/session-client.ts";
 import { LoginRequestCard } from "./LoginRequestCard.tsx";
 import { MissingSecretCard } from "./MissingSecretCard.tsx";
@@ -220,6 +221,11 @@ function BrowserEnableCard({
         This turns on {request.backendLabel} in Settings → Browser. It uses container hours (
         {request.hoursPerMonth} a month at most) and stops after 10 minutes with nothing to do.
       </p>
+      {request.lockedFrom === undefined ? null : (
+        <p className="approval-reason">
+          {`This chat holds private data from ${request.lockedFrom}. ${BROWSER_LOCK_REASON}`}
+        </p>
+      )}
       {hasArguments ? (
         <div className="approval-rows">
           <button

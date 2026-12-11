@@ -237,8 +237,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   // The Workbench's Browser can open from Chat (MIPI-118 PR 3c) where the agent has both.
   const canOpenBrowser = hasBrowser && spaces.some(({ id }) => id === "workbench");
   // The current run uses the browser: Chat says so, and the line opens the Workbench's Browser.
+  // Not while the run waits for the owner to turn the browser on: nothing runs in it yet.
   const usingBrowser =
-    canOpenBrowser && activeConversation?.live != null
+    canOpenBrowser &&
+    activeConversation?.live != null &&
+    !approvalsHere.some(({ browserRequest }) => browserRequest?.kind === "enable")
       ? browserActivity(activeConversation.tools)
       : undefined;
   const isConnected = session.status === "connected";
@@ -278,7 +281,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       left?.archivedAt !== undefined &&
       activeConversationId === mainConversationId(session.conversations)
     ) {
-      window.history.replaceState(null, "", conversationHref(activeConversationId, space));
+      window.history.replaceState(
+        null,
+        "",
+        conversationHref(activeConversationId, space, workbenchView),
+      );
     }
   }, [activeConversationId]);
 
@@ -487,7 +494,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const openFromSettings = (conversationId: number): void => {
     exitSettings(() => {
       if (conversationId !== session.activeConversationId) {
-        window.history.pushState(null, "", conversationHref(conversationId, space));
+        window.history.pushState(null, "", conversationHref(conversationId, space, workbenchView));
         session.openConversation(conversationId);
       }
     });
@@ -554,7 +561,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     leaveSettings(() => {
       exitSettings(() => {
         if (conversationId !== session.activeConversationId) {
-          window.history.pushState(null, "", conversationHref(conversationId, space));
+          window.history.pushState(
+            null,
+            "",
+            conversationHref(conversationId, space, workbenchView),
+          );
           session.openConversation(conversationId);
         }
       });
@@ -667,6 +678,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       <Sidebar
         session={session}
         space={space}
+        workbenchView={workbenchView}
         spaces={spaces}
         listed={listed}
         topBots={topBots}
@@ -755,7 +767,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                             requests={approvals.filter(
                               ({ browserRequest }) => browserRequest?.kind === "takeover",
                             )}
-                            disabled={!isConnected || readOnly}
+                            // The owner's one browser, not this conversation's: an archived chat open beside it
+                            // doesn't lock it (a card of an archived chat is refused by the agent).
+                            disabled={!isConnected}
                             {...(settingsOpen ? {} : { onOpenSettings: toggleSettings })}
                           />
                         ),
@@ -893,7 +907,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               leaveSettings(() =>
                 exitSettings(() => {
                   if (conversationId !== session.activeConversationId) {
-                    window.history.pushState(null, "", conversationHref(conversationId, space));
+                    window.history.pushState(
+                      null,
+                      "",
+                      conversationHref(conversationId, space, workbenchView),
+                    );
                     session.openConversation(conversationId);
                   }
                 }),

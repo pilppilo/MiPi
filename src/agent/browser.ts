@@ -147,6 +147,11 @@ export interface BrowserLiveView {
   entry(prefix: string, options?: { readonly viewOnly?: boolean }): string;
   /** Serves one request below the prefix (`/vnc.html`, the WebSocket), the prefix already removed. */
   fetch(request: Request): Promise<Response>;
+  /**
+   * The owner handed the browser back: views already open stop carrying input. The view-only mark is read when a view
+   * opens, so without this a view opened during a take-over would keep driving the browser after it ends.
+   */
+  viewOnly(): Promise<void>;
 }
 
 /** A browser backend, running on this lane. */

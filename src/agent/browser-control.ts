@@ -102,6 +102,13 @@ export class BrowserControl {
   readonly #report: (message: string, error: unknown) => void;
   readonly #answer: AnswerBrowserRequest | undefined;
   readonly #now: () => number;
+  /**
+   * The owner's changes, one at a time: start, stop, saving the settings, take over and hand back. The agent runs them
+   * outside its own lock so a slow cold start doesn't hold up chat, so without this a stop or a switch to off that
+   * landed while a take-over waited on the backend would be undone by it (a take-over on a stopped browser), or a
+   * start would leave a browser running that Settings says is off. Reads (`view`, `liveView`) don't wait.
+   */
+  #changes: Promise<void> = Promise.resolve();
 
   constructor(options: BrowserControlOptions) {
     this.#harness = options.harness;
@@ -162,6 +169,16 @@ export class BrowserControl {
     };
   }
 
+  /** Runs `work` once the owner's earlier changes have settled (`#changes`). */
+  #serial<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#changes.then(work);
+    this.#changes = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   /** Runs `work`, turning a backend that fails to answer into a plain `503`. */
   async #guard<T>(what: string, work: () => Promise<BrowserReply<T>>): Promise<BrowserReply<T>> {
     try {
@@ -184,28 +201,30 @@ export class BrowserControl {
    * every other browser still running, so it is billed now and stops costing, and ends a take-over.
    */
   update(input: unknown): Promise<BrowserReply<BrowserView>> {
-    return this.#guard("saving", async () => {
-      const patch = parseBrowserSettingsPatch(input);
-      if (patch === undefined)
-        return { ok: false, status: 400, reason: "Invalid browser settings" };
-      if (
-        patch.backend !== undefined &&
-        patch.backend !== BROWSER_OFF &&
-        !this.#lane.backends.all.some(({ id }) => id === patch.backend)
-      ) {
-        return { ok: false, status: 400, reason: "That browser doesn't run on this MiPi." };
-      }
-      const before = await this.#settings();
-      const settings = await this.#harness.commit(
-        (tx) => writeBrowserSettings(tx, patch),
-        BACKGROUND_CONTEXT,
-      );
-      if (patch.backend !== undefined) {
-        await this.#stopAll((backend) => backend.id !== settings.backend);
-        if (patch.backend !== before.backend) this.#meter.release();
-      }
-      return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
-    });
+    return this.#serial(() =>
+      this.#guard("saving", async () => {
+        const patch = parseBrowserSettingsPatch(input);
+        if (patch === undefined)
+          return { ok: false, status: 400, reason: "Invalid browser settings" };
+        if (
+          patch.backend !== undefined &&
+          patch.backend !== BROWSER_OFF &&
+          !this.#lane.backends.all.some(({ id }) => id === patch.backend)
+        ) {
+          return { ok: false, status: 400, reason: "That browser doesn't run on this MiPi." };
+        }
+        const before = await this.#settings();
+        const settings = await this.#harness.commit(
+          (tx) => writeBrowserSettings(tx, patch),
+          BACKGROUND_CONTEXT,
+        );
+        if (patch.backend !== undefined) {
+          await this.#stopAll((backend) => backend.id !== settings.backend);
+          if (patch.backend !== before.backend) await this.#lane.releaseTakeover();
+        }
+        return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
+      }),
+    );
   }
 
   /**
@@ -220,33 +239,38 @@ export class BrowserControl {
 
   /** Starts the chosen browser on the chosen screen, once the meter allows it, and returns its view-only link. */
   start(): Promise<BrowserReply<BrowserStarted>> {
-    return this.#guard("starting", async () => {
-      const settings = await this.#settings();
-      const ready = await this.#lane.ready(settings, this.#now());
-      if (!ready.ok) return { ok: false, status: 409, reason: ready.reason };
-      const status = await ready.backend.lifecycle.start(settings.screen);
-      // Looked at either way: a slow cold start that is still coming up already runs, and the meter's wake must know.
-      const view = await this.#view(settings, await this.#reconcile(settings));
-      if (status.kind !== "running" || !status.ready) {
-        return {
-          ok: false,
-          status: 503,
-          reason: "The browser didn't start; try again in a minute.",
-        };
-      }
-      const entry = this.#viewerUrl(ready.backend);
-      return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
-    });
+    return this.#serial(() =>
+      this.#guard("starting", async () => {
+        const settings = await this.#settings();
+        const ready = await this.#lane.ready(settings, this.#now());
+        if (!ready.ok) return { ok: false, status: 409, reason: ready.reason };
+        const status = await ready.backend.lifecycle.start(settings.screen);
+        // Billed either way: a slow cold start that is still coming up already runs, and the meter's wake must know.
+        const reading = await this.#reconcile(settings);
+        if (status.kind !== "running" || !status.ready) {
+          return {
+            ok: false,
+            status: 503,
+            reason: "The browser didn't start; try again in a minute.",
+          };
+        }
+        const view = await this.#view(settings, reading);
+        const entry = this.#viewerUrl(ready.backend);
+        return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
+      }),
+    );
   }
 
   /** Stops every browser running on this lane, bills it now, and ends a take-over. */
   stop(): Promise<BrowserReply<BrowserView>> {
-    return this.#guard("stopping", async () => {
-      const settings = await this.#settings();
-      await this.#stopAll(() => true);
-      this.#meter.release();
-      return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
-    });
+    return this.#serial(() =>
+      this.#guard("stopping", async () => {
+        const settings = await this.#settings();
+        await this.#stopAll(() => true);
+        await this.#lane.releaseTakeover();
+        return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
+      }),
+    );
   }
 
   /** The chosen browser, running and under the cap, or why the owner can't open it now. */
@@ -278,15 +302,17 @@ export class BrowserControl {
 
   /** The owner takes the browser: their input reaches it, and the agent's browser calls wait until Done. */
   takeOver(): Promise<BrowserReply<BrowserStarted>> {
-    return this.#guard("taking over", async () => {
-      const settings = await this.#settings();
-      const running = await this.#running(settings);
-      if (!running.ok) return { ok: false, status: 409, reason: running.reason };
-      this.#meter.takeOver(this.#now());
-      const view = await this.#view(settings, running.reading);
-      const entry = this.#viewerUrl(running.backend);
-      return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
-    });
+    return this.#serial(() =>
+      this.#guard("taking over", async () => {
+        const settings = await this.#settings();
+        const running = await this.#running(settings);
+        if (!running.ok) return { ok: false, status: 409, reason: running.reason };
+        this.#meter.takeOver(this.#now());
+        const view = await this.#view(settings, running.reading);
+        const entry = this.#viewerUrl(running.backend);
+        return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
+      }),
+    );
   }
 
   /**
@@ -296,44 +322,46 @@ export class BrowserControl {
    * answered yet, the owner keeps the browser and can try again.
    */
   release(input: unknown): Promise<BrowserReply<BrowserStarted>> {
-    return this.#guard("handing back", async () => {
-      const release = parseBrowserRelease(input);
-      if (release === undefined) {
-        return { ok: false, status: 400, reason: "Invalid hand-back" };
-      }
-      if (release.approvalId !== undefined) {
-        const answered: BrowserTakeoverResult =
-          this.#answer === undefined
-            ? { kind: "refused", reason: "That request can't be answered here." }
-            : await this.#answer(
-                release.approvalId,
-                release.decision ?? "approve",
-                release.note?.trim() || undefined,
-              );
-        switch (answered.kind) {
-          case "answered":
-            break;
-          case "ended":
-            this.#meter.release();
-            return { ok: false, status: 409, reason: answered.reason };
-          case "refused":
-            return { ok: false, status: 409, reason: answered.reason };
-          default: {
-            const _: never = answered;
-            throw new Error("Unknown hand-back");
+    return this.#serial(() =>
+      this.#guard("handing back", async () => {
+        const release = parseBrowserRelease(input);
+        if (release === undefined) {
+          return { ok: false, status: 400, reason: "Invalid hand-back" };
+        }
+        if (release.approvalId !== undefined) {
+          const answered: BrowserTakeoverResult =
+            this.#answer === undefined
+              ? { kind: "refused", reason: "That request can't be answered here." }
+              : await this.#answer(
+                  release.approvalId,
+                  release.decision ?? "approve",
+                  release.note?.trim() || undefined,
+                );
+          switch (answered.kind) {
+            case "answered":
+              break;
+            case "ended":
+              await this.#lane.releaseTakeover();
+              return { ok: false, status: 409, reason: answered.reason };
+            case "refused":
+              return { ok: false, status: 409, reason: answered.reason };
+            default: {
+              const _: never = answered;
+              throw new Error("Unknown hand-back");
+            }
           }
         }
-      }
-      this.#meter.release();
-      const settings = await this.#settings();
-      const view = await this.#view(settings, await this.#reconcile(settings));
-      const backend = this.#lane.chosen(settings);
-      const entry =
-        view.status.kind === "running" && backend !== undefined
-          ? this.#viewerUrl(backend)
-          : undefined;
-      return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
-    });
+        await this.#lane.releaseTakeover();
+        const settings = await this.#settings();
+        const view = await this.#view(settings, await this.#reconcile(settings));
+        const backend = this.#lane.chosen(settings);
+        const entry =
+          view.status.kind === "running" && backend !== undefined
+            ? this.#viewerUrl(backend)
+            : undefined;
+        return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
+      }),
+    );
   }
 
   /**

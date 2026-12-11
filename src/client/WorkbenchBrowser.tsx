@@ -40,6 +40,8 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
    * Stop, drops its answer: it would show the browser as it was (read-only again, or still stopped).
    */
   const sequence = useRef(0);
+  /** Whether the viewer link shown now was given with input (taken over): a new one is asked for only on a change. */
+  const viewerFor = useRef<boolean | undefined>(undefined);
 
   /** Reads the browser, then the viewer's link while it runs. Starts nothing. */
   const load = async (signal?: AbortSignal): Promise<void> => {
@@ -50,16 +52,25 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
     if (aborted()) return;
     setView(loaded);
     if (loaded.status.kind !== "running" || !loaded.status.ready) {
-      setViewerUrl(undefined);
+      showViewer(undefined, undefined);
       return;
     }
+    // The link shown still fits (the same browser, still watched or still taken over): asking again would only cost
+    // the agent and the sandbox another round.
+    if (viewerFor.current === loaded.takeover.active) return;
     try {
       const { liveViewUrl } = await browserApi.liveView();
-      if (!aborted()) setViewerUrl(liveViewUrl);
+      if (!aborted()) showViewer(liveViewUrl, loaded.takeover.active);
     } catch {
       // Stopped in between, or out of hours: the next look shows why.
-      if (!aborted()) setViewerUrl(undefined);
+      if (!aborted()) showViewer(undefined, undefined);
     }
+  };
+
+  /** Shows a viewer link, remembering whether it was given with input (undefined when there is none). */
+  const showViewer = (url: string | undefined, takenOver: boolean | undefined): void => {
+    viewerFor.current = url === undefined ? undefined : takenOver;
+    setViewerUrl(url);
   };
   // Not while an action runs: its own answer says what the browser is now.
   const look = useEffectEvent(async (signal: AbortSignal) => {
@@ -100,7 +111,7 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
 
   const showStarted = (started: BrowserStarted): void => {
     setView(started.view);
-    setViewerUrl(started.liveViewUrl);
+    showViewer(started.liveViewUrl, started.view.takeover.active);
   };
 
   const release = (what: "done" | "cancel", answer: BrowserRelease) =>
@@ -163,11 +174,11 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
               {busy === "takeover" ? "Taking over…" : "Take over"}
             </Pill>
           )}
-          {takenOver ? (
-            <Pill primary disabled={locked} onClick={() => void done()}>
-              {busy === "done" ? "Handing back…" : "Done"}
-            </Pill>
-          ) : null}
+          {/* Before a take-over too: a step done elsewhere (a push to the phone, a link in an email) needs no input
+              here, only Done. */}
+          <Pill primary={takenOver} disabled={locked} onClick={() => void done()}>
+            {busy === "done" ? "Handing back…" : "Done"}
+          </Pill>
           <Pill
             disabled={locked}
             onClick={() => void release("cancel", { approvalId: request.id, decision: "deny" })}
@@ -207,7 +218,7 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
               onClick={() =>
                 void act("stop", async () => {
                   setView(await browserApi.stop());
-                  setViewerUrl(undefined);
+                  showViewer(undefined, undefined);
                 })
               }
             >

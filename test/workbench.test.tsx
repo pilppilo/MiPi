@@ -429,4 +429,26 @@ describe("Workbench", () => {
     expect(shown).not.toContain("Running now");
     expect(shown).toMatch(/Browser<span class="ui-dot ui-dot--waiting" aria-label="needs you">/);
   });
+
+  it("shows the Browser's dot for another bot's card too: it is the owner's one browser (review)", () => {
+    const shown = render(6, {
+      browser: {
+        view: "activity",
+        onView: () => {},
+        panel: createElement("p", {}, "the browser panel"),
+      },
+      approvals: [
+        {
+          id: "4",
+          conversationId: 9,
+          tool: "browser_ask_owner",
+          summary: "s",
+          reason: "r",
+          arguments: "{}",
+          browserRequest: { kind: "takeover", site: "example.com", reason: "sign in" },
+        },
+      ],
+    });
+    expect(shown).toMatch(/Browser<span class="ui-dot ui-dot--waiting" aria-label="needs you">/);
+  });
 });

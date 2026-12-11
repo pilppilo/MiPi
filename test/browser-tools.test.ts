@@ -28,6 +28,7 @@ import {
   type BrowserBackendRegistration,
   type BrowserLifecycle,
   createBrowserBackends,
+  BROWSER_OFF_REASON,
   NO_BROWSER_REASON,
 } from "../src/agent/browser.ts";
 import {
@@ -576,7 +577,16 @@ class FakeSandbox implements SandboxBrowser {
     this.screen = screen;
     this.running ??= { runId: `run-${++this.#runs}`, startedAt: Date.now() };
   }
+  /** Holds the next status answer until it settles, once: a slow RPC whose answer was true when it was taken. */
+  statusGate: Promise<void> | undefined;
   async status(): Promise<SandboxStatus> {
+    const gate = this.statusGate;
+    this.statusGate = undefined;
+    const status = this.#status();
+    if (gate !== undefined) await gate;
+    return status;
+  }
+  #status(): SandboxStatus {
     return this.running === undefined
       ? { kind: "stopped" }
       : {
@@ -609,18 +619,26 @@ class FakeSandbox implements SandboxBrowser {
   async fetch(): Promise<Response> {
     return new Response("noVNC");
   }
+  /** How many times the owner's hand-back made the open views view-only. */
+  viewOnlyCalls = 0;
+  async viewOnly(): Promise<void> {
+    this.viewOnlyCalls++;
+  }
 
   #land(url: string): BrowserCall<PageValue> {
     this.url = this.landing ?? url;
     this.landing = undefined;
     return ok({ url: this.url, title: this.title });
   }
+  /** As `MipiSandbox`: only an open starts the container; every other call needs it running. */
+  #stopped(): BrowserCall<never> | undefined {
+    return this.running === undefined
+      ? { ok: false, reason: "No page is open in the browser; use browser_open first." }
+      : undefined;
+  }
   async browserPage(): Promise<BrowserCall<PageValue>> {
     this.calls.push("page");
-    if (this.running === undefined) {
-      return { ok: false, reason: "No page is open in the browser; use browser_open first." };
-    }
-    return ok({ url: this.url, title: this.title });
+    return this.#stopped() ?? ok({ url: this.url, title: this.title });
   }
   async browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>> {
     this.calls.push(`open ${url}`);
@@ -629,6 +647,8 @@ class FakeSandbox implements SandboxBrowser {
   }
   async browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>> {
     this.calls.push(`snapshot ${maxChars}`);
+    const stopped = this.#stopped();
+    if (stopped !== undefined) return stopped;
     if (this.broken) throw new Error("RPC to sandbox-7f3a failed: internal at 10.0.4.2");
     return ok({
       url: this.url,
@@ -639,6 +659,8 @@ class FakeSandbox implements SandboxBrowser {
   }
   async browserClick(ref: string): Promise<BrowserCall<PageValue>> {
     this.calls.push(`click ${ref}`);
+    const stopped = this.#stopped();
+    if (stopped !== undefined) return stopped;
     if (ref === "e9")
       return {
         ok: false,
@@ -648,10 +670,14 @@ class FakeSandbox implements SandboxBrowser {
   }
   async browserType(ref: string, text: string, submit: boolean): Promise<BrowserCall<PageValue>> {
     this.calls.push(`type ${ref} ${JSON.stringify(text)} ${submit}`);
+    const stopped = this.#stopped();
+    if (stopped !== undefined) return stopped;
     return this.#land(this.url);
   }
   async browserScreenshot(maxBytes: number): Promise<BrowserCall<ScreenshotValue>> {
     this.calls.push(`screenshot ${maxBytes}`);
+    const stopped = this.#stopped();
+    if (stopped !== undefined) return stopped;
     return ok({ url: this.url, data: "/9j/4AAQSkZJRg==" });
   }
   async browserBlank(): Promise<BrowserCall<PageValue>> {
@@ -662,6 +688,13 @@ class FakeSandbox implements SandboxBrowser {
     this.url = "about:blank";
     return ok({ url: this.url, title: "" });
   }
+}
+
+/** A browser already running, as after an open: every tool but `browser_open` needs one (`MipiSandbox`). */
+function runningSandbox(): FakeSandbox {
+  const sandbox = new FakeSandbox();
+  sandbox.running = { runId: "r", startedAt: Date.now() - 1000 };
+  return sandbox;
 }
 
 type Part = { readonly type: string; readonly text?: string };
@@ -870,7 +903,7 @@ describe("the browser tools on the harness", () => {
   });
 
   it("passes the backend's refusal on in its words", () => {
-    const sandbox = new FakeSandbox();
+    const sandbox = runningSandbox();
     return withAgent("stale-ref", sandbox, async ({ main, turn }) => {
       const [result] = await turn(main, call("browser_click", { ref: "e9" }));
       expect(result).toMatchObject({
@@ -902,7 +935,7 @@ describe("the browser tools on the harness", () => {
   ])(
     "under the egress lock, asks before %s, and runs it only once the owner approves (MIPI-119)",
     (name, make, summary, called) => {
-      const sandbox = new FakeSandbox();
+      const sandbox = runningSandbox();
       return withAgent(`locked-${name}`, sandbox, async (agent) => {
         await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, ["api.example.com"]), ctx);
 
@@ -988,7 +1021,7 @@ describe("the browser tools on the harness", () => {
       expect(approvalsIn(await graph())).toEqual([]);
     }));
 
-  it("gives each acting tool the egress lock's card, and the reading tools only the turn-on card", () =>
+  it("gives each acting tool the egress lock's card, and the reading tools none", () =>
     withAgent("lock-policies", new FakeSandbox(), async ({ composition }) => {
       const tools = composition.extensions.tools;
       for (const name of ["browser_open", "browser_click", "browser_type"]) {
@@ -997,16 +1030,14 @@ describe("the browser tools on the harness", () => {
         const ask = tool?.approval?.describe({ url: "https://example.com/", ref: "e1" });
         expect(ask?.reason, name).toBe(BROWSER_LOCK_REASON);
       }
-      // Reading sends nothing: they ask only to turn the browser on (PR 3c), never under the lock.
+      // Reading sends nothing, and with the browser off there is no page to read: they never ask.
       for (const name of ["browser_snapshot", "browser_screenshot"]) {
-        const tool = tools.get(name);
-        expect(tool?.approval?.kind, name).toBe("self");
-        expect(tool?.approval?.describe({})?.reason, name).toContain("The browser is off.");
+        expect(tools.get(name)?.approval, name).toBeUndefined();
       }
     }));
 
   it("under the egress lock, still reads the page without asking", () => {
-    const sandbox = new FakeSandbox();
+    const sandbox = runningSandbox();
     return withAgent("locked-read", sandbox, async ({ harness, main, turn }) => {
       await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
       const results = await turn(main, call("browser_snapshot"), call("browser_screenshot"));
@@ -1055,7 +1086,7 @@ describe("the browser tools on the harness", () => {
   ])(
     "leaves a page that moved on its own to MiPi's own address before showing its %s",
     (name, tool, called) => {
-      const sandbox = new FakeSandbox();
+      const sandbox = runningSandbox();
       return withAgent(`moved-${name}`, sandbox, async ({ harness, main, turn }) => {
         await harness.commit(async (tx) => {
           (await tx.doc(AgentSettings)).ownHosts = ["mipi.example.com"];
@@ -1147,7 +1178,7 @@ describe("the browser tools on the harness", () => {
     }));
 
   it("names an unexpected failure without its internal text", () => {
-    const sandbox = new FakeSandbox();
+    const sandbox = runningSandbox();
     sandbox.broken = true;
     return withAgent("broken", sandbox, async ({ main, turn }) => {
       const [result] = await turn(main, call("browser_snapshot"));
@@ -1218,38 +1249,104 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
       sandbox,
       async (agent) => {
         await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, ["api.example.com"]), ctx);
-        const done = await agent.start(agent.main, call("browser_click", { ref: "e1" }));
-        const request = await agent.pending();
-        expect(
-          (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
-        ).toBe(
-          `Turn on the browser to click e1 on the page open in the browser. This chat holds private data from api.example.com. ${BROWSER_LOCK_REASON}`,
+        const done = await agent.start(
+          agent.main,
+          call("browser_open", { url: "https://example.com/" }),
         );
+        const request = await agent.pending();
+        const doc = await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx);
+        // The lock's warning rides on the request, whole; the summary only names the step.
+        expect(doc?.summary).toBe("Turn on the browser to open example.com/ in the browser.");
+        expect(doc?.browserRequest).toMatchObject({
+          kind: "enable",
+          lockedFrom: "api.example.com",
+        });
         await agent.decide(request, "approve");
         // One card covered both: no second card for the lock.
         expect(await done()).toMatchObject([{ isError: false }]);
-        expect(sandbox.calls).toEqual(["click e1"]);
+        expect(sandbox.calls).toEqual(["open https://example.com/"]);
       },
       { backend: "off" },
     );
   });
 
-  it("doesn't warn about private data when the step only reads the page (review)", () => {
+  it("keeps the whole lock warning however long the step and the hosts are (review)", () => {
     const sandbox = new FakeSandbox();
+    const hosts = [
+      `${"a".repeat(60)}.example.com`,
+      `${"b".repeat(60)}.example.com`,
+      `${"c".repeat(60)}.example.com`,
+      "d.example.com",
+    ];
     return withAgent(
-      "off-locked-read",
+      "off-locked-long",
       sandbox,
       async (agent) => {
-        await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, ["api.example.com"]), ctx);
-        const done = await agent.start(agent.main, call("browser_snapshot"));
+        await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, hosts), ctx);
+        const done = await agent.start(
+          agent.main,
+          call("browser_open", { url: `https://example.com/${"p".repeat(300)}` }),
+        );
         const request = await agent.pending();
-        expect(
-          (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
-        ).toBe("Turn on the browser to read the page open in the browser.");
+        const doc = await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx);
+        const request0 = doc?.browserRequest;
+        expect(request0?.kind === "enable" ? request0.lockedFrom : undefined).toBe(
+          `${hosts.slice(0, 3).join(", ")} and 1 more`,
+        );
+        // The summary stays under the card's limit, so nothing of the warning can be cut.
+        expect([...(doc?.summary ?? "")].length).toBeLessThan(600);
         await agent.decide(request, "deny");
         await done();
       },
       { backend: "off" },
+    );
+  });
+
+  it("asks to turn it on only to open a page: reading, clicking or typing refuse plainly (review)", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent(
+      "off-no-page",
+      sandbox,
+      async ({ graph, harness, main, turn }) => {
+        await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+        const results = await turn(
+          main,
+          call("browser_snapshot"),
+          call("browser_click", { ref: "e1" }),
+          call("browser_type", { ref: "e2", text: "hi", submit: false }),
+          call("browser_screenshot"),
+        );
+        expect(results.map(({ text }) => text)).toEqual([
+          BROWSER_OFF_REASON,
+          BROWSER_OFF_REASON,
+          BROWSER_OFF_REASON,
+          BROWSER_OFF_REASON,
+        ]);
+        expect(approvalsIn(await graph())).toEqual([]);
+        expect(sandbox.calls).toEqual([]);
+      },
+      { backend: "off" },
+    );
+  });
+
+  it("doesn't ask to turn it on once this month's hours are used (review)", () => {
+    const sandbox = new FakeSandbox();
+    const now = Date.now();
+    sandbox.ended = [{ runId: "a", startedAt: now - 7_200_000, endedAt: now - 600_000 }];
+    return withAgent(
+      "off-over-cap",
+      sandbox,
+      async ({ graph, harness, main, turn }) => {
+        const [result] = await turn(main, call("browser_open", { url: "https://example.com/" }));
+        expect(result!.isError).toBe(true);
+        expect(result!.text).toContain("used this month's 1 hours");
+        expect(approvalsIn(await graph())).toEqual([]);
+        expect(browserSettingsOf(await harness.snapshot(BrowserSettingsDoc, ctx)).backend).toBe(
+          "off",
+        );
+        expect(sandbox.calls).toEqual([]);
+      },
+      { backend: "off", hoursPerMonth: 1 },
     );
   });
 
@@ -1521,6 +1618,45 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       expect(answers).toEqual([["42", "approve", undefined]]);
       expect(released.data.view.takeover).toEqual({ active: false });
       expect(released.data.liveViewUrl).toContain("&view_only=1");
+      // A view opened during the take-over stops carrying input now, not when its page next reloads (review).
+      expect(sandbox.viewOnlyCalls).toBe(1);
+    });
+  });
+
+  it("makes views view-only when a card's answer hands the browser back (review)", () => {
+    const sandbox = runningOn("https://example.com/login");
+    return withAgent("ask-owner-view-only", sandbox, async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const card = await agent.pending();
+      await controlOf(agent).takeOver();
+      // Cancelled from Chat, not from the Browser: the tool's wake hands it back.
+      await agent.decide(card, "deny");
+      await done();
+      expect(agent.meter.takeover()).toBeUndefined();
+      expect(sandbox.viewOnlyCalls).toBe(1);
+    });
+  });
+
+  it("lets a Stop that lands while a take-over waits on the backend win, one change at a time (review)", () => {
+    const sandbox = runningOn("https://example.com/");
+    return withAgent("control-serial", sandbox, async (agent) => {
+      const control = controlOf(agent);
+      let answer!: () => void;
+      sandbox.statusGate = new Promise((resolve) => {
+        answer = resolve;
+      });
+      const taking = control.takeOver();
+      // The take-over now waits on the backend's answer, taken while the browser ran.
+      while (sandbox.statusGate !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      const stopping = control.stop();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      answer();
+      await Promise.all([taking, stopping]);
+      // Not a take-over written back for a browser that was stopped meanwhile.
+      expect(agent.meter.takeover()).toBeUndefined();
+      expect(sandbox.running).toBeUndefined();
     });
   });
 

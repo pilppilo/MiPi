@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { BROWSER_LOCK_REASON } from "../src/lib/browser.ts";
 import { ApprovalCard } from "../src/client/ApprovalCard.tsx";
 
 const approval = {
@@ -98,6 +99,32 @@ describe("the approval card", () => {
     expect(html).toContain("Turn on the browser to open example.com/ in the browser.");
     expect(html).toContain("50");
     expect(html.indexOf(">Keep off<")).toBeLessThan(html.indexOf(">Turn on<"));
+    // No private data in the chat: no lock warning.
+    expect(html).not.toContain("This chat holds data read with a vault secret");
+  });
+
+  it("shows the egress lock's warning whole on a turn-on card, from the request (review)", () => {
+    const html = renderToStaticMarkup(
+      <ApprovalCard
+        approval={{
+          ...approval,
+          tool: "browser_open",
+          summary: "Turn on the browser to open example.com/ in the browser.",
+          browserRequest: {
+            kind: "enable",
+            backendId: "sandbox",
+            backendLabel: "Cloud browser",
+            hoursPerMonth: 50,
+            lockedFrom: "api.example.com and 2 more",
+          },
+        }}
+        disabled={false}
+        onDecide={async () => ({ ok: true })}
+      />,
+    );
+    expect(html.replaceAll("&#x27;", "'")).toContain(
+      `This chat holds private data from api.example.com and 2 more. ${BROWSER_LOCK_REASON}`,
+    );
   });
 
   it("lets the owner read the whole step on a turn-on card: the query, all the typed text (review)", () => {

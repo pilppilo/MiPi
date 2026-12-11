@@ -61,6 +61,8 @@ export interface SandboxBrowser {
    * the owner only watches) carries no input to the browser.
    */
   fetch(request: Request): Promise<Response>;
+  /** The owner handed the browser back: every view still open stops carrying input, as if opened view-only. */
+  viewOnly(): Promise<void>;
   /** Where the tab is now; refuses when the container isn't running, and never starts it. */
   browserPage(): Promise<BrowserCall<PageValue>>;
   browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>>;

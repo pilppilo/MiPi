@@ -76,9 +76,23 @@ export class BrowserLane {
     return this.#meter?.takeover();
   }
 
-  /** Hands the browser back to the agent (a `browser_ask_owner` card answered). True when the owner had it. */
-  releaseTakeover(): boolean {
-    return this.#meter?.release() ?? false;
+  /**
+   * Hands the browser back to the agent (Done, Cancel, a `browser_ask_owner` card answered or timed out). True when the
+   * owner had it. Views opened during the take-over then stop carrying input: a view's mark is read when it opens. A
+   * backend that fails to answer is logged; the take-over has ended either way.
+   */
+  async releaseTakeover(): Promise<boolean> {
+    const released = this.#meter?.release() ?? false;
+    if (released) {
+      for (const backend of this.backends.all) {
+        try {
+          await backend.liveView?.viewOnly();
+        } catch (error) {
+          console.error("browser.view-only", backend.id, String(error));
+        }
+      }
+    }
+    return released;
   }
 
   /** The backend the owner chose, when it runs on this lane. */

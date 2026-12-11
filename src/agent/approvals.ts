@@ -324,14 +324,15 @@ export async function describeApproval(
 /** A stored browser request as read back: one this build doesn't know (written by a newer one) is dropped. */
 function browserRequestOf(value: BrowserRequest | undefined): BrowserRequest | undefined {
   // Stored data a newer build may have written: checked by its tag (persisted format).
-  if (value === undefined || typeof value !== "object") return undefined;
+  if (value === undefined || value === null || typeof value !== "object") return undefined;
   switch (value.kind) {
     case "takeover":
       return typeof value.site === "string" && typeof value.reason === "string" ? value : undefined;
     case "enable":
       return typeof value.backendId === "string" &&
         typeof value.backendLabel === "string" &&
-        typeof value.hoursPerMonth === "number"
+        typeof value.hoursPerMonth === "number" &&
+        (value.lockedFrom === undefined || typeof value.lockedFrom === "string")
         ? value
         : undefined;
     default:

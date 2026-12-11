@@ -56,7 +56,9 @@ export interface BrowserStarted {
  * What a browser approval card asks (PR 3c), on `ApprovalSummary.browserRequest`:
  *
  * - `takeover`: `browser_ask_owner` needs the owner in the browser on `site` (the tab's real host). Approve is Done.
- * - `enable`: a browser tool needs the browser turned on; approving chooses `backendId` in Settings → Browser.
+ * - `enable`: a browser tool needs the browser turned on; approving chooses `backendId` in Settings → Browser. Under
+ *   the egress lock (MIPI-119), `lockedFrom` names the hosts the chat's private data came from (as other cards name
+ *   them), and the card shows the lock's warning in full from it, never from the summary, which is cut to fit.
  */
 export type BrowserRequest =
   | { readonly kind: "takeover"; readonly site: string; readonly reason: string }
@@ -65,7 +67,12 @@ export type BrowserRequest =
       readonly backendId: string;
       readonly backendLabel: string;
       readonly hoursPerMonth: number;
+      readonly lockedFrom?: string;
     };
+
+/** Why opening, clicking or typing asks while the chat holds private data (MIPI-119). Shared with the web card. */
+export const BROWSER_LOCK_REASON =
+  "This chat holds data read with a vault secret or site login. Opening a page, clicking or typing can carry that data to a site, and the page's own scripts can send it on. Approve only if you expected this step.";
 
 /** `POST /api/browser/release`: hand the browser back, and answer the `browser_ask_owner` card that asked, if any. */
 export interface BrowserRelease {

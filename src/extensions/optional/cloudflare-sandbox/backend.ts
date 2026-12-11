@@ -70,6 +70,7 @@ export function sandboxLiveView(sandbox: () => SandboxBrowser): BrowserLiveView 
     entry: (prefix, options) =>
       `${prefix}/vnc.html?path=${prefix.replace(/^\//, "")}/websockify&autoconnect=1&resize=scale&reconnect=1&show_dot=1${options?.viewOnly === true ? "&view_only=1" : ""}`,
     fetch: (request) => sandbox().fetch(request),
+    viewOnly: () => sandbox().viewOnly(),
   };
 }
 

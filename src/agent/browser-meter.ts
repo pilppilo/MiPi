@@ -20,10 +20,9 @@ export const BROWSER_RUNS_TABLE = "app_browser_runs";
  */
 export const BROWSER_TAKEOVER_TABLE = "app_browser_takeover";
 
-/** The owner has the browser: since when, and the `browser_ask_owner` card that asked, if one did. */
+/** The owner has the browser, since when. */
 export interface BrowserTakeover {
   readonly since: number;
-  readonly approvalId?: string;
 }
 
 /** How long a billed run's id is kept: well past any run a backend could still report. */
@@ -56,8 +55,7 @@ export class BrowserMeter {
     this.#sql.exec(
       `CREATE TABLE IF NOT EXISTS ${BROWSER_TAKEOVER_TABLE} (
          id INTEGER PRIMARY KEY CHECK (id = 1),
-         since INTEGER NOT NULL,
-         approval_id TEXT
+         since INTEGER NOT NULL
        )`,
     );
   }
@@ -66,25 +64,16 @@ export class BrowserMeter {
   takeover(): BrowserTakeover | undefined {
     if (!this.#tableExists(BROWSER_TAKEOVER_TABLE)) return undefined;
     const row = this.#sql
-      .exec<{
-        since: number;
-        approval_id: string | null;
-      }>(`SELECT since, approval_id FROM ${BROWSER_TAKEOVER_TABLE} WHERE id = 1`)
+      .exec<{ since: number }>(`SELECT since FROM ${BROWSER_TAKEOVER_TABLE} WHERE id = 1`)
       .toArray()[0];
-    if (row === undefined) return undefined;
-    return {
-      since: row.since,
-      ...(row.approval_id === null ? {} : { approvalId: row.approval_id }),
-    };
+    return row === undefined ? undefined : { since: row.since };
   }
 
-  /** The owner takes the browser. Taking it again keeps when they first did, and links a card that asked since. */
-  takeOver(now: number, approvalId?: string): BrowserTakeover {
+  /** The owner takes the browser. Taking it again keeps when they first did. */
+  takeOver(now: number): BrowserTakeover {
     this.#sql.exec(
-      `INSERT INTO ${BROWSER_TAKEOVER_TABLE} (id, since, approval_id) VALUES (1, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET approval_id = COALESCE(excluded.approval_id, approval_id)`,
+      `INSERT INTO ${BROWSER_TAKEOVER_TABLE} (id, since) VALUES (1, ?) ON CONFLICT (id) DO NOTHING`,
       now,
-      approvalId ?? null,
     );
     return this.takeover()!;
   }
