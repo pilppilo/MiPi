@@ -192,6 +192,8 @@ type CdpMessage = {
   readonly params?: Record<string, unknown>;
   readonly result?: Record<string, unknown>;
   readonly error?: { readonly message?: string };
+  /** The attached page's session (`Target.attachToTarget` with `flatten`), on its commands, replies and events. */
+  readonly sessionId?: string;
 };
 
 /** Not a CDP event: what the client tells its own waiters when the socket closes. */
@@ -206,6 +208,8 @@ class Cdp {
     { resolve: (result: Record<string, unknown>) => void; reject: (error: Error) => void }
   >();
   readonly #listeners = new Set<(message: CdpMessage) => void>();
+  /** Why the connection ended, for the error a pending command gets: the socket's code and reason, or its error. */
+  #ended: string | undefined;
 
   constructor(socket: WebSocket) {
     this.#socket = socket;
@@ -228,15 +232,19 @@ class Cdp {
       }
       for (const listener of this.#listeners) listener(message);
     });
-    socket.addEventListener("error", () => this.close());
-    socket.addEventListener("close", () => this.#teardown());
+    socket.addEventListener("error", (event) => {
+      this.#ended ??= `socket error: ${event instanceof ErrorEvent ? event.message : "unknown"}`;
+      this.close();
+    });
+    socket.addEventListener("close", (event) => {
+      this.#ended ??= `closed by Browser Run (code ${event.code}${event.reason === "" ? "" : `, ${event.reason}`})`;
+      this.#teardown();
+    });
   }
 
-  static async open(browser: BrowserRun, sessionId: string, targetId?: string): Promise<Cdp> {
-    const connection = await browser.connectSession(
-      sessionId,
-      targetId === undefined ? undefined : { targetId },
-    );
+  /** A browser-level connection: the one Cloudflare's examples use. Pages are reached through `attach`. */
+  static async open(browser: BrowserRun, sessionId: string): Promise<Cdp> {
+    const connection = await browser.connectSession(sessionId);
     const response = await connection.webSocket.fetch("https://browser-binding.invalid", {
       headers: { Upgrade: "websocket" },
     });
@@ -249,7 +257,18 @@ class Cdp {
     return new Cdp(socket);
   }
 
-  send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  /** Attaches to a page and returns its CDP session id, for `send` and `waitFor` on that page. */
+  async attach(targetId: string): Promise<string> {
+    const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
+    if (typeof sessionId !== "string") throw new Error("Target.attachToTarget gave no session");
+    return sessionId;
+  }
+
+  send(
+    method: string,
+    params: Record<string, unknown> = {},
+    session?: string,
+  ): Promise<Record<string, unknown>> {
     const id = ++this.#next;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -267,7 +286,13 @@ class Cdp {
         },
       });
       try {
-        this.#socket.send(JSON.stringify({ id, method, params }));
+        this.#socket.send(
+          JSON.stringify(
+            session === undefined
+              ? { id, method, params }
+              : { id, method, params, sessionId: session },
+          ),
+        );
       } catch (error) {
         this.#waiting.delete(id);
         clearTimeout(timer);
@@ -277,10 +302,20 @@ class Cdp {
   }
 
   /** Resolves with the event's params, or undefined after `ms`. */
-  waitFor(method: string, ms: number): Promise<Record<string, unknown> | undefined> {
+  waitFor(
+    method: string,
+    ms: number,
+    session?: string,
+  ): Promise<Record<string, unknown> | undefined> {
     return new Promise((resolve) => {
       const listener = (message: CdpMessage) => {
-        if (message.method !== method && message.method !== CLOSED) return;
+        if (message.method === CLOSED) {
+          clearTimeout(timer);
+          this.#listeners.delete(listener);
+          resolve(undefined);
+          return;
+        }
+        if (message.method !== method || message.sessionId !== session) return;
         clearTimeout(timer);
         this.#listeners.delete(listener);
         resolve(message.method === CLOSED ? undefined : (message.params ?? {}));
@@ -309,10 +344,19 @@ class Cdp {
    */
   #teardown(): void {
     for (const waiting of this.#waiting.values()) {
-      waiting.reject(new Error("the browser connection closed"));
+      waiting.reject(new Error(`the browser connection ended: ${this.#ended ?? "closed by MiPi"}`));
     }
     this.#waiting.clear();
     for (const listener of this.#listeners) listener({ method: CLOSED });
+  }
+}
+
+/** Runs one step of a route, naming it in the error: which call failed is the first thing a spike result needs. */
+async function step<T>(name: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -530,38 +574,42 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
   const handoff = body["handoff"] !== false;
 
   const started = Date.now();
-  const session = await browser.acquire({
-    keepAlive: keepAliveMs,
-    targets: true,
-    recording: false,
-    guardrails: {
-      allowedDomains: hosts,
-      ...(commonCdns ? { allowedDomainSets: ["common-cdns"] } : {}),
-    },
-  });
+  const session = await step("acquire", () =>
+    browser.acquire({
+      keepAlive: keepAliveMs,
+      targets: true,
+      recording: false,
+      guardrails: {
+        allowedDomains: hosts,
+        ...(commonCdns ? { allowedDomainSets: ["common-cdns"] } : {}),
+      },
+    }),
+  );
   // From here on, any failure closes the browser: a session nobody holds an id for would run out its keep-alive.
   try {
     const target = session.targets?.find((t) => t.type === "page");
     if (target === undefined) throw new Error("Browser Run started no page");
-    const cdp = await Cdp.open(browser, session.sessionId, target.id);
+    const cdp = await step("connect", () => Cdp.open(browser, session.sessionId));
     let handoffId: string | null = null;
     let loaded = false;
     let landed = page;
     let settledAt: string | null = null;
     let navError: string | null = null;
     try {
-      await cdp.send("Page.enable");
-      const load = cdp.waitFor("Page.loadEventFired", LOAD_WAIT_MS);
-      const navigated = await cdp.send("Page.navigate", { url: page.toString() });
+      const tab = await step("attach", () => cdp.attach(target.id));
+      await step("Page.enable", () => cdp.send("Page.enable", {}, tab));
+      const load = cdp.waitFor("Page.loadEventFired", LOAD_WAIT_MS, tab);
+      const navigated = await step("Page.navigate", () =>
+        cdp.send("Page.navigate", { url: page.toString() }, tab),
+      );
       // A guardrail block or DNS failure comes back here, not as a throw: say why Live View shows an error page.
       navError = typeof navigated["errorText"] === "string" ? navigated["errorText"] : null;
       // A page that failed to navigate fires no load worth waiting 15 s for; `close()` ends the wait.
       loaded = navError === null && (await load) !== undefined;
       // Where the login page settled (apex → www, `/login` → `/signin`): the host and URL the later checks compare to.
-      const evaluated = await cdp.send("Runtime.evaluate", {
-        expression: "location.href",
-        returnByValue: true,
-      });
+      const evaluated = await step("Runtime.evaluate", () =>
+        cdp.send("Runtime.evaluate", { expression: "location.href", returnByValue: true }, tab),
+      );
       const href = (evaluated["result"] as { value?: unknown } | undefined)?.value;
       const settled = typeof href === "string" ? URL.parse(href) : null;
       settledAt = settled === null ? null : bare(settled.toString());
@@ -574,10 +622,13 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
       }
       if (handoff) {
         // The handoff's Done and Failed buttons are what spike step 4 watches after this connection closes.
-        const handed = await cdp.send("Cloudflare.handoff", {
-          instructions: "MiPi spike: sign in, then press Done.",
-          timeout: handoffMs,
-        });
+        const handed = await step("Cloudflare.handoff", () =>
+          cdp.send(
+            "Cloudflare.handoff",
+            { instructions: "MiPi spike: sign in, then press Done.", timeout: handoffMs },
+            tab,
+          ),
+        );
         handoffId = typeof handed["handoffId"] === "string" ? handed["handoffId"] : null;
       }
     } finally {
@@ -585,15 +636,17 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
       cdp.close();
     }
     const baseline = await describe(
-      (await onBrowser(browser, session.sessionId, cookiesOf)).filter((c) =>
+      (await step("cookies", () => onBrowser(browser, session.sessionId, cookiesOf))).filter((c) =>
         domainMatches(c, landed.hostname),
       ),
     );
-    const view = await browser.getLiveView(session.sessionId, {
-      mode: "tab",
-      targetId: target.id,
-      expiresInMs: linkMs,
-    });
+    const view = await step("getLiveView", () =>
+      browser.getLiveView(session.sessionId, {
+        mode: "tab",
+        targetId: target.id,
+        expiresInMs: linkMs,
+      }),
+    );
     return json({
       sessionId: session.sessionId,
       targetId: target.id,
@@ -627,10 +680,12 @@ async function state(browser: BrowserRun, sessionId: string, request: Request): 
   const info = await browser.getSession(sessionId);
   if (info === null) return json({ alive: false });
   // One browser-level connection for the cookies and the pages.
-  const { cookies, pages } = await onBrowser(browser, sessionId, async (cdp) => ({
-    cookies: await cookiesOf(cdp),
-    pages: await pagesOf(cdp),
-  }));
+  const { cookies, pages } = await step("cookies and pages", () =>
+    onBrowser(browser, sessionId, async (cdp) => ({
+      cookies: await cookiesOf(cdp),
+      pages: await pagesOf(cdp),
+    })),
+  );
   // A session picked up by id after a reload has no target yet: its first page is the sign-in page.
   const targetId = text(body["targetId"]) ?? pages[0]?.id;
 
@@ -639,12 +694,15 @@ async function state(browser: BrowserRun, sessionId: string, request: Request): 
   let handoffState: Record<string, unknown> | null = null;
   let pageError: string | null = null;
   if (targetId !== undefined) {
-    const cdp = await Cdp.open(browser, sessionId, targetId);
+    const cdp = await step("connect", () => Cdp.open(browser, sessionId));
+    let tab: string | undefined;
     try {
-      const evaluated = await cdp.send("Runtime.evaluate", {
-        expression: "JSON.stringify([location.href, document.title])",
-        returnByValue: true,
-      });
+      tab = await step("attach", () => cdp.attach(targetId));
+      const evaluated = await cdp.send(
+        "Runtime.evaluate",
+        { expression: "JSON.stringify([location.href, document.title])", returnByValue: true },
+        tab,
+      );
       const value = (evaluated["result"] as { value?: unknown } | undefined)?.value;
       const [href, pageTitle] =
         typeof value === "string" ? (JSON.parse(value) as [string, string]) : ["", ""];
@@ -657,7 +715,10 @@ async function state(browser: BrowserRun, sessionId: string, request: Request): 
     }
     // Apart from the page's script: the handoff (spike step 4) doesn't depend on it.
     try {
-      handoffState = await cdp.send("Cloudflare.getHandoffState");
+      handoffState =
+        tab === undefined
+          ? { error: "not attached to the page" }
+          : await cdp.send("Cloudflare.getHandoffState", {}, tab);
     } catch (error) {
       handoffState = { error: error instanceof Error ? error.message : String(error) };
     } finally {
@@ -712,13 +773,15 @@ async function read(
   const asBrowser = body["userAgent"] === "browser";
   const closeFirst = body["close"] === true;
 
-  const { captured, browserAgent } = await onBrowser(browser, sessionId, async (cdp) => {
-    const cookies = await cookiesOf(cdp);
-    if (!asBrowser) return { captured: cookies, browserAgent: undefined };
-    const version = await cdp.send("Browser.getVersion");
-    const agent = version["userAgent"];
-    return { captured: cookies, browserAgent: typeof agent === "string" ? agent : undefined };
-  });
+  const { captured, browserAgent } = await step("cookies", () =>
+    onBrowser(browser, sessionId, async (cdp) => {
+      const cookies = await cookiesOf(cdp);
+      if (!asBrowser) return { captured: cookies, browserAgent: undefined };
+      const version = await cdp.send("Browser.getVersion");
+      const agent = version["userAgent"];
+      return { captured: cookies, browserAgent: typeof agent === "string" ? agent : undefined };
+    }),
+  );
   let closed: string | null = null;
   if (closeFirst) closed = (await browser.closeSession(sessionId)).status;
 
