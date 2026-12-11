@@ -11,6 +11,10 @@ import { OPTIONAL_EXTENSIONS } from "../extensions/optional.ts";
 import { DOORS } from "../doors/index.ts";
 import { PROFILE_TABLE } from "../extensions/profiles.ts";
 
+// The cloud sandbox's container class (MIPI-25), from the optional list: the Worker exports it from here, since only
+// the composition root reaches the extensions.
+export { MipiSandbox } from "../extensions/optional.ts";
+
 export type AgentConfig = Omit<HarnessConfig, "extensions" | "profiles" | "doors"> &
   Partial<Pick<HarnessConfig, "extensions" | "profiles" | "doors">>;
 

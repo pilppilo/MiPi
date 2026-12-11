@@ -4,12 +4,15 @@ import { handleRelay, isRelayPath } from "./relay.ts";
 import { handleExtensionRoute, isExtensionPath, withExtensionHeaders } from "./extension-routes.ts";
 import { handleTelegramWebhook } from "./telegram.ts";
 import { BROWSER_SPIKE_PREFIX, handleBrowserSpike } from "./browser-spike.ts";
+import { SANDBOX_SPIKE_PREFIX, handleSandboxSpike } from "./sandbox-spike.ts";
 import { accessConfig, authenticate, handleUnlock, isSameOrigin, type Principal } from "./auth.ts";
 import { SUPPORTED_SCHEMA_VERSION } from "../agent/pi/storage.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
 import { MIPI_VERSION, PI_DURABLE_VERSION } from "../version.ts";
 
 export { MipiAgent } from "../agent/agent-do.ts";
+// The cloud sandbox's container (MIPI-25). Bound on staging only for now; production exports the class unbound.
+export { MipiSandbox } from "../agent/composition.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -107,6 +110,14 @@ export default {
       url.pathname.startsWith(`${BROWSER_SPIKE_PREFIX}/`)
     ) {
       return handleBrowserSpike(request, env);
+    }
+
+    // MIPI-25 Spike (a): plain Chromium in a container, staging only, temporary (`sandbox-spike.ts`).
+    if (
+      url.pathname === SANDBOX_SPIKE_PREFIX ||
+      url.pathname.startsWith(`${SANDBOX_SPIKE_PREFIX}/`)
+    ) {
+      return handleSandboxSpike(request, env);
     }
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
