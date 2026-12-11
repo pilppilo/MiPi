@@ -69,12 +69,13 @@ jobs:
           echo "DEPLOYED=$deployed" >> "$GITHUB_ENV"
           echo "Deployed on $TARGET: $deployed"
 
-      # Staging also counts main's unreleased one-way changesets: it runs main, so a rollback from main's version crosses
-      # them, even back to that version's own tag. Production deploys releases, so it doesn't.
+      # Both lanes also count main's unreleased one-way changesets: staging runs main, and a production deploy by hand
+      # can too, so a rollback from main's version may cross them, even back to that version's own tag. A lane still on
+      # the clean release tag gets a needless refusal; --force is the way past it.
       - name: Check the rollback (main's CHANGELOG knows every release)
         run: |
-          node scripts/deploy.ts check-rollback --from "$DEPLOYED" --to "$VERSION" \
-            ${{ inputs.force && '--force' || '' }} ${{ inputs.target == 'staging' && '--include-unreleased' || '' }}
+          node scripts/deploy.ts check-rollback --from "$DEPLOYED" --to "$VERSION" --include-unreleased \
+            ${{ inputs.force && '--force' || '' }}
 
       - name: Check out the release
         run: git checkout "refs/tags/$VERSION"

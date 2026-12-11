@@ -1,7 +1,7 @@
 ---
 ---
 
-MIPI-25 follow-up: a staging rollback now counts `main`'s unreleased one-way changesets, and `pnpm check` refuses a one-way warning that isn't the exact marker.
+MIPI-25 follow-up: a rollback now counts `main`'s unreleased one-way changesets, and `pnpm check` refuses a one-way warning that isn't the exact marker.
 
 **Added**
 
@@ -10,8 +10,8 @@ MIPI-25 follow-up: a staging rollback now counts `main`'s unreleased one-way cha
 
 **Changed**
 
-- `rollback.yml` passes `--include-unreleased` for staging only. Staging runs `main`, so before this a rollback from `main`'s version to that version's own tag (or older) crossed unreleased one-way changes without a word. Production rollbacks are checked as before.
-- `docs/deployment.md`: says what the staging rollback check counts.
+- `rollback.yml` passes `--include-unreleased` on both lanes. Staging runs `main`, and a production deploy by hand can too, so before this a rollback from `main`'s version to that version's own tag (or older) crossed unreleased one-way changes without a word. A lane still on the clean release tag now gets a needless refusal, and `--force` is the way past it.
+- `docs/deployment.md`: says what the rollback check counts.
 
 **Fixed**
 

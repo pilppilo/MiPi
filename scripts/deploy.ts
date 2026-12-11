@@ -9,7 +9,7 @@
  *   node scripts/deploy.ts restore         --url … --file backup.json --confirm <export's MiPi version>
  *   node scripts/deploy.ts restore-bookmark --url … --bookmark <bookmark>
  *   node scripts/deploy.ts check-rollback  --from <deployed version> --to <target version> [--force]
- *                                           [--include-unreleased]   (staging: count `.changeset/` one-way changes)
+ *                                           [--include-unreleased]   (count `.changeset/` one-way changes too)
  *   node scripts/deploy.ts vault-check     --url …   (refuses a deploy whose MIPI_VAULT_KEY would lock bot secrets)
  *
  * A backup pauses the agent for as long as the export takes (its harness is closed and doors answer 503), then
@@ -193,8 +193,8 @@ function checkRollback(): void {
     from,
     to,
   ).map(({ version }) => version);
-  // Staging runs main, which carries the changesets no release has taken in yet. When the deployed version is main's,
-  // a rollback crosses those too, even back to that same version's tag.
+  // A lane deployed from main (staging always, production by hand) carries the changesets no release has taken in yet.
+  // When the deployed version is main's, a rollback may cross those too, even back to that same version's tag.
   const main = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
   if (flags["include-unreleased"] && from === main.version) {
     const unreleased = oneWayChangesets(readChangesets()).map((name) => `${name} (unreleased)`);
