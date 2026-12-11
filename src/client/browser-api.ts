@@ -1,5 +1,10 @@
-/** Settings → Browser over `/api/browser` (MIPI-118 PR 3b): same-origin JSON. */
-import type { BrowserScreenView, BrowserStarted, BrowserView } from "../lib/browser.ts";
+/** The browser over `/api/browser` (MIPI-118 PR 3b, PR 3c): Settings → Browser and the Workbench. Same-origin JSON. */
+import type {
+  BrowserRelease,
+  BrowserScreenView,
+  BrowserStarted,
+  BrowserView,
+} from "../lib/browser.ts";
 
 const ROOT = "/api/browser";
 
@@ -43,7 +48,12 @@ export const browserApi = {
     request<BrowserView>(`${ROOT}/settings`, { method: "PUT", body: change }),
   start: () => request<BrowserStarted>(`${ROOT}/start`, { method: "POST", body: {} }),
   stop: () => request<BrowserView>(`${ROOT}/stop`, { method: "POST", body: {} }),
-  /** The Live View link of a browser already running; refused when it isn't. */
+  /** The viewer's link of a browser already running (view-only unless taken over); refused when it isn't. */
   liveView: () =>
     request<{ readonly liveViewUrl: string }>(`${ROOT}/live-view`, { method: "POST", body: {} }),
+  /** Take the browser over: the answer carries the link with input. */
+  takeOver: () => request<BrowserStarted>(`${ROOT}/takeover`, { method: "POST", body: {} }),
+  /** Hand it back (Done or Cancel), answering the card that asked, if any. */
+  release: (release: BrowserRelease = {}) =>
+    request<BrowserStarted>(`${ROOT}/release`, { method: "POST", body: release }),
 };

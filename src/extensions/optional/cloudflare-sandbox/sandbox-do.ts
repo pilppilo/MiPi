@@ -25,6 +25,7 @@ import type {
   ScreenshotValue,
   SnapshotValue,
 } from "./browser-rpc.ts";
+import { BROWSER_VIEW_ONLY_HEADER } from "../../../agent/browser.ts";
 import { CdpConnection, CdpError } from "./cdp.ts";
 import {
   actAndFollow,
@@ -385,6 +386,11 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     });
   }
 
+  /** Where the tab is now: the real address, for `browser_ask_owner`. Never starts a stopped container. */
+  async browserPage(): Promise<BrowserCall<PageValue>> {
+    return this.#withBrowser("running", async (cdp, page) => currentPage(cdp, page.sessionId));
+  }
+
   async browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>> {
     return this.#withBrowser("running", async (cdp, page) => {
       const tree = await readTree(cdp, page.sessionId, maxChars);
@@ -597,7 +603,10 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     const upstream = upstreamResponse.webSocket;
     if (upstream === null) {
       await upstreamResponse.body?.cancel();
-      return Response.json({ error: "The Live View did not open a WebSocket." }, { status: 502 });
+      return Response.json(
+        { error: "The browser view did not open a WebSocket." },
+        { status: 502 },
+      );
     }
     const pair = new WebSocketPair();
     const viewer = pair[0];
@@ -618,16 +627,20 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       }
     };
     const toUpstream = relay(upstream);
+    // Watching: the owner's keys, pointer and clipboard never reach the browser, and don't keep it awake.
+    const viewOnly = request.headers.get(BROWSER_VIEW_ONLY_HEADER) === "1";
     server.addEventListener("message", (event) => {
+      const input = isViewerInput(event.data);
+      if (viewOnly && input) return;
       toUpstream(event);
-      if (isViewerInput(event.data)) this.#viewerTouch();
+      if (input) this.#viewerTouch();
     });
     upstream.addEventListener("message", relay(server));
     server.addEventListener("close", (event) => closeBoth(event.code, event.reason));
     upstream.addEventListener("close", (event) => closeBoth(event.code, event.reason));
     server.addEventListener("error", () => closeBoth(1011, "viewer error"));
     upstream.addEventListener("error", () => closeBoth(1011, "sandbox error"));
-    this.#viewerTouch();
+    if (!viewOnly) this.#viewerTouch();
     // noVNC asks for the `binary` subprotocol; the 101 names the one websockify chose.
     const replyHeaders = new Headers();
     const protocol = upstreamResponse.headers.get("Sec-WebSocket-Protocol");

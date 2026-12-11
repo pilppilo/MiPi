@@ -18,7 +18,7 @@ import {
   NO_BROWSER_REASON,
   NO_BROWSERS,
 } from "./browser.ts";
-import type { BrowserMeter } from "./browser-meter.ts";
+import type { BrowserMeter, BrowserTakeover } from "./browser-meter.ts";
 import {
   BROWSER_NOTICE_PERCENT,
   BROWSER_OFF,
@@ -35,6 +35,10 @@ export type BrowserReady =
 /** Why the tools refuse where the agent has no meter (outside a Durable Object). */
 export const NO_METER_REASON =
   "The browser's meter isn't available here, so the browser stays off.";
+
+/** Why the tools wait while the owner has the browser (Take over, PR 3c). */
+export const TAKEN_OVER_REASON =
+  "The owner is using the browser right now. Wait until they finish before calling browser tools.";
 
 /**
  * How soon the agent looks again when a look left things unsettled: a backend didn't answer (it may have a browser
@@ -67,6 +71,16 @@ export class BrowserLane {
     this.#onWakeChange = listener;
   }
 
+  /** The owner's take-over, if they have the browser (kept in storage, so it survives the agent hibernating). */
+  takeover(): BrowserTakeover | undefined {
+    return this.#meter?.takeover();
+  }
+
+  /** Hands the browser back to the agent (a `browser_ask_owner` card answered). True when the owner had it. */
+  releaseTakeover(): boolean {
+    return this.#meter?.release() ?? false;
+  }
+
   /** The backend the owner chose, when it runs on this lane. */
   chosen(settings: BrowserSettings): BrowserBackend | undefined {
     return settings.backend === BROWSER_OFF
@@ -89,11 +103,19 @@ export class BrowserLane {
    * Whether the tools may use the browser now: one is chosen and runs here, and the month's hours aren't used.
    * Reconciles first, so the meter counts every run up to now.
    */
-  async ready(settings: BrowserSettings, now: number): Promise<BrowserReady> {
+  async ready(
+    settings: BrowserSettings,
+    now: number,
+    options: { readonly whileTakenOver?: boolean } = {},
+  ): Promise<BrowserReady> {
     const unusable = this.#unusable(settings);
     if (unusable !== undefined) return { ok: false, reason: unusable };
     const reading = await this.reconcile(settings, now);
     if (reading.overCap) return { ok: false, reason: browserCapReason(reading) };
+    // After the look: a take-over whose browser has stopped was cleared by it.
+    if (options.whileTakenOver !== true && this.#meter?.takeover() !== undefined) {
+      return { ok: false, reason: TAKEN_OVER_REASON };
+    }
     return { ok: true, backend: this.chosen(settings)!, reading };
   }
 
@@ -119,6 +141,9 @@ export class BrowserLane {
       pulled = await this.#pull(meter);
       reading = browserReading(meter.used(now, pulled.running), settings.hoursPerMonth, now);
     }
+    // No browser runs (an idle stop, a crash, the cap): nobody can be in control of it, so a take-over can't get stuck.
+    // Not after a backend failed to answer: its browser may still run.
+    if (!pulled.failed && pulled.running.length === 0) meter.release();
     // Over the cap, a run still going means the stop failed: it is retried, not waited on at `now` in a loop.
     const unsettled = pulled.failed || (reading.overCap && pulled.running.length > 0);
     this.#unsettled = unsettled ? this.#unsettled + 1 : 0;

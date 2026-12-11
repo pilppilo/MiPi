@@ -4,6 +4,7 @@
  */
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { BROWSER_VIEW_ONLY_HEADER } from "../src/agent/browser.ts";
 import { crossSiteRefusal, handleBrowser } from "../src/worker/browser.ts";
 import { sandboxLiveView } from "../src/extensions/optional/cloudflare-sandbox/backend.ts";
 import {
@@ -139,11 +140,17 @@ describe("/api/browser: cross-site rules", () => {
     expect(crossSiteRefusal(at("/api/browser", navigate("none")))).toBe(true);
   });
 
-  it("lets the Live View page be reloaded or bookmarked, but not opened from another site", () => {
+  it("serves the browser's view only inside MiPi's own page: not opened on its own, or from another site (PR 3c)", () => {
     expect(crossSiteRefusal(at(view, navigate("same-origin")))).toBe(false);
-    expect(crossSiteRefusal(at(view, navigate("none")))).toBe(false);
+    expect(
+      crossSiteRefusal(at(view, { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "iframe" })),
+    ).toBe(false);
+    // A reload, a bookmark or a typed address: the Workbench is the only way in now.
+    expect(crossSiteRefusal(at(view, navigate("none")))).toBe(true);
     expect(crossSiteRefusal(at(view, navigate("cross-site")))).toBe(true);
     expect(crossSiteRefusal(at(view, navigate("same-site")))).toBe(true);
+    // A request with no fetch metadata at all isn't from MiPi's page either.
+    expect(crossSiteRefusal(at(view, {}))).toBe(true);
   });
 
   it("refuses a WebSocket without this site's Origin", () => {
@@ -168,31 +175,62 @@ describe("/api/browser: cross-site rules", () => {
 });
 
 describe("the Live View", () => {
-  it("never lets the backend set a cookie on MiPi's origin, and strips the owner's credentials", async () => {
+  /** Serves one request for the view through `handleBrowser`, with the owner watching or in control. */
+  async function serveView(takenOver: boolean, headers: Record<string, string> = {}) {
     let forwarded: Headers | undefined;
     const view = {
       entry: (prefix: string) => `${prefix}/vnc.html`,
       fetch: async (request: Request) => {
         forwarded = request.headers;
         return new Response("<html></html>", {
-          headers: { "Content-Type": "text/html", "Set-Cookie": "planted=1; Path=/" },
+          headers: {
+            "Content-Type": "text/html",
+            "Set-Cookie": "planted=1; Path=/",
+            "X-Frame-Options": "ALLOWALL",
+          },
         });
       },
     };
-    const agent = (() => ({ browserViewBackend: async () => "box" })) as unknown as Parameters<
-      typeof handleBrowser
-    >[2];
+    const agent = (() => ({
+      browserViewBackend: async () => ({ id: "box", takenOver }),
+    })) as unknown as Parameters<typeof handleBrowser>[2];
     const url = `${ORIGIN}/api/browser/view/vnc.html`;
     const response = await handleBrowser(
-      new Request(url, { headers: { ...same, Cookie: "owner=secret" } }),
+      new Request(url, { headers: { ...same, Cookie: "owner=secret", ...headers } }),
       new URL(url),
       agent,
       (id) => (id === "box" ? view : undefined),
     );
+    await response.body?.cancel();
+    return { response, forwarded: forwarded! };
+  }
+
+  it("never lets the backend set a cookie on MiPi's origin, and strips the owner's credentials", async () => {
+    const { response, forwarded } = await serveView(false);
     expect(response.status).toBe(200);
     expect(response.headers.get("Set-Cookie")).toBeNull();
-    expect(forwarded?.get("Cookie")).toBeNull();
-    await response.body?.cancel();
+    expect(forwarded.get("Cookie")).toBeNull();
+  });
+
+  it("may be framed by MiPi's own page only (PR 3c)", async () => {
+    const { response } = await serveView(false);
+    expect(response.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'self'");
+    expect(response.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+  });
+
+  it("marks the view view-only while the owner watches, and only the Worker can say otherwise (PR 3c)", async () => {
+    // Watching: marked, whatever the request claimed.
+    let served = await serveView(false, { [BROWSER_VIEW_ONLY_HEADER]: "0" });
+    expect(served.forwarded.get(BROWSER_VIEW_ONLY_HEADER)).toBe("1");
+    // In control: not marked, and a copy the request carried is dropped.
+    served = await serveView(true, { [BROWSER_VIEW_ONLY_HEADER]: "1" });
+    expect(served.forwarded.get(BROWSER_VIEW_ONLY_HEADER)).toBeNull();
+  });
+
+  it("gives the viewer input only once the owner takes over", () => {
+    const view = sandboxLiveView(() => ({}) as SandboxBrowser);
+    expect(view.entry("/api/browser/view", { viewOnly: true })).toContain("&view_only=1");
+    expect(view.entry("/api/browser/view")).not.toContain("view_only");
   });
 
   it("points its WebSocket back through the same route", () => {

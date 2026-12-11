@@ -398,4 +398,35 @@ describe("Workbench", () => {
     expect(durationText(65 * 60_000)).toBe("1h 5m");
     expect(durationText(-10)).toBe("0s");
   });
+
+  it("shows Activity | Browser only where the agent has a browser, with a dot when the browser needs the owner (MIPI-118 PR 3c)", () => {
+    expect(render(6)).not.toContain('role="tablist"');
+    const browser = (view: "activity" | "browser") => ({
+      view,
+      onView: () => {},
+      panel: createElement("p", { className: "panel-marker" }, "the browser panel"),
+    });
+    const activity = render(6, { browser: browser("activity") });
+    expect(activity).toContain('role="tablist"');
+    expect(activity).toMatch(/aria-selected="true"[^>]*>Activity</);
+    expect(activity).toContain("Running now");
+    expect(activity).not.toContain("the browser panel");
+    const shown = render(6, {
+      browser: browser("browser"),
+      approvals: [
+        {
+          id: "3",
+          conversationId: 6,
+          tool: "browser_ask_owner",
+          summary: "s",
+          reason: "r",
+          arguments: "{}",
+          browserRequest: { kind: "takeover", site: "example.com", reason: "sign in" },
+        },
+      ],
+    });
+    expect(shown).toContain("the browser panel");
+    expect(shown).not.toContain("Running now");
+    expect(shown).toMatch(/Browser<span class="ui-dot ui-dot--waiting" aria-label="needs you">/);
+  });
 });

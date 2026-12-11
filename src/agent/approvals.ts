@@ -39,6 +39,7 @@ import {
   type WakeReason,
 } from "./pi/durable.ts";
 import type { SecretRequest } from "../lib/vault.ts";
+import type { BrowserRequest } from "../lib/browser.ts";
 import type { Context } from "./pi/context.ts";
 import { int, obj, oneOf, opt, str } from "./pi/schema.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
@@ -227,6 +228,8 @@ export interface PendingApproval extends ApprovalRef {
   readonly summary: string;
   readonly reason: string;
   readonly secretRequest?: SecretRequest;
+  /** A browser card (PR 3c): the owner is asked into the browser, or to turn it on. */
+  readonly browserRequest?: BrowserRequest;
 }
 
 /** The call a tool task runs: from its assistant entry (a model's call) or its input (a nested call). */
@@ -262,8 +265,11 @@ async function callOf(
   }
 }
 
-/** A summary a tool wrote for its own approval card (`summary` above), kept for the task that asks. */
-export const ApprovalSummaryDoc = defineDoc<{ summary?: string }>({
+/**
+ * A summary a tool wrote for its own approval card (`summary` above), kept for the task that asks, and the browser
+ * request a browser card carries (PR 3c; additive, so the version stays).
+ */
+export const ApprovalSummaryDoc = defineDoc<{ summary?: string; browserRequest?: BrowserRequest }>({
   kind: "app.approval-summary",
   version: 1,
   scope: "task",
@@ -303,14 +309,34 @@ export async function describeApproval(
     reason: "This tool needs your approval.",
   };
   // A summary the tool wrote for this call wins (MIPI-120); either way it is cut to fit a card and a notice.
-  const own = (await harness.snapshot(ApprovalSummaryDoc, ref.taskId, context))?.summary;
+  const doc = await harness.snapshot(ApprovalSummaryDoc, ref.taskId, context);
+  const browserRequest = browserRequestOf(doc?.browserRequest);
   return {
     ...ref,
     tool: call.name,
     arguments: policy?.hideArguments === true ? {} : call.arguments,
     ...ask,
-    summary: clipForCard(own ?? ask.summary, SUMMARY_LIMIT),
+    summary: clipForCard(doc?.summary ?? ask.summary, SUMMARY_LIMIT),
+    ...(browserRequest === undefined ? {} : { browserRequest }),
   };
+}
+
+/** A stored browser request as read back: one this build doesn't know (written by a newer one) is dropped. */
+function browserRequestOf(value: BrowserRequest | undefined): BrowserRequest | undefined {
+  // Stored data a newer build may have written: checked by its tag (persisted format).
+  if (value === undefined || typeof value !== "object") return undefined;
+  switch (value.kind) {
+    case "takeover":
+      return typeof value.site === "string" && typeof value.reason === "string" ? value : undefined;
+    case "enable":
+      return typeof value.backendId === "string" &&
+        typeof value.backendLabel === "string" &&
+        typeof value.hoursPerMonth === "number"
+        ? value
+        : undefined;
+    default:
+      return undefined;
+  }
 }
 
 export type ApprovalAnswer = {
@@ -503,7 +529,23 @@ export const ApprovalNotices = defineDoc<{ notified: string[] }>({
   checkpointWhen: () => false,
 });
 
-export function noticeText(approval: Pick<PendingApproval, "summary" | "secretRequest">): string {
+export function noticeText(
+  approval: Pick<PendingApproval, "summary" | "secretRequest" | "browserRequest">,
+): string {
+  const browser = approval.browserRequest;
+  if (browser !== undefined) {
+    switch (browser.kind) {
+      // The site only: no address, path, link or page text, which a page could have shaped.
+      case "takeover":
+        return `MiPi needs you in the browser on ${browser.site}. Open MiPi's Workbench to take over.`;
+      case "enable":
+        return "MiPi wants to turn on the browser. Open MiPi on the web to allow or deny.";
+      default: {
+        const _: never = browser;
+        return _;
+      }
+    }
+  }
   const request = approval.secretRequest;
   if (request === undefined) {
     return `Approval needed: ${approval.summary}. Open MiPi on the web to approve or deny.`;
@@ -597,6 +639,7 @@ export function approvalSummary(approval: PendingApproval): ApprovalSummary {
     summary: approval.summary,
     reason: approval.reason,
     ...(approval.secretRequest === undefined ? {} : { secretRequest: approval.secretRequest }),
+    ...(approval.browserRequest === undefined ? {} : { browserRequest: approval.browserRequest }),
     arguments:
       json.length <= MAX_APPROVAL_ARGUMENTS_CHARACTERS
         ? json
@@ -702,8 +745,10 @@ export class ApprovalWatch {
           now(),
           context,
           async (tx, approval) => {
+            // A card answered only on the web, or in the browser: told where the run's owner wrote from, even with a
+            // web tab open, since a run started from Telegram has nobody looking at that tab.
             const preferred =
-              approval.secretRequest === undefined
+              approval.secretRequest === undefined && approval.browserRequest === undefined
                 ? undefined
                 : await origins?.replyTo(tx, approval.conversationId);
             return (

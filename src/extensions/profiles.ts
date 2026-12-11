@@ -29,7 +29,8 @@ const PLUG_TOOLS = ["plug_list", "plug_schema", "plug_call"] as const;
 /**
  * The browser (MIPI-118): MiPi only, for now. `browser_open`, `browser_click` and `browser_type` can change things on
  * sites, and ask first only under the egress lock (MIPI-119), so they run without a card in a clean chat. Their
- * approval policy lets `Profiles` compose them anywhere, so this table alone keeps them on `main`.
+ * approval policy lets `Profiles` compose them anywhere, so this table alone keeps them on `main`. `browser_ask_owner`
+ * (PR 3c) always asks: it hands the browser to the owner and waits for Done.
  */
 const BROWSER = [
   "browser_open",
@@ -37,6 +38,7 @@ const BROWSER = [
   "browser_click",
   "browser_type",
   "browser_screenshot",
+  "browser_ask_owner",
 ] as const;
 
 /**

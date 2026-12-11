@@ -40,8 +40,19 @@ export function spaceFromSearch(search: string): SpaceId {
   return SPACES.find(({ id }) => id === named)?.id ?? "chat";
 }
 
+/** What the Workbench shows (MIPI-118 PR 3c): the bot's activity, or the browser where its work happens. */
+export type WorkbenchView = "activity" | "browser";
+
+/** `&view=browser` on the page: a link straight to the Workbench's Browser. Anything else is the activity. */
+export const workbenchViewFromSearch = (search: string): WorkbenchView =>
+  new URLSearchParams(search).get("view") === "browser" ? "browser" : "activity";
+
 /** The link to a conversation in a space. Chat is the default, so its links stay bare. */
-export const conversationHref = (conversationId: number, space: SpaceId): string =>
+export const conversationHref = (
+  conversationId: number,
+  space: SpaceId,
+  view: WorkbenchView = "activity",
+): string =>
   space === "chat"
     ? `?conversation=${conversationId}`
-    : `?conversation=${conversationId}&space=${space}`;
+    : `?conversation=${conversationId}&space=${space}${space === "workbench" && view === "browser" ? "&view=browser" : ""}`;

@@ -2465,6 +2465,7 @@ describe("chat application", () => {
               "browser_click",
               "browser_type",
               "browser_screenshot",
+              "browser_ask_owner",
               "create_bot",
               "bind_door",
               "message_bot",

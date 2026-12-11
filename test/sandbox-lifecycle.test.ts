@@ -11,6 +11,7 @@ import {
   MipiSandbox,
   STOP_RETRY_MS,
 } from "../src/extensions/optional/cloudflare-sandbox/sandbox-do.ts";
+import { BROWSER_VIEW_ONLY_HEADER } from "../src/agent/browser.ts";
 import type { SandboxRun } from "../src/extensions/optional/cloudflare-sandbox/browser-rpc.ts";
 
 class FakeStorage {
@@ -60,6 +61,21 @@ class FakeContainer {
     this.running = true;
   }
   readonly images = { browser: "browser" };
+  /** What reached websockify from the viewer, frame by frame. */
+  readonly upstream: ArrayBuffer[] = [];
+  /** noVNC's port: its WebSocket end records what the viewer sent. */
+  getTcpPort(): { fetch: (url: string, init?: RequestInit) => Promise<Response> } {
+    return {
+      fetch: async () => {
+        const pair = new WebSocketPair();
+        const end = pair[1];
+        end.binaryType = "arraybuffer";
+        end.accept();
+        end.addEventListener("message", (event) => this.upstream.push(event.data as ArrayBuffer));
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      },
+    };
+  }
 }
 
 type Faked = { box: MipiSandbox; storage: FakeStorage; container: FakeContainer };
@@ -150,5 +166,47 @@ describe("the sandbox's run record (PR 3b)", () => {
       await Promise.all([box.acknowledge(["old"]), box.stop()]);
       expect(container.running).toBe(false);
       expect(storage.values.get(ENDED_KEY)).toMatchObject([{ runId: "new" }]);
+    }));
+
+  /** Opens a viewer's WebSocket on the sandbox, watching or in control, and sends it `frames`. */
+  async function viewer(box: MipiSandbox, viewOnly: boolean, frames: readonly number[][]) {
+    const response = await box.fetch(
+      new Request("https://sandbox/websockify", {
+        headers: {
+          Upgrade: "websocket",
+          ...(viewOnly ? { [BROWSER_VIEW_ONLY_HEADER]: "1" } : {}),
+        },
+      }),
+    );
+    const socket = response.webSocket!;
+    socket.accept();
+    for (const frame of frames) socket.send(new Uint8Array(frame).buffer);
+    // Let the frames cross both ends.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    socket.close(1000, "done");
+  }
+
+  const KEY = [4, 1, 0, 0, 0, 0, 0, 0x61];
+  const UPDATE_REQUEST = [3, 1, 0, 0, 0, 0, 5, 0, 3, 32];
+
+  it("drops a watching viewer's input and doesn't keep the browser awake for it (PR 3c)", () =>
+    withSandbox("view-only", async ({ box, storage, container }) => {
+      const now = Date.now();
+      await storage.put(RUN_KEY, { runId: "r", startedAt: now - 60_000, idleUntil: now + 60_000 });
+      await viewer(box, true, [UPDATE_REQUEST, KEY]);
+      // The screen update request goes through; the key never reaches the browser.
+      expect(container.upstream.map((frame) => new Uint8Array(frame)[0])).toEqual([3]);
+      expect((storage.values.get(RUN_KEY) as { idleUntil: number }).idleUntil).toBe(now + 60_000);
+    }));
+
+  it("passes an owner's input on once they have taken over, and moves the idle deadline", () =>
+    withSandbox("in-control", async ({ box, storage, container }) => {
+      const now = Date.now();
+      await storage.put(RUN_KEY, { runId: "r", startedAt: now - 60_000, idleUntil: now + 60_000 });
+      await viewer(box, false, [UPDATE_REQUEST, KEY]);
+      expect(container.upstream.map((frame) => new Uint8Array(frame)[0])).toEqual([3, 4]);
+      expect((storage.values.get(RUN_KEY) as { idleUntil: number }).idleUntil).toBeGreaterThan(
+        now + IDLE_MS - 5_000,
+      );
     }));
 });

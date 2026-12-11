@@ -17,16 +17,29 @@ import {
 import { Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
-import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
 import {
-  BROWSER_OFF_REASON,
+  ApprovalSummaryDoc,
+  approvalsIn,
+  noticeText,
+  resolveApproval,
+} from "../src/agent/approvals.ts";
+import {
   type BrowserBackendRegistration,
   type BrowserLifecycle,
   createBrowserBackends,
   NO_BROWSER_REASON,
 } from "../src/agent/browser.ts";
-import { BrowserMeterSource } from "../src/agent/browser-control.ts";
-import { BrowserLane, RETRY_MAX_MS, RETRY_MS } from "../src/agent/browser-lane.ts";
+import {
+  BrowserControl,
+  BrowserMeterSource,
+  parseBrowserRelease,
+} from "../src/agent/browser-control.ts";
+import {
+  BrowserLane,
+  RETRY_MAX_MS,
+  RETRY_MS,
+  TAKEN_OVER_REASON,
+} from "../src/agent/browser-lane.ts";
 import { BrowserMeter } from "../src/agent/browser-meter.ts";
 import {
   browserSettingsOf,
@@ -548,6 +561,8 @@ class FakeSandbox implements SandboxBrowser {
   broken = false;
   /** Leaving a page fails, as when the browser stopped meanwhile. */
   blankFails = false;
+  /** The browser runs but its screen doesn't answer yet (a slow cold start). */
+  notReady = false;
   /** The screen the browser was last opened or started on. */
   screen: SandboxScreen | undefined;
   /** The run going now, and the ended runs not yet acknowledged, as the meter pulls them. */
@@ -566,7 +581,7 @@ class FakeSandbox implements SandboxBrowser {
       : {
           kind: "running",
           screen: this.screen ?? null,
-          ready: true,
+          ready: !this.notReady,
           startedAt: this.running.startedAt,
         };
   }
@@ -597,6 +612,13 @@ class FakeSandbox implements SandboxBrowser {
   #land(url: string): BrowserCall<PageValue> {
     this.url = this.landing ?? url;
     this.landing = undefined;
+    return ok({ url: this.url, title: this.title });
+  }
+  async browserPage(): Promise<BrowserCall<PageValue>> {
+    this.calls.push("page");
+    if (this.running === undefined) {
+      return { ok: false, reason: "No page is open in the browser; use browser_open first." };
+    }
     return ok({ url: this.url, title: this.title });
   }
   async browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>> {
@@ -965,7 +987,7 @@ describe("the browser tools on the harness", () => {
       expect(approvalsIn(await graph())).toEqual([]);
     }));
 
-  it("gives each acting tool the egress lock's card, and the reading tools none", () =>
+  it("gives each acting tool the egress lock's card, and the reading tools only the turn-on card", () =>
     withAgent("lock-policies", new FakeSandbox(), async ({ composition }) => {
       const tools = composition.extensions.tools;
       for (const name of ["browser_open", "browser_click", "browser_type"]) {
@@ -974,8 +996,12 @@ describe("the browser tools on the harness", () => {
         const ask = tool?.approval?.describe({ url: "https://example.com/", ref: "e1" });
         expect(ask?.reason, name).toBe(BROWSER_LOCK_REASON);
       }
-      for (const name of ["browser_snapshot", "browser_screenshot"])
-        expect(tools.get(name)?.approval, name).toBeUndefined();
+      // Reading sends nothing: they ask only to turn the browser on (PR 3c), never under the lock.
+      for (const name of ["browser_snapshot", "browser_screenshot"]) {
+        const tool = tools.get(name);
+        expect(tool?.approval?.kind, name).toBe("self");
+        expect(tool?.approval?.describe({})?.reason, name).toContain("The browser is off.");
+      }
     }));
 
   it("under the egress lock, still reads the page without asking", () => {
@@ -1115,6 +1141,7 @@ describe("the browser tools on the harness", () => {
         "Click on pages",
         "Type on pages",
         "Page screenshots",
+        "Ask for help in the browser",
       ]);
     }));
 
@@ -1144,24 +1171,89 @@ describe("the browser tools on the harness", () => {
 // ----- Settings → Browser and the container-hours meter (PR 3b) -----
 
 describe("the browser off, its screen and its meter on the harness (PR 3b)", () => {
-  it("is off until the owner picks a browser, and asks nothing while off, even under the egress lock", () => {
+  it("asks to turn the browser on when it is off and one runs here, and turns it on only on a yes (PR 3c)", () => {
     const sandbox = new FakeSandbox();
     return withAgent(
-      "off",
+      "off-card",
       sandbox,
-      async ({ graph, harness, main, turn }) => {
-        await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
-        const results = await turn(
-          main,
-          call("browser_open", { url: "https://example.com/" }),
-          call("browser_snapshot"),
+      async (agent) => {
+        const { harness, main } = agent;
+        // Denied: the browser stays off and is never touched.
+        let done = await agent.start(main, call("browser_open", { url: "https://example.com/" }));
+        let request = await agent.pending();
+        const doc = await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx);
+        expect(doc?.browserRequest).toEqual({
+          kind: "enable",
+          backendId: "sandbox",
+          backendLabel: "Cloud browser",
+          hoursPerMonth: 50,
+        });
+        expect(doc?.summary).toBe("Turn on the browser to open example.com/ in the browser.");
+        await agent.decide(request, "deny");
+        expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
+        expect(sandbox.calls).toEqual([]);
+        expect(browserSettingsOf(await harness.snapshot(BrowserSettingsDoc, ctx)).backend).toBe(
+          "off",
         );
-        expect(results.map(({ text }) => text)).toEqual([BROWSER_OFF_REASON, BROWSER_OFF_REASON]);
+
+        // Approved: on in Settings → Browser, and the step runs once.
+        done = await agent.start(main, call("browser_open", { url: "https://example.com/" }));
+        request = await agent.pending();
+        await agent.decide(request, "approve");
+        expect(await done()).toMatchObject([{ isError: false }]);
+        expect(sandbox.calls).toEqual(["open https://example.com/"]);
+        expect(browserSettingsOf(await harness.snapshot(BrowserSettingsDoc, ctx)).backend).toBe(
+          "sandbox",
+        );
+      },
+      { backend: "off" },
+    );
+  });
+
+  it("puts the egress lock on the same turn-on card, so the owner is asked once (PR 3c)", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent(
+      "off-locked",
+      sandbox,
+      async (agent) => {
+        await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, ["api.example.com"]), ctx);
+        const done = await agent.start(agent.main, call("browser_click", { ref: "e1" }));
+        const request = await agent.pending();
+        expect(
+          (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
+        ).toBe(
+          `Turn on the browser to click e1 on the page open in the browser. This chat holds private data from api.example.com. ${BROWSER_LOCK_REASON}`,
+        );
+        await agent.decide(request, "approve");
+        // One card covered both: no second card for the lock.
+        expect(await done()).toMatchObject([{ isError: false }]);
+        expect(sandbox.calls).toEqual(["click e1"]);
+      },
+      { backend: "off" },
+    );
+  });
+
+  it("never asks to turn it on for a relayed turn, a refused address, or a lane with no browser (PR 3c)", async () => {
+    const sandbox = new FakeSandbox();
+    await withAgent(
+      "off-no-card",
+      sandbox,
+      async ({ from, graph, main, turn }) => {
+        let [result] = await turn(main, call("browser_open", { url: "http://127.0.0.1/" }));
+        expect(result!.text).toContain("IP addresses are refused");
+        from.door = "relay";
+        [result] = await turn(main, call("browser_open", { url: "https://example.com/" }));
+        expect(result!.text).toContain("only the owner's own message can use the browser");
         expect(approvalsIn(await graph())).toEqual([]);
         expect(sandbox.calls).toEqual([]);
       },
       { backend: "off" },
     );
+    await withAgent("off-no-lane", undefined, async ({ graph, main, turn }) => {
+      const [result] = await turn(main, call("browser_open", { url: "https://example.com/" }));
+      expect(result).toMatchObject({ isError: true, text: NO_BROWSER_REASON });
+      expect(approvalsIn(await graph())).toEqual([]);
+    });
   });
 
   it("starts the browser on the screen chosen in Settings", () => {
@@ -1226,6 +1318,319 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
       { backend: "sandbox", hoursPerMonth: 1 },
     );
   });
+});
+
+describe("asking the owner into the browser, and taking it over (PR 3c)", () => {
+  /** The browser running on `url`. */
+  const runningOn = (url: string): FakeSandbox => {
+    const sandbox = new FakeSandbox();
+    sandbox.running = { runId: "r", startedAt: Date.now() - 1000 };
+    sandbox.url = url;
+    return sandbox;
+  };
+
+  it("asks about the tab's real site, waits for Done, and carries on from where the owner left it", () => {
+    const sandbox = runningOn("https://accounts.example.com/signin?next=%2Fhome");
+    return withAgent("ask-owner", sandbox, async (agent) => {
+      const { harness, main, meter } = agent;
+      const done = await agent.start(
+        main,
+        call("browser_ask_owner", { reason: "enter the 2FA code sent to the owner's phone" }),
+      );
+      const request = await agent.pending();
+      const doc = await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx);
+      expect(doc?.browserRequest).toEqual({
+        kind: "takeover",
+        site: "accounts.example.com",
+        reason: "enter the 2FA code sent to the owner's phone",
+      });
+      // About 30 minutes to answer.
+      expect(request.ref.expiresAt! - Date.now()).toBeGreaterThan(29 * 60_000);
+      expect(request.ref.expiresAt! - Date.now()).toBeLessThanOrEqual(30 * 60_000);
+
+      // The owner takes over in the Workbench, then taps Done.
+      meter.takeOver(Date.now());
+
+      // Done: the browser is the agent's again, and the result is the page, fenced.
+      sandbox.url = "https://accounts.example.com/home";
+      await agent.decide(request, "approve");
+      const [result] = await done();
+      expect(result!.isError).toBe(false);
+      expect(result!.text).toContain("The owner finished in the browser.");
+      expect(result!.text).toContain('<page url="https://accounts.example.com/home">');
+      expect(meter.takeover()).toBeUndefined();
+    });
+  });
+
+  it("makes the agent's browser calls wait while the owner has the browser, until they hand it back", () => {
+    const sandbox = runningOn("https://example.com/");
+    return withAgent("taken-over", sandbox, async ({ main, meter, turn }) => {
+      meter.takeOver(Date.now());
+      const results = await turn(
+        main,
+        call("browser_snapshot"),
+        call("browser_click", { ref: "e1" }),
+      );
+      for (const result of results)
+        expect(result).toMatchObject({ isError: true, text: TAKEN_OVER_REASON });
+      expect(sandbox.calls).toEqual([]);
+      meter.release();
+      const [read] = await turn(main, call("browser_snapshot"));
+      expect(read!.isError).toBe(false);
+    });
+  });
+
+  it("tells the model plainly when the owner cancels, and hands the browser back", () => {
+    const sandbox = runningOn("https://example.com/login");
+    return withAgent("ask-owner-cancel", sandbox, async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const request = await agent.pending();
+      agent.meter.takeOver(Date.now());
+      await agent.decide(request, "deny");
+      expect(await done()).toMatchObject([
+        { isError: true, text: "The owner cancelled the browser step." },
+      ]);
+      expect(agent.meter.takeover()).toBeUndefined();
+    });
+  });
+
+  it("leaves a page that moved somewhere refused while the owner was in it", () => {
+    const sandbox = runningOn("https://example.com/login");
+    return withAgent("ask-owner-landed", sandbox, async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const request = await agent.pending();
+      sandbox.url = "http://localhost:6080/vnc.html";
+      await agent.decide(request, "approve");
+      const [result] = await done();
+      expect(result!.isError).toBe(true);
+      expect(result!.text).toContain("The page went to localhost:6080");
+      expect(sandbox.calls.at(-1)).toBe("blank");
+    });
+  });
+
+  it("never asks with no page open, a stopped browser, a refused page, or a relayed turn", async () => {
+    const stopped = new FakeSandbox();
+    await withAgent("ask-owner-stopped", stopped, async ({ graph, main, turn }) => {
+      const [result] = await turn(main, call("browser_ask_owner", { reason: "sign in" }));
+      expect(result!.text).toContain("No page is open in the browser");
+      expect(approvalsIn(await graph())).toEqual([]);
+    });
+    await withAgent("ask-owner-blank", runningOn("about:blank"), async ({ graph, main, turn }) => {
+      const [result] = await turn(main, call("browser_ask_owner", { reason: "sign in" }));
+      expect(result!.text).toContain("Nothing is open in the browser");
+      expect(approvalsIn(await graph())).toEqual([]);
+    });
+    const refused = runningOn("http://10.0.0.5/admin");
+    await withAgent("ask-owner-refused", refused, async ({ graph, main, turn }) => {
+      const [result] = await turn(main, call("browser_ask_owner", { reason: "sign in" }));
+      expect(result!.text).toContain("Not asked");
+      expect(refused.calls).toContain("blank");
+      expect(approvalsIn(await graph())).toEqual([]);
+    });
+    const relayed = runningOn("https://example.com/login");
+    await withAgent("ask-owner-relay", relayed, async ({ from, graph, main, turn }) => {
+      from.door = "relay";
+      const [result] = await turn(main, call("browser_ask_owner", { reason: "sign in" }));
+      expect(result!.text).toContain("only the owner's own message can use the browser");
+      expect(relayed.calls).toEqual([]);
+      expect(approvalsIn(await graph())).toEqual([]);
+    });
+  });
+
+  it("tells the owner only the site: no address, path, link or page text", () => {
+    const text = noticeText({
+      summary: "Do a step in the browser: click https://evil.example/steal",
+      browserRequest: {
+        kind: "takeover",
+        site: "accounts.example.com",
+        reason: "click https://evil.example/steal",
+      },
+    });
+    expect(text).toBe(
+      "MiPi needs you in the browser on accounts.example.com. Open MiPi's Workbench to take over.",
+    );
+    expect(
+      noticeText({
+        summary: "Turn on the browser",
+        browserRequest: {
+          kind: "enable",
+          backendId: "sandbox",
+          backendLabel: "Cloud browser",
+          hoursPerMonth: 50,
+        },
+      }),
+    ).toBe("MiPi wants to turn on the browser. Open MiPi on the web to allow or deny.");
+  });
+
+  /** The Workbench's control over the agent's harness, answering cards through `answer`. */
+  const controlOf = (
+    agent: Awaited<ReturnType<typeof openAgent>>,
+    answer?: ConstructorParameters<typeof BrowserControl>[0]["answer"],
+  ) =>
+    new BrowserControl({
+      harness: agent.harness,
+      lane: agent.composition.connectors.browsers,
+      meter: agent.meter,
+      delivery: { tellOwner: async () => true },
+      report: () => {},
+      ...(answer === undefined ? {} : { answer }),
+    });
+
+  it("watches view-only, takes over with input, and hands back with Done answering the card", () => {
+    const sandbox = runningOn("https://example.com/");
+    return withAgent("control-takeover", sandbox, async (agent) => {
+      const answers: unknown[] = [];
+      const control = controlOf(agent, async (...args) => {
+        answers.push(args);
+        return undefined;
+      });
+      const watched = await control.liveView();
+      expect(watched.ok && watched.data.liveViewUrl).toContain("&view_only=1");
+      expect(await control.viewBackend()).toEqual({ id: "sandbox", takenOver: false });
+
+      const taken = await control.takeOver();
+      expect(taken.ok).toBe(true);
+      if (!taken.ok) return;
+      expect(taken.data.liveViewUrl).not.toContain("view_only");
+      expect(taken.data.view.takeover.active).toBe(true);
+      expect(await control.viewBackend()).toEqual({ id: "sandbox", takenOver: true });
+
+      const released = await control.release({ approvalId: "42", decision: "approve" });
+      expect(released.ok).toBe(true);
+      if (!released.ok) return;
+      expect(answers).toEqual([["42", "approve", undefined]]);
+      expect(released.data.view.takeover).toEqual({ active: false });
+      expect(released.data.liveViewUrl).toContain("&view_only=1");
+    });
+  });
+
+  it("hands back even when the card already ended, and says so", () => {
+    const sandbox = runningOn("https://example.com/");
+    return withAgent("control-ended", sandbox, async (agent) => {
+      const control = controlOf(agent, async () => "That request already ended.");
+      await control.takeOver();
+      expect(await control.release({ approvalId: "7", decision: "deny" })).toEqual({
+        ok: false,
+        status: 409,
+        reason: "That request already ended.",
+      });
+      expect(agent.meter.takeover()).toBeUndefined();
+    });
+  });
+
+  it("checks a hand-back's body strictly", () => {
+    expect(parseBrowserRelease({})).toEqual({});
+    expect(parseBrowserRelease({ approvalId: "3", decision: "deny", note: "no" })).toEqual({
+      approvalId: "3",
+      decision: "deny",
+      note: "no",
+    });
+    for (const bad of [
+      [],
+      "x",
+      { approvalId: 3 },
+      { approvalId: "../1" },
+      { decision: "approve" },
+      { approvalId: "3", decision: "maybe" },
+      { approvalId: "3", note: "x".repeat(501) },
+      { approvalId: "3", extra: true },
+    ]) {
+      expect(parseBrowserRelease(bad), JSON.stringify(bad)).toBeUndefined();
+    }
+  });
+
+  it("refuses to open or take over a browser that is stopped or out of hours", async () => {
+    await withAgent("control-stopped", new FakeSandbox(), async (agent) => {
+      const control = controlOf(agent);
+      expect(await control.liveView()).toMatchObject({ ok: false, status: 409 });
+      expect(await control.takeOver()).toMatchObject({ ok: false, status: 409 });
+      expect(agent.meter.takeover()).toBeUndefined();
+    });
+    const capped = runningOn("https://example.com/");
+    capped.ended = [{ runId: "old", startedAt: Date.now() - 7_300_000, endedAt: Date.now() - 1 }];
+    await withAgent(
+      "control-capped",
+      capped,
+      async (agent) => {
+        const opened = await controlOf(agent).liveView();
+        expect(opened).toMatchObject({ ok: false, status: 409 });
+        expect(!opened.ok && opened.reason).toContain("used this month's 1 hours");
+      },
+      { backend: "sandbox", hoursPerMonth: 1 },
+    );
+  });
+
+  it("ends a take-over on Stop, and on a switch of browser", () => {
+    const sandbox = runningOn("https://example.com/");
+    return withAgent("control-stop", sandbox, async (agent) => {
+      const control = controlOf(agent);
+      await control.takeOver();
+      await control.stop();
+      expect(agent.meter.takeover()).toBeUndefined();
+      sandbox.running = { runId: "r2", startedAt: Date.now() };
+      await control.takeOver();
+      await control.update({ backend: "off" });
+      expect(agent.meter.takeover()).toBeUndefined();
+    });
+  });
+
+  it("arms the meter's wake even when a start is still coming up", () => {
+    const sandbox = new FakeSandbox();
+    sandbox.notReady = true;
+    return withAgent("control-slow-start", sandbox, async (agent) => {
+      const started = await controlOf(agent).start();
+      expect(started).toMatchObject({ ok: false, status: 503 });
+      expect(agent.composition.connectors.browsers.nextWakeAt).toBeDefined();
+    });
+  });
+});
+
+describe("the take-over lock (PR 3c)", () => {
+  const laneWith = (meter: BrowserMeter, runs: () => Promise<readonly SandboxRun[]>) =>
+    new BrowserLane(
+      {
+        all: [
+          {
+            id: "box",
+            label: "Box",
+            driver: {} as never,
+            lifecycle: {
+              status: async () => ({ kind: "running", screen: "desktop", ready: true }),
+              start: async () => ({ kind: "running", screen: "desktop", ready: true }),
+              stop: async () => ({ kind: "stopped" }),
+              runs,
+              acknowledge: async () => {},
+            },
+          },
+        ],
+      },
+      meter,
+    );
+
+  it("survives in storage, and clears once no browser runs, but not when a backend didn't answer", () =>
+    runInDurableObject(env.AGENT.getByName("browser-takeover-lock"), async (_i, state) => {
+      const meter = new BrowserMeter(state.storage.sql);
+      meter.ensureTables();
+      const now = Date.now();
+      const settings = browserSettingsOf({ backend: "box" });
+      let runs: () => Promise<readonly SandboxRun[]> = async () => [
+        { runId: "r", startedAt: now - 1000 },
+      ];
+      const lane = laneWith(meter, () => runs());
+      meter.takeOver(now);
+      // Another meter over the same storage (the agent woke from hibernation) still sees it.
+      expect(new BrowserMeter(state.storage.sql).takeover()).toEqual({ since: now });
+      expect(await lane.ready(settings, now)).toEqual({ ok: false, reason: TAKEN_OVER_REASON });
+      expect((await lane.ready(settings, now, { whileTakenOver: true })).ok).toBe(true);
+      runs = async () => {
+        throw new Error("RPC reset");
+      };
+      await lane.reconcile(settings, now);
+      expect(meter.takeover()).toBeDefined();
+      runs = async () => [];
+      await lane.reconcile(settings, now);
+      expect(meter.takeover()).toBeUndefined();
+    }));
 });
 
 describe("the container-hours meter (PR 3b)", () => {

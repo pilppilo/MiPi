@@ -1112,7 +1112,7 @@ export class MipiAgent extends DurableObject<Env> {
     return this.#withBrowser((browser) => browser.update(input));
   }
 
-  /** `POST /api/browser/start`: the Live View link is in this answer only. */
+  /** `POST /api/browser/start`: the viewer's link (view-only) is in this answer only. */
   browserStart(): Promise<BrowserReply<BrowserStarted>> {
     return this.#withBrowser((browser) => browser.start());
   }
@@ -1126,8 +1126,52 @@ export class MipiAgent extends DurableObject<Env> {
     return this.#withBrowser((browser) => browser.liveView());
   }
 
-  /** The backend whose Live View the Worker may serve now (`/api/browser/view/*`), or undefined. */
-  async browserViewBackend(): Promise<string | undefined> {
+  /** `POST /api/browser/takeover` (PR 3c): the owner takes the browser; the link with input is in this answer only. */
+  browserTakeOver(): Promise<BrowserReply<BrowserStarted>> {
+    return this.#withBrowser((browser) => browser.takeOver());
+  }
+
+  /** `POST /api/browser/release`: Done or Cancel; the Worker passes the parsed JSON, checked here. */
+  browserRelease(input: unknown): Promise<BrowserReply<BrowserStarted>> {
+    return this.#withBrowser((browser) => browser.release(input));
+  }
+
+  /**
+   * Done or Cancel on a `browser_ask_owner` card (PR 3c): answers it as the card's own buttons would, but only a card
+   * that asks the owner into the browser. Undefined once delivered, or why not.
+   */
+  async #answerBrowserRequest(
+    approvalId: string,
+    decision: "approve" | "deny",
+    note: string | undefined,
+  ): Promise<string | undefined> {
+    const ended = "That request already ended.";
+    return this.#exclusive(async () => {
+      const approvals = this.#approvals;
+      const ref = approvals?.pending.find(({ id }) => id === approvalId);
+      const ask = approvals?.list.find(({ id }) => id === approvalId);
+      if (approvals === undefined || ref === undefined) return ended;
+      if (ask?.browserRequest?.kind !== "takeover") return "That request isn't a browser one.";
+      // The answer wakes the call: armed first, as before `submit()`.
+      await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
+      const result = await resolveApproval(
+        this.#harness,
+        this.#activity.value,
+        approvalId,
+        { decision, decidedBy: "web", ...(note === undefined ? {} : { note }) },
+        Date.now(),
+        BACKGROUND_CONTEXT,
+      );
+      if (result.kind !== "resolved") return ended;
+      approvals.answered(approvalId);
+      return undefined;
+    });
+  }
+
+  /** The backend whose view the Worker may serve now (`/api/browser/view/*`) and whether the owner has it. */
+  async browserViewBackend(): Promise<
+    { readonly id: string; readonly takenOver: boolean } | undefined
+  > {
     await this.#reopenIfStaleExport();
     const browser = this.#browser;
     return this.#state.kind === "open" && browser !== undefined ? browser.viewBackend() : undefined;
@@ -2175,6 +2219,8 @@ export class MipiAgent extends DurableObject<Env> {
         meter: this.#browserMeter,
         delivery: composition.connectors.delivery,
         report: reportError,
+        answer: (approvalId, decision, note) =>
+          this.#answerBrowserRequest(approvalId, decision, note),
       });
       this.#browser = browser;
       lane.onWakeChange(

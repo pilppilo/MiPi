@@ -16,14 +16,15 @@
 import { DIAG_TABLE } from "./diag.ts";
 import { VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
 import { BROWSER_SESSIONS_TABLE } from "./browser-sessions.ts";
-import { BROWSER_RUNS_TABLE } from "./browser-meter.ts";
+import { BROWSER_RUNS_TABLE, BROWSER_TAKEOVER_TABLE } from "./browser-meter.ts";
 
 /** Tables that are never exported or restored: operational, or for one task only. */
 export const isUnexportedTable = (name: string): boolean =>
   name === DIAG_TABLE ||
   name === VAULT_EPHEMERAL_TABLE ||
   name === BROWSER_SESSIONS_TABLE ||
-  name === BROWSER_RUNS_TABLE;
+  name === BROWSER_RUNS_TABLE ||
+  name === BROWSER_TAKEOVER_TABLE;
 
 export const META_TABLE = "app_meta";
 

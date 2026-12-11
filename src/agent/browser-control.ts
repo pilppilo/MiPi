@@ -1,23 +1,25 @@
 /**
- * Settings → Browser in the agent (MIPI-118 PR 3b): what the Worker's `/api/browser` routes ask the Durable Object
- * for, and the meter's wake. The owner reads the settings, the backends on this lane, the chosen browser's status and
- * this month's hours; chooses a backend (or off), the cap and the screen; starts and stops the browser; and gets the
- * Live View link of a browser that runs.
+ * The browser in the agent (MIPI-118 PR 3b, PR 3c): what the Worker's `/api/browser` routes ask the Durable Object for,
+ * and the meter's wake. Settings → Browser reads and saves the setup (the backend or off, the cap, the screen) and this
+ * month's hours. The Workbench's Browser starts and stops it, watches it, and lets the owner take it over and hand it
+ * back (Done), which can answer the `browser_ask_owner` card that asked for them.
  *
- * Switching backends, or off, stops a browser still running, and its run is billed at once. Starting checks the meter
- * first. The Live View link is returned only in the response that asks for it: never stored, logged or sent to a door.
+ * Switching backends, or off, stops a browser still running, and its run is billed at once. Starting, watching and
+ * taking over check the meter first. The viewer's link is returned only in the response that asks for it, view-only
+ * unless the owner has taken over: never stored, logged or sent to a door.
  *
  * Core code: it names no door, extension or provider.
  */
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import type { Harness } from "./pi/durable.ts";
-import type { BrowserBackend, BrowserStatus } from "./browser.ts";
+import type { BrowserBackend } from "./browser.ts";
 import type { BrowserLane } from "./browser-lane.ts";
 import type { BrowserMeter } from "./browser-meter.ts";
 import {
   BROWSER_OFF,
   type BrowserReading,
   type BrowserSettings,
+  browserCapReason,
   browserSettingsOf,
   BrowserSettingsDoc,
   noticeBrowserHours,
@@ -27,16 +29,31 @@ import {
 import type { Delivery } from "./delivery.ts";
 import type { SourceWake, WakeSource } from "./wake-sources.ts";
 import type {
+  BrowserRelease,
   BrowserReply,
   BrowserStarted,
   BrowserStatusView,
   BrowserView,
 } from "../lib/browser.ts";
 
-/** Core's route for the Live View (`src/worker/browser.ts`): a backend's viewer is served below it. */
+/** Core's route for the browser's view (`src/worker/browser.ts`): a backend's viewer is served below it. */
 export const BROWSER_VIEW_PREFIX = "/api/browser/view";
 
 const UNANSWERED = "The browser didn't answer; try again in a minute.";
+const CANT_OPEN = "This browser can't be opened here.";
+const NOT_RUNNING = "The browser isn't running. Start it first.";
+/** The longest note a Done or Cancel may carry to the card that asked (as an approval's note). */
+const MAX_RELEASE_NOTE = 500;
+
+/**
+ * Answers a `browser_ask_owner` card from Done (approve) or Cancel (deny): undefined once delivered, or why not. The
+ * agent checks the card is a browser take-over before it answers.
+ */
+export type AnswerBrowserRequest = (
+  approvalId: string,
+  decision: "approve" | "deny",
+  note: string | undefined,
+) => Promise<string | undefined>;
 
 export interface BrowserControlOptions {
   readonly harness: Harness;
@@ -44,7 +61,36 @@ export interface BrowserControlOptions {
   readonly meter: BrowserMeter;
   readonly delivery: Pick<Delivery, "tellOwner">;
   readonly report: (message: string, error: unknown) => void;
+  readonly answer?: AnswerBrowserRequest;
   readonly now?: () => number;
+}
+
+/** A release's body, checked: only these fields, each of its type. Undefined when it is anything else. */
+export function parseBrowserRelease(input: unknown): BrowserRelease | undefined {
+  if (input === undefined || input === null) return {};
+  if (typeof input !== "object" || Array.isArray(input)) return undefined;
+  const value = input as Record<string, unknown>;
+  if (Object.keys(value).some((key) => !["approvalId", "decision", "note"].includes(key))) {
+    return undefined;
+  }
+  const { approvalId, decision, note } = value;
+  if (
+    approvalId !== undefined &&
+    (typeof approvalId !== "string" || !/^[0-9]{1,20}$/.test(approvalId))
+  ) {
+    return undefined;
+  }
+  if (decision !== undefined && decision !== "approve" && decision !== "deny") return undefined;
+  if (note !== undefined && (typeof note !== "string" || note.length > MAX_RELEASE_NOTE)) {
+    return undefined;
+  }
+  // A decision answers a card: one without a card to answer is a mistake.
+  if (decision !== undefined && approvalId === undefined) return undefined;
+  return {
+    ...(approvalId === undefined ? {} : { approvalId }),
+    ...(decision === undefined ? {} : { decision }),
+    ...(note === undefined ? {} : { note }),
+  };
 }
 
 export class BrowserControl {
@@ -53,6 +99,7 @@ export class BrowserControl {
   readonly #meter: BrowserMeter;
   readonly #delivery: Pick<Delivery, "tellOwner">;
   readonly #report: (message: string, error: unknown) => void;
+  readonly #answer: AnswerBrowserRequest | undefined;
   readonly #now: () => number;
 
   constructor(options: BrowserControlOptions) {
@@ -61,6 +108,7 @@ export class BrowserControl {
     this.#meter = options.meter;
     this.#delivery = options.delivery;
     this.#report = options.report;
+    this.#answer = options.answer;
     this.#now = options.now ?? Date.now;
   }
 
@@ -68,7 +116,7 @@ export class BrowserControl {
     return browserSettingsOf(await this.#harness.snapshot(BrowserSettingsDoc, BACKGROUND_CONTEXT));
   }
 
-  /** Bills the runs up to now and tells the owner past 80%, once a month. */
+  /** Bills the runs up to now and tells the owner past 80%, once a month. Clears a take-over once nothing runs. */
   async #reconcile(settings: BrowserSettings): Promise<BrowserReading> {
     const now = this.#now();
     const reading = await this.#lane.reconcile(settings, now);
@@ -93,6 +141,8 @@ export class BrowserControl {
   }
 
   async #view(settings: BrowserSettings, reading: BrowserReading): Promise<BrowserView> {
+    const status = await this.#status(settings);
+    const takeover = this.#meter.takeover();
     return {
       settings: {
         backend: settings.backend,
@@ -104,7 +154,9 @@ export class BrowserControl {
         label,
         liveView: liveView !== undefined,
       })),
-      status: await this.#status(settings),
+      status,
+      takeover:
+        takeover === undefined ? { active: false } : { active: true, since: takeover.since },
       meter: reading,
     };
   }
@@ -114,7 +166,7 @@ export class BrowserControl {
     try {
       return await work();
     } catch (error) {
-      this.#report(`Settings → Browser: ${what} failed`, error);
+      this.#report(`The browser: ${what} failed`, error);
       return { ok: false, status: 503, reason: UNANSWERED };
     }
   }
@@ -128,7 +180,7 @@ export class BrowserControl {
 
   /**
    * Saves the owner's changes. A backend must run on this lane (or be `off`). Choosing another backend, or off, stops
-   * every other browser still running, so it is billed now and stops costing.
+   * every other browser still running, so it is billed now and stops costing, and ends a take-over.
    */
   update(input: unknown): Promise<BrowserReply<BrowserView>> {
     return this.#guard("saving", async () => {
@@ -142,24 +194,38 @@ export class BrowserControl {
       ) {
         return { ok: false, status: 400, reason: "That browser doesn't run on this MiPi." };
       }
+      const before = await this.#settings();
       const settings = await this.#harness.commit(
         (tx) => writeBrowserSettings(tx, patch),
         BACKGROUND_CONTEXT,
       );
       if (patch.backend !== undefined) {
         await this.#stopAll((backend) => backend.id !== settings.backend);
+        if (patch.backend !== before.backend) this.#meter.release();
       }
       return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
     });
   }
 
-  /** Starts the chosen browser on the chosen screen, once the meter allows it, and returns its Live View link. */
+  /**
+   * The chosen browser's viewer link while it runs, view-only unless the owner has taken over. Undefined for a backend
+   * with no screen.
+   */
+  #viewerUrl(backend: BrowserBackend): string | undefined {
+    return backend.liveView?.entry(BROWSER_VIEW_PREFIX, {
+      viewOnly: this.#meter.takeover() === undefined,
+    });
+  }
+
+  /** Starts the chosen browser on the chosen screen, once the meter allows it, and returns its view-only link. */
   start(): Promise<BrowserReply<BrowserStarted>> {
     return this.#guard("starting", async () => {
       const settings = await this.#settings();
       const ready = await this.#lane.ready(settings, this.#now());
       if (!ready.ok) return { ok: false, status: 409, reason: ready.reason };
       const status = await ready.backend.lifecycle.start(settings.screen);
+      // Looked at either way: a slow cold start that is still coming up already runs, and the meter's wake must know.
+      const view = await this.#view(settings, await this.#reconcile(settings));
       if (status.kind !== "running" || !status.ready) {
         return {
           ok: false,
@@ -167,52 +233,121 @@ export class BrowserControl {
           reason: "The browser didn't start; try again in a minute.",
         };
       }
-      const view = await this.#view(settings, await this.#reconcile(settings));
-      const entry = ready.backend.liveView?.entry(BROWSER_VIEW_PREFIX);
+      const entry = this.#viewerUrl(ready.backend);
       return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
     });
   }
 
-  /** Stops every browser running on this lane and bills it now. */
+  /** Stops every browser running on this lane, bills it now, and ends a take-over. */
   stop(): Promise<BrowserReply<BrowserView>> {
     return this.#guard("stopping", async () => {
       const settings = await this.#settings();
       await this.#stopAll(() => true);
+      this.#meter.release();
       return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
     });
   }
 
-  /** The Live View link of the chosen browser while it runs. Never starts one. */
+  /** The chosen browser, running and under the cap, or why the owner can't open it now. */
+  async #running(
+    settings: BrowserSettings,
+  ): Promise<
+    | { readonly ok: true; readonly backend: BrowserBackend; readonly reading: BrowserReading }
+    | { readonly ok: false; readonly reason: string }
+  > {
+    const backend = this.#lane.chosen(settings);
+    if (backend?.liveView === undefined) return { ok: false, reason: CANT_OPEN };
+    const reading = await this.#reconcile(settings);
+    if (reading.overCap) return { ok: false, reason: browserCapReason(reading) };
+    const status = await backend.lifecycle.status();
+    if (status.kind !== "running") return { ok: false, reason: NOT_RUNNING };
+    return { ok: true, backend, reading };
+  }
+
+  /** The viewer link of the chosen browser while it runs and the month's hours allow it. Never starts one. */
   liveView(): Promise<BrowserReply<{ readonly liveViewUrl: string }>> {
-    return this.#guard("opening the Live View", async () => {
+    return this.#guard("opening the browser", async () => {
+      const running = await this.#running(await this.#settings());
+      if (!running.ok) return { ok: false, status: 409, reason: running.reason };
+      const entry = this.#viewerUrl(running.backend);
+      if (entry === undefined) return { ok: false, status: 409, reason: CANT_OPEN };
+      return { ok: true, data: { liveViewUrl: entry } };
+    });
+  }
+
+  /** The owner takes the browser: their input reaches it, and the agent's browser calls wait until Done. */
+  takeOver(): Promise<BrowserReply<BrowserStarted>> {
+    return this.#guard("taking over", async () => {
       const settings = await this.#settings();
-      const backend = this.#lane.chosen(settings);
-      if (backend?.liveView === undefined) {
-        return { ok: false, status: 409, reason: "This browser has no Live View." };
-      }
-      const status: BrowserStatus = await backend.lifecycle.status();
-      if (status.kind !== "running") {
-        return { ok: false, status: 409, reason: "The browser isn't running. Start it first." };
-      }
-      return { ok: true, data: { liveViewUrl: backend.liveView.entry(BROWSER_VIEW_PREFIX) } };
+      const running = await this.#running(settings);
+      if (!running.ok) return { ok: false, status: 409, reason: running.reason };
+      this.#meter.takeOver(this.#now());
+      const view = await this.#view(settings, running.reading);
+      const entry = this.#viewerUrl(running.backend);
+      return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
     });
   }
 
   /**
-   * The backend whose Live View the Worker may serve: the chosen one, while the browser is on. Its own server answers
-   * `409` when it isn't running, so this asks it nothing.
+   * The owner hands the browser back (Done or Cancel). With `approvalId`, it also answers the `browser_ask_owner`
+   * card that asked: Done approves, Cancel denies. The browser is handed back even when that card already ended (it
+   * timed out, it was answered elsewhere), and the answer then says so.
    */
-  async viewBackend(): Promise<string | undefined> {
-    const backend = this.#lane.chosen(await this.#settings());
-    return backend?.liveView === undefined ? undefined : backend.id;
+  release(input: unknown): Promise<BrowserReply<BrowserStarted>> {
+    return this.#guard("handing back", async () => {
+      const release = parseBrowserRelease(input);
+      if (release === undefined) {
+        return { ok: false, status: 400, reason: "Invalid hand-back" };
+      }
+      this.#meter.release();
+      if (release.approvalId !== undefined) {
+        const refused =
+          this.#answer === undefined
+            ? "That request can't be answered here."
+            : await this.#answer(
+                release.approvalId,
+                release.decision ?? "approve",
+                release.note?.trim() || undefined,
+              );
+        if (refused !== undefined) return { ok: false, status: 409, reason: refused };
+      }
+      const settings = await this.#settings();
+      const view = await this.#view(settings, await this.#reconcile(settings));
+      const backend = this.#lane.chosen(settings);
+      const entry =
+        view.status.kind === "running" && backend !== undefined
+          ? this.#viewerUrl(backend)
+          : undefined;
+      return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
+    });
   }
 
+  /**
+   * The backend whose view the Worker may serve, and whether the owner has it (input) or only watches: the chosen one,
+   * while the browser is on. Its own server answers `409` when it isn't running, so this asks it nothing.
+   */
+  async viewBackend(): Promise<{ readonly id: string; readonly takenOver: boolean } | undefined> {
+    const backend = this.#lane.chosen(await this.#settings());
+    return backend?.liveView === undefined
+      ? undefined
+      : { id: backend.id, takenOver: this.#meter.takeover() !== undefined };
+  }
+
+  /** Stops each chosen backend that runs. One that fails is reported, and the others are still stopped. */
   async #stopAll(which: (backend: BrowserBackend) => boolean): Promise<void> {
+    let failure: unknown;
     for (const backend of this.#lane.backends.all) {
       if (!which(backend)) continue;
-      const status = await backend.lifecycle.status();
-      if (status.kind === "running") await backend.lifecycle.stop();
+      try {
+        const status = await backend.lifecycle.status();
+        if (status.kind === "running") await backend.lifecycle.stop();
+      } catch (error) {
+        this.#report(`The browser: stopping ${backend.id} failed`, error);
+        failure ??= error;
+      }
     }
+    // Still a failure for the caller: the owner asked for a stop that didn't fully happen.
+    if (failure !== undefined) throw failure;
   }
 }
 

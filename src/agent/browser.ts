@@ -17,6 +17,12 @@
  *
  * Core code: it names no door, extension, provider or site.
  */
+/**
+ * Set by the Worker on every request to a backend's view while the owner only watches (PR 3c): the backend drops the
+ * viewer's input then. The Worker strips any copy a request carried, so only it can set this.
+ */
+export const BROWSER_VIEW_ONLY_HEADER = "X-Mipi-View-Only";
+
 /** Reads one Worker binding of any type (a Durable Object namespace, a service) by name; undefined when unset. */
 export type ReadBinding = (name: string) => unknown;
 
@@ -65,6 +71,11 @@ export interface BrowserScreenshot {
  * each call (an open, a click, or a page that redirected on its own), leaving with `blank` when it's refused.
  */
 export interface BrowserDriver {
+  /**
+   * Where the tab is now, without starting a stopped browser (it throws `BrowserError` then). Read by
+   * `browser_ask_owner`, so the site the owner is asked about is the tab's real one, never the model's words.
+   */
+  page(): Promise<BrowserPage>;
   /**
    * Opens `url` (already checked by the caller) in the browser's tab, starting the browser on `screen` when it isn't
    * running.
@@ -129,8 +140,11 @@ export interface BrowserLifecycle {
  * Access token) reaches the backend.
  */
 export interface BrowserLiveView {
-  /** The page to open below `prefix` (the route's path, such as `/api/browser/view`), with what its viewer needs. */
-  entry(prefix: string): string;
+  /**
+   * The page to open below `prefix` (the route's path, such as `/api/browser/view`), with what its viewer needs. With
+   * `viewOnly`, the viewer sends no input: the owner watches. The server drops input from a watching viewer too.
+   */
+  entry(prefix: string, options?: { readonly viewOnly?: boolean }): string;
   /** Serves one request below the prefix (`/vnc.html`, the WebSocket), the prefix already removed. */
   fetch(request: Request): Promise<Response>;
 }

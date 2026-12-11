@@ -1,0 +1,170 @@
+/**
+ * The Workbench's Browser in a live DOM (MIPI-118 PR 3c): watching view-only, Take over and Done, the "needs you"
+ * bar answering `browser_ask_owner`, Start and Stop, and no "Live View" wording anywhere.
+ */
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WorkbenchBrowser } from "../src/client/WorkbenchBrowser.tsx";
+import type { BrowserView } from "../src/lib/browser.ts";
+import type { ApprovalSummary } from "../src/protocol.ts";
+import { cleanup, click, mount } from "./helpers/dom.tsx";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const WATCH = "/api/browser/view/vnc.html?path=api/browser/view/websockify&view_only=1";
+const CONTROL = "/api/browser/view/vnc.html?path=api/browser/view/websockify";
+
+const view = (overrides: Partial<BrowserView> = {}): BrowserView => ({
+  settings: { backend: "sandbox", hoursPerMonth: 50, screen: "desktop" },
+  backends: [{ id: "sandbox", label: "Cloud browser", liveView: true }],
+  status: { kind: "running", screen: "desktop", ready: true, startedAt: 0 },
+  takeover: { active: false },
+  meter: { month: "2026-12", usedSeconds: 3600, limitHours: 50, percent: 2, overCap: false },
+  ...overrides,
+});
+
+/** `/api/browser` as a fake that follows take-over and hand-back; every request is kept. */
+function api(initial: BrowserView) {
+  const sent: { url: string; method: string; body: unknown }[] = [];
+  let current = initial;
+  const viewer = () => (current.takeover.active ? CONTROL : WATCH);
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    sent.push({ url: input, method, body });
+    switch (input) {
+      case "/api/browser":
+        return Response.json(current);
+      case "/api/browser/live-view":
+        return current.status.kind === "running"
+          ? Response.json({ liveViewUrl: viewer() })
+          : Response.json({ error: "The browser isn't running. Start it first." }, { status: 409 });
+      case "/api/browser/takeover":
+        current = { ...current, takeover: { active: true, since: 1 } };
+        return Response.json({ view: current, liveViewUrl: viewer() });
+      case "/api/browser/release":
+        current = { ...current, takeover: { active: false } };
+        return Response.json({ view: current, liveViewUrl: viewer() });
+      case "/api/browser/start":
+        current = { ...current, status: { kind: "running", screen: "desktop", ready: true } };
+        return Response.json({ view: current, liveViewUrl: viewer() });
+      case "/api/browser/stop":
+        current = { ...current, status: { kind: "stopped" } };
+        return Response.json(current);
+      default:
+        return Response.json({ error: "Not found" }, { status: 404 });
+    }
+  });
+  return sent;
+}
+
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+};
+
+async function show(requests: readonly ApprovalSummary[] = []) {
+  mount(<WorkbenchBrowser requests={requests} disabled={false} />);
+  await settle();
+}
+
+const button = (text: string): HTMLButtonElement => {
+  const found = [...document.querySelectorAll("button")].find(
+    (one) => one.textContent?.trim() === text,
+  );
+  if (found === undefined) throw new Error(`No button ${text}`);
+  return found;
+};
+const frame = () => document.querySelector<HTMLIFrameElement>('iframe[title="Browser"]');
+
+const needsYou: ApprovalSummary = {
+  id: "41",
+  conversationId: 4,
+  tool: "browser_ask_owner",
+  summary: "Do a step in the browser: enter the 2FA code (on accounts.example.com)",
+  reason: "MiPi can't do this step itself.",
+  arguments: "{}",
+  browserRequest: { kind: "takeover", site: "accounts.example.com", reason: "enter the 2FA code" },
+};
+
+describe("the Workbench's Browser", () => {
+  it("watches view-only, takes over with input, and hands back with Done", async () => {
+    const sent = api(view());
+    await show();
+    expect(frame()?.getAttribute("src")).toBe(WATCH);
+    expect(document.body.textContent).toContain("Watching · read-only");
+
+    click(button("Take over"));
+    await settle();
+    expect(frame()?.getAttribute("src")).toBe(CONTROL);
+    expect(document.body.textContent).toContain("You're in control");
+
+    click(button("Done"));
+    await settle();
+    expect(frame()?.getAttribute("src")).toBe(WATCH);
+    expect(
+      sent.filter(({ method }) => method === "POST").map(({ url, body }) => [url, body]),
+    ).toEqual([
+      ["/api/browser/live-view", {}],
+      ["/api/browser/takeover", {}],
+      ["/api/browser/release", {}],
+    ]);
+    expect(document.body.textContent).not.toContain("Live View");
+  });
+
+  it("shows a needs-you bar that answers the card: Done approves, Cancel denies", async () => {
+    let sent = api(view());
+    await show([needsYou]);
+    expect(document.body.textContent).toContain("MiPi needs you on accounts.example.com");
+    expect(document.body.textContent).toContain("enter the 2FA code");
+    click(button("Take over"));
+    await settle();
+    click(button("Done"));
+    await settle();
+    expect(sent.find(({ url }) => url === "/api/browser/release")?.body).toEqual({
+      approvalId: "41",
+      decision: "approve",
+    });
+
+    cleanup();
+    sent = api(view());
+    await show([needsYou]);
+    click(button("Cancel"));
+    await settle();
+    expect(sent.find(({ url }) => url === "/api/browser/release")?.body).toEqual({
+      approvalId: "41",
+      decision: "deny",
+    });
+  });
+
+  it("starts a stopped browser here, and stops a running one", async () => {
+    const sent = api(view({ status: { kind: "stopped" } }));
+    await show();
+    expect(frame()).toBeNull();
+    click(button("Start"));
+    await settle();
+    expect(frame()?.getAttribute("src")).toBe(WATCH);
+    click(button("Stop"));
+    await settle();
+    expect(frame()).toBeNull();
+    expect(sent.filter(({ method }) => method === "POST").map(({ url }) => url)).toContain(
+      "/api/browser/stop",
+    );
+  });
+
+  it("says plainly when the browser is off, and offers no Start", async () => {
+    api(
+      view({
+        settings: { backend: "off", hoursPerMonth: 50, screen: "desktop" },
+        status: { kind: "off" },
+      }),
+    );
+    await show();
+    expect(document.body.textContent).toContain("The browser is off.");
+    expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Start")).toBe(
+      false,
+    );
+  });
+});
