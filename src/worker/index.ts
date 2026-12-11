@@ -3,6 +3,7 @@ import { handleAdmin } from "./admin.ts";
 import { handleRelay, isRelayPath } from "./relay.ts";
 import { handleExtensionRoute, isExtensionPath, withExtensionHeaders } from "./extension-routes.ts";
 import { handleTelegramWebhook } from "./telegram.ts";
+import { BROWSER_SPIKE_PREFIX, handleBrowserSpike } from "./browser-spike.ts";
 import { accessConfig, authenticate, handleUnlock, isSameOrigin, type Principal } from "./auth.ts";
 import { SUPPORTED_SCHEMA_VERSION } from "../agent/pi/storage.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
@@ -98,6 +99,14 @@ export default {
         return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
       // Plan facts are per account; the owner's object answers like any other.
       return json(await ownerAgent(env).spikeProbe(), 200);
+    }
+
+    // The MIPI-118 sign-in spike: staging only, temporary (`browser-spike.ts`).
+    if (
+      url.pathname === BROWSER_SPIKE_PREFIX ||
+      url.pathname.startsWith(`${BROWSER_SPIKE_PREFIX}/`)
+    ) {
+      return handleBrowserSpike(request, env);
     }
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
