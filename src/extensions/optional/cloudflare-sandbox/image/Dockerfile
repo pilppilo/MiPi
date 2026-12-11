@@ -1,7 +1,7 @@
 # MIPI-25 Spike (a): plain headful Chromium on a virtual display, shown through noVNC (port 6080).
 # No stealth plugins, no automation flags, no remote debugging: the spike checks whether a real browser without
-# Browser Run's bot headers is enough. Cloudflare Containers run linux/amd64.
-FROM --platform=linux/amd64 debian:bookworm-slim
+# Browser Run's bot headers is enough. Cloudflare Containers run linux/amd64; Wrangler and check.yml build for it.
+FROM debian:bookworm-slim
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \

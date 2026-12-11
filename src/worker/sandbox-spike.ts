@@ -22,6 +22,32 @@ const json = (body: unknown): Response =>
 export const LIVE_VIEW_URL = `${VIEW_PREFIX}/vnc.html?path=${VIEW_PREFIX.slice(1)}/websockify&autoconnect=1&resize=scale&reconnect=1&show_dot=1`;
 
 /**
+ * Whether a request under the spike's route must be refused as cross-site. Changes need both browser origin signals.
+ * The spike page may be opened from anywhere as a top-level document (a link, the address bar, the return from
+ * Access): it is static markup with no data and no side effect. The Live View page may be opened directly too (reload,
+ * bookmark, a phone bringing back an evicted tab), but not from another site. A browser always sends Origin on a
+ * WebSocket handshake, and it must be this site's.
+ */
+export function crossSiteRefusal(request: Request): boolean {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/$/, "");
+  const mutation = request.method !== "GET" && request.method !== "HEAD";
+  if (mutation) return !isSameOriginBrowserRequest(request);
+  const site = request.headers.get("Sec-Fetch-Site");
+  const navigation =
+    request.headers.get("Sec-Fetch-Mode") === "navigate" &&
+    request.headers.get("Sec-Fetch-Dest") === "document";
+  const openedPage =
+    navigation &&
+    (path === SANDBOX_SPIKE_PREFIX || (path === `${VIEW_PREFIX}/vnc.html` && site === "none"));
+  if (site !== null && site !== "same-origin" && !openedPage) return true;
+  return (
+    request.headers.get("Upgrade")?.toLowerCase() === "websocket" &&
+    request.headers.get("Origin") !== url.origin
+  );
+}
+
+/**
  * An owner's request under `/api/spike/sandbox` (the caller has checked the sign-in). Staging only: production and a
  * lane without the binding answer `404`.
  */
@@ -30,17 +56,7 @@ export async function handleSandboxSpike(request: Request, env: Env): Promise<Re
   if (env.MIPI_ENV !== "staging" || namespace === undefined) return fail("Not found", 404);
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/$/, "");
-  const mutation = request.method !== "GET" && request.method !== "HEAD";
-  if (mutation && !isSameOriginBrowserRequest(request))
-    return fail("Cross-site request refused", 403);
-  // Only the page itself may be opened from another site (a link, the address bar, the return from Access).
-  const site = request.headers.get("Sec-Fetch-Site");
-  const openedPage =
-    path === SANDBOX_SPIKE_PREFIX &&
-    request.method === "GET" &&
-    request.headers.get("Sec-Fetch-Mode") === "navigate";
-  if (!mutation && site !== null && site !== "same-origin" && !openedPage)
-    return fail("Cross-site request refused", 403);
+  if (crossSiteRefusal(request)) return fail("Cross-site request refused", 403);
 
   const sandbox = namespace.getByName(env.MIPI_OWNER);
   try {

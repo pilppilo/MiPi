@@ -15,6 +15,17 @@ const VIEW_PORT = 6080;
 const IDLE_MS = 10 * 60 * 1000;
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 1_000;
+/** One readiness probe; a connect that stalls while the container boots must not eat the whole start window. */
+const PROBE_TIMEOUT_MS = 1_000;
+
+/** The only request headers that reach the container: what noVNC's files and its WebSocket need. */
+const FORWARDED_HEADERS = [
+  "Accept",
+  "Accept-Encoding",
+  "If-Modified-Since",
+  "If-None-Match",
+  "Sec-WebSocket-Protocol",
+] as const;
 
 /** Desktop or phone: the virtual screen Chromium draws on, fixed for the container's life. */
 export type SandboxScreen = "desktop" | "phone";
@@ -89,7 +100,11 @@ export class MipiSandbox extends DurableObject<Env> {
 
   /**
    * The Live View: an owner's request (already authenticated by the Worker) with the route's prefix removed, passed to
-   * noVNC in the container, WebSocket upgrade included. A stopped container answers 409 and is not started here.
+   * noVNC in the container. A stopped container answers 409 and is not started here.
+   *
+   * Only the headers noVNC needs go in: never the owner's cookies, `Authorization`, the Access JWT or the public
+   * host, since Chromium runs untrusted pages in the same container. A WebSocket is held here, one end to the viewer
+   * and one to websockify, so an open Live View keeps the container awake.
    */
   override async fetch(request: Request): Promise<Response> {
     const container = this.ctx.container;
@@ -100,16 +115,59 @@ export class MipiSandbox extends DurableObject<Env> {
       );
     }
     const url = new URL(request.url);
-    return container
-      .getTcpPort(VIEW_PORT)
-      .fetch(new Request(`http://container${url.pathname}${url.search}`, request));
+    const target = `http://container${url.pathname}${url.search}`;
+    const port = container.getTcpPort(VIEW_PORT);
+    const headers = new Headers();
+    for (const name of FORWARDED_HEADERS) {
+      const value = request.headers.get(name);
+      if (value !== null) headers.set(name, value);
+    }
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return port.fetch(target, { method: request.method, headers });
+    }
+
+    headers.set("Upgrade", "websocket");
+    const upstreamResponse = await port.fetch(target, { headers });
+    const upstream = upstreamResponse.webSocket;
+    if (upstream === null) {
+      return Response.json({ error: "The Live View did not open a WebSocket." }, { status: 502 });
+    }
+    const pair = new WebSocketPair();
+    const viewer = pair[0];
+    const server = pair[1];
+    upstream.accept();
+    server.accept();
+    server.addEventListener("message", (event) => upstream.send(event.data));
+    upstream.addEventListener("message", (event) => server.send(event.data));
+    const closeBoth = (code: number, reason: string): void => {
+      // 1005 and 1006 can't be sent: they only report a close without a code.
+      const sent = code === 1005 || code === 1006 ? 1000 : code;
+      for (const socket of [server, upstream]) {
+        try {
+          socket.close(sent, reason);
+        } catch {
+          // Already closed.
+        }
+      }
+    };
+    server.addEventListener("close", (event) => closeBoth(event.code, event.reason));
+    upstream.addEventListener("close", (event) => closeBoth(event.code, event.reason));
+    server.addEventListener("error", () => closeBoth(1011, "viewer error"));
+    upstream.addEventListener("error", () => closeBoth(1011, "sandbox error"));
+    // noVNC asks for the `binary` subprotocol; the 101 names the one websockify chose.
+    const replyHeaders = new Headers();
+    const protocol = upstreamResponse.headers.get("Sec-WebSocket-Protocol");
+    if (protocol !== null) replyHeaders.set("Sec-WebSocket-Protocol", protocol);
+    return new Response(null, { status: 101, webSocket: viewer, headers: replyHeaders });
   }
 
   async #viewReady(): Promise<boolean> {
     const container = this.ctx.container;
     if (container === undefined || !container.running) return false;
     try {
-      const response = await container.getTcpPort(VIEW_PORT).fetch("http://container/vnc.html");
+      const response = await container
+        .getTcpPort(VIEW_PORT)
+        .fetch("http://container/vnc.html", { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
       await response.body?.cancel();
       return response.ok;
     } catch {

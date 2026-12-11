@@ -1,6 +1,6 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { LIVE_VIEW_URL } from "../src/worker/sandbox-spike.ts";
+import { crossSiteRefusal, LIVE_VIEW_URL } from "../src/worker/sandbox-spike.ts";
 import { withSpikeToken } from "./spike.ts";
 
 describe("MIPI-25 Spike (a): routes", () => {
@@ -30,5 +30,45 @@ describe("MIPI-25 Spike (a): routes", () => {
     expect(url.pathname).toBe("/api/spike/sandbox/view/vnc.html");
     expect(url.searchParams.get("path")).toBe("api/spike/sandbox/view/websockify");
     expect(url.searchParams.get("resize")).toBe("scale");
+  });
+});
+
+describe("MIPI-25 Spike (a): cross-site rules", () => {
+  const at = (path: string, headers: Record<string, string>, method = "GET") =>
+    new Request(`https://mipi.example${path}`, { method, headers });
+  const navigate = (site: string) => ({
+    "Sec-Fetch-Site": site,
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "document",
+  });
+  const view = "/api/spike/sandbox/view/vnc.html";
+  const socket = "/api/spike/sandbox/view/websockify";
+
+  it("opens the spike page from anywhere", () => {
+    expect(crossSiteRefusal(at("/api/spike/sandbox", navigate("cross-site")))).toBe(false);
+  });
+
+  it("lets the Live View page be reloaded or bookmarked, but not opened from another site", () => {
+    expect(crossSiteRefusal(at(view, navigate("same-origin")))).toBe(false);
+    expect(crossSiteRefusal(at(view, navigate("none")))).toBe(false);
+    expect(crossSiteRefusal(at(view, navigate("cross-site")))).toBe(true);
+    expect(crossSiteRefusal(at(view, navigate("same-site")))).toBe(true);
+  });
+
+  it("refuses a WebSocket without this site's Origin", () => {
+    const upgrade = { Upgrade: "websocket", "Sec-Fetch-Site": "same-origin" };
+    expect(crossSiteRefusal(at(socket, { ...upgrade, Origin: "https://mipi.example" }))).toBe(
+      false,
+    );
+    expect(crossSiteRefusal(at(socket, { ...upgrade, Origin: "https://evil.example" }))).toBe(true);
+    expect(crossSiteRefusal(at(socket, { Upgrade: "websocket" }))).toBe(true);
+  });
+
+  it("needs both origin signals to start or stop", () => {
+    const same = { Origin: "https://mipi.example", "Sec-Fetch-Site": "same-origin" };
+    expect(crossSiteRefusal(at("/api/spike/sandbox/start", same, "POST"))).toBe(false);
+    expect(
+      crossSiteRefusal(at("/api/spike/sandbox/start", { Origin: "https://mipi.example" }, "POST")),
+    ).toBe(true);
   });
 });
