@@ -292,6 +292,7 @@ describe("Pi seam contract", () => {
     ]);
     expect(runtimeNames(schema)).toEqual([
       "arr",
+      "bool",
       "int",
       "map",
       "obj",
@@ -515,6 +516,7 @@ describe("Pi seam contract", () => {
           headers: schema.opt(schema.map(schema.str())),
           tags: schema.arr(schema.str(), { minItems: 1 }),
           extra: schema.opt(schema.map(schema.unknown())),
+          quiet: schema.opt(schema.bool()),
         }),
         replay: "safe",
         execute: async (args: { text: string; times?: number }, api, context) => {

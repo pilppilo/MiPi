@@ -157,6 +157,28 @@ describe("tool profiles", () => {
     expect(call?.approval?.kind).toBe("self");
   });
 
+  it("offers the browser only on main, where clicking and typing may run without a card (MIPI-118)", () => {
+    const browser = [
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
+    ];
+    expect(PROFILE_TABLE.main.tools).toEqual(expect.arrayContaining(browser));
+    for (const name of PROFILE_NAMES.filter((name) => name !== "main")) {
+      const offered = [...PROFILES.toolsFor(name), ...PROFILES.toolsFor(name, "bot")].map(
+        (tool) => tool.name,
+      );
+      for (const tool of browser) expect(offered, `${name} ${tool}`).not.toContain(tool);
+    }
+    const writes = PROFILES.toolsFor("main")
+      .filter(({ name }) => browser.includes(name) && name !== "browser_open")
+      .filter(({ writesOutside }) => writesOutside === true)
+      .map(({ name }) => name);
+    expect(writes).toEqual(["browser_click", "browser_type"]);
+  });
+
   it.each(PROFILE_NAMES)("offers a %s conversation exactly its profile's tools", async (name) => {
     const { harness, requests } = await openRecording();
     try {

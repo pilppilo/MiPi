@@ -1486,6 +1486,7 @@ export class MipiAgent extends DurableObject<Env> {
         const value: unknown = (this.env as unknown as Record<string, unknown>)[name];
         return typeof value === "string" ? value : undefined;
       },
+      readBinding: (name) => (this.env as unknown as Record<string, unknown>)[name],
       vault: (providers) => new Vault(this.ctx.storage.sql, { providers, diag: this.#diag }),
     });
     for (const replacement of composition.extensions.replacements) {

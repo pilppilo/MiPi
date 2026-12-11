@@ -15,6 +15,7 @@ import { BOT_ORIGIN } from "./bot-hops.ts";
 import { botReplyDelivery } from "./bot-messages.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import type { ReadEnv } from "./pi/models.ts";
+import { type BrowserBackends, NO_BROWSERS } from "./browser.ts";
 
 /** One input a door admitted and answers: a "direct" expectation, delivered to `destination` when it settles. */
 export type PendingInput = {
@@ -62,6 +63,8 @@ export interface Connectors {
    * keys and addresses stay in its folder, and core reads none of them. Nothing outside a Durable Object: none.
    */
   readonly readEnv: ReadEnv;
+  /** The browser backends running on this lane (MIPI-118); none outside a Durable Object. */
+  readonly browsers: BrowserBackends;
 }
 
 /** Builds an agent's connectors from its doors and its extensions' origins. Duplicates throw. */
@@ -70,6 +73,7 @@ export function createConnectors(
   extensionOrigins: readonly OriginRegistration[],
   diag: DiagSink = NOOP_DIAG,
   readEnv: ReadEnv = () => undefined,
+  browsers: BrowserBackends = NO_BROWSERS,
 ): Connectors {
   const names = new Set<string>();
   for (const { name } of doors) {
@@ -99,6 +103,7 @@ export function createConnectors(
     pendingDocKinds: new Set(pending.flatMap(({ docKinds }) => docKinds)),
     diag,
     readEnv,
+    browsers,
   };
 }
 

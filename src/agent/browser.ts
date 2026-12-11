@@ -1,17 +1,146 @@
 /**
- * The browser seam (MIPI-118): what core asks of a browser to sign in to a site. A browser is an optional extension
- * (Cloudflare Browser Run on Workers, a local Chrome when MiPi runs locally); with none turned on, a sign-in that needs
- * one refuses with `BROWSER_ROUTE` (`vault-login.ts`).
+ * The browser seam (MIPI-118): what core asks of a browser. Two parts:
  *
- * The seam never sees a Vault ID or storage: the vault resolves the login, checks the host, and passes plain values.
- * It signs in only, then hands back cookies; everything after that stays plain HTTP through the vault, and the model
- * never sees a page in sign-in mode.
+ * - **Browse and act** (`BrowserDriver`): open a public page, read it as an accessibility snapshot, click, type and take
+ *   a screenshot. The `browser_*` tools use it; everything it returns is untrusted page content.
+ * - **Sign in** (`BrowserSignIn`, PR 3c): the vault signs in to a site through the browser and the owner takes over
+ *   when needed. The seam never sees a Vault ID or storage: the vault resolves the login, checks the host, and passes
+ *   plain values, and the model never sees a page in sign-in mode.
  *
- * Types only for now: no backend implements it yet (Slice 3), and the cookie jar the session hands back waits for the
- * spike (MIPI-118 revision 5).
+ * A backend is an optional extension's (`MipiExtension.browserBackends`): the cloud sandbox's container today, others
+ * (Browser Run, a bridged browser on the owner's computer) later. A backend whose bindings are missing on a lane is
+ * off, and a tool that needs one refuses with a clear message.
  *
  * Core code: it names no door, extension, provider or site.
  */
+/** Reads one Worker binding of any type (a Durable Object namespace, a service) by name; undefined when unset. */
+export type ReadBinding = (name: string) => unknown;
+
+/**
+ * A refusal or failure whose message is safe for the model and the owner: the backend's own plain words, never a page's
+ * text, a cookie or an internal address. Any other error a driver throws is reported without its text.
+ */
+export class BrowserError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BrowserError";
+  }
+}
+
+/** Where the browser is after an action. */
+export interface BrowserPage {
+  readonly url: string;
+  readonly title: string;
+}
+
+/** A page read as text: its accessibility tree, one node per line. */
+export interface BrowserSnapshot extends BrowserPage {
+  /**
+   * Each node a click or typing can act on carries a ref such as `[e12]`, valid until the next snapshot. Page text,
+   * so untrusted.
+   */
+  readonly text: string;
+  /** Whether the tree was longer than the limit and was cut. */
+  readonly cut: boolean;
+}
+
+/** A viewport screenshot. */
+export interface BrowserScreenshot {
+  readonly mimeType: "image/jpeg";
+  /** Base64, at most the byte limit the caller gave once decoded. */
+  readonly data: string;
+}
+
+/**
+ * One browser for browsing and acting. Methods throw `BrowserError` with a plain reason (a refused address, a ref that
+ * no longer exists, a page that didn't load in time). The driver checks every address the browser lands on, not only
+ * the one asked for.
+ */
+export interface BrowserDriver {
+  /** Opens `url` (already checked by the caller) in the browser's tab, starting the browser when it isn't running. */
+  open(url: string): Promise<BrowserPage>;
+  /** Reads the current page, at most `maxChars` characters of tree. */
+  snapshot(maxChars: number): Promise<BrowserSnapshot>;
+  /** Clicks the node `ref` from the latest snapshot. */
+  click(ref: string): Promise<BrowserPage>;
+  /** Focuses the node `ref`, replaces its text with `text`, and presses Enter when `submit`. */
+  type(ref: string, text: string, submit: boolean): Promise<BrowserPage>;
+  /** The visible part of the page as a JPEG of at most `maxBytes` bytes. */
+  screenshot(maxBytes: number): Promise<BrowserScreenshot>;
+}
+
+/** A browser backend, running on this lane. */
+export interface BrowserBackend {
+  /** Stable id, for Settings → Browser (PR 3b): lowercase, digits and dashes. */
+  readonly id: string;
+  /** Shown to the owner. */
+  readonly label: string;
+  readonly driver: BrowserDriver;
+  /** Sign-in and takeover (PR 3c); absent until the backend supports them. */
+  readonly signIn?: BrowserSignIn;
+}
+
+/** What an optional extension registers: a backend made from the lane's bindings, or none when they're missing. */
+export interface BrowserBackendRegistration {
+  readonly id: string;
+  create(readBinding: ReadBinding): BrowserBackend | undefined;
+}
+
+/** The backends running on this lane, in registration order. */
+export interface BrowserBackends {
+  readonly all: readonly BrowserBackend[];
+  /** The backend the tools use: the first one running until Settings → Browser chooses (PR 3b). */
+  readonly current: BrowserBackend | undefined;
+}
+
+export const NO_BROWSERS: BrowserBackends = { all: [], current: undefined };
+
+/** Why no browser runs here, for the model and the owner. */
+export const NO_BROWSER_REASON =
+  "No browser is set up on this MiPi. The owner can turn one on where it is supported; until then, use web_fetch to read a page.";
+
+/**
+ * Builds the lane's backends from the extensions' registrations. A duplicate or malformed id is a wiring mistake and
+ * throws, so the agent refuses to open rather than run half of it.
+ */
+export function createBrowserBackends(
+  registrations: readonly {
+    readonly owner: string;
+    readonly registration: BrowserBackendRegistration;
+  }[],
+  readBinding: ReadBinding = () => undefined,
+): BrowserBackends {
+  const owners = new Map<string, string>();
+  for (const { owner, registration } of registrations) {
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(registration.id)) {
+      throw new Error(
+        `"${owner}" registers a browser backend with an invalid id "${registration.id}"`,
+      );
+    }
+    const other = owners.get(registration.id);
+    if (other !== undefined) {
+      throw new Error(
+        `Browser backend "${registration.id}" is registered by both "${other}" and "${owner}"`,
+      );
+    }
+    owners.set(registration.id, owner);
+  }
+  const all: BrowserBackend[] = [];
+  for (const { owner, registration } of registrations) {
+    const backend = registration.create(readBinding);
+    if (backend === undefined) continue;
+    if (backend.id !== registration.id) {
+      throw new Error(
+        `"${owner}" registers browser backend "${registration.id}" but creates "${backend.id}"`,
+      );
+    }
+    all.push(backend);
+  }
+  return { all, current: all[0] };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sign in (PR 3c). Types only: no backend implements them yet.
 
 /** Where a browser may go while signing in: the guardrail list fixed when the session starts. */
 export interface BrowserGuard {
@@ -50,7 +179,7 @@ export interface BrowserCookie {
 }
 
 /** An open browser for one sign-in. Every method may throw when the browser is gone; the caller then closes it. */
-export interface BrowserSession {
+export interface BrowserSignInSession {
   /** The backend's id for the session: what `app_browser_sessions` keeps to reconnect or close it. */
   readonly id: string;
   /**
@@ -74,12 +203,10 @@ export interface BrowserSession {
   close(): Promise<void>;
 }
 
-/** A browser backend, as an optional extension registers it. */
-export interface BrowserBackend {
-  /** Shown in Settings → Browser. */
-  readonly label: string;
+/** A backend's sign-in half. */
+export interface BrowserSignIn {
   /** Opens a browser at `page` under `guard`. */
-  open(page: string, guard: BrowserGuard): Promise<BrowserSession>;
+  open(page: string, guard: BrowserGuard): Promise<BrowserSignInSession>;
   /** Reconnects to a session that is still open (after the Durable Object woke), or undefined when it's gone. */
-  reconnect(id: string): Promise<BrowserSession | undefined>;
+  reconnect(id: string): Promise<BrowserSignInSession | undefined>;
 }

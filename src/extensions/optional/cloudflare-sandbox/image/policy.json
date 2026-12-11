@@ -1,0 +1,15 @@
+{
+  "URLBlocklist": [
+    "file://*",
+    "localhost",
+    "*.localhost",
+    "127.0.0.1",
+    "0.0.0.0",
+    "[::1]",
+    "169.254.169.254"
+  ],
+  "PasswordManagerEnabled": false,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false
+}

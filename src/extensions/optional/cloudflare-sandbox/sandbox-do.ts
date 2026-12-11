@@ -1,16 +1,38 @@
 /**
- * `MipiSandbox`: the cloud sandbox's container (MIPI-25), one Durable Object per sandbox. For Spike (a) it runs the
- * `browser` image (plain headful Chromium behind noVNC) and proxies the owner's Live View to it; the build adds
- * `sandbox_exec`, `sandbox_files` and the browser backend on top of the same class.
+ * `MipiSandbox`: the cloud sandbox's container (MIPI-25), one Durable Object per sandbox. It runs the `browser` image
+ * (plain headful Chromium behind noVNC), proxies the owner's Live View to it, and drives the browser for the agent over
+ * the DevTools protocol (MIPI-118: `browserOpen` and the rest, called by the backend in `backend.ts`). `sandbox_exec`
+ * and `sandbox_files` come later on the same class.
  *
  * It uses `this.ctx.container` directly (scheduling policy `durable_object`): no `@cloudflare/sandbox` and no
  * `nodejs_compat`. It never imports `@earendil-works/*` and holds no secret: the container gets no Vault value and no
  * lane key, only its screen size.
  */
 import { DurableObject } from "cloudflare:workers";
+import type { BrowserCall, PageValue, SandboxBrowser, SnapshotValue } from "./browser-rpc.ts";
+import { CdpConnection, CdpError } from "./cdp.ts";
+import {
+  attachToPage,
+  clickNode,
+  currentPage,
+  navigate,
+  readTree,
+  screenshot,
+  typeInto,
+} from "./page-actions.ts";
 
 /** noVNC and its WebSocket, inside the container. */
 const VIEW_PORT = 6080;
+/** The DevTools protocol, relayed from Chromium's loopback port by socat (`start.sh`). */
+const CDP_PORT = 9223;
+/**
+ * The address the DevTools requests use. Chromium answers only a loopback or IP `Host`, and a Workers fetch sends the
+ * URL's host, so the URL names the relay's own loopback address.
+ */
+const CDP_ORIGIN = `http://127.0.0.1:${CDP_PORT}`;
+const CDP_READY_TIMEOUT_MS = 30_000;
+/** Where the refs of the latest snapshot are kept: `e12` → the node's `backendDOMNodeId`. */
+const REFS_KEY = "browser.refs";
 /** The container sleeps after this long with no request (scale to zero). Set again after every restart. */
 const IDLE_MS = 10 * 60 * 1000;
 const READY_TIMEOUT_MS = 90_000;
@@ -83,7 +105,7 @@ export function closeSockets(
   }
 }
 
-export class MipiSandbox extends DurableObject<Env> {
+export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // The idle timeout doesn't survive a restart of this object; set it again while the container runs. A failure
@@ -144,6 +166,131 @@ export class MipiSandbox extends DurableObject<Env> {
     if (container.running) await container.destroy();
     await this.ctx.storage.delete("screen");
     return { kind: "stopped" };
+  }
+
+  async browserOpen(url: string): Promise<BrowserCall<PageValue>> {
+    return this.#withBrowser(async (cdp, sessionId) => {
+      await this.ctx.storage.delete(REFS_KEY);
+      return navigate(cdp, sessionId, url);
+    });
+  }
+
+  async browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>> {
+    return this.#withBrowser(async (cdp, sessionId) => {
+      const tree = await readTree(cdp, sessionId, maxChars);
+      await this.ctx.storage.put(REFS_KEY, tree.refs);
+      return { ...(await currentPage(cdp, sessionId)), text: tree.text, cut: tree.cut };
+    });
+  }
+
+  async browserClick(ref: string): Promise<BrowserCall<PageValue>> {
+    return this.#withBrowser(async (cdp, sessionId) =>
+      clickNode(cdp, sessionId, await this.#node(ref)),
+    );
+  }
+
+  async browserType(ref: string, text: string, submit: boolean): Promise<BrowserCall<PageValue>> {
+    return this.#withBrowser(async (cdp, sessionId) =>
+      typeInto(cdp, sessionId, await this.#node(ref), text, submit),
+    );
+  }
+
+  async browserScreenshot(maxBytes: number): Promise<BrowserCall<string>> {
+    return this.#withBrowser((cdp, sessionId) => screenshot(cdp, sessionId, maxBytes));
+  }
+
+  async browserBlank(): Promise<BrowserCall<PageValue>> {
+    return this.#withBrowser(async (cdp, sessionId) => {
+      await this.ctx.storage.delete(REFS_KEY);
+      return navigate(cdp, sessionId, "about:blank");
+    });
+  }
+
+  /** The node a ref from the latest snapshot points at. */
+  async #node(ref: string): Promise<number> {
+    const refs = await this.ctx.storage.get<Record<string, number>>(REFS_KEY);
+    const node = refs?.[ref];
+    if (typeof node !== "number") {
+      throw new CdpError(`There is no element ${ref} on the latest snapshot; take a new snapshot.`);
+    }
+    return node;
+  }
+
+  /**
+   * Starts the browser when it isn't running, connects to its DevTools endpoint, attaches to its tab, runs `act` and
+   * closes the connection. A `CdpError` comes back as the refusal's reason; anything else is logged and named only as
+   * a failure, so no internal detail reaches the model.
+   */
+  async #withBrowser<T>(
+    act: (cdp: CdpConnection, sessionId: string) => Promise<T>,
+  ): Promise<BrowserCall<T>> {
+    const container = this.ctx.container;
+    if (container === undefined) {
+      return { ok: false, reason: "The cloud browser isn't set up on this MiPi." };
+    }
+    let cdp: CdpConnection | undefined;
+    try {
+      if (!container.running) {
+        const status = await this.start("desktop");
+        if (status.kind !== "running") {
+          return { ok: false, reason: "The cloud browser didn't start; try again in a minute." };
+        }
+      } else {
+        await container.setInactivityTimeout(IDLE_MS);
+      }
+      cdp = await this.#connect();
+      const sessionId = await attachToPage(cdp);
+      return { ok: true, value: await act(cdp, sessionId) };
+    } catch (error) {
+      if (error instanceof CdpError) return { ok: false, reason: error.message };
+      console.error("sandbox.browser", String(error));
+      return { ok: false, reason: "The cloud browser failed; try again." };
+    } finally {
+      cdp?.close();
+    }
+  }
+
+  /** Opens a DevTools connection to the browser, waiting for Chromium's endpoint after a start. */
+  async #connect(): Promise<CdpConnection> {
+    const port = this.ctx.container!.getTcpPort(CDP_PORT);
+    const deadline = Date.now() + CDP_READY_TIMEOUT_MS;
+    let path: string | undefined;
+    while (path === undefined) {
+      try {
+        const response = await port.fetch(`${CDP_ORIGIN}/json/version`, {
+          signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+        });
+        // Chromium's answer is a trust boundary: only the WebSocket path is read, and only if it's the browser's.
+        const body: unknown = response.ok ? await response.json() : undefined;
+        if (!response.ok) await response.body?.cancel();
+        const address =
+          typeof body === "object" && body !== null
+            ? (body as Record<string, unknown>)["webSocketDebuggerUrl"]
+            : undefined;
+        if (typeof address === "string") {
+          const parsed = URL.parse(address);
+          if (parsed?.pathname.startsWith("/devtools/browser/") === true) path = parsed.pathname;
+        }
+      } catch {
+        // Not up yet.
+      }
+      if (path === undefined) {
+        if (Date.now() >= deadline)
+          throw new CdpError("The cloud browser didn't get ready in time.");
+        await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
+      }
+    }
+    // No Origin header: Chromium refuses a DevTools WebSocket that carries one (no --remote-allow-origins).
+    const response = await port.fetch(`${CDP_ORIGIN}${path}`, {
+      headers: { Upgrade: "websocket" },
+    });
+    const socket = response.webSocket;
+    if (socket === null) {
+      await response.body?.cancel();
+      throw new CdpError("The cloud browser refused the DevTools connection.");
+    }
+    socket.accept();
+    return new CdpConnection(socket);
   }
 
   /**

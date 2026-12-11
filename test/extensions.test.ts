@@ -66,6 +66,7 @@ describe("resolveExtensions", () => {
       "chat",
       "proactive",
       "provider-limits",
+      "browser",
       "history-search",
       "reminders",
       "vault",
@@ -73,6 +74,7 @@ describe("resolveExtensions", () => {
       "memory",
     ]);
     expect(resolved.switchable).toEqual([
+      "browser",
       "history-search",
       "reminders",
       "vault",
@@ -87,6 +89,11 @@ describe("resolveExtensions", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
     ]);
     expect(resolved.replacements).toEqual([]);
   });
@@ -196,6 +203,11 @@ describe("resolveExtensions", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
     ]);
   });
 
@@ -285,6 +297,11 @@ describe("input origin", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
       "plug_list",
       "plug_schema",
       "plug_call",
@@ -301,6 +318,11 @@ describe("input origin", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
       "plug_list",
       "plug_schema",
       "plug_call",
