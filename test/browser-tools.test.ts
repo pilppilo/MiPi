@@ -858,7 +858,7 @@ describe("the browser tools on the harness", () => {
       await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
       const [result] = await turn(
         main,
-        call("browser_type", { ref: "e2", text: "x".repeat(2_500) }),
+        call("browser_type", { ref: "e2", text: "x".repeat(2_500), submit: false }),
       );
       expect(result!.isError).toBe(true);
       expect(result!.text).toContain("too long to show in full on an approval card");
@@ -876,7 +876,7 @@ describe("the browser tools on the harness", () => {
         main,
         call("browser_open", { url: "https://example.com/" }),
         call("browser_click", { ref: "e1" }),
-        call("browser_type", { ref: "e2", text: "hi" }),
+        call("browser_type", { ref: "e2", text: "hi", submit: false }),
       );
       expect(results.map(({ isError }) => isError)).toEqual([true, true, true]);
       for (const { text } of results)
