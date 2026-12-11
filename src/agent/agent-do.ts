@@ -217,7 +217,14 @@ import {
 } from "./alarm.ts";
 import { type HeartbeatStatus, readHeartbeat } from "./heartbeat.ts";
 import { WakeSources } from "./wake-sources.ts";
-import { approvalsIn, ApprovalWatch, resolveApproval, wireApprovalSummary } from "./approvals.ts";
+import {
+  answerBrowserTakeover,
+  approvalsIn,
+  type BrowserTakeoverResult,
+  ApprovalWatch,
+  resolveApproval,
+  wireApprovalSummary,
+} from "./approvals.ts";
 import { type DiagInput, DiagLog, type DiagQuery, errorText } from "./diag.ts";
 import { errorReply, type ExtensionRouteInput, type ExtensionRouteReply } from "./routes.ts";
 import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/channel.ts";
@@ -1144,27 +1151,22 @@ export class MipiAgent extends DurableObject<Env> {
     approvalId: string,
     decision: "approve" | "deny",
     note: string | undefined,
-  ): Promise<string | undefined> {
-    const ended = "That request already ended.";
+  ): Promise<BrowserTakeoverResult> {
     return this.#exclusive(async () => {
       const approvals = this.#approvals;
-      const ref = approvals?.pending.find(({ id }) => id === approvalId);
-      const ask = approvals?.list.find(({ id }) => id === approvalId);
-      if (approvals === undefined || ref === undefined) return ended;
-      if (ask?.browserRequest?.kind !== "takeover") return "That request isn't a browser one.";
-      // The answer wakes the call: armed first, as before `submit()`.
-      await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
-      const result = await resolveApproval(
-        this.#harness,
-        this.#activity.value,
+      if (approvals === undefined) return { kind: "ended", reason: "That request already ended." };
+      return answerBrowserTakeover({
+        approvals,
+        harness: this.#harness,
+        graph: () => this.#activity.value,
+        archived: archivedRefusal,
+        arm: () => this.#alarm.schedule({ ...this.#harness.wake(), active: true }),
         approvalId,
-        { decision, decidedBy: "web", ...(note === undefined ? {} : { note }) },
-        Date.now(),
-        BACKGROUND_CONTEXT,
-      );
-      if (result.kind !== "resolved") return ended;
-      approvals.answered(approvalId);
-      return undefined;
+        decision,
+        ...(note === undefined ? {} : { note }),
+        now: Date.now(),
+        context: BACKGROUND_CONTEXT,
+      });
     });
   }
 

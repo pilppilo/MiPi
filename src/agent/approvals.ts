@@ -649,6 +649,81 @@ export function approvalSummary(approval: PendingApproval): ApprovalSummary {
 }
 
 /**
+ * How a Done or Cancel went: delivered; the card is over (answered elsewhere, timed out, its call ended), so the
+ * browser can be handed back anyway; or refused for now (not ready, archived, not a browser card), so the owner keeps
+ * the browser and can try again.
+ */
+export type BrowserTakeoverResult =
+  | { readonly kind: "answered" }
+  | { readonly kind: "ended"; readonly reason: string }
+  | { readonly kind: "refused"; readonly reason: string };
+
+const TAKEOVER_ENDED: BrowserTakeoverResult = {
+  kind: "ended",
+  reason: "That request already ended.",
+};
+
+/** What `answerBrowserTakeover` needs of the agent. */
+export interface BrowserTakeoverAnswer {
+  readonly approvals: Pick<ApprovalWatch, "pending" | "list" | "settled" | "answered">;
+  readonly harness: Harness;
+  /** The task graph as the agent watches it now. */
+  readonly graph: () => TaskGraph;
+  /** Why the conversation can't be answered in (archived), in the caller's commit; undefined when it can. */
+  readonly archived: (tx: Tx, conversationId: ConversationId) => Promise<string | undefined>;
+  /** Arms the agent's alarm before the answer wakes the call, as before `submit()`. */
+  readonly arm: () => Promise<void>;
+  readonly approvalId: string;
+  readonly decision: ApprovalDecisionKind;
+  readonly note?: string;
+  readonly now: number;
+  readonly context: Context;
+}
+
+/**
+ * Done or Cancel in the Workbench's Browser (MIPI-118 PR 3c): answers a `browser_ask_owner` card as its own buttons
+ * would, and only a card that asks the owner into the browser.
+ *
+ * The agent may have just woken (the owner worked in the browser while it hibernated): its list of what each card asks
+ * is filled after the pending ids, off the watch, so this waits for it (`settled`) before deciding a card isn't a
+ * browser one. An archived conversation is refused, as for every other answer.
+ */
+export async function answerBrowserTakeover(
+  options: BrowserTakeoverAnswer,
+): Promise<BrowserTakeoverResult> {
+  const { approvals, harness, approvalId, context } = options;
+  if (!approvals.pending.some(({ id }) => id === approvalId)) return TAKEOVER_ENDED;
+  await approvals.settled();
+  const ref = approvals.pending.find(({ id }) => id === approvalId);
+  if (ref === undefined) return TAKEOVER_ENDED;
+  const ask = approvals.list.find(({ id }) => id === approvalId);
+  if (ask === undefined) {
+    return { kind: "refused", reason: "That request isn't ready yet. Try again." };
+  }
+  if (ask.browserRequest?.kind !== "takeover") {
+    return { kind: "refused", reason: "That request isn't a browser one." };
+  }
+  const archived = await harness.commit((tx) => options.archived(tx, ref.conversationId), context);
+  if (archived !== undefined) return { kind: "refused", reason: archived };
+  await options.arm();
+  const result = await resolveApproval(
+    harness,
+    options.graph(),
+    approvalId,
+    {
+      decision: options.decision,
+      decidedBy: "web",
+      ...(options.note === undefined ? {} : { note: options.note }),
+    },
+    options.now,
+    context,
+  );
+  if (result.kind !== "resolved") return TAKEOVER_ENDED;
+  approvals.answered(approvalId);
+  return { kind: "answered" };
+}
+
+/**
  * What the Durable Object runs on its task-graph watch: the diagnostics of the pending list's changes, and a notice to
  * the owner for each request not told yet while nobody watches. `seed` takes the graph as the watch opens (a watch
  * only delivers later frames); `observe` each frame after. Notices run one after another, off the watch callback, and

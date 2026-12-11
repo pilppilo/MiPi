@@ -99,4 +99,28 @@ describe("the approval card", () => {
     expect(html).toContain("50");
     expect(html.indexOf(">Keep off<")).toBeLessThan(html.indexOf(">Turn on<"));
   });
+
+  it("lets the owner read the whole step on a turn-on card: the query, all the typed text (review)", () => {
+    const html = renderToStaticMarkup(
+      <ApprovalCard
+        approval={{
+          ...approval,
+          tool: "browser_open",
+          summary: "Turn on the browser to open example.com/search in the browser (with a query).",
+          arguments: '{\n  "url": "https://example.com/search?q=order-12345"\n}',
+          browserRequest: {
+            kind: "enable",
+            backendId: "sandbox",
+            backendLabel: "Cloud browser",
+            hoursPerMonth: 50,
+          },
+        }}
+        disabled={false}
+        onDecide={async () => ({ ok: true })}
+      />,
+    );
+    expect(html).toMatch(/aria-expanded="false"[^>]*>.*Details/);
+    expect(html).toContain("q=order-12345");
+    expect(html).toMatch(/<pre id="[^"]+" class="approval-arguments" hidden="">/);
+  });
 });

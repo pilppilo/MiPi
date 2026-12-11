@@ -1,7 +1,7 @@
 /** Chat's "Using the browser" line (MIPI-118 PR 3c): when it shows, and the site it names. */
 import { describe, expect, it } from "vitest";
 import { browserActivity } from "../src/client/session/browser-activity.ts";
-import { conversationHref, workbenchViewFromSearch } from "../src/client/spaces.ts";
+import { conversationHref, spaceSearch, workbenchViewFromSearch } from "../src/client/spaces.ts";
 
 describe("the browser line", () => {
   it("shows only while the run used a browser tool, naming the last site a call reported", () => {
@@ -40,5 +40,18 @@ describe("the browser line", () => {
     expect(conversationHref(4, "chat", "browser")).toBe("?conversation=4");
     expect(workbenchViewFromSearch("?conversation=4&space=workbench&view=browser")).toBe("browser");
     expect(workbenchViewFromSearch("?view=other")).toBe("activity");
+  });
+
+  it("keeps the link tidy: Chat drops the view, and no query leaves the bare path (review)", () => {
+    expect(spaceSearch("?conversation=1&space=workbench&view=browser", "chat", "browser")).toBe(
+      "?conversation=1",
+    );
+    expect(spaceSearch("?conversation=1", "workbench", "browser")).toBe(
+      "?conversation=1&space=workbench&view=browser",
+    );
+    expect(spaceSearch("?space=workbench&view=browser", "workbench", "activity")).toBe(
+      "?space=workbench",
+    );
+    expect(spaceSearch("?view=browser", "chat", "activity")).toBe("");
   });
 });

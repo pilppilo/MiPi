@@ -7,7 +7,7 @@
  * in this component's state: never stored, logged or put on the socket. It is view-only until the owner takes over,
  * and the server drops a watching viewer's input too.
  */
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ApprovalSummary } from "../protocol.ts";
 import type { BrowserRelease, BrowserStarted, BrowserView } from "../lib/browser.ts";
 import { browserApi } from "./browser-api.ts";
@@ -35,11 +35,17 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
   const [failure, setFailure] = useState<string | undefined>();
   const [busy, setBusy] = useState<Busy | undefined>();
   const request = requests.find(({ browserRequest }) => browserRequest?.kind === "takeover");
+  /**
+   * Counts every read and every action. A read that started before a newer one, or before Take over, Done, Start or
+   * Stop, drops its answer: it would show the browser as it was (read-only again, or still stopped).
+   */
+  const sequence = useRef(0);
 
   /** Reads the browser, then the viewer's link while it runs. Starts nothing. */
   const load = async (signal?: AbortSignal): Promise<void> => {
-    // Read through a call: the signal can abort while a request is out.
-    const aborted = (): boolean => signal?.aborted === true;
+    const mine = ++sequence.current;
+    // Read through a call: the signal can abort, or a newer read or action start, while a request is out.
+    const aborted = (): boolean => signal?.aborted === true || mine !== sequence.current;
     const loaded = await browserApi.view(signal);
     if (aborted()) return;
     setView(loaded);
@@ -52,14 +58,16 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
       if (!aborted()) setViewerUrl(liveViewUrl);
     } catch {
       // Stopped in between, or out of hours: the next look shows why.
-      setViewerUrl(undefined);
+      if (!aborted()) setViewerUrl(undefined);
     }
   };
-  const look = useEffectEvent((signal: AbortSignal) =>
-    load(signal).catch((error: unknown) => {
+  // Not while an action runs: its own answer says what the browser is now.
+  const look = useEffectEvent(async (signal: AbortSignal) => {
+    if (busy !== undefined) return;
+    await load(signal).catch((error: unknown) => {
       if (!signal.aborted) setFailure(error instanceof Error ? error.message : String(error));
-    }),
-  );
+    });
+  });
 
   // On open, whenever a "needs you" card comes or goes, and every so often while open.
   const requestKey = requests.map(({ id }) => id).join(",");
@@ -77,6 +85,8 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
     if (disabled || busy !== undefined) return;
     setBusy(what);
     setFailure(undefined);
+    // A read already out now answers too late.
+    sequence.current++;
     try {
       await work();
     } catch (error) {
@@ -250,12 +260,11 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
             <span className="workbench-browser-control-text">
               {takenOver ? "You're in control" : "Watching · read-only"}
             </span>
-            {takenOver ? (
-              request === undefined ? (
-                <Pill primary disabled={locked} onClick={() => void done()}>
-                  {busy === "done" ? "Handing back…" : "Done"}
-                </Pill>
-              ) : null
+            {/* With a "needs you" bar, its own Take over and Done are the ones to use. */}
+            {request !== undefined ? null : takenOver ? (
+              <Pill primary disabled={locked} onClick={() => void done()}>
+                {busy === "done" ? "Handing back…" : "Done"}
+              </Pill>
             ) : (
               <Pill
                 disabled={locked}

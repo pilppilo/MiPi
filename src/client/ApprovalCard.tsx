@@ -200,8 +200,12 @@ function BrowserEnableCard({
   onDecide,
 }: BrowserCardProps<"enable">) {
   const { sending, error, decide } = useDecision(disabled, onDecide);
+  const [details, setDetails] = useState(false);
   const headingId = useId();
+  const detailsId = useId();
   const bot = botLabel?.(approval.conversationId) ?? "A bot";
+  // The step's own words in full (a query, long typed text), which the summary leaves out: the owner approves both.
+  const hasArguments = approval.arguments !== "{}";
   return (
     <article className="approval-card approval-card--browser" aria-labelledby={headingId}>
       <header className="approval-head">
@@ -216,6 +220,39 @@ function BrowserEnableCard({
         This turns on {request.backendLabel} in Settings → Browser. It uses container hours (
         {request.hoursPerMonth} a month at most) and stops after 10 minutes with nothing to do.
       </p>
+      {hasArguments ? (
+        <div className="approval-rows">
+          <button
+            type="button"
+            className="approval-row approval-row--details"
+            aria-expanded={details}
+            aria-controls={detailsId}
+            onClick={() => setDetails(!details)}
+          >
+            <span className="approval-row-title">Details</span>
+            <span className="approval-row-value">
+              <span className="approval-tool" title={approval.tool}>
+                {toolName(approval.tool)}
+              </span>
+            </span>
+            <svg
+              className={details ? "ui-chevron approval-chevron--open" : "ui-chevron"}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m9 5 7 7-7 7" />
+            </svg>
+          </button>
+          <pre id={detailsId} className="approval-arguments" hidden={!details}>
+            {approval.arguments}
+          </pre>
+        </div>
+      ) : null}
       {error === undefined ? null : (
         <p className="approval-error" role="alert">
           {error}

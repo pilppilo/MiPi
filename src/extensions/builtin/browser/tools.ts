@@ -246,10 +246,11 @@ async function askUnderLock(
 
 /**
  * The turn-on card (PR 3c), on a fresh call, before `readyBrowser`: with the browser off in Settings but a backend on
- * this lane, the call parks on a card asking the owner to turn it on for this step. Under the egress lock (MIPI-119)
- * the same card names the private data the chat holds, so one answer covers both and the call never asks twice. A call
- * the card can't show in full is refused. Undefined when the browser isn't off or there is none to turn on: then
- * `readyBrowser` says why plainly.
+ * this lane, the call parks on a card asking the owner to turn it on for this step. For a step that can carry data out
+ * (`lock`: opening, clicking, typing), under the egress lock (MIPI-119) the same card names the private data the chat
+ * holds, so one answer covers both and the call never asks twice; a call the card can't show in full is refused, since
+ * the owner reads it under Details. Reading the page sends nothing, so it is never warned about. Undefined when the
+ * browser isn't off or there is none to turn on: then `readyBrowser` says why plainly.
  */
 async function offerToTurnOn(
   api: Api,
@@ -257,6 +258,7 @@ async function offerToTurnOn(
   action: string,
   summary: string,
   args: unknown,
+  lock: boolean,
 ): Promise<ToolExecutionResult | ToolPark | undefined> {
   const backends = connectorsOf(api.registry).browsers.backends.all;
   const first = backends[0];
@@ -264,7 +266,7 @@ async function offerToTurnOn(
   const check = await api.commit(async (tx): Promise<"on" | "ask" | "too-long"> => {
     const settings = await readBrowserSettings(tx);
     if (settings.backend !== BROWSER_OFF) return "on";
-    const origins = await readOrigins(tx, api.conversationId);
+    const origins = lock ? await readOrigins(tx, api.conversationId) : [];
     if (origins.length > 0 && cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS) {
       return "too-long";
     }
@@ -461,7 +463,7 @@ export const browserOpenTool: ToolRegistration = {
     const refused = refusedUrl(parsed, ownHosts);
     if (refused !== undefined) return fail(`Not opened: ${refused}.`);
     if (api.wake === undefined) {
-      const offered = await offerToTurnOn(api, context, "opened", describeOpen(url), args);
+      const offered = await offerToTurnOn(api, context, "opened", describeOpen(url), args, true);
       if (offered !== undefined) return offered;
     }
     const ready = await readyBrowser(api, context);
@@ -508,7 +510,7 @@ export const browserSnapshotTool: ToolRegistration = {
     } else {
       const refusal = await ownerRefusal(api, context, "read");
       if (refusal !== undefined) return fail(refusal);
-      const offered = await offerToTurnOn(api, context, "read", READ_SUMMARY, args);
+      const offered = await offerToTurnOn(api, context, "read", READ_SUMMARY, args, false);
       if (offered !== undefined) return offered;
     }
     const ready = await readyBrowser(api, context);
@@ -552,7 +554,7 @@ export const browserClickTool: ToolRegistration = {
     } else {
       const refusal = await ownerRefusal(api, context, "clicked");
       if (refusal !== undefined) return fail(refusal);
-      const offered = await offerToTurnOn(api, context, "clicked", describeClick(ref), args);
+      const offered = await offerToTurnOn(api, context, "clicked", describeClick(ref), args, true);
       if (offered !== undefined) return offered;
     }
     const ready = await readyBrowser(api, context);
@@ -614,6 +616,7 @@ export const browserTypeTool: ToolRegistration = {
         "typed",
         describeType({ ref, text, submit }),
         args,
+        true,
       );
       if (offered !== undefined) return offered;
     }
@@ -671,7 +674,7 @@ export const browserScreenshotTool: ToolRegistration = {
     } else {
       const refusal = await ownerRefusal(api, context, "taken");
       if (refusal !== undefined) return fail(refusal);
-      const offered = await offerToTurnOn(api, context, "taken", SCREENSHOT_SUMMARY, args);
+      const offered = await offerToTurnOn(api, context, "taken", SCREENSHOT_SUMMARY, args, false);
       if (offered !== undefined) return offered;
     }
     const ready = await readyBrowser(api, context);

@@ -52,6 +52,7 @@ import {
   shownSpace,
   type SpaceId,
   spaceFromSearch,
+  spaceSearch,
   type WorkbenchView,
   workbenchViewFromSearch,
 } from "./spaces.ts";
@@ -436,38 +437,28 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   /** Shows a space, from the drawer, the sidebar or the tabs; the page's link says which, so a reload keeps it. */
   const pickSpace = (id: SpaceId): void => leaveSettings(() => showSpace(id));
 
-  const showSpace = (id: SpaceId): void => {
+  /** Puts the space (and the Workbench's view) in the page's link, keeping the conversation. */
+  const linkSpace = (id: SpaceId, view: WorkbenchView): void => {
+    const search = spaceSearch(window.location.search, id, view);
+    window.history.replaceState(null, "", search === "" ? window.location.pathname : search);
+  };
+
+  const showSpace = (id: SpaceId, view: WorkbenchView = workbenchView): void => {
     setChosenSpace(id);
+    if (id === "workbench") setWorkbenchView(view);
     pickedFromDrawer();
     // The link is the conversation's entry, once Settings' entries are off it.
-    exitSettings(() => {
-      const params = new URLSearchParams(window.location.search);
-      if (id === "chat") params.delete("space");
-      else params.set("space", id);
-      const query = params.toString();
-      window.history.replaceState(
-        null,
-        "",
-        query.length === 0 ? window.location.pathname : `?${query}`,
-      );
-    });
+    exitSettings(() => linkSpace(id, view));
   };
 
   /** Switches the Workbench between its activity and the Browser; the link says which, so a reload keeps it. */
   const showWorkbenchView = (view: WorkbenchView): void => {
     setWorkbenchView(view);
-    const params = new URLSearchParams(window.location.search);
-    if (view === "browser") params.set("view", "browser");
-    else params.delete("view");
-    window.history.replaceState(null, "", `?${params.toString()}`);
+    linkSpace("workbench", view);
   };
 
-  /** Chat's "Using the browser" line and a "needs you" card: straight to the Workbench's Browser. */
-  const openBrowser = (): void =>
-    leaveSettings(() => {
-      showSpace("workbench");
-      showWorkbenchView("browser");
-    });
+  /** Chat's "Using the browser" line and a "needs you" card: straight to the Workbench's Browser, in one link. */
+  const openBrowser = (): void => leaveSettings(() => showSpace("workbench", "browser"));
 
   /** Workbench's Other bots: the bot opens, still in Workbench. */
   const openInWorkbench = (conversationId: number): void => {

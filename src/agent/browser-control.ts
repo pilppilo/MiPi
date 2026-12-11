@@ -26,6 +26,7 @@ import {
   parseBrowserSettingsPatch,
   writeBrowserSettings,
 } from "./browser-settings.ts";
+import type { BrowserTakeoverResult } from "./approvals.ts";
 import type { Delivery } from "./delivery.ts";
 import type { SourceWake, WakeSource } from "./wake-sources.ts";
 import type {
@@ -46,14 +47,14 @@ const NOT_RUNNING = "The browser isn't running. Start it first.";
 const MAX_RELEASE_NOTE = 500;
 
 /**
- * Answers a `browser_ask_owner` card from Done (approve) or Cancel (deny): undefined once delivered, or why not. The
- * agent checks the card is a browser take-over before it answers.
+ * Answers a `browser_ask_owner` card from Done (approve) or Cancel (deny). The agent checks the card is a browser
+ * take-over before it answers.
  */
 export type AnswerBrowserRequest = (
   approvalId: string,
   decision: "approve" | "deny",
   note: string | undefined,
-) => Promise<string | undefined>;
+) => Promise<BrowserTakeoverResult>;
 
 export interface BrowserControlOptions {
   readonly harness: Harness;
@@ -289,9 +290,10 @@ export class BrowserControl {
   }
 
   /**
-   * The owner hands the browser back (Done or Cancel). With `approvalId`, it also answers the `browser_ask_owner`
-   * card that asked: Done approves, Cancel denies. The browser is handed back even when that card already ended (it
-   * timed out, it was answered elsewhere), and the answer then says so.
+   * The owner hands the browser back (Done or Cancel). With `approvalId`, it first answers the `browser_ask_owner`
+   * card that asked: Done approves, Cancel denies. The browser is handed back once the card is answered, and also when
+   * it already ended (it timed out, it was answered elsewhere), and the answer then says so. When the card can't be
+   * answered yet, the owner keeps the browser and can try again.
    */
   release(input: unknown): Promise<BrowserReply<BrowserStarted>> {
     return this.#guard("handing back", async () => {
@@ -299,18 +301,30 @@ export class BrowserControl {
       if (release === undefined) {
         return { ok: false, status: 400, reason: "Invalid hand-back" };
       }
-      this.#meter.release();
       if (release.approvalId !== undefined) {
-        const refused =
+        const answered: BrowserTakeoverResult =
           this.#answer === undefined
-            ? "That request can't be answered here."
+            ? { kind: "refused", reason: "That request can't be answered here." }
             : await this.#answer(
                 release.approvalId,
                 release.decision ?? "approve",
                 release.note?.trim() || undefined,
               );
-        if (refused !== undefined) return { ok: false, status: 409, reason: refused };
+        switch (answered.kind) {
+          case "answered":
+            break;
+          case "ended":
+            this.#meter.release();
+            return { ok: false, status: 409, reason: answered.reason };
+          case "refused":
+            return { ok: false, status: 409, reason: answered.reason };
+          default: {
+            const _: never = answered;
+            throw new Error("Unknown hand-back");
+          }
+        }
       }
+      this.#meter.release();
       const settings = await this.#settings();
       const view = await this.#view(settings, await this.#reconcile(settings));
       const backend = this.#lane.chosen(settings);

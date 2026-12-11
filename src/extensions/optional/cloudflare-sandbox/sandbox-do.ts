@@ -81,8 +81,12 @@ const ENDED_KEY = "browser.ended";
 export const STOP_RETRY_MS = 60_000;
 /** Live View input moves the idle deadline at most this often. */
 const VIEWER_TOUCH_MS = 60_000;
-/** RFB messages a viewer sends that are the owner's own input: a key (4), the pointer (5), the clipboard (6). */
-const INPUT_MESSAGES: ReadonlySet<number> = new Set([4, 5, 6]);
+/**
+ * RFB messages a viewer sends that are the owner's own input: a key (4), the pointer (5), the clipboard (6), and
+ * QEMU's client messages (255), which carry noVNC's extended key events when the server offers them. Counting 255 as
+ * input keeps a watching viewer from typing through it (PR 3c).
+ */
+const INPUT_MESSAGES: ReadonlySet<number> = new Set([4, 5, 6, 255]);
 /** How long each fixed-size RFB message a viewer sends is, by type (RFC 6143, 7.5). */
 const FIXED_MESSAGE_BYTES: ReadonlyMap<number, number> = new Map([
   [0, 20], // SetPixelFormat

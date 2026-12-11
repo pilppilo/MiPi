@@ -47,6 +47,21 @@ export type WorkbenchView = "activity" | "browser";
 export const workbenchViewFromSearch = (search: string): WorkbenchView =>
   new URLSearchParams(search).get("view") === "browser" ? "browser" : "activity";
 
+/**
+ * The page's query once it shows `space` (and, in the Workbench, `view`): the rest of `search` (the conversation) is
+ * kept. Chat and the activity are the defaults, so they leave no `space` or `view` behind, and nothing at all leaves
+ * no query: the caller then links to the bare path.
+ */
+export function spaceSearch(search: string, space: SpaceId, view: WorkbenchView): string {
+  const params = new URLSearchParams(search);
+  if (space === "chat") params.delete("space");
+  else params.set("space", space);
+  if (space === "workbench" && view === "browser") params.set("view", "browser");
+  else params.delete("view");
+  const query = params.toString();
+  return query.length === 0 ? "" : `?${query}`;
+}
+
 /** The link to a conversation in a space. Chat is the default, so its links stay bare. */
 export const conversationHref = (
   conversationId: number,

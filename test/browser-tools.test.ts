@@ -18,6 +18,7 @@ import { Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
 import {
+  answerBrowserTakeover,
   ApprovalSummaryDoc,
   approvalsIn,
   noticeText,
@@ -1233,6 +1234,25 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
     );
   });
 
+  it("doesn't warn about private data when the step only reads the page (review)", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent(
+      "off-locked-read",
+      sandbox,
+      async (agent) => {
+        await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, ["api.example.com"]), ctx);
+        const done = await agent.start(agent.main, call("browser_snapshot"));
+        const request = await agent.pending();
+        expect(
+          (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
+        ).toBe("Turn on the browser to read the page open in the browser.");
+        await agent.decide(request, "deny");
+        await done();
+      },
+      { backend: "off" },
+    );
+  });
+
   it("never asks to turn it on for a relayed turn, a refused address, or a lane with no browser (PR 3c)", async () => {
     const sandbox = new FakeSandbox();
     await withAgent(
@@ -1482,7 +1502,7 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       const answers: unknown[] = [];
       const control = controlOf(agent, async (...args) => {
         answers.push(args);
-        return undefined;
+        return { kind: "answered" };
       });
       const watched = await control.liveView();
       expect(watched.ok && watched.data.liveViewUrl).toContain("&view_only=1");
@@ -1507,7 +1527,10 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
   it("hands back even when the card already ended, and says so", () => {
     const sandbox = runningOn("https://example.com/");
     return withAgent("control-ended", sandbox, async (agent) => {
-      const control = controlOf(agent, async () => "That request already ended.");
+      const control = controlOf(agent, async () => ({
+        kind: "ended",
+        reason: "That request already ended.",
+      }));
       await control.takeOver();
       expect(await control.release({ approvalId: "7", decision: "deny" })).toEqual({
         ok: false,
@@ -1517,6 +1540,105 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       expect(agent.meter.takeover()).toBeUndefined();
     });
   });
+
+  it("keeps the browser the owner's when the card can't be answered yet, so Done can be tried again", () => {
+    const sandbox = runningOn("https://example.com/");
+    return withAgent("control-refused", sandbox, async (agent) => {
+      const control = controlOf(agent, async () => ({
+        kind: "refused",
+        reason: "That request isn't ready yet. Try again.",
+      }));
+      await control.takeOver();
+      expect(await control.release({ approvalId: "7", decision: "approve" })).toMatchObject({
+        ok: false,
+        status: 409,
+      });
+      expect(agent.meter.takeover()).toBeDefined();
+    });
+  });
+
+  it("waits for a just-woken agent to describe its cards before answering Done (review: cold wake)", () =>
+    withAgent("answer-cold", runningOn("https://example.com/login"), async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const { graph, ref } = await agent.pending();
+      const described = {
+        ...ref,
+        tool: "browser_ask_owner",
+        arguments: {},
+        summary: "s",
+        reason: "r",
+        browserRequest: { kind: "takeover" as const, site: "example.com", reason: "sign in" },
+      };
+      // As on a cold wake: the pending id is known, what it asks isn't until the watch settles.
+      let list: (typeof described)[] = [];
+      let answered: string | undefined;
+      let armed = false;
+      const result = await answerBrowserTakeover({
+        approvals: {
+          pending: [ref],
+          get list() {
+            return list;
+          },
+          settled: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            list = [described];
+          },
+          answered: (id) => {
+            answered = id;
+          },
+        },
+        harness: agent.harness,
+        graph: () => graph,
+        archived: async () => undefined,
+        arm: async () => {
+          armed = true;
+        },
+        approvalId: ref.id,
+        decision: "approve",
+        now: Date.now(),
+        context: ctx,
+      });
+      expect(result).toEqual({ kind: "answered" });
+      expect(answered).toBe(ref.id);
+      expect(armed).toBe(true);
+      expect(await done()).toMatchObject([{ isError: false }]);
+    }));
+
+  it("refuses Done in an archived conversation, as every other answer is", () =>
+    withAgent("answer-archived", runningOn("https://example.com/login"), async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const pendingCard = await agent.pending();
+      const { graph, ref } = pendingCard;
+      const result = await answerBrowserTakeover({
+        approvals: {
+          pending: [ref],
+          list: [
+            {
+              ...ref,
+              tool: "browser_ask_owner",
+              arguments: {},
+              summary: "s",
+              reason: "r",
+              browserRequest: { kind: "takeover", site: "example.com", reason: "sign in" },
+            },
+          ],
+          settled: async () => {},
+          answered: () => {},
+        },
+        harness: agent.harness,
+        graph: () => graph,
+        archived: async () => "This bot is archived.",
+        arm: async () => {},
+        approvalId: ref.id,
+        decision: "approve",
+        now: Date.now(),
+        context: ctx,
+      });
+      expect(result).toEqual({ kind: "refused", reason: "This bot is archived." });
+      // Still waiting: answered for real, it ends.
+      await agent.decide(pendingCard, "deny");
+      await done();
+    }));
 
   it("checks a hand-back's body strictly", () => {
     expect(parseBrowserRelease({})).toEqual({});

@@ -246,6 +246,8 @@ describe("the Live View", () => {
     expect(isViewerInput(frame(4, 1, 0, 0))).toBe(true);
     expect(isViewerInput(frame(5, 0, 0, 10, 0, 20))).toBe(true);
     expect(isViewerInput(frame(6, 0, 0, 0))).toBe(true);
+    // QEMU's extended key event (255, sub-type 0): a key too, so a watching viewer can't type through it.
+    expect(isViewerInput(frame(255, 0, 0, 1, 0, 0, 0, 0x61, 0, 0, 0, 0x1e))).toBe(true);
     expect(isViewerInput(frame(3, 1, 0, 0, 0, 0, 5, 0, 4, 0))).toBe(false);
     expect(isViewerInput(frame(2, 0))).toBe(false);
     expect(isViewerInput(frame())).toBe(false);

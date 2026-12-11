@@ -27,7 +27,7 @@ const view = (overrides: Partial<BrowserView> = {}): BrowserView => ({
 });
 
 /** `/api/browser` as a fake that follows take-over and hand-back; every request is kept. */
-function api(initial: BrowserView) {
+function api(initial: BrowserView, gate?: { hold?: Promise<void> }) {
   const sent: { url: string; method: string; body: unknown }[] = [];
   let current = initial;
   const viewer = () => (current.takeover.active ? CONTROL : WATCH);
@@ -36,8 +36,16 @@ function api(initial: BrowserView) {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
     sent.push({ url: input, method, body });
     switch (input) {
-      case "/api/browser":
-        return Response.json(current);
+      case "/api/browser": {
+        // A read can be held in flight, answering with the browser as it was when asked.
+        const asked = current;
+        const hold = gate?.hold;
+        if (hold !== undefined) {
+          gate!.hold = undefined;
+          await hold;
+        }
+        return Response.json(asked);
+      }
       case "/api/browser/live-view":
         return current.status.kind === "running"
           ? Response.json({ liveViewUrl: viewer() })
@@ -166,5 +174,33 @@ describe("the Workbench's Browser", () => {
     expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Start")).toBe(
       false,
     );
+  });
+
+  it("never lets a read that was out before Take over put the view back to read-only (review)", async () => {
+    let letGo!: () => void;
+    const gate: { hold?: Promise<void> } = {};
+    api(view(), gate);
+    const shown = mount(<WorkbenchBrowser requests={[]} disabled={false} />);
+    await settle();
+    // A look starts (a card came) and is held; meanwhile the owner takes over.
+    gate.hold = new Promise((resolve) => (letGo = resolve));
+    shown.rerender(<WorkbenchBrowser requests={[needsYou]} disabled={false} />);
+    await settle();
+    click(button("Take over"));
+    await settle();
+    expect(frame()?.getAttribute("src")).toBe(CONTROL);
+    letGo();
+    await settle();
+    expect(frame()?.getAttribute("src")).toBe(CONTROL);
+    expect(document.body.textContent).toContain("You're in control");
+    expect(document.body.textContent).not.toContain("Watching · read-only");
+  });
+
+  it("offers one Take over while a needs-you bar is up (review)", async () => {
+    api(view());
+    await show([needsYou]);
+    expect(
+      [...document.querySelectorAll("button")].filter((b) => b.textContent === "Take over"),
+    ).toHaveLength(1);
   });
 });
