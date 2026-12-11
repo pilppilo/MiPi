@@ -1,0 +1,127 @@
+/**
+ * `MipiSandbox`'s run record (MIPI-118 PR 3b): the idle alarm never drops a run whose container is still up, and a
+ * touch from Live View input can't write a run back after a stop ended it. The container and storage are faked; the
+ * test pool has no containers.
+ */
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import {
+  IDLE_MS,
+  MipiSandbox,
+  STOP_RETRY_MS,
+} from "../src/extensions/optional/cloudflare-sandbox/sandbox-do.ts";
+import type { SandboxRun } from "../src/extensions/optional/cloudflare-sandbox/browser-rpc.ts";
+
+class FakeStorage {
+  readonly values = new Map<string, unknown>();
+  alarm: number | null = null;
+
+  async get<T>(key: string): Promise<T | undefined> {
+    await Promise.resolve();
+    return structuredClone(this.values.get(key)) as T | undefined;
+  }
+  async put(key: string, value: unknown): Promise<void> {
+    await Promise.resolve();
+    this.values.set(key, structuredClone(value));
+  }
+  async delete(keys: string | string[]): Promise<void> {
+    for (const key of Array.isArray(keys) ? keys : [keys]) this.values.delete(key);
+  }
+  async setAlarm(at: number): Promise<void> {
+    this.alarm = at;
+  }
+  async deleteAlarm(): Promise<void> {
+    this.alarm = null;
+  }
+}
+
+class FakeContainer {
+  running = true;
+  /** What `destroy` does; by default it stops the container after a tick. */
+  destroyWith: () => Promise<void> = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    this.running = false;
+  };
+  destroy(): Promise<void> {
+    return this.destroyWith();
+  }
+  async setInactivityTimeout(): Promise<void> {}
+  start(): void {
+    this.running = true;
+  }
+  readonly images = { browser: "browser" };
+}
+
+type Faked = { box: MipiSandbox; storage: FakeStorage; container: FakeContainer };
+
+/**
+ * A sandbox over the fakes. The runtime only accepts a real state in the constructor, so it is built with one (an
+ * agent's, which has no container) and then given the fake one.
+ */
+function withSandbox(name: string, test: (faked: Faked) => Promise<void>): Promise<void> {
+  return runInDurableObject(env.AGENT.getByName(`sandbox-${name}`), async (_instance, state) => {
+    const storage = new FakeStorage();
+    const container = new FakeContainer();
+    const box = new MipiSandbox(state, env);
+    Object.defineProperty(box, "ctx", {
+      value: { storage, container, waitUntil: () => {} },
+    });
+    await test({ box, storage, container });
+  });
+}
+
+const RUN_KEY = "browser.run";
+const ENDED_KEY = "browser.ended";
+
+describe("the sandbox's run record (PR 3b)", () => {
+  it("keeps the run and tries again in a minute when the idle stop fails", () =>
+    withSandbox("stop-fails", async ({ box, storage, container }) => {
+      const now = Date.now();
+      await storage.put(RUN_KEY, {
+        runId: "r",
+        startedAt: now - IDLE_MS - 1000,
+        idleUntil: now - 1,
+      });
+      container.destroyWith = async () => {
+        throw new Error("container busy");
+      };
+      await box.alarm();
+      expect(container.running).toBe(true);
+      expect(storage.values.get(RUN_KEY)).toMatchObject({ runId: "r" });
+      expect(storage.values.get(ENDED_KEY)).toBeUndefined();
+      expect(storage.alarm).toBeGreaterThanOrEqual(now + STOP_RETRY_MS);
+
+      // The retry stops it: the run ends at its idle deadline, as billed.
+      container.destroyWith = async () => {
+        container.running = false;
+      };
+      await box.alarm();
+      expect(storage.values.get(RUN_KEY)).toBeUndefined();
+      expect(storage.values.get(ENDED_KEY)).toEqual<SandboxRun[]>([
+        { runId: "r", startedAt: now - IDLE_MS - 1000, endedAt: now - 1 },
+      ]);
+      expect(storage.alarm).toBeNull();
+    }));
+
+  it("doesn't let a touch write the run back while the alarm stops the container", () =>
+    withSandbox("touch-race", async ({ box, storage, container }) => {
+      const now = Date.now();
+      await storage.put(RUN_KEY, {
+        runId: "r",
+        startedAt: now - IDLE_MS - 1000,
+        idleUntil: now - 1,
+      });
+      const stopping = box.alarm();
+      // A browser call (as Live View input does) touches the run while `destroy` is in flight. It can't reach DevTools
+      // here, so it fails after the touch; what matters is what it left in storage.
+      const call = box.browserSnapshot(1000);
+      await Promise.all([stopping, call]);
+      expect(container.running).toBe(false);
+      expect(storage.values.get(RUN_KEY)).toBeUndefined();
+      expect(storage.alarm).toBeNull();
+      expect(storage.values.get(ENDED_KEY)).toEqual<SandboxRun[]>([
+        { runId: "r", startedAt: now - IDLE_MS - 1000, endedAt: now - 1 },
+      ]);
+    }));
+});

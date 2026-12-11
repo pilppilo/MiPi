@@ -36,10 +36,20 @@ export type BrowserReady =
 export const NO_METER_REASON =
   "The browser's meter isn't available here, so the browser stays off.";
 
+/**
+ * How soon the agent looks again when a look left things unsettled: a backend didn't answer (it may have a browser
+ * running that only it knows of), or a browser over the cap is still running after the stop. Doubles while it stays
+ * unsettled, up to `RETRY_MAX_MS`, so a backend that keeps failing doesn't wake the agent every minute forever.
+ */
+export const RETRY_MS = 60_000;
+export const RETRY_MAX_MS = 15 * 60_000;
+
 export class BrowserLane {
   readonly backends: BrowserBackends;
   readonly #meter: BrowserMeter | undefined;
   #nextWakeAt: number | undefined;
+  /** Looks in a row that left things unsettled; sets the retry's back-off. */
+  #unsettled = 0;
   #onWakeChange: (() => void) | undefined;
 
   constructor(backends: BrowserBackends = NO_BROWSERS, meter?: BrowserMeter) {
@@ -89,15 +99,15 @@ export class BrowserLane {
 
   /**
    * Bills every backend's ended runs once and acknowledges them, stops a running browser once the month's hours are
-   * used, and works out the next wake. A backend that fails to answer is logged and skipped; its runs are billed on a
-   * later look.
+   * used, and works out the next wake. A backend that fails to answer is logged and skipped, and the agent looks again
+   * soon (`RETRY_MS`), so its runs are billed and capped then rather than when some unrelated request comes.
    */
   async reconcile(settings: BrowserSettings, now: number): Promise<BrowserReading> {
     const meter = this.#meter;
     if (meter === undefined) return browserReading(0, settings.hoursPerMonth, now);
-    let running = await this.#pull(meter);
-    let reading = browserReading(meter.used(now, running), settings.hoursPerMonth, now);
-    if (reading.overCap && running.length > 0) {
+    let pulled = await this.#pull(meter);
+    let reading = browserReading(meter.used(now, pulled.running), settings.hoursPerMonth, now);
+    if (reading.overCap && pulled.running.length > 0) {
       for (const backend of this.backends.all) {
         try {
           const status = await backend.lifecycle.status();
@@ -106,19 +116,29 @@ export class BrowserLane {
           console.error("browser.cap-stop", backend.id, String(error));
         }
       }
-      running = await this.#pull(meter);
-      reading = browserReading(meter.used(now, running), settings.hoursPerMonth, now);
+      pulled = await this.#pull(meter);
+      reading = browserReading(meter.used(now, pulled.running), settings.hoursPerMonth, now);
     }
-    this.#setNextWake(this.#wakeFor(settings, reading, running, now));
+    // Over the cap, a run still going means the stop failed: it is retried, not waited on at `now` in a loop.
+    const unsettled = pulled.failed || (reading.overCap && pulled.running.length > 0);
+    this.#unsettled = unsettled ? this.#unsettled + 1 : 0;
+    const due = this.#wakeFor(settings, reading, pulled.running, now);
+    const retry = unsettled
+      ? now + Math.min(RETRY_MS * 2 ** (this.#unsettled - 1), RETRY_MAX_MS)
+      : undefined;
+    this.#setNextWake(
+      retry === undefined || (due !== undefined && due < retry && !reading.overCap) ? due : retry,
+    );
     return reading;
   }
 
   /**
-   * Pulls and bills every backend's runs; returns the runs still going. A backend that fails to answer is logged and
-   * skipped: its runs are billed on a later look, and the others aren't held up by it.
+   * Pulls and bills every backend's runs; returns the runs still going, and whether any backend failed to answer. One
+   * that fails is logged and skipped, so the others aren't held up by it.
    */
-  async #pull(meter: BrowserMeter): Promise<BrowserRun[]> {
+  async #pull(meter: BrowserMeter): Promise<{ running: BrowserRun[]; failed: boolean }> {
     const running: BrowserRun[] = [];
+    let failed = false;
     for (const backend of this.backends.all) {
       try {
         const runs = await backend.lifecycle.runs();
@@ -126,10 +146,11 @@ export class BrowserLane {
         if (billed.length > 0) await backend.lifecycle.acknowledge(billed);
         running.push(...runs.filter((run) => run.endedAt === undefined));
       } catch (error) {
+        failed = true;
         console.error("browser.runs", backend.id, String(error));
       }
     }
-    return running;
+    return { running, failed };
   }
 
   /** While a browser runs: when the meter passes 80% (not yet told this month) or 100%. */

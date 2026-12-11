@@ -25,7 +25,8 @@ import {
   createBrowserBackends,
   NO_BROWSER_REASON,
 } from "../src/agent/browser.ts";
-import { BrowserLane } from "../src/agent/browser-lane.ts";
+import { BrowserMeterSource } from "../src/agent/browser-control.ts";
+import { BrowserLane, RETRY_MAX_MS, RETRY_MS } from "../src/agent/browser-lane.ts";
 import { BrowserMeter } from "../src/agent/browser-meter.ts";
 import {
   browserSettingsOf,
@@ -1283,6 +1284,109 @@ describe("the container-hours meter (PR 3b)", () => {
       expect(lane.nextWakeAt).toBeUndefined();
       expect(changes).toBe(3);
     }));
+
+  it("looks again in a minute, not at once, when a stop at the cap fails", () =>
+    meterIn("cap-stop-fails", async (meter) => {
+      const now = Date.now();
+      let stops = 0;
+      const lifecycle: BrowserLifecycle = {
+        status: async () => ({ kind: "running", screen: "desktop", ready: true }),
+        start: async () => ({ kind: "running", screen: "desktop", ready: true }),
+        stop: async () => {
+          stops++;
+          throw new Error("container busy");
+        },
+        runs: async () => [{ runId: "r", startedAt: now - 3_700_000 }],
+        acknowledge: async () => {},
+      };
+      const lane = new BrowserLane(
+        { all: [{ id: "box", label: "Box", driver: {} as never, lifecycle }] },
+        meter,
+      );
+      const settings = browserSettingsOf({ backend: "box", hoursPerMonth: 1 });
+      const reading = await lane.reconcile(settings, now);
+      expect(reading.overCap).toBe(true);
+      expect(stops).toBe(1);
+      expect(lane.nextWakeAt).toBe(now + RETRY_MS);
+      // Still failing: the retry backs off, up to its bound.
+      await lane.reconcile(settings, now);
+      expect(lane.nextWakeAt).toBe(now + 2 * RETRY_MS);
+      for (let i = 0; i < 10; i++) await lane.reconcile(settings, now);
+      expect(lane.nextWakeAt).toBe(now + RETRY_MAX_MS);
+    }));
+
+  it("keeps the alarm armed when a backend fails to list its runs, and settles once it answers", () =>
+    meterIn("runs-fail", async (meter) => {
+      const now = Date.now();
+      let failing = true;
+      const lifecycle: BrowserLifecycle = {
+        status: async () => ({ kind: "running", screen: "desktop", ready: true }),
+        start: async () => ({ kind: "running", screen: "desktop", ready: true }),
+        stop: async () => ({ kind: "stopped" }),
+        runs: async () => {
+          if (failing) throw new Error("RPC reset");
+          return [{ runId: "r", startedAt: now - 1000 }];
+        },
+        acknowledge: async () => {},
+      };
+      const lane = new BrowserLane(
+        { all: [{ id: "box", label: "Box", driver: {} as never, lifecycle }] },
+        meter,
+      );
+      const settings = browserSettingsOf({ backend: "box", hoursPerMonth: 1 });
+      await lane.reconcile(settings, now);
+      expect(lane.nextWakeAt).toBe(now + RETRY_MS);
+      failing = false;
+      await lane.reconcile(settings, now);
+      // Answered: back to the 80% wake, and a later failure starts the back-off from a minute again.
+      expect(lane.nextWakeAt! - now).toBeGreaterThan(2_870_000);
+      failing = true;
+      await lane.reconcile(settings, now);
+      expect(lane.nextWakeAt).toBe(now + RETRY_MS);
+    }));
+});
+
+describe("the meter's wake source (PR 3b)", () => {
+  it("makes an alarm on a cold start wait for the first look instead of skipping a wake it doesn't know yet", async () => {
+    const lane: { nextWakeAt: number | undefined } = { nextWakeAt: undefined };
+    let looks = 0;
+    let finishFirst!: () => void;
+    const control = {
+      wake: () => {
+        looks++;
+        if (looks > 1) return Promise.resolve();
+        // The first look learns over RPC that the 100% wake is already due.
+        return new Promise<void>((resolve) => {
+          finishFirst = () => {
+            lane.nextWakeAt = Date.now() - 1;
+            resolve();
+          };
+        });
+      },
+    };
+    const source = new BrowserMeterSource(lane, control, () => {});
+    const first = source.firstLook();
+    const alarm = source.run();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(looks).toBe(1);
+    finishFirst();
+    await Promise.all([first, alarm]);
+    // The alarm waited, saw the wake due, and looked again to stop the browser.
+    expect(looks).toBe(2);
+  });
+
+  it("reports a failed first look without failing the alarm", async () => {
+    const reported: string[] = [];
+    const source = new BrowserMeterSource(
+      { nextWakeAt: undefined },
+      { wake: () => Promise.reject(new Error("RPC reset")) },
+      (message) => reported.push(message),
+    );
+    await source.firstLook();
+    await expect(source.run()).resolves.toBeUndefined();
+    expect(reported).toEqual(["The browser meter's first look failed"]);
+    expect(source.wake()).toEqual({ active: false });
+  });
 });
 
 describe("the 80% notice (PR 3b)", () => {
@@ -1295,9 +1399,14 @@ describe("the 80% notice (PR 3b)", () => {
       );
       try {
         const told: string[] = [];
+        // As real delivery: an id enqueued twice is enqueued once.
+        const ids = new Set<string>();
         const delivery = {
           tellOwner: async (_tx: unknown, notice: { id: string; text: string }) => {
-            told.push(notice.text);
+            if (!ids.has(notice.id)) {
+              ids.add(notice.id);
+              told.push(notice.text);
+            }
             return true;
           },
         };

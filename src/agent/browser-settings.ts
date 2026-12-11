@@ -174,7 +174,9 @@ export async function noticeBrowserHours(
   const told = await delivery.tellOwner(
     tx,
     {
-      id: `browser-hours:${reading.month}`,
+      // Delivery enqueues an id once, so each crossing needs its own. A second crossing in a month follows a change of
+      // the limit, and the hours used keep the id new even when the limit goes back to an earlier value.
+      id: `browser-hours:${reading.month}:${reading.limitHours}:${Math.floor(reading.usedSeconds)}`,
       text: `The browser has used ${hours(reading.usedSeconds)} of its ${reading.limitHours} hours this month (UTC). At ${reading.limitHours} it stops until the 1st; the limit is in Settings → Browser.`,
     },
     now,

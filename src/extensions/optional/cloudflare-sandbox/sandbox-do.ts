@@ -76,6 +76,8 @@ export const IDLE_MS = 10 * 60 * 1000;
 const RUN_KEY = "browser.run";
 /** Ended runs the agent hasn't acknowledged yet. */
 const ENDED_KEY = "browser.ended";
+/** How soon the alarm tries again when stopping the container at its idle deadline failed. */
+export const STOP_RETRY_MS = 60_000;
 /** Live View input moves the idle deadline at most this often. */
 const VIEWER_TOUCH_MS = 60_000;
 /** RFB messages a viewer sends that are the owner's own input: a key (4), the pointer (5), the clipboard (6). */
@@ -182,6 +184,20 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   #browserQueue: Promise<void> = Promise.resolve();
   /** When Live View input last moved the idle deadline. */
   #viewerTouchedAt = 0;
+  /**
+   * The run record's writers, one at a time: a start, a stop, the idle alarm and a touch. A touch from Live View input
+   * that raced the alarm's stop would otherwise write the run back after the stop ended it.
+   */
+  #lifecycle: Promise<void> = Promise.resolve();
+
+  #serial<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#lifecycle.then(work);
+    this.#lifecycle = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -203,7 +219,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     const container = this.ctx.container;
     if (container === undefined) return { kind: "unavailable" };
     if (!container.running) {
-      await this.#endRun(Date.now());
+      await this.#serial(() => this.#endRun(Date.now()));
       return { kind: "stopped" };
     }
     const screen = (await this.ctx.storage.get<SandboxScreen>("screen")) ?? null;
@@ -218,7 +234,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
 
   /** The run going now, if any, and every ended run the agent hasn't acknowledged, oldest first. */
   async runs(): Promise<SandboxRun[]> {
-    if (this.ctx.container?.running !== true) await this.#endRun(Date.now());
+    if (this.ctx.container?.running !== true) await this.#serial(() => this.#endRun(Date.now()));
     const ended = (await this.ctx.storage.get<SandboxRun[]>(ENDED_KEY)) ?? [];
     const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
     return run === undefined ? ended : [...ended, { runId: run.runId, startedAt: run.startedAt }];
@@ -232,8 +248,15 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     if (kept.length !== ended.length) await this.ctx.storage.put(ENDED_KEY, kept);
   }
 
-  /** The idle deadline: stops the container once nothing moved it, Live View open or not. */
-  override async alarm(): Promise<void> {
+  /**
+   * The idle deadline: stops the container once nothing moved it, Live View open or not. A stop that fails leaves the
+   * run recorded and tries again in a minute, so the container is never left running with nothing to stop it.
+   */
+  override alarm(): Promise<void> {
+    return this.#serial(() => this.#idleStop());
+  }
+
+  async #idleStop(): Promise<void> {
     const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
     if (run === undefined) return;
     const container = this.ctx.container;
@@ -251,6 +274,10 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     } catch (error) {
       console.error("sandbox.idle-stop", String(error));
     }
+    if (container.running) {
+      await this.ctx.storage.setAlarm(now + STOP_RETRY_MS);
+      return;
+    }
     this.#viewerTouchedAt = 0;
     await this.#endRun(now);
     await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
@@ -260,21 +287,23 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   async start(screen: SandboxScreen): Promise<SandboxStatus> {
     const container = this.ctx.container;
     if (container === undefined) return { kind: "unavailable" };
-    if (!container.running) {
-      const image = container.images["browser"];
-      if (image === undefined) throw new Error("The sandbox has no `browser` image configured.");
-      // A run the container ended on its own (idle, a crash) ends before the next one opens.
-      await this.#endRun(Date.now());
-      container.start({
-        image,
-        instance: "standard-1",
-        // Open browsing for the spike. The build keeps it off and allows hosts through outbound handlers (MIPI-78).
-        enableInternet: true,
-        env: { SCREEN: SCREEN_SIZES[screen] },
-      });
-      await this.ctx.storage.put("screen", screen);
-    }
-    await this.#touch();
+    await this.#serial(async () => {
+      if (!container.running) {
+        const image = container.images["browser"];
+        if (image === undefined) throw new Error("The sandbox has no `browser` image configured.");
+        // A run the container ended on its own (idle, a crash) ends before the next one opens.
+        await this.#endRun(Date.now());
+        container.start({
+          image,
+          instance: "standard-1",
+          // Open browsing for the spike. The build keeps it off and allows hosts through outbound handlers (MIPI-78).
+          enableInternet: true,
+          env: { SCREEN: SCREEN_SIZES[screen] },
+        });
+        await this.ctx.storage.put("screen", screen);
+      }
+      await this.#touchRun();
+    });
     const deadline = Date.now() + READY_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (await this.#viewReady()) return this.status();
@@ -288,22 +317,30 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     return this.status();
   }
 
-  async stop(): Promise<SandboxStatus> {
-    const container = this.ctx.container;
-    if (container === undefined) return { kind: "unavailable" };
-    if (container.running) await container.destroy();
-    this.#viewerTouchedAt = 0;
-    await this.#endRun(Date.now());
-    await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
-    return { kind: "stopped" };
+  stop(): Promise<SandboxStatus> {
+    return this.#serial(async () => {
+      const container = this.ctx.container;
+      if (container === undefined) return { kind: "unavailable" };
+      if (container.running) await container.destroy();
+      this.#viewerTouchedAt = 0;
+      await this.#endRun(Date.now());
+      await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
+      return { kind: "stopped" };
+    });
   }
 
   /**
    * Moves the run's idle deadline 10 minutes on, opening a run when none is recorded (a start, or a container started
    * before runs were kept), and sets the alarm for it.
    */
-  async #touch(): Promise<void> {
-    // A touch that lands after a stop (Live View input in flight when the alarm stopped it) opens no run.
+  #touch(): Promise<void> {
+    return this.#serial(() => this.#touchRun());
+  }
+
+  /** `#touch` inside a section that already holds the run record (`#serial`). */
+  async #touchRun(): Promise<void> {
+    // A touch that lands after a stop (Live View input in flight when the alarm stopped it) opens no run: it waited
+    // for the stop (`#serial`), so it sees the container stopped here.
     const container = this.ctx.container;
     if (container?.running !== true) return;
     const now = Date.now();

@@ -103,6 +103,8 @@ async function handleView(
   const response = await view.fetch(new Request(inner, { method: "GET", headers }));
   if (response.webSocket !== null) return response;
   const replyHeaders = new Headers(response.headers);
+  // The container runs untrusted pages: nothing it answers may set a cookie on MiPi's origin (as `extension-routes`).
+  replyHeaders.delete("Set-Cookie");
   replyHeaders.set("Cache-Control", "no-store");
   replyHeaders.set("X-Frame-Options", "DENY");
   replyHeaders.set("Referrer-Policy", "no-referrer");

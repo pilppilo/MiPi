@@ -25,6 +25,7 @@ import {
   writeBrowserSettings,
 } from "./browser-settings.ts";
 import type { Delivery } from "./delivery.ts";
+import type { SourceWake, WakeSource } from "./wake-sources.ts";
 import type {
   BrowserReply,
   BrowserStarted,
@@ -212,5 +213,52 @@ export class BrowserControl {
       const status = await backend.lifecycle.status();
       if (status.kind === "running") await backend.lifecycle.stop();
     }
+  }
+}
+
+/**
+ * The meter's wake source: while a browser runs, the alarm looks when the meter passes 80% and 100%, to tell the owner
+ * and to stop it. The wake lives only in memory, so an object that the meter's own alarm woke knows it only after the
+ * first look (`firstLook`, started once the agent is open). The alarm waits for that look instead of finding no wake
+ * and dropping the 80% notice or the stop at 100%.
+ */
+export class BrowserMeterSource implements WakeSource {
+  readonly name = "Browser meter";
+  readonly #lane: Pick<BrowserLane, "nextWakeAt">;
+  readonly #control: Pick<BrowserControl, "wake">;
+  readonly #report: (message: string, error: unknown) => void;
+  readonly #now: () => number;
+  #firstLook: Promise<void> | undefined;
+
+  constructor(
+    lane: Pick<BrowserLane, "nextWakeAt">,
+    control: Pick<BrowserControl, "wake">,
+    report: (message: string, error: unknown) => void,
+    now: () => number = Date.now,
+  ) {
+    this.#lane = lane;
+    this.#control = control;
+    this.#report = report;
+    this.#now = now;
+  }
+
+  /** Starts the first look; the caller keeps the returned promise alive (`waitUntil`). It never rejects. */
+  firstLook(): Promise<void> {
+    this.#firstLook ??= this.#control
+      .wake()
+      .catch((error: unknown) => this.#report("The browser meter's first look failed", error));
+    return this.#firstLook;
+  }
+
+  wake(): SourceWake {
+    const at = this.#lane.nextWakeAt;
+    return at === undefined ? { active: false } : { at, active: false };
+  }
+
+  /** Only when due: the alarm runs every source, and a look asks the backends over RPC. */
+  async run(): Promise<void> {
+    await this.#firstLook;
+    const at = this.#lane.nextWakeAt;
+    if (at !== undefined && at <= this.#now()) await this.#control.wake();
   }
 }

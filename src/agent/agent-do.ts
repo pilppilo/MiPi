@@ -202,7 +202,7 @@ import {
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
 import { BrowserMeter } from "./browser-meter.ts";
-import { BrowserControl } from "./browser-control.ts";
+import { BrowserControl, BrowserMeterSource } from "./browser-control.ts";
 import { browserSettingsOf, BrowserSettingsDoc } from "./browser-settings.ts";
 import { utcMonth } from "./browser-sessions.ts";
 import type { BrowserReply, BrowserStarted, BrowserView } from "../lib/browser.ts";
@@ -2183,23 +2183,8 @@ export class MipiAgent extends DurableObject<Env> {
             .schedule(harness.wake())
             .catch(() => this.ctx.abort("Alarm write failed")),
       );
-      this.#wakeSources.register({
-        name: "Browser meter",
-        wake: () => {
-          const at = lane.nextWakeAt;
-          return at === undefined ? { active: false } : { at, active: false };
-        },
-        // Only when due: the alarm runs every source, and a look asks the backends over RPC.
-        run: () => {
-          const at = lane.nextWakeAt;
-          return at !== undefined && at <= Date.now() ? browser.wake() : undefined;
-        },
-      });
-      if (lane.backends.all.length > 0) {
-        void browser
-          .wake()
-          .catch((error: unknown) => reportError("The browser meter's first look failed", error));
-      }
+      const browserMeter = new BrowserMeterSource(lane, browser, reportError);
+      this.#wakeSources.register(browserMeter);
       this.#wakeSources.register({
         name: "Telegram door",
         wake: () => telegram.wake(),
@@ -2301,6 +2286,9 @@ export class MipiAgent extends DurableObject<Env> {
           if (sent > 0) console.log(JSON.stringify({ message: "Sent held reminders", sent }));
         })
         .catch((error) => reportError("Sending held reminders failed", error));
+      // The browser meter's first look (MIPI-118 PR 3b): last, so a failure above never closes the harness under it,
+      // and kept alive by `waitUntil` so it finishes even when the event that opened the object is done.
+      if (lane.backends.all.length > 0) this.ctx.waitUntil(browserMeter.firstLook());
     } catch (error) {
       // A failed open leaves no source behind for the next one to register again.
       this.#wakeSources.close();

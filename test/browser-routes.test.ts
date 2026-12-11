@@ -4,7 +4,7 @@
  */
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { crossSiteRefusal } from "../src/worker/browser.ts";
+import { crossSiteRefusal, handleBrowser } from "../src/worker/browser.ts";
 import { sandboxLiveView } from "../src/extensions/optional/cloudflare-sandbox/backend.ts";
 import {
   closeReason,
@@ -168,6 +168,33 @@ describe("/api/browser: cross-site rules", () => {
 });
 
 describe("the Live View", () => {
+  it("never lets the backend set a cookie on MiPi's origin, and strips the owner's credentials", async () => {
+    let forwarded: Headers | undefined;
+    const view = {
+      entry: (prefix: string) => `${prefix}/vnc.html`,
+      fetch: async (request: Request) => {
+        forwarded = request.headers;
+        return new Response("<html></html>", {
+          headers: { "Content-Type": "text/html", "Set-Cookie": "planted=1; Path=/" },
+        });
+      },
+    };
+    const agent = (() => ({ browserViewBackend: async () => "box" })) as unknown as Parameters<
+      typeof handleBrowser
+    >[2];
+    const url = `${ORIGIN}/api/browser/view/vnc.html`;
+    const response = await handleBrowser(
+      new Request(url, { headers: { ...same, Cookie: "owner=secret" } }),
+      new URL(url),
+      agent,
+      (id) => (id === "box" ? view : undefined),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(forwarded?.get("Cookie")).toBeNull();
+    await response.body?.cancel();
+  });
+
   it("points its WebSocket back through the same route", () => {
     const entry = sandboxLiveView(() => ({}) as SandboxBrowser).entry("/api/browser/view");
     const url = new URL(entry, "https://example.com");
