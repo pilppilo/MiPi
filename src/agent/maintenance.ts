@@ -9,15 +9,21 @@
  * restore starts it empty. So are the login card's temporary logins and grants (`app_vault_ephemeral`,
  * `vault-ephemeral.ts`, MIPI-117): they belong to one running task and must never reach a backup. And so are the
  * browsers open for a sign-in (`app_browser_sessions`, `browser-sessions.ts`, MIPI-118): a restored copy's browsers
- * are gone. The browser-hours meter and site sign-in memory hold no secret and are kept.
+ * are gone. And so are the run ids the container-hours meter billed (`app_browser_runs`, `browser-meter.ts`): they only
+ * stop a run being billed twice, and the backend forgets a run once billed. The meter itself and site sign-in memory
+ * hold no secret and are kept.
  */
 import { DIAG_TABLE } from "./diag.ts";
 import { VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
 import { BROWSER_SESSIONS_TABLE } from "./browser-sessions.ts";
+import { BROWSER_RUNS_TABLE } from "./browser-meter.ts";
 
 /** Tables that are never exported or restored: operational, or for one task only. */
 export const isUnexportedTable = (name: string): boolean =>
-  name === DIAG_TABLE || name === VAULT_EPHEMERAL_TABLE || name === BROWSER_SESSIONS_TABLE;
+  name === DIAG_TABLE ||
+  name === VAULT_EPHEMERAL_TABLE ||
+  name === BROWSER_SESSIONS_TABLE ||
+  name === BROWSER_RUNS_TABLE;
 
 export const META_TABLE = "app_meta";
 

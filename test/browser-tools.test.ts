@@ -19,10 +19,22 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
 import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
 import {
+  BROWSER_OFF_REASON,
   type BrowserBackendRegistration,
+  type BrowserLifecycle,
   createBrowserBackends,
   NO_BROWSER_REASON,
 } from "../src/agent/browser.ts";
+import { BrowserLane } from "../src/agent/browser-lane.ts";
+import { BrowserMeter } from "../src/agent/browser-meter.ts";
+import {
+  browserSettingsOf,
+  BrowserSettingsDoc,
+  noticeBrowserHours,
+  writeBrowserSettings,
+  type BrowserSettingsPatch,
+} from "../src/agent/browser-settings.ts";
+import { utcMonth } from "../src/agent/browser-sessions.ts";
 import { createBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { mergeOrigins } from "../src/agent/egress-lock.ts";
@@ -39,6 +51,9 @@ import type {
   BrowserCall,
   PageValue,
   SandboxBrowser,
+  SandboxRun,
+  SandboxScreen,
+  SandboxStatus,
   ScreenshotValue,
   SnapshotValue,
 } from "../src/extensions/optional/cloudflare-sandbox/browser-rpc.ts";
@@ -54,6 +69,7 @@ import {
   CHROME_ERROR_URL,
   clickNode,
   currentPage,
+  dismissDialogs,
   formatTree,
   navigate,
 } from "../src/extensions/optional/cloudflare-sandbox/page-actions.ts";
@@ -463,10 +479,11 @@ describe("browser backends", () => {
       id,
       label: id,
       driver: {} as never,
+      lifecycle: {} as BrowserLifecycle,
     }),
   });
 
-  it("refuses a duplicate or malformed id, and uses the first backend that runs", () => {
+  it("refuses a duplicate or malformed id, and keeps the backends that run", () => {
     expect(() =>
       createBrowserBackends([
         { owner: "a", registration: registration("one") },
@@ -482,7 +499,6 @@ describe("browser backends", () => {
       { owner: "b", registration: registration("two") },
     ]);
     expect(backends.all.map(({ id }) => id)).toEqual(["two"]);
-    expect(backends.current?.id).toBe("two");
   });
 
   it("keeps the sandbox backend off without its binding or the owner's name", () => {
@@ -531,14 +547,60 @@ class FakeSandbox implements SandboxBrowser {
   broken = false;
   /** Leaving a page fails, as when the browser stopped meanwhile. */
   blankFails = false;
+  /** The screen the browser was last opened or started on. */
+  screen: SandboxScreen | undefined;
+  /** The run going now, and the ended runs not yet acknowledged, as the meter pulls them. */
+  running: SandboxRun | undefined;
+  ended: SandboxRun[] = [];
+  readonly acknowledged: string[] = [];
+  #runs = 0;
+
+  #run(screen: SandboxScreen): void {
+    this.screen = screen;
+    this.running ??= { runId: `run-${++this.#runs}`, startedAt: Date.now() };
+  }
+  async status(): Promise<SandboxStatus> {
+    return this.running === undefined
+      ? { kind: "stopped" }
+      : {
+          kind: "running",
+          screen: this.screen ?? null,
+          ready: true,
+          startedAt: this.running.startedAt,
+        };
+  }
+  async start(screen: SandboxScreen): Promise<SandboxStatus> {
+    this.calls.push(`start ${screen}`);
+    this.#run(screen);
+    return this.status();
+  }
+  async stop(): Promise<SandboxStatus> {
+    this.calls.push("stop");
+    if (this.running !== undefined) {
+      this.ended.push({ ...this.running, endedAt: Date.now() });
+      this.running = undefined;
+    }
+    return { kind: "stopped" };
+  }
+  async runs(): Promise<readonly SandboxRun[]> {
+    return [...this.ended, ...(this.running === undefined ? [] : [this.running])];
+  }
+  async acknowledge(runIds: readonly string[]): Promise<void> {
+    this.acknowledged.push(...runIds);
+    this.ended = this.ended.filter(({ runId }) => !runIds.includes(runId));
+  }
+  async fetch(): Promise<Response> {
+    return new Response("noVNC");
+  }
 
   #land(url: string): BrowserCall<PageValue> {
     this.url = this.landing ?? url;
     this.landing = undefined;
     return ok({ url: this.url, title: this.title });
   }
-  async browserOpen(url: string): Promise<BrowserCall<PageValue>> {
+  async browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>> {
     this.calls.push(`open ${url}`);
+    this.#run(screen);
     return this.#land(url);
   }
   async browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>> {
@@ -580,7 +642,14 @@ class FakeSandbox implements SandboxBrowser {
 
 type Part = { readonly type: string; readonly text?: string };
 
-async function openAgent(sandbox: FakeSandbox | undefined) {
+/** The browser on (the sandbox chosen), unless a test says otherwise. */
+async function openAgent(
+  sandbox: FakeSandbox | undefined,
+  sql: SqlStorage,
+  settings: BrowserSettingsPatch = { backend: "sandbox" },
+) {
+  const meter = new BrowserMeter(sql);
+  meter.ensureTables();
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -596,12 +665,16 @@ async function openAgent(sandbox: FakeSandbox | undefined) {
           : name === "MIPI_OWNER"
             ? "jerome"
             : undefined,
+    browserMeter: meter,
   });
   const harness = await Harness.open(
     new MemoryStorage(),
     { ...composition.options, onWake: () => {} },
     ctx,
   );
+  if (sandbox !== undefined) {
+    await harness.commit((tx) => writeBrowserSettings(tx, settings), ctx);
+  }
   const main = await harness.commit(
     (tx) =>
       createBot(
@@ -681,17 +754,18 @@ async function openAgent(sandbox: FakeSandbox | undefined) {
       ),
     ).toEqual({ kind: "resolved" });
   };
-  return { composition, decide, from, graph, harness, main, pending, start, turn };
+  return { composition, decide, from, graph, harness, main, meter, pending, start, turn };
 }
 
 function withAgent(
   name: string,
   sandbox: FakeSandbox | undefined,
   test: (agent: Awaited<ReturnType<typeof openAgent>>) => Promise<void>,
+  settings?: BrowserSettingsPatch,
 ) {
   return runInDurableObject(env.AGENT.getByName(`browser-${name}`), async (_i, state) => {
     await state.blockConcurrencyWhile(async () => {});
-    const agent = await openAgent(sandbox);
+    const agent = await openAgent(sandbox, state.storage.sql, settings);
     try {
       await test(agent);
     } finally {
@@ -1064,4 +1138,201 @@ describe("the browser tools on the harness", () => {
         expect.objectContaining({ isError: true, text: NO_BROWSER_REASON }),
       ]);
     }));
+});
+
+// ----- Settings → Browser and the container-hours meter (PR 3b) -----
+
+describe("the browser off, its screen and its meter on the harness (PR 3b)", () => {
+  it("is off until the owner picks a browser, and asks nothing while off, even under the egress lock", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent(
+      "off",
+      sandbox,
+      async ({ graph, harness, main, turn }) => {
+        await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+        const results = await turn(
+          main,
+          call("browser_open", { url: "https://example.com/" }),
+          call("browser_snapshot"),
+        );
+        expect(results.map(({ text }) => text)).toEqual([BROWSER_OFF_REASON, BROWSER_OFF_REASON]);
+        expect(approvalsIn(await graph())).toEqual([]);
+        expect(sandbox.calls).toEqual([]);
+      },
+      { backend: "off" },
+    );
+  });
+
+  it("starts the browser on the screen chosen in Settings", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent(
+      "phone",
+      sandbox,
+      async ({ main, turn }) => {
+        const [result] = await turn(main, call("browser_open", { url: "https://example.com/" }));
+        expect(result!.isError).toBe(false);
+        expect(sandbox.screen).toBe("phone");
+      },
+      { backend: "sandbox", screen: "phone" },
+    );
+  });
+
+  it("bills each ended run once, stops a browser past the cap, and then refuses before any card", () => {
+    const sandbox = new FakeSandbox();
+    const now = Date.now();
+    // Two runs that ended, an hour and a half in all, against a one-hour cap, and the browser still running.
+    sandbox.ended = [
+      { runId: "a", startedAt: now - 10_800_000, endedAt: now - 7_200_000 },
+      { runId: "b", startedAt: now - 2_400_000, endedAt: now - 600_000 },
+    ];
+    sandbox.running = { runId: "c", startedAt: now - 60_000 };
+    return withAgent(
+      "cap",
+      sandbox,
+      async ({ graph, harness, main, meter, turn }) => {
+        await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+        const [result] = await turn(main, call("browser_open", { url: "https://example.com/" }));
+        expect(result!.isError).toBe(true);
+        expect(result!.text).toContain("used this month's 1 hours");
+        // Stopped at the cap, the running one billed too; no card was raised and nothing was opened.
+        expect(sandbox.calls).toEqual(["stop"]);
+        expect(approvalsIn(await graph())).toEqual([]);
+        expect(sandbox.acknowledged.sort()).toEqual(["a", "b", "c"]);
+        const billed = meter.billed(utcMonth(Date.now()));
+        expect(billed).toBeGreaterThanOrEqual(3600 + 1800 + 60);
+        expect(billed).toBeLessThan(3600 + 1800 + 120);
+        // The same runs again (an acknowledgment lost) bill nothing more.
+        meter.bill([
+          { runId: "a", startedAt: now - 10_800_000, endedAt: now - 7_200_000 },
+          { runId: "c", startedAt: now - 60_000, endedAt: now },
+        ]);
+        expect(meter.billed(utcMonth(Date.now()))).toBe(billed);
+      },
+      { backend: "sandbox", hoursPerMonth: 1 },
+    );
+  });
+});
+
+describe("the container-hours meter (PR 3b)", () => {
+  const meterIn = (name: string, test: (meter: BrowserMeter) => void | Promise<void>) =>
+    runInDurableObject(env.AGENT.getByName(`browser-meter-${name}`), async (_i, state) => {
+      const meter = new BrowserMeter(state.storage.sql);
+      meter.ensureTables();
+      await test(meter);
+    });
+
+  it("counts a running browser so far, and bills a run to the UTC month it ended in", () =>
+    meterIn("months", (meter) => {
+      const now = Date.UTC(2026, 11, 1, 0, 10);
+      meter.bill([{ runId: "late", startedAt: now - 20 * 60_000, endedAt: now - 5 * 60_000 }]);
+      expect(meter.billed("2026-12")).toBe(15 * 60);
+      expect(meter.billed("2026-11")).toBe(0);
+      expect(meter.used(now, [{ runId: "now", startedAt: now - 60_000 }])).toBe(15 * 60 + 60);
+    }));
+
+  it("forgets billed run ids after two months, keeping what they cost", () =>
+    meterIn("prune", (meter) => {
+      const now = Date.now();
+      meter.bill([
+        { runId: "old", startedAt: now - 70 * 86_400_000, endedAt: now - 65 * 86_400_000 },
+      ]);
+      expect(meter.prune(now)).toBe(1);
+      expect(meter.prune(now)).toBe(0);
+    }));
+
+  it("wakes the agent at 80%, once told then at 100%, and not while nothing runs", () =>
+    meterIn("wake", async (meter) => {
+      const now = Date.now();
+      let runs: SandboxRun[] = [{ runId: "r", startedAt: now - 1000 }];
+      const lifecycle: BrowserLifecycle = {
+        status: async () => ({ kind: "running", screen: "desktop", ready: true }),
+        start: async () => ({ kind: "running", screen: "desktop", ready: true }),
+        stop: async () => ({ kind: "stopped" }),
+        runs: async () => runs,
+        acknowledge: async () => {},
+      };
+      const lane = new BrowserLane(
+        { all: [{ id: "box", label: "Box", driver: {} as never, lifecycle }] },
+        meter,
+      );
+      let changes = 0;
+      lane.onWakeChange(() => changes++);
+      const settings = browserSettingsOf({ backend: "box", hoursPerMonth: 1 });
+      await lane.reconcile(settings, now);
+      // 80% of an hour is 2880 s; about one second is used.
+      expect(lane.nextWakeAt! - now).toBeGreaterThan(2_870_000);
+      expect(lane.nextWakeAt! - now).toBeLessThanOrEqual(2_880_000);
+      await lane.reconcile({ ...settings, noticeMonth: utcMonth(now) }, now);
+      expect(lane.nextWakeAt! - now).toBeGreaterThan(3_590_000);
+      runs = [];
+      await lane.reconcile(settings, now);
+      expect(lane.nextWakeAt).toBeUndefined();
+      expect(changes).toBe(3);
+    }));
+});
+
+describe("the 80% notice (PR 3b)", () => {
+  it("tells the owner once a month past 80%, and again after the cap was raised and passed again", () =>
+    runInDurableObject(env.AGENT.getByName("browser-notice"), async () => {
+      const harness = await Harness.open(
+        new MemoryStorage(),
+        { ...composeMipi({ extensions: [] }).options, onWake: () => {} },
+        ctx,
+      );
+      try {
+        const told: string[] = [];
+        const delivery = {
+          tellOwner: async (_tx: unknown, notice: { id: string; text: string }) => {
+            told.push(notice.text);
+            return true;
+          },
+        };
+        const now = Date.now();
+        const reading = (percent: number) => ({
+          month: utcMonth(now),
+          usedSeconds: percent * 36,
+          limitHours: 1,
+          percent,
+          overCap: percent >= 100,
+        });
+        const notice = (percent: number) =>
+          harness.commit((tx) => noticeBrowserHours(tx, delivery, reading(percent), now), ctx);
+        await notice(50);
+        await notice(85);
+        await notice(90);
+        expect(told).toHaveLength(1);
+        expect(told[0]).toContain("of its 1 hours this month (UTC)");
+        await notice(40);
+        await notice(81);
+        expect(told).toHaveLength(2);
+        expect((await harness.snapshot(BrowserSettingsDoc, ctx))?.noticeMonth).toBe(utcMonth(now));
+      } finally {
+        await harness.close(ctx);
+      }
+    }));
+});
+
+describe("page dialogs (PR 3b)", () => {
+  it("lets a page be left, and answers every other dialog no", async () => {
+    const socket = new FakeSocket();
+    const cdp = new CdpConnection(socket);
+    dismissDialogs(cdp);
+    for (const [sessionId, type] of [
+      ["s1", "beforeunload"],
+      ["s1", "confirm"],
+      ["s2", "alert"],
+      ["s2", "prompt"],
+    ] as const) {
+      socket.emit({ method: "Page.javascriptDialogOpening", params: { type }, sessionId });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      socket.sent.map(({ method, params, sessionId }) => ({ method, params, sessionId })),
+    ).toEqual([
+      { method: "Page.handleJavaScriptDialog", params: { accept: true }, sessionId: "s1" },
+      { method: "Page.handleJavaScriptDialog", params: { accept: false }, sessionId: "s1" },
+      { method: "Page.handleJavaScriptDialog", params: { accept: false }, sessionId: "s2" },
+      { method: "Page.handleJavaScriptDialog", params: { accept: false }, sessionId: "s2" },
+    ]);
+  });
 });

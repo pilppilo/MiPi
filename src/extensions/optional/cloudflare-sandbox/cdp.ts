@@ -51,6 +51,11 @@ type Waiter = {
   readonly timer: ReturnType<typeof setTimeout>;
 };
 
+type Listener = {
+  readonly method: string;
+  readonly listener: (params: Params, sessionId: string | undefined) => void;
+};
+
 /** How long one call may take before it fails. */
 export const CDP_CALL_TIMEOUT_MS = 15_000;
 
@@ -58,6 +63,7 @@ export class CdpConnection {
   readonly #socket: CdpSocket;
   readonly #pending = new Map<number, Pending>();
   #waiters: Waiter[] = [];
+  readonly #listeners: Listener[] = [];
   #next = 1;
   #closed = false;
 
@@ -127,6 +133,11 @@ export class CdpConnection {
     });
   }
 
+  /** Calls `listener` for every event `method`, on any session, for as long as the connection is open. */
+  on(method: string, listener: (params: Params, sessionId: string | undefined) => void): void {
+    this.#listeners.push({ method, listener });
+  }
+
   close(): void {
     this.#fail("The browser connection is closed.");
     try {
@@ -169,6 +180,9 @@ export class CdpConnection {
     const sessionId = typeof record["sessionId"] === "string" ? record["sessionId"] : undefined;
     const raw = record["params"];
     const params: Params = typeof raw === "object" && raw !== null ? (raw as Params) : {};
+    for (const { method: wanted, listener } of this.#listeners) {
+      if (wanted === method) listener(params, sessionId);
+    }
     const matched = this.#waiters.filter(
       (waiter) =>
         waiter.method === method && waiter.sessionId === sessionId && waiter.accept(params),

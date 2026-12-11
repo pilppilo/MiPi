@@ -9,7 +9,11 @@
  *
  * A backend is an optional extension's (`MipiExtension.browserBackends`): the cloud sandbox's container today, others
  * (Browser Run, a bridged browser on the owner's computer) later. A backend whose bindings are missing on a lane is
- * off, and a tool that needs one refuses with a clear message.
+ * off, and a tool that needs one refuses with a clear message. Which one the tools use is the owner's choice in
+ * Settings → Browser (`browser-settings.ts`), off until they pick one (PR 3b).
+ *
+ * Every backend reports its runs (`BrowserLifecycle.runs`): when its browser started and stopped, for the one
+ * container-hours meter (`browser-meter.ts`). One that has a screen the owner can watch serves it (`BrowserLiveView`).
  *
  * Core code: it names no door, extension, provider or site.
  */
@@ -61,8 +65,11 @@ export interface BrowserScreenshot {
  * each call (an open, a click, or a page that redirected on its own), leaving with `blank` when it's refused.
  */
 export interface BrowserDriver {
-  /** Opens `url` (already checked by the caller) in the browser's tab, starting the browser when it isn't running. */
-  open(url: string): Promise<BrowserPage>;
+  /**
+   * Opens `url` (already checked by the caller) in the browser's tab, starting the browser on `screen` when it isn't
+   * running.
+   */
+  open(url: string, screen: BrowserScreen): Promise<BrowserPage>;
   /** Reads the current page, at most `maxChars` characters of tree. */
   snapshot(maxChars: number): Promise<BrowserSnapshot>;
   /** Clicks the node `ref` from the latest snapshot. */
@@ -75,13 +82,69 @@ export interface BrowserDriver {
   blank(): Promise<void>;
 }
 
+/** The screen a browser draws on, fixed for one run: Settings → Browser chooses it for the next start. */
+export type BrowserScreen = "desktop" | "phone";
+
+export const BROWSER_SCREENS: readonly BrowserScreen[] = ["desktop", "phone"];
+
+/** Where a backend's browser is. */
+export type BrowserStatus =
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "stopped" }
+  | {
+      readonly kind: "running";
+      readonly screen: BrowserScreen | null;
+      /** Whether its screen answers yet (a cold start takes up to a minute). */
+      readonly ready: boolean;
+      /** When this run started; absent from a run the backend didn't record (one started before PR 3b). */
+      readonly startedAt?: number;
+    };
+
+/**
+ * One run of a backend's browser, from start to stop, as the meter bills it. `endedAt` is absent while it runs. A
+ * backend counts a run as ended at its last activity plus its idle timeout when it stopped on its own, since it was
+ * billed until then.
+ */
+export interface BrowserRun {
+  readonly runId: string;
+  readonly startedAt: number;
+  readonly endedAt?: number;
+}
+
+/** Starting, stopping and the runs of a backend's browser. */
+export interface BrowserLifecycle {
+  status(): Promise<BrowserStatus>;
+  /** Starts the browser on `screen` (a running one keeps its screen) and waits until it is ready. */
+  start(screen: BrowserScreen): Promise<BrowserStatus>;
+  stop(): Promise<BrowserStatus>;
+  /** The running run, if any, and every ended run not yet acknowledged, oldest first. */
+  runs(): Promise<readonly BrowserRun[]>;
+  /** Forgets ended runs the meter has billed. A run still going, or one unknown, is left alone. */
+  acknowledge(runIds: readonly string[]): Promise<void>;
+}
+
+/**
+ * The owner's view of a backend's screen, served under core's `/api/browser/view/` route. The Worker strips the
+ * prefix, checks the owner and the request's origin, and passes the rest here; nothing of the owner's (cookies, the
+ * Access token) reaches the backend.
+ */
+export interface BrowserLiveView {
+  /** The page to open below `prefix` (the route's path, such as `/api/browser/view`), with what its viewer needs. */
+  entry(prefix: string): string;
+  /** Serves one request below the prefix (`/vnc.html`, the WebSocket), the prefix already removed. */
+  fetch(request: Request): Promise<Response>;
+}
+
 /** A browser backend, running on this lane. */
 export interface BrowserBackend {
-  /** Stable id, for Settings → Browser (PR 3b): lowercase, digits and dashes. */
+  /** Stable id, for Settings → Browser: lowercase, digits and dashes. */
   readonly id: string;
   /** Shown to the owner. */
   readonly label: string;
   readonly driver: BrowserDriver;
+  readonly lifecycle: BrowserLifecycle;
+  /** Absent for a backend whose browser has no screen to watch. */
+  readonly liveView?: BrowserLiveView;
   /** Sign-in and takeover (PR 3c); absent until the backend supports them. */
   readonly signIn?: BrowserSignIn;
 }
@@ -92,18 +155,20 @@ export interface BrowserBackendRegistration {
   create(readBinding: ReadBinding): BrowserBackend | undefined;
 }
 
-/** The backends running on this lane, in registration order. */
+/** The backends running on this lane, in registration order. Settings → Browser chooses which one the tools use. */
 export interface BrowserBackends {
   readonly all: readonly BrowserBackend[];
-  /** The backend the tools use: the first one running until Settings → Browser chooses (PR 3b). */
-  readonly current: BrowserBackend | undefined;
 }
 
-export const NO_BROWSERS: BrowserBackends = { all: [], current: undefined };
+export const NO_BROWSERS: BrowserBackends = { all: [] };
 
 /** Why no browser runs here, for the model and the owner. */
 export const NO_BROWSER_REASON =
   "No browser is set up on this MiPi. The owner can turn one on where it is supported; until then, use web_fetch to read a page.";
+
+/** Why the browser refuses while the owner has it off in Settings. */
+export const BROWSER_OFF_REASON =
+  "The browser is off. The owner can turn it on in Settings → Browser; until then, use web_fetch to read a page.";
 
 /**
  * Builds the lane's backends from the extensions' registrations. A duplicate or malformed id is a wiring mistake and
@@ -142,7 +207,7 @@ export function createBrowserBackends(
     }
     all.push(backend);
   }
-  return { all, current: all[0] };
+  return { all };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

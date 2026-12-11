@@ -4,6 +4,12 @@
  * the DevTools protocol (MIPI-118: `browserOpen` and the rest, called by the backend in `backend.ts`). `sandbox_exec`
  * and `sandbox_files` come later on the same class.
  *
+ * It keeps the container's runs for the agent's meter (PR 3b): each start opens a run, and each browser call or the
+ * owner's own input in the Live View (a key, the pointer, the clipboard; not the screen updates it receives) moves the
+ * run's idle deadline 10 minutes on. At the deadline the alarm stops the container, Live View open or not, and the run
+ * ends there; a container that stopped on its own ends its run at its last activity plus the idle tail, since it was
+ * billed until then. The agent pulls the runs (`runs`), bills each ended one once and acknowledges it.
+ *
  * It uses `this.ctx.container` directly (scheduling policy `durable_object`): no `@cloudflare/sandbox` and no
  * `nodejs_compat`. It never imports `@earendil-works/*` and holds no secret: the container gets no Vault value and no
  * lane key, only its screen size.
@@ -13,6 +19,9 @@ import type {
   BrowserCall,
   PageValue,
   SandboxBrowser,
+  SandboxRun,
+  SandboxScreen,
+  SandboxStatus,
   ScreenshotValue,
   SnapshotValue,
 } from "./browser-rpc.ts";
@@ -23,6 +32,7 @@ import {
   attachToPage,
   clickNode,
   currentPage,
+  dismissDialogs,
   navigate,
   type PageInfo,
   readTree,
@@ -57,8 +67,28 @@ const NEW_TAB_LOAD_MS = 2_000;
  * 127.0.0.2 or the container's own address.
  */
 const VIEW_ORIGIN = "https://mipi-sandbox.invalid";
-/** The container sleeps after this long with no request (scale to zero). Set again after every restart. */
-const IDLE_MS = 10 * 60 * 1000;
+/**
+ * The container stops after this long with no browser call and no input from the owner's Live View: the alarm stops
+ * it, and Cloudflare's own inactivity timeout (set again after every restart) stops it too with no request at all.
+ */
+export const IDLE_MS = 10 * 60 * 1000;
+/** The run going now (`CurrentRun`). */
+const RUN_KEY = "browser.run";
+/** Ended runs the agent hasn't acknowledged yet. */
+const ENDED_KEY = "browser.ended";
+/** Live View input moves the idle deadline at most this often. */
+const VIEWER_TOUCH_MS = 60_000;
+/** RFB messages a viewer sends that are the owner's own input: a key (4), the pointer (5), the clipboard (6). */
+const INPUT_MESSAGES: ReadonlySet<number> = new Set([4, 5, 6]);
+
+/** The run going now: when it started, and when it stops with no more activity. */
+type CurrentRun = { readonly runId: string; readonly startedAt: number; idleUntil: number };
+
+/** Whether one frame from the Live View is the owner's input, not noVNC asking for screen updates. */
+export function isViewerInput(data: unknown): boolean {
+  if (!(data instanceof ArrayBuffer) || data.byteLength === 0) return false;
+  return INPUT_MESSAGES.has(new Uint8Array(data)[0]!);
+}
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 1_000;
 /** One readiness probe; a connect that stalls while the container boots must not eat the whole start window. */
@@ -73,18 +103,10 @@ const FORWARDED_HEADERS = [
   "Sec-WebSocket-Protocol",
 ] as const;
 
-/** Desktop or phone: the virtual screen Chromium draws on, fixed for the container's life. */
-export type SandboxScreen = "desktop" | "phone";
-
 const SCREEN_SIZES: Record<SandboxScreen, string> = {
   desktop: "1280x800",
   phone: "412x915",
 };
-
-export type SandboxStatus =
-  | { readonly kind: "unavailable" }
-  | { readonly kind: "stopped" }
-  | { readonly kind: "running"; readonly screen: SandboxScreen | null; readonly ready: boolean };
 
 /** The most bytes a WebSocket close reason may carry (RFC 6455: 125 for the frame, 2 of them for the code). */
 const CLOSE_REASON_MAX_BYTES = 123;
@@ -132,6 +154,8 @@ export function closeSockets(
 export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   /** The browser call running now; the next waits for it (`#withBrowser`). */
   #browserQueue: Promise<void> = Promise.resolve();
+  /** When Live View input last moved the idle deadline. */
+  #viewerTouchedAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -152,9 +176,57 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   async status(): Promise<SandboxStatus> {
     const container = this.ctx.container;
     if (container === undefined) return { kind: "unavailable" };
-    if (!container.running) return { kind: "stopped" };
+    if (!container.running) {
+      await this.#endRun(Date.now());
+      return { kind: "stopped" };
+    }
     const screen = (await this.ctx.storage.get<SandboxScreen>("screen")) ?? null;
-    return { kind: "running", screen, ready: await this.#viewReady() };
+    const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
+    return {
+      kind: "running",
+      screen,
+      ready: await this.#viewReady(),
+      ...(run === undefined ? {} : { startedAt: run.startedAt }),
+    };
+  }
+
+  /** The run going now, if any, and every ended run the agent hasn't acknowledged, oldest first. */
+  async runs(): Promise<SandboxRun[]> {
+    if (this.ctx.container?.running !== true) await this.#endRun(Date.now());
+    const ended = (await this.ctx.storage.get<SandboxRun[]>(ENDED_KEY)) ?? [];
+    const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
+    return run === undefined ? ended : [...ended, { runId: run.runId, startedAt: run.startedAt }];
+  }
+
+  /** Forgets ended runs the agent billed. */
+  async acknowledge(runIds: readonly string[]): Promise<void> {
+    const billed = new Set(runIds);
+    const ended = (await this.ctx.storage.get<SandboxRun[]>(ENDED_KEY)) ?? [];
+    const kept = ended.filter(({ runId }) => !billed.has(runId));
+    if (kept.length !== ended.length) await this.ctx.storage.put(ENDED_KEY, kept);
+  }
+
+  /** The idle deadline: stops the container once nothing moved it, Live View open or not. */
+  override async alarm(): Promise<void> {
+    const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
+    if (run === undefined) return;
+    const container = this.ctx.container;
+    const now = Date.now();
+    if (container?.running !== true) {
+      await this.#endRun(now);
+      return;
+    }
+    if (now < run.idleUntil) {
+      await this.ctx.storage.setAlarm(run.idleUntil);
+      return;
+    }
+    try {
+      await container.destroy();
+    } catch (error) {
+      console.error("sandbox.idle-stop", String(error));
+    }
+    await this.#endRun(now);
+    await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
   }
 
   /** Starts the container on `standard-1` (Chromium needs the 4 GiB) and waits until noVNC answers. */
@@ -164,6 +236,8 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     if (!container.running) {
       const image = container.images["browser"];
       if (image === undefined) throw new Error("The sandbox has no `browser` image configured.");
+      // A run the container ended on its own (idle, a crash) ends before the next one opens.
+      await this.#endRun(Date.now());
       container.start({
         image,
         instance: "standard-1",
@@ -173,6 +247,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       });
       await this.ctx.storage.put("screen", screen);
     }
+    await this.#touch();
     await container.setInactivityTimeout(IDLE_MS);
     const deadline = Date.now() + READY_TIMEOUT_MS;
     while (Date.now() < deadline) {
@@ -191,12 +266,46 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     const container = this.ctx.container;
     if (container === undefined) return { kind: "unavailable" };
     if (container.running) await container.destroy();
+    await this.#endRun(Date.now());
     await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
     return { kind: "stopped" };
   }
 
-  async browserOpen(url: string): Promise<BrowserCall<PageValue>> {
-    return this.#withBrowser("start", async (cdp, page) => {
+  /**
+   * Moves the run's idle deadline 10 minutes on, opening a run when none is recorded (a start, or a container started
+   * before runs were kept), and sets the alarm for it.
+   */
+  async #touch(): Promise<void> {
+    const now = Date.now();
+    const run = (await this.ctx.storage.get<CurrentRun>(RUN_KEY)) ?? {
+      runId: crypto.randomUUID(),
+      startedAt: now,
+      idleUntil: now,
+    };
+    run.idleUntil = now + IDLE_MS;
+    await this.ctx.storage.put(RUN_KEY, run);
+    await this.ctx.storage.setAlarm(run.idleUntil);
+  }
+
+  /**
+   * Ends the run going now, if any: at `now`, or at its idle deadline if that came first (a container that stopped on
+   * its own was billed until then, not until MiPi noticed). Kept for the agent until it acknowledges the run.
+   */
+  async #endRun(now: number): Promise<void> {
+    const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
+    if (run === undefined) return;
+    const ended = (await this.ctx.storage.get<SandboxRun[]>(ENDED_KEY)) ?? [];
+    const endedAt = Math.max(run.startedAt, Math.min(now, run.idleUntil));
+    await this.ctx.storage.put(ENDED_KEY, [
+      ...ended,
+      { runId: run.runId, startedAt: run.startedAt, endedAt },
+    ]);
+    await this.ctx.storage.delete(RUN_KEY);
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  async browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>> {
+    return this.#withBrowser({ start: screen }, async (cdp, page) => {
       await this.ctx.storage.delete(REFS_KEY);
       return navigate(cdp, page.sessionId, url);
     });
@@ -271,7 +380,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
    * while the first is still starting the container. Each call waits for the one before it, whatever its outcome.
    */
   #withBrowser<T>(
-    when: "start" | "running",
+    when: { readonly start: SandboxScreen } | "running",
     act: (cdp: CdpConnection, page: AttachedPage) => Promise<T>,
   ): Promise<BrowserCall<T>> {
     const run = this.#browserQueue.then(() => this.#browserCall(when, act));
@@ -289,7 +398,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
    * failure, so no internal detail reaches the model.
    */
   async #browserCall<T>(
-    when: "start" | "running",
+    when: { readonly start: SandboxScreen } | "running",
     act: (cdp: CdpConnection, page: AttachedPage) => Promise<T>,
   ): Promise<BrowserCall<T>> {
     const container = this.ctx.container;
@@ -301,28 +410,20 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       if (!container.running) {
         // A fresh browser: the refs and the tab of the one before are gone with it.
         await this.ctx.storage.delete([REFS_KEY, TAB_KEY]);
-        switch (when) {
-          case "running":
-            return { ok: false, reason: "No page is open in the browser; use browser_open first." };
-          case "start": {
-            const status = await this.start("desktop");
-            if (status.kind !== "running" || !status.ready) {
-              return {
-                ok: false,
-                reason: "The cloud browser didn't start; try again in a minute.",
-              };
-            }
-            break;
-          }
-          default: {
-            const _: never = when;
-            throw new Error("Unknown browser call");
-          }
+        if (when === "running") {
+          return { ok: false, reason: "No page is open in the browser; use browser_open first." };
+        }
+        const status = await this.start(when.start);
+        if (status.kind !== "running" || !status.ready) {
+          return { ok: false, reason: "The cloud browser didn't start; try again in a minute." };
         }
       } else {
+        await this.#touch();
         await container.setInactivityTimeout(IDLE_MS);
       }
       cdp = await this.#connect();
+      // Before attaching, so a dialog already open on the tab is answered too.
+      dismissDialogs(cdp);
       const saved = await this.ctx.storage.get<string>(TAB_KEY);
       const page = await attachToPage(cdp, saved);
       if (page.targetId !== saved) {
@@ -394,7 +495,8 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
    *
    * Only the headers noVNC needs go in: never the owner's cookies, `Authorization`, the Access JWT or the public
    * host, since Chromium runs untrusted pages in the same container. A WebSocket is held here, one end to the viewer
-   * and one to websockify, so an open Live View keeps the container awake.
+   * and one to websockify. Opening it and the owner's own input through it (not the screen updates) move the run's
+   * idle deadline, at most once a minute, so a forgotten tab doesn't keep the container running.
    */
   override async fetch(request: Request): Promise<Response> {
     const container = this.ctx.container;
@@ -442,17 +544,32 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
         closeBoth(1011, "The other side closed");
       }
     };
-    server.addEventListener("message", relay(upstream));
+    const toUpstream = relay(upstream);
+    server.addEventListener("message", (event) => {
+      toUpstream(event);
+      if (isViewerInput(event.data)) this.#viewerTouch();
+    });
     upstream.addEventListener("message", relay(server));
     server.addEventListener("close", (event) => closeBoth(event.code, event.reason));
     upstream.addEventListener("close", (event) => closeBoth(event.code, event.reason));
     server.addEventListener("error", () => closeBoth(1011, "viewer error"));
     upstream.addEventListener("error", () => closeBoth(1011, "sandbox error"));
+    this.#viewerTouch();
     // noVNC asks for the `binary` subprotocol; the 101 names the one websockify chose.
     const replyHeaders = new Headers();
     const protocol = upstreamResponse.headers.get("Sec-WebSocket-Protocol");
     if (protocol !== null) replyHeaders.set("Sec-WebSocket-Protocol", protocol);
     return new Response(null, { status: 101, webSocket: viewer, headers: replyHeaders });
+  }
+
+  /** The owner used the Live View: the idle deadline moves on, at most once a minute. */
+  #viewerTouch(): void {
+    const now = Date.now();
+    if (now - this.#viewerTouchedAt < VIEWER_TOUCH_MS) return;
+    this.#viewerTouchedAt = now;
+    this.ctx.waitUntil(
+      this.#touch().catch((error: unknown) => console.error("sandbox.viewer-touch", String(error))),
+    );
   }
 
   /** Logs how the container stopped. `monitor()` settles at once for a container that has already stopped. */

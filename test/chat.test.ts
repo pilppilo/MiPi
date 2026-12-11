@@ -2414,6 +2414,7 @@ describe("chat application", () => {
           "approvals",
           "bot.marks",
           "bot.personality",
+          "browser",
           "diagnostics",
           "models.configure",
           "plugs",

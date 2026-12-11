@@ -47,6 +47,8 @@ import { approvalsExtension } from "./approvals.ts";
 import type { DiagSink } from "./diag.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
 import { createBrowserBackends, type ReadBinding } from "./browser.ts";
+import { BrowserLane } from "./browser-lane.ts";
+import type { BrowserMeter } from "./browser-meter.ts";
 import {
   type AgentVault,
   bindVault,
@@ -66,6 +68,11 @@ export interface HarnessConfig {
    * so no backend runs.
    */
   readonly readBinding?: ReadBinding;
+  /**
+   * The container-hours meter on the Durable Object's storage (MIPI-118 PR 3b). Default: none, and the browser tools
+   * refuse, since nothing could count what they cost.
+   */
+  readonly browserMeter?: BrowserMeter;
   /** The tool profile new top-level conversations start on (`MIPI_PROFILE`). Default: `default`. */
   readonly profile?: ProfileName;
   /** Tests only: other model access and default model. */
@@ -194,14 +201,17 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const extensions = resolveExtensions(core, config.extensions, gates);
   bindUntrustedTools(core[0]!, extensions.untrustedTools);
   // A replaced extension isn't running, so its browser backends aren't made (as with vault providers).
-  const browsers = createBrowserBackends(
-    extensions.active.flatMap((extension) =>
-      (extension.browserBackends ?? []).map((registration) => ({
-        owner: extension.name,
-        registration,
-      })),
+  const browsers = new BrowserLane(
+    createBrowserBackends(
+      extensions.active.flatMap((extension) =>
+        (extension.browserBackends ?? []).map((registration) => ({
+          owner: extension.name,
+          registration,
+        })),
+      ),
+      config.readBinding ?? (() => undefined),
     ),
-    config.readBinding ?? (() => undefined),
+    config.browserMeter,
   );
   const connectors = createConnectors(
     config.doors,

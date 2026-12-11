@@ -1,5 +1,5 @@
 /**
- * What `MipiSandbox`'s browser methods return over Durable Object RPC (MIPI-118). A thrown error loses its class across
+ * What `MipiSandbox`'s methods take and return over Durable Object RPC (MIPI-118). A thrown error loses its class across
  * RPC, so a refusal comes back as a value: `{ ok: false, reason }`, in words the model and the owner may see.
  *
  * Shared by the sandbox (which never imports Pi Durable) and the backend in the agent, so it imports nothing.
@@ -27,9 +27,38 @@ export interface ScreenshotValue {
   readonly data: string;
 }
 
-/** The sandbox's browser methods, as the backend calls them on its stub. */
+/** Desktop or phone: the virtual screen Chromium draws on, fixed for the container's life. */
+export type SandboxScreen = "desktop" | "phone";
+
+export type SandboxStatus =
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "stopped" }
+  | {
+      readonly kind: "running";
+      readonly screen: SandboxScreen | null;
+      readonly ready: boolean;
+      /** When this run started; absent for a container started before runs were recorded. */
+      readonly startedAt?: number;
+    };
+
+/** One run of the container, for the agent's meter: `endedAt` is absent while it runs. */
+export interface SandboxRun {
+  readonly runId: string;
+  readonly startedAt: number;
+  readonly endedAt?: number;
+}
+
+/** The sandbox's methods, as the backend calls them on its stub. */
 export interface SandboxBrowser {
-  browserOpen(url: string): Promise<BrowserCall<PageValue>>;
+  status(): Promise<SandboxStatus>;
+  start(screen: SandboxScreen): Promise<SandboxStatus>;
+  stop(): Promise<SandboxStatus>;
+  /** The run going now, if any, and every ended run not yet acknowledged. */
+  runs(): Promise<readonly SandboxRun[]>;
+  acknowledge(runIds: readonly string[]): Promise<void>;
+  /** The Live View, below its route's prefix. */
+  fetch(request: Request): Promise<Response>;
+  browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>>;
   browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>>;
   browserClick(ref: string): Promise<BrowserCall<PageValue>>;
   browserType(ref: string, text: string, submit: boolean): Promise<BrowserCall<PageValue>>;

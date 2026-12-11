@@ -10,6 +10,8 @@ import {
   type BrowserBackendRegistration,
   type BrowserDriver,
   BrowserError,
+  type BrowserLifecycle,
+  type BrowserLiveView,
   type ReadBinding,
 } from "../../../agent/browser.ts";
 import type { BrowserCall, SandboxBrowser } from "./browser-rpc.ts";
@@ -36,7 +38,7 @@ const unwrap = <T>(call: BrowserCall<T>): T => {
 /** The driver over one sandbox's stub. The tools check where each call landed (`browser_*`, with MiPi's own hosts). */
 export function sandboxDriver(sandbox: () => SandboxBrowser): BrowserDriver {
   return {
-    open: async (url) => unwrap(await sandbox().browserOpen(url)),
+    open: async (url, screen) => unwrap(await sandbox().browserOpen(url, screen)),
     snapshot: async (maxChars) => unwrap(await sandbox().browserSnapshot(maxChars)),
     click: async (ref) => unwrap(await sandbox().browserClick(ref)),
     type: async (ref, text, submit) => unwrap(await sandbox().browserType(ref, text, submit)),
@@ -50,17 +52,40 @@ export function sandboxDriver(sandbox: () => SandboxBrowser): BrowserDriver {
   };
 }
 
+/** Starting, stopping and the container's runs, for Settings → Browser and the meter. */
+export function sandboxLifecycle(sandbox: () => SandboxBrowser): BrowserLifecycle {
+  return {
+    status: () => sandbox().status(),
+    start: (screen) => sandbox().start(screen),
+    stop: () => sandbox().stop(),
+    runs: () => sandbox().runs(),
+    acknowledge: (runIds) => sandbox().acknowledge(runIds),
+  };
+}
+
+/** noVNC in the container, scaled to the viewer's screen, reconnecting on drops, its WebSocket under the same route. */
+export function sandboxLiveView(sandbox: () => SandboxBrowser): BrowserLiveView {
+  return {
+    entry: (prefix) =>
+      `${prefix}/vnc.html?path=${prefix.replace(/^\//, "")}/websockify&autoconnect=1&resize=scale&reconnect=1&show_dot=1`,
+    fetch: (request) => sandbox().fetch(request),
+  };
+}
+
 export const sandboxBrowserBackend: BrowserBackendRegistration = {
   id: SANDBOX_BACKEND_ID,
   create(readBinding: ReadBinding): BrowserBackend | undefined {
     const namespace = namespaceOf(readBinding("SANDBOX"));
     const owner = readBinding("MIPI_OWNER");
     if (namespace === undefined || typeof owner !== "string" || owner === "") return undefined;
-    // One sandbox per owner (MIPI-25): one container at a time until the meter and its cap land (PR 3b).
+    // One sandbox per owner (MIPI-25): one container at a time, so one browser at once.
+    const sandbox = () => namespace.getByName(owner);
     return {
       id: SANDBOX_BACKEND_ID,
       label: "Cloud browser",
-      driver: sandboxDriver(() => namespace.getByName(owner)),
+      driver: sandboxDriver(sandbox),
+      lifecycle: sandboxLifecycle(sandbox),
+      liveView: sandboxLiveView(sandbox),
     };
   },
 };

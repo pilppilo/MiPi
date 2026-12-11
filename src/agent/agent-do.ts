@@ -201,6 +201,9 @@ import {
 } from "../protocol.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
+import { BrowserMeter } from "./browser-meter.ts";
+import { BrowserControl } from "./browser-control.ts";
+import type { BrowserReply, BrowserStarted, BrowserView } from "../lib/browser.ts";
 import type { TelegramInbound } from "../doors/telegram/update.ts";
 import type { TelegramAdmission } from "../worker/telegram.ts";
 import {
@@ -499,6 +502,10 @@ export class MipiAgent extends DurableObject<Env> {
   readonly #providerStatus = new Map<string, ProviderConnectionStatus>();
   /** Stop and steer (MIPI-71), set while the harness is open. */
   #runControl: RunControl | undefined;
+  /** The container-hours meter (MIPI-118 PR 3b), on this object's storage; its tables are made when the agent opens. */
+  readonly #browserMeter = new BrowserMeter(this.ctx.storage.sql);
+  /** Settings → Browser and the meter's wake, once the harness is open. */
+  #browser: BrowserControl | undefined;
   readonly #settingsUpdates = new KeyedSerialQueue<"defaults">();
   #state: AgentState = { kind: "refused", reason: "Starting" };
   #pendingAlarmLost: number | undefined;
@@ -635,6 +642,7 @@ export class MipiAgent extends DurableObject<Env> {
       current: this.env.MIPI_VAULT_KEY,
       previous: this.env.MIPI_VAULT_KEY_PREVIOUS,
     });
+    this.#browserMeter.ensureTables();
     const opening = Date.now();
     await this.#initialize(checkAlarm && !staleExport && meta.app_version !== undefined);
     // Recorded only after Pi Durable opened the data successfully.
@@ -702,6 +710,7 @@ export class MipiAgent extends DurableObject<Env> {
     this.#relay?.close();
     this.#relay = undefined;
     this.#runControl = undefined;
+    this.#browser = undefined;
     await this.#activity.stop();
     // No frame comes after the stop; the notices already queued finish before the harness closes.
     await this.#approvals?.settled();
@@ -1062,6 +1071,56 @@ export class MipiAgent extends DurableObject<Env> {
     const vault = await this.#vaultForCallOut();
     if (!vault.ok) return vault;
     return vault.data.providerChoices(id, kind);
+  }
+
+  /** Settings → Browser (MIPI-118 PR 3b), for `GET /api/browser`. */
+  browserView(): Promise<BrowserReply<BrowserView>> {
+    return this.#withBrowser((browser) => browser.view());
+  }
+
+  /** `PUT /api/browser/settings`: the Worker passes the parsed JSON, checked here. */
+  browserUpdate(input: unknown): Promise<BrowserReply<BrowserView>> {
+    return this.#withBrowser((browser) => browser.update(input));
+  }
+
+  /** `POST /api/browser/start`: the Live View link is in this answer only. */
+  browserStart(): Promise<BrowserReply<BrowserStarted>> {
+    return this.#withBrowser((browser) => browser.start());
+  }
+
+  browserStop(): Promise<BrowserReply<BrowserView>> {
+    return this.#withBrowser((browser) => browser.stop());
+  }
+
+  /** `POST /api/browser/live-view`: the link of a browser already running; never starts one. */
+  browserLiveView(): Promise<BrowserReply<{ readonly liveViewUrl: string }>> {
+    return this.#withBrowser((browser) => browser.liveView());
+  }
+
+  /** The backend whose Live View the Worker may serve now (`/api/browser/view/*`), or undefined. */
+  async browserViewBackend(): Promise<string | undefined> {
+    await this.#reopenIfStaleExport();
+    const browser = this.#browser;
+    return this.#state.kind === "open" && browser !== undefined ? browser.viewBackend() : undefined;
+  }
+
+  /** Runs Settings → Browser's `work` once the agent is open; outside a `#exclusive` section, since a start waits. */
+  async #withBrowser<T>(
+    work: (browser: BrowserControl) => Promise<BrowserReply<T>>,
+  ): Promise<BrowserReply<T>> {
+    await this.#reopenIfStaleExport();
+    const browser = this.#browser;
+    if (this.#state.kind !== "open" || browser === undefined) {
+      return {
+        ok: false,
+        status: 503,
+        reason:
+          this.#state.kind === "maintenance"
+            ? "Maintenance in progress"
+            : "The agent is unavailable",
+      };
+    }
+    return work(browser);
   }
 
   /** Forgets a connected vault provider's credential. */
@@ -1487,6 +1546,7 @@ export class MipiAgent extends DurableObject<Env> {
         return typeof value === "string" ? value : undefined;
       },
       readBinding: (name) => (this.env as unknown as Record<string, unknown>)[name],
+      browserMeter: this.#browserMeter,
       vault: (providers) => new Vault(this.ctx.storage.sql, { providers, diag: this.#diag }),
     });
     for (const replacement of composition.extensions.replacements) {
@@ -2077,6 +2137,40 @@ export class MipiAgent extends DurableObject<Env> {
       // Each part that needs the alarm, once. The alarm runs them in this order, after Pi Durable's resume: answers
       // first, so what they queue drains in the same alarm.
       this.#wakeSources.register(answers);
+      // The browser's container hours (MIPI-118 PR 3b): while a browser runs, the alarm looks when the meter passes
+      // 80% and 100%, to tell the owner and to stop it. A run already going after a restart is found on the first look.
+      const lane = composition.connectors.browsers;
+      const browser = new BrowserControl({
+        harness,
+        lane,
+        meter: this.#browserMeter,
+        delivery: composition.connectors.delivery,
+        report: reportError,
+      });
+      this.#browser = browser;
+      lane.onWakeChange(
+        () =>
+          void this.#alarm
+            .schedule(harness.wake())
+            .catch(() => this.ctx.abort("Alarm write failed")),
+      );
+      this.#wakeSources.register({
+        name: "Browser meter",
+        wake: () => {
+          const at = lane.nextWakeAt;
+          return at === undefined ? { active: false } : { at, active: false };
+        },
+        // Only when due: the alarm runs every source, and a look asks the backends over RPC.
+        run: () => {
+          const at = lane.nextWakeAt;
+          return at !== undefined && at <= Date.now() ? browser.wake() : undefined;
+        },
+      });
+      if (lane.backends.all.length > 0) {
+        void browser
+          .wake()
+          .catch((error: unknown) => reportError("The browser meter's first look failed", error));
+      }
       this.#wakeSources.register({
         name: "Telegram door",
         wake: () => telegram.wake(),
@@ -2185,6 +2279,7 @@ export class MipiAgent extends DurableObject<Env> {
       this.#relay?.close();
       this.#relay = undefined;
       this.#runControl = undefined;
+      this.#browser = undefined;
       await activity?.stop();
       await harness.close(BACKGROUND_CONTEXT);
       throw error;

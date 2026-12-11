@@ -1045,13 +1045,14 @@ describe("Pi seam contract", () => {
       const snapshot = parseServerEventEnvelope(String((await message).data));
       expect(snapshot.type).toBe("session.snapshot");
       if (snapshot.type !== "session.snapshot") throw new Error("Expected a session snapshot");
-      // COD-246: core's capabilities, the web door's (MIPI-39) and the optional extensions' (Plugs, MIPI-139), sorted,
-      // in every snapshot (no built-in extension adds one yet).
+      // COD-246: core's capabilities, the web door's (MIPI-39), the built-in browser's (MIPI-118) and the optional
+      // extensions' (Plugs, MIPI-139), sorted, in every snapshot.
       expect(snapshot.session.capabilities).toEqual([
         "activity",
         "approvals",
         "bot.marks",
         "bot.personality",
+        "browser",
         "diagnostics",
         "models.configure",
         "plugs",
