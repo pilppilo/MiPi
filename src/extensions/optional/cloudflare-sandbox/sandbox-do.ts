@@ -130,15 +130,17 @@ export class MipiSandbox extends DurableObject<Env> {
     const upstreamResponse = await port.fetch(target, { headers });
     const upstream = upstreamResponse.webSocket;
     if (upstream === null) {
+      await upstreamResponse.body?.cancel();
       return Response.json({ error: "The Live View did not open a WebSocket." }, { status: 502 });
     }
     const pair = new WebSocketPair();
     const viewer = pair[0];
     const server = pair[1];
+    // VNC frames are binary: take them as ArrayBuffers (the runtime default is Blob at this compatibility date).
+    upstream.binaryType = "arraybuffer";
+    server.binaryType = "arraybuffer";
     upstream.accept();
     server.accept();
-    server.addEventListener("message", (event) => upstream.send(event.data));
-    upstream.addEventListener("message", (event) => server.send(event.data));
     const closeBoth = (code: number, reason: string): void => {
       // 1005 and 1006 can't be sent: they only report a close without a code.
       const sent = code === 1005 || code === 1006 ? 1000 : code;
@@ -150,6 +152,16 @@ export class MipiSandbox extends DurableObject<Env> {
         }
       }
     };
+    // A frame in flight when one side closes makes send() throw; close both instead of erroring the object.
+    const relay = (to: WebSocket) => (event: MessageEvent) => {
+      try {
+        to.send(event.data);
+      } catch {
+        closeBoth(1011, "The other side closed");
+      }
+    };
+    server.addEventListener("message", relay(upstream));
+    upstream.addEventListener("message", relay(server));
     server.addEventListener("close", (event) => closeBoth(event.code, event.reason));
     upstream.addEventListener("close", (event) => closeBoth(event.code, event.reason));
     server.addEventListener("error", () => closeBoth(1011, "viewer error"));

@@ -41,4 +41,4 @@ x11vnc -display :1 -localhost -nopw -forever -shared -quiet -rfbport 5900 &
   done
 ) &
 
-exec websockify --web /usr/share/novnc 0.0.0.0:6080 localhost:5900
+exec websockify --web /usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900
