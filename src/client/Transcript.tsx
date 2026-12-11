@@ -49,7 +49,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const lastSendingRef = useRef<string | undefined>(undefined);
   // A jump to a search hit (MIPI-132): scrolling to it, so position tracking mustn't pin to the latest meanwhile; and the
   // row marked, with the timer that unmarks it.
-  const jumpingRef = useRef(false);
+  const jumpScrollCleanupRef = useRef<(() => void) | undefined>(undefined);
   const markedRef = useRef<{ row: HTMLElement; timer: number } | undefined>(undefined);
   const { activeConversation, activeConversationId } = session;
   const jump = session.jump;
@@ -114,7 +114,8 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
   /** A jump's scroll is over, or the owner took over: position tracking counts again. */
   const endJumpScroll = (): void => {
-    jumpingRef.current = false;
+    jumpScrollCleanupRef.current?.();
+    jumpScrollCleanupRef.current = undefined;
   };
 
   /**
@@ -134,11 +135,15 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     pinToLatestRef.current = false;
     stopAutoScroll();
     unmark();
-    jumpingRef.current = !reduced;
+    endJumpScroll();
     if (!reduced) {
       // Smooth scrolling passes near the latest message on its way up: tracking waits until it ends.
       transcript.addEventListener("scrollend", endJumpScroll, { once: true });
-      window.setTimeout(endJumpScroll, 1_000);
+      const timer = window.setTimeout(endJumpScroll, 1_000);
+      jumpScrollCleanupRef.current = () => {
+        transcript.removeEventListener("scrollend", endJumpScroll);
+        window.clearTimeout(timer);
+      };
     }
     row.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
     const mark = reduced ? "transcript-jumped--still" : "transcript-jumped";
@@ -178,6 +183,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     if (conversationChanged) {
       renderedConversationRef.current = activeConversationId;
       pinToLatestRef.current = true;
+      endJumpScroll();
       stopAutoScroll();
       transcript.scrollTop = transcript.scrollHeight;
       return;
@@ -203,6 +209,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   useEffect(
     () => () => {
       stopAutoScroll();
+      endJumpScroll();
       unmark();
     },
     [],
@@ -226,7 +233,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
   const trackTranscriptPosition = (): void => {
     const transcript = transcriptRef.current;
-    if (transcript === null || autoScrollingRef.current || jumpingRef.current) return;
+    if (transcript === null || autoScrollingRef.current || jumpScrollCleanupRef.current) return;
     pinToLatestRef.current = atLatest(transcript);
   };
 
