@@ -623,15 +623,27 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       }
     };
     server.addEventListener("message", (event) => {
-      const chunk = stream.take(event.data, !viewOnly);
-      if (chunk === undefined) {
-        // Never guessed at: a watching view that sends what can't be read is closed; the owner's passes on as it is.
-        if (viewOnly) closeBoth(1008, "The browser view sent something it can't read");
-        else send(upstream, event.data as ArrayBuffer | string);
-        return;
+      const read = stream.take(event.data as ArrayBuffer | string, !viewOnly);
+      switch (read.kind) {
+        case "read":
+          if (read.forward.length > 0) send(upstream, read.forward);
+          if (read.input && !viewOnly) this.#viewerTouch();
+          return;
+        // Never guessed at: a watching view that sends what can't be read is closed. The owner's passes on whole,
+        // with what the stream held from earlier frames, so the server stays in step.
+        case "unreadable":
+          if (viewOnly) {
+            closeBoth(1008, "The browser view sent something it can't read");
+            return;
+          }
+          for (const part of read.unsent) send(upstream, part);
+          this.#viewerTouch();
+          return;
+        default: {
+          const _: never = read;
+          return _;
+        }
       }
-      if (chunk.forward.length > 0) send(upstream, chunk.forward);
-      if (chunk.input && !viewOnly) this.#viewerTouch();
     });
     upstream.addEventListener("message", (event) =>
       send(server, event.data as ArrayBuffer | string),
