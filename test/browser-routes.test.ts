@@ -165,6 +165,29 @@ describe("/api/browser: cross-site rules", () => {
     expect(crossSiteRefusal(at(socket, { Upgrade: "websocket" }))).toBe(true);
   });
 
+  it("opens the view's WebSocket from a browser that sends no Sec-Fetch-Site on it (Safari on iOS)", () => {
+    // A handshake with Origin and no fetch metadata, as WebKit has sent them.
+    expect(
+      crossSiteRefusal(at(socket, { Upgrade: "websocket", Origin: "https://mipi.example" })),
+    ).toBe(false);
+    // Origin still decides: another site's, or none, is refused.
+    expect(
+      crossSiteRefusal(at(socket, { Upgrade: "websocket", Origin: "https://evil.example" })),
+    ).toBe(true);
+    // A handshake that does say where it comes from must say same-origin.
+    expect(
+      crossSiteRefusal(
+        at(socket, {
+          Upgrade: "websocket",
+          Origin: "https://mipi.example",
+          "Sec-Fetch-Site": "same-site",
+        }),
+      ),
+    ).toBe(true);
+    // The view's page itself still needs the same-origin mark.
+    expect(crossSiteRefusal(at(view, { Origin: "https://mipi.example" }))).toBe(true);
+  });
+
   it("needs both origin signals to change anything", () => {
     const both = { Origin: "https://mipi.example", "Sec-Fetch-Site": "same-origin" };
     expect(crossSiteRefusal(at("/api/browser/start", both, "POST"))).toBe(false);
