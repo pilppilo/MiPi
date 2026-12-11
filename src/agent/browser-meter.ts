@@ -44,8 +44,17 @@ export class BrowserMeter {
     );
   }
 
-  /** Seconds billed in `month`. */
+  #tableExists(table: string): boolean {
+    return (
+      this.#sql
+        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table)
+        .toArray().length > 0
+    );
+  }
+
+  /** Seconds billed in `month`; none before the tables were made (a read during maintenance or before opening). */
   billed(month: string): number {
+    if (!this.#tableExists(BROWSER_METER_TABLE)) return 0;
     return (
       this.#sql
         .exec<{ seconds: number }>(
@@ -92,6 +101,7 @@ export class BrowserMeter {
 
   /** Forgets billed run ids old enough that no backend still reports them; the meter keeps what they cost. */
   prune(now: number): number {
+    if (!this.#tableExists(BROWSER_RUNS_TABLE)) return 0;
     return this.#sql.exec(
       `DELETE FROM ${BROWSER_RUNS_TABLE} WHERE ended_at < ?`,
       now - RUNS_KEPT_MS,

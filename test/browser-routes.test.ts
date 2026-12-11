@@ -186,6 +186,23 @@ describe("the Live View", () => {
     expect(isViewerInput(frame())).toBe(false);
     expect(isViewerInput("text")).toBe(false);
   });
+
+  it("finds input behind an update request in one frame, and reads past encodings and the clipboard", () => {
+    const frame = (...bytes: number[]) => new Uint8Array(bytes).buffer;
+    const update = [3, 1, 0, 0, 0, 0, 5, 0, 4, 0];
+    const key = [4, 1, 0, 0, 0, 0, 0, 0x61];
+    const pointer = [5, 0, 0, 10, 0, 20];
+    // SetEncodings with two encodings: 4 + 2 × 4 bytes.
+    const encodings = [2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1];
+    expect(isViewerInput(frame(...update, ...key))).toBe(true);
+    expect(isViewerInput(frame(...update, ...update, ...pointer))).toBe(true);
+    expect(isViewerInput(frame(...encodings, ...update, ...pointer))).toBe(true);
+    expect(isViewerInput(frame(...update, ...update))).toBe(false);
+    expect(isViewerInput(frame(...encodings, ...update))).toBe(false);
+    // The handshake ("RFB 003.008\n", a security type, ClientInit) is no input.
+    expect(isViewerInput(new TextEncoder().encode("RFB 003.008\n").buffer)).toBe(false);
+    expect(isViewerInput(frame(1))).toBe(false);
+  });
 });
 
 describe("the Live View bridge, closing", () => {

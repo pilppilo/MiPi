@@ -3,7 +3,7 @@
  * screen the next start draws on, this month's container hours against the cap, and the browser itself: start, stop
  * and open its Live View. Over `/api/browser` (`browser-api.ts`).
  */
-import { type FormEvent, useEffect, useId, useState } from "react";
+import { type FormEvent, useEffect, useEffectEvent, useId, useState } from "react";
 import type { BrowserScreenView, BrowserStatusView, BrowserView } from "../lib/browser.ts";
 import { browserApi, type BrowserSettingsChange } from "./browser-api.ts";
 import {
@@ -15,7 +15,9 @@ import {
   Meter,
   Notice,
   Pill,
+  PILL_ICONS,
 } from "./settings-ui.tsx";
+import { Page } from "./settings-nav.tsx";
 
 const SCREENS: readonly { readonly value: BrowserScreenView; readonly label: string }[] = [
   { value: "desktop", label: "Desktop (1280×800)" },
@@ -47,7 +49,7 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
   const [view, setView] = useState<BrowserView | undefined>();
   const [liveViewUrl, setLiveViewUrl] = useState<string | undefined>();
   const [failure, setFailure] = useState<string | undefined>();
-  const [busy, setBusy] = useState<"start" | "stop" | "save" | undefined>();
+  const [busy, setBusy] = useState<"start" | "stop" | "save" | "refresh" | undefined>();
   const [hoursDraft, setHoursDraft] = useState("");
   const hoursId = useId();
 
@@ -57,24 +59,35 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
     if (next.status.kind !== "running") setLiveViewUrl(undefined);
   };
 
+  /**
+   * Reads the view, then the Live View link of a browser already running (one MiPi started from chat), without
+   * starting anything. The browser can stop in between: then there is no link, and the status is read again.
+   */
+  const load = async (signal?: AbortSignal): Promise<void> => {
+    const loaded = await browserApi.view(signal);
+    if (signal?.aborted === true) return;
+    show(loaded);
+    if (loaded.status.kind !== "running" || !loaded.status.ready) return;
+    try {
+      setLiveViewUrl((await browserApi.liveView()).liveViewUrl);
+    } catch {
+      setLiveViewUrl(undefined);
+      show(await browserApi.view(signal));
+    }
+  };
+  const firstLoad = useEffectEvent((signal: AbortSignal) => load(signal));
+
   useEffect(() => {
     const controller = new AbortController();
-    browserApi
-      .view(controller.signal)
-      .then(async (loaded) => {
-        show(loaded);
-        // A browser MiPi started from chat: its Live View link, without starting anything.
-        if (loaded.status.kind === "running" && loaded.status.ready) {
-          setLiveViewUrl((await browserApi.liveView()).liveViewUrl);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) setFailure(String((error as Error).message ?? error));
-      });
+    firstLoad(controller.signal).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setFailure(error instanceof Error ? error.message : String(error));
+      }
+    });
     return () => controller.abort();
   }, []);
 
-  const act = async (what: "start" | "stop" | "save", work: () => Promise<void>) => {
+  const act = async (what: "start" | "stop" | "save" | "refresh", work: () => Promise<void>) => {
     setBusy(what);
     setFailure(undefined);
     try {
@@ -89,13 +102,29 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
   const save = (change: BrowserSettingsChange) =>
     act("save", async () => show(await browserApi.update(change)));
 
+  const refresh = (
+    <Pill
+      icon={PILL_ICONS.refresh}
+      disabled={disabled || busy !== undefined}
+      onClick={() => void act("refresh", () => load())}
+    >
+      {busy === "refresh" ? "Refreshing…" : "Refresh"}
+    </Pill>
+  );
+
   if (view === undefined) {
-    return failure === undefined ? (
-      <Footnote role="status">Loading…</Footnote>
-    ) : (
-      <Notice tone="danger" role="alert">
-        {failure}
-      </Notice>
+    return (
+      <Page title="Browser" actions={refresh}>
+        {failure === undefined ? (
+          <div className="ui-group ui-group--plain settings-empty" role="status">
+            Loading the browser…
+          </div>
+        ) : (
+          <Notice tone="danger" role="alert">
+            {failure}
+          </Notice>
+        )}
+      </Page>
     );
   }
 
@@ -115,7 +144,7 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
   };
 
   return (
-    <>
+    <Page title="Browser" actions={refresh}>
       {failure === undefined ? null : (
         <Notice tone="danger" role="alert">
           {failure}
@@ -183,9 +212,15 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
               value={hoursDraft}
               disabled={locked}
               onChange={(event) => setHoursDraft(event.target.value)}
-              onBlur={saveHours}
             />
           </FieldRow>
+          {hoursDraft === String(view.settings.hoursPerMonth) ? null : (
+            <div className="ui-row ui-row--plain">
+              <Pill primary type="submit" disabled={locked}>
+                {busy === "save" ? "Saving…" : "Save limit"}
+              </Pill>
+            </div>
+          )}
         </Group>
       </form>
 
@@ -223,6 +258,6 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
           </div>
         </Group>
       )}
-    </>
+    </Page>
   );
 }

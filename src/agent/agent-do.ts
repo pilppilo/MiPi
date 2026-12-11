@@ -203,6 +203,8 @@ import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
 import { BrowserMeter } from "./browser-meter.ts";
 import { BrowserControl } from "./browser-control.ts";
+import { browserSettingsOf, BrowserSettingsDoc } from "./browser-settings.ts";
+import { utcMonth } from "./browser-sessions.ts";
 import type { BrowserReply, BrowserStarted, BrowserView } from "../lib/browser.ts";
 import type { TelegramInbound } from "../doors/telegram/update.ts";
 import type { TelegramAdmission } from "../worker/telegram.ts";
@@ -471,6 +473,16 @@ export interface AdminStatus {
    * value or a name. The deploy reads it before it deploys a lane's key.
    */
   readonly vault: VaultStatus;
+  /**
+   * The browser's container hours this UTC month (MIPI-118 PR 3b) as billed: runs still going or not yet pulled aren't
+   * in it, since reading them would ask the backend. Absent until the agent opened.
+   */
+  readonly browser?: {
+    readonly backend: string;
+    readonly month: string;
+    readonly billedSeconds: number;
+    readonly limitHours: number;
+  };
   /** The extensions in use, in default order, and any replaced at startup (COD-209); absent until composed. */
   readonly extensions?: {
     readonly active: readonly string[];
@@ -745,6 +757,7 @@ export class MipiAgent extends DurableObject<Env> {
     }
     let usage: UsageReadout | undefined;
     let heartbeat: HeartbeatStatus | undefined;
+    let browser: AdminStatus["browser"];
     if (this.#state.kind === "open") {
       const now = Date.now();
       try {
@@ -763,6 +776,21 @@ export class MipiAgent extends DurableObject<Env> {
       } catch (error) {
         reportError("Reading the usage for the admin status failed", error);
       }
+      try {
+        // As billed: no backend is asked, so a deploy's checks never wake a container.
+        const settings = browserSettingsOf(
+          await this.#harness.snapshot(BrowserSettingsDoc, BACKGROUND_CONTEXT),
+        );
+        const month = utcMonth(now);
+        browser = {
+          backend: settings.backend,
+          month,
+          billedSeconds: this.#browserMeter.billed(month),
+          limitHours: settings.hoursPerMonth,
+        };
+      } catch (error) {
+        reportError("Reading the browser meter for the admin status failed", error);
+      }
     }
     return {
       state: this.#state,
@@ -777,6 +805,7 @@ export class MipiAgent extends DurableObject<Env> {
       vault: this.#vaultStatus(),
       ...(usage === undefined ? {} : { usage }),
       ...(heartbeat === undefined ? {} : { heartbeat }),
+      ...(browser === undefined ? {} : { browser }),
       ...(this.#composition === undefined
         ? {}
         : {

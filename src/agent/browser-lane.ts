@@ -89,8 +89,8 @@ export class BrowserLane {
 
   /**
    * Bills every backend's ended runs once and acknowledges them, stops a running browser once the month's hours are
-   * used, and works out the next wake. A backend that fails to answer is skipped and reported by the caller's
-   * diagnostics; its runs are billed on a later look.
+   * used, and works out the next wake. A backend that fails to answer is logged and skipped; its runs are billed on a
+   * later look.
    */
   async reconcile(settings: BrowserSettings, now: number): Promise<BrowserReading> {
     const meter = this.#meter;
@@ -99,8 +99,12 @@ export class BrowserLane {
     let reading = browserReading(meter.used(now, running), settings.hoursPerMonth, now);
     if (reading.overCap && running.length > 0) {
       for (const backend of this.backends.all) {
-        const status = await backend.lifecycle.status();
-        if (status.kind === "running") await backend.lifecycle.stop();
+        try {
+          const status = await backend.lifecycle.status();
+          if (status.kind === "running") await backend.lifecycle.stop();
+        } catch (error) {
+          console.error("browser.cap-stop", backend.id, String(error));
+        }
       }
       running = await this.#pull(meter);
       reading = browserReading(meter.used(now, running), settings.hoursPerMonth, now);
@@ -109,14 +113,21 @@ export class BrowserLane {
     return reading;
   }
 
-  /** Pulls and bills every backend's runs; returns the runs still going. */
+  /**
+   * Pulls and bills every backend's runs; returns the runs still going. A backend that fails to answer is logged and
+   * skipped: its runs are billed on a later look, and the others aren't held up by it.
+   */
   async #pull(meter: BrowserMeter): Promise<BrowserRun[]> {
     const running: BrowserRun[] = [];
     for (const backend of this.backends.all) {
-      const runs = await backend.lifecycle.runs();
-      const billed = meter.bill(runs);
-      if (billed.length > 0) await backend.lifecycle.acknowledge(billed);
-      running.push(...runs.filter((run) => run.endedAt === undefined));
+      try {
+        const runs = await backend.lifecycle.runs();
+        const billed = meter.bill(runs);
+        if (billed.length > 0) await backend.lifecycle.acknowledge(billed);
+        running.push(...runs.filter((run) => run.endedAt === undefined));
+      } catch (error) {
+        console.error("browser.runs", backend.id, String(error));
+      }
     }
     return running;
   }

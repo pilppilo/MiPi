@@ -90,7 +90,7 @@ async function handleView(
   agent: () => DurableObjectStub<MipiAgent>,
   liveViewOf: (id: string) => BrowserLiveView | undefined,
 ): Promise<Response> {
-  if (request.method !== "GET") return methodNotAllowed("GET");
+  if (request.method !== "GET") return withBrowserHeaders(methodNotAllowed("GET"));
   const id = await agent().browserViewBackend();
   const view = id === undefined ? undefined : liveViewOf(id);
   if (view === undefined) {
@@ -106,6 +106,7 @@ async function handleView(
   replyHeaders.set("Cache-Control", "no-store");
   replyHeaders.set("X-Frame-Options", "DENY");
   replyHeaders.set("Referrer-Policy", "no-referrer");
+  replyHeaders.append("Vary", "Origin, Sec-Fetch-Site");
   return new Response(response.body, { status: response.status, headers: replyHeaders });
 }
 

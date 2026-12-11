@@ -144,6 +144,19 @@ async function ownerRefusal(
   }, context);
 }
 
+/**
+ * Looks at the meter again after an open, so a browser it started is counted and the agent wakes when the month's
+ * hours pass 80% and 100% (`BrowserLane.nextWakeAt`). The open already happened, so a failure here is only logged.
+ */
+async function rearmMeter(api: Api, context: Context): Promise<void> {
+  try {
+    const settings = browserSettingsOf(await api.snapshot(BrowserSettingsDoc, context));
+    await connectorsOf(api.registry).browsers.reconcile(settings, api.now());
+  } catch (error) {
+    console.error("browser.meter", String(error));
+  }
+}
+
 /** Why opening, clicking or typing asks while the chat holds private data (MIPI-119). */
 export const BROWSER_LOCK_REASON =
   "This chat holds data read with a vault secret or site login. Opening a page, clicking or typing can carry that data to a site, and the page's own scripts can send it on. Approve only if you expected this step.";
@@ -350,7 +363,7 @@ export const browserOpenTool: ToolRegistration = {
       if (asked !== undefined) return asked;
     }
     const { driver, screen } = ready;
-    return run(
+    const opened = await run(
       driver,
       ownHosts,
       () => driver.open(parsed.toString(), screen),
@@ -360,6 +373,9 @@ export const browserOpenTool: ToolRegistration = {
         details: { url: page.url },
       }),
     );
+    // An open is the one call that can start the browser: look again, so a new run arms the meter's wake.
+    await rearmMeter(api, context);
+    return opened;
   },
 };
 

@@ -1177,6 +1177,20 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
     );
   });
 
+  it("arms the meter's wake when an open starts a stopped browser", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent("cold-start", sandbox, async ({ composition, main, turn }) => {
+      const lane = composition.connectors.browsers;
+      expect(sandbox.running).toBeUndefined();
+      const [result] = await turn(main, call("browser_open", { url: "https://example.com/" }));
+      expect(result!.isError).toBe(false);
+      // The open started a run; the agent now wakes when it passes 80% of 50 hours.
+      expect(sandbox.running).toBeDefined();
+      expect(lane.nextWakeAt).toBeDefined();
+      expect(lane.nextWakeAt! - Date.now()).toBeGreaterThan(39 * 3_600_000);
+    });
+  });
+
   it("bills each ended run once, stops a browser past the cap, and then refuses before any card", () => {
     const sandbox = new FakeSandbox();
     const now = Date.now();

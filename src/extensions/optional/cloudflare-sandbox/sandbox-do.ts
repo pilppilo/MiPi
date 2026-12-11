@@ -80,14 +80,40 @@ const ENDED_KEY = "browser.ended";
 const VIEWER_TOUCH_MS = 60_000;
 /** RFB messages a viewer sends that are the owner's own input: a key (4), the pointer (5), the clipboard (6). */
 const INPUT_MESSAGES: ReadonlySet<number> = new Set([4, 5, 6]);
+/** How long each fixed-size RFB message a viewer sends is, by type (RFC 6143, 7.5). */
+const FIXED_MESSAGE_BYTES: ReadonlyMap<number, number> = new Map([
+  [0, 20], // SetPixelFormat
+  [3, 10], // FramebufferUpdateRequest
+  [4, 8], // KeyEvent
+  [5, 6], // PointerEvent
+]);
 
 /** The run going now: when it started, and when it stops with no more activity. */
 type CurrentRun = { readonly runId: string; readonly startedAt: number; idleUntil: number };
 
-/** Whether one frame from the Live View is the owner's input, not noVNC asking for screen updates. */
+/**
+ * Whether one frame from the Live View holds the owner's input, not only noVNC asking for screen updates. A frame can
+ * carry several RFB messages (an update request, then a key), so it is walked message by message: the fixed-size
+ * ones, SetEncodings (2: a count of 4-byte encodings) and ClientCutText (6: a 4-byte length). A frame that doesn't
+ * parse (the handshake before the first message, an extension noVNC added) counts as no input from the point it
+ * stops parsing, unless an input message came before.
+ */
 export function isViewerInput(data: unknown): boolean {
-  if (!(data instanceof ArrayBuffer) || data.byteLength === 0) return false;
-  return INPUT_MESSAGES.has(new Uint8Array(data)[0]!);
+  if (!(data instanceof ArrayBuffer)) return false;
+  const bytes = new Uint8Array(data);
+  const view = new DataView(data);
+  let at = 0;
+  while (at < bytes.length) {
+    const type = bytes[at]!;
+    if (INPUT_MESSAGES.has(type)) return true;
+    let size = FIXED_MESSAGE_BYTES.get(type);
+    if (size === undefined && type === 2 && at + 4 <= bytes.length) {
+      size = 4 + 4 * view.getUint16(at + 2);
+    }
+    if (size === undefined) return false;
+    at += size;
+  }
+  return false;
 }
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 1_000;
@@ -225,6 +251,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     } catch (error) {
       console.error("sandbox.idle-stop", String(error));
     }
+    this.#viewerTouchedAt = 0;
     await this.#endRun(now);
     await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
   }
@@ -248,7 +275,6 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       await this.ctx.storage.put("screen", screen);
     }
     await this.#touch();
-    await container.setInactivityTimeout(IDLE_MS);
     const deadline = Date.now() + READY_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (await this.#viewReady()) return this.status();
@@ -266,6 +292,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     const container = this.ctx.container;
     if (container === undefined) return { kind: "unavailable" };
     if (container.running) await container.destroy();
+    this.#viewerTouchedAt = 0;
     await this.#endRun(Date.now());
     await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
     return { kind: "stopped" };
@@ -276,6 +303,9 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
    * before runs were kept), and sets the alarm for it.
    */
   async #touch(): Promise<void> {
+    // A touch that lands after a stop (Live View input in flight when the alarm stopped it) opens no run.
+    const container = this.ctx.container;
+    if (container?.running !== true) return;
     const now = Date.now();
     const run = (await this.ctx.storage.get<CurrentRun>(RUN_KEY)) ?? {
       runId: crypto.randomUUID(),
@@ -285,6 +315,8 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     run.idleUntil = now + IDLE_MS;
     await this.ctx.storage.put(RUN_KEY, run);
     await this.ctx.storage.setAlarm(run.idleUntil);
+    // Cloudflare's own idle timer too, since an open Live View socket may not count as activity to it.
+    await container.setInactivityTimeout(IDLE_MS);
   }
 
   /**
@@ -419,7 +451,6 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
         }
       } else {
         await this.#touch();
-        await container.setInactivityTimeout(IDLE_MS);
       }
       cdp = await this.#connect();
       // Before attaching, so a dialog already open on the tab is answered too.
