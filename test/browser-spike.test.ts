@@ -10,6 +10,7 @@ import {
   domainMatches,
   guardrailRefusal,
   HOST_PATTERN,
+  locationOf,
   pathMatches,
   sameSite,
   verdictOf,
@@ -193,11 +194,44 @@ describe("MIPI-118 spike: review 2 fixes", () => {
     expect(sameSite("reddit.com", "www.reddit.com")).toBe(true);
     expect(sameSite("accounts.google.com", "reddit.com")).toBe(false);
     expect(sameSite("auth.kaneo.app", "cloud.kaneo.app")).toBe(false);
+    // A subdomain sign-in host is not the site, even under the apex the owner started on.
+    expect(sameSite("accounts.exa.ai", "exa.ai")).toBe(false);
+    expect(sameSite("clerk.openrouter.ai", "openrouter.ai")).toBe(false);
+    expect(sameSite("api.www.reddit.com", "reddit.com")).toBe(false);
   });
 
   it("refuses a wildcard that covers MiPi's own host", () => {
     const own = "mipi-staging.someone.workers.dev";
     expect(guardrailRefusal("*.someone.workers.dev", own)).toBe("it covers MiPi's own host");
     expect(guardrailRefusal("*.other.workers.dev", own)).toBeUndefined();
+  });
+});
+
+describe("MIPI-118 spike: review 3 fixes", () => {
+  it("treats an unfollowed 3xx as an error, not signed in", () => {
+    expect(verdictOf({ stopped: false, toLogin: false, status: 302, page: null })).toBe("error");
+    expect(
+      verdictOf({
+        stopped: false,
+        toLogin: false,
+        status: 304,
+        page: { personNeeded: false, passwordForm: false, expectFound: null },
+      }),
+    ).toBe("error");
+  });
+
+  it("resolves a relative Location against the request, without query or fragment", () => {
+    const base = "https://live.browser.run/ui/view?jwt=secret";
+    const at = (location: string | null) =>
+      locationOf(
+        new Response(null, {
+          status: 302,
+          headers: location === null ? {} : { Location: location },
+        }),
+        base,
+      );
+    expect(at("/ui/login?next=x#y")).toBe("https://live.browser.run/ui/login");
+    expect(at("https://other.example/a?b=c")).toBe("https://other.example/a");
+    expect(at(null)).toBeNull();
   });
 });

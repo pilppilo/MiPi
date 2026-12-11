@@ -229,14 +229,7 @@ class Cdp {
       for (const listener of this.#listeners) listener(message);
     });
     socket.addEventListener("error", () => this.close());
-    socket.addEventListener("close", () => {
-      for (const waiting of this.#waiting.values()) {
-        waiting.reject(new Error("the browser connection closed"));
-      }
-      this.#waiting.clear();
-      // A dropped connection ends every wait now, not after its full timeout.
-      for (const listener of this.#listeners) listener({ method: CLOSED });
-    });
+    socket.addEventListener("close", () => this.#teardown());
   }
 
   static async open(browser: BrowserRun, sessionId: string, targetId?: string): Promise<Cdp> {
@@ -300,12 +293,26 @@ class Cdp {
     });
   }
 
+  /** Closes the socket and ends every pending command and wait now. Safe to call twice. */
   close(): void {
     try {
       this.#socket.close();
     } catch {
       // Already closed.
     }
+    this.#teardown();
+  }
+
+  /**
+   * Ends every pending command (rejected) and wait (resolved undefined), clearing their timers. Called by `close()`,
+   * and on the socket's `close`, whichever comes first; the second call finds nothing left.
+   */
+  #teardown(): void {
+    for (const waiting of this.#waiting.values()) {
+      waiting.reject(new Error("the browser connection closed"));
+    }
+    this.#waiting.clear();
+    for (const listener of this.#listeners) listener({ method: CLOSED });
   }
 }
 
@@ -422,10 +429,15 @@ export async function handleBrowserSpike(request: Request, env: Env): Promise<Re
   const mutation = request.method !== "GET" && request.method !== "HEAD";
   if (mutation && !isSameOriginBrowserRequest(request))
     return fail("Cross-site request refused", 403);
-  // Reads too, as core's extension routes do: only the page itself may be opened by typing its address ("none").
+  // Reads too, as core's extension routes do. The page itself may be opened from anywhere as a top-level document (a
+  // link, the address bar, the return from Access): it is static markup with no data and no side effect.
   const site = request.headers.get("Sec-Fetch-Site");
-  const fetchedPage = path === BROWSER_SPIKE_PREFIX && site === "none";
-  if (!mutation && site !== null && site !== "same-origin" && !fetchedPage)
+  const openedPage =
+    path === BROWSER_SPIKE_PREFIX &&
+    request.method === "GET" &&
+    request.headers.get("Sec-Fetch-Mode") === "navigate" &&
+    request.headers.get("Sec-Fetch-Dest") === "document";
+  if (!mutation && site !== null && site !== "same-origin" && !openedPage)
     return fail("Cross-site request refused", 403);
 
   try {
@@ -486,14 +498,14 @@ export async function handleBrowserSpike(request: Request, env: Env): Promise<Re
 }
 
 /**
- * Whether a redirect stayed on the login's own site: one host equals or is a subdomain of the other (`reddit.com` and
- * `www.reddit.com`). A jump to a separate sign-in host (an IdP) is not: the baseline and the candidate rule stay on the
- * host the owner asked for.
+ * Whether a redirect stayed on the login's own site: the same host, or the same host with or without `www.`
+ * (`reddit.com` and `www.reddit.com`). Any other host is not, even a subdomain (`accounts.exa.ai` from `exa.ai` is a
+ * sign-in host): the baseline and the candidate rule stay on the host the owner asked for.
  */
 export function sameSite(a: string, b: string): boolean {
   const x = a.toLowerCase();
   const y = b.toLowerCase();
-  return x === y || x.endsWith("." + y) || y.endsWith("." + x);
+  return x === y || x === "www." + y || y === "www." + x;
 }
 
 /** Opens a guarded browser at the login page, takes the cookie baseline and hands it to the owner (spike steps 1–5). */
@@ -543,7 +555,8 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
       const navigated = await cdp.send("Page.navigate", { url: page.toString() });
       // A guardrail block or DNS failure comes back here, not as a throw: say why Live View shows an error page.
       navError = typeof navigated["errorText"] === "string" ? navigated["errorText"] : null;
-      loaded = (await load) !== undefined;
+      // A page that failed to navigate fires no load worth waiting 15 s for; `close()` ends the wait.
+      loaded = navError === null && (await load) !== undefined;
       // Where the login page settled (apex → www, `/login` → `/signin`): the host and URL the later checks compare to.
       const evaluated = await cdp.send("Runtime.evaluate", {
         expression: "location.href",
@@ -637,11 +650,16 @@ async function state(browser: BrowserRun, sessionId: string, request: Request): 
         typeof value === "string" ? (JSON.parse(value) as [string, string]) : ["", ""];
       at = bare(href);
       title = pageTitle.slice(0, 200);
-      handoffState = await cdp.send("Cloudflare.getHandoffState").catch((error: unknown) => ({
-        error: error instanceof Error ? error.message : String(error),
-      }));
     } catch (error) {
+      // Mid-redirect the page's script context can be gone: the target list still says where it is.
       pageError = error instanceof Error ? error.message : String(error);
+      at = pages.find((p) => p.id === targetId)?.at ?? null;
+    }
+    // Apart from the page's script: the handoff (spike step 4) doesn't depend on it.
+    try {
+      handoffState = await cdp.send("Cloudflare.getHandoffState");
+    } catch (error) {
+      handoffState = { error: error instanceof Error ? error.message : String(error) };
     } finally {
       cdp.close();
     }
@@ -822,7 +840,8 @@ export function verdictOf(read: {
   if (stopped || toLogin || status === 401 || status === 403 || page?.passwordForm === true) {
     return "signed out";
   }
-  if (status >= 400) return "error";
+  // A 3xx that wasn't followed (no or bad `Location`) or a 1xx isn't an answer either.
+  if (status < 200 || status >= 300) return "error";
   if (page?.expectFound === false) return "unclear: expected text missing";
   if (page?.expectFound === true) return "signed in";
   return "probably signed in (no expected text given)";
@@ -886,11 +905,16 @@ async function headers(
         ?.split(";")
         .map((part) => part.trim())
         .find((part) => part.toLowerCase().startsWith("frame-ancestors")) ?? null,
-    location:
-      response.headers.get("Location") === null
-        ? null
-        : bare(response.headers.get("Location") ?? ""),
+    location: locationOf(response, view.devtoolsFrontendUrl),
   });
+}
+
+/** A response's `Location`, resolved against where it was asked, without query or fragment. */
+export function locationOf(response: Response, base: string): string | null {
+  const location = response.headers.get("Location");
+  if (location === null) return null;
+  const url = URL.parse(location, base);
+  return url === null ? "(not a URL)" : bare(url.toString());
 }
 
 /** Closes the browser and reports how long it ran (spike step 7). */

@@ -105,10 +105,14 @@ $("headers").onclick = async () => {
 };
 $("read").onclick = async () => {
   if (!need()) return;
-  show(await call(sessionPath("read"), {
+  const closing = $("closeFirst").checked;
+  const data = await call(sessionPath("read"), {
     readUrl: $("readUrl").value, expect: $("expect").value, loginUrl: current.loginUrl,
-    userAgent: $("asBrowser").checked ? "browser" : "mipi", close: $("closeFirst").checked,
-  }));
+    userAgent: $("asBrowser").checked ? "browser" : "mipi", close: closing,
+  });
+  // The browser is gone once a read closed it: so is its Live View.
+  if (closing && data.closedBrowserFirst) clearView();
+  show(data);
 };
 $("close").onclick = async () => { if (!need()) return; clearView(); show(await call(sessionPath("close"), {})); };
 $("limits").onclick = async () => show(await call("/limits"));
