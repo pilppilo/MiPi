@@ -15,39 +15,53 @@ pre{background:#111;color:#eee;padding:10px;border-radius:8px;overflow:auto;max-
 
 const SCRIPT = `
 const $ = (id) => document.getElementById(id);
+// What the later steps send back: never the Live View link, which lives only in the link below.
 let current = null;
+let liveView = null;
 const show = (value) => { $("out").textContent = JSON.stringify(value, null, 2); };
+const clearView = () => { liveView = null; $("link").replaceChildren(); $("frame").replaceChildren(); };
+// One call at a time: a second Start while one runs would leave a browser nobody holds.
 const call = async (path, body) => {
+  const buttons = [...document.querySelectorAll("button")];
+  buttons.forEach((b) => { b.disabled = true; });
   const started = performance.now();
-  const response = await fetch("/api/spike/browser" + path, body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
-  const data = await response.json().catch(() => ({ error: "not JSON" }));
-  data.httpStatus = response.status;
-  data.roundTripMs = Math.round(performance.now() - started);
-  return data;
+  try {
+    const response = await fetch("/api/spike/browser" + path, body === undefined ? {} : {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => ({ error: "not JSON" }));
+    data.httpStatus = response.status;
+    data.roundTripMs = Math.round(performance.now() - started);
+    return data;
+  } catch (error) {
+    return { error: "network: " + String(error), roundTripMs: Math.round(performance.now() - started) };
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
 };
 const sessionPath = (action) => "/sessions/" + encodeURIComponent(current.sessionId) + "/" + action;
 const need = () => { if (current === null) { show({ error: "Start a browser first" }); return false; } return true; };
 const setLink = (url, expiresAt) => {
+  liveView = url;
   const a = document.createElement("a");
   a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = "Open Live View (take over)";
   $("link").replaceChildren(a, document.createTextNode(" — opens until " + new Date(expiresAt).toLocaleTimeString()));
-  current.liveView = url;
 };
+const keepTarget = (data) => { if (current !== null && data.targetId) current.targetId = data.targetId; };
 $("start").onclick = async () => {
+  clearView();
   const hosts = $("hosts").value.split(/[\\s,]+/).filter(Boolean);
   const data = await call("/start", {
     url: $("url").value, hosts, commonCdns: $("cdns").checked, handoff: $("handoff").checked,
     keepAliveMinutes: Number($("keep").value), handoffMinutes: Number($("wait").value), linkMinutes: Number($("linkmin").value),
   });
-  const { liveView, ...rest } = data;
+  const { liveView: link, ...rest } = data;
   show(rest);
   if (data.sessionId) {
     const previousHost = current === null ? null : current.host;
     current = { sessionId: data.sessionId, targetId: data.targetId, host: data.host, loginUrl: data.loginUrl, baseline: data.baseline };
     $("session").value = data.sessionId;
-    setLink(liveView, data.liveViewExpiresAt);
+    setLink(link, data.liveViewExpiresAt);
     // A new site gets a fresh read address and expected text, so one site's settings never test another.
     if (!$("readUrl").value || previousHost !== data.host) {
       $("readUrl").value = "https://" + data.host + "/";
@@ -58,24 +72,37 @@ $("start").onclick = async () => {
 $("pick").onclick = () => {
   const id = $("session").value.trim();
   if (!id) { show({ error: "Paste a session id (Browser Run usage lists the active ones)" }); return; }
+  clearView();
   // Picked up after a reload: no baseline or login URL, so "candidate" can't be judged; the rest works.
   current = { sessionId: id, targetId: undefined, host: undefined, loginUrl: undefined, baseline: [] };
-  $("link").replaceChildren();
   show({ ok: true, note: "Session picked up. Use New Live View link to take over again." });
 };
-$("state").onclick = async () => { if (need()) show(await call(sessionPath("state"), current)); };
+$("state").onclick = async () => {
+  if (!need()) return;
+  const data = await call(sessionPath("state"), {
+    targetId: current.targetId, host: current.host, loginUrl: current.loginUrl, baseline: current.baseline,
+  });
+  keepTarget(data);
+  show(data);
+};
 $("relink").onclick = async () => {
   if (!need()) return;
   const data = await call(sessionPath("live"), { targetId: current.targetId, linkMinutes: Number($("linkmin").value) });
+  keepTarget(data);
   if (data.liveView) { setLink(data.liveView, data.liveViewExpiresAt); show({ ok: true }); } else show(data);
 };
 $("inline").onclick = () => {
-  if (!need() || !current.liveView) return;
+  if (!need() || liveView === null) return;
   const frame = document.createElement("iframe");
-  frame.src = current.liveView;
+  frame.src = liveView;
   $("frame").replaceChildren(frame);
 };
-$("headers").onclick = async () => { if (need()) show(await call(sessionPath("headers"), { targetId: current.targetId })); };
+$("headers").onclick = async () => {
+  if (!need()) return;
+  const data = await call(sessionPath("headers"), { targetId: current.targetId });
+  keepTarget(data);
+  show(data);
+};
 $("read").onclick = async () => {
   if (!need()) return;
   show(await call(sessionPath("read"), {
@@ -83,7 +110,7 @@ $("read").onclick = async () => {
     userAgent: $("asBrowser").checked ? "browser" : "mipi", close: $("closeFirst").checked,
   }));
 };
-$("close").onclick = async () => { if (need()) show(await call(sessionPath("close"), {})); };
+$("close").onclick = async () => { if (!need()) return; clearView(); show(await call(sessionPath("close"), {})); };
 $("limits").onclick = async () => show(await call("/limits"));
 `;
 

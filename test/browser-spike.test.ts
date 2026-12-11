@@ -6,10 +6,13 @@ import {
   type CdpCookie,
   changedSince,
   cookiesFor,
+  defaultPath,
   domainMatches,
   guardrailRefusal,
   HOST_PATTERN,
   pathMatches,
+  sameSite,
+  verdictOf,
 } from "../src/worker/browser-spike.ts";
 import { withSpikeToken } from "./spike.ts";
 
@@ -126,5 +129,75 @@ describe("MIPI-118 spike: routes", () => {
       expect(response.status, path).toBe(404);
       await response.body?.cancel();
     }
+  });
+});
+
+describe("MIPI-118 spike: review 2 fixes", () => {
+  const signedIn = { personNeeded: false, passwordForm: false, expectFound: null };
+
+  it("reports a Cloudflare 403 challenge as challenged, not signed out", () => {
+    expect(
+      verdictOf({
+        stopped: false,
+        toLogin: false,
+        status: 403,
+        page: { ...signedIn, personNeeded: true },
+      }),
+    ).toBe("challenged (CAPTCHA, bot check or 2FA)");
+    expect(verdictOf({ stopped: false, toLogin: false, status: 403, page: signedIn })).toBe(
+      "signed out",
+    );
+    expect(
+      verdictOf({
+        stopped: false,
+        toLogin: false,
+        status: 200,
+        page: { ...signedIn, expectFound: true },
+      }),
+    ).toBe("signed in");
+    expect(verdictOf({ stopped: true, toLogin: false, status: 302, page: null })).toBe(
+      "signed out",
+    );
+  });
+
+  it("expires cookies with a very negative Max-Age or a pre-1970 Expires", () => {
+    const url = new URL("https://www.example.com/");
+    const jar = [cookie({ name: "a", domain: "www.example.com" })];
+    applySetCookie(jar, ["a=x; Max-Age=-99999999999"], url, 1_000);
+    expect(jar).toEqual([]);
+    const jar2 = [cookie({ name: "b", domain: "www.example.com" })];
+    applySetCookie(jar2, ["b=x; Expires=Wed, 31 Dec 1969 23:59:59 GMT"], url, 1_000);
+    expect(jar2).toEqual([]);
+  });
+
+  it("lets Max-Age win over Expires and keeps '=' inside attribute values", () => {
+    const url = new URL("https://www.example.com/");
+    const jar: CdpCookie[] = [];
+    applySetCookie(jar, ["s=1; Expires=Wed, 31 Dec 1969 23:59:59 GMT; Max-Age=60"], url, 1_000);
+    expect(jar.map((c) => [c.name, c.expires])).toEqual([["s", 1_060]]);
+    applySetCookie(jar, ["t=2; Path=/a=b"], url, 1_000);
+    expect(jar.find((c) => c.name === "t")?.path).toBe("/a=b");
+  });
+
+  it("defaults a cookie's path to the request path's directory", () => {
+    expect(defaultPath("/")).toBe("/");
+    expect(defaultPath("/login")).toBe("/");
+    expect(defaultPath("/app/login")).toBe("/app");
+    const jar: CdpCookie[] = [];
+    applySetCookie(jar, ["s=1"], new URL("https://www.example.com/app/login"), 1_000);
+    expect(jar[0]?.path).toBe("/app");
+  });
+
+  it("follows apex ↔ www but not a jump to a separate sign-in host", () => {
+    expect(sameSite("www.reddit.com", "reddit.com")).toBe(true);
+    expect(sameSite("reddit.com", "www.reddit.com")).toBe(true);
+    expect(sameSite("accounts.google.com", "reddit.com")).toBe(false);
+    expect(sameSite("auth.kaneo.app", "cloud.kaneo.app")).toBe(false);
+  });
+
+  it("refuses a wildcard that covers MiPi's own host", () => {
+    const own = "mipi-staging.someone.workers.dev";
+    expect(guardrailRefusal("*.someone.workers.dev", own)).toBe("it covers MiPi's own host");
+    expect(guardrailRefusal("*.other.workers.dev", own)).toBeUndefined();
   });
 });

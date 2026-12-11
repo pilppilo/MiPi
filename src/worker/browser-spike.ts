@@ -77,7 +77,17 @@ export function cookiesFor(
     .sort((a, b) => b.path.length - a.path.length);
 }
 
-/** Applies a hop's `Set-Cookie` lines to the replay's cookies: same name, domain and path replaces; empty removes. */
+/** RFC 6265 5.1.4: a cookie's path when `Set-Cookie` names none: the request path up to its last `/`. */
+export function defaultPath(requestPath: string): string {
+  if (!requestPath.startsWith("/")) return "/";
+  const last = requestPath.lastIndexOf("/");
+  return last <= 0 ? "/" : requestPath.slice(0, last);
+}
+
+/**
+ * Applies a hop's `Set-Cookie` lines to the replay's cookies (RFC 6265 5.2–5.3): same name, domain and path replaces;
+ * an empty value, a `Max-Age` of zero or less, or a past `Expires` removes. `Max-Age` wins over `Expires`.
+ */
 export function applySetCookie(
   cookies: CdpCookie[],
   lines: readonly string[],
@@ -91,12 +101,15 @@ export function applySetCookie(
     const name = pair.slice(0, at).trim();
     const value = pair.slice(at + 1).trim();
     let domain = url.hostname.toLowerCase();
-    let path = "/";
-    let expires = -1;
+    let path = defaultPath(url.pathname);
+    let maxAge: number | undefined;
+    let expiresAt: number | undefined;
     let secure = false;
     for (const attribute of attributes) {
-      const [key = "", raw = ""] = attribute.split("=", 2).map((part) => part.trim());
-      switch (key.toLowerCase()) {
+      const equals = attribute.indexOf("=");
+      const key = (equals < 0 ? attribute : attribute.slice(0, equals)).trim().toLowerCase();
+      const raw = equals < 0 ? "" : attribute.slice(equals + 1).trim();
+      switch (key) {
         case "domain":
           if (raw !== "") domain = "." + raw.replace(/^\./, "").toLowerCase();
           break;
@@ -104,11 +117,11 @@ export function applySetCookie(
           if (raw.startsWith("/")) path = raw;
           break;
         case "max-age":
-          if (/^-?\d+$/.test(raw)) expires = nowSeconds + Number(raw);
+          if (/^-?\d+$/.test(raw)) maxAge = Number(raw);
           break;
         case "expires": {
           const when = Date.parse(raw);
-          if (Number.isFinite(when) && expires === -1) expires = when / 1000;
+          if (Number.isFinite(when)) expiresAt = when / 1000;
           break;
         }
         case "secure":
@@ -120,12 +133,16 @@ export function applySetCookie(
     }
     // RFC 6265 5.3 step 6: a `Domain` that doesn't cover the host that set it is ignored, cookie and all.
     if (!domainMatches({ domain }, url.hostname)) continue;
+    // Tracked apart from the `-1` session marker, so a very negative `Max-Age` or a pre-1970 date still expires.
+    const until = maxAge !== undefined ? nowSeconds + maxAge : expiresAt;
     const index = cookies.findIndex(
       (cookie) => cookie.name === name && cookie.domain === domain && cookie.path === path,
     );
     if (index >= 0) cookies.splice(index, 1);
-    const expired = expires >= 0 && expires <= nowSeconds;
-    if (value !== "" && !expired) cookies.push({ name, value, domain, path, expires, secure });
+    const expired = until !== undefined && until <= nowSeconds;
+    if (value !== "" && !expired) {
+      cookies.push({ name, value, domain, path, expires: until ?? -1, secure });
+    }
   }
 }
 
@@ -211,6 +228,7 @@ class Cdp {
       }
       for (const listener of this.#listeners) listener(message);
     });
+    socket.addEventListener("error", () => this.close());
     socket.addEventListener("close", () => {
       for (const waiting of this.#waiting.values()) {
         waiting.reject(new Error("the browser connection closed"));
@@ -230,7 +248,10 @@ class Cdp {
       headers: { Upgrade: "websocket" },
     });
     const socket = response.webSocket;
-    if (socket === null) throw new Error("Browser Run returned no WebSocket");
+    if (socket === null) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("Browser Run returned no WebSocket");
+    }
     socket.accept();
     return new Cdp(socket);
   }
@@ -377,6 +398,10 @@ export function guardrailRefusal(pattern: string, ownHost: string): string | und
   if (!HOST_PATTERN.test(pattern)) return "not a host or *.host";
   const base = URL.parse(`https://${pattern.replace(/^\*\./, "")}/`);
   if (base === null) return "not a host";
+  // `refusedUrl` compares exact hosts; a wildcard must not cover MiPi's own host either.
+  if (pattern.startsWith("*.") && ownHost.toLowerCase().endsWith("." + base.hostname)) {
+    return "it covers MiPi's own host";
+  }
   return refusedUrl(base, [ownHost]);
 }
 
@@ -396,6 +421,11 @@ export async function handleBrowserSpike(request: Request, env: Env): Promise<Re
   const path = url.pathname.replace(/\/$/, "");
   const mutation = request.method !== "GET" && request.method !== "HEAD";
   if (mutation && !isSameOriginBrowserRequest(request))
+    return fail("Cross-site request refused", 403);
+  // Reads too, as core's extension routes do: only the page itself may be opened by typing its address ("none").
+  const site = request.headers.get("Sec-Fetch-Site");
+  const fetchedPage = path === BROWSER_SPIKE_PREFIX && site === "none";
+  if (!mutation && site !== null && site !== "same-origin" && !fetchedPage)
     return fail("Cross-site request refused", 403);
 
   try {
@@ -455,6 +485,17 @@ export async function handleBrowserSpike(request: Request, env: Env): Promise<Re
   }
 }
 
+/**
+ * Whether a redirect stayed on the login's own site: one host equals or is a subdomain of the other (`reddit.com` and
+ * `www.reddit.com`). A jump to a separate sign-in host (an IdP) is not: the baseline and the candidate rule stay on the
+ * host the owner asked for.
+ */
+export function sameSite(a: string, b: string): boolean {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  return x === y || x.endsWith("." + y) || y.endsWith("." + x);
+}
+
 /** Opens a guarded browser at the login page, takes the cookie baseline and hands it to the owner (spike steps 1–5). */
 async function start(browser: BrowserRun, request: Request, ownHost: string): Promise<Response> {
   const body = await readJson(request);
@@ -494,10 +535,14 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
     let handoffId: string | null = null;
     let loaded = false;
     let landed = page;
+    let settledAt: string | null = null;
+    let navError: string | null = null;
     try {
       await cdp.send("Page.enable");
       const load = cdp.waitFor("Page.loadEventFired", LOAD_WAIT_MS);
-      await cdp.send("Page.navigate", { url: page.toString() });
+      const navigated = await cdp.send("Page.navigate", { url: page.toString() });
+      // A guardrail block or DNS failure comes back here, not as a throw: say why Live View shows an error page.
+      navError = typeof navigated["errorText"] === "string" ? navigated["errorText"] : null;
       loaded = (await load) !== undefined;
       // Where the login page settled (apex → www, `/login` → `/signin`): the host and URL the later checks compare to.
       const evaluated = await cdp.send("Runtime.evaluate", {
@@ -506,7 +551,14 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
       });
       const href = (evaluated["result"] as { value?: unknown } | undefined)?.value;
       const settled = typeof href === "string" ? URL.parse(href) : null;
-      if (settled !== null && settled.protocol === "https:") landed = settled;
+      settledAt = settled === null ? null : bare(settled.toString());
+      if (
+        settled !== null &&
+        settled.protocol === "https:" &&
+        sameSite(settled.hostname, page.hostname)
+      ) {
+        landed = settled;
+      }
       if (handoff) {
         // The handoff's Done and Failed buttons are what spike step 4 watches after this connection closes.
         const handed = await cdp.send("Cloudflare.handoff", {
@@ -533,6 +585,8 @@ async function start(browser: BrowserRun, request: Request, ownHost: string): Pr
       sessionId: session.sessionId,
       targetId: target.id,
       requested: bare(page.toString()),
+      settledAt,
+      navError,
       loginUrl: bare(landed.toString()),
       host: landed.hostname,
       guardrails: hosts,
@@ -686,8 +740,9 @@ async function read(
     });
     if (next === null) break;
     await response.body?.cancel().catch(() => undefined);
-    if (next.hostname !== url.hostname) {
-      stopped = `redirects to another host (${next.hostname}); MiPi stops there`;
+    // `host`, not `hostname`: a same-name redirect to another port is another origin too.
+    if (next.host !== url.host) {
+      stopped = `redirects to another host (${next.host}); MiPi stops there`;
       break;
     }
     // Same host is not enough: no step down to http, and the same address rules as the first request.
@@ -723,23 +778,19 @@ async function read(
     hops.some(
       (h) => h.location !== null && h.location.replace(/\/$/, "") === loginUrl.replace(/\/$/, ""),
     );
-  const status = last?.status ?? 0;
-  const verdict =
-    stopped !== null ||
-    toLogin ||
-    status === 401 ||
-    status === 403 ||
-    page?.["passwordForm"] === true
-      ? "signed out"
-      : page !== null && page["personNeeded"] !== null
-        ? "challenged (CAPTCHA, bot check or 2FA)"
-        : status >= 400
-          ? "error"
-          : page?.["expectFound"] === false
-            ? "unclear: expected text missing"
-            : page?.["expectFound"] === true
-              ? "signed in"
-              : "probably signed in (no expected text given)";
+  const verdict = verdictOf({
+    stopped: stopped !== null,
+    toLogin,
+    status: last?.status ?? 0,
+    page:
+      page === null
+        ? null
+        : {
+            personNeeded: page["personNeeded"] !== null,
+            passwordForm: page["passwordForm"] === true,
+            expectFound: page["expectFound"] as boolean | null,
+          },
+  });
   return json({
     verdict,
     userAgent: asBrowser ? "browser" : `mipi/${MIPI_VERSION}`,
@@ -755,17 +806,52 @@ async function read(
   });
 }
 
+/** What a read's answer says about the session. A challenge is checked first: Cloudflare's comes as a `403`. */
+export function verdictOf(read: {
+  readonly stopped: boolean;
+  readonly toLogin: boolean;
+  readonly status: number;
+  readonly page: {
+    readonly personNeeded: boolean;
+    readonly passwordForm: boolean;
+    readonly expectFound: boolean | null;
+  } | null;
+}): string {
+  const { stopped, toLogin, status, page } = read;
+  if (page?.personNeeded === true) return "challenged (CAPTCHA, bot check or 2FA)";
+  if (stopped || toLogin || status === 401 || status === 403 || page?.passwordForm === true) {
+    return "signed out";
+  }
+  if (status >= 400) return "error";
+  if (page?.expectFound === false) return "unclear: expected text missing";
+  if (page?.expectFound === true) return "signed in";
+  return "probably signed in (no expected text given)";
+}
+
 /** A fresh Live View link (a reconnect after the first one expired). Returned only here. */
+/** The page to show: the one given, or the session's first page for a session picked up by id after a reload. */
+async function targetOf(
+  browser: BrowserRun,
+  sessionId: string,
+  given: string | undefined,
+): Promise<string | undefined> {
+  return given ?? (await onBrowser(browser, sessionId, pagesOf))[0]?.id;
+}
+
 async function live(browser: BrowserRun, sessionId: string, request: Request): Promise<Response> {
   const body = (await readJson(request)) ?? {};
-  const targetId = text(body["targetId"]);
+  const targetId = await targetOf(browser, sessionId, text(body["targetId"]));
   const linkMs = minutes(body["linkMinutes"], 1, 60, 5) * 60_000;
   const view = await browser.getLiveView(sessionId, {
     mode: "tab",
     ...(targetId === undefined ? {} : { targetId }),
     expiresInMs: linkMs,
   });
-  return json({ liveView: view.devtoolsFrontendUrl, liveViewExpiresAt: Date.now() + linkMs });
+  return json({
+    liveView: view.devtoolsFrontendUrl,
+    liveViewExpiresAt: Date.now() + linkMs,
+    targetId: targetId ?? null,
+  });
 }
 
 /**
@@ -778,7 +864,7 @@ async function headers(
   request: Request,
 ): Promise<Response> {
   const body = (await readJson(request)) ?? {};
-  const targetId = text(body["targetId"]);
+  const targetId = await targetOf(browser, sessionId, text(body["targetId"]));
   const view = await browser.getLiveView(sessionId, {
     mode: "tab",
     ...(targetId === undefined ? {} : { targetId }),
@@ -791,6 +877,7 @@ async function headers(
   await response.body?.cancel().catch(() => undefined);
   const csp = response.headers.get("Content-Security-Policy");
   return json({
+    targetId: targetId ?? null,
     status: response.status,
     host: new URL(view.devtoolsFrontendUrl).host,
     xFrameOptions: response.headers.get("X-Frame-Options"),
