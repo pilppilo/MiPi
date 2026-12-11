@@ -27,7 +27,10 @@ const view = (overrides: Partial<BrowserView> = {}): BrowserView => ({
 });
 
 /** `/api/browser` as a fake that follows take-over and hand-back; every request is kept. */
-function api(initial: BrowserView, gate?: { hold?: Promise<void> }) {
+function api(
+  initial: BrowserView,
+  gate?: { hold?: Promise<void>; failNext?: boolean; replace?: BrowserView },
+) {
   const sent: { url: string; method: string; body: unknown }[] = [];
   let current = initial;
   const viewer = () => (current.takeover.active ? CONTROL : WATCH);
@@ -37,6 +40,15 @@ function api(initial: BrowserView, gate?: { hold?: Promise<void> }) {
     sent.push({ url: input, method, body });
     switch (input) {
       case "/api/browser": {
+        // The browser changed elsewhere (Settings), or the next read fails once.
+        if (gate?.replace !== undefined) {
+          current = gate.replace;
+          gate.replace = undefined;
+        }
+        if (gate?.failNext === true) {
+          gate.failNext = false;
+          return Response.json({ error: "The browser didn't answer" }, { status: 503 });
+        }
         // A read can be held in flight, answering with the browser as it was when asked.
         const asked = current;
         const hold = gate?.hold;
@@ -220,6 +232,39 @@ describe("the Workbench's Browser", () => {
     expect(sent.filter(({ url }) => url === "/api/browser").length).toBe(2);
     expect(sent.filter(({ url }) => url === "/api/browser/live-view").length).toBe(1);
     expect(frame()?.getAttribute("src")).toBe(WATCH);
+  });
+
+  it("clears a failed look's alert once a later look answers (review)", async () => {
+    const gate: { failNext?: boolean } = { failNext: true };
+    api(view(), gate);
+    const shown = mount(<WorkbenchBrowser requests={[]} disabled={false} />);
+    await settle();
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    // The next look (here: a card came) answers.
+    shown.rerender(<WorkbenchBrowser requests={[needsYou]} disabled={false} />);
+    await settle();
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(frame()?.getAttribute("src")).toBe(WATCH);
+  });
+
+  it("looks again as Settings closes, so a browser just turned on shows at once (review)", async () => {
+    const off = view({
+      settings: { backend: "off", hoursPerMonth: 50, screen: "desktop" },
+      status: { kind: "off" },
+    });
+    const gate: { replace?: BrowserView } = {};
+    api(off, gate);
+    const shown = mount(<WorkbenchBrowser requests={[]} disabled={false} settingsOpen={false} />);
+    await settle();
+    expect(document.body.textContent).toContain("The browser is off.");
+    shown.rerender(<WorkbenchBrowser requests={[]} disabled={false} settingsOpen />);
+    await settle();
+    // Turned on in Settings, then Settings closes.
+    gate.replace = view({ status: { kind: "stopped" } });
+    shown.rerender(<WorkbenchBrowser requests={[]} disabled={false} settingsOpen={false} />);
+    await settle();
+    expect(document.body.textContent).not.toContain("The browser is off.");
+    expect(document.body.textContent).toContain("The browser is stopped.");
   });
 
   it("offers one Take over while a needs-you bar is up (review)", async () => {

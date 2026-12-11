@@ -61,7 +61,7 @@ import { TOUCH_INPUT } from "./useMedia.ts";
 import { usePiSession } from "./usePiSession.ts";
 import { Workbench } from "./Workbench.tsx";
 import { WorkbenchBrowser } from "./WorkbenchBrowser.tsx";
-import { browserActivity } from "./session/browser-activity.ts";
+import { browserActivity, browserTakeoverRequests } from "./session/browser-activity.ts";
 
 interface ChatSessionProps {
   readonly sessionId: string;
@@ -237,11 +237,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   // The Workbench's Browser can open from Chat (MIPI-118 PR 3c) where the agent has both.
   const canOpenBrowser = hasBrowser && spaces.some(({ id }) => id === "workbench");
   // The current run uses the browser: Chat says so, and the line opens the Workbench's Browser.
-  // Not while the run waits for the owner to turn the browser on: nothing runs in it yet.
   const usingBrowser =
-    canOpenBrowser &&
-    activeConversation?.live != null &&
-    !approvalsHere.some(({ browserRequest }) => browserRequest?.kind === "enable")
+    canOpenBrowser && activeConversation?.live != null
       ? browserActivity(activeConversation.tools)
       : undefined;
   const isConnected = session.status === "connected";
@@ -764,12 +761,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                         onView: showWorkbenchView,
                         panel: (
                           <WorkbenchBrowser
-                            requests={approvals.filter(
-                              ({ browserRequest }) => browserRequest?.kind === "takeover",
-                            )}
+                            requests={browserTakeoverRequests(approvals, session.conversations)}
                             // The owner's one browser, not this conversation's: an archived chat open beside it
                             // doesn't lock it (a card of an archived chat is refused by the agent).
                             disabled={!isConnected}
+                            settingsOpen={settingsOpen}
                             {...(settingsOpen ? {} : { onOpenSettings: toggleSettings })}
                           />
                         ),

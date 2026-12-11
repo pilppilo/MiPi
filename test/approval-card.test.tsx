@@ -82,7 +82,7 @@ describe("the approval card", () => {
         approval={{
           ...approval,
           tool: "browser_open",
-          summary: "Turn on the browser to open example.com/ in the browser.",
+          summary: "Turn on the browser to open example.com/.",
           browserRequest: {
             kind: "enable",
             backendId: "sandbox",
@@ -96,7 +96,7 @@ describe("the approval card", () => {
       />,
     );
     expect(html).toContain("MiPi wants to turn on the browser");
-    expect(html).toContain("Turn on the browser to open example.com/ in the browser.");
+    expect(html).toContain("Turn on the browser to open example.com/.");
     expect(html).toContain("50");
     expect(html.indexOf(">Keep off<")).toBeLessThan(html.indexOf(">Turn on<"));
     // No private data in the chat: no lock warning.
@@ -109,7 +109,7 @@ describe("the approval card", () => {
         approval={{
           ...approval,
           tool: "browser_open",
-          summary: "Turn on the browser to open example.com/ in the browser.",
+          summary: "Turn on the browser to open example.com/.",
           browserRequest: {
             kind: "enable",
             backendId: "sandbox",
@@ -133,7 +133,7 @@ describe("the approval card", () => {
         approval={{
           ...approval,
           tool: "browser_open",
-          summary: "Turn on the browser to open example.com/search in the browser (with a query).",
+          summary: "Turn on the browser to open example.com/search (with a query).",
           arguments: '{\n  "url": "https://example.com/search?q=order-12345"\n}',
           browserRequest: {
             kind: "enable",

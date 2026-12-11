@@ -32,6 +32,31 @@ describe("the browser line", () => {
     ).toEqual({});
   });
 
+  it("doesn't show for a browser call that was refused, denied or still waits on a card (review)", () => {
+    // Keep off on the turn-on card, or the month's hours used: done, with nothing in the browser.
+    expect(
+      browserActivity([
+        { callId: "a", name: "browser_open", status: "done", output: "Denied by the owner." },
+      ]),
+    ).toBeUndefined();
+    // Parked on the turn-on card: the card shows; the browser isn't on yet.
+    expect(
+      browserActivity([{ callId: "a", name: "browser_open", status: "waiting" }]),
+    ).toBeUndefined();
+    // An earlier call that worked still counts while a later one waits.
+    expect(
+      browserActivity([
+        {
+          callId: "a",
+          name: "browser_open",
+          status: "done",
+          details: { url: "https://one.example/" },
+        },
+        { callId: "b", name: "browser_ask_owner", status: "waiting" },
+      ]),
+    ).toEqual({ site: "one.example" });
+  });
+
   it("links straight to the Workbench's Browser", () => {
     expect(conversationHref(4, "workbench", "browser")).toBe(
       "?conversation=4&space=workbench&view=browser",

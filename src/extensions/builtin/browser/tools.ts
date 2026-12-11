@@ -181,12 +181,22 @@ async function rearmMeter(api: Api, context: Context): Promise<void> {
 
 export { BROWSER_LOCK_REASON };
 
-/** What the open card names: the host and path, never the query, which is where data would ride (as `web_fetch`). */
-function describeOpen(url: unknown): string {
+/** The page an open card names: the host and path, never the query, which is where data would ride (as `web_fetch`). */
+function openTarget(url: unknown): { readonly page: string; readonly query: string } | undefined {
   const parsed = typeof url === "string" ? URL.parse(url.trim()) : null;
   return parsed === null
+    ? undefined
+    : {
+        page: clipForCard(parsed.host + parsed.pathname),
+        query: parsed.search === "" ? "" : " (with a query)",
+      };
+}
+
+function describeOpen(url: unknown): string {
+  const target = openTarget(url);
+  return target === undefined
     ? "Open a web page in the browser"
-    : `Open ${clipForCard(parsed.host + parsed.pathname)} in the browser${parsed.search === "" ? "" : " (with a query)"}`;
+    : `Open ${target.page} in the browser${target.query}`;
 }
 
 function describeClick(ref: unknown): string {
@@ -293,7 +303,7 @@ async function offerToTurnOn(
         : { lockedFrom: clipForCard(describeOrigins(origins), MAX_LOCKED_FROM) }),
     };
     const doc = await tx.doc(ApprovalSummaryDoc, api.taskId);
-    doc.summary = `Turn on the browser to ${summary.charAt(0).toLowerCase()}${summary.slice(1)}.`;
+    doc.summary = summary;
     doc.browserRequest = request;
     return "ask";
   }, context);
@@ -469,7 +479,16 @@ export const browserOpenTool: ToolRegistration = {
     const refused = refusedUrl(parsed, ownHosts);
     if (refused !== undefined) return fail(`Not opened: ${refused}.`);
     if (api.wake === undefined) {
-      const offered = await offerToTurnOn(api, context, "opened", describeOpen(url), args);
+      const target = openTarget(url);
+      const offered = await offerToTurnOn(
+        api,
+        context,
+        "opened",
+        target === undefined
+          ? "Turn on the browser to open a web page."
+          : `Turn on the browser to open ${target.page}${target.query}.`,
+        args,
+      );
       if (offered !== undefined) return offered;
     }
     const ready = await readyBrowser(api, context);
@@ -698,6 +717,8 @@ export const browserAskOwnerTool: ToolRegistration = {
     reason: str({
       minLength: 1,
       maxLength: MAX_ASK_OWNER_REASON,
+      // Words, not only spaces: the card and the Workbench show them.
+      pattern: "\\S",
       description: "What the owner needs to do, in a few plain words, like: enter the 2FA code",
     }),
   }),

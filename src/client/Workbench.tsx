@@ -15,6 +15,7 @@ import type {
 } from "../protocol.ts";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { approvalsForBot, type BotActivity, tasksOfBot } from "./session/bots-list.ts";
+import { browserTakeoverRequests } from "./session/browser-activity.ts";
 import type { SessionClient } from "./session/session-client.ts";
 import type { ToolProgress } from "./session/session-state.ts";
 import { BotMark, botStatusLabel } from "./marks.tsx";
@@ -209,9 +210,7 @@ export function Workbench({
 
   // The Browser tab's dot: a "needs you" card waits on the owner in the browser. The browser is the owner's one
   // browser whichever bot asked, so any bot's card counts, as the Browser panel shows them all.
-  const browserNeedsYou = approvals.some(
-    ({ browserRequest }) => browserRequest?.kind === "takeover",
-  );
+  const browserNeedsYou = browserTakeoverRequests(approvals, conversations).length > 0;
   const switcher =
     browser === undefined ? null : (
       <div className="workbench-views" role="tablist" aria-label="Workbench">

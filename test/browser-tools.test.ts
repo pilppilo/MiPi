@@ -624,6 +624,7 @@ class FakeSandbox implements SandboxBrowser {
   async viewOnly(): Promise<void> {
     this.viewOnlyCalls++;
   }
+  async allowInput(): Promise<void> {}
 
   #land(url: string): BrowserCall<PageValue> {
     this.url = this.landing ?? url;
@@ -1220,7 +1221,7 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
           backendLabel: "Cloud browser",
           hoursPerMonth: 50,
         });
-        expect(doc?.summary).toBe("Turn on the browser to open example.com/ in the browser.");
+        expect(doc?.summary).toBe("Turn on the browser to open example.com/.");
         await agent.decide(request, "deny");
         expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
         expect(sandbox.calls).toEqual([]);
@@ -1256,7 +1257,7 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
         const request = await agent.pending();
         const doc = await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx);
         // The lock's warning rides on the request, whole; the summary only names the step.
-        expect(doc?.summary).toBe("Turn on the browser to open example.com/ in the browser.");
+        expect(doc?.summary).toBe("Turn on the browser to open example.com/.");
         expect(doc?.browserRequest).toMatchObject({
           kind: "enable",
           lockedFrom: "api.example.com",
@@ -1632,6 +1633,27 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       // Cancelled from Chat, not from the Browser: the tool's wake hands it back.
       await agent.decide(card, "deny");
       await done();
+      expect(agent.meter.takeover()).toBeUndefined();
+      expect(sandbox.viewOnlyCalls).toBe(1);
+    });
+  });
+
+  it("refuses to ask with a reason that is only spaces (review)", () =>
+    withAgent("ask-owner-blank-reason", runningOn("https://example.com/login"), async (agent) => {
+      const [result] = await agent.turn(agent.main, call("browser_ask_owner", { reason: "   " }));
+      expect(result!.isError).toBe(true);
+      expect(approvalsIn(await agent.graph())).toEqual([]);
+    }));
+
+  it("ends the take-over on Stop even when stopping the browser fails (review)", () => {
+    const sandbox = runningOn("https://example.com/");
+    sandbox.stop = async () => {
+      throw new Error("container busy");
+    };
+    return withAgent("control-stop-fails", sandbox, async (agent) => {
+      const control = controlOf(agent);
+      await control.takeOver();
+      expect(await control.stop()).toMatchObject({ ok: false, status: 503 });
       expect(agent.meter.takeover()).toBeUndefined();
       expect(sandbox.viewOnlyCalls).toBe(1);
     });

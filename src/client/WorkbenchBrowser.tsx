@@ -25,11 +25,22 @@ export interface WorkbenchBrowserProps {
   readonly disabled: boolean;
   /** Opens Settings, for turning the browser on or choosing it. */
   readonly onOpenSettings?: () => void;
+  /** Whether Settings is open over the Workbench: the panel looks again as it closes (the browser may be on now). */
+  readonly settingsOpen?: boolean;
 }
+
+/** What a viewer link depends on: the browser chosen, and whether the owner has it (the link carries input then). */
+const viewerKey = (view: BrowserView): string =>
+  `${view.settings.backend}:${view.takeover.active ? "input" : "watch"}`;
 
 const SCREEN_RATIO = { desktop: "1280 / 800", phone: "412 / 915" } as const;
 
-export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: WorkbenchBrowserProps) {
+export function WorkbenchBrowser({
+  requests,
+  disabled,
+  onOpenSettings,
+  settingsOpen = false,
+}: WorkbenchBrowserProps) {
   const [view, setView] = useState<BrowserView | undefined>();
   const [viewerUrl, setViewerUrl] = useState<string | undefined>();
   const [failure, setFailure] = useState<string | undefined>();
@@ -40,49 +51,69 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
    * Stop, drops its answer: it would show the browser as it was (read-only again, or still stopped).
    */
   const sequence = useRef(0);
-  /** Whether the viewer link shown now was given with input (taken over): a new one is asked for only on a change. */
-  const viewerFor = useRef<boolean | undefined>(undefined);
+  /**
+   * What the viewer link shown now was given for: the browser, and whether with input (taken over). A new one is asked
+   * for only when that changes. Undefined while no link is shown.
+   */
+  const viewerFor = useRef<string | undefined>(undefined);
+  /** The failure a look showed, so a later look that answers clears that one and not an action's. */
+  const lookFailure = useRef<string | undefined>(undefined);
 
   /** Reads the browser, then the viewer's link while it runs. Starts nothing. */
-  const load = async (signal?: AbortSignal): Promise<void> => {
+  const load = async (signal?: AbortSignal): Promise<boolean> => {
     const mine = ++sequence.current;
     // Read through a call: the signal can abort, or a newer read or action start, while a request is out.
     const aborted = (): boolean => signal?.aborted === true || mine !== sequence.current;
     const loaded = await browserApi.view(signal);
-    if (aborted()) return;
+    if (aborted()) return false;
     setView(loaded);
-    if (loaded.status.kind !== "running" || !loaded.status.ready) {
+    // A browser with no screen to watch has no link to ask for.
+    const watchable = loaded.backends.some(
+      ({ id, liveView }) => id === loaded.settings.backend && liveView,
+    );
+    if (loaded.status.kind !== "running" || !loaded.status.ready || !watchable) {
       showViewer(undefined, undefined);
-      return;
+      return true;
     }
     // The link shown still fits (the same browser, still watched or still taken over): asking again would only cost
     // the agent and the sandbox another round.
-    if (viewerFor.current === loaded.takeover.active) return;
+    if (viewerFor.current === viewerKey(loaded)) return true;
     try {
       const { liveViewUrl } = await browserApi.liveView();
-      if (!aborted()) showViewer(liveViewUrl, loaded.takeover.active);
+      if (!aborted()) showViewer(liveViewUrl, loaded);
     } catch {
       // Stopped in between, or out of hours: the next look shows why.
       if (!aborted()) showViewer(undefined, undefined);
     }
+    return true;
   };
 
-  /** Shows a viewer link, remembering whether it was given with input (undefined when there is none). */
-  const showViewer = (url: string | undefined, takenOver: boolean | undefined): void => {
-    viewerFor.current = url === undefined ? undefined : takenOver;
+  /** Shows a viewer link, remembering what it was given for (`viewerKey`). */
+  const showViewer = (url: string | undefined, given: BrowserView | undefined): void => {
+    viewerFor.current = url === undefined || given === undefined ? undefined : viewerKey(given);
     setViewerUrl(url);
   };
   // Not while an action runs: its own answer says what the browser is now.
   const look = useEffectEvent(async (signal: AbortSignal) => {
     if (busy !== undefined) return;
-    await load(signal).catch((error: unknown) => {
-      if (!signal.aborted) setFailure(error instanceof Error ? error.message : String(error));
-    });
+    // A look that answered clears what an earlier look failed with: the panel shows the browser as it is now. An
+    // action's failure stays until the next action, since the action's own look follows it.
+    await load(signal).then(
+      (applied) => {
+        if (applied) setFailure((shown) => (shown === lookFailure.current ? undefined : shown));
+      },
+      (error: unknown) => {
+        if (signal.aborted) return;
+        lookFailure.current = error instanceof Error ? error.message : String(error);
+        setFailure(lookFailure.current);
+      },
+    );
   });
 
-  // On open, whenever a "needs you" card comes or goes, and every so often while open.
+  // On open, whenever a "needs you" card comes or goes, when Settings closes, and every so often while open.
   const requestKey = requests.map(({ id }) => id).join(",");
   useEffect(() => {
+    if (settingsOpen) return;
     const controller = new AbortController();
     void look(controller.signal);
     const timer = window.setInterval(() => void look(controller.signal), BROWSER_POLL_MS);
@@ -90,7 +121,7 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [requestKey]);
+  }, [requestKey, settingsOpen]);
 
   const act = async (what: Busy, work: () => Promise<void>): Promise<void> => {
     if (disabled || busy !== undefined) return;
@@ -111,7 +142,7 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
 
   const showStarted = (started: BrowserStarted): void => {
     setView(started.view);
-    showViewer(started.liveViewUrl, started.view.takeover.active);
+    showViewer(started.liveViewUrl, started.view);
   };
 
   const release = (what: "done" | "cancel", answer: BrowserRelease) =>
@@ -125,7 +156,11 @@ export function WorkbenchBrowser({ requests, disabled, onOpenSettings }: Workben
     <Pill
       icon={PILL_ICONS.refresh}
       disabled={disabled || busy !== undefined}
-      onClick={() => void act("refresh", () => load())}
+      onClick={() =>
+        void act("refresh", async () => {
+          await load();
+        })
+      }
     >
       {busy === "refresh" ? "Refreshing…" : "Refresh"}
     </Pill>

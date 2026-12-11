@@ -103,7 +103,15 @@ async function handleView(
   headers.delete(BROWSER_VIEW_ONLY_HEADER);
   if (served?.takenOver !== true) headers.set(BROWSER_VIEW_ONLY_HEADER, "1");
   const response = await view.fetch(new Request(inner, { method: "GET", headers }));
-  if (response.webSocket !== null) return response;
+  if (response.webSocket !== null) {
+    // The upgrade keeps only what a WebSocket needs from the backend: a cookie on a 101 would reach MiPi's origin too.
+    const protocol = response.headers.get("Sec-WebSocket-Protocol");
+    return new Response(null, {
+      status: 101,
+      webSocket: response.webSocket,
+      ...(protocol === null ? {} : { headers: { "Sec-WebSocket-Protocol": protocol } }),
+    });
+  }
   const replyHeaders = new Headers(response.headers);
   // The container runs untrusted pages: nothing it answers may set a cookie on MiPi's origin (as `extension-routes`).
   replyHeaders.delete("Set-Cookie");

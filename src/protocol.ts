@@ -2479,7 +2479,8 @@ function parseBrowserRequest(value: unknown): BrowserRequest | undefined {
   switch (value.kind) {
     case "takeover":
       return typeof value.site === "string" &&
-        value.site.length <= 253 &&
+        // A host with its port: 253 for the name, 6 for ":65535".
+        value.site.length <= 259 &&
         typeof value.reason === "string" &&
         value.reason.length <= 600
         ? { kind: "takeover", site: value.site, reason: value.reason }

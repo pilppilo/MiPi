@@ -152,6 +152,11 @@ export interface BrowserLiveView {
    * opens, so without this a view opened during a take-over would keep driving the browser after it ends.
    */
   viewOnly(): Promise<void>;
+  /**
+   * The owner took the browser over: views opened for them from now on carry input. The backend holds this itself,
+   * so a view that opens while the owner hands back is decided by the backend's own state, not a mark read earlier.
+   */
+  allowInput(): Promise<void>;
 }
 
 /** A browser backend, running on this lane. */

@@ -168,7 +168,10 @@ describe("the sandbox's run record (PR 3b)", () => {
       expect(storage.values.get(ENDED_KEY)).toMatchObject([{ runId: "new" }]);
     }));
 
-  /** Opens a viewer's WebSocket on the sandbox, watching or in control, and sends it `frames`. */
+  /** noVNC's side of the handshake: RFB 3.8, security type None, ClientInit (shared). */
+  const HANDSHAKE = [...new TextEncoder().encode("RFB 003.008\n"), 1, 1];
+
+  /** Opens a viewer's WebSocket on the sandbox, watching or in control, and sends it the handshake, then `frames`. */
   async function viewer(box: MipiSandbox, viewOnly: boolean, frames: readonly number[][]) {
     const response = await box.fetch(
       new Request("https://sandbox/websockify", {
@@ -180,7 +183,7 @@ describe("the sandbox's run record (PR 3b)", () => {
     );
     const socket = response.webSocket!;
     socket.accept();
-    for (const frame of frames) socket.send(new Uint8Array(frame).buffer);
+    for (const frame of [HANDSHAKE, ...frames]) socket.send(new Uint8Array(frame).buffer);
     // Let the frames cross both ends.
     await new Promise((resolve) => setTimeout(resolve, 30));
     socket.close(1000, "done");
@@ -195,7 +198,7 @@ describe("the sandbox's run record (PR 3b)", () => {
       await storage.put(RUN_KEY, { runId: "r", startedAt: now - 60_000, idleUntil: now + 60_000 });
       await viewer(box, true, [UPDATE_REQUEST, KEY]);
       // The screen update request goes through; the key never reaches the browser.
-      expect(container.upstream.map((frame) => new Uint8Array(frame)[0])).toEqual([3]);
+      expect(container.upstream.map((frame) => new Uint8Array(frame)[0])).toEqual([82, 3]);
       expect((storage.values.get(RUN_KEY) as { idleUntil: number }).idleUntil).toBe(now + 60_000);
     }));
 
@@ -203,24 +206,37 @@ describe("the sandbox's run record (PR 3b)", () => {
     withSandbox("in-control", async ({ box, storage, container }) => {
       const now = Date.now();
       await storage.put(RUN_KEY, { runId: "r", startedAt: now - 60_000, idleUntil: now + 60_000 });
+      await box.allowInput();
       await viewer(box, false, [UPDATE_REQUEST, KEY]);
-      expect(container.upstream.map((frame) => new Uint8Array(frame)[0])).toEqual([3, 4]);
+      expect(container.upstream.map((frame) => new Uint8Array(frame)[0])).toEqual([82, 3, 4]);
       expect((storage.values.get(RUN_KEY) as { idleUntil: number }).idleUntil).toBeGreaterThan(
         now + IDLE_MS - 5_000,
       );
     }));
 
+  /** Opens a view for the owner in control (no view-only mark), handshake sent; the caller drives it. */
+  async function controlled(box: MipiSandbox) {
+    const response = await box.fetch(
+      new Request("https://sandbox/websockify", { headers: { Upgrade: "websocket" } }),
+    );
+    const socket = response.webSocket!;
+    socket.accept();
+    const closed = new Promise<CloseEvent>((resolve) =>
+      socket.addEventListener("close", (event) => resolve(event)),
+    );
+    socket.send(new Uint8Array(HANDSHAKE).buffer);
+    return { socket, closed };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const types = (container: FakeContainer) =>
+    container.upstream.map((frame) => new Uint8Array(frame)[0]);
+
   it("stops an open view's input once the owner hands the browser back (review)", () =>
     withSandbox("hand-back", async ({ box, storage, container }) => {
       const now = Date.now();
       await storage.put(RUN_KEY, { runId: "r", startedAt: now - 60_000, idleUntil: now + 60_000 });
-      // Opened while the owner had the browser.
-      const response = await box.fetch(
-        new Request("https://sandbox/websockify", { headers: { Upgrade: "websocket" } }),
-      );
-      const socket = response.webSocket!;
-      socket.accept();
-      const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+      await box.allowInput();
+      const { socket } = await controlled(box);
       socket.send(new Uint8Array(KEY).buffer);
       await settle();
       await box.viewOnly();
@@ -229,6 +245,31 @@ describe("the sandbox's run record (PR 3b)", () => {
       socket.send(new Uint8Array(UPDATE_REQUEST).buffer);
       await settle();
       socket.close(1000, "done");
-      expect(container.upstream.map((frame) => new Uint8Array(frame)[0])).toEqual([4, 3]);
+      expect(types(container)).toEqual([82, 4, 3]);
+    }));
+
+  it("opens a view read-only when the owner no longer has the browser, whatever the Worker marked (review)", () =>
+    withSandbox("opened-after-hand-back", async ({ box, storage, container }) => {
+      const now = Date.now();
+      await storage.put(RUN_KEY, { runId: "r", startedAt: now - 60_000, idleUntil: now + 60_000 });
+      await box.allowInput();
+      // The Worker saw a take-over and left off the view-only mark; the hand-back lands before the view opens.
+      await box.viewOnly();
+      const { socket } = await controlled(box);
+      socket.send(new Uint8Array(KEY).buffer);
+      await settle();
+      socket.close(1000, "done");
+      expect(types(container)).toEqual([82]);
+    }));
+
+  it("closes a watching view that sends what it can't read, and passes nothing of it on (review)", () =>
+    withSandbox("unreadable", async ({ box, storage, container }) => {
+      const now = Date.now();
+      await storage.put(RUN_KEY, { runId: "r", startedAt: now - 60_000, idleUntil: now + 60_000 });
+      const { socket, closed } = await controlled(box);
+      socket.send(new Uint8Array([7, 0, 0, 0]).buffer);
+      const event = await closed;
+      expect(event.code).toBe(1008);
+      expect(types(container)).toEqual([82]);
     }));
 });

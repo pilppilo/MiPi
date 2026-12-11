@@ -219,8 +219,12 @@ export class BrowserControl {
           BACKGROUND_CONTEXT,
         );
         if (patch.backend !== undefined) {
-          await this.#stopAll((backend) => backend.id !== settings.backend);
-          if (patch.backend !== before.backend) await this.#lane.releaseTakeover();
+          // The take-over ends with the switch even when a stop fails: Settings already says another browser or off.
+          try {
+            await this.#stopAll((backend) => backend.id !== settings.backend);
+          } finally {
+            if (patch.backend !== before.backend) await this.#lane.releaseTakeover();
+          }
         }
         return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
       }),
@@ -255,7 +259,8 @@ export class BrowserControl {
           };
         }
         const view = await this.#view(settings, reading);
-        const entry = this.#viewerUrl(ready.backend);
+        // The look above may have stopped it (the month's hours ran out meanwhile): no link to a stopped browser.
+        const entry = view.status.kind === "running" ? this.#viewerUrl(ready.backend) : undefined;
         return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
       }),
     );
@@ -266,8 +271,12 @@ export class BrowserControl {
     return this.#serial(() =>
       this.#guard("stopping", async () => {
         const settings = await this.#settings();
-        await this.#stopAll(() => true);
-        await this.#lane.releaseTakeover();
+        // The owner asked for Stop: the take-over ends even when a stop fails, and the failure is still reported.
+        try {
+          await this.#stopAll(() => true);
+        } finally {
+          await this.#lane.releaseTakeover();
+        }
         return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
       }),
     );
@@ -307,6 +316,8 @@ export class BrowserControl {
         const settings = await this.#settings();
         const running = await this.#running(settings);
         if (!running.ok) return { ok: false, status: 409, reason: running.reason };
+        // The backend learns first: a failure leaves the browser the agent's, and the owner sees why.
+        await running.backend.liveView?.allowInput();
         this.#meter.takeOver(this.#now());
         const view = await this.#view(settings, running.reading);
         const entry = this.#viewerUrl(running.backend);
