@@ -9,13 +9,22 @@
  * lane key, only its screen size.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { BrowserCall, PageValue, SandboxBrowser, SnapshotValue } from "./browser-rpc.ts";
+import type {
+  BrowserCall,
+  PageValue,
+  SandboxBrowser,
+  ScreenshotValue,
+  SnapshotValue,
+} from "./browser-rpc.ts";
 import { CdpConnection, CdpError } from "./cdp.ts";
 import {
+  type AttachedPage,
   attachToPage,
   clickNode,
   currentPage,
   navigate,
+  type PageInfo,
+  pageTargets,
   readTree,
   screenshot,
   typeInto,
@@ -33,6 +42,18 @@ const CDP_ORIGIN = `http://127.0.0.1:${CDP_PORT}`;
 const CDP_READY_TIMEOUT_MS = 30_000;
 /** Where the refs of the latest snapshot are kept: `e12` → the node's `backendDOMNodeId`. */
 const REFS_KEY = "browser.refs";
+/** The tab MiPi works in: its DevTools target id. */
+const TAB_KEY = "browser.tab";
+/** How long the WebSocket upgrade to DevTools may take. */
+const CDP_CONNECT_TIMEOUT_MS = 10_000;
+/** How long to wait for a tab a click opened to load. */
+const NEW_TAB_LOAD_MS = 10_000;
+/**
+ * The Origin the Live View's WebSocket carries to websockify, which accepts no other (`ExpectOrigin` in `start.sh`). A
+ * page in the browser can't send it (`.invalid` never resolves), so a page can't reach the VNC desktop through
+ * 127.0.0.2 or the container's own address.
+ */
+const VIEW_ORIGIN = "https://mipi-sandbox.invalid";
 /** The container sleeps after this long with no request (scale to zero). Set again after every restart. */
 const IDLE_MS = 10 * 60 * 1000;
 const READY_TIMEOUT_MS = 90_000;
@@ -106,6 +127,9 @@ export function closeSockets(
 }
 
 export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
+  /** The browser call running now; the next waits for it (`#withBrowser`). */
+  #browserQueue: Promise<void> = Promise.resolve();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // The idle timeout doesn't survive a restart of this object; set it again while the container runs. A failure
@@ -164,45 +188,50 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     const container = this.ctx.container;
     if (container === undefined) return { kind: "unavailable" };
     if (container.running) await container.destroy();
-    await this.ctx.storage.delete("screen");
+    await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
     return { kind: "stopped" };
   }
 
   async browserOpen(url: string): Promise<BrowserCall<PageValue>> {
-    return this.#withBrowser(async (cdp, sessionId) => {
+    return this.#withBrowser(async (cdp, page) => {
       await this.ctx.storage.delete(REFS_KEY);
-      return navigate(cdp, sessionId, url);
+      return navigate(cdp, page.sessionId, url);
     });
   }
 
   async browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>> {
-    return this.#withBrowser(async (cdp, sessionId) => {
-      const tree = await readTree(cdp, sessionId, maxChars);
+    return this.#withBrowser(async (cdp, page) => {
+      const tree = await readTree(cdp, page.sessionId, maxChars);
       await this.ctx.storage.put(REFS_KEY, tree.refs);
-      return { ...(await currentPage(cdp, sessionId)), text: tree.text, cut: tree.cut };
+      return { ...(await currentPage(cdp, page.sessionId)), text: tree.text, cut: tree.cut };
     });
   }
 
   async browserClick(ref: string): Promise<BrowserCall<PageValue>> {
-    return this.#withBrowser(async (cdp, sessionId) =>
-      clickNode(cdp, sessionId, await this.#node(ref)),
-    );
+    return this.#withBrowser(async (cdp, page) => {
+      const node = await this.#node(ref);
+      return this.#followNewTab(cdp, page, () => clickNode(cdp, page.sessionId, node));
+    });
   }
 
   async browserType(ref: string, text: string, submit: boolean): Promise<BrowserCall<PageValue>> {
-    return this.#withBrowser(async (cdp, sessionId) =>
-      typeInto(cdp, sessionId, await this.#node(ref), text, submit),
-    );
+    return this.#withBrowser(async (cdp, page) => {
+      const node = await this.#node(ref);
+      return this.#followNewTab(cdp, page, () => typeInto(cdp, page.sessionId, node, text, submit));
+    });
   }
 
-  async browserScreenshot(maxBytes: number): Promise<BrowserCall<string>> {
-    return this.#withBrowser((cdp, sessionId) => screenshot(cdp, sessionId, maxBytes));
+  async browserScreenshot(maxBytes: number): Promise<BrowserCall<ScreenshotValue>> {
+    return this.#withBrowser(async (cdp, page) => ({
+      url: (await currentPage(cdp, page.sessionId)).url,
+      data: await screenshot(cdp, page.sessionId, maxBytes),
+    }));
   }
 
   async browserBlank(): Promise<BrowserCall<PageValue>> {
-    return this.#withBrowser(async (cdp, sessionId) => {
+    return this.#withBrowser(async (cdp, page) => {
       await this.ctx.storage.delete(REFS_KEY);
-      return navigate(cdp, sessionId, "about:blank");
+      return navigate(cdp, page.sessionId, "about:blank");
     });
   }
 
@@ -217,12 +246,48 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   }
 
   /**
-   * Starts the browser when it isn't running, connects to its DevTools endpoint, attaches to its tab, runs `act` and
-   * closes the connection. A `CdpError` comes back as the refusal's reason; anything else is logged and named only as
-   * a failure, so no internal detail reaches the model.
+   * Runs a click or a key, then follows a tab it opened (a `target="_blank"` link): that tab becomes the one MiPi works
+   * in, and the old refs go, since they belong to the other tab.
    */
-  async #withBrowser<T>(
-    act: (cdp: CdpConnection, sessionId: string) => Promise<T>,
+  async #followNewTab(
+    cdp: CdpConnection,
+    page: AttachedPage,
+    act: () => Promise<PageInfo>,
+  ): Promise<PageValue> {
+    const before = new Set(await pageTargets(cdp));
+    const result = await act();
+    const opened = (await pageTargets(cdp)).filter((id) => !before.has(id));
+    const newest = opened.at(-1);
+    if (newest === undefined || newest === page.targetId) return result;
+    const next = await attachToPage(cdp, newest);
+    await this.ctx.storage.put(TAB_KEY, next.targetId);
+    await this.ctx.storage.delete(REFS_KEY);
+    await cdp.waitFor("Page.loadEventFired", next.sessionId, NEW_TAB_LOAD_MS);
+    return { ...(await currentPage(cdp, next.sessionId)), newTab: true };
+  }
+
+  /**
+   * One browser call at a time: two calls in one model turn would otherwise share the tab, or the second would connect
+   * while the first is still starting the container. Each call waits for the one before it, whatever its outcome.
+   */
+  #withBrowser<T>(
+    act: (cdp: CdpConnection, page: AttachedPage) => Promise<T>,
+  ): Promise<BrowserCall<T>> {
+    const run = this.#browserQueue.then(() => this.#browserCall(act));
+    this.#browserQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /**
+   * Starts the browser when it isn't running, connects to its DevTools endpoint, attaches to MiPi's tab, runs `act`
+   * and closes the connection. A `CdpError` comes back as the refusal's reason; anything else is logged and named only
+   * as a failure, so no internal detail reaches the model.
+   */
+  async #browserCall<T>(
+    act: (cdp: CdpConnection, page: AttachedPage) => Promise<T>,
   ): Promise<BrowserCall<T>> {
     const container = this.ctx.container;
     if (container === undefined) {
@@ -231,16 +296,19 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     let cdp: CdpConnection | undefined;
     try {
       if (!container.running) {
+        // A fresh browser: the refs and the tab of the one before are gone with it.
+        await this.ctx.storage.delete([REFS_KEY, TAB_KEY]);
         const status = await this.start("desktop");
-        if (status.kind !== "running") {
+        if (status.kind !== "running" || !status.ready) {
           return { ok: false, reason: "The cloud browser didn't start; try again in a minute." };
         }
       } else {
         await container.setInactivityTimeout(IDLE_MS);
       }
       cdp = await this.#connect();
-      const sessionId = await attachToPage(cdp);
-      return { ok: true, value: await act(cdp, sessionId) };
+      const page = await attachToPage(cdp, await this.ctx.storage.get<string>(TAB_KEY));
+      await this.ctx.storage.put(TAB_KEY, page.targetId);
+      return { ok: true, value: await act(cdp, page) };
     } catch (error) {
       if (error instanceof CdpError) return { ok: false, reason: error.message };
       console.error("sandbox.browser", String(error));
@@ -283,6 +351,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     // No Origin header: Chromium refuses a DevTools WebSocket that carries one (no --remote-allow-origins).
     const response = await port.fetch(`${CDP_ORIGIN}${path}`, {
       headers: { Upgrade: "websocket" },
+      signal: AbortSignal.timeout(CDP_CONNECT_TIMEOUT_MS),
     });
     const socket = response.webSocket;
     if (socket === null) {
@@ -322,6 +391,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     }
 
     headers.set("Upgrade", "websocket");
+    headers.set("Origin", VIEW_ORIGIN);
     const upstreamResponse = await port.fetch(target, { headers });
     const upstream = upstreamResponse.webSocket;
     if (upstream === null) {

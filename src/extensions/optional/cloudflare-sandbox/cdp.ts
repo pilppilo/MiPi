@@ -46,6 +46,7 @@ type Pending = {
 type Waiter = {
   readonly method: string;
   readonly sessionId: string | undefined;
+  readonly accept: (params: Params) => boolean;
   readonly resolve: (params: Params | undefined) => void;
   readonly timer: ReturnType<typeof setTimeout>;
 };
@@ -101,19 +102,21 @@ export class CdpConnection {
   }
 
   /**
-   * Waits for the event `method` on `sessionId`, or undefined after `timeoutMs`. Call it before the command that causes
-   * the event, so an event that arrives at once isn't missed.
+   * Waits for the event `method` on `sessionId` that `accept` takes (any, by default), or undefined after `timeoutMs`.
+   * Call it before the command that causes the event, so an event that arrives at once isn't missed.
    */
   waitFor(
     method: string,
     sessionId: string | undefined,
     timeoutMs: number,
+    accept: (params: Params) => boolean = () => true,
   ): Promise<Params | undefined> {
     if (this.#closed) return Promise.resolve(undefined);
     return new Promise((resolve) => {
       const waiter: Waiter = {
         method,
         sessionId,
+        accept,
         resolve,
         timer: setTimeout(() => {
           this.#waiters = this.#waiters.filter((other) => other !== waiter);
@@ -164,15 +167,17 @@ export class CdpConnection {
     const method = record["method"];
     if (typeof method !== "string") return;
     const sessionId = typeof record["sessionId"] === "string" ? record["sessionId"] : undefined;
-    const params = record["params"];
+    const raw = record["params"];
+    const params: Params = typeof raw === "object" && raw !== null ? (raw as Params) : {};
     const matched = this.#waiters.filter(
-      (waiter) => waiter.method === method && waiter.sessionId === sessionId,
+      (waiter) =>
+        waiter.method === method && waiter.sessionId === sessionId && waiter.accept(params),
     );
     if (matched.length === 0) return;
     this.#waiters = this.#waiters.filter((waiter) => !matched.includes(waiter));
     for (const waiter of matched) {
       clearTimeout(waiter.timer);
-      waiter.resolve(typeof params === "object" && params !== null ? (params as Params) : {});
+      waiter.resolve(params);
     }
   }
 

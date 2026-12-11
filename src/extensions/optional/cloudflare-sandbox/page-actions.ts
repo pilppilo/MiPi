@@ -162,14 +162,16 @@ export function formatTree(raw: unknown, maxChars: number): FormattedTree {
         (label === "" ? "" : ` "${label}"`) +
         (value === "" || value === label ? "" : ` value="${value}"`) +
         (node.states.length === 0 ? "" : ` (${node.states.join(", ")})`);
-      if (actionable) {
-        const ref = `e${next++}`;
-        refs[ref] = node.backendDOMNodeId!;
-        line += ` [${ref}]`;
-      }
+      const ref = actionable ? `e${next}` : undefined;
+      if (ref !== undefined) line += ` [${ref}]`;
       if (length + line.length + 1 > maxChars) {
         cut = true;
         return;
+      }
+      // Recorded only for a line the model sees: a ref past the cut would point at something it never read.
+      if (ref !== undefined) {
+        refs[ref] = node.backendDOMNodeId!;
+        next++;
       }
       lines.push(line);
       length += line.length + 1;
@@ -188,13 +190,29 @@ export function formatTree(raw: unknown, maxChars: number): FormattedTree {
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 
-/** Attaches to the browser's tab (opening one when none is left) and returns its session. */
-export async function attachToPage(cdp: CdpConnection): Promise<string> {
+/** The ids of the browser's open tabs, in the browser's order. */
+export async function pageTargets(cdp: CdpConnection): Promise<string[]> {
   const { targetInfos } = await cdp.send("Target.getTargets");
-  const page = (Array.isArray(targetInfos) ? targetInfos : [])
+  return (Array.isArray(targetInfos) ? targetInfos : [])
     .map(record)
-    .find((info) => info["type"] === "page" && !text(info["url"]).startsWith("devtools:"));
-  let targetId = text(page?.["targetId"]);
+    .filter((info) => info["type"] === "page" && !text(info["url"]).startsWith("devtools:"))
+    .map((info) => text(info["targetId"]))
+    .filter((id) => id !== "");
+}
+
+/** The tab MiPi works in, attached. */
+export interface AttachedPage {
+  readonly targetId: string;
+  readonly sessionId: string;
+}
+
+/**
+ * Attaches to `preferred` when that tab is still open, else to the browser's first tab (opening one when none is left).
+ */
+export async function attachToPage(cdp: CdpConnection, preferred?: string): Promise<AttachedPage> {
+  const targets = await pageTargets(cdp);
+  let targetId =
+    preferred !== undefined && targets.includes(preferred) ? preferred : (targets[0] ?? "");
   if (targetId === "") {
     targetId = text((await cdp.send("Target.createTarget", { url: "about:blank" }))["targetId"]);
   }
@@ -204,7 +222,7 @@ export async function attachToPage(cdp: CdpConnection): Promise<string> {
   if (sessionId === "") throw new CdpError("The browser didn't give a session for its tab.");
   // Page events (load) only; no Runtime, no Network.
   await cdp.send("Page.enable", {}, sessionId);
-  return sessionId;
+  return { targetId, sessionId };
 }
 
 /** The tab's current address and title. */
@@ -237,17 +255,30 @@ export async function navigate(
         : `The page didn't open (${errorText}).`,
     );
   }
-  await loaded;
+  // A same-document navigation (a #hash, about:blank again) has no loader and fires no load event.
+  if (text(result["loaderId"]) !== "") await loaded;
   return currentPage(cdp, sessionId);
 }
 
-/** Runs `act`, then waits for the navigation it started, if any. */
+/** The tab's main frame: the one whose navigation an action waits for. */
+async function mainFrameId(cdp: CdpConnection, sessionId: string): Promise<string> {
+  const { frameTree } = await cdp.send("Page.getFrameTree", {}, sessionId);
+  return text(record(record(frameTree)["frame"])["id"]);
+}
+
+/** Runs `act`, then waits for the navigation it started in the main frame, if any (an ad's iframe doesn't count). */
 async function settle(
   cdp: CdpConnection,
   sessionId: string,
   act: () => Promise<void>,
 ): Promise<PageInfo> {
-  const started = cdp.waitFor("Page.frameStartedLoading", sessionId, NAVIGATION_START_MS);
+  const frameId = await mainFrameId(cdp, sessionId);
+  const started = cdp.waitFor(
+    "Page.frameStartedLoading",
+    sessionId,
+    NAVIGATION_START_MS,
+    (params) => params["frameId"] === frameId,
+  );
   const loaded = cdp.waitFor("Page.loadEventFired", sessionId, LOAD_TIMEOUT_MS);
   await act();
   if ((await started) !== undefined) await loaded;
@@ -259,7 +290,13 @@ async function loadDocument(cdp: CdpConnection, sessionId: string): Promise<void
   await cdp.send("DOM.getDocument", { depth: 0 }, sessionId);
 }
 
+/** The browser's wording for a node call that failed, as plain words for the model. */
 const gone = (error: unknown): never => {
+  if (error instanceof CdpError && /box model/i.test(error.message)) {
+    throw new CdpError(
+      "That element has no size on the page (hidden or collapsed); take a new snapshot.",
+    );
+  }
   if (error instanceof CdpError && /node|found|document/i.test(error.message)) {
     throw new CdpError("That element is no longer on the page; take a new snapshot.");
   }

@@ -49,4 +49,10 @@ socat TCP-LISTEN:9223,fork,reuseaddr TCP:127.0.0.1:9222 &
   done
 ) &
 
-exec websockify --web /usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900
+# The Live View's WebSocket must carry the Origin only the Durable Object sends (VIEW_ORIGIN in sandbox-do.ts): a page in
+# the browser could otherwise reach this port through 127.0.0.2 or the container's address and drive the desktop. The
+# static noVNC files need no check.
+exec websockify \
+  --auth-plugin websockify.auth_plugins.ExpectOrigin \
+  --auth-source "https://mipi-sandbox.invalid" \
+  --web /usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900

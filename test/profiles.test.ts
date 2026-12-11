@@ -157,7 +157,7 @@ describe("tool profiles", () => {
     expect(call?.approval?.kind).toBe("self");
   });
 
-  it("offers the browser only on main, where clicking and typing may run without a card (MIPI-118)", () => {
+  it("offers the browser only on main, where opening, clicking and typing may run without a card (MIPI-118)", () => {
     const browser = [
       "browser_open",
       "browser_snapshot",
@@ -173,10 +173,10 @@ describe("tool profiles", () => {
       for (const tool of browser) expect(offered, `${name} ${tool}`).not.toContain(tool);
     }
     const writes = PROFILES.toolsFor("main")
-      .filter(({ name }) => browser.includes(name) && name !== "browser_open")
+      .filter(({ name }) => browser.includes(name))
       .filter(({ writesOutside }) => writesOutside === true)
       .map(({ name }) => name);
-    expect(writes).toEqual(["browser_click", "browser_type"]);
+    expect(writes).toEqual(["browser_open", "browser_click", "browser_type"]);
   });
 
   it.each(PROFILE_NAMES)("offers a %s conversation exactly its profile's tools", async (name) => {

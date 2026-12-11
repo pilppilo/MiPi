@@ -1,8 +1,7 @@
 /**
- * The cloud browser as a browser backend (MIPI-118): the seam's `BrowserDriver` over `MipiSandbox`'s RPC methods. It
- * runs in the agent, so it may use core's URL rules: every address the browser lands on (after an open, a click or a
- * submit) is checked with `refusedUrl`, and a page that ended up somewhere refused is left for `about:blank` before the
- * call fails. The sandbox itself blocks local addresses with Chromium's managed policy too (`image/policy.json`).
+ * The cloud browser as a browser backend (MIPI-118): the seam's `BrowserDriver` over `MipiSandbox`'s RPC methods. The
+ * tools check every address the browser lands on; the sandbox also blocks local addresses and its own ports with
+ * Chromium's managed policy (`image/policy.json`).
  *
  * Off when the lane has no `SANDBOX` binding (production, a free-plan lane): the tools then refuse clearly.
  */
@@ -11,11 +10,9 @@ import {
   type BrowserBackendRegistration,
   type BrowserDriver,
   BrowserError,
-  type BrowserPage,
   type ReadBinding,
 } from "../../../agent/browser.ts";
-import { refusedUrl } from "../../../agent/outbound.ts";
-import type { BrowserCall, PageValue, SandboxBrowser } from "./browser-rpc.ts";
+import type { BrowserCall, SandboxBrowser } from "./browser-rpc.ts";
 
 export const SANDBOX_BACKEND_ID = "sandbox";
 
@@ -36,35 +33,20 @@ const unwrap = <T>(call: BrowserCall<T>): T => {
   return call.value;
 };
 
-/** Why a landed address is refused, or undefined. `about:blank` is where the browser rests. */
-export function landedRefusal(address: string): string | undefined {
-  if (address === "" || address === "about:blank") return undefined;
-  const url = URL.parse(address);
-  if (url === null) return "it isn't a web address";
-  return refusedUrl(url);
-}
-
-/** The driver over one sandbox's stub. */
+/** The driver over one sandbox's stub. The tools check where each call landed (`browser_*`, with MiPi's own hosts). */
 export function sandboxDriver(sandbox: () => SandboxBrowser): BrowserDriver {
-  const landed = async (call: Promise<BrowserCall<PageValue>>): Promise<BrowserPage> => {
-    const page = unwrap(await call);
-    const refused = landedRefusal(page.url);
-    if (refused !== undefined) {
-      await sandbox().browserBlank();
-      const host = URL.parse(page.url)?.host ?? "another address";
-      throw new BrowserError(`The page went to ${host}, and ${refused}. The browser left it.`);
-    }
-    return page;
-  };
   return {
-    open: (url) => landed(sandbox().browserOpen(url)),
+    open: async (url) => unwrap(await sandbox().browserOpen(url)),
     snapshot: async (maxChars) => unwrap(await sandbox().browserSnapshot(maxChars)),
-    click: (ref) => landed(sandbox().browserClick(ref)),
-    type: (ref, text, submit) => landed(sandbox().browserType(ref, text, submit)),
+    click: async (ref) => unwrap(await sandbox().browserClick(ref)),
+    type: async (ref, text, submit) => unwrap(await sandbox().browserType(ref, text, submit)),
     screenshot: async (maxBytes) => ({
       mimeType: "image/jpeg",
-      data: unwrap(await sandbox().browserScreenshot(maxBytes)),
+      ...unwrap(await sandbox().browserScreenshot(maxBytes)),
     }),
+    blank: async () => {
+      unwrap(await sandbox().browserBlank());
+    },
   };
 }
 

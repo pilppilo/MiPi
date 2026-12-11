@@ -31,6 +31,8 @@ export class BrowserError extends Error {
 export interface BrowserPage {
   readonly url: string;
   readonly title: string;
+  /** The action opened a new tab, and the browser now works in it. */
+  readonly newTab?: boolean;
 }
 
 /** A page read as text: its accessibility tree, one node per line. */
@@ -46,15 +48,17 @@ export interface BrowserSnapshot extends BrowserPage {
 
 /** A viewport screenshot. */
 export interface BrowserScreenshot {
+  /** Where the tab was when it was taken. */
+  readonly url: string;
   readonly mimeType: "image/jpeg";
   /** Base64, at most the byte limit the caller gave once decoded. */
   readonly data: string;
 }
 
 /**
- * One browser for browsing and acting. Methods throw `BrowserError` with a plain reason (a refused address, a ref that
- * no longer exists, a page that didn't load in time). The driver checks every address the browser lands on, not only
- * the one asked for.
+ * One browser for browsing and acting. Methods throw `BrowserError` with a plain reason (a ref that no longer exists, a
+ * page that didn't load in time). Every method reports where the tab is, and the caller checks that address after
+ * each call (an open, a click, or a page that redirected on its own), leaving with `blank` when it's refused.
  */
 export interface BrowserDriver {
   /** Opens `url` (already checked by the caller) in the browser's tab, starting the browser when it isn't running. */
@@ -67,6 +71,8 @@ export interface BrowserDriver {
   type(ref: string, text: string, submit: boolean): Promise<BrowserPage>;
   /** The visible part of the page as a JPEG of at most `maxBytes` bytes. */
   screenshot(maxBytes: number): Promise<BrowserScreenshot>;
+  /** Leaves the page for `about:blank`. */
+  blank(): Promise<void>;
 }
 
 /** A browser backend, running on this lane. */
