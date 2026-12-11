@@ -8,6 +8,9 @@ import { opencodeGoExtension } from "./optional/opencode-go/index.ts";
 import { plugsExtension } from "./optional/plugs/index.ts";
 import { webSearchExtension } from "./optional/web-search/index.ts";
 
+/** The cloud sandbox's container class (MIPI-25): a Durable Object the Worker must export, not an extension yet. */
+export { MipiSandbox } from "./optional/cloudflare-sandbox/sandbox-do.ts";
+
 export const OPTIONAL_EXTENSIONS: readonly MipiExtension[] = [
   opencodeGoExtension,
   bitwardenExtension,
