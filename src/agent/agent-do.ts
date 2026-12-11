@@ -1501,6 +1501,7 @@ export class MipiAgent extends DurableObject<Env> {
       modelId: this.env.MIPI_MODEL,
       modelDefaults: () => this.#modelDefaults,
       profile: profileOrDefault(this.env.MIPI_PROFILE),
+      webPushEnabled: () => this.#webPush?.enabled() ?? false,
       readEnv: (name) => {
         const value: unknown = (this.env as unknown as Record<string, unknown>)[name];
         return typeof value === "string" ? value : undefined;
@@ -2031,6 +2032,24 @@ export class MipiAgent extends DurableObject<Env> {
           }),
         );
       }
+      // Check the lane's VAPID keys before startup notices can go to Web Push.
+      const publicKey = this.#setting("VAPID_PUBLIC_KEY");
+      const webPush = new WebPushRuntime({
+        harness,
+        config: readVapidConfig({
+          publicKey,
+          privateKey: this.#setting("VAPID_PRIVATE_KEY"),
+          subject: this.#setting("VAPID_SUBJECT"),
+        }),
+        ...(publicKey === undefined ? {} : { publicKey }),
+        diag: this.#diag,
+        report: reportError,
+        onWakeChange: () =>
+          void this.#alarm
+            .schedule(harness.wake())
+            .catch(() => this.ctx.abort("Alarm write failed")),
+      });
+      this.#webPush = webPush;
       // Before anything runs: chats on a model an update removed move to the default (MIPI-105).
       const retired = await replaceRetiredModels({
         harness,
@@ -2106,27 +2125,9 @@ export class MipiAgent extends DurableObject<Env> {
         refresh: () => telegram.refresh(),
         close: () => telegram.close(),
       });
-      // Web Push (MIPI-134): alerts on the owner's devices, sent from the door's outbox. Off unless the lane set all
-      // three VAPID settings and they check out; then `web.push` is advertised.
-      const webPush = new WebPushRuntime({
-        harness,
-        config: readVapidConfig({
-          publicKey: this.#setting("VAPID_PUBLIC_KEY"),
-          privateKey: this.#setting("VAPID_PRIVATE_KEY"),
-          subject: this.#setting("VAPID_SUBJECT"),
-        }),
-        ...(this.#setting("VAPID_PUBLIC_KEY") === undefined
-          ? {}
-          : { publicKey: this.#setting("VAPID_PUBLIC_KEY")! }),
-        diag: this.#diag,
-        report: reportError,
-        onWakeChange: () =>
-          void this.#alarm
-            .schedule(harness.wake())
-            .catch(() => this.ctx.abort("Alarm write failed")),
-      });
-      this.#webPush = webPush;
       this.#wakeSources.register(webPush);
+      // A startup notice may have been queued before the source could observe its commit.
+      webPush.refresh();
       // The capability shows once the keys are proven a pair: tabs already open hear it then.
       void webPush.enabled().then((on) => {
         if (on && this.#webPush === webPush && this.#state.kind === "open") {
@@ -2230,6 +2231,7 @@ export class MipiAgent extends DurableObject<Env> {
       // A failed open leaves no source behind for the next one to register again.
       this.#wakeSources.close();
       this.#telegram = undefined;
+      this.#webPush?.close();
       this.#webPush = undefined;
       this.#relay?.close();
       this.#relay = undefined;

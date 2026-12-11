@@ -6,12 +6,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { webPlatform } from "./platform/web.ts";
 import {
-  applicationServerKey,
   deviceLabel,
   type PushConfig,
   pushApi,
   type PushSupport,
   pushSupport,
+  subscriptionForKey,
   THIS_DEVICE_KEY,
 } from "./push-api.ts";
 import { ActionRow, Footnote, Group, InfoRow, Notice, SwitchRow } from "./settings-ui.tsx";
@@ -83,12 +83,7 @@ export function NotificationsGroup({ disabled }: { readonly disabled: boolean })
         throw new Error("Notifications are blocked for MiPi in this browser.");
       }
       const registration = await navigator.serviceWorker.ready;
-      const subscription =
-        (await registration.pushManager.getSubscription()) ??
-        (await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: applicationServerKey(key),
-        }));
+      const subscription = await subscriptionForKey(registration.pushManager, key);
       const device = await pushApi.subscribe(
         subscription.toJSON(),
         deviceLabel(navigator.userAgent),

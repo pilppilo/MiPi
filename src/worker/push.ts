@@ -52,18 +52,6 @@ function answer<T>(reply: PushReply<T>, status = 200): Response {
     : Response.json(reply.value, { status });
 }
 
-/** The request's JSON body, bounded; undefined when it is too large or isn't JSON. */
-async function jsonBody(request: Request): Promise<{ readonly value: unknown } | undefined> {
-  const bytes = await readBounded(request, BODY_LIMIT);
-  if (bytes === undefined) return undefined;
-  if (bytes.byteLength === 0) return { value: {} };
-  try {
-    return { value: JSON.parse(new TextDecoder().decode(bytes)) as unknown };
-  } catch {
-    return undefined;
-  }
-}
-
 /** An owner's `/api/push` request: the caller has already checked the sign-in. */
 export async function handlePush(
   request: Request,
@@ -71,40 +59,48 @@ export async function handlePush(
   agent: () => PushAgent,
 ): Promise<Response> {
   const mutation = request.method !== "GET" && request.method !== "HEAD";
-  if (mutation && !isSameOriginBrowserRequest(request)) {
+  const site = request.headers.get("Sec-Fetch-Site");
+  if (mutation ? !isSameOriginBrowserRequest(request) : site !== null && site !== "same-origin") {
     logRefusedRequest("push.csrf", request, 403, "Cross-site request refused");
     return error("Cross-site request refused", 403);
   }
 
-  if (path === `${ROOT}/config`) {
-    return request.method === "GET" ? answer(await agent().pushStatus()) : notAllowed("GET");
-  }
-
-  if (path === `${ROOT}/subscriptions`) {
+  try {
+    if (path === `${ROOT}/config`) {
+      return request.method === "GET" ? answer(await agent().pushStatus()) : notAllowed("GET");
+    }
+    const item = SUBSCRIPTION_PATH.exec(path)?.[1];
+    if (item !== undefined) {
+      if (request.method !== "DELETE") return notAllowed("DELETE");
+      let id: string;
+      try {
+        id = decodeURIComponent(item);
+      } catch {
+        return error("Invalid device ID", 400);
+      }
+      return answer(await agent().pushUnsubscribe(id));
+    }
+    const subscribing = path === `${ROOT}/subscriptions`;
+    if (!subscribing && path !== `${ROOT}/test`) return error("Not found", 404);
     if (request.method !== "POST") return notAllowed("POST");
-    const body = await jsonBody(request);
-    if (body === undefined) return error("Send the subscription as JSON", 400);
-    return answer(await agent().pushSubscribe(body.value), 201);
-  }
-
-  const item = SUBSCRIPTION_PATH.exec(path)?.[1];
-  if (item !== undefined) {
-    return request.method === "DELETE"
-      ? answer(await agent().pushUnsubscribe(decodeURIComponent(item)))
-      : notAllowed("DELETE");
-  }
-
-  if (path === `${ROOT}/test`) {
-    if (request.method !== "POST") return notAllowed("POST");
-    const body = await jsonBody(request);
-    const input = body?.value;
+    const type = request.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+    if (type !== "application/json") return error("Expected application/json", 415);
+    const bytes = await readBounded(request, BODY_LIMIT);
+    if (bytes === undefined) return error("Notifications request is too large", 413);
+    let input: unknown;
+    try {
+      input = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+    } catch {
+      return error("Expected a JSON body", 400);
+    }
+    if (subscribing) return answer(await agent().pushSubscribe(input), 201);
     if (input === null || typeof input !== "object" || Array.isArray(input)) {
       return error("Send the test as JSON", 400);
     }
     const id = (input as Record<string, unknown>)["id"];
     if (id !== undefined && typeof id !== "string") return error("id names one device", 400);
     return answer(await agent().pushTest(id));
+  } catch {
+    return error("The agent's notifications are unavailable", 503);
   }
-
-  return error("Not found", 404);
 }

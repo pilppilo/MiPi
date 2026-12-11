@@ -91,6 +91,26 @@ export function applicationServerKey(base64url: string): Uint8Array<ArrayBuffer>
   return bytes;
 }
 
+/** Reuse a browser subscription only if the push service has bound it to the current lane key. */
+export async function subscriptionForKey(
+  manager: Pick<PushManager, "getSubscription" | "subscribe">,
+  key: string,
+): Promise<PushSubscription> {
+  const currentKey = applicationServerKey(key);
+  const existing = await manager.getSubscription();
+  if (existing !== null) {
+    const previousKey = existing.options.applicationServerKey;
+    if (
+      previousKey?.byteLength === currentKey.byteLength &&
+      new Uint8Array(previousKey).every((byte, index) => byte === currentKey[index])
+    ) {
+      return existing;
+    }
+    await existing.unsubscribe();
+  }
+  return manager.subscribe({ userVisibleOnly: true, applicationServerKey: currentKey });
+}
+
 /** What Settings calls this device, from its browser: "Chrome on Mac", "Safari on iPhone". */
 export function deviceLabel(userAgent: string): string {
   const browser = /Edg\//.test(userAgent)

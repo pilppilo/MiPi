@@ -388,7 +388,14 @@ describe("reminder times", () => {
       [false, "NO_SEND", []],
     ] as const) {
       await inObject(async (storage) => {
-        const agent = await openAgent(storage, said(answer), false, undefined, () => watching);
+        const agent = await openAgent(
+          storage,
+          said(answer),
+          false,
+          undefined,
+          () => watching,
+          true,
+        );
         try {
           const root = await agent.harness.root(ctx);
           await root.commit(async (tx) => {

@@ -8,6 +8,7 @@ import { handlePush, isPushPath, type PushAgent, withPushHeaders } from "../src/
 
 const BASE = "https://mipi.example";
 const sameOrigin = { Origin: BASE, "Sec-Fetch-Site": "same-origin" };
+const jsonHeaders = { ...sameOrigin, "Content-Type": "application/json" };
 
 function fake() {
   const calls: unknown[][] = [];
@@ -51,7 +52,7 @@ describe("Web Push routes", () => {
 
     const subscribe = await call(
       "/api/push/subscriptions",
-      { method: "POST", headers: sameOrigin, body: JSON.stringify({ endpoint: "http://x" }) },
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({ endpoint: "http://x" }) },
       agent,
     );
     expect(subscribe.status).toBe(400);
@@ -68,7 +69,7 @@ describe("Web Push routes", () => {
     ).toBe(204);
     const test = await call(
       "/api/push/test",
-      { method: "POST", headers: sameOrigin, body: "{}" },
+      { method: "POST", headers: jsonHeaders, body: "{}" },
       agent,
     );
     expect(await test.json()).toEqual({ devices: 2 });
@@ -102,7 +103,7 @@ describe("Web Push routes", () => {
       (
         await call(
           "/api/push/subscriptions",
-          { method: "POST", headers: sameOrigin, body: "{" },
+          { method: "POST", headers: jsonHeaders, body: "{" },
           agent,
         )
       ).status,
@@ -111,13 +112,51 @@ describe("Web Push routes", () => {
       (
         await call(
           "/api/push/test",
-          { method: "POST", headers: sameOrigin, body: '{"id":5}' },
+          { method: "POST", headers: jsonHeaders, body: '{"id":5}' },
           agent,
         )
       ).status,
     ).toBe(400);
     expect((await call("/api/push/other", {}, agent)).status).toBe(404);
     expect(agent.calls).toEqual([]);
+  });
+
+  it("rejects cross-site config reads, malformed device IDs, and unsuitable POST bodies", async () => {
+    const agent = fake();
+    const read = await call(
+      "/api/push/config",
+      { headers: { "Sec-Fetch-Site": "cross-site" } },
+      agent,
+    );
+    expect(read.status).toBe(403);
+    const remove = await call(
+      "/api/push/subscriptions/%E0",
+      { method: "DELETE", headers: sameOrigin },
+      agent,
+    );
+    expect(remove.status).toBe(400);
+    for (const path of ["/api/push/subscriptions", "/api/push/test"]) {
+      const plain = await call(path, { method: "POST", headers: sameOrigin, body: "{}" }, agent);
+      expect(plain.status).toBe(415);
+      const large = await call(
+        path,
+        { method: "POST", headers: jsonHeaders, body: " ".repeat(8193) },
+        agent,
+      );
+      expect(large.status).toBe(413);
+    }
+    expect(agent.calls).toEqual([]);
+  });
+
+  it("returns a generic 503 when the agent cannot answer", async () => {
+    const agent = fake().agent();
+    agent.pushStatus = async () => {
+      throw new Error("internal error");
+    };
+    const response = await call("/api/push/config", {}, { calls: [], agent: () => agent });
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({ error: "The agent's notifications are unavailable" });
   });
 });
 

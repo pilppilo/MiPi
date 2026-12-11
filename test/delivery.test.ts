@@ -16,6 +16,8 @@ import { Spend, SPEND_NOTICE } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
+import { WebPushOutbox } from "../src/doors/web-push/outbox.ts";
+import { WebPushSubscriptions } from "../src/doors/web-push/state.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const CHAT = 4242;
@@ -164,7 +166,7 @@ describe("delivery", () => {
     }
   });
 
-  it("waits to tell until someone can be told, without marking the day", async () => {
+  it("waits to tell if Web Push is off, even with a saved device", async () => {
     const composition = composeMipi({
       models: createModels(),
       model: { provider: "faux", modelId: "faux-1" },
@@ -175,10 +177,21 @@ describe("delivery", () => {
       await harness.commit(async (tx) => {
         const proactive = await tx.doc(Proactive);
         proactive.limit = 0;
+        (await tx.doc(WebPushSubscriptions)).subscriptions = [
+          {
+            id: "wps_0000000000000001",
+            endpoint: "https://push.example.com/device",
+            p256dh: `B${"A".repeat(86)}`,
+            auth: "AAAAAAAAAAAAAAAAAAAAAA",
+            label: "Phone",
+            createdAt: NOON,
+          },
+        ];
         // No chat has written, and the held reminder answers on the web.
         await tellHeld(tx, delivery, "run-cap", { kind: "web", conversationId: 1 }, NOON);
       }, ctx);
       expect((await harness.snapshot(TelegramOutbox, ctx))?.replies ?? []).toEqual([]);
+      expect((await harness.snapshot(WebPushOutbox, ctx))?.items ?? []).toEqual([]);
       expect((await harness.snapshot(Proactive, ctx))?.cap?.noticeSent).toBe(false);
     } finally {
       await harness.close(ctx);

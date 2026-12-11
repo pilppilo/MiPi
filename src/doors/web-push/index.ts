@@ -44,13 +44,18 @@ export async function queueNotification(
   return true;
 }
 
-export const webPushDoor: DoorRegistration = {
-  name: "web-push",
-  delivery: {
-    kind: WEB_PUSH_KIND,
-    canPush: false,
-    key: () => "owner",
-    describe: () => "Web Push",
-    notify: (tx, id, summary, now) => queueNotification(tx, id, summary, now),
-  },
-};
+export function createWebPushDoor(enabled: () => boolean | Promise<boolean>): DoorRegistration {
+  return {
+    name: "web-push",
+    delivery: {
+      kind: WEB_PUSH_KIND,
+      canPush: false,
+      key: () => "owner",
+      describe: () => "Web Push",
+      notify: async (tx, id, summary, now) =>
+        (await enabled()) && queueNotification(tx, id, summary, now),
+    },
+  };
+}
+
+export const webPushDoor = createWebPushDoor(() => false);

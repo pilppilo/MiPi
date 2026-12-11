@@ -8,6 +8,10 @@ import type { DoorRegistration } from "../agent/connectors.ts";
 import { relayDoor } from "./relay/index.ts";
 import { telegramDoor } from "./telegram/index.ts";
 import { webDoor } from "./web/index.ts";
-import { webPushDoor } from "./web-push/index.ts";
+import { createWebPushDoor, webPushDoor } from "./web-push/index.ts";
 
 export const DOORS: readonly DoorRegistration[] = [webDoor, telegramDoor, relayDoor, webPushDoor];
+
+export function doorsWithWebPush(enabled: () => boolean | Promise<boolean>): DoorRegistration[] {
+  return DOORS.map((door) => (door === webPushDoor ? createWebPushDoor(enabled) : door));
+}
