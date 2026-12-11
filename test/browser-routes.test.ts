@@ -4,13 +4,17 @@
  */
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { BROWSER_VIEW_ONLY_HEADER } from "../src/agent/browser.ts";
 import { crossSiteRefusal, handleBrowser } from "../src/worker/browser.ts";
 import { sandboxLiveView } from "../src/extensions/optional/cloudflare-sandbox/backend.ts";
 import {
   closeReason,
   closeSockets,
-  isViewerInput,
 } from "../src/extensions/optional/cloudflare-sandbox/sandbox-do.ts";
+import {
+  MAX_VIEWER_MESSAGE_BYTES,
+  ViewerStream,
+} from "../src/extensions/optional/cloudflare-sandbox/viewer-stream.ts";
 import type { SandboxBrowser } from "../src/extensions/optional/cloudflare-sandbox/browser-rpc.ts";
 import type { BrowserView } from "../src/lib/browser.ts";
 import { withSpikeToken } from "./spike.ts";
@@ -139,11 +143,17 @@ describe("/api/browser: cross-site rules", () => {
     expect(crossSiteRefusal(at("/api/browser", navigate("none")))).toBe(true);
   });
 
-  it("lets the Live View page be reloaded or bookmarked, but not opened from another site", () => {
+  it("serves the browser's view only inside MiPi's own page: not opened on its own, or from another site (PR 3c)", () => {
     expect(crossSiteRefusal(at(view, navigate("same-origin")))).toBe(false);
-    expect(crossSiteRefusal(at(view, navigate("none")))).toBe(false);
+    expect(
+      crossSiteRefusal(at(view, { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "iframe" })),
+    ).toBe(false);
+    // A reload, a bookmark or a typed address: the Workbench is the only way in now.
+    expect(crossSiteRefusal(at(view, navigate("none")))).toBe(true);
     expect(crossSiteRefusal(at(view, navigate("cross-site")))).toBe(true);
     expect(crossSiteRefusal(at(view, navigate("same-site")))).toBe(true);
+    // A request with no fetch metadata at all isn't from MiPi's page either.
+    expect(crossSiteRefusal(at(view, {}))).toBe(true);
   });
 
   it("refuses a WebSocket without this site's Origin", () => {
@@ -168,31 +178,97 @@ describe("/api/browser: cross-site rules", () => {
 });
 
 describe("the Live View", () => {
-  it("never lets the backend set a cookie on MiPi's origin, and strips the owner's credentials", async () => {
+  /** Serves one request for the view through `handleBrowser`, with the owner watching or in control. */
+  async function serveView(takenOver: boolean, headers: Record<string, string> = {}) {
     let forwarded: Headers | undefined;
     const view = {
       entry: (prefix: string) => `${prefix}/vnc.html`,
       fetch: async (request: Request) => {
         forwarded = request.headers;
         return new Response("<html></html>", {
-          headers: { "Content-Type": "text/html", "Set-Cookie": "planted=1; Path=/" },
+          headers: {
+            "Content-Type": "text/html",
+            "Set-Cookie": "planted=1; Path=/",
+            "X-Frame-Options": "ALLOWALL",
+          },
         });
       },
+      viewOnly: async () => {},
+      allowInput: async () => {},
     };
-    const agent = (() => ({ browserViewBackend: async () => "box" })) as unknown as Parameters<
-      typeof handleBrowser
-    >[2];
+    const agent = (() => ({
+      browserViewBackend: async () => ({ id: "box", takenOver }),
+    })) as unknown as Parameters<typeof handleBrowser>[2];
     const url = `${ORIGIN}/api/browser/view/vnc.html`;
     const response = await handleBrowser(
-      new Request(url, { headers: { ...same, Cookie: "owner=secret" } }),
+      new Request(url, { headers: { ...same, Cookie: "owner=secret", ...headers } }),
       new URL(url),
       agent,
       (id) => (id === "box" ? view : undefined),
     );
+    await response.body?.cancel();
+    return { response, forwarded: forwarded! };
+  }
+
+  it("never lets the backend set a cookie on MiPi's origin, and strips the owner's credentials", async () => {
+    const { response, forwarded } = await serveView(false);
     expect(response.status).toBe(200);
     expect(response.headers.get("Set-Cookie")).toBeNull();
-    expect(forwarded?.get("Cookie")).toBeNull();
-    await response.body?.cancel();
+    expect(forwarded.get("Cookie")).toBeNull();
+  });
+
+  it("passes a WebSocket upgrade on with nothing of the backend's but its subprotocol (review)", async () => {
+    const view = {
+      entry: (prefix: string) => `${prefix}/vnc.html`,
+      fetch: async () => {
+        const pair = new WebSocketPair();
+        pair[1].accept();
+        return new Response(null, {
+          status: 101,
+          webSocket: pair[0],
+          headers: { "Sec-WebSocket-Protocol": "binary", "Set-Cookie": "planted=1; Path=/" },
+        });
+      },
+      viewOnly: async () => {},
+      allowInput: async () => {},
+    };
+    const agent = (() => ({
+      browserViewBackend: async () => ({ id: "box", takenOver: false }),
+    })) as unknown as Parameters<typeof handleBrowser>[2];
+    const url = `${ORIGIN}/api/browser/view/websockify`;
+    const response = await handleBrowser(
+      new Request(url, { headers: { ...same, Upgrade: "websocket" } }),
+      new URL(url),
+      agent,
+      (id) => (id === "box" ? view : undefined),
+    );
+    expect(response.status).toBe(101);
+    expect(response.webSocket).not.toBeNull();
+    expect(response.headers.get("Sec-WebSocket-Protocol")).toBe("binary");
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    response.webSocket!.accept();
+    response.webSocket!.close(1000, "done");
+  });
+
+  it("may be framed by MiPi's own page only (PR 3c)", async () => {
+    const { response } = await serveView(false);
+    expect(response.headers.get("Content-Security-Policy")).toBe("frame-ancestors 'self'");
+    expect(response.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+  });
+
+  it("marks the view view-only while the owner watches, and only the Worker can say otherwise (PR 3c)", async () => {
+    // Watching: marked, whatever the request claimed.
+    let served = await serveView(false, { [BROWSER_VIEW_ONLY_HEADER]: "0" });
+    expect(served.forwarded.get(BROWSER_VIEW_ONLY_HEADER)).toBe("1");
+    // In control: not marked, and a copy the request carried is dropped.
+    served = await serveView(true, { [BROWSER_VIEW_ONLY_HEADER]: "1" });
+    expect(served.forwarded.get(BROWSER_VIEW_ONLY_HEADER)).toBeNull();
+  });
+
+  it("gives the viewer input only once the owner takes over", () => {
+    const view = sandboxLiveView(() => ({}) as SandboxBrowser);
+    expect(view.entry("/api/browser/view", { viewOnly: true })).toContain("&view_only=1");
+    expect(view.entry("/api/browser/view")).not.toContain("view_only");
   });
 
   it("points its WebSocket back through the same route", () => {
@@ -203,32 +279,101 @@ describe("the Live View", () => {
     expect(url.searchParams.get("resize")).toBe("scale");
   });
 
-  it("counts only the owner's keys, pointer and clipboard as activity, not screen update requests", () => {
-    const frame = (...bytes: number[]) => new Uint8Array(bytes).buffer;
-    expect(isViewerInput(frame(4, 1, 0, 0))).toBe(true);
-    expect(isViewerInput(frame(5, 0, 0, 10, 0, 20))).toBe(true);
-    expect(isViewerInput(frame(6, 0, 0, 0))).toBe(true);
-    expect(isViewerInput(frame(3, 1, 0, 0, 0, 0, 5, 0, 4, 0))).toBe(false);
-    expect(isViewerInput(frame(2, 0))).toBe(false);
-    expect(isViewerInput(frame())).toBe(false);
-    expect(isViewerInput("text")).toBe(false);
+  /** A viewer past the handshake ("RFB 003.008\n", security type None, ClientInit), ready for messages. */
+  const opened = (): ViewerStream => {
+    const stream = new ViewerStream();
+    const handshake = [...new TextEncoder().encode("RFB 003.008\n"), 1, 1];
+    expect(stream.take(frame(...handshake), false)).toEqual({
+      forward: new Uint8Array(handshake),
+      input: false,
+    });
+    return stream;
+  };
+  const frame = (...bytes: number[]) => new Uint8Array(bytes).buffer;
+  const update = [3, 1, 0, 0, 0, 0, 5, 0, 4, 0];
+  const key = [4, 1, 0, 0, 0, 0, 0, 0x61];
+  const pointer = [5, 0, 0, 10, 0, 20];
+  // SetEncodings with two encodings: 4 + 2 × 4 bytes.
+  const encodings = [2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1];
+  const clipboard = [6, 0, 0, 0, 0, 0, 0, 2, 0x68, 0x69];
+  // QEMU's extended key event (255, sub-type 0).
+  const qemuKey = [255, 0, 0, 1, 0, 0, 0, 0x61, 0, 0, 0, 0x1e];
+  // SetDesktopSize with one screen: resizes the browser.
+  const resize = [251, 0, 2, 0, 1, 0, 1, 0, ...Array.from({ length: 16 }, () => 0)];
+
+  it("passes a watching view's screen requests on, and leaves out every kind of input (review)", () => {
+    for (const input of [key, pointer, clipboard, qemuKey, resize]) {
+      const chunk = opened().take(frame(...update, ...input, ...encodings), false);
+      expect(chunk, String(input[0])).toEqual({
+        forward: new Uint8Array([...update, ...encodings]),
+        input: true,
+      });
+    }
+    expect(opened().take(frame(...update, ...encodings), false)).toEqual({
+      forward: new Uint8Array([...update, ...encodings]),
+      input: false,
+    });
   });
 
-  it("finds input behind an update request in one frame, and reads past encodings and the clipboard", () => {
-    const frame = (...bytes: number[]) => new Uint8Array(bytes).buffer;
-    const update = [3, 1, 0, 0, 0, 0, 5, 0, 4, 0];
-    const key = [4, 1, 0, 0, 0, 0, 0, 0x61];
-    const pointer = [5, 0, 0, 10, 0, 20];
-    // SetEncodings with two encodings: 4 + 2 × 4 bytes.
-    const encodings = [2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1];
-    expect(isViewerInput(frame(...update, ...key))).toBe(true);
-    expect(isViewerInput(frame(...update, ...update, ...pointer))).toBe(true);
-    expect(isViewerInput(frame(...encodings, ...update, ...pointer))).toBe(true);
-    expect(isViewerInput(frame(...update, ...update))).toBe(false);
-    expect(isViewerInput(frame(...encodings, ...update))).toBe(false);
-    // The handshake ("RFB 003.008\n", a security type, ClientInit) is no input.
-    expect(isViewerInput(new TextEncoder().encode("RFB 003.008\n").buffer)).toBe(false);
-    expect(isViewerInput(frame(1))).toBe(false);
+  it("passes the owner's input on while they have the browser", () => {
+    expect(opened().take(frame(...update, ...key), true)).toEqual({
+      forward: new Uint8Array([...update, ...key]),
+      input: true,
+    });
+  });
+
+  it("follows messages split across frames, so a hand-back between two frames keeps it in step (review)", () => {
+    const stream = opened();
+    // A clipboard message starts while the owner has the browser...
+    expect(stream.take(frame(...clipboard.slice(0, 5)), true)).toEqual({
+      forward: new Uint8Array([]),
+      input: false,
+    });
+    // ...and ends after the hand-back: it is left out whole, never sent on in part.
+    expect(stream.take(frame(...clipboard.slice(5), ...update), false)).toEqual({
+      forward: new Uint8Array(update),
+      input: true,
+    });
+    // A key split in two never reaches the browser in pieces either.
+    expect(stream.take(frame(...key.slice(0, 3)), false)?.forward.length).toBe(0);
+    expect(stream.take(frame(...key.slice(3)), false)).toEqual({
+      forward: new Uint8Array([]),
+      input: true,
+    });
+  });
+
+  it("refuses to guess: an unknown message, a text frame or another security type can't be read (review)", () => {
+    expect(opened().take(frame(7, 0, 0, 0), false)).toBeUndefined();
+    expect(opened().take(frame(255, 1, 0, 0), false)).toBeUndefined();
+    expect(opened().take("text", false)).toBeUndefined();
+    const vncAuth = new ViewerStream();
+    expect(
+      vncAuth.take(frame(...new TextEncoder().encode("RFB 003.008\n"), 2), false),
+    ).toBeUndefined();
+    expect(vncAuth.unreadable).toBe(true);
+    // Once unreadable, it stays so.
+    expect(vncAuth.take(frame(...update), false)).toBeUndefined();
+    // A message larger than the limit is refused rather than held.
+    const huge = [6, 0, 0, 0, ...new Uint8Array(new Int32Array([0]).buffer)];
+    const length = MAX_VIEWER_MESSAGE_BYTES + 1;
+    huge.splice(
+      4,
+      4,
+      (length >>> 24) & 255,
+      (length >>> 16) & 255,
+      (length >>> 8) & 255,
+      length & 255,
+    );
+    expect(opened().take(frame(...huge), true)).toBeUndefined();
+  });
+
+  it("reads RFB 3.3, where the server chooses the security type", () => {
+    const stream = new ViewerStream();
+    const handshake = [...new TextEncoder().encode("RFB 003.003\n"), 1];
+    expect(stream.take(frame(...handshake, ...update), false)).toEqual({
+      forward: new Uint8Array([...handshake, ...update]),
+      input: false,
+    });
   });
 });
 

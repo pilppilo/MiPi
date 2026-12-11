@@ -38,6 +38,7 @@ const unwrap = <T>(call: BrowserCall<T>): T => {
 /** The driver over one sandbox's stub. The tools check where each call landed (`browser_*`, with MiPi's own hosts). */
 export function sandboxDriver(sandbox: () => SandboxBrowser): BrowserDriver {
   return {
+    page: async () => unwrap(await sandbox().browserPage()),
     open: async (url, screen) => unwrap(await sandbox().browserOpen(url, screen)),
     snapshot: async (maxChars) => unwrap(await sandbox().browserSnapshot(maxChars)),
     click: async (ref) => unwrap(await sandbox().browserClick(ref)),
@@ -66,9 +67,11 @@ export function sandboxLifecycle(sandbox: () => SandboxBrowser): BrowserLifecycl
 /** noVNC in the container, scaled to the viewer's screen, reconnecting on drops, its WebSocket under the same route. */
 export function sandboxLiveView(sandbox: () => SandboxBrowser): BrowserLiveView {
   return {
-    entry: (prefix) =>
-      `${prefix}/vnc.html?path=${prefix.replace(/^\//, "")}/websockify&autoconnect=1&resize=scale&reconnect=1&show_dot=1`,
+    entry: (prefix, options) =>
+      `${prefix}/vnc.html?path=${prefix.replace(/^\//, "")}/websockify&autoconnect=1&resize=scale&reconnect=1&show_dot=1${options?.viewOnly === true ? "&view_only=1" : ""}`,
     fetch: (request) => sandbox().fetch(request),
+    viewOnly: () => sandbox().viewOnly(),
+    allowInput: () => sandbox().allowInput(),
   };
 }
 

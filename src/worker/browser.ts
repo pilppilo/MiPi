@@ -4,16 +4,17 @@
  * - `GET /api/browser`: the settings, the backends on this lane, the chosen browser's status and this month's hours.
  * - `PUT /api/browser/settings`: `{ backend?, hoursPerMonth?, screen? }`.
  * - `POST /api/browser/start` and `/stop`; `POST /api/browser/live-view` for a browser already running.
- * - `/api/browser/view/*`: the chosen backend's Live View, its page and its WebSocket.
+ * - `POST /api/browser/takeover` and `/release` (PR 3c): the owner takes the browser and hands it back (Done, Cancel).
+ * - `/api/browser/view/*`: the chosen backend's view, its page and its WebSocket, shown inside MiPi's Workbench only.
  *
- * The Live View goes straight to the backend's own server (`BrowserLiveView`), not through the agent, so an open view
+ * The view goes straight to the backend's own server (`BrowserLiveView`), not through the agent, so an open view
  * never holds the agent awake. The agent only says which backend may be served. The owner's cookies, `Authorization`
  * and Access token are stripped before the backend sees the request, since its browser runs untrusted pages.
  *
  * It names no backend: the composition root resolves the one the agent names (`liveViewOf`).
  */
 import type { MipiAgent } from "../agent/agent-do.ts";
-import type { BrowserLiveView } from "../agent/browser.ts";
+import { BROWSER_VIEW_ONLY_HEADER, type BrowserLiveView } from "../agent/browser.ts";
 import { BROWSER_VIEW_PREFIX } from "../agent/browser-control.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
 import type { BrowserReply } from "../lib/browser.ts";
@@ -21,7 +22,6 @@ import { isSameOriginBrowserRequest } from "./auth.ts";
 import { readBounded } from "./body.ts";
 
 export const BROWSER_ROOT = "/api/browser";
-const VIEWER_PAGE = `${BROWSER_VIEW_PREFIX}/vnc.html`;
 const BODY_LIMIT = 4 * 1024;
 /** Headers of the owner's that never reach a backend's Live View. */
 const OWNER_HEADERS = ["Cookie", "Authorization", "Cf-Access-Jwt-Assertion"] as const;
@@ -48,9 +48,9 @@ function result<T>(reply: BrowserReply<T>): Response {
 
 /**
  * Whether a request under `/api/browser` must be refused as cross-site. A change needs both browser origin signals.
- * A read must come from MiPi's own page, except the Live View page itself, which may be opened directly (a reload, a
- * bookmark, a phone bringing back an evicted tab) but not from another site. A browser always sends Origin on a
- * WebSocket handshake, and it must be this site's.
+ * A read must come from MiPi's own page. The browser's view is shown only inside MiPi's Workbench (PR 3c), never opened
+ * on its own, so its requests must say they are same-origin: a link, a bookmark or another site's frame is refused. A
+ * browser always sends Origin on a WebSocket handshake, and it must be this site's.
  */
 export function crossSiteRefusal(request: Request): boolean {
   const url = new URL(request.url);
@@ -58,19 +58,15 @@ export function crossSiteRefusal(request: Request): boolean {
     return !isSameOriginBrowserRequest(request);
   }
   const site = request.headers.get("Sec-Fetch-Site");
-  const openedViewer =
-    url.pathname === VIEWER_PAGE &&
-    site === "none" &&
-    request.headers.get("Sec-Fetch-Mode") === "navigate" &&
-    request.headers.get("Sec-Fetch-Dest") === "document";
-  if (site !== null && site !== "same-origin" && !openedViewer) return true;
+  if (url.pathname.startsWith(BROWSER_VIEW_PREFIX + "/") && site !== "same-origin") return true;
+  if (site !== null && site !== "same-origin") return true;
   return (
     request.headers.get("Upgrade")?.toLowerCase() === "websocket" &&
     request.headers.get("Origin") !== url.origin
   );
 }
 
-/** The body of a `PUT`, as JSON; a `Response` when it can't be read. */
+/** The body of a `PUT` or `POST`, as JSON; a `Response` when it can't be read. */
 async function jsonBody(request: Request): Promise<unknown> {
   const type = request.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (type !== "application/json") return error("Expected application/json", 415);
@@ -83,7 +79,10 @@ async function jsonBody(request: Request): Promise<unknown> {
   }
 }
 
-/** The Live View: the backend the agent names serves the rest of the path, with the owner's credentials stripped. */
+/**
+ * The browser's view: the backend the agent names serves the rest of the path, with the owner's credentials stripped.
+ * While the owner only watches, every request is marked view-only, so the backend drops the viewer's input.
+ */
 async function handleView(
   request: Request,
   url: URL,
@@ -91,8 +90,8 @@ async function handleView(
   liveViewOf: (id: string) => BrowserLiveView | undefined,
 ): Promise<Response> {
   if (request.method !== "GET") return withBrowserHeaders(methodNotAllowed("GET"));
-  const id = await agent().browserViewBackend();
-  const view = id === undefined ? undefined : liveViewOf(id);
+  const served = await agent().browserViewBackend();
+  const view = served === undefined ? undefined : liveViewOf(served.id);
   if (view === undefined) {
     return withBrowserHeaders(error("The browser is off. Turn it on in Settings → Browser.", 409));
   }
@@ -100,13 +99,26 @@ async function handleView(
   inner.pathname = url.pathname.slice(BROWSER_VIEW_PREFIX.length);
   const headers = new Headers(request.headers);
   for (const name of OWNER_HEADERS) headers.delete(name);
+  // Only the Worker says whether the viewer may send input.
+  headers.delete(BROWSER_VIEW_ONLY_HEADER);
+  if (served?.takenOver !== true) headers.set(BROWSER_VIEW_ONLY_HEADER, "1");
   const response = await view.fetch(new Request(inner, { method: "GET", headers }));
-  if (response.webSocket !== null) return response;
+  if (response.webSocket !== null) {
+    // The upgrade keeps only what a WebSocket needs from the backend: a cookie on a 101 would reach MiPi's origin too.
+    const protocol = response.headers.get("Sec-WebSocket-Protocol");
+    return new Response(null, {
+      status: 101,
+      webSocket: response.webSocket,
+      ...(protocol === null ? {} : { headers: { "Sec-WebSocket-Protocol": protocol } }),
+    });
+  }
   const replyHeaders = new Headers(response.headers);
   // The container runs untrusted pages: nothing it answers may set a cookie on MiPi's origin (as `extension-routes`).
   replyHeaders.delete("Set-Cookie");
   replyHeaders.set("Cache-Control", "no-store");
-  replyHeaders.set("X-Frame-Options", "DENY");
+  // Shown in MiPi's own Workbench, framed by no other site.
+  replyHeaders.set("Content-Security-Policy", "frame-ancestors 'self'");
+  replyHeaders.set("X-Frame-Options", "SAMEORIGIN");
   replyHeaders.set("Referrer-Policy", "no-referrer");
   replyHeaders.append("Vary", "Origin, Sec-Fetch-Site");
   return new Response(response.body, { status: response.status, headers: replyHeaders });
@@ -147,6 +159,15 @@ export async function handleBrowser(
       case `${BROWSER_ROOT}/live-view`:
         if (request.method !== "POST") return withBrowserHeaders(methodNotAllowed("POST"));
         return withBrowserHeaders(result(await agent().browserLiveView()));
+      case `${BROWSER_ROOT}/takeover`:
+        if (request.method !== "POST") return withBrowserHeaders(methodNotAllowed("POST"));
+        return withBrowserHeaders(result(await agent().browserTakeOver()));
+      case `${BROWSER_ROOT}/release`: {
+        if (request.method !== "POST") return withBrowserHeaders(methodNotAllowed("POST"));
+        const input = await jsonBody(request);
+        if (input instanceof Response) return withBrowserHeaders(input);
+        return withBrowserHeaders(result(await agent().browserRelease(input)));
+      }
       default:
         return withBrowserHeaders(error("Not found", 404));
     }

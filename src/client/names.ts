@@ -49,6 +49,10 @@ const TOOLS: Readonly<Record<string, Named>> = {
     label: "Page screenshots",
     summary: "See the cloud browser's page as an image",
   },
+  browser_ask_owner: {
+    label: "Ask for help in the browser",
+    summary: "Hand the cloud browser to you for a step only you can do",
+  },
   vault_request_secret: { label: "Missing secret", summary: "Ask the owner for a Vault secret" },
   vault_list: { label: "Available secrets", summary: "See which vault secrets this bot may use" },
   secret_get: {

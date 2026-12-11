@@ -14,8 +14,12 @@
  * The browser is the owner's choice in Settings → Browser, off until they pick one, and it stops for the month once its
  * container hours are used (`readyBrowser`, PR 3b): every tool checks before it acts or asks, and again after a card.
  *
- * Only the owner's own turn may use the browser (`ownerRefusal`): it is shared with the owner's Live View, where a
- * site may be signed in. And under the egress lock (MIPI-119), once the chat holds private data read with a vault
+ * Only the owner's own turn may use the browser (`ownerRefusal`): it is shared with the owner's view of it in the
+ * Workbench, where a site may be signed in. While the owner has taken the browser over, the tools wait (PR 3c).
+ *
+ * With the browser off in Settings but one on the lane, `browser_open` asks the owner to turn it on with a card (PR 3c),
+ * which also covers the egress lock for that first step; the other tools have no page to act on then and refuse. `browser_ask_owner` hands the browser to the owner for a step only
+ * they can do (a code, a CAPTCHA, a sign-in) and waits for Done. And under the egress lock (MIPI-119), once the chat holds private data read with a vault
  * secret or site login, acting (open, click, type) asks the owner first with an approval card, as `web_fetch` does,
  * since each can carry that data to a site (`askUnderLock`). Reading the page already open (snapshot, screenshot)
  * sends nothing and never asks.
@@ -40,10 +44,15 @@ import {
 } from "../../../agent/browser.ts";
 import {
   BROWSER_NOTICE_PERCENT,
+  BROWSER_OFF,
+  browserCapReason,
   browserSettingsOf,
   BrowserSettingsDoc,
   noticeBrowserHours,
+  readBrowserSettings,
+  writeBrowserSettings,
 } from "../../../agent/browser-settings.ts";
+import { BROWSER_LOCK_REASON, type BrowserRequest } from "../../../lib/browser.ts";
 import { attribute, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 
@@ -52,6 +61,7 @@ export const BROWSER_SNAPSHOT_TOOL = "browser_snapshot";
 export const BROWSER_CLICK_TOOL = "browser_click";
 export const BROWSER_TYPE_TOOL = "browser_type";
 export const BROWSER_SCREENSHOT_TOOL = "browser_screenshot";
+export const BROWSER_ASK_OWNER_TOOL = "browser_ask_owner";
 
 export const BROWSER_TOOL_NAMES = [
   BROWSER_OPEN_TOOL,
@@ -59,7 +69,13 @@ export const BROWSER_TOOL_NAMES = [
   BROWSER_CLICK_TOOL,
   BROWSER_TYPE_TOOL,
   BROWSER_SCREENSHOT_TOOL,
+  BROWSER_ASK_OWNER_TOOL,
 ] as const;
+
+/** How long `browser_ask_owner` waits for the owner's Done. */
+export const ASK_OWNER_TTL_MS = 30 * 60 * 1000;
+/** The longest reason `browser_ask_owner` may give: it goes on a card. */
+export const MAX_ASK_OWNER_REASON = 240;
 
 export const MAX_URL_LENGTH = 2048;
 /** The most snapshot text the model gets. */
@@ -69,6 +85,8 @@ export const MAX_SCREENSHOT_BYTES = 250_000;
 export const MAX_TYPED_TEXT = 4_000;
 
 const REF_PATTERN = "^e[0-9]{1,6}$";
+/** The longest host list a turn-on card carries for the egress lock (`describeOrigins` names three at most). */
+const MAX_LOCKED_FROM = 800;
 
 const fail = (text: string): ToolExecutionResult => ({
   output: [{ type: "text", text }],
@@ -107,11 +125,15 @@ type Ready =
  * container hours used (`BrowserLane.ready`, which bills the runs up to now first). Past 80% the owner is told, once a
  * month. A backend that fails to answer is logged and named only as a failure.
  */
-async function readyBrowser(api: Api, context: Context): Promise<Ready> {
+async function readyBrowser(
+  api: Api,
+  context: Context,
+  options: { readonly whileTakenOver?: boolean } = {},
+): Promise<Ready> {
   const connectors = connectorsOf(api.registry);
   const settings = browserSettingsOf(await api.snapshot(BrowserSettingsDoc, context));
   try {
-    const ready = await connectors.browsers.ready(settings, api.now());
+    const ready = await connectors.browsers.ready(settings, api.now(), options);
     if (!ready.ok) return { ok: false, result: fail(ready.reason) };
     if (ready.reading.percent >= BROWSER_NOTICE_PERCENT || settings.noticeMonth !== undefined) {
       await api.commit(
@@ -157,16 +179,24 @@ async function rearmMeter(api: Api, context: Context): Promise<void> {
   }
 }
 
-/** Why opening, clicking or typing asks while the chat holds private data (MIPI-119). */
-export const BROWSER_LOCK_REASON =
-  "This chat holds data read with a vault secret or site login. Opening a page, clicking or typing can carry that data to a site, and the page's own scripts can send it on. Approve only if you expected this step.";
+export { BROWSER_LOCK_REASON };
 
-/** What the open card names: the host and path, never the query, which is where data would ride (as `web_fetch`). */
-function describeOpen(url: unknown): string {
+/** The page an open card names: the host and path, never the query, which is where data would ride (as `web_fetch`). */
+function openTarget(url: unknown): { readonly page: string; readonly query: string } | undefined {
   const parsed = typeof url === "string" ? URL.parse(url.trim()) : null;
   return parsed === null
+    ? undefined
+    : {
+        page: clipForCard(parsed.host + parsed.pathname),
+        query: parsed.search === "" ? "" : " (with a query)",
+      };
+}
+
+function describeOpen(url: unknown): string {
+  const target = openTarget(url);
+  return target === undefined
     ? "Open a web page in the browser"
-    : `Open ${clipForCard(parsed.host + parsed.pathname)} in the browser${parsed.search === "" ? "" : " (with a query)"}`;
+    : `Open ${target.page} in the browser${target.query}`;
 }
 
 function describeClick(ref: unknown): string {
@@ -226,9 +256,90 @@ async function askUnderLock(
 }
 
 /**
+ * The turn-on card (PR 3c), for `browser_open` only, on a fresh call, before `readyBrowser`: with the browser off in
+ * Settings but a backend on this lane, the call parks on a card asking the owner to turn it on for this step. Only an
+ * open can start the browser: reading, clicking or typing on a browser that is off has no page to act on, so those
+ * refuse plainly (`readyBrowser`) instead of asking for a step that would fail once it is on.
+ *
+ * With this month's hours already used, turning it on can't help, so the call is refused with the cap's reason instead.
+ * Under the egress lock (MIPI-119) the same card carries where the chat's private data came from (`lockedFrom`), so one
+ * answer covers both and the call never asks twice; the card shows the lock's warning in full from it, never from the
+ * summary, which is cut to fit. A call the card can't show in full is refused, since the owner reads it under Details.
+ * Undefined when the browser isn't off or there is none to turn on: then `readyBrowser` says why plainly.
+ */
+async function offerToTurnOn(
+  api: Api,
+  context: Context,
+  action: string,
+  summary: string,
+  args: unknown,
+): Promise<ToolExecutionResult | ToolPark | undefined> {
+  const connectors = connectorsOf(api.registry);
+  const first = connectors.browsers.backends.all[0];
+  if (first === undefined) return undefined;
+  const settings = browserSettingsOf(await api.snapshot(BrowserSettingsDoc, context));
+  if (settings.backend !== BROWSER_OFF) return undefined;
+  try {
+    const reading = await connectors.browsers.reconcile(settings, api.now());
+    if (reading.overCap) return fail(`Not ${action}: ${browserCapReason(reading)}`);
+  } catch (error) {
+    console.error("browser.meter", String(error));
+    return fail("The browser failed; try again.");
+  }
+  const check = await api.commit(async (tx): Promise<"on" | "ask" | "too-long"> => {
+    const current = await readBrowserSettings(tx);
+    if (current.backend !== BROWSER_OFF) return "on";
+    const origins = await readOrigins(tx, api.conversationId);
+    if (origins.length > 0 && cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS) {
+      return "too-long";
+    }
+    const request: BrowserRequest = {
+      kind: "enable",
+      backendId: first.id,
+      backendLabel: first.label,
+      hoursPerMonth: current.hoursPerMonth,
+      ...(origins.length === 0
+        ? {}
+        : { lockedFrom: clipForCard(describeOrigins(origins), MAX_LOCKED_FROM) }),
+    };
+    const doc = await tx.doc(ApprovalSummaryDoc, api.taskId);
+    doc.summary = summary;
+    doc.browserRequest = request;
+    return "ask";
+  }, context);
+  switch (check) {
+    case "on":
+      return undefined;
+    case "too-long":
+      return fail(
+        `Not ${action}: the browser is off, and this chat holds private data, so the owner must approve this step, and it is too long to show in full on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS.toLocaleString("en-US")} characters at most). Shorten it so the owner can read every word.`,
+      );
+    case "ask": {
+      const step = await awaitApproval(api, context);
+      if (step.kind === "park") return step.park;
+      throw new Error(`Not ${action}: the owner's approval could not be asked for.`);
+    }
+    default: {
+      const _: never = check;
+      throw new Error("Unknown turn-on check");
+    }
+  }
+}
+
+/** The browser request this call's card carried, if it asked with one. */
+async function cardRequestOf(api: Api, context: Context): Promise<BrowserRequest | undefined> {
+  // Copied inside the commit: the document's objects can't be read once it settles.
+  return api.commit(async (tx) => {
+    const request = (await tx.doc(ApprovalSummaryDoc, api.taskId)).browserRequest;
+    return request === undefined ? undefined : { ...request };
+  }, context);
+}
+
+/**
  * A call woken from its card: the owner's answer, read before anything else (as `web_search`), so a deny or no answer
- * is reported as such even if a deploy changed the browser or the address rules while the card waited. Undefined when
- * the owner approved; the tool then runs its own checks again before acting.
+ * is reported as such even if a deploy changed the browser or the address rules while the card waited. A turn-on card
+ * approved turns the browser on here (if it is still off and its backend still runs on this lane). Undefined when the
+ * owner approved; the tool then runs its own checks again before acting.
  */
 async function answerOnWake(
   api: Api,
@@ -236,8 +347,19 @@ async function answerOnWake(
 ): Promise<ToolExecutionResult | ToolPark | undefined> {
   const step = await awaitApproval(api, context);
   switch (step.kind) {
-    case "approved":
+    case "approved": {
+      const request = await cardRequestOf(api, context);
+      if (request?.kind !== "enable") return undefined;
+      const backends = connectorsOf(api.registry).browsers.backends.all;
+      if (!backends.some(({ id }) => id === request.backendId)) return undefined;
+      await api.commit(async (tx) => {
+        if ((await readBrowserSettings(tx)).backend === BROWSER_OFF) {
+          await writeBrowserSettings(tx, { backend: request.backendId });
+        }
+      }, context);
       return undefined;
+    }
+    // Denied keeps the owner's note; a turn-on card denied leaves the browser off.
     case "refused":
       return step.result;
     case "park":
@@ -356,6 +478,19 @@ export const browserOpenTool: ToolRegistration = {
     const ownHosts = await ownHostsOf(api, context);
     const refused = refusedUrl(parsed, ownHosts);
     if (refused !== undefined) return fail(`Not opened: ${refused}.`);
+    if (api.wake === undefined) {
+      const target = openTarget(url);
+      const offered = await offerToTurnOn(
+        api,
+        context,
+        "opened",
+        target === undefined
+          ? "Turn on the browser to open a web page."
+          : `Turn on the browser to open ${target.page}${target.query}.`,
+        args,
+      );
+      if (offered !== undefined) return offered;
+    }
     const ready = await readyBrowser(api, context);
     if (!ready.ok) return ready.result;
     if (api.wake === undefined) {
@@ -388,6 +523,7 @@ export const browserSnapshotTool: ToolRegistration = {
     "refs change with every snapshot.",
   parameters: obj({}),
   replay: "safe",
+  // Never asks: reading the page already open sends nothing, and with the browser off there is no page to read.
   execute: async (_args, api, context) => {
     const refusal = await ownerRefusal(api, context, "read");
     if (refusal !== undefined) return fail(refusal);
@@ -529,6 +665,7 @@ export const browserScreenshotTool: ToolRegistration = {
     `Use it when layout or images matter; ${BROWSER_SNAPSHOT_TOOL} is cheaper for reading and finding elements.`,
   parameters: obj({}),
   replay: "safe",
+  // Never asks: seeing the page already open sends nothing, and with the browser off there is no page to see.
   execute: async (_args, api, context) => {
     const refusal = await ownerRefusal(api, context, "taken");
     if (refusal !== undefined) return fail(refusal);
@@ -554,10 +691,118 @@ export const browserScreenshotTool: ToolRegistration = {
   },
 };
 
+/** What the owner is asked to do on the card: the model's words, cut to fit. */
+function describeAsk(reason: unknown): string {
+  const said = typeof reason === "string" ? reason.trim() : "";
+  return said === ""
+    ? "Do a step in the browser"
+    : `Do a step in the browser: ${clipForCard(said)}`;
+}
+
+const ASK_OWNER_REASON =
+  "MiPi can't do this step itself. Open the Browser in the Workbench, take over, do it, then tap Done.";
+
+/** What the model is told when the owner didn't finish: cancelled, or no answer in time. */
+const ASK_OWNER_CANCELLED = "The owner cancelled the browser step.";
+const ASK_OWNER_TIMED_OUT = "Timed out waiting for the owner in the browser.";
+
+export const browserAskOwnerTool: ToolRegistration = {
+  name: BROWSER_ASK_OWNER_TOOL,
+  label: "Ask for help in the browser",
+  description:
+    "Pause and ask the owner to do a step themselves in MiPi's cloud browser, on the page open now: a 2FA or " +
+    "verification code, a CAPTCHA, a passkey, choosing an account, or signing in. The owner takes over in MiPi's " +
+    `Workbench and taps Done. Then read the page again with ${BROWSER_SNAPSHOT_TOOL} and carry on.`,
+  parameters: obj({
+    reason: str({
+      minLength: 1,
+      maxLength: MAX_ASK_OWNER_REASON,
+      // Words, not only spaces: the card and the Workbench show them.
+      pattern: "\\S",
+      description: "What the owner needs to do, in a few plain words, like: enter the 2FA code",
+    }),
+  }),
+  replay: "safe",
+  approval: {
+    kind: "self",
+    describe: (args) => ({ summary: describeAsk(args["reason"]), reason: ASK_OWNER_REASON }),
+  },
+  execute: async (args, api, context) => {
+    const { reason } = args as { reason: string };
+    const connectors = connectorsOf(api.registry);
+    if (api.wake !== undefined) {
+      // The owner's answer first. Done or Cancel, the browser is the agent's again.
+      const step = await awaitApproval(api, context);
+      if (step.kind === "park") return step.park;
+      await connectors.browsers.releaseTakeover();
+      if (step.kind === "refused") {
+        return fail(step.reason === "denied" ? ASK_OWNER_CANCELLED : ASK_OWNER_TIMED_OUT);
+      }
+      const ready = await readyBrowser(api, context);
+      if (!ready.ok) return ready.result;
+      const { driver } = ready;
+      const note = step.note?.trim();
+      return run(
+        driver,
+        await ownHostsOf(api, context),
+        () => driver.page(),
+        (page) => page.url,
+        (page) => ({
+          output: [
+            {
+              type: "text",
+              text: describePage(
+                page,
+                `The owner finished in the browser.${note ? ` Their note: ${defang(note)}` : ""}`,
+              ),
+            },
+          ],
+          details: { url: page.url },
+        }),
+      );
+    }
+    const refusal = await ownerRefusal(api, context, "asked");
+    if (refusal !== undefined) return fail(refusal);
+    // The owner may already have the browser: asking them is still right then.
+    const ready = await readyBrowser(api, context, { whileTakenOver: true });
+    if (!ready.ok) return ready.result;
+    // The site comes from the tab itself, never from the model, so a page can't make the card name another site.
+    let page: BrowserPage;
+    try {
+      page = await ready.driver.page();
+    } catch (error) {
+      if (error instanceof BrowserError) return fail(error.message);
+      console.error("browser.page", String(error));
+      return fail("The browser failed; try again.");
+    }
+    if (page.url === "about:blank" || page.url.startsWith("chrome-error:")) {
+      return fail(
+        `Nothing is open in the browser: open the page first with ${BROWSER_OPEN_TOOL}, then ask.`,
+      );
+    }
+    const refused = landedRefusal(page.url, await ownHostsOf(api, context));
+    const url = URL.parse(page.url);
+    if (refused !== undefined || url === null || url.host === "") {
+      await leave(ready.driver);
+      return fail(`Not asked: the page open in the browser is refused (${refused ?? "no host"}).`);
+    }
+    const site = url.host;
+    await api.commit(async (tx) => {
+      const doc = await tx.doc(ApprovalSummaryDoc, api.taskId);
+      doc.summary = `${describeAsk(reason)} (on ${site})`;
+      doc.browserRequest = { kind: "takeover", site, reason: clipForCard(reason.trim()) };
+    }, context);
+    const step = await awaitApproval(api, context, ASK_OWNER_TTL_MS);
+    if (step.kind === "park") return step.park;
+    throw new Error("Not asked: the owner's help could not be asked for.");
+  },
+};
+
 export const BROWSER_TOOLS: readonly ToolRegistration[] = [
   browserOpenTool,
   browserSnapshotTool,
   browserClickTool,
   browserTypeTool,
   browserScreenshotTool,
+  browserAskOwnerTool,
 ];

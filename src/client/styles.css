@@ -2697,6 +2697,170 @@ kbd {
   text-transform: none;
 }
 
+/* The Workbench's Activity | Browser switch (MIPI-118 PR 3c). */
+.workbench-views {
+  display: inline-flex;
+  gap: 2px;
+  margin: 8px 0 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--group);
+}
+
+.workbench-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.workbench-view-tab[aria-selected="true"] {
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 10%);
+}
+
+.workbench-view-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The browser wants the width: the Workbench widens while it shows. */
+.workbench:has(.workbench-browser) {
+  max-inline-size: 1120px;
+}
+
+.workbench-browser {
+  display: grid;
+  gap: 10px;
+  margin-block-start: 10px;
+}
+
+.workbench-browser-bar,
+.workbench-browser-control,
+.workbench-browser-needs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--group);
+}
+
+.workbench-browser-status,
+.workbench-browser-needs-text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.workbench-browser-needs-text {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.workbench-browser-needs-text span,
+.workbench-browser-hours,
+.workbench-browser-control-text {
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.workbench-browser-control-text {
+  flex: 1;
+}
+
+.workbench-browser-control--yours .workbench-browser-control-text {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.workbench-browser-control--yours {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.workbench-browser-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.workbench-browser-frame {
+  overflow: hidden;
+  inline-size: 100%;
+  /* The whole screen above the composer, without scrolling; never too small to use. */
+  max-block-size: max(18rem, calc(100dvh - 24rem));
+  margin-inline: auto;
+  border-radius: 14px;
+  background: #000;
+}
+
+.workbench-browser-frame iframe {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+}
+
+@media (max-width: 600px) {
+  .workbench-browser-frame {
+    border-radius: 10px;
+  }
+}
+
+/* Chat's "Using the browser" line (MIPI-118 PR 3c): opens the Workbench's Browser. */
+.browser-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  inline-size: min(calc(100% - 2rem), 45rem);
+  margin: 0.375rem auto 0;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--group);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.browser-line:hover {
+  background: var(--hover);
+}
+
+.browser-line:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.browser-line-text {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-line-open {
+  color: var(--accent);
+  font-weight: 500;
+}
+
 .workbench-empty {
   margin: 0;
   padding: 14px 16px;

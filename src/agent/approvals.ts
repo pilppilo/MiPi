@@ -39,6 +39,7 @@ import {
   type WakeReason,
 } from "./pi/durable.ts";
 import type { SecretRequest } from "../lib/vault.ts";
+import type { BrowserRequest } from "../lib/browser.ts";
 import type { Context } from "./pi/context.ts";
 import { int, obj, oneOf, opt, str } from "./pi/schema.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
@@ -227,6 +228,8 @@ export interface PendingApproval extends ApprovalRef {
   readonly summary: string;
   readonly reason: string;
   readonly secretRequest?: SecretRequest;
+  /** A browser card (PR 3c): the owner is asked into the browser, or to turn it on. */
+  readonly browserRequest?: BrowserRequest;
 }
 
 /** The call a tool task runs: from its assistant entry (a model's call) or its input (a nested call). */
@@ -262,8 +265,11 @@ async function callOf(
   }
 }
 
-/** A summary a tool wrote for its own approval card (`summary` above), kept for the task that asks. */
-export const ApprovalSummaryDoc = defineDoc<{ summary?: string }>({
+/**
+ * A summary a tool wrote for its own approval card (`summary` above), kept for the task that asks, and the browser
+ * request a browser card carries (PR 3c; additive, so the version stays).
+ */
+export const ApprovalSummaryDoc = defineDoc<{ summary?: string; browserRequest?: BrowserRequest }>({
   kind: "app.approval-summary",
   version: 1,
   scope: "task",
@@ -303,14 +309,35 @@ export async function describeApproval(
     reason: "This tool needs your approval.",
   };
   // A summary the tool wrote for this call wins (MIPI-120); either way it is cut to fit a card and a notice.
-  const own = (await harness.snapshot(ApprovalSummaryDoc, ref.taskId, context))?.summary;
+  const doc = await harness.snapshot(ApprovalSummaryDoc, ref.taskId, context);
+  const browserRequest = browserRequestOf(doc?.browserRequest);
   return {
     ...ref,
     tool: call.name,
     arguments: policy?.hideArguments === true ? {} : call.arguments,
     ...ask,
-    summary: clipForCard(own ?? ask.summary, SUMMARY_LIMIT),
+    summary: clipForCard(doc?.summary ?? ask.summary, SUMMARY_LIMIT),
+    ...(browserRequest === undefined ? {} : { browserRequest }),
   };
+}
+
+/** A stored browser request as read back: one this build doesn't know (written by a newer one) is dropped. */
+function browserRequestOf(value: BrowserRequest | undefined): BrowserRequest | undefined {
+  // Stored data a newer build may have written: checked by its tag (persisted format).
+  if (value === undefined || value === null || typeof value !== "object") return undefined;
+  switch (value.kind) {
+    case "takeover":
+      return typeof value.site === "string" && typeof value.reason === "string" ? value : undefined;
+    case "enable":
+      return typeof value.backendId === "string" &&
+        typeof value.backendLabel === "string" &&
+        typeof value.hoursPerMonth === "number" &&
+        (value.lockedFrom === undefined || typeof value.lockedFrom === "string")
+        ? value
+        : undefined;
+    default:
+      return undefined;
+  }
 }
 
 export type ApprovalAnswer = {
@@ -503,7 +530,23 @@ export const ApprovalNotices = defineDoc<{ notified: string[] }>({
   checkpointWhen: () => false,
 });
 
-export function noticeText(approval: Pick<PendingApproval, "summary" | "secretRequest">): string {
+export function noticeText(
+  approval: Pick<PendingApproval, "summary" | "secretRequest" | "browserRequest">,
+): string {
+  const browser = approval.browserRequest;
+  if (browser !== undefined) {
+    switch (browser.kind) {
+      // The site only: no address, path, link or page text, which a page could have shaped.
+      case "takeover":
+        return `MiPi needs you in the browser on ${browser.site}. Open MiPi's Workbench to take over.`;
+      case "enable":
+        return "MiPi wants to turn on the browser. Open MiPi on the web to allow or deny.";
+      default: {
+        const _: never = browser;
+        return _;
+      }
+    }
+  }
   const request = approval.secretRequest;
   if (request === undefined) {
     return `Approval needed: ${approval.summary}. Open MiPi on the web to approve or deny.`;
@@ -597,12 +640,88 @@ export function approvalSummary(approval: PendingApproval): ApprovalSummary {
     summary: approval.summary,
     reason: approval.reason,
     ...(approval.secretRequest === undefined ? {} : { secretRequest: approval.secretRequest }),
+    ...(approval.browserRequest === undefined ? {} : { browserRequest: approval.browserRequest }),
     arguments:
       json.length <= MAX_APPROVAL_ARGUMENTS_CHARACTERS
         ? json
         : `${json.slice(0, MAX_APPROVAL_ARGUMENTS_CHARACTERS - 1)}…`,
     ...(approval.expiresAt === undefined ? {} : { expiresAt: approval.expiresAt }),
   };
+}
+
+/**
+ * How a Done or Cancel went: delivered; the card is over (answered elsewhere, timed out, its call ended), so the
+ * browser can be handed back anyway; or refused for now (not ready, archived, not a browser card), so the owner keeps
+ * the browser and can try again.
+ */
+export type BrowserTakeoverResult =
+  | { readonly kind: "answered" }
+  | { readonly kind: "ended"; readonly reason: string }
+  | { readonly kind: "refused"; readonly reason: string };
+
+const TAKEOVER_ENDED: BrowserTakeoverResult = {
+  kind: "ended",
+  reason: "That request already ended.",
+};
+
+/** What `answerBrowserTakeover` needs of the agent. */
+export interface BrowserTakeoverAnswer {
+  readonly approvals: Pick<ApprovalWatch, "pending" | "list" | "settled" | "answered">;
+  readonly harness: Harness;
+  /** The task graph as the agent watches it now. */
+  readonly graph: () => TaskGraph;
+  /** Why the conversation can't be answered in (archived), in the caller's commit; undefined when it can. */
+  readonly archived: (tx: Tx, conversationId: ConversationId) => Promise<string | undefined>;
+  /** Arms the agent's alarm before the answer wakes the call, as before `submit()`. */
+  readonly arm: () => Promise<void>;
+  readonly approvalId: string;
+  readonly decision: ApprovalDecisionKind;
+  readonly note?: string;
+  readonly now: number;
+  readonly context: Context;
+}
+
+/**
+ * Done or Cancel in the Workbench's Browser (MIPI-118 PR 3c): answers a `browser_ask_owner` card as its own buttons
+ * would, and only a card that asks the owner into the browser.
+ *
+ * The agent may have just woken (the owner worked in the browser while it hibernated): its list of what each card asks
+ * is filled after the pending ids, off the watch, so this waits for it (`settled`) before deciding a card isn't a
+ * browser one. An archived conversation is refused, as for every other answer.
+ */
+export async function answerBrowserTakeover(
+  options: BrowserTakeoverAnswer,
+): Promise<BrowserTakeoverResult> {
+  const { approvals, harness, approvalId, context } = options;
+  if (!approvals.pending.some(({ id }) => id === approvalId)) return TAKEOVER_ENDED;
+  await approvals.settled();
+  const ref = approvals.pending.find(({ id }) => id === approvalId);
+  if (ref === undefined) return TAKEOVER_ENDED;
+  const ask = approvals.list.find(({ id }) => id === approvalId);
+  if (ask === undefined) {
+    return { kind: "refused", reason: "That request isn't ready yet. Try again." };
+  }
+  if (ask.browserRequest?.kind !== "takeover") {
+    return { kind: "refused", reason: "That request isn't a browser one." };
+  }
+  const archived = await harness.commit((tx) => options.archived(tx, ref.conversationId), context);
+  if (archived !== undefined) return { kind: "refused", reason: archived };
+  await options.arm();
+  const result = await resolveApproval(
+    harness,
+    options.graph(),
+    approvalId,
+    {
+      decision: options.decision,
+      decidedBy: "web",
+      ...(options.note === undefined ? {} : { note: options.note }),
+    },
+    options.now,
+    context,
+  );
+  if (result.kind !== "resolved") return TAKEOVER_ENDED;
+  approvals.answered(approvalId);
+  return { kind: "answered" };
 }
 
 /**
@@ -702,8 +821,10 @@ export class ApprovalWatch {
           now(),
           context,
           async (tx, approval) => {
+            // A card answered only on the web, or in the browser: told where the run's owner wrote from, even with a
+            // web tab open, since a run started from Telegram has nobody looking at that tab.
             const preferred =
-              approval.secretRequest === undefined
+              approval.secretRequest === undefined && approval.browserRequest === undefined
                 ? undefined
                 : await origins?.replyTo(tx, approval.conversationId);
             return (

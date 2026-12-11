@@ -164,6 +164,7 @@ describe("tool profiles", () => {
       "browser_click",
       "browser_type",
       "browser_screenshot",
+      "browser_ask_owner",
     ];
     expect(PROFILE_TABLE.main.tools).toEqual(expect.arrayContaining(browser));
     for (const name of PROFILE_NAMES.filter((name) => name !== "main")) {

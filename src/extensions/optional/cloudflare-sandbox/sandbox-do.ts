@@ -25,7 +25,9 @@ import type {
   ScreenshotValue,
   SnapshotValue,
 } from "./browser-rpc.ts";
+import { BROWSER_VIEW_ONLY_HEADER } from "../../../agent/browser.ts";
 import { CdpConnection, CdpError } from "./cdp.ts";
+import { ViewerStream } from "./viewer-stream.ts";
 import {
   actAndFollow,
   type AttachedPage,
@@ -76,47 +78,19 @@ export const IDLE_MS = 10 * 60 * 1000;
 const RUN_KEY = "browser.run";
 /** Ended runs the agent hasn't acknowledged yet. */
 const ENDED_KEY = "browser.ended";
+/**
+ * Whether the owner has the browser (Take over): set by `allowInput`, cleared by `viewOnly` and whenever the container
+ * stops. A view carries input only while this is set and the Worker opened it for the owner in control, so a view that
+ * opens while the owner hands back can't keep input (PR 3c review).
+ */
+const INPUT_KEY = "browser.input";
 /** How soon the alarm tries again when stopping the container at its idle deadline failed. */
 export const STOP_RETRY_MS = 60_000;
 /** Live View input moves the idle deadline at most this often. */
 const VIEWER_TOUCH_MS = 60_000;
-/** RFB messages a viewer sends that are the owner's own input: a key (4), the pointer (5), the clipboard (6). */
-const INPUT_MESSAGES: ReadonlySet<number> = new Set([4, 5, 6]);
-/** How long each fixed-size RFB message a viewer sends is, by type (RFC 6143, 7.5). */
-const FIXED_MESSAGE_BYTES: ReadonlyMap<number, number> = new Map([
-  [0, 20], // SetPixelFormat
-  [3, 10], // FramebufferUpdateRequest
-  [4, 8], // KeyEvent
-  [5, 6], // PointerEvent
-]);
-
 /** The run going now: when it started, and when it stops with no more activity. */
 type CurrentRun = { readonly runId: string; readonly startedAt: number; idleUntil: number };
 
-/**
- * Whether one frame from the Live View holds the owner's input, not only noVNC asking for screen updates. A frame can
- * carry several RFB messages (an update request, then a key), so it is walked message by message: the fixed-size
- * ones, SetEncodings (2: a count of 4-byte encodings) and ClientCutText (6: a 4-byte length). A frame that doesn't
- * parse (the handshake before the first message, an extension noVNC added) counts as no input from the point it
- * stops parsing, unless an input message came before.
- */
-export function isViewerInput(data: unknown): boolean {
-  if (!(data instanceof ArrayBuffer)) return false;
-  const bytes = new Uint8Array(data);
-  const view = new DataView(data);
-  let at = 0;
-  while (at < bytes.length) {
-    const type = bytes[at]!;
-    if (INPUT_MESSAGES.has(type)) return true;
-    let size = FIXED_MESSAGE_BYTES.get(type);
-    if (size === undefined && type === 2 && at + 4 <= bytes.length) {
-      size = 4 + 4 * view.getUint16(at + 2);
-    }
-    if (size === undefined) return false;
-    at += size;
-  }
-  return false;
-}
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 1_000;
 /** One readiness probe; a connect that stalls while the container boots must not eat the whole start window. */
@@ -184,6 +158,10 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   #browserQueue: Promise<void> = Promise.resolve();
   /** When Live View input last moved the idle deadline. */
   #viewerTouchedAt = 0;
+  /** The open views that carry input (opened during a take-over), each with what makes it view-only (`viewOnly`). */
+  readonly #inputViews = new Set<() => void>();
+  /** `INPUT_KEY` as last read or written; undefined until read. Written here first, so a view decides at once. */
+  #inputAllowed: boolean | undefined;
   /**
    * The run record's writers, one at a time: a start, a stop, the idle alarm and a touch. A touch from Live View input
    * that raced the alarm's stop would otherwise write the run back after the stop ended it.
@@ -284,8 +262,9 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       return;
     }
     this.#viewerTouchedAt = 0;
+    this.#inputAllowed = false;
     await this.#endRun(now);
-    await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
+    await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY]);
   }
 
   /** Starts the container on `standard-1` (Chromium needs the 4 GiB) and waits until noVNC answers. */
@@ -328,8 +307,9 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       if (container === undefined) return { kind: "unavailable" };
       if (container.running) await container.destroy();
       this.#viewerTouchedAt = 0;
+      this.#inputAllowed = false;
       await this.#endRun(Date.now());
-      await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY]);
+      await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY]);
       return { kind: "stopped" };
     });
   }
@@ -383,6 +363,11 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       await this.ctx.storage.delete(REFS_KEY);
       return navigate(cdp, page.sessionId, url);
     });
+  }
+
+  /** Where the tab is now: the real address, for `browser_ask_owner`. Never starts a stopped container. */
+  async browserPage(): Promise<BrowserCall<PageValue>> {
+    return this.#withBrowser("running", async (cdp, page) => currentPage(cdp, page.sessionId));
   }
 
   async browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>> {
@@ -593,11 +578,16 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
 
     headers.set("Upgrade", "websocket");
     headers.set("Origin", VIEW_ORIGIN);
+    // Read before the last await below, so whether this view carries input is decided after it with nothing between.
+    await this.#loadInputAllowed();
     const upstreamResponse = await port.fetch(target, { headers });
     const upstream = upstreamResponse.webSocket;
     if (upstream === null) {
       await upstreamResponse.body?.cancel();
-      return Response.json({ error: "The Live View did not open a WebSocket." }, { status: 502 });
+      return Response.json(
+        { error: "The browser view did not open a WebSocket." },
+        { status: 502 },
+      );
     }
     const pair = new WebSocketPair();
     const viewer = pair[0];
@@ -607,32 +597,75 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     server.binaryType = "arraybuffer";
     upstream.accept();
     server.accept();
-    const closeBoth = (code: number, reason: string): void =>
+    // Watching: the owner's keys, pointer, clipboard and screen size never reach the browser, and don't keep it awake.
+    // A view carries input only if the Worker opened it for the owner in control and the owner still has the browser
+    // now; one opened during a take-over turns view-only when the owner hands back (`viewOnly`). Decided here, with
+    // no await since the take-over was last read, so a hand-back can't land between the check and the registration.
+    let viewOnly = request.headers.get(BROWSER_VIEW_ONLY_HEADER) === "1" || !this.#inputAllowed;
+    const stream = new ViewerStream();
+    let downgrade = (): void => {};
+    const closeBoth = (code: number, reason: string): void => {
+      this.#inputViews.delete(downgrade);
       closeSockets([server, upstream], code, reason);
+    };
+    downgrade = (): void => {
+      viewOnly = true;
+      // A stream that couldn't be read went on raw while the owner had it: it can't be filtered from here on.
+      if (stream.unreadable) closeBoth(1000, "The browser was handed back");
+    };
+    if (!viewOnly) this.#inputViews.add(downgrade);
     // A frame in flight when one side closes makes send() throw; close both instead of erroring the object.
-    const relay = (to: WebSocket) => (event: MessageEvent) => {
+    const send = (to: WebSocket, data: ArrayBuffer | ArrayBufferView | string): void => {
       try {
-        to.send(event.data);
+        to.send(data);
       } catch {
         closeBoth(1011, "The other side closed");
       }
     };
-    const toUpstream = relay(upstream);
     server.addEventListener("message", (event) => {
-      toUpstream(event);
-      if (isViewerInput(event.data)) this.#viewerTouch();
+      const chunk = stream.take(event.data, !viewOnly);
+      if (chunk === undefined) {
+        // Never guessed at: a watching view that sends what can't be read is closed; the owner's passes on as it is.
+        if (viewOnly) closeBoth(1008, "The browser view sent something it can't read");
+        else send(upstream, event.data as ArrayBuffer | string);
+        return;
+      }
+      if (chunk.forward.length > 0) send(upstream, chunk.forward);
+      if (chunk.input && !viewOnly) this.#viewerTouch();
     });
-    upstream.addEventListener("message", relay(server));
+    upstream.addEventListener("message", (event) =>
+      send(server, event.data as ArrayBuffer | string),
+    );
     server.addEventListener("close", (event) => closeBoth(event.code, event.reason));
     upstream.addEventListener("close", (event) => closeBoth(event.code, event.reason));
     server.addEventListener("error", () => closeBoth(1011, "viewer error"));
     upstream.addEventListener("error", () => closeBoth(1011, "sandbox error"));
-    this.#viewerTouch();
+    if (!viewOnly) this.#viewerTouch();
     // noVNC asks for the `binary` subprotocol; the 101 names the one websockify chose.
     const replyHeaders = new Headers();
     const protocol = upstreamResponse.headers.get("Sec-WebSocket-Protocol");
     if (protocol !== null) replyHeaders.set("Sec-WebSocket-Protocol", protocol);
     return new Response(null, { status: 101, webSocket: viewer, headers: replyHeaders });
+  }
+
+  /** The owner took the browser over: views opened from now on, for the owner in control, carry input. */
+  async allowInput(): Promise<void> {
+    this.#inputAllowed = true;
+    await this.ctx.storage.put(INPUT_KEY, true);
+  }
+
+  /** The owner handed the browser back: no view carries input any more, open or opening. */
+  async viewOnly(): Promise<void> {
+    // In memory first: a view opening now decides from this, before the storage write settles.
+    this.#inputAllowed = false;
+    const open = [...this.#inputViews];
+    this.#inputViews.clear();
+    for (const downgrade of open) downgrade();
+    await this.ctx.storage.delete(INPUT_KEY);
+  }
+
+  async #loadInputAllowed(): Promise<void> {
+    this.#inputAllowed ??= (await this.ctx.storage.get<boolean>(INPUT_KEY)) === true;
   }
 
   /** The owner used the Live View: the idle deadline moves on, at most once a minute. */

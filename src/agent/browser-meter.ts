@@ -14,6 +14,16 @@ import type { BrowserRun } from "./browser.ts";
 import { BROWSER_METER_TABLE, type BrowserSql, utcMonth } from "./browser-sessions.ts";
 
 export const BROWSER_RUNS_TABLE = "app_browser_runs";
+/**
+ * The owner's take-over (PR 3c): at most one row, kept in storage so a hibernating agent still knows the owner has the
+ * browser. Not exported: a restore starts with no browser running, so with nobody in control.
+ */
+export const BROWSER_TAKEOVER_TABLE = "app_browser_takeover";
+
+/** The owner has the browser, since when. */
+export interface BrowserTakeover {
+  readonly since: number;
+}
 
 /** How long a billed run's id is kept: well past any run a backend could still report. */
 const RUNS_KEPT_MS = 62 * 24 * 60 * 60 * 1000;
@@ -42,6 +52,36 @@ export class BrowserMeter {
          ended_at INTEGER NOT NULL
        )`,
     );
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS ${BROWSER_TAKEOVER_TABLE} (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         since INTEGER NOT NULL
+       )`,
+    );
+  }
+
+  /** The owner's take-over, if they have the browser. */
+  takeover(): BrowserTakeover | undefined {
+    if (!this.#tableExists(BROWSER_TAKEOVER_TABLE)) return undefined;
+    const row = this.#sql
+      .exec<{ since: number }>(`SELECT since FROM ${BROWSER_TAKEOVER_TABLE} WHERE id = 1`)
+      .toArray()[0];
+    return row === undefined ? undefined : { since: row.since };
+  }
+
+  /** The owner takes the browser. Taking it again keeps when they first did. */
+  takeOver(now: number): BrowserTakeover {
+    this.#sql.exec(
+      `INSERT INTO ${BROWSER_TAKEOVER_TABLE} (id, since) VALUES (1, ?) ON CONFLICT (id) DO NOTHING`,
+      now,
+    );
+    return this.takeover()!;
+  }
+
+  /** The owner hands the browser back (Done, Cancel), or it stopped. True when they had it. */
+  release(): boolean {
+    if (!this.#tableExists(BROWSER_TAKEOVER_TABLE)) return false;
+    return this.#sql.exec(`DELETE FROM ${BROWSER_TAKEOVER_TABLE}`).rowsWritten > 0;
   }
 
   #tableExists(table: string): boolean {

@@ -1136,4 +1136,34 @@ describe("the approval protocol", () => {
       ).toThrow("Login request is invalid");
     }
   });
+
+  it("reads a browser card's request, and drops one it doesn't understand instead of the list (MIPI-118 PR 3c)", () => {
+    const approval = {
+      id: "23",
+      conversationId: 4,
+      tool: "browser_ask_owner",
+      summary: "s",
+      reason: "r",
+      arguments: "{}",
+    };
+    const takeover = { kind: "takeover", site: "example.com", reason: "sign in" };
+    expect(
+      parseServerEventEnvelope(
+        JSON.stringify({
+          type: "approvals.list",
+          approvals: [{ ...approval, browserRequest: takeover }],
+        }),
+      ),
+    ).toEqual({ type: "approvals.list", approvals: [{ ...approval, browserRequest: takeover }] });
+    for (const unknown of [{ kind: "teleport" }, { kind: "takeover", site: 3 }, "x"]) {
+      expect(
+        parseServerEventEnvelope(
+          JSON.stringify({
+            type: "approvals.list",
+            approvals: [{ ...approval, browserRequest: unknown }],
+          }),
+        ),
+      ).toEqual({ type: "approvals.list", approvals: [approval] });
+    }
+  });
 });

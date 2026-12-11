@@ -56,8 +56,17 @@ export interface SandboxBrowser {
   /** The run going now, if any, and every ended run not yet acknowledged. */
   runs(): Promise<readonly SandboxRun[]>;
   acknowledge(runIds: readonly string[]): Promise<void>;
-  /** The Live View, below its route's prefix. */
+  /**
+   * The browser's view, below its route's prefix. A WebSocket marked `X-Mipi-View-Only: 1` (the Worker sets it while
+   * the owner only watches) carries no input to the browser.
+   */
   fetch(request: Request): Promise<Response>;
+  /** The owner took the browser over: views opened for them from now on carry input. */
+  allowInput(): Promise<void>;
+  /** The owner handed the browser back: no view carries input any more, open or opening. */
+  viewOnly(): Promise<void>;
+  /** Where the tab is now; refuses when the container isn't running, and never starts it. */
+  browserPage(): Promise<BrowserCall<PageValue>>;
   browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>>;
   browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>>;
   browserClick(ref: string): Promise<BrowserCall<PageValue>>;

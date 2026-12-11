@@ -52,11 +52,16 @@ import {
   shownSpace,
   type SpaceId,
   spaceFromSearch,
+  spaceSearch,
+  type WorkbenchView,
+  workbenchViewFromSearch,
 } from "./spaces.ts";
 import { Transcript } from "./Transcript.tsx";
 import { TOUCH_INPUT } from "./useMedia.ts";
 import { usePiSession } from "./usePiSession.ts";
 import { Workbench } from "./Workbench.tsx";
+import { WorkbenchBrowser } from "./WorkbenchBrowser.tsx";
+import { browserActivity, browserTakeoverRequests } from "./session/browser-activity.ts";
 
 interface ChatSessionProps {
   readonly sessionId: string;
@@ -162,6 +167,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [chosenSpace, setChosenSpace] = useState<SpaceId>(() =>
     spaceFromSearch(window.location.search),
   );
+  // What the Workbench shows (MIPI-118 PR 3c): the activity, or the Browser. `&view=browser` links straight to it.
+  const [workbenchView, setWorkbenchView] = useState<WorkbenchView>(() =>
+    workbenchViewFromSearch(window.location.search),
+  );
   // The spaces drawer on narrow screens (COD-244); on wide ones it is the sidebar, always shown.
   const [drawer, dispatchDrawer] = useReducer(drawerReducer, DRAWER_CLOSED);
   const drawerToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -225,6 +234,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     ({ conversationId }) => conversationId !== activeConversationId,
   );
   const activityCount = Object.keys(activityGraph?.tasks ?? {}).length;
+  // The Workbench's Browser can open from Chat (MIPI-118 PR 3c) where the agent has both.
+  const canOpenBrowser = hasBrowser && spaces.some(({ id }) => id === "workbench");
+  // The current run uses the browser: Chat says so, and the line opens the Workbench's Browser.
+  const usingBrowser =
+    canOpenBrowser && activeConversation?.live != null
+      ? browserActivity(activeConversation.tools)
+      : undefined;
   const isConnected = session.status === "connected";
   // An archived conversation opens read-only (COD-201): the agent refuses its messages too.
   const readOnly = activeSummary?.archivedAt !== undefined;
@@ -245,6 +261,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     }
     // Back or forward lands on a conversation, in the space its link names: Settings would hide it.
     setChosenSpace(spaceFromSearch(window.location.search));
+    setWorkbenchView(workbenchViewFromSearch(window.location.search));
     setSettingsOpen(false);
   });
 
@@ -261,7 +278,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       left?.archivedAt !== undefined &&
       activeConversationId === mainConversationId(session.conversations)
     ) {
-      window.history.replaceState(null, "", conversationHref(activeConversationId, space));
+      window.history.replaceState(
+        null,
+        "",
+        conversationHref(activeConversationId, space, workbenchView),
+      );
     }
   }, [activeConversationId]);
 
@@ -420,27 +441,37 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   /** Shows a space, from the drawer, the sidebar or the tabs; the page's link says which, so a reload keeps it. */
   const pickSpace = (id: SpaceId): void => leaveSettings(() => showSpace(id));
 
-  const showSpace = (id: SpaceId): void => {
+  /** Puts the space (and the Workbench's view) in the page's link, keeping the conversation. */
+  const linkSpace = (id: SpaceId, view: WorkbenchView): void => {
+    const search = spaceSearch(window.location.search, id, view);
+    window.history.replaceState(null, "", search === "" ? window.location.pathname : search);
+  };
+
+  const showSpace = (id: SpaceId, view: WorkbenchView = workbenchView): void => {
     setChosenSpace(id);
+    if (id === "workbench") setWorkbenchView(view);
     pickedFromDrawer();
     // The link is the conversation's entry, once Settings' entries are off it.
-    exitSettings(() => {
-      const params = new URLSearchParams(window.location.search);
-      if (id === "chat") params.delete("space");
-      else params.set("space", id);
-      const query = params.toString();
-      window.history.replaceState(
-        null,
-        "",
-        query.length === 0 ? window.location.pathname : `?${query}`,
-      );
-    });
+    exitSettings(() => linkSpace(id, view));
   };
+
+  /** Switches the Workbench between its activity and the Browser; the link says which, so a reload keeps it. */
+  const showWorkbenchView = (view: WorkbenchView): void => {
+    setWorkbenchView(view);
+    linkSpace("workbench", view);
+  };
+
+  /** Chat's "Using the browser" line and a "needs you" card: straight to the Workbench's Browser, in one link. */
+  const openBrowser = (): void => leaveSettings(() => showSpace("workbench", "browser"));
 
   /** Workbench's Other bots: the bot opens, still in Workbench. */
   const openInWorkbench = (conversationId: number): void => {
     if (conversationId === session.activeConversationId) return;
-    window.history.pushState(null, "", conversationHref(conversationId, "workbench"));
+    window.history.pushState(
+      null,
+      "",
+      conversationHref(conversationId, "workbench", workbenchView),
+    );
     session.openConversation(conversationId);
   };
 
@@ -460,7 +491,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const openFromSettings = (conversationId: number): void => {
     exitSettings(() => {
       if (conversationId !== session.activeConversationId) {
-        window.history.pushState(null, "", conversationHref(conversationId, space));
+        window.history.pushState(null, "", conversationHref(conversationId, space, workbenchView));
         session.openConversation(conversationId);
       }
     });
@@ -527,7 +558,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     leaveSettings(() => {
       exitSettings(() => {
         if (conversationId !== session.activeConversationId) {
-          window.history.pushState(null, "", conversationHref(conversationId, space));
+          window.history.pushState(
+            null,
+            "",
+            conversationHref(conversationId, space, workbenchView),
+          );
           session.openConversation(conversationId);
         }
       });
@@ -640,6 +675,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       <Sidebar
         session={session}
         space={space}
+        workbenchView={workbenchView}
         spaces={spaces}
         listed={listed}
         topBots={topBots}
@@ -718,11 +754,39 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 {...(session.capabilities.has("run.control") && isConnected && !readOnly
                   ? { onStop: (conversationId: number) => session.stopRun(conversationId) }
                   : {})}
+                {...(hasBrowser
+                  ? {
+                      browser: {
+                        view: workbenchView,
+                        onView: showWorkbenchView,
+                        panel: (
+                          <WorkbenchBrowser
+                            requests={browserTakeoverRequests(approvals, session.conversations)}
+                            // The owner's one browser, not this conversation's: an archived chat open beside it
+                            // doesn't lock it (a card of an archived chat is refused by the agent).
+                            disabled={!isConnected}
+                            settingsOpen={settingsOpen}
+                            {...(settingsOpen ? {} : { onOpenSettings: toggleSettings })}
+                          />
+                        ),
+                      },
+                    }
+                  : {})}
               />
             </div>
           ) : (
             <Transcript session={session} showSystem={showSystem} readOnly={readOnly} />
           )}
+
+          {space === "chat" && usingBrowser !== undefined ? (
+            <button type="button" className="browser-line" onClick={openBrowser}>
+              <span className="ui-dot ui-dot--live" aria-hidden="true" />
+              <span className="browser-line-text">
+                Using the browser{usingBrowser.site === undefined ? "" : ` · ${usingBrowser.site}`}
+              </span>
+              <span className="browser-line-open">Open</span>
+            </button>
+          ) : null}
 
           {space === "chat" && approvalsHere.length > 0 ? (
             <ol
@@ -742,6 +806,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                     onDecide={(decision, note) =>
                       session.decideApproval(approval.id, decision, note)
                     }
+                    {...(canOpenBrowser ? { onOpenBrowser: openBrowser } : {})}
                   />
                 </li>
               ))}
@@ -838,7 +903,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               leaveSettings(() =>
                 exitSettings(() => {
                   if (conversationId !== session.activeConversationId) {
-                    window.history.pushState(null, "", conversationHref(conversationId, space));
+                    window.history.pushState(
+                      null,
+                      "",
+                      conversationHref(conversationId, space, workbenchView),
+                    );
                     session.openConversation(conversationId);
                   }
                 }),

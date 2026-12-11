@@ -1,6 +1,6 @@
 /**
- * Settings → Browser in a live DOM (MIPI-118 PR 3b): its page (title, Back on a phone, Refresh), the meter, the Live
- * View link of a browser MiPi started from chat, a browser that stopped between two reads, and saving the limit.
+ * Settings → Browser in a live DOM (MIPI-118 PR 3b, PR 3c): its page (title, Back on a phone, Refresh), the meter, and
+ * saving the limit. Setup only: starting, stopping and opening the browser are in the Workbench.
  */
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +20,7 @@ const view = (overrides: Partial<BrowserView> = {}): BrowserView => ({
   settings: { backend: "sandbox", hoursPerMonth: 50, screen: "desktop" },
   backends: [{ id: "sandbox", label: "Cloud browser", liveView: true }],
   status: { kind: "running", screen: "desktop", ready: true, startedAt: 0 },
+  takeover: { active: false },
   meter: { month: "2026-12", usedSeconds: 41 * 3600, limitHours: 50, percent: 82, overCap: false },
   ...overrides,
 });
@@ -81,27 +82,21 @@ describe("Settings → Browser", () => {
     expect(button("Refresh")).toBeDefined();
   });
 
-  it("shows the month's hours and the Live View link of a browser already running", async () => {
-    api([view()], () => Response.json({ liveViewUrl: LIVE_VIEW }));
+  it("shows the setup and the month's hours, and nothing to start, stop or open (PR 3c)", async () => {
+    const sent = api([view()], () => Response.json({ liveViewUrl: LIVE_VIEW }));
     await show();
     expect(document.body.textContent).toContain("41.0 of 50 h used");
     expect(document.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("82");
-    const link = [...document.querySelectorAll("a")].find(
-      (one) => one.textContent === "Open Live View",
-    );
-    expect(link?.getAttribute("href")).toBe(LIVE_VIEW);
-    expect(link?.getAttribute("rel")).toContain("noopener");
-  });
-
-  it("shows no link and no error when the browser stopped between the two reads", async () => {
-    api([view(), view({ status: { kind: "stopped" } })], () =>
-      Response.json({ error: "The browser isn't running. Start it first." }, { status: 409 }),
-    );
-    await show();
-    expect(document.querySelector('[role="alert"]')).toBeNull();
-    expect(document.body.textContent).toContain("Stopped");
-    expect(document.body.textContent).not.toContain("Open Live View");
-    expect(button("Start")).toBeDefined();
+    for (const gone of ["Start", "Stop", "Open"]) {
+      expect(
+        [...document.querySelectorAll("button, a")].some((one) => one.textContent?.trim() === gone),
+        gone,
+      ).toBe(false);
+    }
+    expect(document.body.textContent).not.toContain("Live View");
+    expect(document.body.textContent).toContain("open in the Workbench or not");
+    // It never asks for the viewer's link.
+    expect(sent.some(({ url }) => url === "/api/browser/live-view")).toBe(false);
   });
 
   it("saves the monthly limit only when asked, and only whole hours from 1 to 744", async () => {

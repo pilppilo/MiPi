@@ -2,8 +2,11 @@
  * Workbench (COD-249, D · Spaces): the deep view of one bot. What it is doing now, step by step; what it waits on;
  * and how the other bots are. Plain names throughout (`names.ts`). Built from what the session already has: the
  * activity graph, pending approvals, the open conversation's live tools, and the bots list.
+ *
+ * Where the agent has a browser (MIPI-118 PR 3c), the Workbench shows Activity or Browser: the browser is where the
+ * bot's work happens, and where the owner watches it and takes over (`WorkbenchBrowser.tsx`).
  */
-import { type MouseEvent, useEffect, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import type {
   ApprovalSummary,
   ConversationSummary,
@@ -12,11 +15,13 @@ import type {
 } from "../protocol.ts";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { approvalsForBot, type BotActivity, tasksOfBot } from "./session/bots-list.ts";
+import { browserTakeoverRequests } from "./session/browser-activity.ts";
 import type { SessionClient } from "./session/session-client.ts";
 import type { ToolProgress } from "./session/session-state.ts";
 import { BotMark, botStatusLabel } from "./marks.tsx";
 import { taskName, toolName } from "./names.ts";
 import { Pill } from "./settings-ui.tsx";
+import type { WorkbenchView } from "./spaces.ts";
 
 export interface WorkbenchProps {
   readonly bot: ConversationSummary;
@@ -39,6 +44,15 @@ export interface WorkbenchProps {
    * True once the agent took the stop.
    */
   readonly onStop?: (conversationId: number) => Promise<boolean>;
+  /**
+   * The Browser (MIPI-118 PR 3c), when the agent has one: its panel, which view shows, and how to switch. Without it
+   * the Workbench is the activity alone.
+   */
+  readonly browser?: {
+    readonly panel: ReactNode;
+    readonly view: WorkbenchView;
+    readonly onView: (view: WorkbenchView) => void;
+  };
 }
 
 type Group = "running" | "waiting";
@@ -141,6 +155,7 @@ export function Workbench({
   onDecideApproval,
   onOpenBot,
   onStop,
+  browser,
 }: WorkbenchProps) {
   const waitingOnOwner = approvalsForBot(conversations, approvals, bot.id);
   const tasks = tasksOfBot(conversations, graph, bot.id);
@@ -193,11 +208,51 @@ export function Workbench({
     onOpenBot(conversationId);
   };
 
+  // The Browser tab's dot: a "needs you" card waits on the owner in the browser. The browser is the owner's one
+  // browser whichever bot asked, so any bot's card counts, as the Browser panel shows them all.
+  const browserNeedsYou = browserTakeoverRequests(approvals, conversations).length > 0;
+  const switcher =
+    browser === undefined ? null : (
+      <div className="workbench-views" role="tablist" aria-label="Workbench">
+        {(["activity", "browser"] as const).map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            id={`workbench-tab-${id}`}
+            aria-selected={browser.view === id}
+            className="workbench-view-tab"
+            onClick={() => browser.onView(id)}
+          >
+            {id === "activity" ? "Activity" : "Browser"}
+            {id === "browser" && browserNeedsYou ? (
+              <span className="ui-dot ui-dot--waiting" aria-label="needs you" />
+            ) : null}
+          </button>
+        ))}
+      </div>
+    );
+
+  if (browser?.view === "browser") {
+    return (
+      <section className="workbench" aria-labelledby="workbench-heading">
+        <h2 id="workbench-heading" className="visually-hidden">
+          {name}'s workbench
+        </h2>
+        {switcher}
+        <div id="workbench-view-browser" role="tabpanel" aria-labelledby="workbench-tab-browser">
+          {browser.panel}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="workbench" aria-labelledby="workbench-heading">
       <h2 id="workbench-heading" className="visually-hidden">
         {name}'s workbench
       </h2>
+      {switcher}
 
       {waitingOnOwner.length === 0 ? null : (
         <section className="workbench-group" aria-labelledby="workbench-approvals">
@@ -218,6 +273,9 @@ export function Workbench({
                     }}
                     onDecide={(decision, note) => onDecideApproval(approval.id, decision, note)}
                     {...(where === undefined ? {} : { where })}
+                    {...(browser === undefined
+                      ? {}
+                      : { onOpenBrowser: () => browser.onView("browser") })}
                   />
                 </li>
               );
