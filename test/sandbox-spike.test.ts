@@ -1,6 +1,10 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { crossSiteRefusal, LIVE_VIEW_URL } from "../src/worker/sandbox-spike.ts";
+import {
+  closeReason,
+  closeSockets,
+} from "../src/extensions/optional/cloudflare-sandbox/sandbox-do.ts";
 import { withSpikeToken } from "./spike.ts";
 
 describe("MIPI-25 Spike (a): routes", () => {
@@ -70,5 +74,60 @@ describe("MIPI-25 Spike (a): cross-site rules", () => {
     expect(
       crossSiteRefusal(at("/api/spike/sandbox/start", { Origin: "https://mipi.example" }, "POST")),
     ).toBe(true);
+  });
+});
+
+describe("MIPI-25 Spike (a): closing the Live View bridge", () => {
+  /** A socket that refuses what the runtime refuses: a code that can't be sent or a reason over 123 bytes. */
+  const socket = () => {
+    const closes: { code?: number; reason?: string }[] = [];
+    return {
+      closes,
+      close(code?: number, reason?: string) {
+        const sendable = code === undefined || code === 1000 || (code >= 3000 && code <= 4999);
+        if (!sendable) throw new TypeError(`Invalid close code ${String(code)}`);
+        if (new TextEncoder().encode(reason ?? "").length > 123) throw new SyntaxError("Too long");
+        closes.push({ code, reason });
+      },
+    };
+  };
+
+  it("passes on a code and reason that can be sent", () => {
+    const [a, b] = [socket(), socket()];
+    closeSockets([a, b], 4000, "bye");
+    expect(a.closes).toEqual([{ code: 4000, reason: "bye" }]);
+    expect(b.closes).toEqual([{ code: 4000, reason: "bye" }]);
+  });
+
+  it("still closes both ends when the code can't be sent", () => {
+    for (const code of [1005, 1006, 1015, 1004, 2999]) {
+      const [a, b] = [socket(), socket()];
+      closeSockets([a, b], code, "gone");
+      expect(a.closes, String(code)).toHaveLength(1);
+      expect(b.closes, String(code)).toHaveLength(1);
+      expect(a.closes[0]?.code, String(code)).toBe(1000);
+    }
+  });
+
+  it("cuts a long reason at a character boundary", () => {
+    const long = "é".repeat(100);
+    const cut = closeReason(long);
+    expect(new TextEncoder().encode(cut).length).toBeLessThanOrEqual(123);
+    expect(cut).toBe("é".repeat(61));
+    const [a, b] = [socket(), socket()];
+    closeSockets([a, b], 4000, long);
+    expect(a.closes).toEqual([{ code: 4000, reason: cut }]);
+    expect(b.closes).toEqual([{ code: 4000, reason: cut }]);
+  });
+
+  it("closes the other end when one is already closed", () => {
+    const closed = {
+      close() {
+        throw new TypeError("WebSocket already closed");
+      },
+    };
+    const open = socket();
+    closeSockets([closed, open], 1000, "done");
+    expect(open.closes).toEqual([{ code: 1000, reason: "done" }]);
   });
 });

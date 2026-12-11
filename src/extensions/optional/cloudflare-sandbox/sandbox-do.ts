@@ -40,6 +40,49 @@ export type SandboxStatus =
   | { readonly kind: "stopped" }
   | { readonly kind: "running"; readonly screen: SandboxScreen | null; readonly ready: boolean };
 
+/** The most bytes a WebSocket close reason may carry (RFC 6455: 125 for the frame, 2 of them for the code). */
+const CLOSE_REASON_MAX_BYTES = 123;
+
+/** `reason`, cut at a character boundary so its UTF-8 fits in a close frame. */
+export function closeReason(reason: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(reason).length <= CLOSE_REASON_MAX_BYTES) return reason;
+  let kept = "";
+  let bytes = 0;
+  for (const char of reason) {
+    const size = encoder.encode(char).length;
+    if (bytes + size > CLOSE_REASON_MAX_BYTES) break;
+    kept += char;
+    bytes += size;
+  }
+  return kept;
+}
+
+/**
+ * Closes every socket, passing on the other side's code and reason where they can be sent. A code that can't be sent
+ * (1005, 1006, 1015 and the like report a close; they aren't sent) or a refused close falls back to a plain 1000, so
+ * one bad value never leaves the peer open.
+ */
+export function closeSockets(
+  sockets: readonly Pick<WebSocket, "close">[],
+  code: number,
+  reason: string,
+): void {
+  const sent = code === 1005 || code === 1006 || code === 1015 ? 1000 : code;
+  const said = closeReason(reason);
+  for (const socket of sockets) {
+    try {
+      socket.close(sent, said);
+    } catch {
+      try {
+        socket.close(1000);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+}
+
 export class MipiSandbox extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -85,6 +128,11 @@ export class MipiSandbox extends DurableObject<Env> {
     const deadline = Date.now() + READY_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (await this.#viewReady()) return this.status();
+      // The start script exited (no display, say): nothing will answer, so stop waiting and log how it ended.
+      if (!container.running) {
+        await this.#logExit();
+        return this.status();
+      }
       await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
     }
     return this.status();
@@ -141,17 +189,8 @@ export class MipiSandbox extends DurableObject<Env> {
     server.binaryType = "arraybuffer";
     upstream.accept();
     server.accept();
-    const closeBoth = (code: number, reason: string): void => {
-      // 1005 and 1006 can't be sent: they only report a close without a code.
-      const sent = code === 1005 || code === 1006 ? 1000 : code;
-      for (const socket of [server, upstream]) {
-        try {
-          socket.close(sent, reason);
-        } catch {
-          // Already closed.
-        }
-      }
-    };
+    const closeBoth = (code: number, reason: string): void =>
+      closeSockets([server, upstream], code, reason);
     // A frame in flight when one side closes makes send() throw; close both instead of erroring the object.
     const relay = (to: WebSocket) => (event: MessageEvent) => {
       try {
@@ -171,6 +210,24 @@ export class MipiSandbox extends DurableObject<Env> {
     const protocol = upstreamResponse.headers.get("Sec-WebSocket-Protocol");
     if (protocol !== null) replyHeaders.set("Sec-WebSocket-Protocol", protocol);
     return new Response(null, { status: 101, webSocket: viewer, headers: replyHeaders });
+  }
+
+  /** Logs how the container stopped. `monitor()` settles at once for a container that has already stopped. */
+  async #logExit(): Promise<void> {
+    const timedOut = Symbol("timed out");
+    const timer = new Promise<typeof timedOut>((resolve) => {
+      setTimeout(() => resolve(timedOut), PROBE_TIMEOUT_MS);
+    });
+    try {
+      const outcome = await Promise.race([this.ctx.container?.monitor(), timer]);
+      if (outcome !== timedOut) {
+        console.error("sandbox.exit", "The container stopped during start (exit code 0).");
+      }
+    } catch (error) {
+      const exitCode = (error as { exitCode?: unknown } | null)?.exitCode;
+      const detail = exitCode === undefined ? String(error) : `exit code ${String(exitCode)}`;
+      console.error("sandbox.exit", `The container stopped during start (${detail}).`);
+    }
   }
 
   async #viewReady(): Promise<boolean> {

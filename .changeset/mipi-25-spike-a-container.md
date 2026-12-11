@@ -5,7 +5,7 @@
 MIPI-25 Spike (a): plain headful Chromium in a Cloudflare Container on staging, with a Live View for phone and desktop.
 
 > [!WARNING]
-> **One-way (staging):** staging gains the `MipiSandbox` Durable Object class and its container. A staging rollback can't cross this release; removing the class later needs a forward deploy that deletes its storage. Production is unchanged: its `exports` don't list the class.
+> **One-way:** on staging only. Staging gains the `MipiSandbox` Durable Object class and its container. A staging rollback can't cross this release; removing the class later needs a forward deploy that deletes its storage. Production is unchanged: its `exports` don't list the class.
 
 **Added**
 
