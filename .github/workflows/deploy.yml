@@ -75,6 +75,11 @@ jobs:
       SEARXNG_API_KEY: ${{ secrets.SEARXNG_API_KEY }}
       SEARXNG_URL: ${{ vars.SEARXNG_URL }}
       WEB_SEARCH_PROVIDERS: ${{ vars.WEB_SEARCH_PROVIDERS }}
+      # Web Push (MIPI-134), optional: all three or none. The private key is a secret (written "off" when removed); the
+      # public key and the contact are variables. Make a pair per lane with `pnpm vapid:keys`.
+      VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+      VAPID_PUBLIC_KEY: ${{ vars.VAPID_PUBLIC_KEY }}
+      VAPID_SUBJECT: ${{ vars.VAPID_SUBJECT }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -115,6 +120,18 @@ jobs:
             done
             if ! [[ "$TELEGRAM_WEBHOOK_SECRET" =~ ^[A-Za-z0-9_-]{32,256}$ ]]; then
               echo "::error::TELEGRAM_WEBHOOK_SECRET must be 32–256 of A–Z, a–z, 0–9, _ and -"
+              exit 1
+            fi
+          fi
+          if [ -n "$VAPID_PRIVATE_KEY$VAPID_PUBLIC_KEY$VAPID_SUBJECT" ]; then
+            for name in VAPID_PRIVATE_KEY VAPID_PUBLIC_KEY VAPID_SUBJECT; do
+              if [ -z "${!name}" ]; then
+                echo "::error::Web Push is half set up: $name is missing (Environment $TARGET: secret VAPID_PRIVATE_KEY; variables VAPID_PUBLIC_KEY, VAPID_SUBJECT)"
+                exit 1
+              fi
+            done
+            if ! [[ "$VAPID_SUBJECT" =~ ^(mailto:|https://) ]]; then
+              echo "::error::VAPID_SUBJECT must start with mailto: or https://"
               exit 1
             fi
           fi
@@ -175,7 +192,7 @@ jobs:
             --arg usage_key "$OPENCODE_USAGE_KEY" \
             --arg vault_key "$MIPI_VAULT_KEY" --arg vault_previous "$MIPI_VAULT_KEY_PREVIOUS" \
             --arg exa "$EXA_API_KEY" --arg tavily "$TAVILY_API_KEY" --arg tinyfish "$TINYFISH_API_KEY" \
-            --arg searxng_key "$SEARXNG_API_KEY" \
+            --arg searxng_key "$SEARXNG_API_KEY" --arg vapid_private "$VAPID_PRIVATE_KEY" \
             '{OPENCODE_API_KEY: $key, MIPI_SPIKE_TOKEN: $spike, ADMIN_TOKEN: $admin}
               + (if $bot == "" then {} else {TELEGRAM_BOT_TOKEN: $bot, TELEGRAM_WEBHOOK_SECRET: $hook} end)
               + {OPENCODE_USAGE_KEY: (if $usage_key == "" then "off" else $usage_key end)}
@@ -186,14 +203,16 @@ jobs:
               + {EXA_API_KEY: (if $exa == "" then "off" else $exa end),
                  TAVILY_API_KEY: (if $tavily == "" then "off" else $tavily end),
                  TINYFISH_API_KEY: (if $tinyfish == "" then "off" else $tinyfish end),
-                 SEARXNG_API_KEY: (if $searxng_key == "" then "off" else $searxng_key end)}' > "$secrets"
+                 SEARXNG_API_KEY: (if $searxng_key == "" then "off" else $searxng_key end)}
+              + {VAPID_PRIVATE_KEY: (if $vapid_private == "" then "off" else $vapid_private end)}' > "$secrets"
           # Secrets ship with the version itself, so no deployed version ever runs without its key.
           # --secrets-file only adds: a secret left out keeps its old value. So both relay tokens are always written, and
           # an unset one as "off", which is under 24 characters and accepted by nothing: removing RELAY_TOKEN turns the
           # relay off, and removing RELAY_TOKEN_PREVIOUS after a rotation stops the old token working. OPENCODE_USAGE_KEY
           # is written the same way, so removing it stops the readout using it. Both vault keys are too: removing
           # MIPI_VAULT_KEY_PREVIOUS after a rotation stops the old key working ("Check the vault key" already refused a
-          # deploy that would lock bot secrets). The web search keys are too: removing one turns that backend off.
+          # deploy that would lock bot secrets). The web search keys are too: removing one turns that backend off. So is
+          # VAPID_PRIVATE_KEY: removing it turns Web Push off.
           # Access settings ride with the version as vars (they're not secret); unset, Access stays off.
           access_vars=()
           if [ -n "$ACCESS_TEAM_DOMAIN" ] && [ -n "$ACCESS_AUD" ]; then
@@ -213,6 +232,7 @@ jobs:
           if [ -n "$BITWARDEN_API_URL" ]; then ops_vars+=(--var "BITWARDEN_API_URL:$BITWARDEN_API_URL"); fi
           if [ -n "$SEARXNG_URL" ]; then ops_vars+=(--var "SEARXNG_URL:$SEARXNG_URL"); fi
           if [ -n "$WEB_SEARCH_PROVIDERS" ]; then ops_vars+=(--var "WEB_SEARCH_PROVIDERS:$WEB_SEARCH_PROVIDERS"); fi
+          if [ -n "$VAPID_PUBLIC_KEY" ]; then ops_vars+=(--var "VAPID_PUBLIC_KEY:$VAPID_PUBLIC_KEY" --var "VAPID_SUBJECT:$VAPID_SUBJECT"); fi
           pnpm exec wrangler deploy --secrets-file "$secrets" "${access_vars[@]}" "${telegram_vars[@]}" "${ops_vars[@]}" \
             --message "$version (${GITHUB_SHA::7})" --tag "$version"
 

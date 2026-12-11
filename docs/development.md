@@ -21,7 +21,7 @@ How to work on the MiPi code. Running and deploying MiPi is in [Deployment and o
 | `src/agent/answers.ts`           | Core's one answer settlement: settled inputs of every door and every reminder, judged once (`proactive.ts`) and delivered                                     |
 | `src/agent/gates.ts`             | The run cap, the spend cap and the pause, read-only for doors and extensions                                                                                  |
 | `src/agent/visibility.ts`        | Which conversations are the owner's, for history search and the memory pass                                                                                   |
-| `src/doors/`                     | The doors (`telegram/`, `relay/`, `web/`): their registrations with core and their runtimes                                                                   |
+| `src/doors/`                     | The doors (`telegram/`, `relay/`, `web/`, `web-push/`): their registrations with core and their runtimes                                                      |
 | `src/agent/pi/`                  | The only code that imports `@earendil-works/*` (lint-enforced): `durable.ts` for the server, `shared.ts` for the browser, `storage.ts` for the upgrade guard  |
 | `src/lib/`                       | Small helpers with no Pi imports                                                                                                                              |
 | `src/protocol.ts`, `src/client/` | WebSocket protocol and the React web client                                                                                                                   |

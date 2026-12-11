@@ -45,3 +45,10 @@ SEARXNG_URL=
 SEARXNG_API_KEY=
 # Optional order or subset, by name: exa, tavily, tinyfish, searxng (default: that order).
 WEB_SEARCH_PROVIDERS=
+# Web Push (MIPI-134), optional: notifications on the owner's devices while the web app is closed. Set all three or
+# none: VAPID_PUBLIC_KEY (65-byte uncompressed P-256 point, base64url), VAPID_PRIVATE_KEY (its 32-byte private key,
+# base64url; a secret) and VAPID_SUBJECT (a mailto: or https: contact). Make a pair with `pnpm vapid:keys`, one per
+# lane. Empty or "off": Web Push is off.
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=

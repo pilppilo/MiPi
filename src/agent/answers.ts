@@ -32,6 +32,8 @@ export interface AnswerSettlementOptions {
   readonly onWakeChange: () => void | Promise<void>;
   readonly report: (message: string, error: unknown) => void;
   readonly now?: () => number;
+  /** Whether the owner is looking at MiPi now: when not, a web reminder's answer is alerted (MIPI-134). */
+  readonly watched?: () => boolean;
 }
 
 export class AnswerSettlement implements WakeSource {
@@ -127,6 +129,7 @@ export class AnswerSettlement implements WakeSource {
           this.#options.providers,
           events,
           this.#options.untrustedTools,
+          this.#options.watched,
         );
       });
       for (const event of events) this.#options.connectors.diag.emit(event);

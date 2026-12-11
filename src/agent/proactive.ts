@@ -65,6 +65,8 @@ export const RECENT_SENDS_KEPT = 10;
 const RECORDS_KEPT = 100;
 
 export const CAP_NOTICE = "Daily limit for scheduled runs reached; they resume tomorrow.";
+/** The run cap's Web Push alert (MIPI-134): a fixed phrase. */
+export const RUN_CAP_ALERT = "Daily run cap reached";
 export const MIXED_FALLBACK = "I didn't produce an answer for your message; send it again.";
 
 /** Why `RoundBudget` ended a run. An older build reads `spend-cap` and `paused` as `run-limit`. */
@@ -164,7 +166,14 @@ export async function noticeCap(
 ): Promise<void> {
   const cap = today(state, now);
   if (cap.noticeSent) return;
-  if (await delivery.tellOwner(tx, { id: `cap:${cap.day}`, text: CAP_NOTICE }, now, prefer)) {
+  if (
+    await delivery.tellOwner(
+      tx,
+      { id: `cap:${cap.day}`, text: CAP_NOTICE, push: { kind: "notice", label: RUN_CAP_ALERT } },
+      now,
+      prefer,
+    )
+  ) {
     cap.noticeSent = true;
   }
 }
@@ -550,6 +559,11 @@ export async function reconcileAnswers(
   events?: DiagInput[],
   /** The composition's untrusted tools: a bot's answer carries whether its chat could still see them (MIPI-119). */
   untrustedTools: ReadonlySet<string> = new Set(),
+  /**
+   * Whether the owner is looking at MiPi now (MIPI-134). When not, a reminder or wake whose answer stays in a web
+   * transcript is alerted by the doors that alert (Web Push): redacted, never as a message, never in another chat.
+   */
+  watched: () => boolean = () => true,
 ): Promise<boolean> {
   const { delivery, origins } = connectors;
   const sources: Array<{
@@ -710,7 +724,22 @@ export async function reconcileAnswers(
       else if (reminderOnly && isNoSend(text)) outcome = "quiet";
       recordOutcome(input, outcome, errors.length > 0 ? "tool-error" : undefined);
       const destination = pushable(input.destination);
-      if (destination === undefined) continue;
+      if (destination === undefined) {
+        // Its answer is in a web transcript: with nobody looking, an alert says there is something to read.
+        if (!isBot(input) && !isNoSend(text) && (!quiet || errors.length > 0) && !watched()) {
+          await delivery.notify(
+            tx,
+            `answer:${answer}:${delivery.identity(input.destination)}`,
+            {
+              // A labelled wake (an extension's, such as a sign-in's return) is no reminder (MIPI-142).
+              kind: typeof input.label === "string" ? "activity" : "reminder",
+              conversationId: input.conversationId,
+            },
+            now,
+          );
+        }
+        continue;
+      }
       const identity = delivery.identity(destination);
       const id = `answer:${answer}:${keyOf(destination)}`;
       if (destination.kind === BOT_REPLY_KIND) {

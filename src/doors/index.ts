@@ -8,5 +8,6 @@ import type { DoorRegistration } from "../agent/connectors.ts";
 import { relayDoor } from "./relay/index.ts";
 import { telegramDoor } from "./telegram/index.ts";
 import { webDoor } from "./web/index.ts";
+import { webPushDoor } from "./web-push/index.ts";
 
-export const DOORS: readonly DoorRegistration[] = [webDoor, telegramDoor, relayDoor];
+export const DOORS: readonly DoorRegistration[] = [webDoor, telegramDoor, relayDoor, webPushDoor];

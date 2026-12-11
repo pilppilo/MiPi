@@ -167,7 +167,11 @@ export async function noticeSpend(
   if (state.noticeDay === day) return;
   const told = await delivery.tellOwner(
     tx,
-    { id: `spend-cap:${day}`, text: SPEND_NOTICE },
+    {
+      id: `spend-cap:${day}`,
+      text: SPEND_NOTICE,
+      push: { kind: "notice", label: "Daily spend cap reached" },
+    },
     now,
     prefer,
   );

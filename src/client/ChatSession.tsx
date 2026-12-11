@@ -517,6 +517,34 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     });
   };
 
+  // A notification clicked while MiPi is open (MIPI-134): the service worker focuses this tab and names the chat.
+  const openFromNotificationRef = useRef<(conversationId: number) => void>(() => undefined);
+  openFromNotificationRef.current = (conversationId) => {
+    if (!session.conversations.some(({ id }) => id === conversationId)) return;
+    leaveSettings(() =>
+      exitSettings(() => {
+        setChosenSpace("chat");
+        if (conversationId !== session.activeConversationId) {
+          window.history.pushState(null, "", conversationHref(conversationId, "chat"));
+          session.openConversation(conversationId);
+        }
+      }),
+    );
+  };
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent): void => {
+      const data: unknown = event.data;
+      if (data === null || typeof data !== "object") return;
+      const { type, conversationId } = data as { type?: unknown; conversationId?: unknown };
+      if (type !== "mipi.open" || typeof conversationId !== "number") return;
+      if (!Number.isSafeInteger(conversationId) || conversationId <= 0) return;
+      openFromNotificationRef.current(conversationId);
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
+
   /** A bot or chat picked: it opens in the space shown, over Settings, and the next thing typed is a message. */
   const pickFromSwitcher = (conversationId: number): void => {
     setSwitcherOpen(false);
@@ -889,6 +917,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             }
             vault={hasVault}
             plugs={hasPlugs}
+            push={session.capabilities.has("web.push")}
             {...(plugsLink === undefined ? {} : { initialSection: "plugs" as const, plugsLink })}
             usage={
               hasUsage

@@ -168,6 +168,8 @@ interface Connection {
   conversationOpened: boolean;
   failureMessage: string;
   disposed: boolean;
+  /** Stops following the page's visibility (`presence.visible`, MIPI-134). */
+  unwatchVisibility?: () => void;
 }
 
 export class SessionClient {
@@ -269,7 +271,20 @@ export class SessionClient {
       failureMessage: CONNECTION_FAILED,
       disposed: false,
     };
+    // A hidden page doesn't count as the owner watching (MIPI-134): the agent hears each change.
+    connection.unwatchVisibility = this.#platform.visibility.subscribe((visibility) =>
+      this.#sendVisibility(visibility),
+    );
     this.#connection = connection;
+  }
+
+  /** Tells the agent whether the page is on screen. Sent only on an open socket; a new one sends it on its snapshot. */
+  #sendVisibility(visibility = this.#platform.visibility.current()): void {
+    const transport = this.#open();
+    if (transport === undefined || this.#connection?.conversationOpened !== true) return;
+    // An older agent doesn't know the command, and would close the socket over it.
+    if (!this.#capabilities.has("presence.visible")) return;
+    this.#sendOn(transport, { type: "presence.visible", visible: visibility === "visible" });
   }
 
   /** Disconnects for good: commands still waiting fail. `start()` connects again. */
@@ -277,6 +292,7 @@ export class SessionClient {
     const connection = this.#connection;
     if (connection === undefined || connection.disposed) return;
     connection.disposed = true;
+    connection.unwatchVisibility?.();
     this.#outbox.clear();
     this.#closePages();
     this.#cancelUsage();
@@ -356,6 +372,7 @@ export class SessionClient {
     if (connection.terminal) {
       if (this.#connection === connection) this.#connection = undefined;
       connection.disposed = true;
+      connection.unwatchVisibility?.();
       this.#outbox.clear();
       this.#dispatch({ type: "connection", status: "failed" });
       this.#dispatch({ type: "error", message: connection.failureMessage });
@@ -540,6 +557,8 @@ export class SessionClient {
     if (parsed.type === "session.snapshot" && !connection.conversationOpened) {
       connection.conversationOpened = true;
       this.#sendOn(transport, { type: "options.list", requestId: this.#platform.randomId() });
+      // Only a hidden page says so: an agent counts a socket that says nothing as watching, as before.
+      if (this.#platform.visibility.current() === "hidden") this.#sendVisibility("hidden");
       if (this.#usageWanted) {
         this.#usageWanted = false;
         this.#requestUsage(transport);

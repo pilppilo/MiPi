@@ -8,11 +8,22 @@
         "patterns": [
           {
             "group": ["@earendil-works/*", "@earendil-works/**"],
-            "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+            "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
           },
           {
             "group": ["**/doors/telegram/state*", "**/doors/telegram/outbox*"],
             "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
+          },
+          {
+            "group": [
+              "**/doors/web-push/state*",
+              "**/doors/web-push/outbox*",
+              "../web-push/state*",
+              "../web-push/outbox*",
+              "./web-push/state*",
+              "./web-push/outbox*"
+            ],
+            "message": "Only the Web Push door reads or writes its documents (MIPI-134): core alerts it through its delivery registration (src/doors/web-push/index.ts); the composition root may name its runtime."
           },
           {
             "group": ["**/doors/web/state*"],
@@ -32,7 +43,7 @@
             "patterns": [
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
-                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
                 "group": ["**/extensions/**", "**/doors/**"],
@@ -56,11 +67,22 @@
             "patterns": [
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
-                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
                 "group": ["**/doors/telegram/state*", "**/doors/telegram/outbox*"],
                 "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
+              },
+              {
+                "group": [
+                  "**/doors/web-push/state*",
+                  "**/doors/web-push/outbox*",
+                  "../web-push/state*",
+                  "../web-push/outbox*",
+                  "./web-push/state*",
+                  "./web-push/outbox*"
+                ],
+                "message": "Only the Web Push door reads or writes its documents (MIPI-134): core alerts it through its delivery registration (src/doors/web-push/index.ts); the composition root may name its runtime."
               },
               {
                 "group": ["**/doors/web/state*"],
@@ -84,7 +106,7 @@
             "patterns": [
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
-                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
                 "group": [
@@ -111,7 +133,7 @@
             "patterns": [
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
-                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
                 "group": [
@@ -137,7 +159,7 @@
             "patterns": [
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
-                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
                 "group": [
@@ -149,6 +171,17 @@
                   "./telegram/outbox*"
                 ],
                 "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
+              },
+              {
+                "group": [
+                  "**/doors/web-push/state*",
+                  "**/doors/web-push/outbox*",
+                  "../web-push/state*",
+                  "../web-push/outbox*",
+                  "./web-push/state*",
+                  "./web-push/outbox*"
+                ],
+                "message": "Only the Web Push door reads or writes its documents (MIPI-134): core alerts it through its delivery registration (src/doors/web-push/index.ts); the composition root may name its runtime."
               },
               {
                 "group": ["**/doors/web/state*", "../web/state*", "./web/state*"],
@@ -178,7 +211,57 @@
             "patterns": [
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
-                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
+              },
+              {
+                "group": [
+                  "**/doors/web-push/state*",
+                  "**/doors/web-push/outbox*",
+                  "../web-push/state*",
+                  "../web-push/outbox*",
+                  "./web-push/state*",
+                  "./web-push/outbox*"
+                ],
+                "message": "Only the Web Push door reads or writes its documents (MIPI-134): core alerts it through its delivery registration (src/doors/web-push/index.ts); the composition root may name its runtime."
+              },
+              {
+                "group": ["**/doors/web/state*", "../web/state*"],
+                "message": "Only the web door reads or writes its documents (MIPI-39): bots' looks go through src/doors/web/marks.ts, which the composition root names."
+              },
+              {
+                "group": [
+                  "**/extensions/**",
+                  "**/agent/agent-do*",
+                  "**/agent/composition*",
+                  "**/client/**",
+                  "**/worker/**"
+                ],
+                "message": "A door imports only core (COD-210): never an extension, the composition root, the client or the Worker. Reach a feature through a connector."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/doors/web-push/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@earendil-works/*", "@earendil-works/**"],
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
+              },
+              {
+                "group": [
+                  "**/doors/telegram/state*",
+                  "**/doors/telegram/outbox*",
+                  "../telegram/state*",
+                  "../telegram/outbox*"
+                ],
+                "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
               },
               {
                 "group": ["**/doors/web/state*", "../web/state*"],
@@ -208,7 +291,7 @@
             "patterns": [
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
-                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
                 "group": [
@@ -218,6 +301,17 @@
                   "../telegram/outbox*"
                 ],
                 "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
+              },
+              {
+                "group": [
+                  "**/doors/web-push/state*",
+                  "**/doors/web-push/outbox*",
+                  "../web-push/state*",
+                  "../web-push/outbox*",
+                  "./web-push/state*",
+                  "./web-push/outbox*"
+                ],
+                "message": "Only the Web Push door reads or writes its documents (MIPI-134): core alerts it through its delivery registration (src/doors/web-push/index.ts); the composition root may name its runtime."
               },
               {
                 "group": [
@@ -243,11 +337,22 @@
             "patterns": [
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
-                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, \u2026) so an upgrade is fixed in one folder."
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
                 "group": ["**/doors/telegram/state*", "**/doors/telegram/outbox*"],
                 "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
+              },
+              {
+                "group": [
+                  "**/doors/web-push/state*",
+                  "**/doors/web-push/outbox*",
+                  "../web-push/state*",
+                  "../web-push/outbox*",
+                  "./web-push/state*",
+                  "./web-push/outbox*"
+                ],
+                "message": "Only the Web Push door reads or writes its documents (MIPI-134): core alerts it through its delivery registration (src/doors/web-push/index.ts); the composition root may name its runtime."
               },
               {
                 "group": ["**/doors/web/state*"],

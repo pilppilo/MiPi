@@ -2417,6 +2417,7 @@ describe("chat application", () => {
           "diagnostics",
           "models.configure",
           "plugs",
+          "presence.visible",
           "run.control",
           "usage",
           "vault",

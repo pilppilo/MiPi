@@ -48,14 +48,14 @@ describe("delivery", () => {
     expect(await delivery.send(tx, { kind: "web", id: 1 }, { id: "a", text: "x" }, 0)).toBe(false);
     expect(await delivery.send(tx, { kind: "gone", id: 1 }, { id: "b", text: "x" }, 0)).toBe(false);
     expect(await delivery.send(tx, { kind: "quiet", id: 7 }, { id: "c", text: "x" }, 0)).toBe(true);
-    // Preferred where it can push; otherwise the first door that knows where the owner is.
+    // At the preferred place where it can push, and at every other door that knows where the owner is (MIPI-134).
     expect(await delivery.tellOwner(tx, { id: "d", text: "x" }, 0, { kind: "quiet", id: 8 })).toBe(
       true,
     );
     expect(await delivery.tellOwner(tx, { id: "e", text: "x" }, 0, { kind: "web", id: 1 })).toBe(
       true,
     );
-    expect(sent).toEqual(["quiet:7:c", "quiet:8:d", "chat:owner:e"]);
+    expect(sent).toEqual(["quiet:7:c", "quiet:8:d", "chat:owner:d", "chat:owner:e"]);
     expect(delivery.transcriptOf(3)).toEqual({ kind: "web", id: 3 });
     expect(delivery.canPush({ kind: "web", id: 1 })).toBe(false);
     // Nobody to tell: nothing sent, and the caller knows.
@@ -63,9 +63,50 @@ describe("delivery", () => {
     expect(() => new Delivery([pushing("chat", sent), pushing("chat", sent)])).toThrow(/twice/);
   });
 
+  it("alerts every door that alerts with a summary, and never sends an alert as a message (MIPI-134)", async () => {
+    const sent: string[] = [];
+    const alerts: string[] = [];
+    const alerting = (kind: string, devices: boolean): DeliveryAdapter => ({
+      kind,
+      canPush: false,
+      key: () => "owner",
+      describe: () => kind,
+      notify: async (_tx, id, summary) => {
+        if (!devices) return false;
+        alerts.push(`${kind}:${id}:${summary.kind}`);
+        return true;
+      },
+    });
+    const tx = {} as never;
+    const delivery = new Delivery([
+      alerting("push", true),
+      alerting("none", false),
+      pushing("chat", sent, "owner"),
+    ]);
+    const push = { kind: "notice" as const, label: "Daily run cap reached" };
+    expect(await delivery.tellOwner(tx, { id: "cap", text: "Capped", push }, 0)).toBe(true);
+    expect(sent).toEqual(["chat:owner:cap"]);
+    expect(alerts).toEqual(["push:cap:notice"]);
+    // Without a summary, no alert; with one, alerted even where no chat knows the owner.
+    await delivery.tellOwner(tx, { id: "plain", text: "x" }, 0);
+    expect(alerts).toHaveLength(1);
+    const alertOnly = new Delivery([alerting("push", true)]);
+    expect(await alertOnly.tellOwner(tx, { id: "only", text: "x", push }, 0)).toBe(true);
+    expect(await alertOnly.notify(tx, "web", { kind: "reminder", conversationId: 3 }, 0)).toBe(
+      true,
+    );
+    expect(
+      await new Delivery([alerting("none", false)]).tellOwner(tx, { id: "z", text: "x", push }, 0),
+    ).toBe(false);
+    // A summary is never a message: the chat got the notices' text, and no alert-only id.
+    expect(sent).toEqual(["chat:owner:cap", "chat:owner:plain"]);
+  });
+
   it("describes and keys Telegram and web destinations as the doors register them", () => {
     const { delivery } = composeMipi().connectors;
-    expect(delivery.kinds()).toEqual(["web", "telegram", "bot"]);
+    expect(delivery.kinds()).toEqual(["web", "telegram", "web-push", "bot"]);
+    // Web Push alerts and is never a place a message goes (MIPI-134).
+    expect(delivery.canPush({ kind: "web-push" })).toBe(false);
     expect(delivery.canPush({ kind: "telegram", chatId: CHAT })).toBe(true);
     expect(delivery.canPush({ kind: "web", conversationId: 1 })).toBe(false);
     expect(delivery.key({ kind: "telegram", chatId: CHAT })).toBe(String(CHAT));

@@ -836,6 +836,7 @@ export const CORE_CAPABILITIES = [
   "bot.personality",
   "diagnostics",
   "models.configure",
+  "presence.visible",
   "run.control",
   "usage",
   "vault",
@@ -1016,6 +1017,14 @@ export type ClientCommand =
       readonly typing: boolean;
     }
   | {
+      /**
+       * Whether the page is on screen (MIPI-134), sent on connect and on every visibility change: a hidden tab doesn't
+       * count as the owner watching, so notices and Web Push alerts go out. No request id and no answer, as typing.
+       */
+      readonly type: "presence.visible";
+      readonly visible: boolean;
+    }
+  | {
       readonly type: "conversation.open";
       readonly requestId: string;
       readonly conversationId: number;
@@ -1189,7 +1198,10 @@ export type ClientCommand =
       readonly decision: ApprovalDecision;
       readonly note?: string;
     };
-export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing">;
+export type ClientCommandType = Exclude<
+  ClientCommand["type"],
+  "presence.typing" | "presence.visible"
+>;
 
 export type CommandResult =
   | {
@@ -2505,6 +2517,13 @@ export function parseClientCommand(message: string): ClientCommand {
   }
   if (!isRecord(value) || typeof value.type !== "string") {
     throw new InvalidClientCommand("Message must be a command object");
+  }
+
+  if (value.type === "presence.visible") {
+    if (typeof value.visible !== "boolean") {
+      throw new InvalidClientCommand("visible must be a boolean");
+    }
+    return { type: value.type, visible: value.visible };
   }
 
   if (value.type === "presence.typing") {

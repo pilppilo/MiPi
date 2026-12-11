@@ -117,6 +117,12 @@ failover between them. Its Environment secrets are `EXA_API_KEY`, `TAVILY_API_KE
 `SEARXNG_API_KEY`, and its variables `SEARXNG_URL` and `WEB_SEARCH_PROVIDERS`. With none set, the tool refuses with a
 setup message. Setup and failover are in [Web search](web-search.md).
 
+## Notifications (optional)
+
+Web Push (MIPI-134) alerts the owner's devices while MiPi isn't on screen. Its Environment secret is `VAPID_PRIVATE_KEY`,
+and its variables `VAPID_PUBLIC_KEY` and `VAPID_SUBJECT`: all three or none, a pair per lane from `pnpm vapid:keys`.
+Setup is in [Notifications](web-push.md).
+
 ## Spend cap, pause and usage
 
 MiPi estimates what it spends from each conversation's recorded usage, at pi-ai's list prices, whatever the provider bills. The web app and the admin status (`usage`) show today's estimate beside each provider's own figures where MiPi can read them, with all-time usage by model and tool for the lane; Telegram `/usage` points to the web app's Settings → Usage.

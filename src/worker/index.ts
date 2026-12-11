@@ -1,4 +1,5 @@
 import { handleVault, isVaultPath, withVaultHeaders } from "./vault.ts";
+import { handlePush, isPushPath, withPushHeaders } from "./push.ts";
 import { handleAdmin } from "./admin.ts";
 import { handleRelay, isRelayPath } from "./relay.ts";
 import { handleExtensionRoute, isExtensionPath, withExtensionHeaders } from "./extension-routes.ts";
@@ -85,6 +86,13 @@ export default {
       return withVaultHeaders(
         caller.kind === "owner"
           ? await handleVault(request, url, () => ownerAgent(env))
+          : refuse(request, caller),
+      );
+    }
+    if (isPushPath(url.pathname)) {
+      return withPushHeaders(
+        caller.kind === "owner"
+          ? await handlePush(request, url.pathname, () => ownerAgent(env))
           : refuse(request, caller),
       );
     }

@@ -38,6 +38,8 @@ import { Spend } from "../src/agent/spend.ts";
 import { RelayRuntime } from "../src/doors/relay/relay.ts";
 import { AgentSettings, withOwnHost } from "../src/agent/settings.ts";
 import { TelegramChannelRuntime } from "../src/doors/telegram/channel.ts";
+import { WebPushOutbox } from "../src/doors/web-push/outbox.ts";
+import { WebPushSubscriptions } from "../src/doors/web-push/state.ts";
 import { stampInput } from "../src/agent/stamp.ts";
 import type { ExportHeader, ExportPage, ExportRow } from "../src/agent/maintenance.ts";
 import worker from "../src/worker/index.ts";
@@ -204,6 +206,35 @@ async function seed(): Promise<void> {
           noticeDay: "2026-01-01",
           ownerNoticeDay: "2026-01-01",
         });
+      }, ctx);
+
+      // Web Push (MIPI-134): one subscribed device (keys of the right shapes, not a real browser's) and a sent alert.
+      await harness.commit(async (tx) => {
+        (await tx.doc(WebPushSubscriptions)).subscriptions = [
+          {
+            id: "wps_0123456789abcdef",
+            endpoint: "https://push.example.com/send/fixture",
+            p256dh: `B${"A".repeat(86)}`,
+            auth: "AAAAAAAAAAAAAAAAAAAAAA",
+            label: "Chrome on Mac",
+            createdAt: harnessClock - 60_000,
+            lastSuccessAt: harnessClock - 30_000,
+          },
+        ];
+        (await tx.doc(WebPushOutbox)).items = [
+          {
+            id: "cap:2026-01-01@wps_0123456789abcdef",
+            subscriptionId: "wps_0123456789abcdef",
+            notification: {
+              title: "Daily run cap reached",
+              body: "Open MiPi to see it.",
+              tag: "notice:cap",
+            },
+            createdAt: harnessClock - 30_000,
+            status: "sent",
+            attempts: 1,
+          },
+        ];
       }, ctx);
 
       // Bound as the web door binds it, so the fixture holds the `web` channel binding too.

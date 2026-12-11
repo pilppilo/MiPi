@@ -78,6 +78,8 @@ export async function openAgent(
   responses: readonly FauxResponseStep[] = [],
   disableRetry = false,
   planResetAt?: number,
+  /** Whether the owner is looking at MiPi (MIPI-134). Default: watching, so web answers alert nothing. */
+  watched: () => boolean = () => true,
 ): Promise<Agent> {
   const faux = fauxProvider();
   faux.setResponses([...responses]);
@@ -167,6 +169,7 @@ export async function openAgent(
     onWakeChange: () => {},
     report,
     now: () => clock.now,
+    watched,
   });
   // As the Durable Object does: answers first, then the door, and each looks again after the commits it observes.
   const sources = new WakeSources(report);
@@ -218,7 +221,7 @@ export async function openAgent(
     },
     restart: async (next = []) => {
       await agent.close();
-      return openAgent(storage, next, disableRetry, planResetAt);
+      return openAgent(storage, next, disableRetry, planResetAt, watched);
     },
     close: async () => {
       sources.close();
