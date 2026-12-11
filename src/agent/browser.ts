@@ -145,6 +145,12 @@ export interface BrowserLiveView {
    * `viewOnly`, the viewer sends no input: the owner watches. The server drops input from a watching viewer too.
    */
   entry(prefix: string, options?: { readonly viewOnly?: boolean }): string;
+  /**
+   * The id of the control in the viewer's page that opens a phone's on-screen keyboard when clicked, if the viewer has
+   * one. The Workbench offers its own Keyboard button that clicks it (the viewer is served from MiPi's own origin), so
+   * the owner doesn't have to find the viewer's control. Letters, digits, `_` and `-` only.
+   */
+  readonly keyboardControl?: string;
   /** Serves one request below the prefix (`/vnc.html`, the WebSocket), the prefix already removed. */
   fetch(request: Request): Promise<Response>;
   /**
@@ -194,6 +200,9 @@ export const NO_BROWSER_REASON =
 export const BROWSER_OFF_REASON =
   "The browser is off. The owner can turn it on in Settings → Browser; until then, use web_fetch to read a page.";
 
+/** A viewer's keyboard control id (`BrowserLiveView.keyboardControl`): a plain element id. */
+const KEYBOARD_CONTROL_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
 /**
  * Builds the lane's backends from the extensions' registrations. A duplicate or malformed id is a wiring mistake and
  * throws, so the agent refuses to open rather than run half of it.
@@ -227,6 +236,12 @@ export function createBrowserBackends(
     if (backend.id !== registration.id) {
       throw new Error(
         `"${owner}" registers browser backend "${registration.id}" but creates "${backend.id}"`,
+      );
+    }
+    const keyboard = backend.liveView?.keyboardControl;
+    if (keyboard !== undefined && !KEYBOARD_CONTROL_PATTERN.test(keyboard)) {
+      throw new Error(
+        `Browser backend "${backend.id}" names an invalid keyboard control "${keyboard}"`,
       );
     }
     all.push(backend);

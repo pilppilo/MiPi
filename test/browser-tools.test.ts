@@ -27,6 +27,7 @@ import {
 import {
   type BrowserBackendRegistration,
   type BrowserLifecycle,
+  type BrowserLiveView,
   createBrowserBackends,
   BROWSER_OFF_REASON,
   NO_BROWSER_REASON,
@@ -515,6 +516,35 @@ describe("browser backends", () => {
       { owner: "b", registration: registration("two") },
     ]);
     expect(backends.all.map(({ id }) => id)).toEqual(["two"]);
+  });
+
+  it("refuses a viewer keyboard control that isn't a plain element id (MIPI-118)", () => {
+    const withKeyboard = (control: string): BrowserBackendRegistration => ({
+      id: "viewer",
+      create: () => ({
+        id: "viewer",
+        label: "Viewer",
+        driver: {} as never,
+        lifecycle: {} as BrowserLifecycle,
+        liveView: { ...({} as BrowserLiveView), keyboardControl: control },
+      }),
+    });
+    expect(
+      createBrowserBackends([{ owner: "a", registration: withKeyboard("noVNC_keyboard_button") }])
+        .all,
+    ).toHaveLength(1);
+    for (const bad of ["", "#x", "a b", 'x"><script>']) {
+      expect(() =>
+        createBrowserBackends([{ owner: "a", registration: withKeyboard(bad) }]),
+      ).toThrow("invalid keyboard control");
+    }
+  });
+
+  it("names noVNC's keyboard button as the sandbox viewer's keyboard control (MIPI-118)", () => {
+    const backend = sandboxBrowserBackend.create((name) =>
+      name === "SANDBOX" ? { getByName: () => ({}) } : name === "MIPI_OWNER" ? "jerome" : undefined,
+    );
+    expect(backend?.liveView?.keyboardControl).toBe("noVNC_keyboard_button");
   });
 
   it("keeps the sandbox backend off without its binding or the owner's name", () => {
@@ -1611,6 +1641,15 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       if (!taken.ok) return;
       expect(taken.data.liveViewUrl).not.toContain("view_only");
       expect(taken.data.view.takeover.active).toBe(true);
+      // The Workbench's Keyboard button presses this control in the viewer (MIPI-118).
+      expect(taken.data.view.backends).toEqual([
+        {
+          id: "sandbox",
+          label: "Cloud browser",
+          liveView: true,
+          keyboardControl: "noVNC_keyboard_button",
+        },
+      ]);
       expect(await control.viewBackend()).toEqual({ id: "sandbox", takenOver: true });
 
       const released = await control.release({ approvalId: "42", decision: "approve" });

@@ -69,6 +69,9 @@ export function sandboxLiveView(sandbox: () => SandboxBrowser): BrowserLiveView 
   return {
     entry: (prefix, options) =>
       `${prefix}/vnc.html?path=${prefix.replace(/^\//, "")}/websockify&autoconnect=1&resize=scale&reconnect=1&show_dot=1${options?.viewOnly === true ? "&view_only=1" : ""}`,
+    // noVNC's own "Show Keyboard" button, in a side bar that is easy to miss on a phone. It works only on a touch
+    // screen, where it focuses noVNC's hidden text box (noVNC 1.3, Debian bookworm's package).
+    keyboardControl: "noVNC_keyboard_button",
     fetch: (request) => sandbox().fetch(request),
     viewOnly: () => sandbox().viewOnly(),
     allowInput: () => sandbox().allowInput(),

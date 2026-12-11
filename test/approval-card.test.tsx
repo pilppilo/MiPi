@@ -51,7 +51,7 @@ describe("the approval card", () => {
     expect(html).toMatch(/disabled=""[^>]*><span class="ui-pill-text">Approve</);
   });
 
-  it("shows a needs-you card with the site, Cancel and Open Browser (MIPI-118 PR 3c)", () => {
+  it("shows a needs-you card with the site, Cancel, Done and Open Browser (MIPI-118)", () => {
     const html = renderToStaticMarkup(
       <ApprovalCard
         approval={{
@@ -72,7 +72,10 @@ describe("the approval card", () => {
     expect(html).toContain("MiPi needs you in the browser on accounts.example.com");
     expect(html).toContain("enter the code");
     expect(html).toContain(">Cancel<");
-    expect(html).toContain(">Open Browser<");
+    // Done here too: back in the chat after the step, the owner finishes it without going back to the Browser.
+    expect(html.indexOf(">Cancel<")).toBeLessThan(html.indexOf(">Done<"));
+    expect(html.indexOf(">Done<")).toBeLessThan(html.indexOf(">Open Browser<"));
+    expect(html).toContain("then tap Done, here or in the Browser");
     expect(html).not.toContain(">Approve<");
   });
 
