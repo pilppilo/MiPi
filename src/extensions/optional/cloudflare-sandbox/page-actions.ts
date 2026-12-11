@@ -225,6 +225,23 @@ export async function attachToPage(cdp: CdpConnection, preferred?: string): Prom
   return { targetId, sessionId };
 }
 
+/**
+ * Answers every JavaScript dialog a page opens while this connection is open, on any of its tabs, so `alert`,
+ * `confirm`, `prompt` or "leave this page?" never holds a call until it times out. Leaving a page is allowed, since the
+ * caller asked to go; a question is answered no, since only the owner may confirm what a page asks. Chromium reports a
+ * dialog already open when `Page.enable` runs, so one left from before is answered too. Set it before attaching.
+ */
+export function dismissDialogs(cdp: CdpConnection): void {
+  cdp.on("Page.javascriptDialogOpening", (params, sessionId) => {
+    if (sessionId === undefined) return;
+    void cdp
+      .send("Page.handleJavaScriptDialog", { accept: params["type"] === "beforeunload" }, sessionId)
+      .catch(() => {
+        // The dialog closed meanwhile, or the connection did: nothing is waiting on it.
+      });
+  });
+}
+
 /** The tab's current address and title. */
 export async function currentPage(cdp: CdpConnection, sessionId: string): Promise<PageInfo> {
   const history = await cdp.send("Page.getNavigationHistory", {}, sessionId);

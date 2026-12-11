@@ -107,8 +107,10 @@ describe("resolveExtensions", () => {
     ]);
     expect(resolved.replacements.map(({ replaced }) => replaced)).toEqual(["old-notes"]);
     expect(resolved.capabilities).toEqual(["memory.search", "notes"]);
-    // No built-in extension adds one yet: core's own (`CORE_CAPABILITIES`) are added by the agent.
-    expect(resolveExtensions(coreExtensions(), BUILT_IN_EXTENSIONS).capabilities).toEqual([]);
+    // The built-in browser adds Settings → Browser (MIPI-118); core's own (`CORE_CAPABILITIES`) are added by the agent.
+    expect(resolveExtensions(coreExtensions(), BUILT_IN_EXTENSIONS).capabilities).toEqual([
+      "browser",
+    ]);
   });
 
   it("refuses to compose an extension with a malformed capability id (COD-246)", () => {

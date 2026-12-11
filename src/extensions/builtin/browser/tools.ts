@@ -1,7 +1,7 @@
 /**
  * The browser tools (MIPI-118): `browser_open`, `browser_snapshot`, `browser_click`, `browser_type` and
- * `browser_screenshot`, on whichever browser backend the lane runs (`connectorsOf(api.registry).browsers`). With none,
- * each refuses with `NO_BROWSER_REASON`.
+ * `browser_screenshot`, on the browser backend the owner chose in Settings → Browser (`connectorsOf(api.registry)
+ * .browsers`). With none chosen or none on the lane, each refuses with a plain reason.
  *
  * Everything a page shows is untrusted: the extension declares all five tools untrusted, so a run that used one can't
  * write memory, and page text reaches the model between `<page>` tags it can't close. `browser_open` takes only public
@@ -10,6 +10,9 @@
  * Every call reports where the tab is, and that address is checked like the one asked for (`refusedUrl`, MiPi's own
  * hosts too): a redirect, a link or a page that moved on its own to a refused address is left for `about:blank`, and
  * nothing it showed is returned.
+ *
+ * The browser is the owner's choice in Settings → Browser, off until they pick one, and it stops for the month once its
+ * container hours are used (`readyBrowser`, PR 3b): every tool checks before it acts or asks, and again after a card.
  *
  * Only the owner's own turn may use the browser (`ownerRefusal`): it is shared with the owner's Live View, where a
  * site may be signed in. And under the egress lock (MIPI-119), once the chat holds private data read with a vault
@@ -33,8 +36,14 @@ import {
   type BrowserDriver,
   BrowserError,
   type BrowserPage,
-  NO_BROWSER_REASON,
+  type BrowserScreen,
 } from "../../../agent/browser.ts";
+import {
+  BROWSER_NOTICE_PERCENT,
+  browserSettingsOf,
+  BrowserSettingsDoc,
+  noticeBrowserHours,
+} from "../../../agent/browser-settings.ts";
 import { attribute, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 
@@ -89,9 +98,33 @@ export function fencedSnapshot(
 type Api = Parameters<ToolRegistration["execute"]>[1];
 type Context = Parameters<ToolRegistration["execute"]>[2];
 
-/** The lane's driver; undefined when no backend runs here. */
-const driverOf = (api: Api): BrowserDriver | undefined =>
-  connectorsOf(api.registry).browsers.current?.driver;
+type Ready =
+  | { readonly ok: true; readonly driver: BrowserDriver; readonly screen: BrowserScreen }
+  | { readonly ok: false; readonly result: ToolExecutionResult };
+
+/**
+ * The browser the tools may use now, or why not: none on this lane, off in Settings → Browser, or this month's
+ * container hours used (`BrowserLane.ready`, which bills the runs up to now first). Past 80% the owner is told, once a
+ * month. A backend that fails to answer is logged and named only as a failure.
+ */
+async function readyBrowser(api: Api, context: Context): Promise<Ready> {
+  const connectors = connectorsOf(api.registry);
+  const settings = browserSettingsOf(await api.snapshot(BrowserSettingsDoc, context));
+  try {
+    const ready = await connectors.browsers.ready(settings, api.now());
+    if (!ready.ok) return { ok: false, result: fail(ready.reason) };
+    if (ready.reading.percent >= BROWSER_NOTICE_PERCENT || settings.noticeMonth !== undefined) {
+      await api.commit(
+        (tx) => noticeBrowserHours(tx, connectors.delivery, ready.reading, api.now()),
+        context,
+      );
+    }
+    return { ok: true, driver: ready.backend.driver, screen: settings.screen };
+  } catch (error) {
+    console.error("browser.ready", String(error));
+    return { ok: false, result: fail("The browser failed; try again.") };
+  }
+}
 
 /**
  * Why this call may not use the browser, or undefined. Only an owner's own turn may (the web app, Telegram): a relay
@@ -109,6 +142,19 @@ async function ownerRefusal(
       ? `Not ${action}: only the owner's own message can use the browser, not a relayed, bot or scheduled one.`
       : undefined;
   }, context);
+}
+
+/**
+ * Looks at the meter again after an open, so a browser it started is counted and the agent wakes when the month's
+ * hours pass 80% and 100% (`BrowserLane.nextWakeAt`). The open already happened, so a failure here is only logged.
+ */
+async function rearmMeter(api: Api, context: Context): Promise<void> {
+  try {
+    const settings = browserSettingsOf(await api.snapshot(BrowserSettingsDoc, context));
+    await connectorsOf(api.registry).browsers.reconcile(settings, api.now());
+  } catch (error) {
+    console.error("browser.meter", String(error));
+  }
 }
 
 /** Why opening, clicking or typing asks while the chat holds private data (MIPI-119). */
@@ -310,22 +356,26 @@ export const browserOpenTool: ToolRegistration = {
     const ownHosts = await ownHostsOf(api, context);
     const refused = refusedUrl(parsed, ownHosts);
     if (refused !== undefined) return fail(`Not opened: ${refused}.`);
-    const driver = driverOf(api);
-    if (driver === undefined) return fail(NO_BROWSER_REASON);
+    const ready = await readyBrowser(api, context);
+    if (!ready.ok) return ready.result;
     if (api.wake === undefined) {
       const asked = await askUnderLock(api, context, "opened", describeOpen(url), args);
       if (asked !== undefined) return asked;
     }
-    return run(
+    const { driver, screen } = ready;
+    const opened = await run(
       driver,
       ownHosts,
-      () => driver.open(parsed.toString()),
+      () => driver.open(parsed.toString(), screen),
       (page) => page.url,
       (page) => ({
         output: [{ type: "text", text: describePage(page, "Opened.") }],
         details: { url: page.url },
       }),
     );
+    // An open is the one call that can start the browser: look again, so a new run arms the meter's wake.
+    await rearmMeter(api, context);
+    return opened;
   },
 };
 
@@ -341,8 +391,9 @@ export const browserSnapshotTool: ToolRegistration = {
   execute: async (_args, api, context) => {
     const refusal = await ownerRefusal(api, context, "read");
     if (refusal !== undefined) return fail(refusal);
-    const driver = driverOf(api);
-    if (driver === undefined) return fail(NO_BROWSER_REASON);
+    const ready = await readyBrowser(api, context);
+    if (!ready.ok) return ready.result;
+    const { driver } = ready;
     return run(
       driver,
       await ownHostsOf(api, context),
@@ -382,8 +433,9 @@ export const browserClickTool: ToolRegistration = {
       const refusal = await ownerRefusal(api, context, "clicked");
       if (refusal !== undefined) return fail(refusal);
     }
-    const driver = driverOf(api);
-    if (driver === undefined) return fail(NO_BROWSER_REASON);
+    const ready = await readyBrowser(api, context);
+    if (!ready.ok) return ready.result;
+    const { driver } = ready;
     if (api.wake === undefined) {
       const asked = await askUnderLock(api, context, "clicked", describeClick(ref), args);
       if (asked !== undefined) return asked;
@@ -435,8 +487,9 @@ export const browserTypeTool: ToolRegistration = {
       const refusal = await ownerRefusal(api, context, "typed");
       if (refusal !== undefined) return fail(refusal);
     }
-    const driver = driverOf(api);
-    if (driver === undefined) return fail(NO_BROWSER_REASON);
+    const ready = await readyBrowser(api, context);
+    if (!ready.ok) return ready.result;
+    const { driver } = ready;
     if (api.wake === undefined) {
       const asked = await askUnderLock(
         api,
@@ -479,8 +532,9 @@ export const browserScreenshotTool: ToolRegistration = {
   execute: async (_args, api, context) => {
     const refusal = await ownerRefusal(api, context, "taken");
     if (refusal !== undefined) return fail(refusal);
-    const driver = driverOf(api);
-    if (driver === undefined) return fail(NO_BROWSER_REASON);
+    const ready = await readyBrowser(api, context);
+    if (!ready.ok) return ready.result;
+    const { driver } = ready;
     return run(
       driver,
       await ownHostsOf(api, context),

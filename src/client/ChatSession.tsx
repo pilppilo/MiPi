@@ -186,6 +186,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const hasModels = session.capabilities.has("models.configure");
   const hasVault = session.capabilities.has("vault");
   const hasPlugs = session.capabilities.has("plugs");
+  const hasBrowser = session.capabilities.has("browser");
   const activityGraph = hasActivity ? session.activity : undefined;
   const listed = listedBots(session.conversations);
   const spaces = availableSpaces(session.capabilities);
@@ -889,6 +890,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             }
             vault={hasVault}
             plugs={hasPlugs}
+            browser={hasBrowser}
             {...(plugsLink === undefined ? {} : { initialSection: "plugs" as const, plugsLink })}
             usage={
               hasUsage

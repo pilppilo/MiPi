@@ -30,10 +30,14 @@ export const browserSection = section("browser", (input) =>
     : undefined,
 );
 
+/** Settings → Browser appears in the web app with it (PR 3b), lane backend or not: a lane with none says so there. */
+export const BROWSER_CAPABILITY = "browser";
+
 export const browserExtension: MipiExtension = {
   name: "browser",
   tier: "builtin",
   replaceable: true,
+  capabilities: [BROWSER_CAPABILITY],
   pi: defineExtension({ name: "browser", tools: [...BROWSER_TOOLS], sections: [browserSection] }),
   untrustedTools: [...BROWSER_TOOL_NAMES],
 };
