@@ -14,11 +14,16 @@
  * Shared by nothing else: it imports nothing.
  */
 
-/** What one frame added to the stream: the bytes to send on (whole messages only), and whether it held input. */
-export interface ViewerChunk {
-  readonly forward: Uint8Array;
-  readonly input: boolean;
-}
+/**
+ * What one frame added to the stream:
+ *
+ * - `read`: the bytes to send on (whole messages only), and whether it held input.
+ * - `unreadable`: the stream can't be read any more. `unsent` is everything taken and not sent on, in order: what was
+ *   held from earlier frames as well as this frame, so a view the owner controls can pass it all on and stay in step.
+ */
+export type ViewerRead =
+  | { readonly kind: "read"; readonly forward: Uint8Array; readonly input: boolean }
+  | { readonly kind: "unreadable"; readonly unsent: readonly (Uint8Array | string)[] };
 
 /** The longest message kept while it arrives in pieces: a clipboard larger than this is refused. */
 export const MAX_VIEWER_MESSAGE_BYTES = 1024 * 1024;
@@ -79,13 +84,17 @@ export class ViewerStream {
   }
 
   /**
-   * Takes one frame from the view. With `allowInput` false, input messages are left out of what is sent on. Undefined
-   * once the stream can't be read: the caller decides (pass the raw frame on for a view the owner controls, close a
-   * watching one).
+   * Takes one frame from the view. With `allowInput` false, input messages are left out of what is sent on. Once the
+   * stream can't be read, the caller decides: pass `unsent` on for a view the owner controls, close a watching one.
    */
-  take(data: unknown, allowInput: boolean): ViewerChunk | undefined {
-    if (this.#phase === "unreadable") return undefined;
-    if (!(data instanceof ArrayBuffer)) return this.#unreadable();
+  take(data: ArrayBuffer | string, allowInput: boolean): ViewerRead {
+    if (this.#phase === "unreadable") {
+      return {
+        kind: "unreadable",
+        unsent: [typeof data === "string" ? data : new Uint8Array(data)],
+      };
+    }
+    if (typeof data === "string") return this.#unreadable([this.#pending, data]);
     const bytes = concat(this.#pending, new Uint8Array(data));
     const out: Uint8Array[] = [];
     let input = false;
@@ -116,18 +125,19 @@ export class ViewerStream {
         length === "unknown" ||
         (typeof length === "number" && length > MAX_VIEWER_MESSAGE_BYTES)
       ) {
-        return this.#unreadable();
+        // Nothing of this frame was sent on yet: hand back all it took, held bytes included.
+        return this.#unreadable([bytes]);
       }
       if (length === undefined || at + length > bytes.length) break;
       const message = bytes.subarray(at, at + length);
-      if (!this.#advance(message)) return this.#unreadable();
+      if (!this.#advance(message)) return this.#unreadable([bytes]);
       if (isInput) input = true;
       if (!isInput || allowInput) out.push(message);
       at += length;
     }
+    if (bytes.length - at > MAX_VIEWER_MESSAGE_BYTES) return this.#unreadable([bytes]);
     this.#pending = bytes.slice(at);
-    if (this.#pending.length > MAX_VIEWER_MESSAGE_BYTES) return this.#unreadable();
-    return { forward: concat(...out), input };
+    return { kind: "read", forward: concat(...out), input };
   }
 
   /** Moves the handshake on past one of its pieces; false when the piece isn't one MiPi's server can accept. */
@@ -159,10 +169,13 @@ export class ViewerStream {
     }
   }
 
-  #unreadable(): undefined {
+  #unreadable(unsent: readonly (Uint8Array | string)[]): ViewerRead {
     this.#phase = "unreadable";
     this.#pending = new Uint8Array(0);
-    return undefined;
+    return {
+      kind: "unreadable",
+      unsent: unsent.filter((part) => typeof part === "string" || part.length > 0),
+    };
   }
 }
 

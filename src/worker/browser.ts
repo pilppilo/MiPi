@@ -49,8 +49,13 @@ function result<T>(reply: BrowserReply<T>): Response {
 /**
  * Whether a request under `/api/browser` must be refused as cross-site. A change needs both browser origin signals.
  * A read must come from MiPi's own page. The browser's view is shown only inside MiPi's Workbench (PR 3c), never opened
- * on its own, so its requests must say they are same-origin: a link, a bookmark or another site's frame is refused. A
- * browser always sends Origin on a WebSocket handshake, and it must be this site's.
+ * on its own, so its page and files must say they are same-origin: a link, a bookmark or another site's frame is
+ * refused.
+ *
+ * A WebSocket handshake is judged by its Origin, which every browser sends on one and no page can set: it must be this
+ * site's. Browsers have long left `Sec-Fetch-Site` out of handshakes (WebKit bug 237550; Chromium did too), and the
+ * view's socket failed in Safari on iOS on staging, so its absence there is no refusal; a value other than
+ * same-origin still is.
  */
 export function crossSiteRefusal(request: Request): boolean {
   const url = new URL(request.url);
@@ -58,12 +63,11 @@ export function crossSiteRefusal(request: Request): boolean {
     return !isSameOriginBrowserRequest(request);
   }
   const site = request.headers.get("Sec-Fetch-Site");
-  if (url.pathname.startsWith(BROWSER_VIEW_PREFIX + "/") && site !== "same-origin") return true;
   if (site !== null && site !== "same-origin") return true;
-  return (
-    request.headers.get("Upgrade")?.toLowerCase() === "websocket" &&
-    request.headers.get("Origin") !== url.origin
-  );
+  if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+    return request.headers.get("Origin") !== url.origin;
+  }
+  return url.pathname.startsWith(BROWSER_VIEW_PREFIX + "/") && site !== "same-origin";
 }
 
 /** The body of a `PUT` or `POST`, as JSON; a `Response` when it can't be read. */

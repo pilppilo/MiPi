@@ -165,6 +165,29 @@ describe("/api/browser: cross-site rules", () => {
     expect(crossSiteRefusal(at(socket, { Upgrade: "websocket" }))).toBe(true);
   });
 
+  it("opens the view's WebSocket from a browser that sends no Sec-Fetch-Site on it (Safari on iOS)", () => {
+    // A handshake with Origin and no fetch metadata, as WebKit has sent them.
+    expect(
+      crossSiteRefusal(at(socket, { Upgrade: "websocket", Origin: "https://mipi.example" })),
+    ).toBe(false);
+    // Origin still decides: another site's, or none, is refused.
+    expect(
+      crossSiteRefusal(at(socket, { Upgrade: "websocket", Origin: "https://evil.example" })),
+    ).toBe(true);
+    // A handshake that does say where it comes from must say same-origin.
+    expect(
+      crossSiteRefusal(
+        at(socket, {
+          Upgrade: "websocket",
+          Origin: "https://mipi.example",
+          "Sec-Fetch-Site": "same-site",
+        }),
+      ),
+    ).toBe(true);
+    // The view's page itself still needs the same-origin mark.
+    expect(crossSiteRefusal(at(view, { Origin: "https://mipi.example" }))).toBe(true);
+  });
+
   it("needs both origin signals to change anything", () => {
     const both = { Origin: "https://mipi.example", "Sec-Fetch-Site": "same-origin" };
     expect(crossSiteRefusal(at("/api/browser/start", both, "POST"))).toBe(false);
@@ -284,6 +307,7 @@ describe("the Live View", () => {
     const stream = new ViewerStream();
     const handshake = [...new TextEncoder().encode("RFB 003.008\n"), 1, 1];
     expect(stream.take(frame(...handshake), false)).toEqual({
+      kind: "read",
       forward: new Uint8Array(handshake),
       input: false,
     });
@@ -305,11 +329,13 @@ describe("the Live View", () => {
     for (const input of [key, pointer, clipboard, qemuKey, resize]) {
       const chunk = opened().take(frame(...update, ...input, ...encodings), false);
       expect(chunk, String(input[0])).toEqual({
+        kind: "read",
         forward: new Uint8Array([...update, ...encodings]),
         input: true,
       });
     }
     expect(opened().take(frame(...update, ...encodings), false)).toEqual({
+      kind: "read",
       forward: new Uint8Array([...update, ...encodings]),
       input: false,
     });
@@ -317,6 +343,7 @@ describe("the Live View", () => {
 
   it("passes the owner's input on while they have the browser", () => {
     expect(opened().take(frame(...update, ...key), true)).toEqual({
+      kind: "read",
       forward: new Uint8Array([...update, ...key]),
       input: true,
     });
@@ -326,33 +353,36 @@ describe("the Live View", () => {
     const stream = opened();
     // A clipboard message starts while the owner has the browser...
     expect(stream.take(frame(...clipboard.slice(0, 5)), true)).toEqual({
+      kind: "read",
       forward: new Uint8Array([]),
       input: false,
     });
     // ...and ends after the hand-back: it is left out whole, never sent on in part.
     expect(stream.take(frame(...clipboard.slice(5), ...update), false)).toEqual({
+      kind: "read",
       forward: new Uint8Array(update),
       input: true,
     });
     // A key split in two never reaches the browser in pieces either.
-    expect(stream.take(frame(...key.slice(0, 3)), false)?.forward.length).toBe(0);
+    expect(stream.take(frame(...key.slice(0, 3)), false)).toMatchObject({ kind: "read" });
     expect(stream.take(frame(...key.slice(3)), false)).toEqual({
+      kind: "read",
       forward: new Uint8Array([]),
       input: true,
     });
   });
 
   it("refuses to guess: an unknown message, a text frame or another security type can't be read (review)", () => {
-    expect(opened().take(frame(7, 0, 0, 0), false)).toBeUndefined();
-    expect(opened().take(frame(255, 1, 0, 0), false)).toBeUndefined();
-    expect(opened().take("text", false)).toBeUndefined();
+    expect(opened().take(frame(7, 0, 0, 0), false)).toMatchObject({ kind: "unreadable" });
+    expect(opened().take(frame(255, 1, 0, 0), false)).toMatchObject({ kind: "unreadable" });
+    expect(opened().take("text", false)).toMatchObject({ kind: "unreadable" });
     const vncAuth = new ViewerStream();
     expect(
       vncAuth.take(frame(...new TextEncoder().encode("RFB 003.008\n"), 2), false),
-    ).toBeUndefined();
+    ).toMatchObject({ kind: "unreadable" });
     expect(vncAuth.unreadable).toBe(true);
     // Once unreadable, it stays so.
-    expect(vncAuth.take(frame(...update), false)).toBeUndefined();
+    expect(vncAuth.take(frame(...update), false)).toMatchObject({ kind: "unreadable" });
     // A message larger than the limit is refused rather than held.
     const huge = [6, 0, 0, 0, ...new Uint8Array(new Int32Array([0]).buffer)];
     const length = MAX_VIEWER_MESSAGE_BYTES + 1;
@@ -364,13 +394,34 @@ describe("the Live View", () => {
       (length >>> 8) & 255,
       length & 255,
     );
-    expect(opened().take(frame(...huge), true)).toBeUndefined();
+    expect(opened().take(frame(...huge), true)).toMatchObject({ kind: "unreadable" });
+  });
+
+  it("hands back what it held when the stream turns unreadable mid-message, so the owner's view stays in step (review)", () => {
+    const stream = opened();
+    // The start of a clipboard message, held while the rest arrives.
+    expect(stream.take(frame(...clipboard.slice(0, 5)), true)).toEqual({
+      kind: "read",
+      forward: new Uint8Array([]),
+      input: false,
+    });
+    // The rest, then something the stream can't read: everything not yet sent comes back, held prefix first.
+    expect(stream.take(frame(...clipboard.slice(5), 7, 0), true)).toEqual({
+      kind: "unreadable",
+      unsent: [new Uint8Array([...clipboard, 7, 0])],
+    });
+    // From then on each frame comes back as it is.
+    expect(stream.take(frame(...key), true)).toEqual({
+      kind: "unreadable",
+      unsent: [new Uint8Array(key)],
+    });
   });
 
   it("reads RFB 3.3, where the server chooses the security type", () => {
     const stream = new ViewerStream();
     const handshake = [...new TextEncoder().encode("RFB 003.003\n"), 1];
     expect(stream.take(frame(...handshake, ...update), false)).toEqual({
+      kind: "read",
       forward: new Uint8Array([...handshake, ...update]),
       input: false,
     });
