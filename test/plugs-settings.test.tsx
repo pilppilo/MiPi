@@ -4,6 +4,7 @@ import {
   headersText,
   nextToolPermissions,
   parseHeaders,
+  permissionState,
   plugDetail,
   toolSetting,
 } from "../src/client/SettingsPlugsSection.tsx";
@@ -47,6 +48,32 @@ describe("Settings → Plugs", () => {
     expect(plugDetail(plug)).toBe("mcp.plane.so · not refreshed yet");
     expect(plugDetail({ ...plug, fetchedAt: 1, toolCount: 1 })).toBe("mcp.plane.so · 1 tool");
     expect(plugDetail({ ...plug, fetchedAt: 1, toolCount: 12 })).toBe("mcp.plane.so · 12 tools");
+  });
+
+  it("says Allowed on a plug's row only when none of its tools asks", () => {
+    const plug = {
+      permission: "allow" as const,
+      toolPermissions: {} as Record<string, "allow" | "ask" | "block">,
+      toolCount: 3,
+      fetchedAt: 1,
+    };
+    expect(permissionState(plug)).toBe("Allowed");
+    // A blocked tool never runs, so it never asks either.
+    expect(permissionState({ ...plug, toolPermissions: { ping: "block" } })).toBe("Allowed");
+    expect(permissionState({ ...plug, toolPermissions: { ping: "ask", list: "ask" } })).toBe(
+      "Allowed · 2 ask first",
+    );
+    const asking = { ...plug, permission: "ask" as const };
+    expect(permissionState(asking)).toBe("Ask first");
+    expect(permissionState({ ...asking, toolPermissions: { ping: "allow" } })).toBe(
+      "Ask first · 1 allowed",
+    );
+    expect(
+      permissionState({
+        ...asking,
+        toolPermissions: { ping: "allow", list: "allow", get: "allow" },
+      }),
+    ).toBe("Allowed");
   });
 
   it("shows a tool's own setting, or the plug's default", () => {

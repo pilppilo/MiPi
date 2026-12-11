@@ -16,7 +16,7 @@ import {
 import { Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
+import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
 import { createBot, createSideChat } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
@@ -653,44 +653,52 @@ describe("the plug tools", () => {
     }));
 
   it("asks for a tool set to ask first, and never runs or lists a blocked one", () =>
-    withAgent("ask-block", async ({ addPlug, bot, decide, saveSecret, sent, turn }) => {
-      const writer = await bot("Writer");
-      const secretId = await saveSecret(writer);
-      await addPlug({
-        auth: { kind: "secret", secretId },
-        bots: [writer],
-        permission: "allow",
-        toolPermissions: { workitem: "ask", ping: "block" },
-      });
-      const asked = await turn(writer, "web", [plugCall()]);
-      await decide("approve");
-      expect((await asked())[0]!.isError).toBe(false);
-      const sentBefore = sent.length;
-      const [listed, blocked] = await (
-        await turn(
-          writer,
-          "web",
-          [call("plug_list")],
-          [call("plug_call", { plug: "Plane", tool: "ping" })],
-        )
-      )();
-      expect(listed!.text).not.toContain("ping");
-      expect(blocked).toEqual({
-        text: expect.stringContaining("the owner blocked ping"),
-        isError: true,
-      });
-      expect(sent.length).toBe(sentBefore);
+    withAgent(
+      "ask-block",
+      async ({ addPlug, bot, decide, harness, pending, saveSecret, sent, turn }) => {
+        const writer = await bot("Writer");
+        const secretId = await saveSecret(writer);
+        await addPlug({
+          auth: { kind: "secret", secretId },
+          bots: [writer],
+          permission: "allow",
+          toolPermissions: { workitem: "ask", ping: "block" },
+        });
+        const asked = await turn(writer, "web", [plugCall()]);
+        // The card says which setting asked, so the owner knows what to change.
+        const { ref } = await pending();
+        expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.summary).toBe(
+          "Call workitem on Plane. This tool is set to Ask first in Settings → Plugs.",
+        );
+        await decide("approve");
+        expect((await asked())[0]!.isError).toBe(false);
+        const sentBefore = sent.length;
+        const [listed, blocked] = await (
+          await turn(
+            writer,
+            "web",
+            [call("plug_list")],
+            [call("plug_call", { plug: "Plane", tool: "ping" })],
+          )
+        )();
+        expect(listed!.text).not.toContain("ping");
+        expect(blocked).toEqual({
+          text: expect.stringContaining("the owner blocked ping"),
+          isError: true,
+        });
+        expect(sent.length).toBe(sentBefore);
 
-      // A blocked tool's schema isn't read either, even by a bot that knows its name.
-      const [schema] = await (
-        await turn(writer, "web", [call("plug_schema", { plug: "Plane", tool: "ping" })])
-      )();
-      expect(schema).toEqual({
-        text: expect.stringContaining("the owner blocked ping"),
-        isError: true,
-      });
-      expect(schema!.text).not.toContain("Input schema");
-    }));
+        // A blocked tool's schema isn't read either, even by a bot that knows its name.
+        const [schema] = await (
+          await turn(writer, "web", [call("plug_schema", { plug: "Plane", tool: "ping" })])
+        )();
+        expect(schema).toEqual({
+          text: expect.stringContaining("the owner blocked ping"),
+          isError: true,
+        });
+        expect(schema!.text).not.toContain("Input schema");
+      },
+    ));
 
   it("refuses a blocked tool before checking its arguments", () =>
     withAgent("block-first", async ({ addPlug, bot, saveSecret, sent, turn }) => {
@@ -726,7 +734,7 @@ describe("the plug tools", () => {
     }));
 
   it("asks before a public plug's call while the chat holds private data from another host (MIPI-119)", () =>
-    withAgent("egress", async ({ addPlug, bot, decide, harness, server, turn }) => {
+    withAgent("egress", async ({ addPlug, bot, decide, harness, pending, server, turn }) => {
       const writer = await bot("Writer");
       const holder = await bot("Holder");
       await addPlug({ auth: { kind: "none" }, bots: [writer, holder], permission: "allow" });
@@ -744,14 +752,51 @@ describe("the plug tools", () => {
         ctx,
       );
       const locked = await turn(holder, "web", [plugCall()]);
+      // The card says the tool is allowed and that the lock asked: no plug setting would stop it.
+      const { ref } = await pending();
+      expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.summary).toBe(
+        `Call workitem on Plane. This tool is allowed, but this chat holds private data from private.example, so a call to ${HOST} asks until the context is reset or you start a new chat.`,
+      );
       await decide("approve");
       expect((await locked())[0]!.isError).toBe(false);
       expect(server.seen.length).toBeGreaterThan(calls);
+      // plug_list says the lock asks for allowed tools too, so the bot can tell the owner why.
+      const [listed] = await (await turn(holder, "web", [call("plug_list")]))();
+      expect(listed!.text).toContain(
+        "This chat holds private data from private.example: a call to a plug on another host asks the owner even when its tool is allowed",
+      );
       // A public plug's answer isn't private data: the set is what it was.
       expect(await harness.commit((tx) => readOrigins(tx, holder as ConversationId), ctx)).toEqual([
         "private.example",
       ]);
     }));
+
+  it("says on the card when an allowed tool asks because its Vault item asks every time", () =>
+    withAgent(
+      "vault-asks",
+      async ({ addPlug, bot, decide, harness, pending, saveSecret, turn, vault }) => {
+        const writer = await bot("Writer");
+        const secretId = await saveSecret(writer);
+        await vault.updateBotSecret(secretId, {
+          policy: {
+            botAccess: "approve",
+            bots: [writer],
+            hosts: [HOST],
+            methods: ["POST"],
+            paths: ["/mcp"],
+            inject: { header: "X-Api-Key", template: "{}" },
+          },
+        });
+        await addPlug({ auth: { kind: "secret", secretId }, bots: [writer], permission: "allow" });
+        const asked = await turn(writer, "web", [plugCall()]);
+        const { ref } = await pending();
+        expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.summary).toBe(
+          "Call workitem on Plane. This tool is allowed, but the plug's Vault item asks before every use: see Settings → Vault.",
+        );
+        await decide("approve");
+        expect((await asked())[0]!.isError).toBe(false);
+      },
+    ));
 
   it("refuses arguments that miss what the schema requires, before asking or sending", () =>
     withAgent("args", async ({ addPlug, bot, saveSecret, sent, turn }) => {

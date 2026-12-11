@@ -9,7 +9,12 @@
  * goes through the Vault (`fetchWithSecret`), which applies the secret's own policy, asks for it, audits it and scrubs
  * it; a public plug's goes out directly, by the same outbound rules.
  */
-import { awaitApproval, cardArguments, EXPIRED_TEXT } from "../../../agent/approvals.ts";
+import {
+  ApprovalSummaryDoc,
+  awaitApproval,
+  cardArguments,
+  EXPIRED_TEXT,
+} from "../../../agent/approvals.ts";
 import type { Context } from "../../../agent/pi/context.ts";
 import type {
   ApprovalDescribeContext,
@@ -20,7 +25,7 @@ import type {
   ToolRegistration,
 } from "../../../agent/pi/durable.ts";
 import { map, obj, opt, str, unknown } from "../../../agent/pi/schema.ts";
-import { describeOrigins, recordOrigin } from "../../../agent/egress-lock.ts";
+import { describeOrigins, readOrigins, recordOrigin } from "../../../agent/egress-lock.ts";
 import { MAX_TEXT } from "../../../agent/outbound.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
 import { crossHost } from "../../../agent/vault-policy.ts";
@@ -163,7 +168,13 @@ export const plugListTool: ToolRegistration = {
         `<plug name="${attribute(plug.name)}" host="${attribute(plugHost(plug))}" sign_in="${signInOf(plug)}">\n${defang(lines)}\n</plug>`,
       );
     }
-    return toolText(`${blocks.join("\n")}\n${DATA_NOTE}`);
+    // The egress lock (MIPI-119) asks for allowed tools too: said here, so the bot can tell the owner why a card comes.
+    const held = await api.commit((tx) => readOrigins(tx, api.conversationId), context);
+    const lock =
+      held.length === 0
+        ? ""
+        : `\nThis chat holds private data from ${describeOrigins(held)}: a call to a plug on another host asks the owner even when its tool is allowed, until the context is reset or the owner starts a new chat.`;
+    return toolText(`${blocks.join("\n")}\n${DATA_NOTE}${lock}`);
   },
 };
 
@@ -224,6 +235,27 @@ function describeCall(args: CallArguments, context?: ApprovalDescribeContext) {
     summary: `Call ${action} on ${name}`,
     reason: `The bot wants to call ${action} on the plug ${name}, with the arguments below.${warnings.length === 0 ? "" : ` ${warnings.join(" ")}`}`,
   };
+}
+
+/**
+ * Why a plug call asks the owner, as its card's summary: the tool's own setting, the egress lock, or the Vault item's
+ * own "Ask every time". Without it an allowed tool's card looks like an Ask-first one, and the owner can't tell which
+ * setting to change, or that none would help.
+ */
+export function askSummary(
+  plug: Pick<PlugConfig, "name">,
+  tool: string,
+  permission: "allow" | "ask",
+  host: string,
+  privateOrigins: readonly string[],
+): string {
+  const call = `Call ${clip(tool, 80)} on ${clip(plug.name, 80)}`;
+  if (permission === "ask") return `${call}. This tool is set to Ask first in Settings → Plugs.`;
+  const others = privateOrigins.filter((held) => held !== host);
+  if (others.length > 0) {
+    return `${call}. This tool is allowed, but this chat holds private data from ${describeOrigins(others)}, so a call to ${host} asks until the context is reset or you start a new chat.`;
+  }
+  return `${call}. This tool is allowed, but the plug's Vault item asks before every use: see Settings → Vault.`;
 }
 
 /** A tool's result as the model reads it: text and structured content, fenced; anything else noted, not sent. */
@@ -350,7 +382,7 @@ export const plugCallTool: ToolRegistration = {
     // While this chat holds private data, a turn that didn't come from the owner can't send it on (MIPI-119).
     if (!approved && facts.nonOwnerInput && facts.privateOrigins.some((held) => held !== host)) {
       return toolText(
-        `Plug call refused: this chat holds private data from ${describeOrigins(facts.privateOrigins)}, and this turn didn't come from the owner.`,
+        `Plug call refused: this chat holds private data from ${describeOrigins(facts.privateOrigins)}, and this turn didn't come from the owner. This holds for allowed tools too, until the context is reset or the owner starts a new chat.`,
         true,
       );
     }
@@ -358,6 +390,7 @@ export const plugCallTool: ToolRegistration = {
     // still asks (MIPI-119).
     const allowed = permission === "allow";
     // One card for the call. The owner must see every word they approve: a call too long for it is refused, not cut.
+    // Its summary says which gate asked, so Allow and Ask first never look alike on the card.
     const ask = async (): Promise<ToolExecutionResult | ToolPark> => {
       if (cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS) {
         return toolText(
@@ -365,6 +398,10 @@ export const plugCallTool: ToolRegistration = {
           true,
         );
       }
+      const summary = askSummary(plug, tool.name, permission, host, facts.privateOrigins);
+      await api.commit(async (tx) => {
+        (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary = summary;
+      }, context);
       const step = await awaitApproval(api, context);
       if (step.kind === "park") return step.park;
       throw new Error("The owner's approval could not be requested.");

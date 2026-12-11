@@ -119,6 +119,25 @@ export function signInState(plug: PlugView): string | undefined {
   }
 }
 
+/**
+ * What a plug's row says about its tools' settings: Allowed only when no tool asks, so a plug whose default is Allow but
+ * some tools ask first (set one by one, or set back to Ask first by a refresh review) never reads as all allowed.
+ */
+export function permissionState(
+  plug: Pick<PlugView, "permission" | "toolPermissions" | "toolCount" | "fetchedAt">,
+): string {
+  const settings = Object.values(plug.toolPermissions);
+  if (plug.permission === "allow") {
+    const asking = settings.filter((one) => one === "ask").length;
+    return asking === 0 ? "Allowed" : `Allowed · ${asking} ask first`;
+  }
+  const allowed = settings.filter((one) => one === "allow").length;
+  if (allowed === 0) return "Ask first";
+  // Every tool allowed one by one: nothing asks, whatever the default.
+  if (plug.fetchedAt !== undefined && allowed >= plug.toolCount) return "Allowed";
+  return `Ask first · ${allowed} allowed`;
+}
+
 /** What a kept refresh says under the tools: how many, and what changed. */
 export function refreshSummary(result: Exclude<PlugRefresh, { kind: "review" }>): string {
   const count = `${result.tools.length} tool${result.tools.length === 1 ? "" : "s"}`;
@@ -393,7 +412,7 @@ export function SettingsPlugsSection({
                   key={plug.id}
                   title={plug.name}
                   detail={plugDetail(plug)}
-                  value={signInState(plug) ?? (plug.permission === "allow" ? "Allowed" : undefined)}
+                  value={signInState(plug) ?? permissionState(plug)}
                   onClick={() => open({ kind: "plug", id: plug.id })}
                 />
               ))}
