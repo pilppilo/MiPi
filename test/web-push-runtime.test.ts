@@ -97,14 +97,16 @@ async function browser() {
 type Sent = { url: string; headers: Headers; body: Uint8Array };
 
 async function setup(options: { readonly off?: boolean; readonly answer?: () => Response } = {}) {
+  let runtime: WebPushRuntime | undefined;
   const composition = composeMipi({
     models: createModels(),
     model: { provider: "faux", modelId: "faux-1" },
+    webPushEnabled: () => runtime?.enabled() ?? false,
   });
   harness = await Harness.open(new MemoryStorage(), composition.options, ctx);
   const keys = await vapid();
   const sent: Sent[] = [];
-  const runtime = new WebPushRuntime({
+  runtime = new WebPushRuntime({
     harness,
     config: options.off === true ? { kind: "off" } : readVapidConfig(keys),
     publicKey: keys.publicKey,
@@ -226,7 +228,7 @@ describe("the Web Push runtime", () => {
   });
 
   it("does nothing while off: no subscribing, no sends, and what waited ends", async () => {
-    const { runtime, sent, harness: h } = await setup({ off: true });
+    const { runtime, sent, tell, harness: h } = await setup({ off: true });
     expect(await runtime.status()).toEqual({ enabled: false, subscriptions: [] });
     expect(await runtime.subscribe((await browser()).subscription)).toMatchObject({
       ok: false,
@@ -255,6 +257,8 @@ describe("the Web Push runtime", () => {
         },
       ];
     }, ctx);
+    expect(await tell("new-notice")).toBe(false);
+    expect((await h.snapshot(WebPushOutbox, ctx))?.items).toHaveLength(1);
     await runtime.drain();
     expect(sent).toEqual([]);
     expect((await h.snapshot(WebPushOutbox, ctx))?.items[0]).toMatchObject({ status: "failed" });

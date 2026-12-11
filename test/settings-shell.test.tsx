@@ -80,6 +80,17 @@ describe("Settings shell", () => {
     expect(html).toContain('<h2 class="ui-page-title">Archived</h2>');
   });
 
+  it("shows Notifications in General only when Web Push is advertised", () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    vi.stubGlobal("navigator", { userAgent: "Browser" });
+    const render = (push: boolean) =>
+      renderToStaticMarkup(
+        createElement(SettingsPanel, { ...base, initialSection: "general", push }),
+      );
+    expect(render(false)).not.toContain("Push notifications on this device");
+    expect(render(true)).toContain("Push notifications on this device");
+  });
+
   it("reads its own history entries and nothing else", () => {
     expect(settingsDepth({ mipiSettings: 2 })).toBe(2);
     expect(settingsDepth({ mipiSettings: "2" })).toBeUndefined();

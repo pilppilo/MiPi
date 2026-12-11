@@ -523,10 +523,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     if (!session.conversations.some(({ id }) => id === conversationId)) return;
     leaveSettings(() =>
       exitSettings(() => {
+        setSwitcherOpen(false);
+        switcherReturnRef.current = null;
         setChosenSpace("chat");
         if (conversationId !== session.activeConversationId) {
           window.history.pushState(null, "", conversationHref(conversationId, "chat"));
           session.openConversation(conversationId);
+        } else if (space !== "chat") {
+          window.history.replaceState(null, "", conversationHref(conversationId, "chat"));
         }
       }),
     );

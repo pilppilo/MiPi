@@ -80,6 +80,7 @@ export async function openAgent(
   planResetAt?: number,
   /** Whether the owner is looking at MiPi (MIPI-134). Default: watching, so web answers alert nothing. */
   watched: () => boolean = () => true,
+  webPushEnabled = false,
 ): Promise<Agent> {
   const faux = fauxProvider();
   faux.setResponses([...responses]);
@@ -90,6 +91,7 @@ export async function openAgent(
   const diag: DiagInput[] = [];
   const composition = composeMipi({
     diag: { emit: (event) => diag.push(event) },
+    webPushEnabled: () => webPushEnabled,
     models,
     model: { provider, modelId: "faux-1" },
     extensions: [
@@ -221,7 +223,7 @@ export async function openAgent(
     },
     restart: async (next = []) => {
       await agent.close();
-      return openAgent(storage, next, disableRetry, planResetAt, watched);
+      return openAgent(storage, next, disableRetry, planResetAt, watched, webPushEnabled);
     },
     close: async () => {
       sources.close();

@@ -8,18 +8,21 @@ import type { HarnessOptions } from "./pi/durable.ts";
 import { type AgentComposition, composeAgent, type HarnessConfig } from "./harness.ts";
 import { BUILT_IN_EXTENSIONS } from "../extensions/builtins.ts";
 import { OPTIONAL_EXTENSIONS } from "../extensions/optional.ts";
-import { DOORS } from "../doors/index.ts";
+import { DOORS, doorsWithWebPush } from "../doors/index.ts";
 import { PROFILE_TABLE } from "../extensions/profiles.ts";
 
 export type AgentConfig = Omit<HarnessConfig, "extensions" | "profiles" | "doors"> &
-  Partial<Pick<HarnessConfig, "extensions" | "profiles" | "doors">>;
+  Partial<Pick<HarnessConfig, "extensions" | "profiles" | "doors">> & {
+    readonly webPushEnabled?: () => boolean | Promise<boolean>;
+  };
 
 /** The agent with MiPi's built-in and optional extensions, unless `config.extensions` says otherwise. */
-export function composeMipi(config: AgentConfig = {}): AgentComposition {
+export function composeMipi({ webPushEnabled, ...config }: AgentConfig = {}): AgentComposition {
   return composeAgent({
     ...config,
     extensions: config.extensions ?? [...BUILT_IN_EXTENSIONS, ...OPTIONAL_EXTENSIONS],
-    doors: config.doors ?? DOORS,
+    doors:
+      config.doors ?? (webPushEnabled === undefined ? DOORS : doorsWithWebPush(webPushEnabled)),
     profiles: config.profiles ?? PROFILE_TABLE,
   });
 }
