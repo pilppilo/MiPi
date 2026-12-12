@@ -25,7 +25,12 @@ export interface OriginRegistration {
   readonly prefix: string;
   readonly source: string;
   readonly automated: boolean;
-  readonly authority?: "owner" | "external";
+  /**
+   * Who stands behind the input. `owner`: the owner typed it. `owner-automated`: the owner set it up and it runs
+   * without them (a reminder, a sign-in's return, MIPI-154). `external`: anyone else (the relay, another bot). Absent
+   * reads as external wherever it matters: only an explicit registration lets an input count as the owner's own.
+   */
+  readonly authority?: "owner" | "owner-automated" | "external";
   /**
    * The door can give a queued input back to the owner (MIPI-71): its inputs are withdrawn by Stop and can be sent again
    * as a steer. Every other input is admitted with `onAbort: "keep"`, because its sender can't take it back.

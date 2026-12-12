@@ -16,10 +16,16 @@ import {
 import { Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
+import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
 import { createBot, createSideChat } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
-import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
+import {
+  mergeOriginEntries,
+  mergeOrigins,
+  type PrivateOriginEntry,
+  readOriginEntries,
+  readOrigins,
+} from "../src/agent/egress-lock.ts";
 import type { ExtensionRouteInput } from "../src/agent/routes.ts";
 import { Vault } from "../src/agent/vault.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
@@ -33,7 +39,11 @@ import {
   mcpRequest,
 } from "../src/extensions/optional/plugs/mcp.ts";
 import { shapeResult } from "../src/extensions/optional/plugs/tools.ts";
-import { argumentProblem, toolPermission } from "../src/extensions/optional/plugs/rules.ts";
+import {
+  argumentProblem,
+  OWNER_SERVICE_GROUP,
+  toolPermission,
+} from "../src/extensions/optional/plugs/rules.ts";
 import {
   checkAuth,
   checkStaticHeaders,
@@ -767,6 +777,401 @@ describe("the plug tools", () => {
     }));
 });
 
+// ---- Trust and the private-data lock (MIPI-154) ----
+
+/** What became of one plug call: it ran, it asked with this reason, or it was refused. */
+type Outcome = "ran" | `ask:${string}` | "refused";
+
+describe("plug trust and the private-data lock (MIPI-154)", () => {
+  /**
+   * The policy matrix, run end to end: each row seeds what a fresh bot chat holds, then in one turn lists the plugs and
+   * calls one, and checks both say the same. Every destination is a public plug (no sign-in), so the lock alone decides.
+   */
+  type Held = "none" | "mineA" | "outsideSame" | "vaultA" | "outsideA" | "legacy" | "publicOnly";
+  type Row = {
+    readonly held: Held;
+    readonly to: "mine" | "outside" | "public";
+    readonly tool: "workitem" | "ping";
+    readonly owner: Outcome;
+    readonly automated: Outcome;
+    readonly external: Outcome;
+  };
+  const ROWS: readonly Row[] = [
+    { held: "none", to: "mine", tool: "workitem", owner: "ran", automated: "ran", external: "ran" },
+    {
+      held: "mineA",
+      to: "mine",
+      tool: "workitem",
+      owner: "ran",
+      automated: "ran",
+      external: "ask:external-turn",
+    },
+    {
+      held: "mineA",
+      to: "outside",
+      tool: "workitem",
+      owner: "ask:data-going-outside",
+      automated: "ask:data-going-outside",
+      external: "refused",
+    },
+    {
+      held: "mineA",
+      to: "public",
+      tool: "workitem",
+      owner: "ask:data-going-outside",
+      automated: "ask:data-going-outside",
+      external: "refused",
+    },
+    {
+      held: "outsideSame",
+      to: "outside",
+      tool: "workitem",
+      owner: "ran",
+      automated: "ran",
+      external: "refused",
+    },
+    {
+      held: "vaultA",
+      to: "mine",
+      tool: "workitem",
+      owner: "ask:non-plug-source",
+      automated: "ask:non-plug-source",
+      external: "refused",
+    },
+    {
+      held: "outsideA",
+      to: "mine",
+      tool: "workitem",
+      owner: "ask:non-plug-source",
+      automated: "ask:non-plug-source",
+      external: "refused",
+    },
+    {
+      held: "legacy",
+      to: "mine",
+      tool: "workitem",
+      owner: "ask:non-plug-source",
+      automated: "ask:non-plug-source",
+      external: "refused",
+    },
+    {
+      held: "publicOnly",
+      to: "mine",
+      tool: "workitem",
+      owner: "ran",
+      automated: "ran",
+      external: "ran",
+    },
+    // Ask first: the tool's own reason when nothing outranks it; a security reason when one does.
+    {
+      held: "none",
+      to: "outside",
+      tool: "ping",
+      owner: "ask:tool-ask-first",
+      automated: "ask:tool-ask-first",
+      external: "ask:tool-ask-first",
+    },
+    {
+      held: "mineA",
+      to: "mine",
+      tool: "ping",
+      owner: "ask:tool-ask-first",
+      automated: "ask:tool-ask-first",
+      external: "ask:external-turn",
+    },
+    {
+      held: "mineA",
+      to: "outside",
+      tool: "ping",
+      owner: "ask:data-going-outside",
+      automated: "ask:data-going-outside",
+      external: "refused",
+    },
+  ];
+  // The owner typed it; a reminder or a sign-in's return the owner set up; the relay, another bot, or nothing known.
+  const TURNS = {
+    owner: ["web"],
+    automated: ["sched", "plug"],
+    external: ["relay", "bot", "nobody"],
+  } as const;
+
+  it("decides every cell of the matrix the same way in plug_list and plug_call", () =>
+    withAgent("matrix", async ({ addPlug, bot, harness, server, turn }) => {
+      vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) =>
+        server.handle(new Request(input, init)),
+      );
+      const plug = (name: string, host: string, trust: PlugConfig["trust"]) =>
+        addPlug({
+          name,
+          url: `https://${host}/mcp`,
+          auth: { kind: "none" },
+          bots: [],
+          permission: "allow",
+          toolPermissions: { ping: "ask" },
+          ...(trust === undefined ? {} : { trust }),
+        });
+      const mineA = await plug("MineA", "a.example.com", "mine");
+      const outsideA = await plug("OutsideA", "a2.example.com", undefined);
+      const targets = {
+        mine: { name: "MineB", id: await plug("MineB", "b.example.com", "mine") },
+        outside: { name: "OutB", id: await plug("OutB", "c.example.com", undefined) },
+        public: { name: "PubB", id: await plug("PubB", "d.example.com", "public") },
+      };
+      const heldFor = (held: Held): PrivateOriginEntry[] => {
+        switch (held) {
+          case "none":
+          case "publicOnly":
+            return [];
+          case "mineA":
+            return [{ host: "a.example.com", sourceId: mineA, shareGroup: OWNER_SERVICE_GROUP }];
+          case "outsideSame":
+            return [{ host: "c.example.com", sourceId: targets.outside.id }];
+          case "vaultA":
+          case "legacy":
+            return [{ host: "a.example.com" }];
+          case "outsideA":
+            return [{ host: "a2.example.com", sourceId: outsideA }];
+          default: {
+            const _: never = held;
+            return _;
+          }
+        }
+      };
+      // One bot chat per turn kind, reset before each row: a plain reset clears what it holds.
+      const chats = new Map<string, number>();
+      for (const prefix of Object.values(TURNS).flat())
+        chats.set(prefix, await bot(`On ${prefix}`));
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(PlugsDoc);
+        for (const one of doc.plugs) one.bots = [...chats.values()];
+      }, ctx);
+      const outcomes: string[] = [];
+      const expected: string[] = [];
+      for (const row of ROWS) {
+        for (const [who, prefixes] of Object.entries(TURNS) as [
+          keyof typeof TURNS,
+          readonly string[],
+        ][]) {
+          for (const prefix of prefixes) {
+            const chat = chats.get(prefix)!;
+            const target = targets[row.to];
+            await (await harness.conversation(chat as ConversationId, ctx))!.reset(undefined, ctx);
+            await harness.commit(
+              (tx) => mergeOriginEntries(tx, chat as ConversationId, heldFor(row.held)),
+              ctx,
+            );
+            const finish = await turn(
+              chat,
+              prefix,
+              [call("plug_list")],
+              [
+                call("plug_call", {
+                  plug: target.name,
+                  tool: row.tool,
+                  arguments: row.tool === "workitem" ? { action: "list" } : {},
+                }),
+              ],
+            );
+            let settled = false;
+            const results = finish().finally(() => {
+              settled = true;
+            });
+            // Either the turn finishes, or a card comes up: then its reason is read and the owner says no.
+            let outcome: Outcome | undefined;
+            while (!settled && outcome === undefined) {
+              const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+              observation.detach();
+              const ref = approvalsIn(observation.value)[0];
+              if (ref === undefined) {
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                continue;
+              }
+              const card = await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx);
+              outcome = `ask:${card?.reasonCode ?? "none"}`;
+              await resolveApproval(
+                harness,
+                observation.value,
+                ref.id,
+                { decision: "deny", decidedBy: "web:owner" },
+                Date.now(),
+                ctx,
+              );
+            }
+            const [listed, called] = await results;
+            outcome ??= called!.text.includes("Plug call refused") ? "refused" : "ran";
+            // plug_list says what plug_call did.
+            const block = listed!.text
+              .split(`<plug name="${target.name}"`)[1]!
+              .split("</plug>")[0]!;
+            const line = block.split("\n").find((one) => one.startsWith(`- ${row.tool}`))!;
+            const listedAs = line.includes("(refused on this turn")
+              ? "refused"
+              : line.includes("(asks the owner")
+                ? "asks"
+                : "runs";
+            const label = `${row.held} → ${row.to}/${row.tool} on ${prefix}`;
+            outcomes.push(`${label}: ${outcome} (list: ${listedAs})`);
+            const want = row[who];
+            expected.push(
+              `${label}: ${want} (list: ${want === "ran" ? "runs" : want === "refused" ? "refused" : "asks"})`,
+            );
+          }
+        }
+      }
+      expect(outcomes).toEqual(expected);
+    }));
+});
+
+describe("plug trust: recording, Vault reasons and Settings (MIPI-154)", () => {
+  it("records a signed-in plug's answer by its trust when it arrives: grouped, locked, or not at all", () =>
+    withAgent("trust-record", async ({ addPlug, bot, harness, saveSecret, turn }) => {
+      const writer = await bot("Writer");
+      const secretId = await saveSecret(writer);
+      const id = await addPlug({
+        auth: { kind: "secret", secretId },
+        bots: [writer],
+        permission: "allow",
+        trust: "mine",
+      });
+      const chat = writer as ConversationId;
+      const entries = () => harness.commit((tx) => readOriginEntries(tx, chat), ctx);
+      const setTrust = (trust: PlugConfig["trust"]) =>
+        harness.commit(async (tx) => {
+          const one = (await tx.doc(PlugsDoc)).plugs.find((plug) => plug.id === id)!;
+          if (trust === undefined) delete one.trust;
+          else one.trust = trust;
+        }, ctx);
+      expect((await (await turn(writer, "web", [plugCall()]))())[0]!.isError).toBe(false);
+      expect(await entries()).toEqual([
+        { host: HOST, sourceId: id, shareGroup: OWNER_SERVICE_GROUP },
+      ]);
+      await (await harness.conversation(chat, ctx))!.reset(undefined, ctx);
+      await setTrust(undefined);
+      expect((await (await turn(writer, "web", [plugCall()]))())[0]!.isError).toBe(false);
+      expect(await entries()).toEqual([{ host: HOST, sourceId: id }]);
+      // Public results only: still untrusted content, but nothing private to lock.
+      await (await harness.conversation(chat, ctx))!.reset(undefined, ctx);
+      await setTrust("public");
+      expect((await (await turn(writer, "web", [plugCall()]))())[0]!.isError).toBe(false);
+      expect(await entries()).toEqual([]);
+    }));
+
+  it("says on the card when the Vault's own Always ask raised it, above the tool's Ask first", () =>
+    withAgent(
+      "trust-vault-reason",
+      async ({ addPlug, bot, harness, pending, saveSecret, turn }) => {
+        const writer = await bot("Writer");
+        const secretId = await saveSecret(writer, "approve");
+        await addPlug({
+          auth: { kind: "secret", secretId },
+          bots: [writer],
+          permission: "allow",
+          toolPermissions: { ping: "ask" },
+        });
+        // plug_list says so too, for every tool, as plug_call will.
+        const [listed] = await (await turn(writer, "web", [call("plug_list")]))();
+        expect(listed!.text).toContain(
+          "- workitem (asks the owner: its sign-in is set to Always ask):",
+        );
+        expect(listed!.text).toContain(
+          "- ping (asks the owner: its sign-in is set to Always ask):",
+        );
+        for (const [tool, args] of [
+          ["workitem", { action: "list" }],
+          ["ping", {}],
+        ] as const) {
+          const done = await turn(writer, "web", [
+            call("plug_call", { plug: "Plane", tool, arguments: args }),
+          ]);
+          const { graph, ref } = await pending();
+          const card = await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx);
+          expect(card).toMatchObject({
+            reasonCode: "vault-always-ask",
+            reason: expect.stringContaining("Vault sign-in is set to Always ask"),
+          });
+          await resolveApproval(
+            harness,
+            graph,
+            ref.id,
+            { decision: "deny", decidedBy: "web:owner" },
+            Date.now(),
+            ctx,
+          );
+          await done();
+        }
+      },
+    ));
+
+  it("takes trust only from Settings, counts tools, and resets trust when a plug moves to another host", () =>
+    withAgent("trust-routes", async ({ bot, composition, harness }) => {
+      const writer = await bot("Writer");
+      const runtime = { harness, diag: { emit() {} } };
+      const dispatch = async (input: ExtensionRouteInput) => {
+        const reply = await composition.routes.dispatch(input, runtime);
+        const text = reply.body === null ? "" : new TextDecoder().decode(reply.body);
+        return {
+          status: reply.status,
+          json: text === "" ? undefined : (JSON.parse(text) as Record<string, unknown>),
+        };
+      };
+      const request = (path: string, method = "GET", body?: unknown): ExtensionRouteInput => ({
+        method,
+        url: `https://mipi.example${path}`,
+        headers: [["Content-Type", "application/json"]],
+        body: body === undefined ? null : new TextEncoder().encode(JSON.stringify(body)),
+        sameOriginBrowser: true,
+      });
+      expect(
+        (
+          await dispatch(
+            request("/api/plugs", "POST", { name: "Bad", url: URL_, trust: "partner" }),
+          )
+        ).status,
+      ).toBe(400);
+      const created = await dispatch(
+        request("/api/plugs", "POST", {
+          name: "Svc",
+          url: URL_,
+          bots: [writer],
+          permission: "allow",
+          trust: "mine",
+        }),
+      );
+      expect(created).toMatchObject({ status: 201, json: { trust: "mine" } });
+      const id = created.json!["id"] as string;
+      await harness.commit(async (tx) => {
+        (await tx.doc(PlugTools, id, null)).tools = TOOLS.map(({ name, description }) => ({
+          name,
+          description,
+          inputSchema: "{}",
+        }));
+      }, ctx);
+      await dispatch(request(`/api/plugs/${id}`, "PATCH", { toolPermissions: { ping: "block" } }));
+      expect((await dispatch(request("/api/plugs"))).json).toMatchObject({
+        plugs: [{ id, trust: "mine", toolCount: 2, toolCounts: { allowed: 1, ask: 0, block: 1 } }],
+      });
+      // Another path on the same host keeps it; another host is another service.
+      expect(
+        (await dispatch(request(`/api/plugs/${id}`, "PATCH", { url: `https://${HOST}/v2/mcp` })))
+          .json,
+      ).toMatchObject({ trust: "mine" });
+      const moved = await dispatch(
+        request(`/api/plugs/${id}`, "PATCH", { url: "https://other.example.com/mcp" }),
+      );
+      expect(moved.json).not.toHaveProperty("trust");
+      const kept = await dispatch(
+        request(`/api/plugs/${id}`, "PATCH", {
+          url: "https://third.example.com/mcp",
+          trust: "public",
+        }),
+      );
+      expect(kept.json).toMatchObject({ trust: "public" });
+      expect((await dispatch(request(`/api/plugs/${id}`, "PATCH", { trust: "nope" }))).status).toBe(
+        400,
+      );
+    }));
+});
+
 // ---- The Settings routes ----
 
 describe("Settings → Plugs routes", () => {
@@ -844,7 +1249,15 @@ describe("Settings → Plugs routes", () => {
       const listed = await dispatch(request("/api/plugs"));
       expect(listed.json).toMatchObject({
         plugs: [
-          { id, name: "Plane", host: HOST, toolCount: 0, permission: "ask", toolPermissions: {} },
+          {
+            id,
+            name: "Plane",
+            host: HOST,
+            toolCount: 0,
+            toolCounts: { allowed: 0, ask: 0, block: 0 },
+            permission: "ask",
+            toolPermissions: {},
+          },
         ],
         secrets: [{ id: secretId, name: "Plane key", header: "X-Api-Key" }],
       });

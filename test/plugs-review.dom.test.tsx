@@ -32,6 +32,8 @@ const plug: PlugView = {
   updatedAt: 0,
   host: "mcp.svc.example",
   toolCount: 2,
+  // `read` allowed by its own setting, `write` on the default: Ask first.
+  toolCounts: { allowed: 1, ask: 1, block: 0 },
   fetchedAt: 1,
 };
 

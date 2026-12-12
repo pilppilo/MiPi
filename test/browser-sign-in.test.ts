@@ -983,6 +983,8 @@ const FORM_LOGIN = {
 const clean: AskFacts = {
   untrustedRun: false,
   nonOwnerInput: false,
+  externalInput: false,
+  externalSources: [],
   automated: false,
   privateOrigins: [],
 };

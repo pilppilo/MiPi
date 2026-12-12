@@ -6,6 +6,7 @@
  * the owner acting, and the chat tools have asked on their card before they get here.
  */
 import type { Tx } from "../../../agent/pi/durable.ts";
+import type { PlugTrust } from "../../../lib/plugs.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
 import type { Vault } from "../../../agent/vault.ts";
 import type { AgentVault } from "../../../agent/vault-connector.ts";
@@ -62,6 +63,8 @@ export type NewPlug = {
   readonly auth: PlugAuth;
   readonly bots: readonly number[];
   readonly permission: PlugPermission;
+  /** Only the owner's Settings sends one (MIPI-154); a bot's plug_add never does, so its plug starts outside. */
+  readonly trust?: PlugTrust;
 };
 
 export type Added =
@@ -84,6 +87,8 @@ export async function addPlugIn(tx: Tx, input: NewPlug, now: number): Promise<Ad
     bots: [...input.bots],
     permission: input.permission,
     toolPermissions: {},
+    // Outside is the default and is left unsaved, as every plug from before MIPI-154 is.
+    ...(input.trust === undefined || input.trust === "outside" ? {} : { trust: input.trust }),
     createdAt: now,
     updatedAt: now,
   };
@@ -562,7 +567,11 @@ export async function updatePlugIn(
       dropped = signedIn;
     }
   }
-  const next: PlugConfig = {
+  // Another host is another service (MIPI-154): trusting the old one says nothing about it, unless the owner sets its
+  // trust in the same change.
+  const hostMoved = moved && plugHost({ url: patch.url! }) !== plugHost(current);
+  const trust = patch.trust ?? (hostMoved ? "outside" : current.trust);
+  const merged: { -readonly [K in keyof PlugConfig]: PlugConfig[K] } = {
     ...current,
     ...patch,
     auth,
@@ -571,6 +580,10 @@ export async function updatePlugIn(
     ...(moved ? { toolPermissions: {} } : {}),
     updatedAt: now,
   };
+  // Outside is the default and is left unsaved.
+  delete merged.trust;
+  const next: PlugConfig =
+    trust === undefined || trust === "outside" ? merged : { ...merged, trust };
   const kept = oauthSecretOf(next);
   doc.plugs[index] = next;
   // Another server or sign-in: the old session means nothing to it.

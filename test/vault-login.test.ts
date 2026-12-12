@@ -64,7 +64,14 @@ const caller = (tool = "secret_get"): SecretCaller => ({
   conversationId: BOT,
   botId: BOT,
   tool,
-  facts: { untrustedRun: false, nonOwnerInput: false, automated: false, privateOrigins: [] },
+  facts: {
+    untrustedRun: false,
+    nonOwnerInput: false,
+    externalInput: false,
+    externalSources: [],
+    automated: false,
+    privateOrigins: [],
+  },
 });
 const get = (id: string, path = "/me"): SecretCall => ({
   secretId: id,
@@ -1199,7 +1206,14 @@ describe("a Login stays a Login and a Secret a Secret (MIPI-116)", () => {
 describe("ask on first use (MIPI-116)", () => {
   const untrusted = (): SecretCaller => ({
     ...caller(),
-    facts: { untrustedRun: true, nonOwnerInput: false, automated: false, privateOrigins: [] },
+    facts: {
+      untrustedRun: true,
+      nonOwnerInput: false,
+      externalInput: false,
+      externalSources: [],
+      automated: false,
+      privateOrigins: [],
+    },
   });
 
   it("asks before the first read on the login's site, remembers the approval, and still asks for changes and untrusted runs", async () => {
@@ -1290,6 +1304,8 @@ describe("a login card's cover (MIPI-117 review)", () => {
         const facts = {
           untrustedRun: false,
           nonOwnerInput: false,
+          externalInput: false,
+          externalSources: [],
           automated: false,
           privateOrigins: [],
           ...joined,

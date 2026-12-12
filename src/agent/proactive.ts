@@ -48,7 +48,7 @@ import {
 } from "./limits.ts";
 import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
-import { readOrigins } from "./egress-lock.ts";
+import { originsToCarry } from "./egress-lock.ts";
 import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, maxBotHop } from "./bot-hops.ts";
 
 export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
@@ -541,15 +541,6 @@ export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promis
  * - A stopped run sends today's cap notice (`daily-cap`, `spend-cap`) or a notice for that reminder (`run-limit`).
  * - Inputs that ended without an answer get one notice per destination and conversation.
  */
-/** A conversation's private-data hosts as a message field: none when it holds none (MIPI-119). */
-async function carriedOrigins(
-  tx: Tx,
-  conversationId: ConversationId,
-): Promise<{ readonly privateOrigins?: readonly string[] }> {
-  const hosts = await readOrigins(tx, conversationId);
-  return hosts.length === 0 ? {} : { privateOrigins: hosts };
-}
-
 export async function reconcileAnswers(
   tx: Tx,
   now: number,
@@ -766,7 +757,7 @@ export async function reconcileAnswers(
           ...((await contextTouched(tx, input.conversationId as ConversationId, untrustedTools))
             ? { tainted: true as const }
             : {}),
-          ...(await carriedOrigins(tx, input.conversationId as ConversationId)),
+          ...(await originsToCarry(tx, input.conversationId as ConversationId)),
         });
         continue;
       }

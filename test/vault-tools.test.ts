@@ -24,7 +24,15 @@ import { MAX_TEXT } from "../src/agent/outbound.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import { Vault } from "../src/agent/vault.ts";
 import { ApprovalSummaryDoc } from "../src/agent/approvals.ts";
-import { mergeOrigins, PrivateOrigins, readOrigins } from "../src/agent/egress-lock.ts";
+import {
+  inheritOrigins,
+  mergeOriginEntries,
+  mergeOrigins,
+  PrivateOrigins,
+  readOriginEntries,
+  readOrigins,
+  recordOrigin,
+} from "../src/agent/egress-lock.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import {
   ACCOUNT_CHOICE,
@@ -917,6 +925,88 @@ describe("the egress lock (MIPI-119)", () => {
       await harness.commit((tx) => mergeOrigins(tx, reader, [host]), ctx);
       expect(await (await turn(reader, "web", [get(id)]))()).toMatchObject([{ isError: false }]);
       expect(sent).toHaveLength(2);
+    }));
+
+  it("keeps where each host's data came from (MIPI-154): locked beside shareable, legacy as locked, carried on", () =>
+    withAgent("lock-provenance", async ({ bot, harness }) => {
+      const reader = await bot("Reader");
+      const other = await bot("Other");
+      const legacy = await bot("Legacy");
+      const shared = { sourceId: "plg_0000000000000001", shareGroup: "owner-service" };
+      await harness.commit(async (tx) => {
+        // A vault secret's response and a shareable answer from the same host: both kept, neither replaces the other.
+        await recordOrigin(tx, reader, host);
+        await recordOrigin(tx, reader, host.toUpperCase(), shared);
+        await recordOrigin(tx, reader, host, shared);
+      }, ctx);
+      expect(await harness.commit((tx) => readOriginEntries(tx, reader), ctx)).toEqual([
+        { host, ...shared },
+        { host },
+      ]);
+      expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([host]);
+      // A history search's matches or a subagent: the target takes on every entry as it is.
+      await harness.commit((tx) => inheritOrigins(tx, other, [reader]), ctx);
+      expect(await harness.commit((tx) => readOriginEntries(tx, other), ctx)).toEqual([
+        { host, ...shared },
+        { host },
+      ]);
+      // A document an older build wrote has hosts only: each reads as locked. A group without its source does too.
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(PrivateOrigins, legacy);
+        doc.hosts = ["old.example", "odd.example"];
+        doc.sources = [{ host: "odd.example", shareGroup: "owner-service" }];
+      }, ctx);
+      expect(await harness.commit((tx) => readOriginEntries(tx, legacy), ctx)).toEqual([
+        { host: "odd.example" },
+        { host: "old.example" },
+      ]);
+      // After a rollback an older build moves `hosts` and `scannedTo` but leaves `sources`: stale, so all locked.
+      const rolled = await bot("Rolled back");
+      await harness.commit(
+        (tx) =>
+          recordOrigin(tx, rolled, "svc.example", {
+            sourceId: "plg_1",
+            shareGroup: "owner-service",
+          }),
+        ctx,
+      );
+      await harness.commit(async (tx) => {
+        // As an older build leaves it: `scannedTo` moved on, `sourcesAt` didn't.
+        const doc = await tx.doc(PrivateOrigins, rolled);
+        doc.sourcesAt = (doc.scannedTo ?? 0) - 1;
+      }, ctx);
+      expect(await harness.commit((tx) => readOriginEntries(tx, rolled), ctx)).toEqual([
+        { host: "svc.example" },
+      ]);
+      // A plain reset clears both lists.
+      await (await harness.conversation(reader, ctx))!.reset(undefined, ctx);
+      expect(await harness.commit((tx) => readOriginEntries(tx, reader), ctx)).toEqual([]);
+      expect(await harness.snapshot(PrivateOrigins, reader, ctx)).toMatchObject({ hosts: [] });
+      expect(await harness.snapshot(PrivateOrigins, reader, ctx)).not.toHaveProperty("sources");
+    }));
+
+  it("asks before a fetch while the chat holds data from one of the owner's services (MIPI-154)", () =>
+    withAgent("lock-mine", async ({ bot, fetched, harness, pending, decide, turn }) => {
+      const reader = await bot("Reader");
+      await harness.commit(
+        (tx) =>
+          mergeOriginEntries(tx, reader, [
+            {
+              host: "mcp.linear.app",
+              sourceId: "plg_0000000000000002",
+              shareGroup: "owner-service",
+            },
+          ]),
+        ctx,
+      );
+      const done = await turn(reader, "web", [page()]);
+      const request = await pending();
+      expect((await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary).toBe(
+        "Fetch news.example/today (with a query). This chat holds private data from mcp.linear.app.",
+      );
+      await decide(request, "deny");
+      expect(await done()).toMatchObject([{ isError: true }]);
+      expect(fetched).toEqual([]);
     }));
 
   it("starts a fork with its parent's set", () =>

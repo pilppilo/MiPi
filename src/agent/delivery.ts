@@ -15,6 +15,7 @@
  *   `PushSummary`, never a message's text, and is never a place a message is sent. `tellOwner` notifies alongside the
  *   doors it sends to, when the notice carries a summary.
  */
+import type { PrivateOriginEntry } from "./egress-lock.ts";
 import type { Tx } from "./pi/durable.ts";
 
 export type DeliveryDestination = {
@@ -38,6 +39,8 @@ export type DeliveryMessage = {
    */
   readonly tainted?: true;
   readonly privateOrigins?: readonly string[];
+  /** The same hosts with where each came from (MIPI-154), so shareable data stays shareable. */
+  readonly privateOriginSources?: readonly PrivateOriginEntry[];
 };
 
 /**

@@ -43,6 +43,7 @@ describe("Settings → Plugs", () => {
       updatedAt: 0,
       host: "mcp.plane.so",
       toolCount: 0,
+      toolCounts: { allowed: 0, ask: 0, block: 0 },
     } satisfies PlugView;
     expect(plugDetail(plug)).toBe("mcp.plane.so · not refreshed yet");
     expect(plugDetail({ ...plug, fetchedAt: 1, toolCount: 1 })).toBe("mcp.plane.so · 1 tool");

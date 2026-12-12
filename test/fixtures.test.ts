@@ -297,6 +297,8 @@ describe("fixture databases", () => {
             facts: {
               untrustedRun: false,
               nonOwnerInput: false,
+              externalInput: false,
+              externalSources: [],
               automated: false,
               privateOrigins: [],
             },

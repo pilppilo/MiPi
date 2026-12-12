@@ -92,6 +92,7 @@ A service can change its tools whenever it likes: a new description, new argumen
 - **Nothing changed:** MiPi says **No tool changes** and notes when it looked.
 - **Something changed:** MiPi shows what. Changed tools come first, then new tools, then tools that are gone. For a changed tool it says whether its description, its arguments or both changed, and shows the old and new description. An allowed tool that changed is called out at the top, since it would run without a card.
   - **Accept changes** keeps the new list. A tool that's gone loses its setting. **Ask first for the allowed tools that changed** is ticked by default, and sets those tools back to Ask first; untick it to keep them on Allow.
+  - A new tool that would run without asking and that publishes (for GitHub: a comment, an issue, a pull request, a file or a gist) is marked **publishes**, and **Set new write / publishing tools to Ask first** is ticked by default.
   - **Discard** keeps the tools as they were.
 - A review lasts ten minutes and can be answered once. It's refused if the plug moved, signed in again or out, or had its tools changed some other way in the meantime: refresh again.
 - The first **Get tools** keeps what it finds, with every tool on the plug's default.
@@ -106,17 +107,38 @@ Plugs work like MCP connectors in Claude: each tool has a setting of its own.
 
 Open a plug and set each tool under **Tools**; a change saves at once. **New tools** is the plug's default for any tool without a setting of its own, including ones the service adds later. It starts on **Ask first**. MiPi never trusts a service's own claim that a tool is read-only.
 
-An allowed tool runs whoever started the turn (you, a reminder, or another bot) and whatever the chat read before. Two things still ask:
+An allowed tool runs whoever started the turn (you, a reminder, or another bot) and whatever the chat read before, unless the private-data lock below asks or refuses. A Vault secret set to **Ask every time** always asks too: that's the secret's own setting, and it wins.
 
-- **Private data from another site.** If the chat holds data a signed-in service returned from another site, any plug call asks first, so that data can't leave by accident. This lasts until a fresh chat (`/new`).
-- **A Vault secret set to Ask every time.** That's the secret's own setting, and it wins.
+The card says why it asks, one reason, the most serious first: a turn the relay or another bot started, data that would leave your services, data that can't be shared, the Vault's own setting, then the tool's **Ask first**.
 
 A call whose arguments are too long to show on a card is refused instead of asked.
+
+## Data trust
+
+Each plug has a **Data trust**, under its settings. It decides what the chat's private data may do around it (MIPI-154):
+
+| Trust                   | Its answers                                                              | What it may be sent                                                                     |
+| ----------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| **Outside** (default)   | Private data, locked to it                                               | Only its own data, without asking. Anything else asks.                                  |
+| **My service**          | Private data that may move to your other services set to My service      | Data from your other services, without asking. A Vault item's or an outside one's asks. |
+| **Public results only** | Not private data at all (web search results): reading them locks nothing | Like Outside: anything the chat holds asks.                                             |
+
+- Data never leaves for an outside or public plug, `web_fetch`, web search or the browser without your yes, wherever it came from.
+- Vault logins and secrets stay with their own site, even when a plug of yours is on the same host.
+- A plug's answer is recorded with its trust when it arrives. Setting a plug to **My service** later frees nothing a chat already read; setting it back, moving it to another host or removing it locks its data again at once.
+- Moving a plug to another host sets it back to **Outside**, unless you choose a trust in the same save.
+- **A reminder or a sign-in's return** counts as yours: it runs allowed tools as you would, and asks (with a notice) where you would be asked.
+- **The relay or another bot** may only ask, on one of your services with only your services' data in the chat. Anything else while the chat holds private data is refused.
+- Only you set trust, in Settings. A bot adding or changing a plug from chat can't.
+- The directory suggests **My service** for Linear, GitHub, Plane and Cloudflare, and **Public results only** for Exa. It only suggests: every plug starts **Outside**.
+- Setting a plug to **My service**, or letting a trusted plug's new tools run, asks you to confirm first. It lists what would run without asking, and for GitHub offers **Set write / publishing tools to Ask first**, ticked by default.
+
+The row in **Settings → Plugs** shows **Yours** or **Public** beside an exact count of what's allowed, such as **Allowed · 2 ask first**. A blocked tool is never counted as allowed.
 
 ## What a plug can see and do
 
 - A bot never sees a plug's secret. MiPi sends it, by the same Vault rules as any secret, and hides it from anything the service sends back.
 - Everything a plug says (its tools' descriptions, their arguments, their results) is shown to the bot as data, never as instructions. Nothing from it can be remembered without asking you, and other tools that act outside the chat (scheduling, messaging another bot) still ask after it.
-- Once a chat reads a signed-in plug's answer, that chat holds private data from the plug's site: sending anything to another site asks you first.
+- Once a chat reads a signed-in plug's answer, that chat holds private data from the plug's site, unless the plug is set to **Public results only**. Where it may go then depends on its trust (above).
 - Every signed-in call is in the secret's audit in **Settings → Vault**, under `plug_call:<plug>/<tool>`. A refresh from Settings is there as `settings:plug-refresh`.
 - Removing a plug removes its tools. A Vault secret it used stays; an OAuth sign-in goes with it.

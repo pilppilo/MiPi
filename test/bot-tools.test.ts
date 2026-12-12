@@ -22,7 +22,12 @@ import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/app
 import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
 import { webFetchExtension } from "../src/extensions/builtin/web-fetch/index.ts";
 import { contextTouched, UntrustedMark } from "../src/agent/untrusted.ts";
-import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
+import {
+  mergeOriginEntries,
+  mergeOrigins,
+  readOriginEntries,
+  readOrigins,
+} from "../src/agent/egress-lock.ts";
 import { ApprovalSummaryDoc } from "../src/agent/approvals.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
@@ -733,13 +738,24 @@ describe("main bot tools", () => {
               text: "Summarise my inbox",
               hop: 1,
               destination: connectors.delivery.transcriptOf(main.id),
-              privateOrigins: ["Mail.Example."],
+              privateOrigins: ["Mail.Example.", "notes.example"],
+              // Where each came from (MIPI-154): a host with no entry still arrives, locked.
+              privateOriginSources: [
+                { host: "Mail.Example.", sourceId: "plg_mail", shareGroup: "owner-service" },
+              ],
             },
             Date.now(),
           ),
         ctx,
       );
-      expect(await harness.commit((tx) => readOrigins(tx, pidu.id), ctx)).toEqual(["mail.example"]);
+      expect(await harness.commit((tx) => readOrigins(tx, pidu.id), ctx)).toEqual([
+        "mail.example",
+        "notes.example",
+      ]);
+      expect(await harness.commit((tx) => readOriginEntries(tx, pidu.id), ctx)).toEqual([
+        { host: "mail.example", sourceId: "plg_mail", shareGroup: "owner-service" },
+        { host: "notes.example" },
+      ]);
     } finally {
       await harness.close(ctx);
     }
@@ -776,7 +792,8 @@ describe("main bot tools", () => {
         ctx,
       )) as ConversationId;
       // PiDu holds data from a signed-in site; MiPi holds none and has read nothing untrusted.
-      await harness.commit((tx) => mergeOrigins(tx, botId, ["mail.example"]), ctx);
+      const shared = { host: "mail.example", sourceId: "plg_mail", shareGroup: "owner-service" };
+      await harness.commit((tx) => mergeOriginEntries(tx, botId, [shared]), ctx);
       await send(main, "web:delegate", "delegate");
       for (let round = 0; round < 4; round++) {
         await harness.waitForIdle(ctx);
@@ -790,6 +807,8 @@ describe("main bot tools", () => {
       // MiPi itself never called an untrusted tool: only PiDu did.
       expect(entries).not.toContain('"toolName":"web_fetch"');
       expect(await harness.commit((tx) => readOrigins(tx, main.id), ctx)).toEqual(["mail.example"]);
+      // With where it came from (MIPI-154), so data from the owner's own service stays shareable.
+      expect(await harness.commit((tx) => readOriginEntries(tx, main.id), ctx)).toEqual([shared]);
       // MiPi's next turn counts PiDu's page as its own, until a reset.
       expect(
         await harness.commit((tx) => contextTouched(tx, main.id, extensions.untrustedTools), ctx),

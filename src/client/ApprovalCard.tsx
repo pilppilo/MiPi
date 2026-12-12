@@ -330,7 +330,12 @@ function ToolApprovalCard({ approval, disabled, onDecide, where, botLabel }: App
         )}
       </header>
       <p className="approval-summary">{approval.summary}</p>
-      <p className="approval-reason">{approval.reason}</p>
+      <p
+        className="approval-reason"
+        {...(approval.reasonCode === undefined ? {} : { "data-reason": approval.reasonCode })}
+      >
+        {approval.reason}
+      </p>
       <div className="approval-rows">
         {hasArguments ? (
           <button

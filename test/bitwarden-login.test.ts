@@ -866,7 +866,14 @@ const caller = (): SecretCaller => ({
   conversationId: BOT,
   botId: BOT,
   tool: "secret_get",
-  facts: { untrustedRun: false, nonOwnerInput: false, automated: false, privateOrigins: [] },
+  facts: {
+    untrustedRun: false,
+    nonOwnerInput: false,
+    externalInput: false,
+    externalSources: [],
+    automated: false,
+    privateOrigins: [],
+  },
 });
 const get = (id: string): SecretCall => ({
   secretId: id,

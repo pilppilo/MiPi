@@ -14,15 +14,20 @@ import type {
 import { oauthTokenRequest } from "../../../agent/oauth-token.ts";
 import { FETCH_TIMEOUT_MS } from "../../../agent/outbound.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
-import type {
-  PlugOAuthError,
-  PlugOAuthStart,
-  PlugOAuthStatus,
-  PlugRefresh,
-  PlugRefreshAccepted,
-  PlugsList,
-  PlugView,
+import {
+  countTools,
+  directoryEntryFor,
+  PLUG_TRUSTS,
+  type PlugOAuthError,
+  type PlugOAuthStart,
+  type PlugOAuthStatus,
+  type PlugRefresh,
+  type PlugRefreshAccepted,
+  type PlugsList,
+  type PlugTrust,
+  type PlugView,
 } from "../../../lib/plugs.ts";
+import { plugOriginSource } from "./rules.ts";
 import { PLUG_DIRECTORY } from "./directory.ts";
 import {
   addPlugIn,
@@ -122,6 +127,10 @@ function oauthStatus(
   };
 }
 
+/** The tools the directory names as writing somewhere public for a plug at this address (MIPI-154): none if unlisted. */
+const publicWriteToolsOf = (plug: Pick<PlugConfig, "url">): readonly string[] =>
+  directoryEntryFor(PLUG_DIRECTORY, plug.url)?.publicWriteTools ?? [];
+
 async function list(context: ExtensionRouteContext): Promise<Response> {
   const state = await context.harness.commit(async (tx) => {
     const doc = await tx.doc(PlugsDoc);
@@ -132,6 +141,8 @@ async function list(context: ExtensionRouteContext): Promise<Response> {
         ...plug,
         host: plugHost(plug),
         toolCount: tools.tools.length,
+        // Counted here, from the tools kept and the settings as they stand (MIPI-154): the row never guesses.
+        toolCounts: countTools(plug, tools.tools),
         ...(tools.fetchedAt === undefined ? {} : { fetchedAt: tools.fetchedAt }),
         ...(tools.protocolVersion === undefined ? {} : { protocolVersion: tools.protocolVersion }),
       });
@@ -167,7 +178,19 @@ function authProblem(context: ExtensionRouteContext, auth: PlugConfig["auth"]): 
     : `The ${clash} header carries the Vault secret: remove it from the other headers`;
 }
 
-const CREATE_FIELDS = new Set(["name", "url", "auth", "bots", "permission"]);
+const CREATE_FIELDS = new Set(["name", "url", "auth", "bots", "permission", "trust"]);
+
+/**
+ * A plug's trust as the owner sends it (MIPI-154). Only these routes take it: the owner's own Settings, never a bot's
+ * tool.
+ */
+function checkTrust(
+  value: unknown,
+): { ok: true; value: PlugTrust } | { ok: false; reason: string } {
+  return typeof value === "string" && (PLUG_TRUSTS as readonly string[]).includes(value)
+    ? { ok: true, value: value as PlugTrust }
+    : { ok: false, reason: "trust is outside, mine or public" };
+}
 
 async function create(
   request: ExtensionRouteRequest,
@@ -189,6 +212,8 @@ async function create(
   if (!bots.ok) return error(bots.reason, 400);
   const permission = checkPermission(input["permission"]);
   if (!permission.ok) return error(permission.reason, 400);
+  const trust = input["trust"] === undefined ? undefined : checkTrust(input["trust"]);
+  if (trust !== undefined && !trust.ok) return error(trust.reason, 400);
   const created = await context.harness.commit(
     (tx) =>
       addPlugIn(
@@ -199,6 +224,7 @@ async function create(
           auth: auth.value,
           bots: bots.value,
           permission: permission.value,
+          ...(trust === undefined ? {} : { trust: trust.value }),
         },
         Date.now(),
       ),
@@ -215,7 +241,7 @@ async function update(
   const input = bodyOf(request);
   if (input === undefined || Object.keys(input).length === 0)
     return error("Send the changes as JSON", 400);
-  const known = new Set(["name", "url", "auth", "bots", "permission", "toolPermissions"]);
+  const known = new Set(["name", "url", "auth", "bots", "permission", "toolPermissions", "trust"]);
   const unknownField = Object.keys(input).find((key) => !known.has(key));
   if (unknownField !== undefined) return error(`"${unknownField}" can't be changed`, 400);
   const patch: PlugPatch = {};
@@ -250,6 +276,11 @@ async function update(
     const checked = checkToolPermissions(input["toolPermissions"]);
     if (!checked.ok) return error(checked.reason, 400);
     patch.toolPermissions = checked.value;
+  }
+  if ("trust" in input) {
+    const checked = checkTrust(input["trust"]);
+    if (!checked.ok) return error(checked.reason, 400);
+    patch.trust = checked.value;
   }
   const result = await context.harness.commit(
     (tx) => updatePlugIn(tx, id, patch, Date.now()),
@@ -367,7 +398,7 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
       return { kind: "moved" as const };
     const doc = await tx.doc(PlugTools, id, null);
     const before = plain(doc.tools);
-    const diff = diffTools(current, before, kept);
+    const diff = diffTools(current, before, kept, publicWriteToolsOf(current));
     // The first list is kept as it comes: there is nothing yet to compare, and every tool starts on the default.
     // A later one that changes nothing only notes when MiPi looked.
     const first = doc.fetchedAt === undefined;
@@ -461,11 +492,15 @@ async function acceptReview(
   request: ExtensionRouteRequest,
   context: ExtensionRouteContext,
 ): Promise<Response> {
-  const checked = reviewInput(request, ["previewToken", "askChanged"]);
+  const checked = reviewInput(request, ["previewToken", "askChanged", "askPublicWrite"]);
   if (typeof checked === "string") return error(checked, 400);
   const askChanged = checked.input["askChanged"];
   if (askChanged !== undefined && typeof askChanged !== "boolean") {
     return error("askChanged is true or false", 400);
+  }
+  const askPublicWrite = checked.input["askPublicWrite"];
+  if (askPublicWrite !== undefined && typeof askPublicWrite !== "boolean") {
+    return error("askPublicWrite is true or false", 400);
   }
   const review = takeReview(checked.previewToken, Date.now());
   if (review === undefined) {
@@ -483,7 +518,7 @@ async function acceptReview(
     const doc = await tx.doc(PlugTools, id, null);
     const before = plain(doc.tools);
     if (JSON.stringify(before) !== review.base) return { kind: "stale" as const };
-    const diff = diffTools(current, before, review.tools);
+    const diff = diffTools(current, before, review.tools, publicWriteToolsOf(current));
     doc.tools = plain(review.tools) as CachedTool[];
     doc.fetchedAt = Date.now();
     doc.protocolVersion = review.protocolVersion;
@@ -492,6 +527,7 @@ async function acceptReview(
       review.tools,
       diff.changed,
       askChanged === true,
+      askPublicWrite === true ? diff.added : [],
     );
     plugs.plugs[index] = { ...current, toolPermissions, updatedAt: Date.now() };
     return { kind: "kept" as const, diff, toolPermissions: plain(toolPermissions) };
@@ -845,6 +881,8 @@ function firstConnectMessage(
   switch (listed.kind) {
     case "kept": {
       const { tools, dropped, more } = listed;
+      // Where the chat records this list as coming from (MIPI-154): nothing for a plug set to public results only.
+      const source = plugOriginSource(plug);
       const notes = [
         ...(dropped > 0
           ? [
@@ -860,6 +898,7 @@ function firstConnectMessage(
         plain: `${words} It offers ${tools.length} tool${tools.length === 1 ? "" : "s"}, each set to Ask first.${noted}`,
         text: `${words} Its tools, each set to Ask first until the owner allows it in Settings → Plugs:\n${fenceToolList(plug, tools)}\n${DATA_NOTE}${noted} Tell the owner it's connected and what it offers.`,
         fromHost: plugHost(plug),
+        ...(source === undefined ? {} : { fromSource: source }),
       };
     }
     case "review": {

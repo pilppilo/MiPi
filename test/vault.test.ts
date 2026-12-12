@@ -88,6 +88,8 @@ const POLICY = {
 const OWNER_FACTS = {
   untrustedRun: false,
   nonOwnerInput: false,
+  externalInput: false,
+  externalSources: [],
   automated: false,
   privateOrigins: [],
 };
@@ -759,6 +761,7 @@ describe("a secret with no listed hosts (MIPI-116)", () => {
         method: "GET",
         host: "api.example.com",
         path: "/me",
+        reason: "first-use",
       });
       expect(sent).toEqual([]);
       expect(
@@ -1348,6 +1351,7 @@ describe("fetchWithSecret", () => {
         method: "GET",
         host: "api.github.com",
         path: "/repos/pilppilo/mipi/issues/1",
+        reason: "untrusted-run",
       });
       const change: SecretCall = { ...call, intent: "change", method: "DELETE" };
       expect((await vault.fetchWithSecret(change, caller())).kind).toBe("ask");
@@ -2004,7 +2008,14 @@ describe("the turn the ask decision reads", () => {
     const composition = composeMipi({
       extensions: [
         ...BUILT_IN_EXTENSIONS.filter(({ name }) => name === "reminders"),
-        { name: "probe", tier: "builtin", pi: probe, untrustedTools: ["taint"] },
+        {
+          name: "probe",
+          tier: "builtin",
+          pi: probe,
+          untrustedTools: ["taint"],
+          // Automated, but registered without an authority: it must not count as the owner's own (MIPI-154).
+          origins: [{ prefix: "auto", source: "auto", automated: true }],
+        },
       ],
       models,
       model: { provider: "faux", modelId: "faux-1" },
@@ -2033,13 +2044,19 @@ describe("the turn the ask decision reads", () => {
       expect(await turn("web:1", ["probe"])).toEqual({
         untrustedRun: false,
         nonOwnerInput: false,
+        externalInput: false,
+        externalSources: [],
         automated: false,
         privateOrigins: [],
+        privateOriginEntries: [],
       });
       expect(await turn("web:2", ["taint", "probe"])).toMatchObject({ untrustedRun: true });
       // The page from the last turn is still in the chat's context (MIPI-122).
       expect(await turn("relay:3", ["probe"])).toMatchObject({
         nonOwnerInput: true,
+        // The relay is external (MIPI-154), and the card can name it.
+        externalInput: true,
+        externalSources: ["relay"],
         untrustedRun: true,
       });
       // A plain reset starts a fresh context.
@@ -2047,13 +2064,25 @@ describe("the turn the ask decision reads", () => {
       expect(await turn("sched:4", ["probe"])).toMatchObject({
         automated: true,
         nonOwnerInput: true,
+        // A reminder is the owner's own (MIPI-154): automated, not typed, but not external.
+        externalInput: false,
+        externalSources: [],
         untrustedRun: false,
+      });
+      expect(await turn("auto:6", ["probe"])).toMatchObject({
+        automated: true,
+        nonOwnerInput: true,
+        externalInput: true,
+        externalSources: ["auto"],
       });
       expect(await turn("web:5", ["probe"])).toEqual({
         untrustedRun: false,
         nonOwnerInput: false,
+        externalInput: false,
+        externalSources: [],
         automated: false,
         privateOrigins: [],
+        privateOriginEntries: [],
       });
     } finally {
       await harness.close(ctx);

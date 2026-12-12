@@ -241,6 +241,8 @@ export interface PendingApproval extends ApprovalRef {
   readonly arguments: CallArguments;
   readonly summary: string;
   readonly reason: string;
+  /** Why it asks, as a stable code, when the tool stamped one (MIPI-154). */
+  readonly reasonCode?: string;
   readonly secretRequest?: SecretRequest;
   /** A browser card (PR 3c): the owner is asked into the browser, or to turn it on. */
   readonly browserRequest?: BrowserRequest;
@@ -283,7 +285,16 @@ async function callOf(
  * A summary a tool wrote for its own approval card (`summary` above), kept for the task that asks, and the browser
  * request a browser card carries (PR 3c; additive, so the version stays).
  */
-export const ApprovalSummaryDoc = defineDoc<{ summary?: string; browserRequest?: BrowserRequest }>({
+export const ApprovalSummaryDoc = defineDoc<{
+  summary?: string;
+  /**
+   * Why this call asks, as the tool decided it when it parked (MIPI-154): one line that replaces its `describe`
+   * reason, and a stable code for it. Additive, so the version stays.
+   */
+  reason?: string;
+  reasonCode?: string;
+  browserRequest?: BrowserRequest;
+}>({
   kind: "app.approval-summary",
   version: 1,
   scope: "task",
@@ -331,6 +342,9 @@ export async function describeApproval(
     arguments: policy?.hideArguments === true ? {} : call.arguments,
     ...ask,
     summary: clipForCard(doc?.summary ?? ask.summary, SUMMARY_LIMIT),
+    // A reason the tool stamped for this call wins over its general one (MIPI-154). Stored data: checked.
+    ...(typeof doc?.reason === "string" ? { reason: doc.reason } : {}),
+    ...(typeof doc?.reasonCode === "string" ? { reasonCode: doc.reasonCode } : {}),
     ...(browserRequest === undefined ? {} : { browserRequest }),
   };
 }
@@ -658,6 +672,7 @@ export function approvalSummary(approval: PendingApproval): ApprovalSummary {
     tool: approval.tool,
     summary: approval.summary,
     reason: approval.reason,
+    ...(approval.reasonCode === undefined ? {} : { reasonCode: approval.reasonCode }),
     ...(approval.secretRequest === undefined ? {} : { secretRequest: approval.secretRequest }),
     ...(approval.browserRequest === undefined ? {} : { browserRequest: approval.browserRequest }),
     arguments:

@@ -7,6 +7,7 @@
  * The client never touches a secret. Each `POST` goes through a `McpPost` the caller supplies: the Vault's
  * `fetchWithSecret` for a bot's signed-in plug, `fetchAsOwner` from Settings, or a plain request for a public plug.
  */
+import type { VaultAskReason } from "../../../agent/vault-policy.ts";
 import {
   FETCH_TIMEOUT_MS,
   MAX_RAW_BYTES,
@@ -30,8 +31,8 @@ export type McpHttpReply =
       readonly body: string;
       readonly cut: boolean;
     }
-  /** The Vault wants the owner's yes first: the caller parks, then sends again approved. */
-  | { readonly kind: "ask" }
+  /** The Vault wants the owner's yes first: the caller parks, then sends again approved. Why, when it said. */
+  | { readonly kind: "ask"; readonly reason?: VaultAskReason }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "failed"; readonly reason: string };
 
@@ -45,7 +46,7 @@ export type McpOutcome =
   | { readonly kind: "result"; readonly result: unknown; readonly protocolVersion: string }
   /** The server answered with a JSON-RPC error: its code and its own message (untrusted text). */
   | { readonly kind: "error"; readonly code: number; readonly message: string }
-  | { readonly kind: "ask" }
+  | { readonly kind: "ask"; readonly reason?: VaultAskReason }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "failed"; readonly reason: string };
 
