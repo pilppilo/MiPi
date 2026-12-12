@@ -4,7 +4,7 @@ Instructions for any coding agent working in this repo (Grok Bot, Claude, Codex,
 
 ## What MiPi is
 
-One owner's always-on personal agent. It runs on [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable) (experimental, breaks between versions) inside a SQLite Durable Object on Cloudflare Workers (free plan), with OpenCode Go as the model provider.
+One owner's always-on personal agent. It runs on [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable) (experimental, breaks between versions) inside a SQLite Durable Object on Cloudflare Workers, with OpenCode Go as the model provider. Core runs on the Workers free plan. The optional cloud sandbox (Cloudflare Containers, MIPI-25) needs Workers Paid, and only on the lane that turns it on: a lane without it stays free-plan compatible, and a lane with a `containers` entry on a free account fails at deploy, so the sandbox must refuse clearly rather than half-run where its binding is missing.
 
 Before changing behaviour, read `README.md`, `docs/development.md` and `docs/pi-durable-ledger.md`, plus the Plane issue you're working on (workspace nuttydev, project MiPi, issue keys MIPI-…).
 
@@ -22,7 +22,7 @@ Coordinate through Plane and GitHub, not chat memory. Set the issue to In Progre
 - **One Vault, optional external sources.** MiPi's Vault lives in Settings → Vault and works on its own. External password managers are optional plug-ins, off by default, with one toggle and one connection per provider. All credentials use the same core Vault policy, approval, scrubbing and `fetchWithSecret` path. The model and tools see the same interface for every source. Never add a second Vault, split one provider across multiple toggles, or duplicate credential delivery.
 - **One agent, many doors.** Web, Telegram, relay and future channels are interchangeable ways into the same agent. Caching, context, compaction, time and identity live in `src/agent/`, never in one door.
 - **MiPi is its own agent.** The original Pi Durable sample was a one-time seed; don't preserve its behaviour for its own sake. Pi Durable is the only dependency expected to break.
-- **No default tools.** Tools come only from explicit profiles (`default`, `empty`, `pidu`), and each is opt-in. Never add Pi Durable's coding tools (read, write, edit, bash), codemode or tool search.
+- **No default tools.** Tools come only from explicit profiles (`default`, `empty`, `pidu`), and each is opt-in. Never add Pi Durable's coding tools (read, write, edit, bash), codemode or tool search. The one exception to running commands is MiPi's own cloud sandbox (MIPI-25): its tools (`sandbox_exec`, `sandbox_files`) act only inside an isolated container in the owner's Cloudflare account, never on the owner's computer. They come from the optional `cloudflare-sandbox` extension, are offered only on profiles that opt in (never `default`), and are declared as untrusted tools, so their output goes through the untrusted gate and the egress lock like `web_fetch`.
 - **Features are extensions.** A new feature is an extension plus one line in `builtins.ts` or `optional.ts`; wiring it anywhere else is a review finding. A feature goes in core only if the connectors themselves depend on it (as with bots) or it's a gate.
 - **Providers live at the edge.** Provider-specific code (URLs, key names, response shapes) lives in the provider's optional extension (`src/extensions/optional/<provider>/`) or the model seam (`src/agent/pi/models.ts`), never in core or a door.
 - **Cache-stable prompts.** System sections stay static so the prompt prefix stays cacheable. Anything that changes over time goes on the message itself (`stampInput`).
@@ -97,6 +97,9 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 
 ## Durable Object gotchas
 
+- Durable Object classes: `MipiAgent` (the agent, `src/agent/agent-do.ts`) and, once MIPI-25 lands, `MipiSandbox` (the cloud sandbox's container, in `src/extensions/optional/cloudflare-sandbox/`; it never imports `@earendil-works/*`). Classes are declared under `exports` in `wrangler.jsonc`, never `migrations`; the two can't be mixed.
+- Adding or removing a Durable Object class is one-way: a rollback can't cross it, so its changeset carries `**One-way:**`. Removing a class later needs a forward deploy that deletes its storage.
+- An `env.<lane>.exports` block replaces the top-level `exports` for that lane. If a lane gets its own block, repeat `MipiAgent` in it, or the deploy tries to remove the lane's agent and its data. A PR that touches `exports` shows that lane's `wrangler deploy --dry-run` output in its description.
 - A throw inside `blockConcurrencyWhile` resets the object. Use `#exclusive` in `agent-do.ts`.
 - DO SQL forbids `total_changes()` and `PRAGMA schema_version`, and bookmarks advance on every call. Export uses a fingerprint instead.
 - A Worker has no `process.env`: read bindings (ledger L1).

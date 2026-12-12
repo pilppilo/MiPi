@@ -66,6 +66,7 @@ describe("resolveExtensions", () => {
       "chat",
       "proactive",
       "provider-limits",
+      "browser",
       "history-search",
       "reminders",
       "vault",
@@ -73,6 +74,7 @@ describe("resolveExtensions", () => {
       "memory",
     ]);
     expect(resolved.switchable).toEqual([
+      "browser",
       "history-search",
       "reminders",
       "vault",
@@ -87,6 +89,13 @@ describe("resolveExtensions", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
+      "browser_ask_owner",
+      "browser_sign_in",
     ]);
     expect(resolved.replacements).toEqual([]);
   });
@@ -100,8 +109,10 @@ describe("resolveExtensions", () => {
     ]);
     expect(resolved.replacements.map(({ replaced }) => replaced)).toEqual(["old-notes"]);
     expect(resolved.capabilities).toEqual(["memory.search", "notes"]);
-    // No built-in extension adds one yet: core's own (`CORE_CAPABILITIES`) are added by the agent.
-    expect(resolveExtensions(coreExtensions(), BUILT_IN_EXTENSIONS).capabilities).toEqual([]);
+    // The built-in browser adds Settings → Browser (MIPI-118); core's own (`CORE_CAPABILITIES`) are added by the agent.
+    expect(resolveExtensions(coreExtensions(), BUILT_IN_EXTENSIONS).capabilities).toEqual([
+      "browser",
+    ]);
   });
 
   it("refuses to compose an extension with a malformed capability id (COD-246)", () => {
@@ -196,6 +207,13 @@ describe("resolveExtensions", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
+      "browser_ask_owner",
+      "browser_sign_in",
     ]);
   });
 
@@ -285,6 +303,13 @@ describe("input origin", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
+      "browser_ask_owner",
+      "browser_sign_in",
       "plug_list",
       "plug_schema",
       "plug_call",
@@ -301,6 +326,13 @@ describe("input origin", () => {
       "web_fetch",
       "secret_get",
       "secret_request",
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
+      "browser_ask_owner",
+      "browser_sign_in",
       "plug_list",
       "plug_schema",
       "plug_call",

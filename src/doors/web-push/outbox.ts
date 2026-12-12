@@ -66,6 +66,7 @@ export type PushResult =
 
 /** An item picked for sending: its intent is already stored. */
 export type PickedPush = {
+  readonly createdAt: number;
   readonly itemId: string;
   readonly subscriptionId: string;
   readonly notification: PushNotification;
@@ -150,6 +151,7 @@ export function pickSend(
   item.attempts += 1;
   delete item.notBefore;
   return {
+    createdAt: item.createdAt,
     itemId: item.id,
     subscriptionId: item.subscriptionId,
     notification: { ...item.notification },

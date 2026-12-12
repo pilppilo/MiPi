@@ -124,7 +124,7 @@ async function setup(options: { readonly off?: boolean; readonly answer?: () => 
     onWakeChange: () => {},
   });
   const h = harness;
-  const tell = (id: string) =>
+  const tell = (id: string, createdAt = Date.now()) =>
     h.commit(
       (tx) =>
         composition.connectors.delivery.tellOwner(
@@ -134,7 +134,7 @@ async function setup(options: { readonly off?: boolean; readonly answer?: () => 
             text: "The daily run cap was reached.",
             push: { kind: "notice", label: "Daily run cap reached" },
           },
-          Date.now(),
+          createdAt,
         ),
       ctx,
     );
@@ -157,7 +157,7 @@ describe("the Web Push runtime", () => {
     const [request] = sent;
     expect(request!.url).toBe(ENDPOINT);
     expect(request!.headers.get("Content-Encoding")).toBe("aes128gcm");
-    expect(request!.headers.get("TTL")).toBe("86400");
+    expect(Number(request!.headers.get("TTL"))).toBeGreaterThanOrEqual(86398);
     expect(request!.headers.get("Authorization")).toMatch(
       new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${keys.publicKey}$`),
     );
@@ -177,6 +177,16 @@ describe("the Web Push runtime", () => {
     expect((await h.snapshot(WebPushOutbox, ctx))?.items.map(({ status: s }) => s)).toEqual([
       "sent",
     ]);
+  });
+
+  it("only grants the push service the remaining lifetime", async () => {
+    const { runtime, sent, tell } = await setup();
+    await runtime.subscribe((await browser()).subscription);
+    await tell("late", Date.now() - 23 * 3600_000);
+    await runtime.drain();
+    const ttl = Number(sent[0]!.headers.get("TTL"));
+    expect(ttl).toBeGreaterThan(3590);
+    expect(ttl).toBeLessThanOrEqual(3600);
   });
 
   it("removes a device its push service says is gone", async () => {

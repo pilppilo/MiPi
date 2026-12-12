@@ -333,7 +333,12 @@ export class WebPushRuntime implements WakeSource {
             Authorization: await vapidAuthorization(keys, subscription.endpoint, this.#now()),
             "Content-Encoding": "aes128gcm",
             "Content-Type": "application/octet-stream",
-            TTL: String(PUSH_TTL_SECONDS),
+            TTL: String(
+              Math.max(
+                0,
+                PUSH_TTL_SECONDS - Math.ceil(Math.max(0, this.#now() - send.createdAt) / 1000),
+              ),
+            ),
             Urgency: send.notification.tag.startsWith("approval:") ? "high" : "normal",
             Topic: topicOf(send.notification.tag),
           },
