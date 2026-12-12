@@ -31,9 +31,9 @@ export interface WorkbenchBrowserProps {
   readonly settingsOpen?: boolean;
 }
 
-/** What a viewer link depends on: the browser chosen, and whether the owner has it (the link carries input then). */
+/** What a viewer link depends on: the backend, its current run and whether the owner has control. */
 const viewerKey = (view: BrowserView): string =>
-  `${view.settings.backend}:${view.takeover.active ? "input" : "watch"}`;
+  `${view.settings.backend}:${view.status.kind === "running" ? (view.status.startedAt ?? "") : ""}:${view.takeover.active ? "input" : "watch"}`;
 
 const SCREEN_RATIO = { desktop: "1280 / 800", phone: "412 / 915" } as const;
 
@@ -44,7 +44,7 @@ export function WorkbenchBrowser({
   settingsOpen = false,
 }: WorkbenchBrowserProps) {
   const [view, setView] = useState<BrowserView | undefined>();
-  const [viewerUrl, setViewerUrl] = useState<string | undefined>();
+  const [viewer, setViewer] = useState<{ url: string; generation: number }>();
   const [failure, setFailure] = useState<string | undefined>();
   const [busy, setBusy] = useState<Busy | undefined>();
   /** Set when the Keyboard button found nothing to press in the viewer. */
@@ -58,15 +58,15 @@ export function WorkbenchBrowser({
    */
   const sequence = useRef(0);
   /**
-   * What the viewer link shown now was given for: the browser, and whether with input (taken over). A new one is asked
-   * for only when that changes. Undefined while no link is shown.
+   * The browser, run and control mode of the current viewer. Polls request another link
+   * only when that changes. Refresh always reconnects. Undefined while no link is shown.
    */
   const viewerFor = useRef<string | undefined>(undefined);
   /** The failure a look showed, so a later look that answers clears that one and not an action's. */
   const lookFailure = useRef<string | undefined>(undefined);
 
   /** Reads the browser, then the viewer's link while it runs. Starts nothing. */
-  const load = async (signal?: AbortSignal): Promise<boolean> => {
+  const load = async (signal?: AbortSignal, reconnect = false): Promise<boolean> => {
     const mine = ++sequence.current;
     // Read through a call: the signal can abort, or a newer read or action start, while a request is out.
     const aborted = (): boolean => signal?.aborted === true || mine !== sequence.current;
@@ -83,13 +83,16 @@ export function WorkbenchBrowser({
     }
     // The link shown still fits (the same browser, still watched or still taken over): asking again would only cost
     // the agent and the sandbox another round.
-    if (viewerFor.current === viewerKey(loaded)) return true;
+    const sameViewer = viewerFor.current === viewerKey(loaded);
+    if (sameViewer && !reconnect) return true;
+    // Keep the current controls during Refresh, but never show another run or control mode.
+    if (!sameViewer) showViewer(undefined, undefined);
     try {
       const { liveViewUrl } = await browserApi.liveView();
       if (!aborted()) showViewer(liveViewUrl, loaded);
-    } catch {
-      // Stopped in between, or out of hours: the next look shows why.
-      if (!aborted()) showViewer(undefined, undefined);
+    } catch (error) {
+      if (aborted()) return false;
+      throw error;
     }
     return true;
   };
@@ -97,7 +100,8 @@ export function WorkbenchBrowser({
   /** Shows a viewer link, remembering what it was given for (`viewerKey`). */
   const showViewer = (url: string | undefined, given: BrowserView | undefined): void => {
     viewerFor.current = url === undefined || given === undefined ? undefined : viewerKey(given);
-    setViewerUrl(url);
+    // The viewer URL can be identical across runs. A fresh link needs a fresh connection.
+    setViewer(url === undefined ? undefined : { url, generation: sequence.current });
     // A new viewer (taken over, handed back, stopped) starts without the last one's "not ready" hint.
     setKeyboardMissing(false);
   };
@@ -166,7 +170,7 @@ export function WorkbenchBrowser({
       disabled={disabled || busy !== undefined}
       onClick={() =>
         void act("refresh", async () => {
-          await load();
+          await load(undefined, true);
         })
       }
     >
@@ -317,7 +321,17 @@ export function WorkbenchBrowser({
         </p>
       ) : null}
 
-      {running && status.ready && viewerUrl !== undefined ? (
+      {running &&
+      status.ready &&
+      viewer === undefined &&
+      failure === undefined &&
+      view.backends.some(({ id, liveView }) => id === view.settings.backend && liveView) ? (
+        <p className="workbench-empty" role="status">
+          Connecting to the browser…
+        </p>
+      ) : null}
+
+      {running && status.ready && viewer !== undefined ? (
         <>
           <div
             className={`workbench-browser-control${takenOver ? " workbench-browser-control--yours" : ""}`}
@@ -348,11 +362,11 @@ export function WorkbenchBrowser({
           <div className="workbench-browser-frame" style={{ aspectRatio: ratio }}>
             <iframe
               ref={frame}
-              key={viewerUrl}
+              key={viewer.generation}
               // The viewer reloaded (it reconnects on its own): an earlier "not ready" no longer holds.
               onLoad={() => setKeyboardMissing(false)}
               title="Browser"
-              src={viewerUrl}
+              src={viewer.url}
               referrerPolicy="no-referrer"
               allow="clipboard-read; clipboard-write"
             />
