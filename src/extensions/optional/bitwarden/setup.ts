@@ -15,7 +15,7 @@ import type { FetchLike } from "../../../agent/providers.ts";
 import { VaultProviderError } from "../../../agent/vault-connector.ts";
 import type { PassphraseKdf } from "../../../lib/vault.ts";
 import { toBase64 } from "../../../lib/vault-key.ts";
-import { readJson, send, under } from "./client.ts";
+import { readJson, refusalReason, send, under } from "./client.ts";
 import {
   CLIENT_ID,
   importKeys,
@@ -102,6 +102,15 @@ export async function beginSetup(
   }
 }
 
+/**
+ * What a refused API key says: Bitwarden's own reason, and the server it was refused by, since a key from an EU or
+ * self-hosted account is refused by bitwarden.com as if it were wrong.
+ */
+export function refusedKey(identityUrl: string, reason: string | undefined): string {
+  const host = new URL(identityUrl).host;
+  return `Bitwarden (${host}) refused the API key${reason === undefined ? "" : ` (${reason})`}: check the client_id and client_secret, and that the account is on that server (an EU or self-hosted account needs BITWARDEN_IDENTITY_URL and BITWARDEN_API_URL)`;
+}
+
 /** Step two: the credential for these fields and the browser's master key, checked against Bitwarden. */
 export async function finishSetup(
   fields: Readonly<Record<string, string>>,
@@ -135,11 +144,12 @@ export async function finishSetup(
     "login",
   );
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
+    if (response.status !== 400 && response.status !== 401) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new VaultProviderError(`Bitwarden's login failed (${response.status})`);
+    }
     throw new VaultProviderError(
-      response.status === 400 || response.status === 401
-        ? "Bitwarden refused the API key: check the client_id and client_secret"
-        : `Bitwarden's login failed (${response.status})`,
+      refusedKey(identityUrl, await refusalReason(response, [clientSecret, clientId])),
     );
   }
   const body = await readJson(response, "login");
