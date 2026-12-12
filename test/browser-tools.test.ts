@@ -19,6 +19,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
 import {
   answerBrowserTakeover,
+  answerFromWeb,
   ApprovalSummaryDoc,
   approvalsIn,
   noticeText,
@@ -27,6 +28,7 @@ import {
 import {
   type BrowserBackendRegistration,
   type BrowserLifecycle,
+  type BrowserLiveView,
   createBrowserBackends,
   BROWSER_OFF_REASON,
   NO_BROWSER_REASON,
@@ -515,6 +517,42 @@ describe("browser backends", () => {
       { owner: "b", registration: registration("two") },
     ]);
     expect(backends.all.map(({ id }) => id)).toEqual(["two"]);
+  });
+
+  it("refuses a viewer keyboard control or ready class that isn't a plain name (MIPI-118)", () => {
+    const withKeyboard = (control: string, readyClass = "ready"): BrowserBackendRegistration => ({
+      id: "viewer",
+      create: () => ({
+        id: "viewer",
+        label: "Viewer",
+        driver: {} as never,
+        lifecycle: {} as BrowserLifecycle,
+        liveView: { ...({} as BrowserLiveView), keyboard: { control, readyClass } },
+      }),
+    });
+    expect(
+      createBrowserBackends([
+        { owner: "a", registration: withKeyboard("noVNC_keyboard_button", "noVNC_connected") },
+      ]).all,
+    ).toHaveLength(1);
+    for (const bad of ["", "#x", "a b", 'x"><script>']) {
+      expect(() =>
+        createBrowserBackends([{ owner: "a", registration: withKeyboard(bad) }]),
+      ).toThrow("invalid keyboard control");
+      expect(() =>
+        createBrowserBackends([{ owner: "a", registration: withKeyboard("ok", bad) }]),
+      ).toThrow("invalid keyboard control");
+    }
+  });
+
+  it("names noVNC's keyboard button, ready once connected, as the sandbox viewer's keyboard (MIPI-118)", () => {
+    const backend = sandboxBrowserBackend.create((name) =>
+      name === "SANDBOX" ? { getByName: () => ({}) } : name === "MIPI_OWNER" ? "jerome" : undefined,
+    );
+    expect(backend?.liveView?.keyboard).toEqual({
+      control: "noVNC_keyboard_button",
+      readyClass: "noVNC_connected",
+    });
   });
 
   it("keeps the sandbox backend off without its binding or the owner's name", () => {
@@ -1611,6 +1649,15 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       if (!taken.ok) return;
       expect(taken.data.liveViewUrl).not.toContain("view_only");
       expect(taken.data.view.takeover.active).toBe(true);
+      // The Workbench's Keyboard button presses this control in the viewer (MIPI-118).
+      expect(taken.data.view.backends).toEqual([
+        {
+          id: "sandbox",
+          label: "Cloud browser",
+          liveView: true,
+          keyboard: { control: "noVNC_keyboard_button", readyClass: "noVNC_connected" },
+        },
+      ]);
       expect(await control.viewBackend()).toEqual({ id: "sandbox", takenOver: true });
 
       const released = await control.release({ approvalId: "42", decision: "approve" });
@@ -1632,6 +1679,41 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       await controlOf(agent).takeOver();
       // Cancelled from Chat, not from the Browser: the tool's wake hands it back.
       await agent.decide(card, "deny");
+      await done();
+      expect(agent.meter.takeover()).toBeUndefined();
+      expect(sandbox.viewOnlyCalls).toBe(1);
+    });
+  });
+
+  it("never ends a take-over the owner started again after answering the card (review: double hand-back)", () => {
+    const sandbox = runningOn("https://example.com/login");
+    return withAgent("ask-owner-retake", sandbox, async (agent) => {
+      const lane = agent.composition.connectors.browsers;
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const card = await agent.pending();
+      await controlOf(agent).takeOver();
+      // Done in Chat (or the Browser) answers the card and hands the browser back at once...
+      await agent.decide(card, "approve");
+      expect(await lane.releaseTakeover()).toBe(true);
+      // ...and the owner takes it over again before the tool's wake runs.
+      const retaken = agent.meter.takeOver(Date.now() + 60_000);
+      // The bot is told to wait for the owner, rather than taking the browser from them.
+      const [result] = await done();
+      expect(result).toMatchObject({ isError: true });
+      expect(JSON.stringify(result)).toContain(TAKEN_OVER_REASON);
+      // The late wake ends only a take-over from before the answer: this one is still the owner's.
+      expect(agent.meter.takeover()).toEqual(retaken);
+      expect(sandbox.viewOnlyCalls).toBe(1);
+    });
+  });
+
+  it("still ends the take-over a card was about when only the tool's wake hands it back", () => {
+    const sandbox = runningOn("https://example.com/login");
+    return withAgent("ask-owner-wake-ends", sandbox, async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const card = await agent.pending();
+      await controlOf(agent).takeOver();
+      await agent.decide(card, "approve");
       await done();
       expect(agent.meter.takeover()).toBeUndefined();
       expect(sandbox.viewOnlyCalls).toBe(1);
@@ -1761,6 +1843,126 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       expect(armed).toBe(true);
       expect(await done()).toMatchObject([{ isError: false }]);
     }));
+
+  it("answers the chat card's Done on a just-woken agent and hands the browser back at once (review)", () =>
+    withAgent("web-answer-cold", runningOn("https://example.com/login"), async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const { graph, ref } = await agent.pending();
+      const described = {
+        ...ref,
+        tool: "browser_ask_owner",
+        arguments: {},
+        summary: "s",
+        reason: "r",
+        browserRequest: { kind: "takeover" as const, site: "example.com", reason: "sign in" },
+      };
+      // As on a cold wake: the pending id is known, what it asks isn't until the watch settles.
+      let list: (typeof described)[] = [];
+      let released = 0;
+      const result = await answerFromWeb({
+        approvals: {
+          pending: [ref],
+          get list() {
+            return list;
+          },
+          settled: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            list = [described];
+          },
+          answered: () => {},
+        },
+        harness: agent.harness,
+        graph: () => graph,
+        archived: async () => undefined,
+        arm: async () => {},
+        releaseTakeover: async () => {
+          released++;
+        },
+        approvalId: ref.id,
+        decision: "approve",
+        now: Date.now(),
+        context: ctx,
+      });
+      expect(result).toEqual({ kind: "answered", conversationId: agent.main });
+      // Before `browser_ask_owner` wakes, so the Browser shows it handed back right away.
+      expect(released).toBe(1);
+      expect(await done()).toMatchObject([{ isError: false }]);
+    }));
+
+  it("leaves the browser alone when the card answered isn't a needs-you one", () =>
+    withAgent("web-answer-other", runningOn("https://example.com/login"), async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const { graph, ref } = await agent.pending();
+      let released = 0;
+      const result = await answerFromWeb({
+        approvals: {
+          pending: [ref],
+          // Described without a browser request, as an ordinary tool's approval is.
+          list: [{ ...ref, tool: "remember", arguments: {}, summary: "s", reason: "r" }],
+          settled: async () => {},
+          answered: () => {},
+        },
+        harness: agent.harness,
+        graph: () => graph,
+        archived: async () => undefined,
+        arm: async () => {},
+        releaseTakeover: async () => {
+          released++;
+        },
+        approvalId: ref.id,
+        decision: "deny",
+        now: Date.now(),
+        context: ctx,
+      });
+      expect(result).toEqual({ kind: "answered", conversationId: agent.main });
+      expect(released).toBe(0);
+      await done();
+    }));
+
+  it("hands back on Cancel from the chat for a needs-you card", () =>
+    withAgent(
+      "web-answer-cancel-takeover",
+      runningOn("https://example.com/login"),
+      async (agent) => {
+        const done = await agent.start(
+          agent.main,
+          call("browser_ask_owner", { reason: "sign in" }),
+        );
+        const { graph, ref } = await agent.pending();
+        let released = 0;
+        const result = await answerFromWeb({
+          approvals: {
+            pending: [ref],
+            list: [
+              {
+                ...ref,
+                tool: "browser_ask_owner",
+                arguments: {},
+                summary: "s",
+                reason: "r",
+                browserRequest: { kind: "takeover", site: "example.com", reason: "sign in" },
+              },
+            ],
+            settled: async () => {},
+            answered: () => {},
+          },
+          harness: agent.harness,
+          graph: () => graph,
+          archived: async () => undefined,
+          arm: async () => {},
+          releaseTakeover: async () => {
+            released++;
+          },
+          approvalId: ref.id,
+          decision: "deny",
+          now: Date.now(),
+          context: ctx,
+        });
+        expect(result).toEqual({ kind: "answered", conversationId: agent.main });
+        expect(released).toBe(1);
+        expect(await done()).toMatchObject([{ isError: true }]);
+      },
+    ));
 
   it("refuses Done in an archived conversation, as every other answer is", () =>
     withAgent("answer-archived", runningOn("https://example.com/login"), async (agent) => {

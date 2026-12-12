@@ -29,6 +29,11 @@ export interface BrowserView {
     readonly id: string;
     readonly label: string;
     readonly liveView: boolean;
+    /**
+     * The viewer's own control that opens a phone's on-screen keyboard, if it has one: the Workbench's Keyboard button
+     * clicks the element `control` once the viewer's root element has the class `readyClass`.
+     */
+    readonly keyboard?: { readonly control: string; readonly readyClass: string };
   }[];
   readonly status: BrowserStatusView;
   /** Whether the owner has the browser now (Take over, PR 3c): the agent's browser calls wait until Done. */

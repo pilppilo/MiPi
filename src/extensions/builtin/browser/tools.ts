@@ -731,10 +731,14 @@ export const browserAskOwnerTool: ToolRegistration = {
     const { reason } = args as { reason: string };
     const connectors = connectorsOf(api.registry);
     if (api.wake !== undefined) {
-      // The owner's answer first. Done or Cancel, the browser is the agent's again.
+      // The owner's answer first. Done or Cancel, the browser is the agent's again. The Done or Cancel that answered
+      // has usually handed it back already; this wake can come later, so it ends only a take-over from before the
+      // answer (or before the deadline, when nobody answered), never one the owner started again since.
       const step = await awaitApproval(api, context);
       if (step.kind === "park") return step.park;
-      await connectors.browsers.releaseTakeover();
+      await connectors.browsers.releaseTakeover(
+        step.kind === "approved" ? step.decidedAt : (step.decidedAt ?? api.now()),
+      );
       if (step.kind === "refused") {
         return fail(step.reason === "denied" ? ASK_OWNER_CANCELLED : ASK_OWNER_TIMED_OUT);
       }

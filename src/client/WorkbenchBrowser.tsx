@@ -13,6 +13,8 @@ import type { BrowserRelease, BrowserStarted, BrowserView } from "../lib/browser
 import { browserApi } from "./browser-api.ts";
 import { browserHours, browserStatusText } from "./browser-status.ts";
 import { Notice, Pill, PILL_ICONS } from "./settings-ui.tsx";
+import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
+import { openViewerKeyboard } from "./viewer-keyboard.ts";
 
 /** How often the panel looks again while it is open: a start coming up, the agent handing back, an idle stop. */
 export const BROWSER_POLL_MS = 15_000;
@@ -45,6 +47,10 @@ export function WorkbenchBrowser({
   const [viewerUrl, setViewerUrl] = useState<string | undefined>();
   const [failure, setFailure] = useState<string | undefined>();
   const [busy, setBusy] = useState<Busy | undefined>();
+  /** Set when the Keyboard button found nothing to press in the viewer. */
+  const [keyboardMissing, setKeyboardMissing] = useState(false);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const touch = useMedia(TOUCH_INPUT);
   const request = requests.find(({ browserRequest }) => browserRequest?.kind === "takeover");
   /**
    * Counts every read and every action. A read that started before a newer one, or before Take over, Done, Start or
@@ -92,6 +98,8 @@ export function WorkbenchBrowser({
   const showViewer = (url: string | undefined, given: BrowserView | undefined): void => {
     viewerFor.current = url === undefined || given === undefined ? undefined : viewerKey(given);
     setViewerUrl(url);
+    // A new viewer (taken over, handed back, stopped) starts without the last one's "not ready" hint.
+    setKeyboardMissing(false);
   };
   // Not while an action runs: its own answer says what the browser is now.
   const look = useEffectEvent(async (signal: AbortSignal) => {
@@ -188,6 +196,17 @@ export function WorkbenchBrowser({
   const running = status.kind === "running";
   const ratio =
     SCREEN_RATIO[running && status.screen !== null ? status.screen : view.settings.screen];
+  // Only with input, on a touch screen, and for a viewer that has a keyboard control.
+  const viewerKeyboard = view.backends.find(({ id }) => id === view.settings.backend)?.keyboard;
+  const keyboard =
+    takenOver && viewerKeyboard !== undefined && touch ? (
+      <Pill
+        disabled={locked}
+        onClick={() => setKeyboardMissing(!openViewerKeyboard(frame.current, viewerKeyboard))}
+      >
+        Keyboard
+      </Pill>
+    ) : null;
 
   const needsYou =
     request?.browserRequest?.kind === "takeover" ? (
@@ -305,7 +324,11 @@ export function WorkbenchBrowser({
           >
             <span className="workbench-browser-control-text">
               {takenOver ? "You're in control" : "Watching · read-only"}
+              {keyboard !== null && keyboardMissing
+                ? " · The viewer isn't ready for typing yet. Try Keyboard again in a moment."
+                : null}
             </span>
+            {keyboard}
             {/* With a "needs you" bar, its own Take over and Done are the ones to use. */}
             {request !== undefined ? null : takenOver ? (
               <Pill primary disabled={locked} onClick={() => void done()}>
@@ -324,7 +347,10 @@ export function WorkbenchBrowser({
           </div>
           <div className="workbench-browser-frame" style={{ aspectRatio: ratio }}>
             <iframe
+              ref={frame}
               key={viewerUrl}
+              // The viewer reloaded (it reconnects on its own): an earlier "not ready" no longer holds.
+              onLoad={() => setKeyboardMissing(false)}
               title="Browser"
               src={viewerUrl}
               referrerPolicy="no-referrer"

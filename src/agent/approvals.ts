@@ -132,18 +132,31 @@ export function approvalsExtension(tools: () => ReadonlyMap<string, ToolRegistra
 
 /** Where a `self` tool is after `awaitApproval`: go ahead, stop with this result, or park (return `park`). */
 export type ApprovalStep =
-  | { readonly kind: "approved"; readonly note?: string; readonly secretId?: string }
+  | {
+      readonly kind: "approved";
+      readonly note?: string;
+      readonly secretId?: string;
+      /** When the owner answered (the signal's `decidedAt`). */
+      readonly decidedAt: number;
+    }
   | {
       readonly kind: "refused";
       readonly reason: "denied" | "expired";
       readonly result: ToolExecutionResult;
+      /** When the owner answered, for a denial; absent when nobody answered. */
+      readonly decidedAt?: number;
     }
   | { readonly kind: "park"; readonly park: ToolPark };
 
-const refused = (text: string, reason: "denied" | "expired" = "expired"): ApprovalStep => ({
+const refused = (
+  text: string,
+  reason: "denied" | "expired" = "expired",
+  decidedAt?: number,
+): ApprovalStep => ({
   kind: "refused",
   reason,
   result: { isError: true, output: [{ type: "text", text }] },
+  ...(decidedAt === undefined ? {} : { decidedAt }),
 });
 
 /**
@@ -168,12 +181,13 @@ export async function awaitApproval(
     case "signal": {
       const state = await api.readSignal(ApprovalSignal, key, context);
       if (state?.kind !== "value") return refused(EXPIRED_TEXT);
-      if (state.value.decision === "deny") return refused(deniedText(state.value.note), "denied");
-      const { note, secretId } = state.value;
+      const { note, secretId, decidedAt } = state.value;
+      if (state.value.decision === "deny") return refused(deniedText(note), "denied", decidedAt);
       return {
         kind: "approved",
         ...(note === undefined ? {} : { note }),
         ...(secretId === undefined ? {} : { secretId }),
+        decidedAt,
       };
     }
     case "expired":
@@ -722,6 +736,76 @@ export async function answerBrowserTakeover(
   if (result.kind !== "resolved") return TAKEOVER_ENDED;
   approvals.answered(approvalId);
   return { kind: "answered" };
+}
+
+/** How a web answer (a card's buttons, over the socket) went: delivered, or refused with the owner's reason. */
+export type WebAnswerResult =
+  | { readonly kind: "answered"; readonly conversationId: ConversationId }
+  | { readonly kind: "refused"; readonly reason: string };
+
+const ANSWER_ENDED: WebAnswerResult = {
+  kind: "refused",
+  reason: "That approval was already answered or has ended.",
+};
+
+/** What `answerFromWeb` needs of the agent: as `answerBrowserTakeover`, and how to hand the browser back. */
+export interface WebAnswer extends BrowserTakeoverAnswer {
+  /** Gives the browser back to the agent (the owner had taken it over). */
+  readonly releaseTakeover: () => Promise<void>;
+}
+
+/**
+ * A card's own Approve or Deny (or Done and Cancel on a "needs you" card), from the web over the socket.
+ *
+ * The agent may have just woken: the owner was away, or working in the browser, which never wakes it. What each card
+ * asks is described off the watch, after the pending ids, so this waits for it (`settled`) before deciding, as
+ * `answerBrowserTakeover` does. A secret or login card is answered only at the Vault's endpoint, never here. An
+ * archived conversation is refused. Answering a "needs you" card hands the browser back at once, as the Browser's own
+ * Done does, not only once `browser_ask_owner` wakes, so the Browser shows it handed back right away.
+ */
+export async function answerFromWeb(options: WebAnswer): Promise<WebAnswerResult> {
+  const { approvals, harness, approvalId, decision, context } = options;
+  if (!approvals.pending.some(({ id }) => id === approvalId)) return ANSWER_ENDED;
+  await approvals.settled();
+  const ref = approvals.pending.find(({ id }) => id === approvalId);
+  if (ref === undefined) return ANSWER_ENDED;
+  const ask = approvals.list.find(({ id }) => id === approvalId);
+  if (decision === "approve") {
+    if (ask === undefined) {
+      return { kind: "refused", reason: "That approval is not ready. Try again." };
+    }
+    // A card's value goes to the Vault's approval endpoint, never over the socket (MIPI-117 for logins).
+    if (ask.secretRequest !== undefined) {
+      return {
+        kind: "refused",
+        reason:
+          ask.secretRequest.kind === "login"
+            ? "Enter the login in the login card."
+            : "Enter the secret in the Vault approval card.",
+      };
+    }
+  }
+  // Archiving aborts what a bot was doing, so this only catches the moment in between.
+  const archived = await harness.commit((tx) => options.archived(tx, ref.conversationId), context);
+  if (archived !== undefined) return { kind: "refused", reason: archived };
+  // The answer wakes the call: armed first, as before `submit()`.
+  await options.arm();
+  const result = await resolveApproval(
+    harness,
+    options.graph(),
+    approvalId,
+    {
+      decision,
+      decidedBy: "web",
+      ...(options.note === undefined ? {} : { note: options.note }),
+    },
+    options.now,
+    context,
+  );
+  if (result.kind !== "resolved") return ANSWER_ENDED;
+  approvals.answered(approvalId);
+  if (ask?.browserRequest?.kind === "takeover") await options.releaseTakeover();
+  return { kind: "answered", conversationId: ref.conversationId };
 }
 
 /**

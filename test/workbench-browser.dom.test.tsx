@@ -17,6 +17,29 @@ afterEach(() => {
 const WATCH = "/api/browser/view/vnc.html?path=api/browser/view/websockify&view_only=1";
 const CONTROL = "/api/browser/view/vnc.html?path=api/browser/view/websockify";
 
+const SANDBOX = { id: "sandbox", label: "Cloud browser", liveView: true } as const;
+const KEYBOARD = { control: "noVNC_keyboard_button", readyClass: "noVNC_connected" } as const;
+
+/** `(pointer: coarse)` matching or not, as `useMedia` reads it. */
+const touchScreen = (coarse: boolean) =>
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: coarse && query === "(pointer: coarse)",
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+
+/** The viewer's page as noVNC serves it: its keyboard button, wired once `connected`. */
+function viewerPage(connected: boolean) {
+  const page = document.implementation.createHTMLDocument("viewer");
+  const control = page.createElement("button");
+  control.id = KEYBOARD.control;
+  const pressed = vi.fn();
+  control.addEventListener("click", pressed);
+  page.body.append(control);
+  if (connected) page.documentElement.classList.add(KEYBOARD.readyClass);
+  return { page, pressed };
+}
+
 const view = (overrides: Partial<BrowserView> = {}): BrowserView => ({
   settings: { backend: "sandbox", hoursPerMonth: 50, screen: "desktop" },
   backends: [{ id: "sandbox", label: "Cloud browser", liveView: true }],
@@ -97,6 +120,8 @@ const button = (text: string): HTMLButtonElement => {
   if (found === undefined) throw new Error(`No button ${text}`);
   return found;
 };
+const buttons = (): string[] =>
+  [...document.querySelectorAll("button")].map((one) => one.textContent?.trim() ?? "");
 const frame = () => document.querySelector<HTMLIFrameElement>('iframe[title="Browser"]');
 
 const needsYou: ApprovalSummary = {
@@ -157,6 +182,96 @@ describe("the Workbench's Browser", () => {
       approvalId: "41",
       decision: "deny",
     });
+  });
+
+  it("on a touch screen, offers Keyboard once taken over, which presses the viewer's own keyboard control", async () => {
+    touchScreen(true);
+    api(view({ backends: [{ ...SANDBOX, keyboard: KEYBOARD }] }));
+    await show();
+    // Watching: nothing to type into.
+    expect(buttons()).not.toContain("Keyboard");
+    click(button("Take over"));
+    await settle();
+    // The viewer's page, as noVNC serves it from MiPi's origin, connected.
+    const { page, pressed } = viewerPage(true);
+    Object.defineProperty(frame()!, "contentDocument", { value: page });
+    click(button("Keyboard"));
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain("isn't ready for typing");
+  });
+
+  it("says so when Keyboard finds nothing to press in the viewer yet", async () => {
+    touchScreen(true);
+    api(view({ backends: [{ ...SANDBOX, keyboard: KEYBOARD }] }));
+    await show();
+    click(button("Take over"));
+    await settle();
+    Object.defineProperty(frame()!, "contentDocument", {
+      value: document.implementation.createHTMLDocument("loading"),
+    });
+    click(button("Keyboard"));
+    expect(document.body.textContent).toContain("The viewer isn't ready for typing yet.");
+  });
+
+  it("doesn't press the viewer's button before the viewer has wired it up (review)", async () => {
+    touchScreen(true);
+    api(view({ backends: [{ ...SANDBOX, keyboard: KEYBOARD }] }));
+    await show();
+    click(button("Take over"));
+    await settle();
+    // Just after Take over: noVNC's button is in the page, but its script hasn't wired it or connected yet.
+    const { page, pressed } = viewerPage(false);
+    Object.defineProperty(frame()!, "contentDocument", { value: page });
+    click(button("Keyboard"));
+    expect(pressed).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("The viewer isn't ready for typing yet.");
+    // Once connected, the next tap opens it.
+    page.documentElement.classList.add(KEYBOARD.readyClass);
+    click(button("Keyboard"));
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain("isn't ready for typing");
+  });
+
+  it("forgets a 'not ready' hint when the viewer changes or reloads (review)", async () => {
+    touchScreen(true);
+    api(view({ backends: [{ ...SANDBOX, keyboard: KEYBOARD }] }));
+    await show();
+    click(button("Take over"));
+    await settle();
+    click(button("Keyboard"));
+    expect(document.body.textContent).toContain("isn't ready for typing");
+    // The viewer reloads on its own.
+    act(() => {
+      frame()!.dispatchEvent(new Event("load"));
+    });
+    expect(document.body.textContent).not.toContain("isn't ready for typing");
+
+    click(button("Keyboard"));
+    expect(document.body.textContent).toContain("isn't ready for typing");
+    // Handed back, then taken over again: a new viewer, without the old hint.
+    click(button("Done"));
+    await settle();
+    click(button("Take over"));
+    await settle();
+    expect(buttons()).toContain("Keyboard");
+    expect(document.body.textContent).not.toContain("isn't ready for typing");
+  });
+
+  it("offers no Keyboard with a mouse, or for a viewer without a keyboard control", async () => {
+    touchScreen(false);
+    api(view({ backends: [{ ...SANDBOX, keyboard: KEYBOARD }] }));
+    await show();
+    click(button("Take over"));
+    await settle();
+    expect(buttons()).not.toContain("Keyboard");
+
+    cleanup();
+    touchScreen(true);
+    api(view());
+    await show();
+    click(button("Take over"));
+    await settle();
+    expect(buttons()).not.toContain("Keyboard");
   });
 
   it("starts a stopped browser here, and stops a running one", async () => {

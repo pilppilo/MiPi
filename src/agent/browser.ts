@@ -145,6 +145,11 @@ export interface BrowserLiveView {
    * `viewOnly`, the viewer sends no input: the owner watches. The server drops input from a watching viewer too.
    */
   entry(prefix: string, options?: { readonly viewOnly?: boolean }): string;
+  /**
+   * The viewer's own way to open a phone's on-screen keyboard, if it has one. The Workbench offers its own Keyboard
+   * button that clicks it (the viewer is served from MiPi's own origin), so the owner doesn't have to find it.
+   */
+  readonly keyboard?: BrowserViewerKeyboard;
   /** Serves one request below the prefix (`/vnc.html`, the WebSocket), the prefix already removed. */
   fetch(request: Request): Promise<Response>;
   /**
@@ -157,6 +162,18 @@ export interface BrowserLiveView {
    * so a view that opens while the owner hands back is decided by the backend's own state, not a mark read earlier.
    */
   allowInput(): Promise<void>;
+}
+
+/**
+ * A viewer's keyboard control (`BrowserLiveView.keyboard`). Both are plain names: letters, digits, `_` and `-`.
+ *
+ * - `control`: the id of the element that opens the keyboard when clicked.
+ * - `readyClass`: a class the viewer puts on its page's root element once the control works (its script has wired it
+ *   up). The control can be in the page before that, when a click does nothing.
+ */
+export interface BrowserViewerKeyboard {
+  readonly control: string;
+  readonly readyClass: string;
 }
 
 /** A browser backend, running on this lane. */
@@ -194,6 +211,9 @@ export const NO_BROWSER_REASON =
 export const BROWSER_OFF_REASON =
   "The browser is off. The owner can turn it on in Settings → Browser; until then, use web_fetch to read a page.";
 
+/** A name in a viewer's page (`BrowserViewerKeyboard`): a plain id or class. */
+const VIEWER_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
 /**
  * Builds the lane's backends from the extensions' registrations. A duplicate or malformed id is a wiring mistake and
  * throws, so the agent refuses to open rather than run half of it.
@@ -228,6 +248,13 @@ export function createBrowserBackends(
       throw new Error(
         `"${owner}" registers browser backend "${registration.id}" but creates "${backend.id}"`,
       );
+    }
+    const keyboard = backend.liveView?.keyboard;
+    if (
+      keyboard !== undefined &&
+      !(VIEWER_NAME_PATTERN.test(keyboard.control) && VIEWER_NAME_PATTERN.test(keyboard.readyClass))
+    ) {
+      throw new Error(`Browser backend "${backend.id}" names an invalid keyboard control`);
     }
     all.push(backend);
   }

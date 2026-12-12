@@ -141,7 +141,8 @@ function useDecision(
 
 /**
  * "Needs you" (MIPI-118 PR 3c): `browser_ask_owner` waits for the owner in the browser on `site`. The step is done in
- * the Workbench's Browser (Take over, then Done there); Cancel here tells the bot the owner won't.
+ * the Workbench's Browser (Take over there). Done here or there tells the bot the owner finished, and the bot hands the
+ * browser back itself as it carries on; Cancel tells it the owner won't.
  */
 function BrowserTakeoverCard({
   approval,
@@ -167,7 +168,8 @@ function BrowserTakeoverCard({
       </header>
       <p className="approval-summary">{request.reason}</p>
       <p className="approval-reason">
-        Open the Browser, take over, do this step, then tap Done there. {bot} carries on after.
+        Open the Browser, take over and do this step, then tap Done, here or in the Browser. {bot}{" "}
+        carries on after.
       </p>
       {error === undefined ? null : (
         <p className="approval-error" role="alert">
@@ -181,6 +183,9 @@ function BrowserTakeoverCard({
           disabled={disabled || sending !== undefined}
         >
           {sending === "deny" ? "Cancelling…" : "Cancel"}
+        </Pill>
+        <Pill onClick={() => void decide("approve")} disabled={disabled || sending !== undefined}>
+          {sending === "approve" ? "Finishing…" : "Done"}
         </Pill>
         {onOpenBrowser === undefined ? null : (
           <Pill primary onClick={onOpenBrowser} disabled={sending !== undefined}>
