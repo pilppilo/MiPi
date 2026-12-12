@@ -25,15 +25,18 @@ async function watchDesktop() {
   socket.write(Buffer.from([1]));
   const init = await read(24);
   await read(init.readUInt32BE(20));
-  const x = init.readUInt16BE(0) >> 1;
-  const y = init.readUInt16BE(2) >> 1;
+  const width = init.readUInt16BE(0);
+  const height = init.readUInt16BE(2);
   // SetPixelFormat: little-endian BGRX. SetEncodings: raw rectangles only.
   socket.write(Buffer.from([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]));
   socket.write(Buffer.from([2, 0, 0, 1, 0, 0, 0, 0]));
   return async (color) => {
-    let actual;
+    const samples = new Set();
     for (let i = 0; i < 50; i++) {
       await delay(100);
+      const x = Math.floor(width * (i % 2 ? 0.3 : 0.7));
+      const y = Math.floor(height * (i % 3 ? 0.65 : 0.45));
+      let actual;
       const request = Buffer.from([3, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
       request.writeUInt16BE(x, 2);
       request.writeUInt16BE(y, 4);
@@ -57,14 +60,29 @@ async function watchDesktop() {
         if (dx >= 0 && dx < width && dy >= 0 && dy < height)
           actual = pixels.readUIntLE((dy * width + dx) * 4, 3);
       }
+      samples.add(actual?.toString(16));
       if (actual === color) return;
     }
-    assert.equal(actual, color, "Workbench desktop did not show the expected tab");
+    const { targetInfos } = await cdp.send("Target.getTargets");
+    console.error(
+      "VNC samples",
+      [...samples],
+      "targets",
+      targetInfos.map(({ type, title, subtype }) => [type, title, subtype]),
+    );
+    assert.fail("Desktop did not show " + color.toString(16));
   };
 }
 
 const page = (color) =>
-  "data:text/html," + encodeURIComponent("<body style='background:#" + color.toString(16) + "'>");
+  "data:text/html," +
+  encodeURIComponent(
+    "<title>swatch-" +
+      color.toString(16) +
+      "</title><body style='background:#" +
+      color.toString(16) +
+      "'>",
+  );
 const { webSocketDebuggerUrl } = await (await fetch("http://127.0.0.1:9222/json/version")).json();
 async function connectBrowser() {
   const socket = new WebSocket(webSocketDebuggerUrl);
@@ -76,11 +94,14 @@ const agent = 0x228844;
 const owner = 0xcc4422;
 let cdp = await connectBrowser();
 const first = await attachToPage(cdp);
-await navigate(cdp, first.sessionId, page(agent));
+const loaded = await navigate(cdp, first.sessionId, page(agent));
+assert.equal(loaded.url, page(agent));
+console.error("Loaded synthetic page", loaded.title);
 await visible(agent);
 for (const newWindow of [false, true]) {
   // During takeover the owner leaves another tab or window in front. The next tool
   // connects afresh and must bring the saved target back without closing the owner's.
+  console.error("Checking takeover", newWindow ? "window" : "tab");
   const other = await cdp.send("Target.createTarget", { url: page(owner), newWindow });
   await visible(owner);
   cdp.close();
