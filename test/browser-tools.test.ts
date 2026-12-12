@@ -2564,6 +2564,42 @@ describe("signing in in the browser with a vault login (PR 3d)", () => {
       expect(results[2]?.text).toContain("call browser_ask_owner now");
       expect(results[2]?.text).not.toContain("browser_snapshot");
     }));
+  it("keeps both facts in the audit when the login card covers a username-only step", () =>
+    signingIn("one-card-partial", async (agent, sandbox, vault, secretId) => {
+      sandbox.fill = { stage: "username-only" };
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: SITE + "/login" }),
+        call("vault_request_login", { site: "app.example.com", purpose: "Sign in" }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      const { graph, ref } = await agent.pending();
+      const run = await agent.harness.commit((tx) => cardRunOf(tx, agent.main), ctx);
+      if (!run) throw new Error("No live task");
+      vault.putCardGrant({
+        secretId,
+        conversationId: agent.main,
+        botId: agent.main,
+        host: "app.example.com",
+        run,
+        coversFirstRead: false,
+        coversSignIn: true,
+      });
+      await resolveApproval(
+        agent.harness,
+        graph,
+        ref.id,
+        { decision: "approve", secretId, decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      await done();
+      expect(sandbox.fills).toHaveLength(1);
+      expect(vault.readAudit().at(-1)).toMatchObject({
+        decision: "approved",
+        reason: "covered by the login card; only the username went in",
+      });
+    }));
   it("guides the model to check the Vault and leave out HTTP paths", () =>
     signingIn("guidance", async (agent) => {
       const tools = agent.composition.extensions.tools;

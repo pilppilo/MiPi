@@ -870,12 +870,17 @@ describe("a sign-in through MipiSandbox", () => {
         { autocomplete: "one-time-code" },
         { name: "otp" },
         { id: "verification_code" },
+        { name: "otpCode" },
+        { id: "totpCode" },
+        { name: "mfaCode" },
+        { name: "mfa" },
         { name: "code", hidden: true },
         { name: "totp", disabled: true },
         { name: "zipcode" },
         { name: "zip_code" },
         { id: "postal-code" },
         { name: "promo_code" },
+        { name: "promoCode" },
         { name: "coupon-code" },
         { id: "country_code" },
       ].entries()) {
@@ -887,7 +892,7 @@ describe("a sign-in through MipiSandbox", () => {
         };
         const result = await make().browserFillLogin(approved);
         expect(result.ok).toBe(true);
-        if (result.ok) expect(result.value.next).toBe(index < 3 ? "code" : undefined);
+        if (result.ok) expect(result.value.next).toBe(index < 7 ? "code" : undefined);
       }
     }));
   it("reports the run and tab an approval binds to", () =>

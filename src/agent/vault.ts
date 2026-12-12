@@ -1945,11 +1945,12 @@ export class Vault implements AgentVault, EphemeralRows {
     }
     await audit(
       allowed,
-      grant
-        ? "covered by the login card"
-        : filled.stage === "filled"
-          ? null
-          : "only the username went in",
+      [
+        grant ? "covered by the login card" : null,
+        filled.stage === "filled" ? null : "only the username went in",
+      ]
+        .filter((part) => part !== null)
+        .join("; ") || null,
     );
     return {
       kind: "signed-in",

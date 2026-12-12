@@ -13,6 +13,7 @@
 **Fixed**
 
 - MiPi checks the Vault before handing off sign-in, omits read paths for browser logins and offers a new secure card for rejected credentials.
+- Verification fields named in camelCase (otpCode, totpCode, mfaCode) start the code handoff, and the Vault audit keeps "only the username went in" when the login card covers that step.
 
 **Pi Durable**
 
