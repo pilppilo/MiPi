@@ -15,6 +15,7 @@ MIPI-118: finish a browser step from the chat, and type in the browser on a phon
 
 **Fixed**
 
+- After Done or Cancel on a "needs you" card, taking the browser over again right away could be undone a moment later, when the bot woke and handed back the take-over the card had been about. The bot now hands back only a take-over from before the answer. If you have the browser again, its next browser step waits for you.
 - A card's buttons in the chat could be refused with "That approval is not ready. Try again." on the first tap after the agent had been asleep (you were away, or working in the browser). The agent now waits until it has read what its cards ask, as the Browser's Done already did.
 
 **Pi Durable**

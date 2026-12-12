@@ -1685,6 +1685,41 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
     });
   });
 
+  it("never ends a take-over the owner started again after answering the card (review: double hand-back)", () => {
+    const sandbox = runningOn("https://example.com/login");
+    return withAgent("ask-owner-retake", sandbox, async (agent) => {
+      const lane = agent.composition.connectors.browsers;
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const card = await agent.pending();
+      await controlOf(agent).takeOver();
+      // Done in Chat (or the Browser) answers the card and hands the browser back at once...
+      await agent.decide(card, "approve");
+      expect(await lane.releaseTakeover()).toBe(true);
+      // ...and the owner takes it over again before the tool's wake runs.
+      const retaken = agent.meter.takeOver(Date.now() + 60_000);
+      // The bot is told to wait for the owner, rather than taking the browser from them.
+      const [result] = await done();
+      expect(result).toMatchObject({ isError: true });
+      expect(JSON.stringify(result)).toContain(TAKEN_OVER_REASON);
+      // The late wake ends only a take-over from before the answer: this one is still the owner's.
+      expect(agent.meter.takeover()).toEqual(retaken);
+      expect(sandbox.viewOnlyCalls).toBe(1);
+    });
+  });
+
+  it("still ends the take-over a card was about when only the tool's wake hands it back", () => {
+    const sandbox = runningOn("https://example.com/login");
+    return withAgent("ask-owner-wake-ends", sandbox, async (agent) => {
+      const done = await agent.start(agent.main, call("browser_ask_owner", { reason: "sign in" }));
+      const card = await agent.pending();
+      await controlOf(agent).takeOver();
+      await agent.decide(card, "approve");
+      await done();
+      expect(agent.meter.takeover()).toBeUndefined();
+      expect(sandbox.viewOnlyCalls).toBe(1);
+    });
+  });
+
   it("refuses to ask with a reason that is only spaces (review)", () =>
     withAgent("ask-owner-blank-reason", runningOn("https://example.com/login"), async (agent) => {
       const [result] = await agent.turn(agent.main, call("browser_ask_owner", { reason: "   " }));

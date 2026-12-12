@@ -78,10 +78,16 @@ export class BrowserMeter {
     return this.takeover()!;
   }
 
-  /** The owner hands the browser back (Done, Cancel), or it stopped. True when they had it. */
-  release(): boolean {
+  /**
+   * The owner hands the browser back (Done, Cancel), or it stopped. True when they had it. With `startedBy`, only a
+   * take-over that began then or earlier ends: one the owner started since is theirs.
+   */
+  release(startedBy?: number): boolean {
     if (!this.#tableExists(BROWSER_TAKEOVER_TABLE)) return false;
-    return this.#sql.exec(`DELETE FROM ${BROWSER_TAKEOVER_TABLE}`).rowsWritten > 0;
+    return startedBy === undefined
+      ? this.#sql.exec(`DELETE FROM ${BROWSER_TAKEOVER_TABLE}`).rowsWritten > 0
+      : this.#sql.exec(`DELETE FROM ${BROWSER_TAKEOVER_TABLE} WHERE since <= ?`, startedBy)
+          .rowsWritten > 0;
   }
 
   #tableExists(table: string): boolean {

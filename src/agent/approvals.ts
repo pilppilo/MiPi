@@ -132,18 +132,31 @@ export function approvalsExtension(tools: () => ReadonlyMap<string, ToolRegistra
 
 /** Where a `self` tool is after `awaitApproval`: go ahead, stop with this result, or park (return `park`). */
 export type ApprovalStep =
-  | { readonly kind: "approved"; readonly note?: string; readonly secretId?: string }
+  | {
+      readonly kind: "approved";
+      readonly note?: string;
+      readonly secretId?: string;
+      /** When the owner answered (the signal's `decidedAt`). */
+      readonly decidedAt: number;
+    }
   | {
       readonly kind: "refused";
       readonly reason: "denied" | "expired";
       readonly result: ToolExecutionResult;
+      /** When the owner answered, for a denial; absent when nobody answered. */
+      readonly decidedAt?: number;
     }
   | { readonly kind: "park"; readonly park: ToolPark };
 
-const refused = (text: string, reason: "denied" | "expired" = "expired"): ApprovalStep => ({
+const refused = (
+  text: string,
+  reason: "denied" | "expired" = "expired",
+  decidedAt?: number,
+): ApprovalStep => ({
   kind: "refused",
   reason,
   result: { isError: true, output: [{ type: "text", text }] },
+  ...(decidedAt === undefined ? {} : { decidedAt }),
 });
 
 /**
@@ -168,12 +181,13 @@ export async function awaitApproval(
     case "signal": {
       const state = await api.readSignal(ApprovalSignal, key, context);
       if (state?.kind !== "value") return refused(EXPIRED_TEXT);
-      if (state.value.decision === "deny") return refused(deniedText(state.value.note), "denied");
-      const { note, secretId } = state.value;
+      const { note, secretId, decidedAt } = state.value;
+      if (state.value.decision === "deny") return refused(deniedText(note), "denied", decidedAt);
       return {
         kind: "approved",
         ...(note === undefined ? {} : { note }),
         ...(secretId === undefined ? {} : { secretId }),
+        decidedAt,
       };
     }
     case "expired":
