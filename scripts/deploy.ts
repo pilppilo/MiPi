@@ -192,6 +192,7 @@ function checkRollback(): void {
     parseChangelog(readFileSync("CHANGELOG.md", "utf8")),
     from,
     to,
+    flags["include-unreleased"],
   ).map(({ version }) => version);
   // A lane deployed from main (staging always, production by hand) carries the changesets no release has taken in yet.
   // When the deployed version is main's, a rollback may cross those too, even back to that same version's tag.

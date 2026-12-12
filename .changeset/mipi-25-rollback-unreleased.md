@@ -15,7 +15,7 @@ MIPI-25 follow-up: a rollback now counts `main`'s unreleased one-way changesets,
 
 **Fixed**
 
-- Nothing else.
+- Once a release consumes the pending changesets, the rollback check still considers the first release after the reported version. This protects a lane that ran a migration before the version bump.
 
 **Pi Durable**
 

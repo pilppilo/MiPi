@@ -157,6 +157,33 @@ describe("tool profiles", () => {
     expect(call?.approval?.kind).toBe("self");
   });
 
+  it("offers the browser only on main, where opening, clicking and typing ask only under the egress lock (MIPI-118)", () => {
+    const browser = [
+      "browser_open",
+      "browser_snapshot",
+      "browser_click",
+      "browser_type",
+      "browser_screenshot",
+      "browser_ask_owner",
+      "browser_sign_in",
+    ];
+    expect(PROFILE_TABLE.main.tools).toEqual(expect.arrayContaining(browser));
+    for (const name of PROFILE_NAMES.filter((name) => name !== "main")) {
+      const offered = [...PROFILES.toolsFor(name), ...PROFILES.toolsFor(name, "bot")].map(
+        (tool) => tool.name,
+      );
+      for (const tool of browser) expect(offered, `${name} ${tool}`).not.toContain(tool);
+    }
+    const writes = PROFILES.toolsFor("main")
+      .filter(({ name }) => browser.includes(name))
+      .filter(({ writesOutside }) => writesOutside === true)
+      .map(({ name }) => name);
+    expect(writes).toEqual(["browser_open", "browser_click", "browser_type", "browser_sign_in"]);
+    // They ask only under the egress lock (a self approval), so the table, not `Profiles`, keeps them on main.
+    for (const tool of PROFILES.toolsFor("main").filter(({ name }) => writes.includes(name)))
+      expect(tool.approval?.kind, tool.name).toBe("self");
+  });
+
   it.each(PROFILE_NAMES)("offers a %s conversation exactly its profile's tools", async (name) => {
     const { harness, requests } = await openRecording();
     try {

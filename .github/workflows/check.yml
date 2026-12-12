@@ -29,3 +29,7 @@ jobs:
         run: pnpm check
       - name: Test (Pi Durable for real, model faked)
         run: pnpm test
+      # MIPI-25: `pnpm check`'s dry run skips container images (no Docker needed locally), so the image is built here,
+      # where the runner has Docker, before a merge deploys it to staging. Nothing is pushed.
+      - name: Build the sandbox image
+        run: docker build --platform linux/amd64 src/extensions/optional/cloudflare-sandbox/image

@@ -37,6 +37,14 @@ const changelog = `# mipi
 `;
 
 describe("release notes", () => {
+  it("protects a main build after the next release consumes its migration", () => {
+    const releases = parseChangelog(changelog);
+    const tag = "0.1.0";
+    expect(oneWayReleasesCrossed(releases, tag, tag)).toEqual([]);
+    expect(oneWayReleasesCrossed(releases, tag, tag, true)).toEqual([releases[1]]);
+    expect(oneWayReleasesCrossed(releases, "0.1.0-beta.1", "0.1.0-beta.1", true)).toEqual([]);
+  });
+
   it("finds one-way releases in the changelog", () => {
     expect(parseChangelog(changelog).map(({ version, oneWay }) => [version, oneWay])).toEqual([
       ["0.2.0-alpha.2", false],

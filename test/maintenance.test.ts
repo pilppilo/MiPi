@@ -315,6 +315,8 @@ describe("export and restore", () => {
     expect(after.extensions).toEqual({
       active: [
         "bitwarden",
+        "browser",
+        "cloudflare-sandbox",
         "history-search",
         "opencode-go",
         "plugs",

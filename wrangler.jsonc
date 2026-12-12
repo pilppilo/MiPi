@@ -57,8 +57,39 @@
             "name": "AGENT",
             "class_name": "MipiAgent",
           },
+          // The cloud sandbox's container (MIPI-25): the browser backend, staging only (Settings → Browser, MIPI-118).
+          {
+            "name": "SANDBOX",
+            "class_name": "MipiSandbox",
+          },
         ],
       },
+      // This block replaces the top-level `exports` for staging, so it repeats MipiAgent: leaving it out would delete
+      // the staging agent and its data. Adding MipiSandbox is one-way (AGENTS.md, Durable Object gotchas).
+      "exports": {
+        "MipiAgent": {
+          "type": "durable-object",
+          "storage": "sqlite",
+        },
+        "MipiSandbox": {
+          "type": "durable-object",
+          "storage": "sqlite",
+          "container": "mipi-sandbox-staging",
+        },
+      },
+      "containers": [
+        {
+          "name": "mipi-sandbox-staging",
+          "class_name": "MipiSandbox",
+          // Immutable once created. The instance size is chosen at start (`standard-1`), not here.
+          "scheduling_policy": "durable_object",
+          "images": {
+            "browser": {
+              "dockerfile": "./src/extensions/optional/cloudflare-sandbox/image/Dockerfile",
+            },
+          },
+        },
+      ],
       "vars": {
         "MIPI_OWNER": "jerome",
         "MIPI_ENV": "staging",
@@ -68,11 +99,6 @@
         "MIPI_DAILY_RUN_CAP": "50",
         "MIPI_DAILY_SPEND_CAP": "1",
         "MIPI_PAUSED": "0",
-      },
-      // Cloudflare Browser Run, staging only, for the MIPI-118 sign-in spike (`src/worker/browser-spike.ts`). It goes
-      // when the spike's answers are recorded; Slice 3's optional extension adds its own binding per lane.
-      "browser": {
-        "binding": "BROWSER",
       },
     },
   },

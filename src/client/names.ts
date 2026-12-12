@@ -38,6 +38,25 @@ const TOOLS: Readonly<Record<string, Named>> = {
   remember: { label: "Remember", summary: "Keep a fact or a preference for later" },
   forget: { label: "Forget", summary: "Drop something it was asked to remember" },
   web_fetch: { label: "Web pages", summary: "Open and read a web page" },
+  browser_open: { label: "Open web pages", summary: "Open a page in MiPi's cloud browser" },
+  browser_snapshot: { label: "Read web pages", summary: "Read the page open in the cloud browser" },
+  browser_click: {
+    label: "Click on pages",
+    summary: "Click a link or button in the cloud browser",
+  },
+  browser_type: { label: "Type on pages", summary: "Fill in a field in the cloud browser" },
+  browser_screenshot: {
+    label: "Page screenshots",
+    summary: "See the cloud browser's page as an image",
+  },
+  browser_ask_owner: {
+    label: "Ask for help in the browser",
+    summary: "Hand the cloud browser to you for a step only you can do",
+  },
+  browser_sign_in: {
+    label: "Sign in in the browser",
+    summary: "Sign in to a site in the cloud browser with a vault login",
+  },
   vault_request_secret: { label: "Missing secret", summary: "Ask the owner for a Vault secret" },
   vault_list: { label: "Available secrets", summary: "See which vault secrets this bot may use" },
   secret_get: {

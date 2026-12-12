@@ -38,6 +38,7 @@ export function oneWayReleasesCrossed(
   releases: readonly Release[],
   from: string,
   to: string,
+  includeUnreleased = false,
 ): readonly Release[] {
   const fromIndex = releases.findIndex(({ version }) => version === from);
   const toIndex = releases.findIndex(({ version }) => version === to);
@@ -45,7 +46,10 @@ export function oneWayReleasesCrossed(
   if (toIndex === -1) throw new Error(`${to} is not in CHANGELOG.md`);
   if (toIndex < fromIndex)
     throw new Error(`${to} is newer than ${from}: that's an upgrade, not a rollback`);
-  return releases.slice(fromIndex, toIndex).filter(({ oneWay }) => oneWay);
+  // A build from main still reports the previous tag until the next bump. Once that bump
+  // consumes its changesets, the immediately newer release carries their warnings.
+  const start = includeUnreleased ? Math.max(0, fromIndex - 1) : fromIndex;
+  return releases.slice(start, toIndex).filter(({ oneWay }) => oneWay);
 }
 
 /** A changeset in `.changeset/` that no release has taken in yet: its file name and text. */
