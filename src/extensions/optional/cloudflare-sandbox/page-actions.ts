@@ -233,11 +233,29 @@ export interface AttachedPage {
   readonly sessionId: string;
 }
 
+/** How long a browser with no tab gets to open its own before MiPi opens one (`attachToPage`). */
+export const FIRST_TAB_MS = 10_000;
+const FIRST_TAB_POLL_MS = 100;
+
 /**
- * Attaches to `preferred` when that tab is still open, else to the browser's first tab (opening one when none is left).
+ * Attaches to `preferred` when that tab is still open, else to the browser's first tab, and brings it to the front so
+ * the owner's view shows the tab MiPi works in.
+ *
+ * Chromium's DevTools port answers before its first window opens (right after a start, or after start.sh brings a
+ * closed Chromium back). A tab opened then lands in a window of its own, and Chromium's own window then covers it: the
+ * owner watched a blank page while MiPi signed in behind it (MIPI-118). So a browser with no tab gets `firstTabMs` to
+ * open one, and MiPi opens a tab only if none came.
  */
-export async function attachToPage(cdp: CdpConnection, preferred?: string): Promise<AttachedPage> {
-  const targets = await pageTargets(cdp);
+export async function attachToPage(
+  cdp: CdpConnection,
+  preferred?: string,
+  firstTabMs: number = FIRST_TAB_MS,
+): Promise<AttachedPage> {
+  let targets = await pageTargets(cdp);
+  for (const deadline = Date.now() + firstTabMs; targets.length === 0 && Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, FIRST_TAB_POLL_MS));
+    targets = await pageTargets(cdp);
+  }
   let targetId =
     preferred !== undefined && targets.includes(preferred) ? preferred : (targets[0] ?? "");
   if (targetId === "") {
@@ -249,6 +267,7 @@ export async function attachToPage(cdp: CdpConnection, preferred?: string): Prom
   if (sessionId === "") throw new CdpError("The browser didn't give a session for its tab.");
   // Page events (load) only; no Runtime, no Network.
   await cdp.send("Page.enable", {}, sessionId);
+  await cdp.send("Page.bringToFront", {}, sessionId);
   return { targetId, sessionId };
 }
 

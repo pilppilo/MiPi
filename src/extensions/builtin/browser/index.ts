@@ -29,7 +29,8 @@ export const BROWSER_SECTION_TEXT =
   `Use ${BROWSER_ASK_OWNER_TOOL} only for steps the vault cannot complete (a 2FA or verification code, a CAPTCHA, a ` +
   "passkey, single sign-on, or choosing an account): say what they need to do, and carry on once they are done. For " +
   `a verification code, call ${BROWSER_ASK_OWNER_TOOL} immediately without asking in chat first. Never try to get ` +
-  "past a CAPTCHA or a block yourself.";
+  "past a CAPTCHA or a block yourself. There is one browser: the owner's Workbench view shows the same browser you " +
+  "use, so if they see something else, say so plainly and take a snapshot rather than calling it another machine.";
 
 export const browserSection = section("browser", (input) =>
   input.agent.tools.some((tool) => tool.name === BROWSER_OPEN_TOOL)
