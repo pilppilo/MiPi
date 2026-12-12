@@ -577,6 +577,34 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     });
   }
 
+  /** A desktop consistency check only. The run, tab, path, origin and field guards still apply. */
+  async #foreground(title: string): Promise<void> {
+    const container = this.ctx.container;
+    if (container === undefined || title.trim() === "" || title.length > 4096) {
+      throw new CdpError("Can't identify the sign-in window in Workbench. Nothing was typed.");
+    }
+    try {
+      const child = await container.exec(["/usr/local/bin/foreground.sh"], {
+        user: "browser",
+        stdin: "pipe",
+        stdout: "ignore",
+        stderr: "ignore",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!child.stdin) throw new Error("No window check input");
+      const [, code] = await Promise.all([
+        new Response(title).body!.pipeTo(child.stdin),
+        child.exitCode,
+      ]);
+      if (code === 0) return;
+    } catch {
+      // The title may contain private data. Never forward subprocess details.
+    }
+    throw new CdpError(
+      "Couldn't confirm the sign-in window in Workbench. Nothing was typed. Check the visible tab and close any duplicate sign-in windows.",
+    );
+  }
+
   /**
    * Signs in on the page open now with a login the Vault resolved (PR 3d, `sign-in.ts`). Refuses before touching a field
    * when the browser is no longer what the owner approved: another run (it restarted), another tab, or another page.
@@ -595,15 +623,16 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
           "The browser is on another tab than the one the owner approved; nothing was typed.",
         );
       }
+      const current = await currentPage(cdp, page.sessionId);
       if (
         request.expectedPathname !== undefined &&
-        URL.parse((await currentPage(cdp, page.sessionId)).url)?.pathname !==
-          request.expectedPathname
+        URL.parse(current.url)?.pathname !== request.expectedPathname
       ) {
         throw new CdpError(
           "The page changed since the owner approved this sign-in; nothing was typed.",
         );
       }
+      await this.#foreground(current.title);
       let stage: FillLoginValue["stage"] = "username-only";
       const outcome = await actAndFollow(
         cdp,

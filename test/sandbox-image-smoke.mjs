@@ -48,7 +48,7 @@ function waitForPage(id) {
 }
 // Share only the network namespace of the isolated image. Run the production driver in
 // a Linux Node container even when the smoke test is launched from Windows.
-function checkDesktop(id) {
+function checkDesktop(id, verify = false) {
   const runner = docker([
     "create",
     "--network",
@@ -57,6 +57,7 @@ function checkDesktop(id) {
     "node",
     "--experimental-strip-types",
     "/tmp/desktop.mjs",
+    ...(verify ? ["verify"] : []),
   ])
     .toString()
     .trim();
@@ -75,6 +76,18 @@ function checkDesktop(id) {
   } finally {
     docker(["rm", "-f", runner]);
   }
+  if (verify) return;
+  // The red owner window is on top. A missing title must fail, and the real
+  // pre-fill guard must raise the green page without another CDP activation.
+  const foreground = (title) => docker(["exec", "-i", id, "/usr/local/bin/foreground.sh"], title);
+  try {
+    foreground("missing-window");
+    throw new Error("Missing sign-in window accepted");
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
+  foreground("swatch-228844");
+  checkDesktop(id, true);
 }
 
 function boot() {

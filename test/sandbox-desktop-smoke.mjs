@@ -93,6 +93,11 @@ const visible = await watchDesktop();
 const agent = 0x228844;
 const owner = 0xcc4422;
 let cdp = await connectBrowser();
+if (process.argv[2] === "verify") {
+  await visible(agent);
+  cdp.close();
+  process.exit(0);
+}
 const first = await attachToPage(cdp);
 const loaded = await navigate(cdp, first.sessionId, page(agent));
 assert.equal(loaded.url, page(agent));
@@ -109,7 +114,12 @@ for (const newWindow of [false, true]) {
   const resumed = await attachToPage(cdp, first.targetId);
   assert.equal(resumed.targetId, first.targetId);
   await visible(agent);
-  await cdp.send("Target.closeTarget", { targetId: other.targetId });
+  if (newWindow) {
+    await cdp.send("Target.activateTarget", { targetId: other.targetId });
+    await visible(owner);
+  } else {
+    await cdp.send("Target.closeTarget", { targetId: other.targetId });
+  }
 }
 cdp.close();
 process.exit(0);
