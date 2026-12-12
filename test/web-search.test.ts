@@ -20,7 +20,7 @@ import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/a
 import { createBot, createSideChat } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import type { DiagInput } from "../src/agent/diag.ts";
-import { mergeOrigins } from "../src/agent/egress-lock.ts";
+import { mergeOriginEntries, mergeOrigins } from "../src/agent/egress-lock.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
@@ -655,6 +655,28 @@ describe("web_search on the harness", () => {
       await agent.decide(request, "approve");
       expect(await done()).toMatchObject([{ isError: false }]);
       expect(agent.sent).toHaveLength(1);
+    }));
+
+  it("asks before a search while the chat holds data only from one of the owner's own services (MIPI-154)", () =>
+    withAgent("locked-mine", KEYS, { "api.exa.ai": exaOk }, async (agent) => {
+      const reader = await agent.bot("Reader");
+      await agent.harness.commit(
+        (tx) =>
+          mergeOriginEntries(tx, reader, [
+            { host: "mcp.linear.app", sourceId: "plg_linear", shareGroup: "owner-service" },
+          ]),
+        ctx,
+      );
+      const done = await agent.turn(reader, [search("my order 12345")]);
+      const request = await agent.pending();
+      expect(
+        (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
+      ).toBe(
+        'Search the web for "my order 12345". This chat holds private data from mcp.linear.app.',
+      );
+      await agent.decide(request, "deny");
+      expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
+      expect(agent.sent).toEqual([]);
     }));
 
   it("says when WEB_SEARCH_PROVIDERS leaves out every configured provider", () =>

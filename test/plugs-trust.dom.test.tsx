@@ -10,7 +10,7 @@ import { type SettingsNav, SettingsNavContext } from "../src/client/settings-nav
 import { PLUG_DIRECTORY } from "../src/extensions/optional/plugs/directory.ts";
 import type { PlugRefresh, PlugView } from "../src/lib/plugs.ts";
 import { ROOT_CONVERSATION_ID } from "../src/protocol.ts";
-import { choiceTrigger, cleanup, click, mount, pickChoice } from "./helpers/dom.tsx";
+import { choiceTrigger, cleanup, click, mount, pickChoice, type } from "./helpers/dom.tsx";
 
 afterEach(() => {
   cleanup();
@@ -57,7 +57,8 @@ const review: PlugRefresh = {
   tools: [...TOOLS, { name: "push_files", description: "Pushes" }],
 };
 
-function api() {
+function api(options: { readonly plug?: PlugView; readonly tools?: "never" } = {}) {
+  const shown = options.plug ?? plug;
   const sent: { url: string; method: string; body: unknown }[] = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     sent.push({
@@ -66,14 +67,18 @@ function api() {
       body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined,
     });
     if (url === "/api/plugs") {
-      return Response.json({ plugs: [plug], secrets: [], directory: PLUG_DIRECTORY });
+      return Response.json({ plugs: [shown], secrets: [], directory: PLUG_DIRECTORY });
     }
-    if (url.endsWith("/tools")) return Response.json({ tools: TOOLS });
+    if (url.endsWith("/tools")) {
+      // Tools that never arrive: the confirm must wait for them.
+      if (options.tools === "never") return new Promise<Response>(() => {});
+      return Response.json({ tools: TOOLS });
+    }
     if (url.endsWith("/refresh")) return Response.json(review);
     if (url.endsWith("/refresh/accept")) {
       return Response.json({ ...review, kind: "saved", toolPermissions: {} });
     }
-    return Response.json(plug);
+    return Response.json(shown);
   });
   return sent;
 }
@@ -163,5 +168,74 @@ describe("Settings → Plugs: data trust (MIPI-154)", () => {
       askChanged: false,
       askPublicWrite: true,
     });
+  });
+
+  it("leaves trust out of a save that didn't choose one, so a move to another host resets it", async () => {
+    const sent = api({ plug: { ...plug, trust: "mine" } });
+    await show();
+    expect(choiceTrigger("This service is").textContent).toContain("My service");
+    type(
+      document.querySelector<HTMLInputElement>('input[type="url"]')!,
+      "https://other.example/mcp",
+    );
+    await settle();
+    expect(choiceTrigger("This service is").textContent).toContain("Outside");
+    expect(document.body.textContent).toContain("A new host is another service");
+    click(button("Save"));
+    await settle();
+    expect(document.querySelector('[aria-label="Confirm data trust"]')).toBeNull();
+    const patch = sent.find(({ method }) => method === "PATCH")!;
+    expect(patch.body).toMatchObject({ url: "https://other.example/mcp" });
+    expect(patch.body).not.toHaveProperty("trust");
+  });
+
+  it("confirms choosing My service again for a plug moved to another host", async () => {
+    const sent = api({ plug: { ...plug, trust: "mine" } });
+    await show();
+    type(
+      document.querySelector<HTMLInputElement>('input[type="url"]')!,
+      "https://other.example/mcp",
+    );
+    await settle();
+    pickChoice(choiceTrigger("This service is"), "My service");
+    await settle();
+    click(button("Save"));
+    await settle();
+    expect(document.querySelector('[aria-label="Confirm data trust"]')).not.toBeNull();
+    expect(sent.some(({ method }) => method === "PATCH")).toBe(false);
+    click(button("Confirm and save"));
+    await settle();
+    expect(sent.find(({ method }) => method === "PATCH")?.body).toMatchObject({ trust: "mine" });
+  });
+
+  it("waits for the plug's tools before it confirms", async () => {
+    const sent = api({ tools: "never" });
+    await show();
+    pickChoice(choiceTrigger("This service is"), "My service");
+    await settle();
+    click(button("Save"));
+    await settle();
+    expect(document.querySelector('[aria-label="Confirm data trust"]')).toBeNull();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("still loading");
+    expect(sent.some(({ method }) => method === "PATCH")).toBe(false);
+  });
+
+  it("closes the confirm on any edit, and the form's Save asks again rather than saving", async () => {
+    const sent = api();
+    await show();
+    pickChoice(choiceTrigger("This service is"), "My service");
+    await settle();
+    click(button("Save"));
+    await settle();
+    expect(document.querySelector('[aria-label="Confirm data trust"]')).not.toBeNull();
+    type(document.querySelector<HTMLInputElement>("input:not([type])")!, "GitHub work");
+    await settle();
+    expect(document.querySelector('[aria-label="Confirm data trust"]')).toBeNull();
+    click(button("Save"));
+    await settle();
+    expect(document.querySelector('[aria-label="Confirm data trust"]')?.textContent).toContain(
+      "Set GitHub work as your service?",
+    );
+    expect(sent.some(({ method }) => method === "PATCH")).toBe(false);
   });
 });

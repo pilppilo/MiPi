@@ -217,7 +217,8 @@ const hostsIn = (entries: readonly PrivateOriginEntry[]): string[] =>
  * another bot, or anything not registered as the owner's) with no private data, the tool's setting stands; with
  * only data the owner's service may take, it asks; with anything else it is refused.
  *
- * The Vault's own setting for a signed-in plug ("Always ask") still asks after this; `plug_call` folds its reason in.
+ * The Vault's own "Always ask" on a signed-in plug's item (`vaultAlwaysAsk`) asks where the lock would let the call
+ * run or ask only for Ask first. `plug_call` folds in any other reason the Vault gives when it sends.
  */
 export function plugDecision(input: {
   readonly plug: TrustedPlug & Pick<PlugConfig, "permission" | "toolPermissions">;
@@ -227,6 +228,8 @@ export function plugDecision(input: {
     AskFacts,
     "externalInput" | "nonOwnerInput" | "privateOrigins" | "privateOriginEntries"
   >;
+  /** The plug signs in with a Vault item set to "Always ask". */
+  readonly vaultAlwaysAsk?: boolean;
 }): PlugDecision {
   const { plug, tool, plugs, facts } = input;
   const permission = toolPermission(plug, tool);
@@ -237,7 +240,11 @@ export function plugDecision(input: {
   const blocking = held.filter((entry) => !entryGoes(entry, target, call));
   const mine = trustOf(plug) === "mine";
   const ownSetting = (): PlugDecision =>
-    permission === "ask" ? { kind: "ask", reason: "tool-ask-first", hosts: [] } : { kind: "allow" };
+    input.vaultAlwaysAsk === true
+      ? { kind: "ask", reason: "vault-always-ask", hosts: [] }
+      : permission === "ask"
+        ? { kind: "ask", reason: "tool-ask-first", hosts: [] }
+        : { kind: "allow" };
   const turn = turnOf(facts);
   switch (turn) {
     case "external":

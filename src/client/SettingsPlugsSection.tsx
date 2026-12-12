@@ -604,6 +604,9 @@ function PlugForm({
   const [permission, setPermission] = useState<PlugPermission>(plug?.permission ?? "ask");
   // Every plug starts outside (MIPI-154); a directory entry may only suggest otherwise.
   const [trust, setTrust] = useState<PlugTrust>(plug === undefined ? "outside" : trustOf(plug));
+  // Whether the owner chose a trust in this form. Until they do, an edit never sends one, so the server's reset on a
+  // move to another host stands (MIPI-154).
+  const [trustTouched, setTrustTouched] = useState(false);
   // Trusting a plug waits for the owner to confirm, with its publishing tools offered back to Ask first.
   const [confirming, setConfirming] = useState(false);
   const [askPublishing, setAskPublishing] = useState(true);
@@ -664,9 +667,11 @@ function PlugForm({
     }
   };
 
+  /** Save, from the form (`event`), or from the confirm's own button (no event): only that one skips the confirm. */
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     setError(undefined);
+    const confirmed = event === undefined && confirming;
     // Other headers only show (and are only sent) for a Vault secret: never refuse a hidden field.
     if (auth === "secret") {
       const parsed = parseHeaders(headers);
@@ -684,20 +689,26 @@ function PlugForm({
       return;
     }
     // Becoming one of the owner's services, or letting a trusted plug's new tools run, waits for a confirm (MIPI-154).
-    if (!confirming && needsTrustConfirm(plug, { trust, permission })) {
+    if (!confirmed && needsTrustConfirm(trustBefore, { trust: shownTrust, permission })) {
+      // The confirm lists the tools that run without asking: it waits until they are known.
+      if (toolsLoading) {
+        setError("The plug's tools are still loading: save again in a moment");
+        return;
+      }
       setAskPublishing(true);
       setConfirming(true);
       return;
     }
     const askFor =
-      confirming && askPublishing && plug !== undefined ? publishingAllowed : ([] as string[]);
+      confirmed && askPublishing && plug !== undefined ? publishingAllowed : ([] as string[]);
     const input = {
       name,
       url,
       auth: authInput(),
       bots,
       permission,
-      trust,
+      // Only a trust the owner chose: an untouched one would undo the reset when the plug moves host.
+      ...(plug === undefined || trustTouched ? { trust } : {}),
       ...(askFor.length === 0
         ? {}
         : {
@@ -738,6 +749,20 @@ function PlugForm({
   }, [savedToolsKey]);
   // Tool rows show the default as the form has it now, saved or not.
   const shown = { permission, toolPermissions };
+  // Another host is another service: the server resets its trust unless the owner chooses one (MIPI-154).
+  const hostMoved =
+    plug !== undefined &&
+    URL.parse(url.trim()) !== null &&
+    URL.parse(url.trim())!.hostname.toLowerCase() !== plug.host;
+  const shownTrust: PlugTrust =
+    plug === undefined || trustTouched ? trust : hostMoved ? "outside" : trustOf(plug);
+  const trustBefore: Pick<PlugView, "permission" | "trust"> | undefined =
+    plug === undefined ? undefined : hostMoved ? { permission: plug.permission } : plug;
+  const toolsLoading = plug?.fetchedAt !== undefined && tools === undefined;
+  // A confirm answers the form as it was shown: any edit closes it, and the next Save asks again.
+  useEffect(() => {
+    setConfirming(false);
+  }, [name, url, auth, secretId, headers, bots, clientId, advanced]);
   const allowedNow = (tools ?? []).filter(({ name: one }) => toolSetting(shown, one) === "allow");
   const publishingAllowed = publicWriteAllowed(list.directory, url, tools ?? [], shown);
   const setTool = async (tool: string, value: string) => {
@@ -1088,7 +1113,7 @@ function PlugForm({
         <Group caption="Data trust">
           <ChoiceRow
             title="This service is"
-            value={trust}
+            value={shownTrust}
             disabled={locked}
             options={TRUST_CHOICES.map(({ value, label: text, detail }) => ({
               value,
@@ -1097,16 +1122,24 @@ function PlugForm({
             }))}
             onChange={(value) => {
               const next = TRUST_CHOICES.find((choice) => choice.value === value)?.value;
-              if (next !== undefined) setTrust(next);
+              if (next !== undefined) {
+                setTrust(next);
+                setTrustTouched(true);
+              }
               setConfirming(false);
             }}
           />
         </Group>
-        <Footnote>{trustNote(list.directory, url, trust)}</Footnote>
+        <Footnote>
+          {trustNote(list.directory, url, shownTrust)}
+          {hostMoved && !trustTouched && plug !== undefined && trustOf(plug) !== "outside"
+            ? " A new host is another service: its trust goes back to Outside unless you choose it again."
+            : ""}
+        </Footnote>
         {!confirming ? null : (
           <section aria-label="Confirm data trust">
             <Notice tone="danger" role="alert">
-              {trust === "mine" && trustOf(plug ?? {}) !== "mine"
+              {shownTrust === "mine" && trustOf(trustBefore ?? {}) !== "mine"
                 ? `Set ${name || "this plug"} as your service? What your other services say may then go to it without asking.`
                 : `Let ${name || "this plug"}'s new tools run without asking? It's set as your service, so data from your other services may go to them.`}
             </Notice>
@@ -1141,7 +1174,7 @@ function PlugForm({
                   onChange={(event) => setAskPublishing(event.currentTarget.checked)}
                 />
               )}
-              <ActionRow disabled={locked} onClick={() => void submit()}>
+              <ActionRow disabled={locked || toolsLoading} onClick={() => void submit()}>
                 Confirm and save
               </ActionRow>
               <ActionRow disabled={locked} onClick={() => setConfirming(false)}>

@@ -1068,6 +1068,14 @@ describe("plug trust: recording, Vault reasons and Settings (MIPI-154)", () => {
           permission: "allow",
           toolPermissions: { ping: "ask" },
         });
+        // plug_list says so too, for every tool, as plug_call will.
+        const [listed] = await (await turn(writer, "web", [call("plug_list")]))();
+        expect(listed!.text).toContain(
+          "- workitem (asks the owner: its sign-in is set to Always ask):",
+        );
+        expect(listed!.text).toContain(
+          "- ping (asks the owner: its sign-in is set to Always ask):",
+        );
         for (const [tool, args] of [
           ["workitem", { action: "list" }],
           ["ping", {}],

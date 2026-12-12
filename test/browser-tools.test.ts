@@ -54,7 +54,7 @@ import {
 } from "../src/agent/browser-settings.ts";
 import { createBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
-import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
+import { mergeOriginEntries, mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
 import { Vault } from "../src/agent/vault.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import {
@@ -1029,6 +1029,35 @@ describe("the browser tools on the harness", () => {
         await agent.decide(request, "approve");
         expect(await done()).toMatchObject([{ isError: false }]);
         expect(sandbox.calls).toEqual([called]);
+      });
+    },
+  );
+
+  it.each([
+    ["opening", () => call("browser_open", { url: "https://shop.example/orders" })],
+    ["clicking", () => call("browser_click", { ref: "e1" })],
+    ["typing", () => call("browser_type", { ref: "e2", text: "x", submit: false })],
+  ])(
+    "asks before %s while the chat holds data only from one of the owner's own services (MIPI-154)",
+    (name, make) => {
+      const sandbox = runningSandbox();
+      return withAgent(`locked-mine-${name}`, sandbox, async (agent) => {
+        // Data the owner's services may share among themselves: the browser is still outside them.
+        await agent.harness.commit(
+          (tx) =>
+            mergeOriginEntries(tx, agent.main, [
+              { host: "mcp.linear.app", sourceId: "plg_linear", shareGroup: "owner-service" },
+            ]),
+          ctx,
+        );
+        const done = await agent.start(agent.main, make());
+        const request = await agent.pending();
+        expect(
+          (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
+        ).toContain("This chat holds private data from mcp.linear.app.");
+        await agent.decide(request, "deny");
+        expect(await done()).toMatchObject([{ isError: true }]);
+        expect(sandbox.calls).toEqual([]);
       });
     },
   );

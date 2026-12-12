@@ -197,6 +197,25 @@ describe("the plug policy matrix (MIPI-154)", () => {
     expect(decide([{ host: "a.example.com" }], ask, "owner")).toMatchObject({
       reason: "non-plug-source",
     });
+    // The Vault's Always ask outranks Ask first and stands in for Allow; a security reason still outranks it.
+    const always = (
+      entries: readonly PrivateOriginEntry[],
+      to: PlugConfig,
+      turn: "owner" | "external",
+    ) =>
+      plugDecision({
+        plug: to,
+        tool: "work",
+        plugs: [A, to],
+        facts: facts(entries, turn),
+        vaultAlwaysAsk: true,
+      });
+    expect(always([], B, "owner")).toMatchObject({ reason: "vault-always-ask" });
+    expect(always([], ask, "owner")).toMatchObject({ reason: "vault-always-ask" });
+    expect(always([{ host: "a.example.com" }], B, "owner")).toMatchObject({
+      reason: "non-plug-source",
+    });
+    expect(always([{ host: "a.example.com" }], B, "external")).toMatchObject({ kind: "refuse" });
     const blocked = { ...B, toolPermissions: { work: "block" as const } };
     for (const turn of ["owner", "owner-automated", "external"] as const) {
       expect(decide([{ host: "x.example" }], blocked, turn)).toEqual({ kind: "block" });

@@ -188,6 +188,15 @@ export function reasonText(
   }
 }
 
+/** Whether a plug signs in with a Vault item set to "Always ask": then every call to it asks (MIPI-154). */
+function vaultAlwaysAsk(api: ToolExecutionApi, plug: PlugConfig): boolean {
+  const secretId = plugSecretId(plug);
+  return (
+    secretId !== undefined &&
+    vaultOf(api.registry).botSecret(secretId)?.policy.botAccess === "approve"
+  );
+}
+
 /** How `plug_list` marks a tool that won't simply run on this turn: it asks, or it is refused. */
 function listMark(decision: PlugDecision): string {
   switch (decision.kind) {
@@ -200,6 +209,8 @@ function listMark(decision: PlugDecision): string {
           return " (asks the owner)";
         case "external-turn":
           return " (asks the owner: this turn didn't come from the owner)";
+        case "vault-always-ask":
+          return " (asks the owner: its sign-in is set to Always ask)";
         case "data-going-outside":
           return ` (asks the owner: this chat's private data from ${describeOrigins(decision.hosts)} would leave the owner's services)`;
         case "non-plug-source":
@@ -243,6 +254,7 @@ export const plugListTool: ToolRegistration = {
     const blocks: string[] = [];
     for (const plug of view.plugs) {
       const tools = await toolsOf(api, context, plug);
+      const alwaysAsk = vaultAlwaysAsk(api, plug);
       const lines =
         tools.length === 0
           ? "No tools yet: the owner refreshes the plug in Settings → Plugs."
@@ -250,7 +262,13 @@ export const plugListTool: ToolRegistration = {
               // A blocked tool isn't offered at all; the others say whether the owner is asked, by the same decision
               // plug_call makes (MIPI-154).
               .flatMap(({ name, description }) => {
-                const decision = plugDecision({ plug, tool: name, plugs: view.all, facts });
+                const decision = plugDecision({
+                  plug,
+                  tool: name,
+                  plugs: view.all,
+                  facts,
+                  vaultAlwaysAsk: alwaysAsk,
+                });
                 return decision.kind === "block"
                   ? []
                   : [
@@ -450,7 +468,13 @@ export const plugCallTool: ToolRegistration = {
     // holds, where it came from, and who started the turn. An approved call already passed it.
     const decision: PlugDecision = approved
       ? { kind: "allow" }
-      : plugDecision({ plug, tool: tool.name, plugs: view.all, facts });
+      : plugDecision({
+          plug,
+          tool: tool.name,
+          plugs: view.all,
+          facts,
+          vaultAlwaysAsk: vaultAlwaysAsk(api, plug),
+        });
     if (decision.kind === "block") return blockedText(plug, tool.name);
     if (decision.kind === "refuse") {
       return toolText(
