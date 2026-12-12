@@ -48,7 +48,7 @@ import {
   screenshot,
   typeInto,
 } from "./page-actions.ts";
-import { fillLogin, passwordStillMasked, type SensitiveFill } from "./sign-in.ts";
+import { asksForCode, fillLogin, passwordStillMasked, type SensitiveFill } from "./sign-in.ts";
 
 /** noVNC and its WebSocket, inside the container. */
 const VIEW_PORT = 6080;
@@ -633,7 +633,9 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       } else {
         await this.#sensitive(cdp, page);
       }
-      return { ...outcome.page, stage };
+      // A navigation can race the hint. A successful submit still counts if inspection fails.
+      const code = await asksForCode(cdp, (outcome.tab ?? page).sessionId).catch(() => false);
+      return { ...outcome.page, stage, ...(code ? { next: "code" as const } : {}) };
     });
   }
 

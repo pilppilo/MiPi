@@ -159,16 +159,16 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
         },
       });
       if (!saved.ok) throw new Error(saved.reason);
-      if (coversFirstRead) {
-        vault.putCardGrant({
-          secretId: saved.id,
-          conversationId: botId,
-          botId,
-          host: site,
-          run,
-          readPaths,
-        });
-      }
+      vault.putCardGrant({
+        coversFirstRead,
+        coversSignIn: true,
+        secretId: saved.id,
+        conversationId: botId,
+        botId,
+        host: site,
+        run,
+        readPaths,
+      });
       id = saved.id;
     } else {
       const kept = await vault.putTemporaryLogin({
@@ -181,6 +181,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
         password,
         run,
         coversFirstRead,
+        coversSignIn: true,
         readPaths,
       });
       if (!kept.ok) throw new Error(kept.reason);
@@ -954,6 +955,15 @@ describe("the login card endpoint", () => {
       const sessionId: string = `login-card-endpoint-warned-${save}`;
       // A reminder's run: the card says it didn't start with the owner.
       const { stub } = await seedLoginRequest(sessionId, {}, undefined, "sched:login-card:1");
+      // Capture before the reminder finishes and the task sweeper deletes its row.
+      await runInDurableObject(stub, (_instance, state) => {
+        const sql = state.storage.sql;
+        sql.exec(
+          "CREATE TABLE test_reminder_grants (kind TEXT, can_read INTEGER, can_sign_in INTEGER)",
+        );
+        sql.exec(`CREATE TRIGGER capture_reminder AFTER INSERT ON ${VAULT_EPHEMERAL_TABLE}
+ BEGIN INSERT INTO test_reminder_grants VALUES(NEW.kind,NEW.covers_first_read,NEW.covers_sign_in); END`);
+      });
       const [approval] = await cardsOf(sessionId);
       expect(approval?.secretRequest).toMatchObject({ kind: "login", notFromOwner: true });
       const answered = await post(sessionId, approval!.id, {
@@ -961,18 +971,11 @@ describe("the login card endpoint", () => {
         login: { username, password, save },
       });
       expect(answered.status).toBe(201);
-      const { id } = (await answered.json()) as VaultLoginResult;
+      await answered.body?.cancel();
       await runInDurableObject(stub, (_instance, state) => {
-        const rows = state.storage.sql
-          .exec<{ kind: string; covers_first_read: number }>(
-            `SELECT kind, covers_first_read FROM ${VAULT_EPHEMERAL_TABLE} WHERE secret_id = ?`,
-            id,
-          )
-          .toArray();
-        // A saved login gets no card grant. A temporary one approves no read (its row may already be swept, since
-        // the reminder's run ends once it answers; the read path is tested above with the same flag).
-        if (save) expect(rows).toEqual([]);
-        else expect(rows.filter((row) => row.covers_first_read !== 0)).toEqual([]);
+        expect(state.storage.sql.exec("SELECT * FROM test_reminder_grants").toArray()).toEqual([
+          { kind: save ? "grant" : "login", can_read: 0, can_sign_in: 0 },
+        ]);
       });
     },
   );
@@ -1060,9 +1063,11 @@ describe("the login card endpoint", () => {
       // The task's rows end with its run, so keep a copy of each as it is written.
       await runInDurableObject(stub, (_instance, state) => {
         const sql = state.storage.sql;
-        sql.exec("CREATE TABLE test_ephemeral_rows (kind TEXT, read_paths TEXT)");
+        sql.exec(
+          "CREATE TABLE test_ephemeral_rows (kind TEXT, read_paths TEXT, can_sign_in INTEGER, used INTEGER)",
+        );
         sql.exec(`CREATE TRIGGER test_capture_ephemeral AFTER INSERT ON ${VAULT_EPHEMERAL_TABLE}
-          BEGIN INSERT INTO test_ephemeral_rows VALUES (NEW.kind, NEW.read_paths); END`);
+          BEGIN INSERT INTO test_ephemeral_rows VALUES (NEW.kind, NEW.read_paths, NEW.covers_sign_in, NEW.sign_in_used); END`);
       });
       const [approval] = await cardsOf(sessionId);
       expect(approval?.secretRequest).toMatchObject({
@@ -1083,14 +1088,14 @@ describe("the login card endpoint", () => {
       if (save) expect(listed[0]!.policy.paths).toBeUndefined();
       await runInDurableObject(stub, (_instance, state) => {
         const rows = state.storage.sql
-          .exec<{ kind: string; read_paths: string | null }>(
-            "SELECT kind, read_paths FROM test_ephemeral_rows",
-          )
+          .exec<{ kind: string; read_paths: string | null }>("SELECT * FROM test_ephemeral_rows")
           .toArray();
         // The card's grant (and a temporary login) carries the paths for this task only.
         expect(rows.length).toBeGreaterThan(0);
-        for (const row of rows)
+        for (const row of rows) {
+          expect(row).toMatchObject({ can_sign_in: 1, used: 0 });
           expect(JSON.parse(row.read_paths!)).toEqual(["/inbox", "/messages/*"]);
+        }
       });
     },
   );
@@ -1407,7 +1412,11 @@ describe("the Vault's task table from an older build (MIPI-119)", () => {
         .exec<{ name: string }>(`PRAGMA table_info(${VAULT_EPHEMERAL_TABLE})`)
         .toArray()
         .map(({ name }) => name);
-      expect(columns.filter((name) => name === "read_paths")).toHaveLength(1);
+      for (const column of ["read_paths", "covers_sign_in", "sign_in_used"])
+        expect(columns.filter((name) => name === column)).toHaveLength(1);
+      expect(
+        sql.exec(`SELECT covers_sign_in,sign_in_used FROM ${VAULT_EPHEMERAL_TABLE}`).toArray(),
+      ).toEqual([{ covers_sign_in: 0, sign_in_used: 0 }]);
       expect(sql.exec(`SELECT id, read_paths FROM ${VAULT_EPHEMERAL_TABLE}`).toArray()).toEqual([
         { id: "old", read_paths: null },
       ]);

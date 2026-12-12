@@ -40,6 +40,7 @@ export interface FillLoginRequest {
 }
 
 export interface FillLoginValue extends PageValue {
+  readonly next?: "code";
   /** Both fields went in and the form was sent, or only the username (the site asked for something else next). */
   readonly stage: "filled" | "username-only";
 }

@@ -103,10 +103,12 @@ const fail = (text: string): ToolExecutionResult => ({
 
 /** A page's address and title for the model: the title is the page's own words, so fenced. */
 export function describePage(page: BrowserPage, lead: string): string {
-  return (
-    `${lead}\n<page url="${attribute(page.url)}">${defang(page.title)}</page>\n` +
-    `Take ${BROWSER_SNAPSHOT_TOOL} to read it.`
-  );
+  return pageWithLead(page, lead) + "\nTake " + BROWSER_SNAPSHOT_TOOL + " to read it.";
+}
+
+// Sign-in supplies its own next step, which can be an immediate owner handoff.
+function pageWithLead(page: BrowserPage, lead: string): string {
+  return `${lead}\n<page url="${attribute(page.url)}">${defang(page.title)}</page>`;
 }
 
 /** The snapshot as the model sees it: the tree between tags it can't close, with how to read it. */
@@ -444,13 +446,17 @@ async function leave(driver: BrowserDriver): Promise<void> {
 
 const NEW_TAB_NOTE = " It opened a new tab, and the browser now works in that tab.";
 
+const LOGIN_GUIDANCE =
+  "To sign in, check vault_list first and use browser_sign_in with the matching login. If none fits, offer vault_request_login without paths. Use browser_ask_owner only for steps the Vault cannot complete. For a verification code, call browser_ask_owner immediately without asking in chat.";
+
 export const browserOpenTool: ToolRegistration = {
   name: BROWSER_OPEN_TOOL,
   label: "Open web pages",
   description:
     "Open a public web page (http or https) in MiPi's cloud browser, a real browser that runs the page's scripts. " +
     "Use it when web_fetch can't read a page (it needs scripts, or you must click or fill something in). " +
-    `Then read it with ${BROWSER_SNAPSHOT_TOOL}.`,
+    `Then read it with ${BROWSER_SNAPSHOT_TOOL}. ` +
+    LOGIN_GUIDANCE,
   parameters: obj({
     url: str({
       minLength: 1,
@@ -607,8 +613,8 @@ export const browserTypeTool: ToolRegistration = {
   label: "Type on pages",
   description:
     `Type into a field of the page open in MiPi's cloud browser, by its ref from the latest ${BROWSER_SNAPSHOT_TOOL}. ` +
-    "The field's text is replaced. Set submit to press Enter afterwards. Never type a password or a secret: " +
-    "sign-ins are the owner's, through the vault.",
+    "The field's text is replaced. Set submit to press Enter afterwards. Never type a password or a secret. " +
+    LOGIN_GUIDANCE,
   parameters: obj({
     ref: str({ pattern: REF_PATTERN, description: "The field's ref, like e12" }),
     text: str({ maxLength: MAX_TYPED_TEXT, description: "What to type" }),
@@ -719,8 +725,9 @@ export const browserAskOwnerTool: ToolRegistration = {
   label: "Ask for help in the browser",
   description:
     "Pause and ask the owner to do a step themselves in MiPi's cloud browser, on the page open now: a 2FA or " +
-    "verification code, a CAPTCHA, a passkey, choosing an account, or signing in. The owner takes over in MiPi's " +
-    `Workbench and taps Done. Then read the page again with ${BROWSER_SNAPSHOT_TOOL} and carry on.`,
+    "verification code, a CAPTCHA, a passkey, or choosing an account. The owner takes over in MiPi's " +
+    `Workbench and taps Done. Then read the page again with ${BROWSER_SNAPSHOT_TOOL} and carry on. ` +
+    LOGIN_GUIDANCE,
   parameters: obj({
     reason: str({
       minLength: 1,
@@ -853,7 +860,7 @@ function describeSignIn(
 
 const SIGNED_IN =
   `The username and password went in and the form was sent. Take ${BROWSER_SNAPSHOT_TOOL} to check the sign-in ` +
-  `worked. If the site now asks for a code, a CAPTCHA, a passkey or another step, call ${BROWSER_ASK_OWNER_TOOL}.`;
+  `worked. If the site rejects the username or password, offer a new vault_request_login card immediately without paths. Tell the owner they can correct a saved login in Settings → Vault because the new login may be for this task only. For a code, CAPTCHA or passkey, call ${BROWSER_ASK_OWNER_TOOL} without asking in chat.`;
 const USERNAME_ONLY =
   "Only the username went in: the site didn't show a password field on this site in time (it may want a passkey, " +
   `a code or another sign-in page). Take ${BROWSER_SNAPSHOT_TOOL}: if it shows a password field now, call ` +
@@ -881,7 +888,8 @@ export const browserSignInTool: ToolRegistration = {
     "Sign in on the sign-in page open in MiPi's cloud browser with a site login from the vault, by its ID from " +
     "vault_list: MiPi types the username and password into the page's own form and sends it. Open the site's " +
     `sign-in page first with ${BROWSER_OPEN_TOOL}. The owner usually approves each sign-in. Never type a password ` +
-    `yourself. For a login that isn't in the vault, a code, a CAPTCHA, a passkey or single sign-on, call ${BROWSER_ASK_OWNER_TOOL}.`,
+    `yourself. ` +
+    LOGIN_GUIDANCE,
   parameters: obj({
     secretId: str({
       minLength: 1,
@@ -1038,12 +1046,17 @@ export const browserSignInTool: ToolRegistration = {
           const host = URL.parse(result.page.url)?.host || "another address";
           return fail(`The sign-in went to ${host}, and ${landed}. The browser left it.`);
         }
-        const lead = result.stage === "filled" ? SIGNED_IN : USERNAME_ONLY;
+        const lead =
+          result.next === "code"
+            ? "This page asks for a verification code: call browser_ask_owner now. Do not ask for the code in chat."
+            : result.stage === "filled"
+              ? SIGNED_IN
+              : USERNAME_ONLY;
         return {
           output: [
             {
               type: "text",
-              text: describePage(
+              text: pageWithLead(
                 result.page,
                 `${lead}${result.page.newTab === true ? NEW_TAB_NOTE : ""}`,
               ),
