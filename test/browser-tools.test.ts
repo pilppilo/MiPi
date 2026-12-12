@@ -52,7 +52,7 @@ import {
   writeBrowserSettings,
   type BrowserSettingsPatch,
 } from "../src/agent/browser-settings.ts";
-import { utcMonth } from "../src/agent/browser-sessions.ts";
+import { utcMonth } from "../src/agent/browser-meter.ts";
 import { createBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { mergeOrigins } from "../src/agent/egress-lock.ts";

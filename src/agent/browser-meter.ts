@@ -11,7 +11,25 @@
  * Core code: it names no door, extension or provider.
  */
 import type { BrowserRun } from "./browser.ts";
-import { BROWSER_METER_TABLE, type BrowserSql, utcMonth } from "./browser-sessions.ts";
+
+/** A SQLite value, as Durable Object SQL stores it (`SqlStorageValue`). */
+type SqlValue = ArrayBuffer | string | number | null;
+
+/**
+ * The part of Durable Object SQL (`ctx.storage.sql`) the meter uses. Structural, as `DiagSql` is, so the scripts that
+ * import `maintenance.ts` (for the table names) don't need the Workers types.
+ */
+export interface BrowserSql {
+  exec<T extends Record<string, SqlValue>>(
+    query: string,
+    ...bindings: SqlValue[]
+  ): { toArray(): T[]; readonly rowsWritten: number };
+}
+
+export const BROWSER_METER_TABLE = "app_browser_meter";
+
+/** The UTC calendar month of `at`, as the meter keys it: `2026-12`. */
+export const utcMonth = (at: number): string => new Date(at).toISOString().slice(0, 7);
 
 export const BROWSER_RUNS_TABLE = "app_browser_runs";
 /**

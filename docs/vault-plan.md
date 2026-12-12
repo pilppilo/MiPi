@@ -227,8 +227,9 @@ A bot secret can be a **site login**: its value is a password, and its policy ca
   host, the method confirmed by a successful read, the login page, approved sign-in provider hosts and `needsOwner`.
   It holds no secret and is exported. Form sign-ins record their method after the Vault read succeeds. A refusal that
   points to the browser does not write a successful browser method.
-  `app_browser_sessions` (not exported) and `app_browser_meter` (per UTC month, exported) track the browsers open for
-  a sign-in and the hours they cost (`browser-sessions.ts`).
+  `app_browser_meter` (per UTC month, exported) tracks the browser's container hours (`browser-meter.ts`). The cookie
+  sign-in's `app_browser_sessions` was never used and is gone (MIPI-118 PR 3d); a table an older build made stays out
+  of exports.
 - **Not covered:** sites that need JavaScript, a CAPTCHA or 2FA (the browser route, Vault 9); a login's own POST is
   part of the one approved or allowed use, not a separate approval; no editor for fixed fields yet (a saved login
   keeps its own); the "secret needed" card can't ask for a site login yet.

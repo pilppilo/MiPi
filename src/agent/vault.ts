@@ -121,7 +121,6 @@ import {
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
 import { SiteSignIns } from "./site-signin.ts";
-import { BrowserSessions } from "./browser-sessions.ts";
 import { type EphemeralRows, type EphemeralRun, VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
 import type { FetchLike } from "./providers.ts";
 import {
@@ -438,8 +437,6 @@ export class Vault implements AgentVault, EphemeralRows {
   readonly #sessions = new LoginSessions();
   /** What MiPi learned about signing in to each site (MIPI-118): kept outside the items, and exported. */
   readonly #siteSignIns: SiteSignIns;
-  /** The browsers open for a sign-in and the monthly browser-hours meter (MIPI-118). */
-  readonly #browserSessions: BrowserSessions;
   /** Audit appends, one at a time, so each reads the hash the one before it wrote. */
   #auditTail: Promise<unknown> = Promise.resolve();
   /** OAuth renewals, one at a time per sign-in, so concurrent calls never race a rotating refresh token (MIPI-139). */
@@ -458,7 +455,6 @@ export class Vault implements AgentVault, EphemeralRows {
     this.#now = options.now ?? Date.now;
     this.#timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
     this.#siteSignIns = new SiteSignIns(sql, this.#now);
-    this.#browserSessions = new BrowserSessions(sql);
   }
 
   get lock(): VaultLock {
@@ -468,11 +464,6 @@ export class Vault implements AgentVault, EphemeralRows {
   /** Site sign-in memory (MIPI-118), for Settings → Browser and, later, the browser's method picking. */
   get siteSignIns(): SiteSignIns {
     return this.#siteSignIns;
-  }
-
-  /** The browsers open for a sign-in, and the monthly meter the browser gate reads (MIPI-118). */
-  get browserSessions(): BrowserSessions {
-    return this.#browserSessions;
   }
 
   status(): VaultStatus {
@@ -562,7 +553,6 @@ export class Vault implements AgentVault, EphemeralRows {
       this.#sql.exec(`ALTER TABLE ${VAULT_EPHEMERAL_TABLE} ADD COLUMN read_paths TEXT`);
     }
     this.#siteSignIns.ensureTable();
-    this.#browserSessions.ensureTables();
   }
 
   #locked(reason: string): void {

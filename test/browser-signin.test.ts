@@ -1,7 +1,7 @@
 /**
  * Browser sign-in, before the spike (MIPI-141, MIPI-118 Slice 1): the browser-only login, the GET form probe, site
- * sign-in memory, and the browser sessions with their monthly meter. No browser backend exists yet, so every browser
- * sign-in still refuses with `BROWSER_ROUTE`. The vault runs on a real Durable Object's SQLite; sites are faked.
+ * sign-in memory, and the legacy browser sessions table. A browser-only login still refuses on the plain-request path
+ * with `BROWSER_ROUTE`: the owner signs in to it in the browser. The vault runs on a real Durable Object's SQLite; sites are faked.
  */
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -10,13 +10,8 @@ import { checkPolicy } from "../src/agent/vault-policy.ts";
 import { BROWSER_ROUTE, hasPasswordForm } from "../src/agent/vault-login.ts";
 import { type SecretCaller, Vault, VAULT_TABLES } from "../src/agent/vault.ts";
 import { SITE_SIGNIN_TABLE, SiteSignIns, providerHostOf } from "../src/agent/site-signin.ts";
-import {
-  BROWSER_METER_TABLE,
-  BROWSER_SESSIONS_TABLE,
-  BrowserSessions,
-  utcMonth,
-} from "../src/agent/browser-sessions.ts";
-import { isUnexportedTable } from "../src/agent/maintenance.ts";
+import { BROWSER_METER_TABLE, utcMonth } from "../src/agent/browser-meter.ts";
+import { isUnexportedTable, LEGACY_BROWSER_SESSIONS_TABLE } from "../src/agent/maintenance.ts";
 import { toBase64 } from "../src/lib/vault-key.ts";
 
 const KEY = toBase64(new Uint8Array(32).fill(7));
@@ -46,7 +41,12 @@ const caller: SecretCaller = {
   facts: { untrustedRun: false, nonOwnerInput: false, automated: false, privateOrigins: [] },
 };
 
-const TABLES = [...VAULT_TABLES, SITE_SIGNIN_TABLE, BROWSER_SESSIONS_TABLE, BROWSER_METER_TABLE];
+const TABLES = [
+  ...VAULT_TABLES,
+  SITE_SIGNIN_TABLE,
+  LEGACY_BROWSER_SESSIONS_TABLE,
+  BROWSER_METER_TABLE,
+];
 
 function withSql<T>(owner: string, run: (sql: SqlStorage) => Promise<T>): Promise<T> {
   return runInDurableObject(env.AGENT.getByName(owner), async (_instance, state) => {
@@ -536,138 +536,25 @@ describe("site sign-in memory", () => {
       });
     }));
 
-  it("is exported; the open browsers are not", () => {
+  it("is exported, as is the meter", () => {
     expect(isUnexportedTable(SITE_SIGNIN_TABLE)).toBe(false);
     expect(isUnexportedTable(BROWSER_METER_TABLE)).toBe(false);
-    expect(isUnexportedTable(BROWSER_SESSIONS_TABLE)).toBe(true);
   });
 });
 
-describe("browser sessions and the monthly meter", () => {
-  const MINUTE = 60_000;
-  const DEC = Date.UTC(2026, 11, 9, 12);
+describe("the legacy browser sessions table", () => {
+  it("is no longer made, and one an older build made stays out of exports", () =>
+    withSql("browser-legacy-sessions", async (sql) => {
+      await opened(sql, async () => new Response("unused"));
+      const made = sql
+        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", LEGACY_BROWSER_SESSIONS_TABLE)
+        .toArray();
+      expect(made).toEqual([]);
+      expect(isUnexportedTable(LEGACY_BROWSER_SESSIONS_TABLE)).toBe(true);
+    }));
 
-  const sessions = (sql: SqlStorage) => {
-    const kept = new BrowserSessions(sql);
-    kept.ensureTables();
-    return kept;
-  };
-  const open = (id: string, at: number, task = `task-${id}`) => ({
-    sessionId: id,
-    taskId: task,
-    startedAt: at,
-    idleUntil: at + 20 * MINUTE,
-    waitUntil: at + 10 * MINUTE,
+  it("keys the meter by UTC calendar month", () => {
+    expect(utcMonth(Date.UTC(2026, 10, 30, 23, 59))).toBe("2026-11");
+    expect(utcMonth(Date.UTC(2026, 11, 1, 0, 1))).toBe("2026-12");
   });
-
-  it("bills a session once, however many times it is closed", () =>
-    withSql("browser-bill-once", async (sql) => {
-      const kept = sessions(sql);
-      kept.start(open("a", DEC));
-      kept.start(open("a", DEC + MINUTE)); // the same id again changes nothing
-      expect(kept.close("a", DEC + 90_000)).toBe(90);
-      expect(kept.close("a", DEC + 5 * MINUTE)).toBeUndefined();
-      expect(kept.touch("a", { waitUntil: DEC + 30 * MINUTE })).toBe(false);
-      expect(kept.usedSeconds(DEC + 6 * MINUTE)).toBe(90);
-      expect(kept.open()).toEqual([]);
-    }));
-
-  it("counts per UTC calendar month", () =>
-    withSql("browser-month", async (sql) => {
-      const kept = sessions(sql);
-      const lastMinute = Date.UTC(2026, 10, 30, 23, 59);
-      kept.start(open("nov", lastMinute - MINUTE));
-      kept.close("nov", lastMinute);
-      expect(utcMonth(lastMinute)).toBe("2026-11");
-      expect(kept.usedSeconds(lastMinute)).toBe(60);
-      expect(kept.usedSeconds(Date.UTC(2026, 11, 1, 0, 1))).toBe(0);
-    }));
-
-  it("meters an expired browser to its deadline even before reconciliation", () =>
-    withSql("browser-overdue", async (sql) => {
-      const kept = sessions(sql);
-      kept.start({ ...open("a", DEC), linkExpiresAt: DEC + MINUTE });
-      expect(kept.admit(DEC + 5 * MINUTE)).toMatchObject({ hold: "browsers-at-once" });
-      const later = DEC + 2 * 24 * 60 * MINUTE;
-      expect(kept.usedSeconds(later)).toBe(600);
-      expect(kept.admit(later, { hoursPerMonth: 1, atOnce: 1 })).toEqual({ ok: true });
-      expect(kept.close("a", later)).toBe(600);
-      expect(kept.close("a", later)).toBeUndefined();
-      expect(kept.usedSeconds(later)).toBe(600);
-    }));
-
-  it("holds a new browser at the monthly hours cap, counting live and billed time", () =>
-    withSql("browser-admit-hours", async (sql) => {
-      const kept = sessions(sql);
-      for (let i = 0; i < 5; i++) {
-        const at = DEC + i * 10 * MINUTE;
-        const id = String(i);
-        kept.start(open(id, at));
-        kept.close(id, at + 10 * MINUTE);
-      }
-      const at = DEC + 50 * MINUTE;
-      kept.start({ ...open("live", at), waitUntil: at + 15 * MINUTE });
-      const limits = { hoursPerMonth: 1, atOnce: 2 };
-      expect(kept.admit(at + 9 * MINUTE, limits)).toEqual({ ok: true });
-      expect(kept.admit(at + 10 * MINUTE, limits)).toMatchObject({ hold: "browser-hours" });
-      kept.close("live", at + 10 * MINUTE);
-      expect(kept.admit(at + 11 * MINUTE, limits)).toMatchObject({ hold: "browser-hours" });
-    }));
-
-  it("limits concurrency to at most three live sessions", () =>
-    withSql("browser-admit-concurrency", async (sql) => {
-      const kept = sessions(sql);
-      kept.start(open("a", DEC));
-      expect(kept.admit(DEC)).toMatchObject({ hold: "browsers-at-once" });
-      kept.start(open("b", DEC));
-      const limits = { hoursPerMonth: 100, atOnce: 9 };
-      expect(kept.admit(DEC, limits)).toEqual({ ok: true });
-      kept.start(open("c", DEC));
-      expect(kept.admit(DEC, limits)).toMatchObject({ hold: "browsers-at-once" });
-    }));
-
-  it("treats absent tables as empty during startup or maintenance", () =>
-    withSql("browser-before-open", async (sql) => {
-      const kept = new BrowserSessions(sql);
-      expect(kept.open()).toEqual([]);
-      expect(kept.usedSeconds(DEC)).toBe(0);
-      expect(kept.admit(DEC)).toEqual({ ok: true });
-      expect(kept.touch("a", { waitUntil: DEC + MINUTE })).toBe(false);
-      expect(kept.close("a", DEC)).toBeUndefined();
-      expect(kept.reconcile(DEC, () => true)).toEqual([]);
-      expect(kept.nextDeadline()).toBeUndefined();
-      expect(kept.pruneClosed(DEC)).toBe(0);
-    }));
-
-  it("prunes old closed sessions and preserves live sessions and billed usage", () =>
-    withSql("browser-prune", async (sql) => {
-      const kept = sessions(sql);
-      kept.start(open("old", DEC));
-      kept.start(open("recent", DEC + MINUTE));
-      kept.start(open("live", DEC));
-      kept.close("old", DEC + MINUTE);
-      kept.close("recent", DEC + 2 * MINUTE);
-      const cutoff = DEC + 2 * MINUTE;
-      expect(kept.pruneClosed(cutoff)).toBe(1);
-      expect(kept.pruneClosed(cutoff)).toBe(0);
-      expect(kept.open().map(({ sessionId }) => sessionId)).toEqual(["live"]);
-      expect(kept.usedSeconds(cutoff)).toBe(240);
-    }));
-
-  it("keeps a takeover the object woke in the middle of, and closes expired or orphaned ones", () =>
-    withSql("browser-reconcile", async (sql) => {
-      const kept = sessions(sql);
-      kept.start(open("live", DEC, "parked"));
-      kept.start(open("orphan", DEC, "gone"));
-      kept.start(open("expired", DEC - 30 * MINUTE, "parked-too"));
-      const parked = new Set(["parked", "parked-too"]);
-      const closed = kept.reconcile(DEC + 2 * MINUTE, (task) => parked.has(task));
-      expect(closed.sort()).toEqual(["expired", "orphan"]);
-      expect(kept.open().map(({ sessionId }) => sessionId)).toEqual(["live"]);
-      // The expired one is billed to its deadline (10 minutes), not to when the object woke.
-      expect(kept.usedSeconds(DEC + 2 * MINUTE)).toBe(600 + 120 + 120);
-      expect(kept.nextDeadline()).toBe(DEC + 10 * MINUTE);
-      // A second reconcile closes nothing twice.
-      expect(kept.reconcile(DEC + 3 * MINUTE, (task) => parked.has(task))).toEqual([]);
-    }));
 });

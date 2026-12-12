@@ -204,7 +204,7 @@ import { RunControl } from "./run-control.ts";
 import { BrowserMeter } from "./browser-meter.ts";
 import { BrowserControl, BrowserMeterSource } from "./browser-control.ts";
 import { browserSettingsOf, BrowserSettingsDoc } from "./browser-settings.ts";
-import { utcMonth } from "./browser-sessions.ts";
+import { utcMonth } from "./browser-meter.ts";
 import type { BrowserReply, BrowserStarted, BrowserView } from "../lib/browser.ts";
 import type { TelegramInbound } from "../doors/telegram/update.ts";
 import type { TelegramAdmission } from "../worker/telegram.ts";
