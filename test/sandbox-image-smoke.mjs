@@ -66,6 +66,17 @@ try {
   const first = boot();
   profile(first, "ready");
   wait(first, "http://127.0.0.1:9222/json/version");
+  // MIPI-118: Chromium opens its own tab soon after its DevTools port answers; MipiSandbox waits for that tab rather
+  // than opening one, which would land in a hidden window of its own.
+  docker([
+    "exec",
+    first,
+    "timeout",
+    "10",
+    "sh",
+    "-ec",
+    `until python3 -c 'import json, urllib.request; t = json.load(urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=1)); raise SystemExit(0 if any(x["type"] == "page" for x in t) else 1)' 2>/dev/null; do sleep 0.2; done`,
+  ]);
   docker(["exec", first, "touch", "/home/browser/profile/smoke-marker"]);
   profile(first, "prepare");
   const next = boot();

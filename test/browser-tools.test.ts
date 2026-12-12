@@ -494,6 +494,44 @@ describe("page actions", () => {
     expect(await attached("t2")).toEqual(["t2", "t2"]);
     expect(await attached("gone")).toEqual(["t1", "t1"]);
   });
+
+  it("waits for Chromium's own first tab after a start, and brings MiPi's tab to the front (MIPI-118)", async () => {
+    // Chromium's DevTools port answers before its first window opens: a tab opened then sat in a window of its own,
+    // hidden behind Chromium's, while the owner watched a blank page.
+    let polls = 0;
+    const socket = new FakeSocket();
+    socket.answer = (message) => {
+      const method = message["method"];
+      const result =
+        method === "Target.getTargets"
+          ? {
+              targetInfos:
+                ++polls < 4 ? [] : [{ targetId: "t1", type: "page", url: "about:blank" }],
+            }
+          : method === "Target.attachToTarget"
+            ? { sessionId: "s1" }
+            : {};
+      return { id: message["id"], result };
+    };
+    const page = await attachToPage(new CdpConnection(socket), undefined, 5_000);
+    const methods = socket.sent.map(({ method }) => method);
+    expect(page).toEqual({ targetId: "t1", sessionId: "s1" });
+    expect(methods).not.toContain("Target.createTarget");
+    expect(methods.slice(-2)).toEqual(["Page.enable", "Page.bringToFront"]);
+  });
+
+  it("opens a tab itself only when the browser still has none after the wait", async () => {
+    const { socket, methods } = scripted({
+      "Target.getTargets": { targetInfos: [] },
+      "Target.createTarget": { targetId: "t9" },
+      "Target.attachToTarget": { sessionId: "s9" },
+    });
+    const started = Date.now();
+    const page = await attachToPage(new CdpConnection(socket), undefined, 300);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+    expect(page.targetId).toBe("t9");
+    expect(methods()).toContain("Target.createTarget");
+  });
 });
 
 // ----- Backends -----
