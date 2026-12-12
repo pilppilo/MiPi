@@ -20,7 +20,10 @@ import type { CachedTool } from "./state.ts";
 export const REVIEW_TTL_MS = 10 * 60_000;
 
 export type ToolDiff = {
-  readonly added: readonly (PlugToolSummary & { readonly allowed: boolean })[];
+  readonly added: readonly (PlugToolSummary & {
+    readonly allowed: boolean;
+    readonly publicWrite?: true;
+  })[];
   readonly removed: readonly string[];
   readonly changed: readonly PlugToolChange[];
   readonly unchanged: number;
@@ -29,11 +32,15 @@ export type ToolDiff = {
 const shown = (text: string): string =>
   text.length <= MAX_SHOWN_DESCRIPTION ? text : `${text.slice(0, MAX_SHOWN_DESCRIPTION - 1)}…`;
 
-/** What changed between the tools kept and the ones a server lists now, and which of them run without asking. */
+/**
+ * What changed between the tools kept and the ones a server lists now, and which of them run without asking. A new
+ * tool the directory names as writing somewhere public is flagged (MIPI-154), so the owner can set it to Ask first.
+ */
 export function diffTools(
   plug: Pick<PlugConfig, "permission" | "toolPermissions">,
   before: readonly CachedTool[],
   after: readonly CachedTool[],
+  publicWriteTools: readonly string[] = [],
 ): ToolDiff {
   const old = new Map(before.map((tool) => [tool.name, tool]));
   const now = new Set(after.map(({ name }) => name));
@@ -65,6 +72,7 @@ export function diffTools(
         name,
         description: shown(description),
         allowed: allowed(name),
+        ...(publicWriteTools.includes(name) ? { publicWrite: true as const } : {}),
       })),
     removed: before.filter(({ name }) => !now.has(name)).map(({ name }) => name),
     changed,
@@ -130,22 +138,26 @@ export function acceptedPermissions(
   tools: readonly CachedTool[],
   changed: readonly PlugToolChange[],
   askChanged: boolean,
+  /** New tools from the review: an allowed one that writes somewhere public goes to Ask first (MIPI-154). */
+  askAdded: ToolDiff["added"] = [],
 ): PlugConfig["toolPermissions"] {
   const kept = new Set(tools.map(({ name }) => name));
   const next = Object.fromEntries(
     Object.entries(plug.toolPermissions).filter(([name]) => kept.has(name)),
   );
+  // Defined, not assigned: a plain assignment to a key such as `__proto__` would set the prototype instead.
+  const askFor = (name: string) =>
+    Object.defineProperty(next, name, {
+      value: "ask",
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   if (askChanged) {
-    // Defined, not assigned: a plain assignment to a key such as `__proto__` would set the prototype instead.
-    for (const { name, allowed } of changed) {
-      if (allowed)
-        Object.defineProperty(next, name, {
-          value: "ask",
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
-    }
+    for (const { name, allowed } of changed) if (allowed) askFor(name);
+  }
+  for (const { name, allowed, publicWrite } of askAdded) {
+    if (allowed && publicWrite === true && kept.has(name)) askFor(name);
   }
   return next;
 }

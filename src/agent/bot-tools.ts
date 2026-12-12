@@ -29,7 +29,7 @@ import { type Context } from "./pi/context.ts";
 import { obj, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
 import { contextTouched, untrustedToolNames } from "./untrusted.ts";
-import { mergeOrigins, readOrigins } from "./egress-lock.ts";
+import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
@@ -226,7 +226,7 @@ async function sendBotWork(
           hop,
         },
         // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
-        privateOrigins: await readOrigins(tx, api.conversationId),
+        ...(await originsToCarry(tx, api.conversationId)),
         ...(tainted ? { tainted: true } : {}),
       },
       now,
@@ -538,7 +538,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         // and a task held by a gate or refused later must not leave it without the hosts. A commit of its own, since the
         // one that made it has written; a replay merges again, which changes nothing.
         await api.commit(
-          async (tx) => mergeOrigins(tx, id, await readOrigins(tx, api.conversationId)),
+          async (tx) => mergeOriginEntries(tx, id, await readOriginEntries(tx, api.conversationId)),
           context,
         );
         if (task === undefined) {

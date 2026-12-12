@@ -6,10 +6,14 @@
  *
  * Each tool is Allow, Ask first or Block, as with MCP connectors in Claude. A refresh that finds tools added, removed or
  * changed keeps nothing until the owner reviews and accepts it (slice 3).
+ *
+ * Each plug has a data trust (MIPI-154): Outside, My service or Public results only. Trusting a plug, or letting a
+ * trusted plug's new tools run, asks the owner to confirm first and offers to set its publishing tools to Ask first.
  */
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { type ConversationSummary, ROOT_CONVERSATION_ID } from "../protocol.ts";
 import {
+  directoryEntryFor,
   type PlugDirectoryEntry,
   type PlugInput,
   PLUG_OAUTH_ERRORS,
@@ -19,8 +23,12 @@ import {
   type PlugsList,
   type PlugToolChange,
   type PlugToolSummary,
+  type PlugTrust,
   type PlugView,
+  permissionSummary,
   type ToolPermission,
+  trustBadge,
+  trustOf,
 } from "../lib/plugs.ts";
 import { plugsApi } from "./plugs-api.ts";
 import { keyedPage, Page, PageStack, usePages } from "./settings-nav.tsx";
@@ -47,6 +55,86 @@ const PERMISSION_LABELS: Record<PlugPermission, string> = {
   ask: "Ask first",
   allow: "Allow",
 };
+
+const TRUST_CHOICES: readonly { value: PlugTrust; label: string; detail: string }[] = [
+  {
+    value: "outside",
+    label: "Outside",
+    detail:
+      "A third party: what it says stays with it, and nothing from this chat goes to it unasked",
+  },
+  {
+    value: "mine",
+    label: "My service",
+    detail: "Yours, like your GitHub or Linear: data may move between your services, never outside",
+  },
+  {
+    value: "public",
+    label: "Public results only",
+    detail: "Answers are public, like web search: reading them never locks the chat",
+  },
+];
+
+const trustLabel = (trust: PlugTrust): string =>
+  TRUST_CHOICES.find(({ value }) => value === trust)?.label ?? "Outside";
+
+/** A plug's row value (MIPI-154): its sign-in when that needs the owner, else its trust and an honest permission count. */
+export function plugRowValue(plug: PlugView): string {
+  const signIn = signInState(plug);
+  if (signIn !== undefined) return signIn;
+  const badge = trustBadge(trustOf(plug));
+  // A list from a build before MIPI-154 has no counts: its default stands in.
+  const summary =
+    plug.toolCounts === undefined
+      ? plug.permission === "allow"
+        ? "Allowed"
+        : "Ask first"
+      : permissionSummary(plug);
+  return badge === undefined ? summary : `${badge} · ${summary}`;
+}
+
+/**
+ * The tools Settings offers to set to Ask first (MIPI-154): those the directory names as writing somewhere public for
+ * this plug's address, among its listed tools, that would run without asking now.
+ */
+export function publicWriteAllowed(
+  directory: readonly PlugDirectoryEntry[],
+  url: string,
+  tools: readonly PlugToolSummary[],
+  settings: Pick<PlugView, "permission" | "toolPermissions">,
+): string[] {
+  const flagged = new Set(directoryEntryFor(directory, url)?.publicWriteTools ?? []);
+  return tools
+    .map(({ name }) => name)
+    .filter((name) => flagged.has(name) && toolSetting(settings, name) === "allow");
+}
+
+/**
+ * Whether saving needs the owner to confirm first (MIPI-154): the plug becomes one of their services, or a trusted
+ * plug's new tools start running without asking.
+ */
+export function needsTrustConfirm(
+  saved: Pick<PlugView, "permission" | "trust"> | undefined,
+  next: { readonly trust: PlugTrust; readonly permission: PlugPermission },
+): boolean {
+  if (next.trust !== "mine") return false;
+  const was = saved === undefined ? "outside" : trustOf(saved);
+  return was !== "mine" || (next.permission === "allow" && saved?.permission !== "allow");
+}
+
+/** What the trust choice means, and the directory's suggestion for this address when it differs (MIPI-154). */
+export function trustNote(
+  directory: readonly PlugDirectoryEntry[],
+  url: string,
+  trust: PlugTrust,
+): string {
+  const suggested = directoryEntryFor(directory, url)?.suggestedTrust;
+  const hint =
+    suggested === undefined || suggested === trust
+      ? ""
+      : ` For this service, MiPi suggests ${trustLabel(suggested)}.`;
+  return `My service lets data the chat read from one of your services go to another without asking, never to an outside service, the web or the browser. Vault logins and secrets stay with their own site.${hint}`;
+}
 
 const TOOL_CHOICES: readonly { value: ToolPermission; label: string; detail: string }[] = [
   { value: "allow", label: "Allow", detail: "Runs without asking" },
@@ -158,17 +246,23 @@ function RefreshReview({
   review,
   askChanged,
   onAskChanged,
+  askPublicWrite,
+  onAskPublicWrite,
   disabled,
   onAnswer,
 }: {
   readonly review: Extract<PlugRefresh, { kind: "review" }>;
   readonly askChanged: boolean;
   readonly onAskChanged: (value: boolean) => void;
+  readonly askPublicWrite: boolean;
+  readonly onAskPublicWrite: (value: boolean) => void;
   readonly disabled: boolean;
   readonly onAnswer: (accept: boolean) => void;
 }) {
   const allowedChanged = review.changed.filter(({ allowed }) => allowed);
   const allowedAdded = review.added.filter(({ allowed }) => allowed);
+  // New tools that publish and would run without asking (MIPI-154): offered back to Ask first.
+  const publishing = allowedAdded.filter(({ publicWrite }) => publicWrite === true);
   // Allowed ones first: they would run changed without a card.
   const changes = [...review.changed].sort((a, b) => Number(b.allowed) - Number(a.allowed));
   return (
@@ -208,7 +302,14 @@ function RefreshReview({
             key={`added:${tool.name}`}
             title={tool.name}
             detail={tool.description.slice(0, 160)}
-            value={tool.allowed ? "New · Allowed" : "New"}
+            value={
+              tool.allowed
+                ? tool.publicWrite === true
+                  ? "New · Allowed · publishes"
+                  : "New · Allowed"
+                : "New"
+            }
+            {...(tool.allowed && tool.publicWrite === true ? { valueTone: "danger" as const } : {})}
           />
         ))}
         {review.removed.map((name) => (
@@ -220,6 +321,15 @@ function RefreshReview({
             checked={askChanged}
             disabled={disabled}
             onChange={(event) => onAskChanged(event.currentTarget.checked)}
+          />
+        )}
+        {publishing.length === 0 ? null : (
+          <CheckRow
+            title="Set new write / publishing tools to Ask first"
+            detail={publishing.map(({ name }) => name).join(", ")}
+            checked={askPublicWrite}
+            disabled={disabled}
+            onChange={(event) => onAskPublicWrite(event.currentTarget.checked)}
           />
         )}
         <ActionRow disabled={disabled} onClick={() => onAnswer(true)}>
@@ -393,7 +503,7 @@ export function SettingsPlugsSection({
                   key={plug.id}
                   title={plug.name}
                   detail={plugDetail(plug)}
-                  value={signInState(plug) ?? (plug.permission === "allow" ? "Allowed" : undefined)}
+                  value={plugRowValue(plug)}
                   onClick={() => open({ kind: "plug", id: plug.id })}
                 />
               ))}
@@ -492,6 +602,11 @@ function PlugForm({
   );
   const [bots, setBots] = useState<readonly number[]>(plug?.bots ?? [ROOT_CONVERSATION_ID]);
   const [permission, setPermission] = useState<PlugPermission>(plug?.permission ?? "ask");
+  // Every plug starts outside (MIPI-154); a directory entry may only suggest otherwise.
+  const [trust, setTrust] = useState<PlugTrust>(plug === undefined ? "outside" : trustOf(plug));
+  // Trusting a plug waits for the owner to confirm, with its publishing tools offered back to Ask first.
+  const [confirming, setConfirming] = useState(false);
+  const [askPublishing, setAskPublishing] = useState(true);
   // Quick add (MIPI-144): a directory entry the owner picked, which filled in the form.
   const [preset, setPreset] = useState<PlugDirectoryEntry>();
   const [error, setError] = useState<string>();
@@ -501,6 +616,7 @@ function PlugForm({
   // A refresh that found changes (slice 3): shown for review, kept only once the owner accepts it.
   const [review, setReview] = useState<Extract<PlugRefresh, { kind: "review" }>>();
   const [askChanged, setAskChanged] = useState(true);
+  const [askPublicWrite, setAskPublicWrite] = useState(true);
 
   useEffect(() => {
     if (plug === undefined || plug.fetchedAt === undefined) return;
@@ -548,8 +664,8 @@ function PlugForm({
     }
   };
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
     setError(undefined);
     // Other headers only show (and are only sent) for a Vault secret: never refuse a hidden field.
     if (auth === "secret") {
@@ -567,17 +683,41 @@ function PlugForm({
       setError("Choose the Vault secret MiPi signs in with");
       return;
     }
+    // Becoming one of the owner's services, or letting a trusted plug's new tools run, waits for a confirm (MIPI-154).
+    if (!confirming && needsTrustConfirm(plug, { trust, permission })) {
+      setAskPublishing(true);
+      setConfirming(true);
+      return;
+    }
+    const askFor =
+      confirming && askPublishing && plug !== undefined ? publishingAllowed : ([] as string[]);
     const input = {
       name,
       url,
       auth: authInput(),
       bots,
       permission,
+      trust,
+      ...(askFor.length === 0
+        ? {}
+        : {
+            toolPermissions: askFor.reduce(
+              (next, tool) =>
+                nextToolPermissions(
+                  next,
+                  (tools ?? []).map(({ name: one }) => one),
+                  tool,
+                  "ask",
+                ),
+              toolPermissions,
+            ),
+          }),
     };
     setBusy(true);
     try {
       if (plug === undefined) await plugsApi.create(input);
       else await plugsApi.update(plug.id, input);
+      setConfirming(false);
       saved();
     } catch (failure) {
       setError(errorText(failure));
@@ -598,6 +738,8 @@ function PlugForm({
   }, [savedToolsKey]);
   // Tool rows show the default as the form has it now, saved or not.
   const shown = { permission, toolPermissions };
+  const allowedNow = (tools ?? []).filter(({ name: one }) => toolSetting(shown, one) === "allow");
+  const publishingAllowed = publicWriteAllowed(list.directory, url, tools ?? [], shown);
   const setTool = async (tool: string, value: string) => {
     const choice = TOOL_CHOICES.find((option) => option.value === value)?.value;
     if (plug === undefined || choice === undefined) return;
@@ -639,6 +781,7 @@ function PlugForm({
           // Nothing is kept yet: the owner reads what changed, then accepts or discards it.
           setReview(result);
           setAskChanged(true);
+          setAskPublicWrite(true);
           break;
         default: {
           const _: never = result;
@@ -662,6 +805,11 @@ function PlugForm({
           previewToken: review.previewToken,
           // Only ever about allowed tools that changed: with none, the box isn't shown and nothing is reset.
           askChanged: askChanged && review.changed.some(({ allowed }) => allowed),
+          // Sent only when a new allowed tool publishes and the box is ticked (MIPI-154).
+          ...(askPublicWrite &&
+          review.added.some(({ allowed, publicWrite }) => allowed && publicWrite === true)
+            ? { askPublicWrite: true }
+            : {}),
         });
         // The settings as the accept left them, so a tool set back to Ask first never shows Allow meanwhile.
         setToolPermissions(result.toolPermissions);
@@ -928,13 +1076,80 @@ function PlugForm({
             }))}
             onChange={(value) => {
               if (value === "ask" || value === "allow") setPermission(value);
+              setConfirming(false);
             }}
           />
         </Group>
         <Footnote>
           For tools without a setting of their own, including any the service adds later. Even an
-          allowed tool asks you while the chat holds private data from another site.
+          allowed tool asks you before private data in the chat would go somewhere it may not.
         </Footnote>
+
+        <Group caption="Data trust">
+          <ChoiceRow
+            title="This service is"
+            value={trust}
+            disabled={locked}
+            options={TRUST_CHOICES.map(({ value, label: text, detail }) => ({
+              value,
+              label: text,
+              detail,
+            }))}
+            onChange={(value) => {
+              const next = TRUST_CHOICES.find((choice) => choice.value === value)?.value;
+              if (next !== undefined) setTrust(next);
+              setConfirming(false);
+            }}
+          />
+        </Group>
+        <Footnote>{trustNote(list.directory, url, trust)}</Footnote>
+        {!confirming ? null : (
+          <section aria-label="Confirm data trust">
+            <Notice tone="danger" role="alert">
+              {trust === "mine" && trustOf(plug ?? {}) !== "mine"
+                ? `Set ${name || "this plug"} as your service? What your other services say may then go to it without asking.`
+                : `Let ${name || "this plug"}'s new tools run without asking? It's set as your service, so data from your other services may go to them.`}
+            </Notice>
+            <Group
+              caption="Runs without asking"
+              footnote={
+                permission === "allow"
+                  ? "New tools follow the plug's default, Allow, and run without asking too."
+                  : "New tools follow the plug's default, Ask first."
+              }
+            >
+              {allowedNow.length === 0 ? (
+                <InfoRow title="No tools are allowed now" />
+              ) : (
+                allowedNow.map((tool) => (
+                  <InfoRow
+                    key={tool.name}
+                    title={tool.name}
+                    value={publishingAllowed.includes(tool.name) ? "Publishes" : "Allowed"}
+                    {...(publishingAllowed.includes(tool.name)
+                      ? { valueTone: "danger" as const }
+                      : {})}
+                  />
+                ))
+              )}
+              {publishingAllowed.length === 0 ? null : (
+                <CheckRow
+                  title="Set write / publishing tools to Ask first"
+                  detail={publishingAllowed.join(", ")}
+                  checked={askPublishing}
+                  disabled={locked}
+                  onChange={(event) => setAskPublishing(event.currentTarget.checked)}
+                />
+              )}
+              <ActionRow disabled={locked} onClick={() => void submit()}>
+                Confirm and save
+              </ActionRow>
+              <ActionRow disabled={locked} onClick={() => setConfirming(false)}>
+                Cancel
+              </ActionRow>
+            </Group>
+          </section>
+        )}
       </form>
 
       {plug?.oauth === undefined ? null : (
@@ -974,6 +1189,8 @@ function PlugForm({
           review={review}
           askChanged={askChanged}
           onAskChanged={setAskChanged}
+          askPublicWrite={askPublicWrite}
+          onAskPublicWrite={setAskPublicWrite}
           disabled={locked}
           onAnswer={(accept) => void answerReview(accept)}
         />

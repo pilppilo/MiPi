@@ -86,16 +86,16 @@ import {
 } from "./vault-connector.ts";
 import { ConversationMeta } from "./conversations.ts";
 import { connectorsOf } from "./connectors.ts";
-import type { Origins } from "./origin.ts";
+import type { Origins, RunInput } from "./origin.ts";
 import { contextTouched, runTouched, untrustedToolNames } from "./untrusted.ts";
-import { readOrigins } from "./egress-lock.ts";
+import { type PrivateOriginEntry, readOriginEntries } from "./egress-lock.ts";
 import { FETCH_TIMEOUT_MS, MAX_RAW_BYTES, MAX_REDIRECTS, readCapped } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import {
   addressRefusal,
   type AskFacts,
-  askDecision,
+  askReason,
   checkLoginReadPaths,
   crossHost,
   inReadPaths,
@@ -108,6 +108,8 @@ import {
   headerRefusal,
   methodRefusal,
   rawPathOf,
+  type SharePolicy,
+  type VaultAskReason,
   rawPathRefusal,
   READ_METHODS,
   type HttpMethod,
@@ -373,6 +375,13 @@ export interface SecretCall {
    * item, so a caller can't send a header secret where it expected a sign-in it renews itself.
    */
   readonly oauth?: boolean;
+  /**
+   * The caller's id for the destination (one connection of its, MIPI-154): then only data recorded from that same
+   * source counts as the destination's own, never a vault secret's on the same host.
+   */
+  readonly targetSourceId?: string;
+  /** Held data from other sources the destination may take, as the caller counts them now (MIPI-154). */
+  readonly sharePolicy?: SharePolicy;
 }
 
 /** Who is calling, and what the turn is: the policy and the ask read these. */
@@ -403,6 +412,8 @@ export type SecretFetchResult =
       readonly method: string;
       readonly host: string;
       readonly path: string;
+      /** Why it asks (MIPI-154), for a caller's card. */
+      readonly reason: VaultAskReason;
     }
   | {
       readonly kind: "response";
@@ -2062,21 +2073,30 @@ export class Vault implements AgentVault, EphemeralRows {
       policy.login !== undefined &&
       this.#loginNameShared(row.id, info.name, policy.hosts[0] ?? "");
     // The owner, from Settings, is the one acting: nothing to ask (`fetchAsOwner`).
-    const decision =
+    const reason: VaultAskReason | undefined =
       bot === undefined
-        ? "allow"
+        ? undefined
         : // "none" was refused above; asking is the closed answer should it get here.
-          sharedName || policy.botAccess === "none"
-          ? "ask"
-          : askDecision(
-              policy.botAccess,
-              call.intent,
-              bot.facts,
-              policy.approvedHosts?.includes(target) === true,
-              target,
-              // An owner's Allow covers changes sent as POST only: the one method a caller marks this way.
-              call.allowlisted === true && method === "POST",
-            );
+          policy.botAccess === "none"
+          ? "always-ask"
+          : sharedName
+            ? "shared-name"
+            : askReason(
+                policy.botAccess,
+                call.intent,
+                bot.facts,
+                policy.approvedHosts?.includes(target) === true,
+                target,
+                // An owner's Allow covers changes sent as POST only: the one method a caller marks this way.
+                call.allowlisted === true && method === "POST",
+                {
+                  ...(call.targetSourceId === undefined
+                    ? {}
+                    : { targetSourceId: call.targetSourceId }),
+                  ...(call.sharePolicy === undefined ? {} : { sharePolicy: call.sharePolicy }),
+                },
+              );
+    const decision = reason === undefined ? "allow" : "ask";
     // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go
     // without a second card, unless something untrusted was read after the owner answered. Changes still ask. A card
     // that warned the owner (the run read outside content, or didn't start with them) approves no read: signing in on
@@ -2105,6 +2125,7 @@ export class Vault implements AgentVault, EphemeralRows {
         method,
         host: target,
         path: checked.url.pathname,
+        reason: reason ?? "always-ask",
       };
     }
     const allowed: AuditDecision = decision === "ask" || bot === undefined ? "approved" : "allowed";
@@ -3872,6 +3893,12 @@ export async function resolveBotId(
   }
 }
 
+const ownersOwn = (authority: RunInput["authority"]): boolean =>
+  authority === "owner" || authority === "owner-automated";
+
+const hostsOfEntries = (entries: readonly PrivateOriginEntry[]): string[] =>
+  [...new Set(entries.map(({ host }) => host))].sort();
+
 /**
  * What the ask decision needs to know about the running turn: whether the chat can still see untrusted content (since
  * its last plain reset, MIPI-122), whether any input
@@ -3901,13 +3928,22 @@ export async function turnFacts(
   callId?: string,
 ): Promise<AskFacts> {
   const inputs = await origins.runInputs(tx, conversationId);
+  const entries = await readOriginEntries(tx, conversationId);
   return {
     // The chat, not just this run (MIPI-122): a page or a secret's response read in an earlier turn is still in the
     // model's context until a plain reset, and can steer this call as well.
     untrustedRun: await contextTouched(tx, conversationId, untrustedTools, callId),
     nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
+    // Fails closed (MIPI-154): an input whose registration names no authority counts as external, automated or not.
+    externalInput: inputs.length === 0 || inputs.some(({ authority }) => !ownersOwn(authority)),
+    externalSources: [
+      ...new Set(
+        inputs.filter(({ authority }) => !ownersOwn(authority)).map(({ origin }) => origin.source),
+      ),
+    ],
     automated: inputs.some(({ origin }) => origin.automated),
-    privateOrigins: await readOrigins(tx, conversationId),
+    privateOrigins: hostsOfEntries(entries),
+    privateOriginEntries: entries,
   };
 }
 

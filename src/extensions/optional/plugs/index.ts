@@ -64,6 +64,9 @@ export const plugsExtension: MipiExtension = {
   ],
   capabilities: [PLUGS_CAPABILITY],
   routes: [plugsRoutes],
-  // A sign-in's return waking the chat that started it (`wake.ts`): automated, never the owner's own words.
-  origins: [{ prefix: PLUG_ORIGIN_PREFIX, source: "plug", automated: true }],
+  // A sign-in's return waking the chat that started it (`wake.ts`): automated, never the owner's own words, but the
+  // owner started that sign-in (`owner-automated`, MIPI-154).
+  origins: [
+    { prefix: PLUG_ORIGIN_PREFIX, source: "plug", automated: true, authority: "owner-automated" },
+  ],
 };

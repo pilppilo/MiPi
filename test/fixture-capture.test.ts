@@ -382,7 +382,14 @@ async function seedVault(): Promise<void> {
         conversationId: 1,
         botId: 1,
         tool: "secret_get",
-        facts: { untrustedRun: false, nonOwnerInput: false, automated: false, privateOrigins: [] },
+        facts: {
+          untrustedRun: false,
+          nonOwnerInput: false,
+          externalInput: false,
+          externalSources: [],
+          automated: false,
+          privateOrigins: [],
+        },
       },
     );
     expect(used.kind).toBe("response");

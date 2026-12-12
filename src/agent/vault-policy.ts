@@ -36,6 +36,7 @@ export {
 import { normalHost } from "./settings.ts";
 import type { LoginSite } from "./vault-connector.ts";
 import { refusedUrl } from "./outbound.ts";
+import type { PrivateOriginEntry } from "./egress-lock.ts";
 
 /** Methods that only read: the ones `auto` may allow, and the only ones that follow a redirect. */
 export const READ_METHODS: readonly HttpMethod[] = ["GET", "HEAD"];
@@ -844,8 +845,16 @@ export type AskFacts = {
    * its last plain reset, not just this run (MIPI-122). The field keeps its name: the wire and the cards use it.
    */
   readonly untrustedRun: boolean;
-  /** An input of the turn has authority other than `owner` (the relay, a bot hop), or there is none. */
+  /** An input of the turn has authority other than `owner` (the relay, a bot hop, a reminder), or there is none. */
   readonly nonOwnerInput: boolean;
+  /**
+   * An input of the turn has authority other than `owner` or `owner-automated` (the relay, a bot hop, or an input
+   * whose registration says nothing), or there is none (MIPI-154). Fails closed: only an explicit registration lets a
+   * turn the owner didn't type count as the owner's own.
+   */
+  readonly externalInput: boolean;
+  /** The sources (`InputOrigin.source`) of the turn's external inputs, for a card to name (MIPI-154). */
+  readonly externalSources: readonly string[];
   /** An input of the turn is automated (a reminder). */
   readonly automated: boolean;
   /**
@@ -853,21 +862,96 @@ export type AskFacts = {
    * on any other host asks, so a secret can't carry data from one site to another in its URL.
    */
   readonly privateOrigins: readonly string[];
+  /**
+   * The same, with where each came from (MIPI-154). Absent (facts built by hand): every host in `privateOrigins` reads
+   * as locked to itself.
+   */
+  readonly privateOriginEntries?: readonly PrivateOriginEntry[];
 };
 
-/** Whether the chat holds private data from a host other than `target` (MIPI-119). */
-export const crossHost = (facts: Pick<AskFacts, "privateOrigins">, target: string): boolean =>
-  facts.privateOrigins.some((host) => host !== target);
+/**
+ * Which held private data a call may carry beside its own host (MIPI-154), as the calling extension knows its sources
+ * now. Generic: core knows only groups and source ids.
+ */
+export type SharePolicy = {
+  /** The group the destination belongs to. */
+  readonly shareGroup: string;
+  /** The sources the caller counts in that group now: each by its host and id, as recorded. */
+  readonly eligibleSources: readonly { readonly host: string; readonly sourceId: string }[];
+};
+
+/** Where a call goes, as `crossHost` weighs what the chat holds. */
+export type CallTarget = {
+  /** The caller's id for the destination (one connection of its): then only that source's own data is its own. */
+  readonly targetSourceId?: string;
+  readonly sharePolicy?: SharePolicy;
+};
+
+/** What a chat holds, with provenance: the facts' entries, or each host locked when the facts carry none. */
+export const heldEntries = (
+  facts: Pick<AskFacts, "privateOrigins" | "privateOriginEntries">,
+): readonly PrivateOriginEntry[] =>
+  facts.privateOriginEntries ?? facts.privateOrigins.map((host) => ({ host }));
 
 /**
- * Whether a call that passed every check may go now or must ask the owner. A change asks, unless the owner allowed it
- * outright in the caller's settings, it stays on hosts the chat holds data from, and the secret isn't "Always ask". A read asks under
- * `approve`; under `first-use` on a host the owner hasn't approved yet (MIPI-116); and under `auto` and `first-use`
- * too when the chat can still see untrusted content, holds private data from another host (MIPI-119), answers a
- * non-owner input, or is automated. `none` never gets here: it is
- * refused before.
+ * Whether one held entry may go to `target` (MIPI-154): the destination's own data (the same host for a call that
+ * names no source; the same host and source for one that does, never another source's data on that host), or data
+ * its share policy covers: recorded in the group when it arrived, and from a source the caller still counts in it.
  */
-export function askDecision(
+export function entryGoes(
+  entry: PrivateOriginEntry,
+  target: string,
+  call: CallTarget = {},
+): boolean {
+  if (
+    call.targetSourceId === undefined
+      ? entry.host === target
+      : entry.host === target && entry.sourceId === call.targetSourceId
+  ) {
+    return true;
+  }
+  const policy = call.sharePolicy;
+  return (
+    policy !== undefined &&
+    entry.shareGroup !== undefined &&
+    entry.sourceId !== undefined &&
+    entry.shareGroup === policy.shareGroup &&
+    policy.eligibleSources.some(
+      ({ host, sourceId }) => host === entry.host && sourceId === entry.sourceId,
+    )
+  );
+}
+
+/** Whether the chat holds private data that may not go to `target` (MIPI-119, MIPI-154). */
+export const crossHost = (
+  facts: Pick<AskFacts, "privateOrigins" | "privateOriginEntries">,
+  target: string,
+  call: CallTarget = {},
+): boolean => heldEntries(facts).some((entry) => !entryGoes(entry, target, call));
+
+/**
+ * Why the vault asks the owner about a call (MIPI-154), most specific first: the secret's own "Always ask", a login
+ * sharing its name, a change the caller didn't allow outright, private data from elsewhere, then the turn.
+ */
+export type VaultAskReason =
+  | "always-ask"
+  | "shared-name"
+  | "not-allowlisted"
+  | "cross-host"
+  | "first-use"
+  | "untrusted-run"
+  | "non-owner-input"
+  | "automated";
+
+/**
+ * Why a call that passed every check must ask the owner, or undefined when it may go now. A change asks, unless the
+ * owner allowed it outright in the caller's settings, it carries no private data to a host it may not reach, and the
+ * secret isn't "Always ask". A read asks under `approve`; under `first-use` on a host the owner hasn't approved yet
+ * (MIPI-116); and under `auto` and `first-use` too when the chat can still see untrusted content, holds private data
+ * from another host (MIPI-119), answers a non-owner input, or is automated. `none` never gets here: it is refused
+ * before.
+ */
+export function askReason(
   botAccess: Exclude<BotAccess, "none">,
   intent: SecretIntent,
   facts: AskFacts,
@@ -881,25 +965,43 @@ export function askDecision(
    * approval, so requiring one would make Allow ask every time under "first-use".
    */
   allowlisted = false,
-): "allow" | "ask" {
-  const clean =
-    !facts.untrustedRun && !facts.nonOwnerInput && !facts.automated && !crossHost(facts, target);
+  /** Which held data the destination may take beside its own host (MIPI-154). */
+  call: CallTarget = {},
+): VaultAskReason | undefined {
+  const cross = crossHost(facts, target, call);
   // The owner allowed this kind of call outright (a plug tool set to Allow): it goes whoever started the turn and
-  // whatever the chat read, except to a host other than one it holds private data from (MIPI-119), or under "Always
-  // ask", which is the secret's own setting.
+  // whatever the chat read, except with private data its destination may not take (MIPI-119), or under "Always ask",
+  // which is the secret's own setting.
   if (intent === "change") {
-    return allowlisted && !crossHost(facts, target) && botAccess !== "approve" ? "allow" : "ask";
+    if (botAccess === "approve") return "always-ask";
+    if (!allowlisted) return "not-allowlisted";
+    return cross ? "cross-host" : undefined;
   }
+  const turn = (): VaultAskReason | undefined =>
+    cross
+      ? "cross-host"
+      : facts.untrustedRun
+        ? "untrusted-run"
+        : facts.nonOwnerInput
+          ? "non-owner-input"
+          : facts.automated
+            ? "automated"
+            : undefined;
   switch (botAccess) {
     case "approve":
-      return "ask";
+      return "always-ask";
     case "auto":
-      return clean ? "allow" : "ask";
+      return turn();
     case "first-use":
-      return clean && hostApproved ? "allow" : "ask";
+      return turn() ?? (hostApproved ? undefined : "first-use");
     default: {
       const _: never = botAccess;
-      return "ask";
+      return "always-ask";
     }
   }
+}
+
+/** `askReason` as a yes or no: whether a call that passed every check may go now or must ask the owner. */
+export function askDecision(...args: Parameters<typeof askReason>): "allow" | "ask" {
+  return askReason(...args) === undefined ? "allow" : "ask";
 }

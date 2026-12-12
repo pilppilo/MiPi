@@ -22,6 +22,7 @@ import { connectorsOf } from "../../../agent/connectors.ts";
 import { ConversationMeta } from "../../../agent/conversations.ts";
 import type { DeliveryDestination } from "../../../agent/delivery.ts";
 import { describeOrigins, recordOrigin } from "../../../agent/egress-lock.ts";
+import { plugOriginSource } from "./rules.ts";
 import type { Context } from "../../../agent/pi/context.ts";
 import type {
   ApprovalDescribeContext,
@@ -424,8 +425,14 @@ async function listFirstTools(
           ownHosts: manager.ownHosts,
         });
   const listed = await listTools(sessionKey(plug), post, staticHeadersOf(plug));
-  if (plug.auth.kind === "secret" && (listed.kind === "tools" || listed.kind === "error")) {
-    await api.commit((tx) => recordOrigin(tx, api.conversationId, plugHost(plug)), context);
+  // Recorded with where it came from as the plug stands (MIPI-154): one set to public results only records nothing.
+  const source = plugOriginSource(plug);
+  if (
+    plug.auth.kind === "secret" &&
+    source !== undefined &&
+    (listed.kind === "tools" || listed.kind === "error")
+  ) {
+    await api.commit((tx) => recordOrigin(tx, api.conversationId, plugHost(plug), source), context);
   }
   if (listed.kind !== "tools") return toolText(listedText(lead, plug, listed, undefined));
   const cut = cutTools(listed.tools);

@@ -189,7 +189,14 @@ const caller = (botId: number): SecretCaller => ({
   conversationId: botId,
   botId,
   tool: "plug_call:Cloud/zones",
-  facts: { untrustedRun: false, nonOwnerInput: false, automated: false, privateOrigins: [] },
+  facts: {
+    untrustedRun: false,
+    nonOwnerInput: false,
+    externalInput: false,
+    externalSources: [],
+    automated: false,
+    privateOrigins: [],
+  },
 });
 
 const call = (secretId: string, extra: { readonly oauth?: boolean } = { oauth: true }) => ({
@@ -1065,6 +1072,7 @@ describe("Settings → Plugs over OAuth", () => {
           {
             id,
             toolCount: 1,
+            toolCounts: { allowed: 0, ask: 1, block: 0 },
             oauth: { status: "connected", scopes: ["read", "write"], dcr: true },
           },
         ],

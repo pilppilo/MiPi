@@ -998,6 +998,8 @@ export interface ApprovalSummary {
   readonly summary: string;
   /** Why it needs a yes. */
   readonly reason: string;
+  /** Why it asks, as a stable code (MIPI-154), such as `data-going-outside`. Optional: older builds send none. */
+  readonly reasonCode?: string;
   /** The call's arguments as JSON text, cut to `MAX_APPROVAL_ARGUMENTS_CHARACTERS`. */
   readonly arguments: string;
   /** When it times out (milliseconds since the epoch): then it counts as denied. */
@@ -2578,6 +2580,10 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
     tool: value.tool,
     summary: value.summary,
     reason: value.reason,
+    // Additive (MIPI-154): a code this build can't read is left out, never a reason to drop the list.
+    ...(typeof value.reasonCode === "string" && /^[a-z][a-z-]{0,39}$/.test(value.reasonCode)
+      ? { reasonCode: value.reasonCode }
+      : {}),
     arguments: value.arguments,
     ...(value.secretRequest === undefined
       ? value.loginRequest === undefined

@@ -3,6 +3,9 @@
  * in cleanly from chat. One list for both doors into it: `plug_directory` in chat, and Settings → Plugs' quick add
  * (sent with `GET /api/plugs`). It lives here, in the optional extension, so removing Plugs leaves none of it behind.
  *
+ * Entries may suggest a trust (MIPI-154) and name the tools that publish; Settings only shows these, never applies
+ * them for the owner.
+ *
  * `plug_directory` only reads this static list: no network, nothing remote, so it is neither untrusted nor gated.
  * Every entry is HTTPS on a public host (`test/plugs-directory.test.ts`); none is a legacy `/sse` address.
  */
@@ -12,6 +15,36 @@ import type { PlugDirectoryEntry } from "../../../lib/plugs.ts";
 import { toolText } from "./tools.ts";
 
 export const PLUG_DIRECTORY_TOOL = "plug_directory";
+
+/**
+ * GitHub MCP tools that write somewhere others can read (MIPI-154): on a public repository, an issue, comment, pull
+ * request, file or gist is published. Settings offers to set them to Ask first when the owner trusts GitHub.
+ */
+const GITHUB_PUBLIC_WRITE_TOOLS: readonly string[] = [
+  "add_issue_comment",
+  "add_comment_to_pending_review",
+  "add_sub_issue",
+  "create_and_submit_pull_request_review",
+  "create_branch",
+  "create_gist",
+  "create_issue",
+  "create_or_update_file",
+  "create_pull_request",
+  "create_pull_request_review",
+  "create_repository",
+  "delete_file",
+  "fork_repository",
+  "issue_write",
+  "merge_pull_request",
+  "pull_request_review_write",
+  "push_files",
+  "sub_issue_write",
+  "submit_pending_pull_request_review",
+  "update_gist",
+  "update_issue",
+  "update_pull_request",
+  "update_pull_request_branch",
+];
 
 export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
   {
@@ -23,6 +56,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     description: "Manage a Cloudflare account: Workers, DNS, zones, R2, D1 and more.",
     docsUrl:
       "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+    suggestedTrust: "mine",
   },
   {
     id: "cloudflare-docs",
@@ -45,6 +79,9 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     description: "Repositories, issues, pull requests and Actions on GitHub.",
     docsUrl:
       "https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/set-up-the-github-mcp-server",
+    suggestedTrust: "mine",
+    // Tools that write where others can read it (a public repository's issues, pull requests, files and gists).
+    publicWriteTools: GITHUB_PUBLIC_WRITE_TOOLS,
   },
   {
     id: "plane",
@@ -62,6 +99,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     ],
     description: "Work items, projects, cycles and pages in a Plane workspace.",
     docsUrl: "https://developers.plane.so/dev-tools/mcp-server",
+    suggestedTrust: "mine",
   },
   {
     id: "linear",
@@ -71,6 +109,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     auth: "oauth",
     description: "Issues, projects and comments in Linear.",
     docsUrl: "https://linear.app/docs/mcp",
+    suggestedTrust: "mine",
   },
   {
     id: "notion",
@@ -91,6 +130,8 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     auth: "oauth",
     description: "Web search and page contents. Signs in with your Exa account.",
     docsUrl: "https://exa.ai/mcp",
+    // Exa answers with public web results: nothing it says is the owner's private data (MIPI-154).
+    suggestedTrust: "public",
   },
   {
     id: "context7",

@@ -1,0 +1,167 @@
+/**
+ * Settings → Plugs' data trust in a live DOM (MIPI-154): setting a plug as the owner's service waits for a confirm
+ * that lists what runs without asking and offers its publishing tools back to Ask first; a refresh's review offers the
+ * same for a new publishing tool.
+ */
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SettingsPlugsSection } from "../src/client/SettingsPlugsSection.tsx";
+import { type SettingsNav, SettingsNavContext } from "../src/client/settings-nav.tsx";
+import { PLUG_DIRECTORY } from "../src/extensions/optional/plugs/directory.ts";
+import type { PlugRefresh, PlugView } from "../src/lib/plugs.ts";
+import { ROOT_CONVERSATION_ID } from "../src/protocol.ts";
+import { choiceTrigger, cleanup, click, mount, pickChoice } from "./helpers/dom.tsx";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const ID = "plg_0123456789abcdef";
+const plug: PlugView = {
+  id: ID,
+  name: "GitHub",
+  url: "https://api.githubcopilot.com/mcp/",
+  auth: { kind: "none" },
+  bots: [ROOT_CONVERSATION_ID],
+  permission: "allow",
+  toolPermissions: { create_issue: "ask" },
+  createdAt: 0,
+  updatedAt: 0,
+  host: "api.githubcopilot.com",
+  toolCount: 3,
+  toolCounts: { allowed: 2, ask: 1, block: 0 },
+  fetchedAt: 1,
+};
+
+const TOOLS = [
+  { name: "get_issue", description: "Reads an issue" },
+  { name: "add_issue_comment", description: "Comments on an issue" },
+  { name: "create_issue", description: "Opens an issue" },
+];
+
+const review: PlugRefresh = {
+  kind: "review",
+  previewToken: "t".repeat(32),
+  expiresAt: Date.now() + 600_000,
+  added: [
+    { name: "push_files", description: "Pushes", allowed: true, publicWrite: true },
+    { name: "list_tags", description: "Lists", allowed: true },
+  ],
+  removed: [],
+  changed: [],
+  unchanged: 3,
+  dropped: 0,
+  more: false,
+  protocolVersion: "2025-06-18",
+  tools: [...TOOLS, { name: "push_files", description: "Pushes" }],
+};
+
+function api() {
+  const sent: { url: string; method: string; body: unknown }[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    sent.push({
+      url,
+      method: init?.method ?? "GET",
+      body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined,
+    });
+    if (url === "/api/plugs") {
+      return Response.json({ plugs: [plug], secrets: [], directory: PLUG_DIRECTORY });
+    }
+    if (url.endsWith("/tools")) return Response.json({ tools: TOOLS });
+    if (url.endsWith("/refresh")) return Response.json(review);
+    if (url.endsWith("/refresh/accept")) {
+      return Response.json({ ...review, kind: "saved", toolPermissions: {} });
+    }
+    return Response.json(plug);
+  });
+  return sent;
+}
+
+const nav: SettingsNav = {
+  phone: false,
+  push: () => {},
+  back: () => {},
+  setDirty: () => {},
+  close: () => {},
+};
+
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+};
+
+const button = (text: string): HTMLButtonElement => {
+  const found = [...document.querySelectorAll("button")].find(
+    (one) => one.textContent?.trim() === text,
+  );
+  if (found === undefined) throw new Error(`No button ${text}`);
+  return found;
+};
+
+async function show() {
+  mount(
+    <SettingsNavContext value={nav}>
+      <SettingsPlugsSection
+        disabled={false}
+        conversations={[{ id: ROOT_CONVERSATION_ID, kind: "main", name: "MiPi" } as never]}
+        label={() => "MiPi"}
+        initialPlug={ID}
+      />
+    </SettingsNavContext>,
+  );
+  await settle();
+}
+
+describe("Settings → Plugs: data trust (MIPI-154)", () => {
+  it("confirms setting a plug as yours, and sets its allowed publishing tools to Ask first", async () => {
+    const sent = api();
+    await show();
+    expect(document.body.textContent).toContain("MiPi suggests My service");
+    pickChoice(choiceTrigger("This service is"), "My service");
+    await settle();
+    click(button("Save"));
+    await settle();
+    // Nothing is saved yet: the confirm lists what runs without asking.
+    expect(sent.some(({ method }) => method === "PATCH")).toBe(false);
+    const panel = document.querySelector('[aria-label="Confirm data trust"]')!;
+    expect(panel.querySelector('[role="alert"]')?.textContent).toContain(
+      "Set GitHub as your service?",
+    );
+    const rows = [...panel.querySelectorAll(".ui-row")].map((row) => row.textContent ?? "");
+    expect(rows.some((row) => row.includes("get_issue") && row.includes("Allowed"))).toBe(true);
+    expect(rows.some((row) => row.includes("add_issue_comment") && row.includes("Publishes"))).toBe(
+      true,
+    );
+    expect(rows.some((row) => row.includes("create_issue"))).toBe(false);
+    expect(
+      [...panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map(
+        (box) => box.checked,
+      ),
+    ).toEqual([true]);
+    click(button("Confirm and save"));
+    await settle();
+    const patch = sent.find(({ method }) => method === "PATCH");
+    expect(patch?.body).toMatchObject({
+      trust: "mine",
+      permission: "allow",
+      toolPermissions: { create_issue: "ask", add_issue_comment: "ask" },
+    });
+  });
+
+  it("offers a new allowed publishing tool back to Ask first in a refresh's review", async () => {
+    const sent = api();
+    await show();
+    click(button("Refresh tools"));
+    await settle();
+    const panel = document.querySelector('[aria-label="Review tool changes"]')!;
+    expect(panel.textContent).toContain("New · Allowed · publishes");
+    expect(panel.textContent).toContain("Set new write / publishing tools to Ask first");
+    click(button("Accept changes"));
+    await settle();
+    expect(sent.find(({ url }) => url.endsWith("/refresh/accept"))?.body).toEqual({
+      previewToken: "t".repeat(32),
+      askChanged: false,
+      askPublicWrite: true,
+    });
+  });
+});

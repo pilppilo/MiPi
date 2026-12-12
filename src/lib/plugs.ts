@@ -38,6 +38,20 @@ export type ToolPermission = "allow" | "ask" | "block";
 /** A plug's default, for every tool it has no setting for (one the service adds later too). */
 export type PlugPermission = "ask" | "allow";
 
+/**
+ * Where a plug's answers stand against the private-data lock (MIPI-154). `outside`: a third party; what it says is
+ * locked to it. `mine`: one of the owner's own services; what it says may go to the owner's other services set to
+ * `mine`, never outside. `public`: public results only; what it says isn't private data at all. Every plug is treated
+ * as outside for sending: data the chat holds never goes to an `outside` or `public` plug without the owner's yes.
+ */
+export type PlugTrust = "outside" | "mine" | "public";
+export const PLUG_TRUSTS: readonly PlugTrust[] = ["outside", "mine", "public"];
+
+/** A plug's trust: absent (every plug saved before MIPI-154) reads as outside. */
+export const trustOf = (plug: { readonly trust?: PlugTrust | undefined }): PlugTrust =>
+  // Stored data a newer build may have written: a value this build doesn't know reads as outside.
+  plug.trust !== undefined && PLUG_TRUSTS.includes(plug.trust) ? plug.trust : "outside";
+
 export type PlugConfig = {
   readonly id: string;
   readonly name: string;
@@ -49,6 +63,8 @@ export type PlugConfig = {
   readonly permission: PlugPermission;
   /** Per tool, by name: overrides the default. */
   readonly toolPermissions: Record<string, ToolPermission>;
+  /** Where its answers stand against the private-data lock (MIPI-154). Absent: outside. Only the owner sets it. */
+  readonly trust?: PlugTrust;
   readonly createdAt: number;
   readonly updatedAt: number;
 };
@@ -57,11 +73,80 @@ export type PlugConfig = {
 export type PlugView = PlugConfig & {
   readonly host: string;
   readonly toolCount: number;
+  /** Its kept tools by what they're set to now, counted by the server (MIPI-154). */
+  readonly toolCounts: ToolCounts;
   readonly fetchedAt?: number;
   readonly protocolVersion?: string;
   /** For a plug that signs in with OAuth: whether it is signed in. */
   readonly oauth?: PlugOAuthStatus;
 };
+
+/** How many of a plug's kept tools are set to each choice, by their own setting or the plug's default. */
+export type ToolCounts = { readonly allowed: number; readonly ask: number; readonly block: number };
+
+/** A tool's setting: its own, or the plug's default. A server's hints never count. */
+export const toolSettingOf = (
+  plug: {
+    readonly permission: PlugPermission;
+    readonly toolPermissions: Record<string, ToolPermission>;
+  },
+  tool: string,
+): ToolPermission =>
+  Object.hasOwn(plug.toolPermissions, tool) ? plug.toolPermissions[tool]! : plug.permission;
+
+/** The counts for a plug's tools, as `GET /api/plugs` sends them. */
+export function countTools(
+  plug: {
+    readonly permission: PlugPermission;
+    readonly toolPermissions: Record<string, ToolPermission>;
+  },
+  tools: readonly { readonly name: string }[],
+): ToolCounts {
+  let allowed = 0;
+  let ask = 0;
+  let block = 0;
+  for (const { name } of tools) {
+    const setting = toolSettingOf(plug, name);
+    if (setting === "allow") allowed += 1;
+    else if (setting === "ask") ask += 1;
+    else block += 1;
+  }
+  return { allowed, ask, block };
+}
+
+/**
+ * A plug's row in Settings: its permissions in a few words, never counting a blocked tool as allowed (MIPI-154). A
+ * plug with no tools kept yet shows its default.
+ */
+export function permissionSummary(plug: {
+  readonly permission: PlugPermission;
+  readonly toolCounts: ToolCounts;
+}): string {
+  const { allowed, ask, block } = plug.toolCounts;
+  if (allowed + ask + block === 0) return plug.permission === "allow" ? "Allowed" : "Ask first";
+  if (allowed === 0 && ask === 0) return "Blocked";
+  if (ask === 0) return "Allowed";
+  if (allowed === 0) return "Ask first";
+  return plug.permission === "allow"
+    ? `Allowed · ${ask} ask first`
+    : `Ask first · ${allowed} allowed`;
+}
+
+/** A plug's trust as a badge on its row: "Yours", "Public", or nothing for an outside service. */
+export function trustBadge(trust: PlugTrust): string | undefined {
+  switch (trust) {
+    case "mine":
+      return "Yours";
+    case "public":
+      return "Public";
+    case "outside":
+      return undefined;
+    default: {
+      const _: never = trust;
+      return undefined;
+    }
+  }
+}
 
 /** `POST /api/plugs/:id/oauth/start`: where the browser goes to sign in. */
 export type PlugOAuthStart = { readonly authorizeUrl: string };
@@ -116,7 +201,25 @@ export type PlugDirectoryEntry = {
   readonly secretHint?: string;
   readonly description: string;
   readonly docsUrl: string;
+  /** The trust Settings suggests for it (MIPI-154): only a note, never set for the owner. */
+  readonly suggestedTrust?: PlugTrust;
+  /**
+   * Its tools that write somewhere others can read (a public GitHub comment): Settings offers to set them to Ask first
+   * when the owner trusts the plug or lets new tools run, and when a refresh brings one in.
+   */
+  readonly publicWriteTools?: readonly string[];
 };
+
+/** The directory entry a plug's address belongs to: the same host. */
+export function directoryEntryFor(
+  directory: readonly PlugDirectoryEntry[],
+  url: string,
+): PlugDirectoryEntry | undefined {
+  const host = URL.parse(url)?.hostname.toLowerCase();
+  return host === undefined
+    ? undefined
+    : directory.find((entry) => URL.parse(entry.url)?.hostname.toLowerCase() === host);
+}
 
 /** `GET /api/plugs`. */
 export type PlugsList = {
@@ -134,6 +237,8 @@ export type PlugInput = {
   readonly bots: readonly number[];
   readonly permission?: PlugPermission;
   readonly toolPermissions?: Record<string, ToolPermission>;
+  /** Only from Settings: no bot tool sets it (MIPI-154). */
+  readonly trust?: PlugTrust;
 };
 
 /** A tool as Settings lists it. */
@@ -155,8 +260,14 @@ export const MAX_SHOWN_DESCRIPTION = 500;
 
 /** What a refresh found, against the tools kept before. */
 type RefreshDiff = {
-  /** New tools, with their descriptions, and whether the plug's default would allow them. */
-  readonly added: readonly (PlugToolSummary & { readonly allowed: boolean })[];
+  /**
+   * New tools, with their descriptions, whether the plug's default would allow them, and whether the directory names
+   * them as writing somewhere public (MIPI-154).
+   */
+  readonly added: readonly (PlugToolSummary & {
+    readonly allowed: boolean;
+    readonly publicWrite?: true;
+  })[];
   readonly removed: readonly string[];
   readonly changed: readonly PlugToolChange[];
   readonly unchanged: number;
@@ -194,4 +305,6 @@ export type PlugRefreshAccept = {
   readonly previewToken: string;
   /** Set each changed tool that was allowed back to Ask first. */
   readonly askChanged?: boolean;
+  /** Set each new allowed tool that writes somewhere public to Ask first (MIPI-154). */
+  readonly askPublicWrite?: boolean;
 };

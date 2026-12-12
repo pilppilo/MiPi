@@ -38,6 +38,7 @@ const plug = (overrides: Partial<PlugView> = {}): PlugView => ({
   updatedAt: 0,
   host: "mcp.cloudflare.com",
   toolCount: 0,
+  toolCounts: { allowed: 0, ask: 0, block: 0 },
   oauth: { status: "needs-sign-in" },
   ...overrides,
 });

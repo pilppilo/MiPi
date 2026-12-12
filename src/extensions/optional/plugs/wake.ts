@@ -11,7 +11,7 @@
  * plain words instead, without the model; the web shows how it went in Settings, where the browser lands anyway.
  */
 import { isArchived } from "../../../agent/archive.ts";
-import { recordOrigin } from "../../../agent/egress-lock.ts";
+import { type PrivateOriginSource, recordOrigin } from "../../../agent/egress-lock.ts";
 import { expectProactive, measureToday, proactiveHold } from "../../../agent/gates.ts";
 import { BACKGROUND_CONTEXT } from "../../../agent/pi/context.ts";
 import type { ConversationId } from "../../../agent/pi/durable.ts";
@@ -49,6 +49,11 @@ export type WakeMessage = {
    * has read outside content.
    */
   readonly fromHost?: string;
+  /**
+   * Where that text is recorded as coming from (MIPI-154), as the plug stood when it answered. Absent with `fromHost`
+   * set: a plug set to public results only, whose text is untrusted but not private.
+   */
+  readonly fromSource?: PrivateOriginSource;
 };
 
 export type WakeOutcome = "admitted" | "held" | "archived" | "gone" | "no-connectors" | "already";
@@ -113,7 +118,9 @@ async function admitWake(
     }
     // Before the admission: a transaction reads entries only before its first table write.
     if (message.fromHost !== undefined) {
-      await recordOrigin(tx, id, message.fromHost);
+      if (message.fromSource !== undefined) {
+        await recordOrigin(tx, id, message.fromHost, message.fromSource);
+      }
       await markInputUntrusted(tx, id, message.requestId);
     }
     const zone = (await tx.doc(AgentSettings)).timeZone;
