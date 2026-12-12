@@ -159,6 +159,7 @@ export interface BrowserLifecycle {
   /** Starts the browser on `screen` (a running one keeps its screen) and waits until it is ready. */
   start(screen: BrowserScreen): Promise<BrowserStatus>;
   stop(): Promise<BrowserStatus>;
+  clearProfile?(): Promise<void>;
   /** The running run, if any, and every ended run not yet acknowledged, oldest first. */
   runs(): Promise<readonly BrowserRun[]>;
   /** Forgets ended runs the meter has billed. A run still going, or one unknown, is left alone. */

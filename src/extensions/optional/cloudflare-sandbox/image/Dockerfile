@@ -8,7 +8,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     chromium \
     xvfb x11vnc fluxbox \
-    novnc websockify socat \
+    novnc websockify socat procps \
     fonts-noto fonts-noto-color-emoji fonts-noto-cjk \
     ca-certificates tini \
   && rm -rf /var/lib/apt/lists/* \
@@ -18,6 +18,7 @@ RUN apt-get update \
 # start.sh relies on websockify's Origin check: fail the build, not the staging boot, if a package drops it.
 RUN python3 -c "import websockify.auth_plugins as p; assert hasattr(p, 'ExpectOrigin')"
 
+COPY --chmod=0755 profile-sync.sh /usr/local/bin/profile-sync.sh
 COPY --chmod=0755 start.sh /usr/local/bin/start.sh
 # Managed policy: no local files and no loopback hosts (the DevTools and noVNC ports live there).
 COPY --chmod=0644 policy.json /etc/chromium/policies/managed/mipi.json

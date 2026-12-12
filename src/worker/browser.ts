@@ -157,6 +157,9 @@ export async function handleBrowser(
       case `${BROWSER_ROOT}/start`:
         if (request.method !== "POST") return withBrowserHeaders(methodNotAllowed("POST"));
         return withBrowserHeaders(result(await agent().browserStart()));
+      case `${BROWSER_ROOT}/profile/clear`:
+        if (request.method !== "POST") return withBrowserHeaders(methodNotAllowed("POST"));
+        return withBrowserHeaders(result(await agent().browserClearProfile()));
       case `${BROWSER_ROOT}/stop`:
         if (request.method !== "POST") return withBrowserHeaders(methodNotAllowed("POST"));
         return withBrowserHeaders(result(await agent().browserStop()));

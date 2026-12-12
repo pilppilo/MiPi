@@ -26,7 +26,7 @@ const view = (overrides: Partial<BrowserView> = {}): BrowserView => ({
 });
 
 /** `/api/browser` as a fake: each GET answers the next view, and every request is kept. */
-function api(views: BrowserView[], liveView: () => Response) {
+function api(views: BrowserView[], liveView: () => Response, clear?: () => Promise<Response>) {
   const sent: { url: string; method: string; body: unknown }[] = [];
   let next = 0;
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
@@ -36,6 +36,7 @@ function api(views: BrowserView[], liveView: () => Response) {
     if (input === "/api/browser" && method === "GET") {
       return Response.json(views[Math.min(next++, views.length - 1)]);
     }
+    if (input === "/api/browser/profile/clear" && clear) return clear();
     if (input === "/api/browser/live-view") return liveView();
     if (input === "/api/browser/settings") {
       const current = views[views.length - 1]!;
@@ -72,6 +73,47 @@ const button = (text: string): HTMLButtonElement => {
 };
 
 describe("Settings → Browser", () => {
+  it("hides reset on unsupported browsers", async () => {
+    api([view()], () => Response.json({}));
+    await show();
+    expect(document.body.textContent).not.toContain("Clear saved browser data");
+  });
+  it("confirms in place, cancels, locks pending reset and lets the owner retry a failure", async () => {
+    const label = "Clear saved browser data";
+    const current = view({
+      backends: [{ id: "sandbox", label: "Cloud browser", liveView: true, canClearProfile: true }],
+    });
+    let answer!: (response: Response) => void;
+    const sent = api(
+      [current],
+      () => Response.json({}),
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await show();
+    click(button(label));
+    click(button("Cancel"));
+    expect(sent).toHaveLength(1);
+    click(button(label));
+    click(button("Clear"));
+    expect(button("Clear…").disabled).toBe(true);
+    expect(button("Refresh").disabled).toBe(true);
+    await act(async () => {
+      answer(Response.json({ error: "Reset failed" }, { status: 503 }));
+    });
+    expect(document.body.textContent).toContain("Reset failed");
+    click(button("Clear"));
+    await act(async () => {
+      answer(Response.json(current));
+    });
+    expect(button(label).disabled).toBe(false);
+    expect(document.body.textContent).not.toContain("Reset failed");
+    expect(sent.slice(1)).toEqual(
+      Array(2).fill({ url: "/api/browser/profile/clear", method: "POST", body: {} }),
+    );
+  });
   it("is a page with its title, Back to Settings on a phone, and Refresh", async () => {
     api([view()], () => Response.json({ liveViewUrl: LIVE_VIEW }));
     const back = vi.fn();

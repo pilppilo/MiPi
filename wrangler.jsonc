@@ -51,6 +51,9 @@
     // main lands here first; production deploys are by hand, after a backup.
     "staging": {
       "name": "mipi-staging",
+      "r2_buckets": [
+        { "binding": "BROWSER_PROFILES", "bucket_name": "mipi-browser-profiles-staging" },
+      ],
       "durable_objects": {
         "bindings": [
           {

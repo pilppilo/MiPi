@@ -47,6 +47,7 @@ export const browserApi = {
   update: (change: BrowserSettingsChange) =>
     request<BrowserView>(`${ROOT}/settings`, { method: "PUT", body: change }),
   start: () => request<BrowserStarted>(`${ROOT}/start`, { method: "POST", body: {} }),
+  clearProfile: () => request<BrowserView>(`${ROOT}/profile/clear`, { method: "POST", body: {} }),
   stop: () => request<BrowserView>(`${ROOT}/stop`, { method: "POST", body: {} }),
   /** The viewer's link of a browser already running (view-only unless taken over); refused when it isn't. */
   liveView: () =>

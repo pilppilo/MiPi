@@ -8,6 +8,7 @@ import type { BrowserScreenView, BrowserView } from "../lib/browser.ts";
 import { browserApi, type BrowserSettingsChange } from "./browser-api.ts";
 import {
   ChoiceRow,
+  DeleteRow,
   FieldRow,
   Footnote,
   Group,
@@ -28,7 +29,8 @@ const SCREENS: readonly { readonly value: BrowserScreenView; readonly label: str
 export function SettingsBrowserSection({ disabled }: { readonly disabled: boolean }) {
   const [view, setView] = useState<BrowserView | undefined>();
   const [failure, setFailure] = useState<string | undefined>();
-  const [busy, setBusy] = useState<"save" | "refresh" | undefined>();
+  const [busy, setBusy] = useState<"save" | "refresh" | "clear" | undefined>();
+  const [resetCount, setResetCount] = useState(0);
   const [hoursDraft, setHoursDraft] = useState("");
   const hoursId = useId();
 
@@ -189,6 +191,26 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
           )}
         </Group>
       </form>
+      {view.backends.some((b) => b.canClearProfile) && (
+        <DeleteRow
+          key={resetCount}
+          label="Clear saved browser data"
+          name="saved browser data"
+          verb="Clear"
+          note="This stops the cloud browser and removes cookies and site data. Vault logins stay saved."
+          disabled={locked}
+          onDelete={async () => {
+            setBusy("clear");
+            setFailure(undefined);
+            try {
+              show(await browserApi.clearProfile());
+              setResetCount((n) => n + 1);
+            } finally {
+              setBusy(undefined);
+            }
+          }}
+        />
+      )}
     </Page>
   );
 }
