@@ -37,6 +37,7 @@ import {
   registrationAuth,
   resourceCovers,
 } from "../src/extensions/optional/plugs/oauth.ts";
+import { clientDocumentUrl, prepareSignIn } from "../src/extensions/optional/plugs/ops.ts";
 import {
   checkAuth,
   type PlugConfig,
@@ -69,7 +70,15 @@ type Rpc = { readonly id?: number; readonly method: string; readonly params?: un
  * A service that signs in with OAuth: its MCP endpoint (401 with resource metadata without a valid bearer), its
  * protected resource metadata, an authorization server with dynamic registration, and a token endpoint that rotates.
  */
-function service(options: { readonly echo?: boolean } = {}) {
+function service(
+  options: {
+    readonly echo?: boolean;
+    /** The authorization server takes a client metadata document (MIPI-148). */
+    readonly cimd?: boolean;
+    /** The authorization server says it sends `iss` on its return (RFC 9207). */
+    readonly iss?: boolean;
+  } = {},
+) {
   let valid = new Set([ACCESS]);
   let refreshToken = REFRESH;
   let round = 1;
@@ -119,6 +128,8 @@ function service(options: { readonly echo?: boolean } = {}) {
           token_endpoint: `${AS}/token`,
           registration_endpoint: `${AS}/register`,
           code_challenge_methods_supported: ["S256"],
+          ...(options.cimd === true ? { client_id_metadata_document_supported: true } : {}),
+          ...(options.iss === true ? { authorization_response_iss_parameter_supported: true } : {}),
         });
       }
       if (url.pathname === "/register") {
@@ -700,6 +711,7 @@ describe("finding a service's sign-in", () => {
         tokenEndpoint: `${AS}/token`,
         registrationEndpoint: `${AS}/register`,
         scope: "read write",
+        issuer: AS,
       },
     });
   });
@@ -841,6 +853,71 @@ describe("finding a service's sign-in", () => {
   });
 });
 
+describe("choosing the client MiPi signs in as (MIPI-148)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const discovered = {
+    resource: MCP,
+    authorizationEndpoint: `${AS}/authorize`,
+    tokenEndpoint: `${AS}/token`,
+    registrationEndpoint: `${AS}/register`,
+    issuer: AS,
+    clientIdMetadataDocumentSupported: true as const,
+  };
+  const prepare = (origin: string, more: { manualClientId?: string } = {}) => {
+    const server = service();
+    vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) =>
+      server.handle(new Request(input, init)),
+    );
+    return prepareSignIn({ url: MCP, name: "Cloud", origin, ownHosts: [], discovered, ...more });
+  };
+
+  it("takes the owner's client first, then the document over https, then registration", async () => {
+    const manual = await prepare("https://mipi.example", { manualClientId: "owners-app" });
+    expect(manual.kind === "ready" && manual.ready.client).toEqual({
+      clientId: "owners-app",
+      tokenAuth: "none",
+      dcr: false,
+    });
+    const document = await prepare("https://mipi.example");
+    expect(document.kind === "ready" && document.ready.client).toEqual({
+      clientId: "https://mipi.example/api/plugs/oauth-client.json",
+      tokenAuth: "none",
+      dcr: false,
+    });
+    // Local development: no server could fetch an http document, so MiPi registers as before.
+    const local = await prepare("http://localhost:8787");
+    expect(local.kind === "ready" && local.ready.client).toEqual({
+      clientId: "mipi-client",
+      tokenAuth: "none",
+      dcr: true,
+    });
+    expect(clientDocumentUrl("http://localhost:8787")).toBeUndefined();
+    expect(clientDocumentUrl("https://mipi.example")).toBe(
+      "https://mipi.example/api/plugs/oauth-client.json",
+    );
+  });
+
+  it("finds whether a server takes a document and sends iss", async () => {
+    const server = service({ cimd: true, iss: true });
+    const found = await discover(MCP, [], (input, init) => server.handle(new Request(input, init)));
+    expect(found).toMatchObject({
+      kind: "found",
+      discovered: {
+        issuer: AS,
+        issParameterSupported: true,
+        clientIdMetadataDocumentSupported: true,
+      },
+    });
+    const plain = await discover(MCP, [], (input, init) =>
+      service().handle(new Request(input, init)),
+    );
+    expect(plain.kind === "found" && plain.discovered).not.toHaveProperty("issParameterSupported");
+    expect(plain.kind === "found" && plain.discovered).not.toHaveProperty(
+      "clientIdMetadataDocumentSupported",
+    );
+  });
+});
+
 describe("Settings → Plugs over OAuth", () => {
   const ORIGIN = "https://mipi.example";
   const request = (path: string, method = "GET", body?: unknown): ExtensionRouteInput => ({
@@ -865,12 +942,13 @@ describe("Settings → Plugs over OAuth", () => {
       bot: (name: string) => Promise<number>;
       faux: ReturnType<typeof fauxProvider>;
     }) => Promise<void>,
+    serverOptions: Parameters<typeof service>[0] = {},
   ) {
     await runInDurableObject(
       env.AGENT.getByName(`oauth-routes-${name}`),
       async (_instance, state) => {
         await state.blockConcurrencyWhile(async () => {});
-        const server = service();
+        const server = service(serverOptions);
         vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) =>
           server.handle(new Request(input, init)),
         );
@@ -1006,6 +1084,102 @@ describe("Settings → Plugs over OAuth", () => {
         request(`/api/plugs/oauth/callback?code=the-code&state=${encodeURIComponent(state)}`),
       );
       expect(replay.headers.get("Location")).toBe("/?settings=plugs&oauth=error&reason=expired");
+    }));
+
+  it("signs in as MiPi's client metadata document where the server takes one, with no registration (MIPI-148)", () =>
+    withAgent(
+      "cimd",
+      async ({ dispatch, vault, server }) => {
+        const created = await dispatch(
+          request("/api/plugs", "POST", { name: "Cloud", url: MCP, auth: { kind: "oauth" } }),
+        );
+        const id = created.json!["id"] as string;
+        const document = `${ORIGIN}/api/plugs/oauth-client.json`;
+        const { authorize, state } = await signIn(dispatch, id);
+        expect(authorize.searchParams.get("client_id")).toBe(document);
+        // No round trip to register: the server fetches the document itself.
+        expect(server.seen.some(({ url }) => url === `${AS}/register`)).toBe(false);
+
+        const back = await dispatch(
+          request(`/api/plugs/oauth/callback?code=the-code&state=${encodeURIComponent(state)}`),
+        );
+        expect(back.headers.get("Location")).toBe(`/?settings=plugs&plug=${id}&oauth=ok`);
+        const exchange = server.seen.find(
+          ({ url, body }) => url === `${AS}/token` && body.includes("authorization_code"),
+        )!;
+        expect(new URLSearchParams(exchange.body).get("client_id")).toBe(document);
+        expect(exchange.headers.get("Authorization")).toBeNull();
+
+        // Kept as the client to renew with: a renewal sends the same id, and never registers.
+        const listed = await dispatch(request("/api/plugs"));
+        expect(listed.json).toMatchObject({
+          plugs: [{ id, oauth: { status: "connected", dcr: false } }],
+        });
+        server.revoke();
+        expect((await dispatch(request(`/api/plugs/${id}/refresh`, "POST", {}))).status).toBe(200);
+        const renewal = server.seen.find(
+          ({ url, body }) => url === `${AS}/token` && body.includes("grant_type=refresh_token"),
+        )!;
+        expect(new URLSearchParams(renewal.body).get("client_id")).toBe(document);
+        expect(server.seen.some(({ url }) => url === `${AS}/register`)).toBe(false);
+        expect(vault.readAudit().length).toBeGreaterThan(0);
+      },
+      { cimd: true },
+    ));
+
+  it("checks the return's issuer where the server sends one, before the code is used (RFC 9207, MIPI-148)", () =>
+    withAgent(
+      "issuer",
+      async ({ dispatch, server }) => {
+        const created = await dispatch(
+          request("/api/plugs", "POST", { name: "Cloud", url: MCP, auth: { kind: "oauth" } }),
+        );
+        const id = created.json!["id"] as string;
+        const back = async (query: string) =>
+          (await dispatch(request(`/api/plugs/oauth/callback?${query}`))).headers.get("Location");
+        const exchanges = () =>
+          server.seen.filter(({ url, body }) => url === `${AS}/token` && body.includes("code="))
+            .length;
+
+        const missing = await signIn(dispatch, id);
+        expect(await back(`code=the-code&state=${encodeURIComponent(missing.state)}`)).toBe(
+          `/?settings=plugs&plug=${id}&oauth=error&reason=issuer`,
+        );
+        const other = await signIn(dispatch, id);
+        expect(
+          await back(
+            `code=the-code&iss=${encodeURIComponent("https://evil.example")}&state=${encodeURIComponent(other.state)}`,
+          ),
+        ).toBe(`/?settings=plugs&plug=${id}&oauth=error&reason=issuer`);
+        // Neither reached the token endpoint.
+        expect(exchanges()).toBe(0);
+
+        const right = await signIn(dispatch, id);
+        expect(
+          await back(
+            `code=the-code&iss=${encodeURIComponent(AS)}&state=${encodeURIComponent(right.state)}`,
+          ),
+        ).toBe(`/?settings=plugs&plug=${id}&oauth=ok`);
+        expect(exchanges()).toBe(1);
+      },
+      { iss: true },
+    ));
+
+  it("refuses a return naming another issuer even where the server didn't say it sends one", () =>
+    withAgent("issuer-unannounced", async ({ dispatch }) => {
+      const created = await dispatch(
+        request("/api/plugs", "POST", { name: "Cloud", url: MCP, auth: { kind: "oauth" } }),
+      );
+      const id = created.json!["id"] as string;
+      const { state } = await signIn(dispatch, id);
+      const location = (
+        await dispatch(
+          request(
+            `/api/plugs/oauth/callback?code=the-code&iss=${encodeURIComponent("https://evil.example")}&state=${encodeURIComponent(state)}`,
+          ),
+        )
+      ).headers.get("Location");
+      expect(location).toBe(`/?settings=plugs&plug=${id}&oauth=error&reason=issuer`);
     }));
 
   it("says no when the owner cancels, and refuses a return for a plug that moved meanwhile", () =>

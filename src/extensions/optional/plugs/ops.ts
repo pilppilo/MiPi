@@ -18,6 +18,7 @@ import {
   type Client,
   discover,
   type Discovered,
+  documentClient,
   manualClient,
   newPkce,
   OAUTH_STATE_TTL_MS,
@@ -43,6 +44,11 @@ import {
 
 /** Where the owner's browser comes back to after signing in, below MiPi's own web address. */
 export const PLUG_OAUTH_CALLBACK = "/api/plugs/oauth/callback";
+/**
+ * MiPi's OAuth client metadata document (MIPI-148): public, so an authorization server can fetch it. Its https address
+ * is MiPi's client ID wherever a server takes one.
+ */
+export const PLUG_OAUTH_CLIENT_DOCUMENT = "/api/plugs/oauth-client.json";
 
 /** The hostnames MiPi was reached on: a plug's address, and every address its service names, must be none of them. */
 export const ownHostsIn = async (tx: Tx): Promise<string[]> => [
@@ -167,7 +173,18 @@ type Prepared =
   | Extract<SignInStart, { kind: "refused" }>;
 
 /** Where the owner's browser comes back to, below MiPi's own web address. */
-const redirectUriOf = (origin: string): string => `${origin}${PLUG_OAUTH_CALLBACK}`;
+export const redirectUriOf = (origin: string): string => `${origin}${PLUG_OAUTH_CALLBACK}`;
+
+/**
+ * MiPi's client metadata document's address, which is its client ID, or undefined when MiPi's own address isn't https
+ * (local development): a server must fetch the document, so only an https one is offered.
+ */
+export function clientDocumentUrl(origin: string): string | undefined {
+  const url = URL.parse(origin);
+  return url === null || url.protocol !== "https:"
+    ? undefined
+    : `${url.origin}${PLUG_OAUTH_CLIENT_DOCUMENT}`;
+}
 
 /**
  * The plain words for a service with no one-click sign-in (MIPI-144), naming its host. Settings shows them as they are;
@@ -177,8 +194,10 @@ export const noDcrReason = (host: string): string =>
   `${host} doesn't support one-click OAuth sign-in from MiPi`;
 
 /**
- * Finds a service's sign-in and the client MiPi signs in as: the owner's own (`manualClientId`), or one MiPi registers
- * now (RFC 7591). Keeps nothing, so a chat tool can run it before it adds a plug and add nothing when it fails.
+ * Finds a service's sign-in and the client MiPi signs in as, in the order MCP's authorization spec gives (MIPI-148):
+ * the owner's own (`manualClientId`); MiPi's client metadata document, where the server takes one and MiPi's address is
+ * https; or one MiPi registers now (RFC 7591). Keeps nothing, so a chat tool can run it before it adds a plug and add
+ * nothing when it fails.
  */
 export async function prepareSignIn(options: {
   /** The service's MCP address. */
@@ -220,6 +239,11 @@ export async function prepareSignIn(options: {
         client: manualClient(manualClientId, clientSecret, discovered.tokenAuthMethods),
       },
     };
+  }
+  const document = clientDocumentUrl(options.origin);
+  if (discovered.clientIdMetadataDocumentSupported === true && document !== undefined) {
+    // No registration round trip: the server fetches the document itself when the owner signs in.
+    return { kind: "ready", ready: { discovered, client: documentClient(document) } };
   }
   if (discovered.registrationEndpoint === undefined) {
     return { kind: "refused", reason: noDcrReason(host), status: 409, noDcr: true };
@@ -280,6 +304,10 @@ export async function beginSignIn(options: {
     ...(client.clientSecret === undefined ? {} : { clientSecret: client.clientSecret }),
     tokenAuth: client.tokenAuth,
     dcr: client.dcr,
+    ...(discovered.issuer === undefined ? {} : { issuer: discovered.issuer }),
+    ...(discovered.issuer !== undefined && discovered.issParameterSupported === true
+      ? { requireIss: true as const }
+      : {}),
     ...(wake === undefined ? {} : { wake }),
   };
   const kept = await vault.putOAuthPending(

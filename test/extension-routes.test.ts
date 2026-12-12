@@ -20,9 +20,15 @@ import {
   MAX_EXTENSION_BODY_BYTES,
   MAX_EXTENSION_REPLY_BYTES,
   type OwnedRoute,
+  publicRoutePaths,
 } from "../src/agent/routes.ts";
 import { clearAccessKeys } from "../src/worker/access.ts";
-import { handleExtensionRoute, isExtensionPath } from "../src/worker/extension-routes.ts";
+import {
+  handleExtensionRoute,
+  isExtensionPath,
+  isPublicExtensionRead,
+} from "../src/worker/extension-routes.ts";
+import { PUBLIC_EXTENSION_PATHS } from "../src/agent/composition.ts";
 import worker from "../src/worker/index.ts";
 import {
   AUD,
@@ -543,5 +549,161 @@ describe("extension routes through the Worker, with Access on", () => {
     });
     expect(post.status).toBe(403);
     await post.body?.cancel();
+  });
+});
+
+describe("public extension paths (MIPI-148)", () => {
+  const doc = "/api/plugs/oauth-client.json";
+  const publicRoute = (handler = recorder().handler) =>
+    route("plugs", "/api/plugs", {
+      handler,
+      callbackPath: "/api/plugs/oauth/callback",
+      publicPaths: [{ path: doc, cacheControl: "public, max-age=3600" }],
+    });
+
+  it("refuses public paths outside the prefix, malformed, repeated, the callback, or with a bad Cache-Control", () => {
+    const compose = (more: Partial<ExtensionRouteRegistration>) =>
+      createExtensionRoutes([route("a", "/api/plugs", more)], owners("a"), context);
+    for (const path of [
+      "/api/other/x.json",
+      "/api/plugs/../vault",
+      "/api/plugs/X.json",
+      "/api/plugs/a.b.c",
+      "/api/plugs/",
+      "/api/pluginx",
+    ]) {
+      expect(() => compose({ publicPaths: [{ path }] }), path).toThrow(/public path/);
+    }
+    expect(() => compose({ publicPaths: [{ path: doc }, { path: doc }] })).toThrow(/twice/);
+    expect(() =>
+      compose({ callbackPath: "/api/plugs/cb", publicPaths: [{ path: "/api/plugs/cb" }] }),
+    ).toThrow(/both its callback and a public path/);
+    expect(() => compose({ publicPaths: [{ path: doc, cacheControl: "a\nb" }] })).toThrow(
+      /Cache-Control/,
+    );
+    expect(publicRoutePaths([publicRoute()])).toEqual(new Set([doc]));
+    // The real composition's: only plugs' document, and nothing an extension didn't declare.
+    expect(PUBLIC_EXTENSION_PATHS).toEqual(new Set([doc]));
+  });
+
+  it("serves only a declared path to nobody, only to read, with its Cache-Control on a 200", async () => {
+    const { seen, handler } = recorder();
+    const routes = createExtensionRoutes([publicRoute(handler)], owners("plugs"), context);
+    const read = await routes.dispatch(
+      input(doc, { public: true, site: "cross-site", sameOriginBrowser: false }),
+      runtime(),
+    );
+    expect(read.status).toBe(200);
+    expect(read.cacheControl).toBe("public, max-age=3600");
+    expect(seen[0]!.request.public).toBe(true);
+
+    const head = await routes.dispatch(input(doc, { method: "HEAD", public: true }), runtime());
+    expect(head.status).toBe(200);
+    expect(seen[1]!.request.public).toBe(true);
+
+    // Nobody signed in: no other path, and no mutation of this one, reaches the handler.
+    for (const refused of [
+      input("/api/plugs", { public: true }),
+      input("/api/plugs/oauth/callback?state=s", { public: true }),
+      input(doc, { method: "POST", public: true, body: new Uint8Array() }),
+    ]) {
+      const reply = await routes.dispatch(refused, runtime());
+      expect(reply.status, refused.url).toBe(404);
+      expect(reply.cacheControl).toBeUndefined();
+    }
+    expect(seen).toHaveLength(2);
+
+    // The owner reads it too, cross-site or not, and never sees the public flag.
+    const signed = await routes.dispatch(input(doc, { site: "cross-site" }), runtime());
+    expect(signed.status).toBe(200);
+    expect(seen[2]!.request.public).toBe(false);
+  });
+
+  it("never caches a public path's error, and 404s it while its extension is inactive", async () => {
+    const missing = createExtensionRoutes(
+      [publicRoute(async () => Response.json({ error: "Not found" }, { status: 404 }))],
+      owners("plugs"),
+      context,
+    );
+    const reply = await missing.dispatch(input(doc, { public: true }), runtime());
+    expect(reply.status).toBe(404);
+    expect(reply.cacheControl).toBeUndefined();
+
+    const inactive = createExtensionRoutes([publicRoute()], owners(), context);
+    expect((await inactive.dispatch(input(doc, { public: true }), runtime())).status).toBe(404);
+  });
+
+  it("goes through the Worker unsigned only as a read, with the declared Cache-Control and no cookie", async () => {
+    const routes = createExtensionRoutes([publicRoute()], owners("plugs"), context);
+    const calls: ExtensionRouteInput[] = [];
+    const agent = () => ({
+      handleExtensionRoute: async (value: ExtensionRouteInput) => {
+        calls.push(value);
+        return routes.dispatch(value, runtime());
+      },
+    });
+    const get = new Request(`${BASE}${doc}`);
+    expect(isPublicExtensionRead(get, PUBLIC_EXTENSION_PATHS)).toBe(true);
+    expect(
+      isPublicExtensionRead(
+        new Request(`${BASE}${doc}`, { method: "POST" }),
+        PUBLIC_EXTENSION_PATHS,
+      ),
+    ).toBe(false);
+    expect(isPublicExtensionRead(new Request(`${BASE}/api/plugs`), PUBLIC_EXTENSION_PATHS)).toBe(
+      false,
+    );
+    const response = await handleExtensionRoute(get, agent, { public: true });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("public, max-age=3600");
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect(calls[0]!.public).toBe(true);
+  });
+});
+
+describe("MiPi's OAuth client document through the Worker, with Access on (MIPI-148)", () => {
+  const accessEnv = {
+    ...env,
+    MIPI_OWNER: "client-document-owner",
+    ACCESS_TEAM_DOMAIN: TEAM,
+    ACCESS_AUD: AUD,
+    ACCESS_OWNER_EMAIL: OWNER_EMAIL,
+    ACCESS_SERVICE_CLIENT_ID: SERVICE_ID,
+  } as unknown as Env;
+  const doc = "/api/plugs/oauth-client.json";
+
+  it("serves it to anyone over https, and nothing else unsigned", async () => {
+    const base = "https://mipi.example.workers.dev";
+    const response = await worker.fetch(new Request(`${base}${doc}`), accessEnv);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toContain("application/json");
+    expect(response.headers.get("Cache-Control")).toBe("public, max-age=3600");
+    expect(await response.json()).toEqual({
+      client_id: `${base}${doc}`,
+      client_name: "MiPi",
+      client_uri: base,
+      redirect_uris: [`${base}/api/plugs/oauth/callback`],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+
+    // Any other method on it, and every other plugs path, still needs the owner.
+    const post = await worker.fetch(
+      new Request(`${base}${doc}`, { method: "POST", body: "{}" }),
+      accessEnv,
+    );
+    expect(post.status).toBe(401);
+    await post.body?.cancel();
+    const list = await worker.fetch(new Request(`${base}/api/plugs`), accessEnv);
+    expect(list.status).toBe(401);
+    await list.body?.cancel();
+  });
+
+  it("is not found over http, where no server could fetch it", async () => {
+    const response = await worker.fetch(new Request(`http://localhost:8787${doc}`), accessEnv);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    await response.body?.cancel();
   });
 });

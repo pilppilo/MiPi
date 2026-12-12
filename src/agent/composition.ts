@@ -10,6 +10,7 @@ import { BUILT_IN_EXTENSIONS } from "../extensions/builtins.ts";
 import { OPTIONAL_EXTENSIONS } from "../extensions/optional.ts";
 import { DOORS } from "../doors/index.ts";
 import { PROFILE_TABLE } from "../extensions/profiles.ts";
+import { publicRoutePaths } from "./routes.ts";
 import { type BrowserLiveView, createBrowserBackends, type ReadBinding } from "./browser.ts";
 
 // The cloud sandbox's container class (MIPI-25), from the optional list: the Worker exports it from here, since only
@@ -33,6 +34,17 @@ export function composeMipi(config: AgentConfig = {}): AgentComposition {
 export function createHarnessOptions(config: AgentConfig = {}): HarnessOptions {
   return composeMipi(config).options;
 }
+
+/**
+ * Every public path the installed extensions' routes declare (MIPI-148): the Worker sends a read of one to the agent
+ * before it checks a sign-in, so it needs them without naming an extension. The agent serves one only while its
+ * extension is active.
+ */
+export const PUBLIC_EXTENSION_PATHS: ReadonlySet<string> = publicRoutePaths(
+  [...BUILT_IN_EXTENSIONS, ...OPTIONAL_EXTENSIONS].flatMap(({ name, routes }) =>
+    (routes ?? []).map((registration) => ({ owner: name, registration })),
+  ),
+);
 
 /**
  * The Live View of the lane's browser backend `id`, for the Worker's `/api/browser/view/` route (MIPI-118 PR 3b): the

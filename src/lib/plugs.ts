@@ -76,6 +76,7 @@ export const PLUG_OAUTH_ERRORS = {
   moved: "The plug changed or was removed while you signed in.",
   exchange: "The service didn't hand over a sign-in MiPi can use.",
   vault: "The Vault couldn't keep the sign-in (is it locked?).",
+  issuer: "The sign-in came back from a different server than the one it started at.",
 } as const;
 export type PlugOAuthError = keyof typeof PLUG_OAUTH_ERRORS;
 

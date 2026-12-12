@@ -1,8 +1,10 @@
 /**
  * Signing in to a plug with OAuth 2.1 (MIPI-139, slice 2), as MCP's authorization spec describes it: find the
- * service's authorization server (RFC 9728 protected resource metadata, then RFC 8414 or OpenID metadata), register
- * MiPi as a client (RFC 7591) or use the one the owner typed in, and send the owner's own browser to sign in with PKCE
- * (S256) and the `resource` parameter (RFC 8707). The tokens go straight into the Vault; nothing here keeps one.
+ * service's authorization server (RFC 9728 protected resource metadata, then RFC 8414 or OpenID metadata), sign in as
+ * the client the owner typed in, as MiPi's own client metadata document (CIMD, MIPI-148) where the server takes one, or
+ * as a client MiPi registers (RFC 7591), and send the owner's own browser to sign in with PKCE (S256) and the
+ * `resource` parameter (RFC 8707). The return's `iss` is checked against the server (RFC 9207) where the server sends
+ * one. The tokens go straight into the Vault; nothing here keeps one.
  *
  * Every address a server names is checked before MiPi reaches it: https, a public host, never MiPi's own, never
  * through a redirect, with one deadline and a capped answer. Nothing a server says reaches the owner as it said it.
@@ -32,6 +34,12 @@ export type Discovered = {
   readonly scope?: string;
   /** How the authorization server lets a client prove itself at the token endpoint, when it says. */
   readonly tokenAuthMethods?: readonly string[];
+  /** The authorization server's issuer, as its metadata names it (or as MiPi found it, when the metadata names none). */
+  readonly issuer?: string;
+  /** The server sends `iss` on its return (RFC 9207 `authorization_response_iss_parameter_supported`). */
+  readonly issParameterSupported?: true;
+  /** The server takes a client metadata document's address as a client ID (`client_id_metadata_document_supported`). */
+  readonly clientIdMetadataDocumentSupported?: true;
 };
 
 export type Refused = { readonly kind: "refused"; readonly reason: string };
@@ -281,6 +289,14 @@ export async function discover(
       ...(typeof registration === "string" ? { registrationEndpoint: registration } : {}),
       ...(scope === undefined || scope.trim() === "" ? {} : { scope: scope.trim() }),
       ...(methods === undefined ? {} : { tokenAuthMethods: methods }),
+      // RFC 9207 compares `iss` to the metadata's issuer exactly, so it is kept as the server wrote it.
+      issuer: typeof said === "string" ? said : issuer,
+      ...(server["authorization_response_iss_parameter_supported"] === true
+        ? { issParameterSupported: true as const }
+        : {}),
+      ...(server["client_id_metadata_document_supported"] === true
+        ? { clientIdMetadataDocumentSupported: true as const }
+        : {}),
     },
   };
 }
@@ -290,8 +306,32 @@ export type Client = {
   readonly clientId: string;
   readonly clientSecret?: string;
   readonly tokenAuth: OAuthTokenAuth;
+  /** Registered dynamically (RFC 7591). A client metadata document's client is neither this nor typed in. */
   readonly dcr: boolean;
 };
+
+/**
+ * MiPi as a client metadata document's client (MIPI-148): its id is the document's own https address, and it proves
+ * itself with PKCE alone, as the document says (`token_endpoint_auth_method: "none"`).
+ */
+export const documentClient = (documentUrl: string): Client => ({
+  clientId: documentUrl,
+  tokenAuth: "none",
+  dcr: false,
+});
+
+/** MiPi's client metadata document (draft-ietf-oauth-client-id-metadata-document): nothing secret in it. */
+export function clientMetadataDocument(documentUrl: string, origin: string, redirectUri: string) {
+  return {
+    client_id: documentUrl,
+    client_name: "MiPi",
+    client_uri: origin,
+    redirect_uris: [redirectUri],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  };
+}
 
 export type PendingWake = {
   readonly conversationId: number;
@@ -473,6 +513,10 @@ export type Pending = {
   readonly clientSecret?: string;
   readonly tokenAuth: OAuthTokenAuth;
   readonly dcr: boolean;
+  /** The authorization server's issuer (RFC 9207): a return's `iss` must be exactly this. Absent on an older start. */
+  readonly issuer?: string;
+  /** The server said it sends `iss`: a return without it is refused. */
+  readonly requireIss?: true;
   /**
    * The chat that started the sign-in (MIPI-142), when a bot did: the return wakes it with how the sign-in went, and
    * its answer goes to `destination` (the Telegram chat it was asked from, or the conversation itself).
@@ -501,9 +545,11 @@ export function readPending(text: string): Pending | undefined {
     "clientId",
   ] as const;
   if (strings.some((field) => typeof value[field] !== "string")) return undefined;
-  const { registrationEndpoint, clientSecret, tokenAuth, dcr } = value;
+  const { registrationEndpoint, clientSecret, tokenAuth, dcr, issuer, requireIss } = value;
   if (registrationEndpoint !== undefined && typeof registrationEndpoint !== "string")
     return undefined;
+  if (issuer !== undefined && typeof issuer !== "string") return undefined;
+  if (requireIss !== undefined && (requireIss !== true || issuer === undefined)) return undefined;
   if (clientSecret !== undefined && typeof clientSecret !== "string") return undefined;
   if (
     tokenAuth !== "none" &&

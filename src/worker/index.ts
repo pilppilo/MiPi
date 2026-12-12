@@ -1,7 +1,13 @@
 import { handleVault, isVaultPath, withVaultHeaders } from "./vault.ts";
 import { handleAdmin } from "./admin.ts";
 import { handleRelay, isRelayPath } from "./relay.ts";
-import { handleExtensionRoute, isExtensionPath, withExtensionHeaders } from "./extension-routes.ts";
+import {
+  handleExtensionRoute,
+  isExtensionPath,
+  isPublicExtensionRead,
+  withExtensionHeaders,
+} from "./extension-routes.ts";
+import { PUBLIC_EXTENSION_PATHS } from "../agent/composition.ts";
 import { handleTelegramWebhook } from "./telegram.ts";
 import { handleBrowser, isBrowserPath } from "./browser.ts";
 import { accessConfig, authenticate, handleUnlock, isSameOrigin, type Principal } from "./auth.ts";
@@ -61,6 +67,12 @@ export default {
             200,
           )
         : json({ ok: true }, 200);
+    }
+
+    // An extension's public document (MIPI-148), such as an OAuth client's metadata that another server fetches:
+    // before owner auth (Access bypasses each such path). Only a read; the agent serves only the declared paths.
+    if (isPublicExtensionRead(request, PUBLIC_EXTENSION_PATHS)) {
+      return handleExtensionRoute(request, () => ownerAgent(env), { public: true });
     }
 
     // Admin routes are for the deploy scripts only: the Access service token, or `ADMIN_TOKEN` before Access.

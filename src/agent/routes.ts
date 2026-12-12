@@ -6,7 +6,9 @@
  *
  * Security stays in core, whatever the extension does: the owner's sign-in (the Worker), the same-origin rule for
  * mutations and for reads, body and reply limits, and safe failures. Only a declared `callbackPath` may be reached
- * cross-site, and only by `GET`, for an OAuth-style redirect whose `state` the extension checks itself.
+ * cross-site, and only by `GET`, for an OAuth-style redirect whose `state` the extension checks itself. Only a declared
+ * `publicPaths` entry may be reached without the owner's sign-in (MIPI-148), and only by `GET` or `HEAD`: a document
+ * another server fetches, such as an OAuth client's metadata.
  *
  * Core code: it names no door, no extension, and nothing in `src/worker/`.
  */
@@ -42,6 +44,12 @@ export const CORE_API_PREFIXES = [
 ] as const;
 
 const PREFIX_PATTERN = /^\/api\/[a-z][a-z0-9-]*(\/[a-z0-9-]+)*$/;
+/** A public path: as a prefix, and its last segment may end in one file extension (`oauth-client.json`). */
+const PUBLIC_PATH_PATTERN = /^\/api\/[a-z][a-z0-9-]*(\/[a-z0-9-]+)*(\.[a-z0-9]+)?$/;
+/** A public path's `Cache-Control`: printable ASCII, one line. */
+const CACHE_CONTROL_PATTERN = /^[\x20-\x7e]{1,200}$/;
+/** What a public path's successful reply is cached with when it declares nothing. */
+export const DEFAULT_PUBLIC_CACHE_CONTROL = "no-store";
 
 /** Whether `path` is `prefix` itself or below it. */
 const under = (path: string, prefix: string): boolean =>
@@ -61,6 +69,11 @@ export interface ExtensionRouteRequest {
   readonly headers: Headers;
   /** The body for a mutation, already bounded by the route's limit; undefined for `GET` and `HEAD`. */
   readonly body: Uint8Array | undefined;
+  /**
+   * True when nobody signed in: a `GET` or `HEAD` of one of the route's `publicPaths`, which only those reach. The
+   * handler answers it with nothing of the owner's.
+   */
+  readonly public: boolean;
 }
 
 /** What an extension route's handler gets from the agent. */
@@ -83,6 +96,14 @@ export interface ExtensionRouteContext {
   readonly armAlarm: () => Promise<void>;
 }
 
+/** A path at or below a route's prefix that anyone may `GET` or `HEAD`, without the owner's sign-in (MIPI-148). */
+export interface ExtensionPublicPath {
+  /** The exact path: as a prefix, and its last segment may end in one file extension, such as `.json`. */
+  readonly path: string;
+  /** The `Cache-Control` of a successful (`200`) reply. Default `no-store`; any other reply is never cached. */
+  readonly cacheControl?: string;
+}
+
 export interface ExtensionRouteRegistration {
   /** A lowercase path under `/api/`, such as `/api/plugs`: no trailing slash, no empty or dot segments. */
   readonly prefix: string;
@@ -91,6 +112,12 @@ export interface ExtensionRouteRegistration {
    * site. It is still behind the owner's sign-in; the extension checks its own `state`.
    */
   readonly callbackPath?: string;
+  /**
+   * Exact paths, at or below `prefix`, that anyone may `GET` or `HEAD` without the owner's sign-in: a document another
+   * server fetches (an OAuth client's metadata). The Worker sends these to the agent before it checks a sign-in, so the
+   * handler must answer them with nothing of the owner's. Every other method on them is refused.
+   */
+  readonly publicPaths?: readonly ExtensionPublicPath[];
   /** The largest request body this route accepts. Default `DEFAULT_EXTENSION_BODY_BYTES`, at most the maximum. */
   readonly maxBodyBytes?: number;
   handler(request: ExtensionRouteRequest, context: ExtensionRouteContext): Promise<Response>;
@@ -105,6 +132,8 @@ export interface ExtensionRouteInput {
   readonly body: Uint8Array | null;
   /** The Worker's `isSameOriginBrowserRequest`: both browser origin signals name this site. */
   readonly sameOriginBrowser: boolean;
+  /** True when the Worker sent it without the owner's sign-in, as a public path's `GET` or `HEAD` (MIPI-148). */
+  readonly public?: boolean;
 }
 
 /** The reply as it goes back over RPC, so the Worker builds a fresh `Response` and stamps its own headers on it. */
@@ -112,6 +141,11 @@ export interface ExtensionRouteReply {
   readonly status: number;
   readonly headers: readonly (readonly [string, string])[];
   readonly body: Uint8Array | null;
+  /**
+   * The `Cache-Control` the Worker stamps: a public path's declared one on a `200`. Absent means `no-store`. Core's
+   * own, from the registration, never a header the handler set.
+   */
+  readonly cacheControl?: string;
 }
 
 /** An extension's route, as an extension registered it: `owner` is the extension's name. */
@@ -124,6 +158,8 @@ interface MountedRoute {
   readonly owner: string;
   readonly prefix: string;
   readonly callbackPath: string | undefined;
+  /** Each public path, with the `Cache-Control` of its `200`. */
+  readonly publicPaths: ReadonlyMap<string, string>;
   readonly maxBodyBytes: number;
   readonly handler: ExtensionRouteRegistration["handler"];
 }
@@ -168,7 +204,7 @@ const isMutation = (method: string): boolean => method !== "GET" && method !== "
 
 function mount(route: OwnedRoute): MountedRoute {
   const { owner, registration } = route;
-  const { prefix, callbackPath, maxBodyBytes } = registration;
+  const { prefix, callbackPath, publicPaths = [], maxBodyBytes } = registration;
   const refuse = (problem: string): never => {
     throw new Error(`Extension "${owner}" ${problem}`);
   };
@@ -184,6 +220,18 @@ function mount(route: OwnedRoute): MountedRoute {
   ) {
     refuse(`declares callback path "${callbackPath}" outside its route prefix "${prefix}"`);
   }
+  const publics = new Map<string, string>();
+  for (const { path, cacheControl } of publicPaths) {
+    if (!(PUBLIC_PATH_PATTERN.test(path) && under(path, prefix))) {
+      refuse(`declares public path "${path}" outside its route prefix "${prefix}"`);
+    }
+    if (publics.has(path)) refuse(`declares public path "${path}" twice`);
+    if (path === callbackPath) refuse(`declares "${path}" as both its callback and a public path`);
+    if (cacheControl !== undefined && !CACHE_CONTROL_PATTERN.test(cacheControl)) {
+      refuse(`declares an invalid Cache-Control for public path "${path}"`);
+    }
+    publics.set(path, cacheControl ?? DEFAULT_PUBLIC_CACHE_CONTROL);
+  }
   if (maxBodyBytes !== undefined && !(Number.isSafeInteger(maxBodyBytes) && maxBodyBytes >= 1)) {
     refuse(`declares an invalid body limit for "${prefix}": ${String(maxBodyBytes)}`);
   }
@@ -191,9 +239,18 @@ function mount(route: OwnedRoute): MountedRoute {
     owner,
     prefix,
     callbackPath,
+    publicPaths: publics,
     maxBodyBytes: Math.min(maxBodyBytes ?? DEFAULT_EXTENSION_BODY_BYTES, MAX_EXTENSION_BODY_BYTES),
     handler: registration.handler,
   };
+}
+
+/**
+ * Every public path any of these routes declares, checked as `createExtensionRoutes` checks them: what the Worker sends
+ * to the agent before a sign-in. A path an inactive extension declares stays here and gets the agent's `404`.
+ */
+export function publicRoutePaths(installed: readonly OwnedRoute[]): ReadonlySet<string> {
+  return new Set(installed.flatMap((route) => [...mount(route).publicPaths.keys()]));
 }
 
 /** Which installed extensions run, and which replaced which (`ResolvedExtensions`). */
@@ -242,6 +299,8 @@ export function createExtensionRoutes(
       const path = url.pathname;
       const route = routes.find(({ prefix }) => under(path, prefix));
       if (route === undefined) return errorReply(404, "Not found");
+      const anonymous = input.public === true;
+      const publicCache = route.publicPaths.get(path);
 
       const source = `ext:${route.owner}`;
       const diag: DiagSink = { emit: (event) => runtime.diag.emit({ ...event, source }) };
@@ -260,6 +319,10 @@ export function createExtensionRoutes(
         return errorReply(status, reason);
       };
 
+      // Nobody signed in: only a declared public path, and only to read it (the Worker checks this first, too).
+      if (anonymous && (publicCache === undefined || isMutation(input.method))) {
+        return refuse("route.public", 404, "Not found");
+      }
       // Defence in depth: the Worker refuses these before it wakes the agent, and the agent refuses them again.
       if (isMutation(input.method)) {
         if (!input.sameOriginBrowser)
@@ -270,7 +333,8 @@ export function createExtensionRoutes(
       } else {
         const site = headersOf(input.headers).get("Sec-Fetch-Site");
         const callback = input.method === "GET" && path === route.callbackPath;
-        if (!callback && site !== null && site !== "same-origin") {
+        // Another server, or a browser on another site, reads a public path: no same-origin rule.
+        if (!callback && publicCache === undefined && site !== null && site !== "same-origin") {
           return refuse("route.csrf", 403, "Cross-site request refused");
         }
       }
@@ -284,6 +348,7 @@ export function createExtensionRoutes(
             subpath: path.slice(route.prefix.length),
             headers: headersOf(input.headers),
             body: isMutation(input.method) ? (input.body ?? new Uint8Array()) : undefined,
+            public: anonymous,
           },
           {
             harness: runtime.harness,
@@ -320,6 +385,10 @@ export function createExtensionRoutes(
         status: response.status,
         headers: [...response.headers],
         body: bytes.byteLength === 0 ? null : bytes,
+        // Only a public path's successful read is cached, as it declared: never an error, never an owner's reply.
+        ...(publicCache !== undefined && response.status === 200 && !isMutation(input.method)
+          ? { cacheControl: publicCache }
+          : {}),
       };
     },
   };
