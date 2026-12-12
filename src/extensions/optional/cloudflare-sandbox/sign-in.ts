@@ -54,7 +54,7 @@ export type FillStage = "filled" | "username-only";
 /** How long a two-step sign-in may take to show its password field after the username was sent. */
 export const PASSWORD_STEP_WAIT_MS = 5_000;
 const PASSWORD_STEP_POLL_MS = 250;
-/** How long after Enter to wait for a navigation before trying the form's button. */
+/** How long after Enter to wait for a page load to start: a sign-in that sends by script loads none. */
 const SUBMIT_START_MS = 2_000;
 /** The most inputs read on one page: a sign-in page has a handful. */
 const MAX_INPUTS = 200;
@@ -77,6 +77,8 @@ interface Field {
   readonly id: string;
   readonly autocomplete: string;
   readonly usable: boolean;
+  /** The `<form>` it is in (its node id), or undefined outside any form. */
+  readonly form: number | undefined;
 }
 
 /** `DOM.describeNode`'s flat `[name, value, …]` attribute list as a map, names lower-cased. */
@@ -142,6 +144,11 @@ async function inputsOf(cdp: CdpConnection, sessionId: string): Promise<Field[]>
   const ids = (Array.isArray(nodeIds) ? nodeIds : [])
     .filter((id): id is number => typeof id === "number")
     .slice(0, MAX_INPUTS);
+  // Which form each input is in: a login's username is looked for in its password's form, not a newsletter's.
+  const formOf = new Map<number, number>();
+  for (const formId of await query(cdp, sessionId, rootId, "form")) {
+    for (const nodeId of await query(cdp, sessionId, formId, "input")) formOf.set(nodeId, formId);
+  }
   const fields: Field[] = [];
   for (const nodeId of ids) {
     const node = await describe(cdp, sessionId, { nodeId });
@@ -155,6 +162,7 @@ async function inputsOf(cdp: CdpConnection, sessionId: string): Promise<Field[]>
       id: attributes.get("id") ?? "",
       autocomplete: (attributes.get("autocomplete") ?? "").toLowerCase(),
       usable: writable(node, attributes) && (await visible(cdp, sessionId, { nodeId })),
+      form: formOf.get(nodeId),
     });
   }
   return fields;
@@ -175,33 +183,58 @@ export function pickPassword(fields: readonly Field[], hint?: string): Field | u
   return passwords.find((field) => named(field, hint)) ?? passwords[0];
 }
 
+/** Which username field a sign-in uses: one, none, or several it can't tell apart (it then refuses). */
+export type UsernamePick =
+  | { readonly kind: "one"; readonly field: Field }
+  | { readonly kind: "none" }
+  | { readonly kind: "ambiguous" };
+
+const tokens = (field: Field): readonly string[] => field.autocomplete.split(/\s+/);
+
+/** Something on the field itself says it takes a login name: the saved name, `autocomplete`, its type or its name. */
+const looksLikeUsername = (field: Field, hint: string | undefined): boolean =>
+  named(field, hint) ||
+  tokens(field).includes("username") ||
+  tokens(field).includes("email") ||
+  field.type === "email" ||
+  USERNAME_HINT.test(field.name) ||
+  USERNAME_HINT.test(field.id);
+
 /**
- * The username field: the saved name or id, else one marked for a username or an email, else the last text field
- * before the password field. With no password field yet (the first step of a two-step sign-in), the only text field
- * that looks like a username, if there is exactly one.
+ * The username field. With a password field: only text fields of the password's own form (or, with no form, fields
+ * outside any form) before it, so a newsletter's email box elsewhere on the page is never filled; the saved name or id,
+ * else one marked for a username or an email, else the last one before the password. With no password field yet (the
+ * first step of a two-step sign-in): only a field that itself says it takes a login name, and only if one does, or
+ * one in a form does where others don't; several it can't tell apart are ambiguous, and a plain text box is none.
  */
 export function pickUsername(
   fields: readonly Field[],
   password: Field | undefined,
   hint?: string,
-): Field | undefined {
-  const before = password === undefined ? fields : fields.slice(0, fields.indexOf(password));
-  const candidates = before.filter((field) => field.usable && TEXT_TYPES.has(field.type));
-  const hinted = candidates.find((field) => named(field, hint));
-  if (hinted !== undefined) return hinted;
-  const marked = candidates.find(
-    (field) => field.autocomplete.split(/\s+/).includes("username") || field.type === "email",
+): UsernamePick {
+  const one = (field: Field | undefined): UsernamePick =>
+    field === undefined ? { kind: "none" } : { kind: "one", field };
+  if (password !== undefined) {
+    const candidates = fields
+      .slice(0, fields.indexOf(password))
+      .filter(
+        (field) => field.usable && TEXT_TYPES.has(field.type) && field.form === password.form,
+      );
+    return one(
+      candidates.find((field) => named(field, hint)) ??
+        candidates.find((field) => tokens(field).includes("username") || field.type === "email") ??
+        candidates.at(-1),
+    );
+  }
+  const likely = fields.filter(
+    (field) => field.usable && TEXT_TYPES.has(field.type) && looksLikeUsername(field, hint),
   );
-  if (marked !== undefined) return marked;
-  if (password !== undefined) return candidates.at(-1);
-  const likely = candidates.filter(
-    (field) =>
-      USERNAME_HINT.test(field.name) ||
-      USERNAME_HINT.test(field.id) ||
-      field.autocomplete.split(/\s+/).includes("email"),
-  );
-  if (likely.length === 1) return likely[0];
-  return candidates.length === 1 ? candidates[0] : undefined;
+  const hinted = likely.filter((field) => named(field, hint));
+  if (hinted.length === 1) return one(hinted[0]);
+  const username = likely.filter((field) => tokens(field).includes("username"));
+  if (username.length === 1) return one(username[0]);
+  if (likely.length === 1) return one(likely[0]);
+  return likely.length === 0 ? { kind: "none" } : { kind: "ambiguous" };
 }
 
 /** Refuses unless the tab is on exactly `origin`, over `https:`. */
@@ -272,8 +305,9 @@ async function focused(
 /**
  * Types `value` into one field: focus it, clear it, check everything again (see the module comment), then insert. A
  * failed check refuses with nothing typed. `kind` says what the field must still be at the end. `beforeInsert` runs
- * once every check passed, just before the text goes in: a password's field is remembered there, so a connection lost
- * while the browser takes the text still leaves the page's reads hiding it.
+ * after the field is focused and cleared and before the last checks: a password's field is remembered there, so a
+ * connection lost while the browser takes the text still leaves the page's reads hiding it, and nothing it awaits sits
+ * between the checks and the insert.
  */
 export async function fillCredentialField(
   cdp: CdpConnection,
@@ -300,8 +334,12 @@ export async function fillCredentialField(
       commands: ["selectAll"],
     });
     await key(cdp, sessionId, { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+    // A password's field is recorded first: it awaits the page and storage, and the page keeps running meanwhile, so
+    // every check below comes after it.
+    if (beforeInsert !== undefined) await beforeInsert();
 
-    // The last checks, as close to the typing as the protocol allows.
+    // The last checks, as close to the typing as the protocol allows, nothing awaited between them and the insert
+    // but the checks themselves.
     if (watch.moved()) {
       refuse("The page changed while signing in; nothing was typed. Take a new snapshot.");
     }
@@ -324,7 +362,6 @@ export async function fillCredentialField(
         `The page moved the focus away from the ${kind} field; nothing was typed. Take a new snapshot, or use browser_ask_owner.`,
       );
     }
-    if (beforeInsert !== undefined) await beforeInsert();
     if (watch.moved()) {
       refuse("The page changed while signing in; nothing was typed. Take a new snapshot.");
     }
@@ -417,9 +454,10 @@ async function submitButton(
 }
 
 /**
- * Submits the form the focused field is in: Enter, and if no page load started, that form's own submit button
- * (`submitButton`), but only while the field MiPi filled is still there (a script that sent the form itself usually
- * clears or replaces it) and the page is still the approved site.
+ * Submits the form the filled field is in, once: its own submit button when it has one (`submitButton`), else Enter in
+ * the field. Never both: a form that sends itself by script loads no page, so "nothing happened yet" can't be told
+ * from "sent, the answer is slow", and a second send could count as a second failed sign-in. The page is checked to
+ * be the approved site again before the click.
  */
 async function submit(
   cdp: CdpConnection,
@@ -427,11 +465,8 @@ async function submit(
   filled: number,
   origin: string,
 ): Promise<PageInfo> {
-  const pressed = await pressEnter(cdp, sessionId, SUBMIT_START_MS);
-  if (pressed.navigated) return pressed.page;
-  if (!(await visible(cdp, sessionId, { backendNodeId: filled }))) return pressed.page;
   const button = await submitButton(cdp, sessionId, filled);
-  if (button === undefined) return pressed.page;
+  if (button === undefined) return (await pressEnter(cdp, sessionId, SUBMIT_START_MS)).page;
   await onOrigin(cdp, sessionId, origin);
   return clickNode(cdp, sessionId, button.backendNodeId);
 }
@@ -459,7 +494,13 @@ export async function fillLogin(
   await onOrigin(cdp, sessionId, request.origin);
   let fields = await inputsOf(cdp, sessionId);
   let password = pickPassword(fields, request.fields?.password);
-  const username = pickUsername(fields, password, request.fields?.username);
+  const picked = pickUsername(fields, password, request.fields?.username);
+  if (picked.kind === "ambiguous") {
+    refuse(
+      "More than one field on this page could take the username; nothing was typed. Use browser_ask_owner so the owner can sign in.",
+    );
+  }
+  const username = picked.kind === "one" ? picked.field : undefined;
   if (password === undefined && username === undefined) {
     refuse(
       "No sign-in fields found on this page. Open the site's sign-in page, or use browser_ask_owner so the owner can sign in.",

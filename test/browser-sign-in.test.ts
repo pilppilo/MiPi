@@ -178,7 +178,12 @@ class FakePage implements CdpSocket {
       case "DOM.querySelectorAll": {
         const inputs = this.inputs.filter((item) => item.removed !== true);
         if (params["selector"] === "input") {
-          return { nodeIds: inputs.map((item) => item.backendNodeId) };
+          // The document's inputs, or one form's.
+          const scope =
+            params["nodeId"] === 1
+              ? inputs
+              : inputs.filter((item) => item.form === params["nodeId"]);
+          return { nodeIds: scope.map((item) => item.backendNodeId) };
         }
         if (params["selector"] === "form") {
           const forms = [...inputs, ...this.buttons].flatMap(({ form }) =>
@@ -341,6 +346,15 @@ async function refuses(page: FakePage, reason: RegExp, overrides = {}) {
   return error;
 }
 
+/** How many times Enter was pressed on the page. */
+const enters = (page: FakePage) =>
+  page.sent.filter(
+    ({ method, params }) =>
+      method === "Input.dispatchKeyEvent" &&
+      params["type"] === "keyDown" &&
+      params["key"] === "Enter",
+  ).length;
+
 const oneStep = (page: FakePage) => {
   page.inputs = [
     { backendNodeId: 10, type: "email", name: "email", value: "" },
@@ -365,7 +379,7 @@ describe("the sandbox's credential fill", () => {
     expect(methods.slice(0, firstInsert).at(-1)).toBe("Accessibility.getPartialAXTree");
   });
 
-  it("clicks the form's button when Enter sends nothing, while the password is still there", async () => {
+  it("submits with the login form's own button, once, and presses no Enter then", async () => {
     const page = new FakePage();
     oneStep(page);
     page.onEnter = () => {};
@@ -391,6 +405,8 @@ describe("the sandbox's credential fill", () => {
     expect(clicked).toEqual([20]);
     expect(outcome.stage).toBe("filled");
     expect(outcome.page.url).toBe(`${ORIGIN}/home`);
+    // One way to send it: the button, never Enter as well (a script-sent form would be sent twice).
+    expect(enters(page)).toBe(0);
   });
 
   it("clicks an untyped button only after the field, and none outside the login's form", async () => {
@@ -398,10 +414,11 @@ describe("the sandbox's credential fill", () => {
     oneStep(page);
     page.onEnter = () => {};
     const clicked: number[] = [];
-    // No form around the fields: nothing to click, whatever buttons the page has.
+    // No form around the fields: Enter only, whatever buttons the page has.
     page.buttons = [{ backendNodeId: 19, type: "submit", onClick: () => clicked.push(19) }];
     expect((await fill(page)).outcome.stage).toBe("filled");
     expect(clicked).toEqual([]);
+    expect(enters(page)).toBe(1);
 
     const second = new FakePage();
     oneStep(second);
@@ -417,8 +434,88 @@ describe("the sandbox's credential fill", () => {
     ];
     await fill(second);
     expect(clicked).toEqual([23]);
-    // Two fills, each waiting out Enter's two seconds.
+    expect(enters(second)).toBe(0);
   }, 15_000);
+
+  it("presses Enter once and nothing else when the form has no submit button", async () => {
+    const page = new FakePage();
+    oneStep(page);
+    // A script sends the form and the answer is slow: no page load, the fields still there.
+    page.onEnter = () => {};
+    for (const [order, input] of page.inputs.entries()) Object.assign(input, { form: 501, order });
+    const clicked: number[] = [];
+    page.buttons = [
+      { backendNodeId: 22, type: "button", form: 501, order: 3, onClick: () => clicked.push(22) },
+    ];
+    expect((await fill(page)).outcome.stage).toBe("filled");
+    expect(enters(page)).toBe(1);
+    expect(clicked).toEqual([]);
+  });
+
+  it("checks the focus again after the password field was recorded, and types nothing if it moved", async () => {
+    const page = new FakePage();
+    oneStep(page);
+    page.inputs.push({ backendNodeId: 13, type: "search", name: "q", value: "" });
+    const kept: SensitiveFill[] = [];
+    // The page moves the focus while MiPi records the field (it awaits the page and storage).
+    const error = await fillLogin(new CdpConnection(page), "s1", request(), async (fill) => {
+      kept.push(fill);
+      page.focused = 13;
+    }).catch((thrown: unknown) => thrown as Error);
+    expect((error as Error).message).toMatch(/moved the focus away from the password field/);
+    expect(page.typed()).toEqual([USERNAME]);
+    expect(kept).toHaveLength(1);
+  });
+
+  it("looks for the username in the password's own form, never a newsletter's box", async () => {
+    const page = new FakePage();
+    page.inputs = [
+      { backendNodeId: 8, type: "email", name: "newsletter", form: 500, order: 0, value: "" },
+      { backendNodeId: 10, type: "text", name: "login_name", form: 501, order: 1, value: "" },
+      { backendNodeId: 11, type: "password", name: "pw", form: 501, order: 2, value: "" },
+    ];
+    page.onEnter = () => page.navigate(`${ORIGIN}/home`);
+    const inputs = page.inputs;
+    await fill(page);
+    expect(inputs.map(({ value }) => value)).toEqual(["", USERNAME, PASSWORD]);
+  });
+
+  it("takes a username alone only from a field that says it is one, and refuses when several do", async () => {
+    // A plain text box (a search) is not a username, however alone it is.
+    const plain = new FakePage();
+    plain.inputs = [{ backendNodeId: 9, type: "text", name: "q", value: "" }];
+    await refuses(plain, /No sign-in fields found on this page/);
+    expect(plain.typed()).toEqual([]);
+
+    // Two boxes that both look like an email: MiPi can't tell which signs in.
+    const two = new FakePage();
+    two.inputs = [
+      { backendNodeId: 8, type: "email", name: "newsletter", form: 500, value: "" },
+      { backendNodeId: 10, type: "email", name: "email", form: 501, value: "" },
+    ];
+    await refuses(two, /More than one field on this page could take the username/);
+    expect(two.typed()).toEqual([]);
+
+    // The one marked for a username wins over another email box.
+    const marked = new FakePage();
+    marked.inputs = [
+      { backendNodeId: 8, type: "email", name: "newsletter", form: 500, value: "" },
+      {
+        backendNodeId: 10,
+        type: "text",
+        autocomplete: "username",
+        name: "id",
+        form: 501,
+        value: "",
+      },
+    ];
+    marked.onEnter = () => {};
+    const inputs = marked.inputs;
+    expect((await fill(marked, {}, { passwordWaitMs: 50, pollMs: 10 })).outcome.stage).toBe(
+      "username-only",
+    );
+    expect(inputs.map(({ value }) => value)).toEqual(["", USERNAME]);
+  });
 
   it("remembers the password field before its text goes in, even if the browser fails then", async () => {
     const page = new FakePage();
