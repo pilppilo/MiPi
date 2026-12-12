@@ -2416,6 +2416,7 @@ describe("chat application", () => {
           "bot.personality",
           "browser",
           "diagnostics",
+          "history.search",
           "models.configure",
           "plugs",
           "run.control",
@@ -3286,6 +3287,61 @@ describe("chat application", () => {
         limit: 1_000,
       }),
     );
+    await expect(closed).resolves.toMatchObject({ code: 1002 });
+  });
+
+  it("searches the owner's messages over the socket, with no model (MIPI-132)", async () => {
+    const sessionId = "history-search";
+    const input = await seedUserEntry(sessionId, "Where did I park the bike?");
+    const response = await openSession(`https://example.com/api/sessions/${sessionId}`);
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    const closed = new Promise<CloseEvent>((resolve) =>
+      socket.addEventListener("close", resolve, { once: true }),
+    );
+    type SearchResult = {
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      search?: {
+        query: string;
+        includeArchived: boolean;
+        matches: { entryId: number; role: string; snippet: string; matchStart: number }[];
+        moreMatches: boolean;
+        scanLimitHit: boolean;
+      };
+    };
+    const ask = async (requestId: string, command: object): Promise<SearchResult> => {
+      socket.send(JSON.stringify({ type: "history.search", requestId, ...command }));
+      return messages.nextMatching<SearchResult>(
+        (message) => message.type === "command.result" && message.requestId === requestId,
+      );
+    };
+
+    const found = await ask("search-1", { query: "  BIKE " });
+    expect(found.ok).toBe(true);
+    expect(found.search).toMatchObject({
+      query: "BIKE",
+      includeArchived: false,
+      moreMatches: false,
+      scanLimitHit: false,
+    });
+    expect(found.search?.matches).toEqual([
+      expect.objectContaining({
+        entryId: input,
+        role: "user",
+        snippet: "Where did I park the bike?",
+        matchStart: 21,
+        matchLength: 4,
+      }),
+    ]);
+    const none = await ask("search-2", { query: "tulips", includeArchived: true });
+    expect(none.search).toMatchObject({ includeArchived: true, matches: [] });
+
+    // An empty query is a protocol error.
+    socket.send(JSON.stringify({ type: "history.search", requestId: "search-3", query: "   " }));
     await expect(closed).resolves.toMatchObject({ code: 1002 });
   });
 

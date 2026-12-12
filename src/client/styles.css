@@ -3406,3 +3406,74 @@ kbd {
   display: grid;
   gap: 0.75rem;
 }
+
+/* Message search in the quick switcher (MIPI-132): where a message is, then the words around the match. */
+.switcher-option.switcher-message {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.125rem;
+  padding-block: 0.375rem;
+}
+
+.switcher-message-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.switcher-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.switcher-snippet mark {
+  border-radius: 0.125rem;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--ink);
+}
+
+.switcher-option[aria-disabled="true"] {
+  cursor: progress;
+}
+
+.switcher-note {
+  margin: 0;
+  padding: 0.25rem 0.625rem 0.375rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+/* A message opened from a search, marked for a moment once it's in view. */
+.transcript-jumped {
+  animation: transcript-jumped 1.5s ease-out;
+  border-radius: 0.75rem;
+}
+
+.transcript-jumped--still {
+  border-radius: 0.75rem;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+@keyframes transcript-jumped {
+  from {
+    box-shadow: 0 0 0 2px var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 2px transparent;
+    background: transparent;
+  }
+}
+
+.transcript-notice {
+  color: var(--muted);
+  font-size: 0.875rem;
+  text-align: center;
+}

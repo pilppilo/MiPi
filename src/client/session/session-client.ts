@@ -24,6 +24,8 @@ import {
   type ConversationView,
   type Cursor,
   type EntryRecord,
+  type HistorySearchAnswer,
+  MAX_HISTORY_QUERY_CHARACTERS,
   type ModelDefaultsPatch,
   type ModelRef,
   type ModelSetting,
@@ -122,6 +124,28 @@ const APPROVALS_UNAVAILABLE = "This agent does not support approvals.";
 
 type EntryPage = Page<EntryRecord, Cursor>;
 
+/** How a message search (MIPI-132) ended. `superseded`: a newer search was asked for, and this answer is dropped. */
+export type HistorySearchOutcome =
+  | { readonly kind: "done"; readonly answer: HistorySearchAnswer }
+  | { readonly kind: "failed"; readonly message: string }
+  | { readonly kind: "superseded" };
+
+/**
+ * A message a search hit, being opened (MIPI-132): `loading` while its entries come, `ready` for the transcript to
+ * scroll to, `missing` when the conversation no longer has it. Cleared once the transcript scrolled, or on a switch.
+ */
+export type JumpTarget = {
+  readonly conversationId: number;
+  readonly entryId: number;
+  readonly status: "loading" | "ready" | "missing";
+};
+
+const SEARCH_UNAVAILABLE = "This version of MiPi can't search messages.";
+const SEARCH_CLOSED = "The connection closed before MiPi answered. Try again.";
+const SEARCH_OFFLINE = "You're offline. Try again once MiPi is connected.";
+/** Entries loaded on each side of a jump's target when it isn't in the transcript already. */
+const JUMP_RADIUS = 25;
+
 /** A `conversation.entries` command waiting for its result. */
 type PendingPage = {
   readonly resolve: (page: EntryPage) => void;
@@ -149,6 +173,8 @@ export interface SessionClientState {
   readonly drafts: Drafts;
   /** Messages on their way, oldest first (`sending.ts`). */
   readonly sending: readonly SendingMessage[];
+  /** The message a search hit is opening (MIPI-132), until the transcript scrolled to it. */
+  readonly jump: JumpTarget | undefined;
 }
 
 export interface SessionClientOptions {
@@ -185,6 +211,7 @@ export class SessionClient {
     approvals: NO_APPROVALS,
     drafts: NO_DRAFTS,
     sending: [],
+    jump: undefined,
   };
   // Whether a message is being submitted: the next one waits for its answer, so they arrive in order.
   #submitting = false;
@@ -203,6 +230,18 @@ export class SessionClient {
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
   // Settings and configure commands waiting for their results, by request id.
   readonly #mutations = new Map<string, (result: MutationResult, options?: Options) => void>();
+  // Message searches waiting for their answers, by request id, and the newest: an older one's answer is dropped.
+  readonly #searches = new Map<string, (outcome: HistorySearchOutcome) => void>();
+  #searchRequest: string | undefined;
+  // Jumps waiting for a conversation's first view, by conversation.
+  readonly #viewWaiters = new Map<
+    number,
+    { resolve: () => void; reject: (error: Error) => void }[]
+  >();
+  // The newest jump asked for: an older one that finishes later changes nothing.
+  #jumpToken = 0;
+  // The `conversation.open` a jump sent, so a refused open fails the jump instead of leaving it waiting.
+  #jumpOpen: { readonly requestId: string; readonly conversationId: number } | undefined;
   // The newest `usage.read` in flight: an older one's answer is dropped.
   #usageRequest: string | undefined;
   // A view asked for usage on an open socket whose first snapshot hasn't arrived: that snapshot decides.
@@ -335,6 +374,14 @@ export class SessionClient {
       pending.reject(new Error("The session connection closed"));
     }
     this.#pages.clear();
+    for (const complete of this.#searches.values())
+      complete({ kind: "failed", message: SEARCH_CLOSED });
+    this.#searches.clear();
+    this.#searchRequest = undefined;
+    for (const waiters of this.#viewWaiters.values()) {
+      for (const { reject } of waiters) reject(new Error("The session connection closed"));
+    }
+    this.#viewWaiters.clear();
   }
 
   #onClose(connection: Connection, code: number, reason: string): void {
@@ -500,6 +547,33 @@ export class SessionClient {
       else this.#dispatch({ type: "error", message: parsed.error.message });
       return;
     }
+    if (
+      parsed.type === "command.result" &&
+      parsed.command === "conversation.open" &&
+      parsed.requestId === this.#jumpOpen?.requestId
+    ) {
+      const { conversationId } = this.#jumpOpen;
+      this.#jumpOpen = undefined;
+      if (!parsed.ok) this.#failViewWaiters(conversationId, new Error(parsed.error.message));
+    }
+    if (parsed.type === "command.result" && parsed.command === "history.search") {
+      const complete = this.#searches.get(parsed.requestId);
+      this.#searches.delete(parsed.requestId);
+      if (complete === undefined) return;
+      if (parsed.requestId !== this.#searchRequest) {
+        complete({ kind: "superseded" });
+        return;
+      }
+      this.#searchRequest = undefined;
+      complete(
+        !parsed.ok
+          ? { kind: "failed", message: parsed.error.message }
+          : parsed.search === undefined
+            ? { kind: "failed", message: "MiPi sent no search results." }
+            : { kind: "done", answer: parsed.search },
+      );
+      return;
+    }
     if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
       const pending = this.#pages.get(parsed.requestId);
       this.#pages.delete(parsed.requestId);
@@ -626,6 +700,11 @@ export class SessionClient {
     });
     const snapshot = this.#state.session.snapshots[conversationId];
     if (snapshot !== undefined) this.#setSending(stillSending(this.#state.sending, snapshot));
+    const waiters = this.#viewWaiters.get(conversationId);
+    if (waiters !== undefined) {
+      this.#viewWaiters.delete(conversationId);
+      for (const { resolve } of waiters) resolve();
+    }
   }
 
   // Commands: arrow fields, so a view can pass them on as stable callbacks.
@@ -652,9 +731,183 @@ export class SessionClient {
   }
 
   readonly openConversation = (conversationId: number): void => {
+    // A switch by hand ends a jump still on its way.
+    this.#jumpToken += 1;
+    this.#setJump(undefined);
+    this.#select(conversationId);
+  };
+
+  /** Switches the open conversation, leaving any jump as it is: the open's request id, or undefined unsent. */
+  #select(conversationId: number): string | undefined {
     this.#selectedConversation = conversationId;
     this.#dispatch({ type: "select", conversationId });
-    this.#send({ type: "conversation.open", requestId: this.#platform.randomId(), conversationId });
+    const requestId = this.#platform.randomId();
+    return this.#send({ type: "conversation.open", requestId, conversationId })
+      ? requestId
+      : undefined;
+  }
+
+  // Message search and jumping to a message (MIPI-132).
+
+  #setJump(jump: JumpTarget | undefined): void {
+    if (jump !== this.#state.jump) this.#update({ ...this.#state, jump });
+  }
+
+  /**
+   * Searches message text across the owner's conversations (`history.search`). Only the newest search's answer
+   * counts: an older one still on its way resolves `superseded`. Fails at once offline or on an agent without the
+   * capability, and on a close while it waits.
+   */
+  readonly searchHistory = (
+    query: string,
+    includeArchived: boolean,
+  ): Promise<HistorySearchOutcome> => {
+    const text = query.trim();
+    if (text.length === 0 || text.length > MAX_HISTORY_QUERY_CHARACTERS) {
+      return Promise.resolve({
+        kind: "failed",
+        message: `Search for 1 to ${MAX_HISTORY_QUERY_CHARACTERS} characters.`,
+      });
+    }
+    // The agent's own rule (`parseClientCommand`): sent anyway, such text would close the connection.
+    if (text.includes("\0") || /[\uD800-\uDFFF]/u.test(text)) {
+      return Promise.resolve({
+        kind: "failed",
+        message: "That text has characters MiPi can't search for.",
+      });
+    }
+    const transport = this.#open();
+    if (transport === undefined)
+      return Promise.resolve({ kind: "failed", message: SEARCH_OFFLINE });
+    if (!this.#capabilities.has("history.search")) {
+      return Promise.resolve({ kind: "failed", message: SEARCH_UNAVAILABLE });
+    }
+    const requestId = this.#platform.randomId();
+    this.#searchRequest = requestId;
+    return new Promise((resolve) => {
+      this.#searches.set(requestId, resolve);
+      try {
+        this.#sendOn(transport, {
+          type: "history.search",
+          requestId,
+          query: text,
+          ...(includeArchived ? { includeArchived: true } : {}),
+        });
+      } catch {
+        this.#searches.delete(requestId);
+        if (this.#searchRequest === requestId) this.#searchRequest = undefined;
+        resolve({ kind: "failed", message: SEARCH_CLOSED });
+      }
+    });
+  };
+
+  #failViewWaiters(conversationId: number, error: Error): void {
+    const waiters = this.#viewWaiters.get(conversationId);
+    this.#viewWaiters.delete(conversationId);
+    for (const { reject } of waiters ?? []) reject(error);
+  }
+
+  /**
+   * The conversation's view: the next one to arrive when `fresh` (a switch just asked for it, and one held from an
+   * earlier visit may be stale), else the one held, if any.
+   */
+  #viewOf(conversationId: number, fresh: boolean): Promise<void> {
+    if (!fresh && this.#views.has(conversationId) && this.#transcripts.has(conversationId)) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const waiters = this.#viewWaiters.get(conversationId) ?? [];
+      waiters.push({ resolve, reject });
+      this.#viewWaiters.set(conversationId, waiters);
+    });
+  }
+
+  #holds(conversationId: number, entryId: number): boolean {
+    return (
+      this.#state.session.snapshots[conversationId]?.entries.some(({ id }) => id === entryId) ===
+      true
+    );
+  }
+
+  /**
+   * Opens a conversation at one message (a search hit): switches to it (an archived one opens read-only), and when
+   * the message isn't loaded, loads the entries around it into the transcript, leaving a gap up to the newest ones.
+   * `jump` says when the transcript can scroll to it, or that the conversation no longer has it.
+   */
+  readonly openEntry = async (conversationId: number, entryId: number): Promise<void> => {
+    const token = ++this.#jumpToken;
+    const current = (): boolean => token === this.#jumpToken;
+    this.#setJump({ conversationId, entryId, status: "loading" });
+    let fresh = false;
+    if (this.#selectedConversation !== conversationId) {
+      const requestId = this.#select(conversationId);
+      if (requestId === undefined) {
+        // Offline: `#send` put that on the error line. Nothing is waiting.
+        this.#setJump(undefined);
+        return;
+      }
+      this.#jumpOpen = { requestId, conversationId };
+      fresh = true;
+    }
+    try {
+      await this.#viewOf(conversationId, fresh);
+      if (!current()) return;
+      if (this.#holds(conversationId, entryId)) {
+        this.#setJump({ conversationId, entryId, status: "ready" });
+        return;
+      }
+      const [upTo, after] = await Promise.all([
+        this.#requestPage(
+          conversationId,
+          { maxEntryId: entryId, order: "descending" },
+          JUMP_RADIUS + 1,
+        ),
+        this.#requestPage(
+          conversationId,
+          { minEntryId: entryId + 1, order: "ascending" },
+          JUMP_RADIUS,
+        ),
+      ]);
+      if (!current()) return;
+      // One past the radius only says whether the transcript goes on before the window: it is the entry just before.
+      const lookahead = upTo.items.length > JUMP_RADIUS ? upTo.items[JUMP_RADIUS] : undefined;
+      const older = upTo.items.slice(0, JUMP_RADIUS).reverse();
+      if (!older.some(({ id }) => id === entryId)) {
+        this.#setJump({ conversationId, entryId, status: "missing" });
+        return;
+      }
+      const live = this.#views.get(conversationId);
+      const transcript = this.#transcripts.get(conversationId);
+      if (live === undefined || transcript === undefined) return;
+      // pi-ledger L22: a window below the one the watch keeps is merged as a view of its own. Pi Durable's transcript
+      // holds it with a gap up to the entries it had, and keeps `resume` and the tail; its docs and record are the live
+      // view's, since the merged view counts as the last one until the next live view arrives.
+      const view = transcript.merge({
+        conversation: live.conversation,
+        docs: live.docs,
+        entries: [...older, ...after.items],
+        ...(lookahead === undefined ? {} : { before: lookahead.id }),
+      });
+      this.#dispatch({ type: "view", conversationId, view });
+      this.#setJump({
+        conversationId,
+        entryId,
+        status: this.#holds(conversationId, entryId) ? "ready" : "missing",
+      });
+    } catch (error) {
+      if (!current()) return;
+      this.#setJump(undefined);
+      this.#dispatch({
+        type: "error",
+        message: error instanceof Error ? error.message : "That message couldn't be opened.",
+      });
+    }
+  };
+
+  /** The transcript scrolled to the message, or the notice was seen: the jump is over. */
+  readonly clearJump = (): void => {
+    this.#jumpToken += 1;
+    this.#setJump(undefined);
   };
 
   /** Changes a conversation's model, thinking effort, compaction or toolkit from its next request. */

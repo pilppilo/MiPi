@@ -74,7 +74,8 @@ describe("conversation search", () => {
 
       // The fork inherits both root entries but wrote neither, so each appears once, in the root.
       await expect(searchFrom(harness, "database")).resolves.toEqual({
-        truncated: false,
+        moreMatches: false,
+        scanLimitHit: false,
         matches: [
           {
             conversationId: root.id,
@@ -166,13 +167,8 @@ describe("history search subagent", () => {
       const { matches } = JSON.parse(text) as {
         matches: Array<{ conversationId: number; entryId: number; role: string; snippet: string }>;
       };
+      // Newest first, across conversations.
       expect(matches).toEqual([
-        {
-          conversationId: root.id,
-          entryId: rootDecision.answer,
-          role: "assistant",
-          snippet: "Decision: Postgres, one database per tenant.",
-        },
         {
           conversationId: asking.id,
           entryId: localDecision.answer,
@@ -185,11 +181,18 @@ describe("history search subagent", () => {
           role: "user",
           snippet: "Keep the Postgres replicas regional.",
         },
+        {
+          conversationId: root.id,
+          entryId: rootDecision.answer,
+          role: "assistant",
+          snippet: "Decision: Postgres, one database per tenant.",
+        },
       ]);
 
       // Completed search turns remain outside the corpus for later searches too.
       await expect(searchFrom(harness, "postgres")).resolves.toEqual({
-        truncated: false,
+        moreMatches: false,
+        scanLimitHit: false,
         matches,
       });
     } finally {

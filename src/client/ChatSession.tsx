@@ -549,6 +549,28 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     });
   };
 
+  /**
+   * A message a search found (MIPI-132): its conversation opens over Settings, as a picked chat does, at that message,
+   * in Chat whichever space was shown: only the transcript can show a message (as `askMiPiNow`). The transcript scrolls
+   * to it once it's loaded (`session.jump`), so focus goes to the conversation's heading.
+   */
+  const pickMessageFromSwitcher = (conversationId: number, entryId: number): void => {
+    setSwitcherOpen(false);
+    switcherReturnRef.current = null;
+    leaveSettings(() => {
+      exitSettings(() => {
+        setChosenSpace("chat");
+        if (conversationId !== session.activeConversationId) {
+          window.history.pushState(null, "", conversationHref(conversationId, "chat"));
+        } else if (space !== "chat") {
+          window.history.replaceState(null, "", conversationHref(conversationId, "chat"));
+        }
+        void session.openEntry(conversationId, entryId);
+      });
+      requestAnimationFrame(() => conversationHeadingRef.current?.focus());
+    });
+  };
+
   /** A bot or chat picked: it opens in the space shown, over Settings, and the next thing typed is a message. */
   const pickFromSwitcher = (conversationId: number): void => {
     setSwitcherOpen(false);
@@ -886,6 +908,16 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           needsApproval={needsApproval}
           onPick={pickFromSwitcher}
           onClose={closeSwitcher}
+          {...(session.capabilities.has("history.search")
+            ? {
+                messages: {
+                  conversations: session.conversations,
+                  label: conversationLabel,
+                  search: session.searchHistory,
+                  onPick: pickMessageFromSwitcher,
+                },
+              }
+            : {})}
         />
       ) : null}
 

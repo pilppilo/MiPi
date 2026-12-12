@@ -94,6 +94,10 @@ export const MAX_APPROVAL_ARGUMENTS_CHARACTERS = 2_000;
 const MAX_APPROVAL_ID_CHARACTERS = 20;
 /** Entries one `conversation.entries` command may ask for. */
 export const MAX_ENTRY_PAGE = 100;
+/** A `history.search` query, after trimming (MIPI-132). */
+export const MAX_HISTORY_QUERY_CHARACTERS = 200;
+/** The most matches one `history.search` answers with. */
+export const MAX_HISTORY_MATCHES = 30;
 // JSON may escape each prompt code unit as six characters.
 export const MAX_CLIENT_FRAME_CHARACTERS =
   MAX_PROMPT_CHARACTERS * 6 + MAX_REQUEST_ID_CHARACTERS + 1024;
@@ -836,6 +840,7 @@ export const CORE_CAPABILITIES = [
   "approvals",
   "bot.personality",
   "diagnostics",
+  "history.search",
   "models.configure",
   "run.control",
   "usage",
@@ -1185,6 +1190,16 @@ export type ClientCommand =
       readonly submissionId: number;
     }
   | {
+      /**
+       * Searches message text across the owner's conversations (MIPI-132): MiPi, purpose bots, cobots and side chats,
+       * and archived ones with `includeArchived`. Never a subagent's. Answered from the transcripts, with no model.
+       */
+      readonly type: "history.search";
+      readonly requestId: string;
+      readonly query: string;
+      readonly includeArchived?: boolean;
+    }
+  | {
       /** The owner's answer to a pending approval (COD-173): the call runs, or the model is told it was denied. */
       readonly type: "approval.decide";
       readonly requestId: string;
@@ -1212,6 +1227,8 @@ export type CommandResult =
       readonly diag?: DiagSnapshot;
       /** For `conversation.stop`: the queued web messages it withdrew, oldest first, without their stamps. */
       readonly withdrawn?: readonly string[];
+      /** For `history.search`. */
+      readonly search?: HistorySearchAnswer;
     }
   | {
       readonly type: "command.result";
@@ -1223,6 +1240,30 @@ export type CommandResult =
         readonly message: string;
       };
     };
+
+/** One message `history.search` found (MIPI-132). */
+export interface HistorySearchHit {
+  readonly conversationId: number;
+  readonly entryId: number;
+  readonly role: "user" | "assistant";
+  /** The text around the match, `…` where it was cut. */
+  readonly snippet: string;
+  /** The match inside `snippet`, in UTF-16 code units, for the highlight. */
+  readonly matchStart: number;
+  readonly matchLength: number;
+  readonly timestamp?: number;
+}
+
+/** What `history.search` answers: the query it ran, newest matches first, and why it stopped. */
+export interface HistorySearchAnswer {
+  readonly query: string;
+  readonly includeArchived: boolean;
+  readonly matches: readonly HistorySearchHit[];
+  /** More messages matched than were sent. */
+  readonly moreMatches: boolean;
+  /** The search read as many messages as it may and stopped: older ones weren't searched. */
+  readonly scanLimitHit: boolean;
+}
 
 /** The whole session as one frame: the conversation list, what runs, what the agent offers, and what holds it. */
 export interface SessionSnapshot {
@@ -2102,6 +2143,7 @@ const commandTypes = new Set<ClientCommandType>([
   "diag.subscribe",
   "diag.unsubscribe",
   "approval.decide",
+  "history.search",
 ]);
 
 const isCommandType = (value: string): value is ClientCommandType =>
@@ -2535,6 +2577,60 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
   };
 };
 
+const naturalOf = (value: unknown, label: string): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} is invalid`);
+  }
+  return value;
+};
+
+function parseHistoryHit(value: unknown): HistorySearchHit {
+  if (!isRecord(value)) throw new Error("Search match is invalid");
+  if (value.role !== "user" && value.role !== "assistant")
+    throw new Error("Search role is invalid");
+  if (typeof value.snippet !== "string") throw new Error("Search snippet is invalid");
+  const matchStart = naturalOf(value.matchStart, "Search match start");
+  const matchLength = naturalOf(value.matchLength, "Search match length");
+  // A highlight outside its snippet would draw the wrong text: refused, as a newer agent's mistake.
+  if (matchStart + matchLength > value.snippet.length)
+    throw new Error("Search match is outside its snippet");
+  if (
+    value.timestamp !== undefined &&
+    (typeof value.timestamp !== "number" || !Number.isFinite(value.timestamp))
+  ) {
+    throw new Error("Search timestamp is invalid");
+  }
+  return {
+    conversationId: naturalOf(value.conversationId, "Search conversation"),
+    entryId: naturalOf(value.entryId, "Search entry"),
+    role: value.role,
+    snippet: value.snippet,
+    matchStart,
+    matchLength,
+    ...(value.timestamp === undefined ? {} : { timestamp: value.timestamp as number }),
+  };
+}
+
+function parseHistorySearch(value: unknown): HistorySearchAnswer {
+  if (
+    !isRecord(value) ||
+    typeof value.query !== "string" ||
+    typeof value.includeArchived !== "boolean" ||
+    typeof value.moreMatches !== "boolean" ||
+    typeof value.scanLimitHit !== "boolean" ||
+    !Array.isArray(value.matches)
+  ) {
+    throw new Error("Search answer is invalid");
+  }
+  return {
+    query: value.query,
+    includeArchived: value.includeArchived,
+    matches: value.matches.map(parseHistoryHit),
+    moreMatches: value.moreMatches,
+    scanLimitHit: value.scanLimitHit,
+  };
+}
+
 const browserRequestField = (value: unknown): { browserRequest?: BrowserRequest } => {
   const browserRequest = value === undefined ? undefined : parseBrowserRequest(value);
   return browserRequest === undefined ? {} : { browserRequest };
@@ -2808,6 +2904,28 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(note === undefined ? {} : { note }),
       };
     }
+    case "history.search": {
+      if (typeof value.query !== "string") throw new InvalidClientCommand("query must be text");
+      const query = value.query.trim();
+      if (query.length === 0 || query.length > MAX_HISTORY_QUERY_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `query must hold 1 to ${MAX_HISTORY_QUERY_CHARACTERS} characters`,
+        );
+      }
+      // In Unicode mode a surrogate pair is one code point, outside this range: only a lone half matches.
+      if (query.includes("\0") || /[\uD800-\uDFFF]/u.test(query)) {
+        throw new InvalidClientCommand("query must be well-formed text without NUL characters");
+      }
+      if (value.includeArchived !== undefined && typeof value.includeArchived !== "boolean") {
+        throw new InvalidClientCommand("includeArchived must be true or false");
+      }
+      return {
+        type: value.type,
+        requestId,
+        query,
+        ...(value.includeArchived === true ? { includeArchived: true } : {}),
+      };
+    }
     case "conversation.entries": {
       if (value.order !== "ascending" && value.order !== "descending") {
         throw new InvalidClientCommand("order must be ascending or descending");
@@ -2965,6 +3083,7 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
           ...(value.usage === undefined ? {} : { usage: parseUsageReadout(value.usage) }),
           ...(value.diag === undefined ? {} : { diag: parseDiagSnapshot(value.diag) }),
           ...(value.withdrawn === undefined ? {} : { withdrawn: value.withdrawn as string[] }),
+          ...(value.search === undefined ? {} : { search: parseHistorySearch(value.search) }),
         };
       }
       if (value.ok === false) {

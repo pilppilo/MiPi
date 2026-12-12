@@ -1079,3 +1079,235 @@ describe("drafts and instant send (MIPI-129)", () => {
     expect(error(cut)).toContain("may not have happened");
   });
 });
+
+describe("message search and jumping to a message (MIPI-132)", () => {
+  const SEARCH = [...ALL, "history.search"];
+  const answer = (requestId: string, query: string, matches: object[] = []) => ({
+    type: "command.result",
+    command: "history.search",
+    requestId,
+    ok: true,
+    search: { query, includeArchived: false, matches, moreMatches: false, scanLimitHit: false },
+  });
+  const entry = (id: number, conversationId = 1) => ({
+    id,
+    conversationId,
+    kind: "pi.user",
+    model: [{ role: "user", content: `message ${id}`, timestamp: id }],
+  });
+  const view = (conversationId: number, ids: readonly number[], before?: number) => ({
+    type: "conversation.view",
+    conversationId,
+    view: {
+      conversation: { id: conversationId },
+      entries: ids.map((id) => entry(id, conversationId)),
+      docs: {},
+      ...(before === undefined ? {} : { before }),
+    },
+  });
+
+  it("searches only an agent that offers it, and only the newest search's answer counts", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(ALL));
+    await expect(client.searchHistory("bike", false)).resolves.toMatchObject({ kind: "failed" });
+    expect(transport.types()).not.toContain("history.search");
+
+    transport.receive(snapshot(SEARCH));
+    const older = client.searchHistory("bik", false);
+    const newer = client.searchHistory("  bike ", true);
+    const [first, second] = transport.sent.filter(({ type }) => type === "history.search");
+    expect(second).toMatchObject({ query: "bike", includeArchived: true });
+    transport.receive(
+      answer(second!["requestId"] as string, "bike", [
+        {
+          conversationId: 1,
+          entryId: 5,
+          role: "user",
+          snippet: "bike",
+          matchStart: 0,
+          matchLength: 4,
+        },
+      ]),
+    );
+    transport.receive(answer(first!["requestId"] as string, "bik"));
+    await expect(newer).resolves.toMatchObject({ kind: "done", answer: { query: "bike" } });
+    await expect(older).resolves.toEqual({ kind: "superseded" });
+  });
+
+  it("settles a search on a close", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(SEARCH));
+    const waiting = client.searchHistory("bike", false);
+    transport.drop();
+    await expect(waiting).resolves.toMatchObject({ kind: "failed" });
+  });
+
+  it("jumps at once to a message the transcript holds", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(SEARCH));
+    transport.receive(view(1, [40, 41]));
+    transport.clear();
+    await client.openEntry(1, 40);
+    expect(client.getState().jump).toEqual({ conversationId: 1, entryId: 40, status: "ready" });
+    expect(transport.types()).not.toContain("conversation.entries");
+    client.clearJump();
+    expect(client.getState().jump).toBeUndefined();
+  });
+
+  it("opens another conversation far back: loads around the message, with a gap up to the newest", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(
+      snapshot(SEARCH, [
+        { id: 1, kind: "main" },
+        { id: 2, kind: "bot", name: "Garden" },
+      ]),
+    );
+    transport.clear();
+    const jumping = client.openEntry(2, 30);
+    expect(client.getState().jump).toMatchObject({ status: "loading" });
+    expect(transport.sent[0]).toMatchObject({ type: "conversation.open", conversationId: 2 });
+    transport.receive(view(2, [200, 201], 199));
+    await vi.waitFor(() =>
+      expect(transport.sent.filter(({ type }) => type === "conversation.entries")).toHaveLength(2),
+    );
+    const [upTo, after] = transport.sent.filter(({ type }) => type === "conversation.entries");
+    expect(upTo).toMatchObject({
+      conversationId: 2,
+      maxEntryId: 30,
+      order: "descending",
+      limit: 26,
+    });
+    expect(after).toMatchObject({
+      conversationId: 2,
+      minEntryId: 31,
+      order: "ascending",
+      limit: 25,
+    });
+    // 26 up to the message (one more before the window), and 25 after it.
+    const below = Array.from({ length: 26 }, (_, index) => entry(30 - index, 2));
+    const above = Array.from({ length: 25 }, (_, index) => entry(31 + index, 2));
+    transport.receive({
+      type: "command.result",
+      command: "conversation.entries",
+      requestId: upTo!["requestId"],
+      ok: true,
+      conversationId: 2,
+      page: { items: below, next: {} },
+    });
+    transport.receive({
+      type: "command.result",
+      command: "conversation.entries",
+      requestId: after!["requestId"],
+      ok: true,
+      conversationId: 2,
+      page: { items: above, next: {} },
+    });
+    await jumping;
+    expect(client.getState().jump).toEqual({ conversationId: 2, entryId: 30, status: "ready" });
+    const snapshotOf = client.getState().session.snapshots[2]!;
+    const ids = snapshotOf.entries.map(({ id }) => id);
+    expect(ids[0]).toBe(6);
+    expect(ids).toContain(30);
+    expect(ids.at(-1)).toBe(201);
+    // Missing between the window and the newest entries, and more before the window.
+    expect(snapshotOf.gaps).toEqual([expect.objectContaining({ after: 55, upTo: 200 })]);
+    expect(snapshotOf.earlier).toBe(true);
+  });
+
+  it("says so when the message is gone, and a switch by hand ends a jump", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(SEARCH));
+    transport.receive(view(1, [200], 199));
+    transport.clear();
+    const jumping = client.openEntry(1, 30);
+    await vi.waitFor(() =>
+      expect(transport.sent.filter(({ type }) => type === "conversation.entries")).toHaveLength(2),
+    );
+    const [upTo, after] = transport.sent.filter(({ type }) => type === "conversation.entries");
+    transport.receive({
+      type: "command.result",
+      command: "conversation.entries",
+      requestId: upTo!["requestId"],
+      ok: true,
+      page: { items: [entry(29)] },
+    });
+    transport.receive({
+      type: "command.result",
+      command: "conversation.entries",
+      requestId: after!["requestId"],
+      ok: true,
+      page: { items: [] },
+    });
+    await jumping;
+    expect(client.getState().jump).toEqual({ conversationId: 1, entryId: 30, status: "missing" });
+    client.openConversation(1);
+    expect(client.getState().jump).toBeUndefined();
+  });
+
+  it("refuses text the agent would close the connection over, without sending it (review of #149)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(SEARCH));
+    transport.clear();
+    await expect(client.searchHistory("a\u0000b", false)).resolves.toMatchObject({
+      kind: "failed",
+    });
+    await expect(client.searchHistory("half \uD800", false)).resolves.toMatchObject({
+      kind: "failed",
+    });
+    expect(transport.sent).toEqual([]);
+  });
+
+  it("fails a jump whose conversation won't open, instead of waiting (review of #149)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(
+      snapshot(SEARCH, [
+        { id: 1, kind: "main" },
+        { id: 2, kind: "bot" },
+      ]),
+    );
+    transport.clear();
+    const jumping = client.openEntry(2, 30);
+    const open = transport.sent.find(({ type }) => type === "conversation.open")!;
+    transport.receive({
+      type: "command.result",
+      command: "conversation.open",
+      requestId: open["requestId"],
+      ok: false,
+      error: { code: "not_found", message: "No such conversation" },
+    });
+    await jumping;
+    expect(client.getState().jump).toBeUndefined();
+    expect(client.getState().session.error).toBe("No such conversation");
+  });
+
+  it("waits for a fresh view of a chat seen earlier, and jumps into an archived one too (review of #149)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(
+      snapshot(SEARCH, [
+        { id: 1, kind: "main" },
+        { id: 2, kind: "bot", name: "Garden", archivedAt: 5 },
+      ]),
+    );
+    // Seen before, then left: its held view is stale.
+    client.openConversation(2);
+    transport.receive(view(2, [10]));
+    client.openConversation(1);
+    transport.clear();
+    const jumping = client.openEntry(2, 12);
+    await Promise.resolve();
+    // Nothing loaded from the stale view: the jump waits for the view the switch asked for.
+    expect(transport.types()).toEqual(["conversation.open"]);
+    transport.receive(view(2, [10, 11, 12]));
+    await jumping;
+    expect(client.getState().jump).toEqual({ conversationId: 2, entryId: 12, status: "ready" });
+    expect(transport.types()).toEqual(["conversation.open"]);
+  });
+});

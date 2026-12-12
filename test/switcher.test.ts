@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { conversationLabel } from "../src/client/names.ts";
 import {
+  type ConversationItem,
   conversationProvider,
   matchScore,
+  MORE_MATCHES_NOTE,
+  type MessageSearch,
+  messageProvider,
   moveSelection,
+  NO_MESSAGE_SEARCH,
+  SCAN_LIMIT_NOTE,
+  type SwitcherItem,
   type SwitcherProvider,
   switcherItems,
   switcherSections,
 } from "../src/client/session/switcher.ts";
-import type { ConversationSummary } from "../src/protocol.ts";
+import type { ConversationSummary, HistorySearchAnswer } from "../src/protocol.ts";
 
 const conversations: readonly ConversationSummary[] = [
   { id: 1, kind: "main", name: "MiPi", latestEntryId: 10 },
@@ -21,9 +28,15 @@ const conversations: readonly ConversationSummary[] = [
   { id: 7, owner: { conversationId: 2 }, title: "Groceries search", latestEntryId: 60 },
 ];
 
+/** Bots & chats rows only: the other kinds have no conversation id of their own. */
+const isConversation = (item: SwitcherItem): item is ConversationItem =>
+  item.kind === "conversation";
+
 const provider = conversationProvider(conversations, conversationLabel);
 const ids = (text: string, includeArchived = false): number[] =>
-  provider({ text, includeArchived })?.items.map(({ id }) => id) ?? [];
+  provider({ text, includeArchived })
+    ?.items.filter(isConversation)
+    .map(({ id }) => id) ?? [];
 
 describe("matching a typed name (MIPI-131)", () => {
   it("ranks the whole name, its start, a word's start, anywhere, then letters in order", () => {
@@ -52,7 +65,7 @@ describe("Bots & chats", () => {
 
   it("finds a side chat by its bot's name, a little below the bot itself", () => {
     const section = provider({ text: "groceries", includeArchived: false });
-    expect(section?.items.map(({ id, bot }) => [id, bot])).toEqual([
+    expect(section?.items.filter(isConversation).map(({ id, bot }) => [id, bot])).toEqual([
       [2, undefined],
       [4, "Groceries"],
     ]);
@@ -69,7 +82,9 @@ describe("Bots & chats", () => {
       ],
       conversationLabel,
     );
-    const ranked = withEggs({ text: "gr", includeArchived: false })?.items.map(({ id }) => id);
+    const ranked = withEggs({ text: "gr", includeArchived: false })
+      ?.items.filter(isConversation)
+      .map(({ id }) => id);
     expect(ranked).toEqual([2, 8, 4, 9]);
   });
 
@@ -123,7 +138,11 @@ describe("sections and moving through them", () => {
       includeArchived: false,
     });
     expect(sections.map(({ id }) => id)).toEqual(["conversations", "other"]);
-    expect(switcherItems(sections).map(({ id }) => id)).toEqual([2, 3, 4, 1, 5, 9]);
+    expect(
+      switcherItems(sections)
+        .filter(isConversation)
+        .map(({ id }) => id),
+    ).toEqual([2, 3, 4, 1, 5, 9]);
   });
 
   it("moves one row with the arrows, wrapping, and to the ends with Home and End", () => {
@@ -133,5 +152,92 @@ describe("sections and moving through them", () => {
     expect(moveSelection(1, 3, "first")).toBe(0);
     expect(moveSelection(1, 3, "last")).toBe(2);
     expect(moveSelection(0, 0, "down")).toBe(0);
+  });
+});
+
+describe("Messages (MIPI-132)", () => {
+  const conversations: readonly ConversationSummary[] = [
+    { id: 1, kind: "main", name: "MiPi" },
+    { id: 2, kind: "bot", name: "Garden", archivedAt: 5 },
+  ];
+  const label = (summary: ConversationSummary) => summary.name ?? "Chat";
+  const hit = (conversationId: number, entryId: number, role: "user" | "assistant") => ({
+    conversationId,
+    entryId,
+    role,
+    snippet: "plant tulips",
+    matchStart: 6,
+    matchLength: 6,
+  });
+  const done = (more: Partial<HistorySearchAnswer> = {}): MessageSearch => ({
+    status: "done",
+    answer: {
+      query: "tulips",
+      includeArchived: false,
+      matches: [hit(2, 9, "assistant"), hit(1, 7, "user"), hit(3, 1, "user")],
+      moreMatches: false,
+      scanLimitHit: false,
+      ...more,
+    },
+  });
+  const query = { text: "tulips", includeArchived: false };
+
+  it("offers a search row once text is typed, and nothing before", () => {
+    const provider = messageProvider(NO_MESSAGE_SEARCH, conversations, label);
+    expect(provider({ text: "  ", includeArchived: false })).toBeUndefined();
+    expect(provider(query)?.items).toEqual([{ kind: "search", query: "tulips", busy: false }]);
+    const busy = messageProvider(
+      { status: "searching", query: "tulips", includeArchived: false },
+      conversations,
+      label,
+    );
+    expect(busy(query)?.items).toEqual([{ kind: "search", query: "tulips", busy: true }]);
+    // Another archive choice than the one searched: not this search.
+    expect(busy({ ...query, includeArchived: true })?.items[0]).toMatchObject({ busy: false });
+  });
+
+  it("lists the messages found, who wrote them, archived ones marked, and none for a chat that's gone", () => {
+    const section = messageProvider(done(), conversations, label)(query);
+    expect(section?.items).toEqual([
+      expect.objectContaining({
+        kind: "message",
+        conversationId: 2,
+        entryId: 9,
+        label: "Garden",
+        author: "Garden",
+        archived: true,
+      }),
+      expect.objectContaining({
+        kind: "message",
+        conversationId: 1,
+        entryId: 7,
+        author: "You",
+        archived: false,
+      }),
+    ]);
+    expect(section?.note).toBeUndefined();
+    // Typed on since: the answer is for another search.
+    expect(
+      messageProvider(done(), conversations, label)({ ...query, text: "tulip" })?.items[0],
+    ).toMatchObject({ kind: "search" });
+  });
+
+  it("tells more matches apart from a search that stopped early, and says when nothing was found", () => {
+    expect(messageProvider(done({ moreMatches: true }), conversations, label)(query)?.note).toBe(
+      MORE_MATCHES_NOTE,
+    );
+    expect(messageProvider(done({ scanLimitHit: true }), conversations, label)(query)?.note).toBe(
+      SCAN_LIMIT_NOTE,
+    );
+    expect(messageProvider(done({ matches: [] }), conversations, label)(query)).toMatchObject({
+      items: [{ kind: "search", busy: false }],
+      note: "No messages found.",
+    });
+    const failed = messageProvider(
+      { status: "failed", query: "tulips", includeArchived: false, message: "Offline." },
+      conversations,
+      label,
+    )(query);
+    expect(failed).toMatchObject({ items: [{ kind: "search" }], note: "Offline." });
   });
 });

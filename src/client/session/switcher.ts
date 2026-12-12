@@ -2,13 +2,13 @@
  * The quick switcher (MIPI-131): which bots, cobots and side chats `Ctrl/Cmd+K` offers for a typed name, and in what order.
  * Pure functions over the session's summaries, so the dialog only draws them.
  *
- * Results come in sections, each from a provider. Bots & chats is the first; message search (MIPI-132) plugs in as
- * another provider behind its capability, without the dialog changing.
+ * Results come in sections, each from a provider. Bots & chats is the first; message search (MIPI-132) is another,
+ * behind its capability: a row that runs the search, then the messages it found.
  */
-import type { ConversationSummary } from "../../protocol.ts";
+import type { ConversationSummary, HistorySearchAnswer } from "../../protocol.ts";
 
-/** One row: a conversation to open. */
-export type SwitcherItem = {
+/** A row that opens a conversation. */
+export type ConversationItem = {
   readonly kind: "conversation";
   readonly id: number;
   readonly summary: ConversationSummary;
@@ -19,10 +19,53 @@ export type SwitcherItem = {
   readonly archived: boolean;
 };
 
+/** The row that searches messages for what is typed (MIPI-132). */
+export type SearchItem = {
+  readonly kind: "search";
+  readonly query: string;
+  /** The search is on its way. */
+  readonly busy: boolean;
+};
+
+/** A message a search found: opening it jumps to it in its conversation. */
+export type MessageItem = {
+  readonly kind: "message";
+  readonly conversationId: number;
+  readonly entryId: number;
+  /** The conversation's name. */
+  readonly label: string;
+  /** Who wrote it: "You", or the conversation's name. */
+  readonly author: string;
+  readonly archived: boolean;
+  readonly snippet: string;
+  readonly matchStart: number;
+  readonly matchLength: number;
+};
+
+export type SwitcherItem = ConversationItem | SearchItem | MessageItem;
+
+/** A row's id, unique in the list. */
+export function itemKey(item: SwitcherItem): string {
+  switch (item.kind) {
+    case "conversation":
+      return `conversation-${item.id}`;
+    case "search":
+      return "search";
+    case "message":
+      return `message-${item.conversationId}-${item.entryId}`;
+    default: {
+      const _: never = item;
+      return _;
+    }
+  }
+}
+
 export type SwitcherSection = {
   readonly id: string;
   readonly title: string;
   readonly items: readonly SwitcherItem[];
+  /** A quiet line under the section, such as why a search stopped. */
+  readonly note?: string;
 };
 
 /** What a provider is asked: the typed text, and whether archived conversations were asked for. */
@@ -77,7 +120,7 @@ export function conversationProvider(
 ): SwitcherProvider {
   const byId = new Map(conversations.map((summary) => [summary.id, summary]));
   return ({ text, includeArchived }) => {
-    const ranked: { item: SwitcherItem; score: number }[] = [];
+    const ranked: { item: ConversationItem; score: number }[] = [];
     for (const summary of conversations) {
       if (!switchable(summary)) continue;
       const archived = summary.archivedAt !== undefined;
@@ -108,6 +151,99 @@ export function conversationProvider(
     return ranked.length === 0
       ? undefined
       : { id: "conversations", title: "Bots & chats", items: ranked.map(({ item }) => item) };
+  };
+}
+
+/** Where a message search stands in the switcher: none yet, on its way, answered, or failed. */
+export type MessageSearch =
+  | { readonly status: "idle" }
+  | { readonly status: "searching"; readonly query: string; readonly includeArchived: boolean }
+  | { readonly status: "done"; readonly answer: HistorySearchAnswer }
+  | {
+      readonly status: "failed";
+      readonly query: string;
+      readonly includeArchived: boolean;
+      readonly message: string;
+    };
+
+export const NO_MESSAGE_SEARCH: MessageSearch = { status: "idle" };
+
+export const MORE_MATCHES_NOTE =
+  "Showing the newest matches. Search for more words to narrow it down.";
+export const SCAN_LIMIT_NOTE = "Searched the most recent messages only. Older ones may match too.";
+
+/**
+ * Messages (MIPI-132): with text typed, a row that searches messages for it; once that search answers for the same
+ * text and archive choice, the messages it found, newest first. The search runs only when asked (Enter or a click
+ * on the row), never as the owner types.
+ */
+export function messageProvider(
+  search: MessageSearch,
+  conversations: readonly ConversationSummary[],
+  label: (summary: ConversationSummary) => string,
+): SwitcherProvider {
+  const byId = new Map(conversations.map((summary) => [summary.id, summary]));
+  return ({ text, includeArchived }) => {
+    const query = text.trim();
+    if (query.length === 0) return undefined;
+    const searchRow = (busy: boolean, note?: string): SwitcherSection => ({
+      id: "messages",
+      title: "Messages",
+      items: [{ kind: "search", query, busy }],
+      ...(note === undefined ? {} : { note }),
+    });
+    switch (search.status) {
+      case "idle":
+        return searchRow(false);
+      case "searching":
+        return searchRow(search.query === query && search.includeArchived === includeArchived);
+      case "failed":
+        return search.query === query && search.includeArchived === includeArchived
+          ? searchRow(false, search.message)
+          : searchRow(false);
+      case "done": {
+        const { answer } = search;
+        // Typed on, or archived switched: the answer is for another search.
+        if (answer.query !== query || answer.includeArchived !== includeArchived) {
+          return searchRow(false);
+        }
+        const items: MessageItem[] = answer.matches.flatMap((match) => {
+          const summary = byId.get(match.conversationId);
+          // A conversation the session no longer lists (removed since): nothing to open.
+          if (summary === undefined) return [];
+          const name = label(summary);
+          return [
+            {
+              kind: "message",
+              conversationId: match.conversationId,
+              entryId: match.entryId,
+              label: name,
+              author: match.role === "user" ? "You" : name,
+              archived: summary.archivedAt !== undefined,
+              snippet: match.snippet,
+              matchStart: match.matchStart,
+              matchLength: match.matchLength,
+            },
+          ];
+        });
+        const notes = [
+          ...(answer.moreMatches ? [MORE_MATCHES_NOTE] : []),
+          ...(answer.scanLimitHit ? [SCAN_LIMIT_NOTE] : []),
+        ];
+        // Nothing found: the search row stays, so the selection stays on it and it can run again.
+        if (items.length === 0) return searchRow(false, ["No messages found.", ...notes].join(" "));
+        return {
+          id: "messages",
+          title: "Messages",
+          items,
+          ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
+        };
+      }
+      default: {
+        const _: never = search;
+        return _;
+      }
+    }
   };
 }
 
