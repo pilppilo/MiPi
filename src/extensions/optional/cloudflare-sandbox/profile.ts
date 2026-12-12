@@ -18,9 +18,14 @@ export async function profilePath(owner: string) {
 }
 
 async function derive(raw: Uint8Array, path: string) {
-  const material = await crypto.subtle.importKey("raw", new Uint8Array(raw), "HKDF", false, [
-    "deriveKey",
-  ]);
+  // A copy for importKey, zeroed once imported, like the Vault's own key handling (vault.ts).
+  const copy = new Uint8Array(raw);
+  let material: CryptoKey;
+  try {
+    material = await crypto.subtle.importKey("raw", copy, "HKDF", false, ["deriveKey"]);
+  } finally {
+    copy.fill(0);
+  }
   return crypto.subtle.deriveKey(
     {
       name: "HKDF",

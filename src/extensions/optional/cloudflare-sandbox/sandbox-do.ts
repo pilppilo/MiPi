@@ -279,7 +279,14 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     this.#viewerTouchedAt = 0;
     this.#inputAllowed = false;
     await this.#endRun(now);
-    await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY, SENSITIVE_KEY]);
+    await this.ctx.storage.delete([
+      "screen",
+      REFS_KEY,
+      TAB_KEY,
+      INPUT_KEY,
+      SENSITIVE_KEY,
+      "profileRestored",
+    ]);
   }
 
   async #initializeProfile(container: Container): Promise<void> {
@@ -427,9 +434,15 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       this.#viewerTouchedAt = 0;
       this.#inputAllowed = false;
       await this.#endRun(Date.now());
-      await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY, SENSITIVE_KEY]);
+      await this.ctx.storage.delete([
+        "screen",
+        REFS_KEY,
+        TAB_KEY,
+        INPUT_KEY,
+        SENSITIVE_KEY,
+        "profileRestored",
+      ]);
       if (clear) {
-        await this.ctx.storage.delete("profileRestored");
         await this.#pendingSave;
         await this.env.BROWSER_PROFILES?.delete(await profilePath(this.env.MIPI_OWNER));
       }

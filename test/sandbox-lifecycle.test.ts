@@ -379,6 +379,7 @@ describe("encrypted browser profiles", () => {
         } else await box.stop();
         expect(container.running).toBe(false);
         expect(await storage.get(RUN_KEY)).toBeUndefined();
+        expect(await storage.get("profileRestored")).toBeUndefined();
         if (mode === "failed save") {
           expect(saved).toBeUndefined();
           expect(events).toContain("prepare");

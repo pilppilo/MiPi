@@ -14,6 +14,7 @@
 
 - Persistent site sign-ins survive a normal stop or idle shutdown.
 - A stop right after start, before Chromium launched, keeps the saved backup without logging a failed save.
+- A stop forgets whether the profile was restored, and the profile key's raw bytes are zeroed once imported.
 
 **Pi Durable**
 
