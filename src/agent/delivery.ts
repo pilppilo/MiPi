@@ -11,6 +11,9 @@
  *   change and its notice are stored together: a crash between them drops neither and repeats neither. A message id
  *   enqueued twice is enqueued once.
  * - **Delivered.** A door reports a confirmed proactive send back to core with `onDelivered` (`proactive.ts`).
+ * - **Notifications** (MIPI-134). A door that only alerts the owner (Web Push) implements `notify`: it gets a redacted
+ *   `PushSummary`, never a message's text, and is never a place a message is sent. `tellOwner` notifies alongside the
+ *   doors it sends to, when the notice carries a summary.
  */
 import type { Tx } from "./pi/durable.ts";
 
@@ -37,12 +40,27 @@ export type DeliveryMessage = {
   readonly privateOrigins?: readonly string[];
 };
 
+/**
+ * What a notification may say about an event (MIPI-134): its kind and conversation, never its words. A notice's label
+ * is a fixed, non-secret phrase such as "Daily spend cap reached".
+ */
+export type PushSummary =
+  | { readonly kind: "reminder"; readonly conversationId: number }
+  | { readonly kind: "activity"; readonly conversationId: number }
+  | { readonly kind: "approval"; readonly conversationId: number }
+  | { readonly kind: "notice"; readonly label: string; readonly conversationId?: number };
+
 type AdapterBase = {
   readonly kind: string;
   /** The destination's part of a message id, unique within its kind (Telegram: the chat id). */
   key(destination: DeliveryDestination): string;
   /** How the destination reads to the owner, e.g. "this Telegram chat". */
   describe(destination: DeliveryDestination): string;
+  /**
+   * Alerts the owner, in the caller's transaction, with a redacted summary (MIPI-134). Returns whether anything was
+   * enqueued (a device to alert). An id enqueued twice is enqueued once.
+   */
+  notify?(tx: Tx, id: string, summary: PushSummary, now: number): Promise<boolean>;
 };
 
 /** A door's delivery for one destination kind. */
@@ -141,23 +159,44 @@ export class Delivery {
   }
 
   /**
-   * Tells the owner `notice`, in the caller's transaction: at `prefer` when it can push, otherwise where the first
-   * adapter that knows one says the owner is. Returns whether anyone was told; with nobody to tell, nothing is enqueued.
+   * Alerts the owner on every door that can (`notify`), in the caller's transaction, with a redacted summary. Never a
+   * place a message goes: a web answer's alert stays an alert, and reaches no chat. Returns whether any door enqueued.
+   */
+  async notify(tx: Tx, id: string, summary: PushSummary, now: number): Promise<boolean> {
+    let notified = false;
+    for (const adapter of this.#adapters.values()) {
+      if (adapter.notify === undefined) continue;
+      if (await adapter.notify(tx, id, summary, now)) notified = true;
+    }
+    return notified;
+  }
+
+  /**
+   * Tells the owner `notice`, in the caller's transaction, everywhere they can be reached, with no door ranked above
+   * another: at `prefer` when it can push, then at every other pushing door that knows where the owner is (one per
+   * kind), and, with `push`, as an alert on every door that alerts (MIPI-134). Returns whether anyone was told; with
+   * nobody to tell, nothing is enqueued.
    */
   async tellOwner(
     tx: Tx,
-    notice: { readonly id: string; readonly text: string },
+    notice: { readonly id: string; readonly text: string; readonly push?: PushSummary },
     now: number,
     prefer?: DeliveryDestination,
   ): Promise<boolean> {
+    const { push, ...message } = notice;
+    const sentKinds = new Set<string>();
     if (prefer !== undefined && this.canPush(prefer)) {
-      return this.send(tx, prefer, notice, now);
+      if (await this.send(tx, prefer, message, now)) sentKinds.add(prefer.kind);
     }
     for (const adapter of this.#adapters.values()) {
-      if (!adapter.canPush || adapter.ownerDestination === undefined) continue;
+      if (!adapter.canPush || sentKinds.has(adapter.kind)) continue;
+      if (adapter.ownerDestination === undefined) continue;
       const destination = await adapter.ownerDestination(tx);
-      if (destination !== undefined) return this.send(tx, destination, notice, now);
+      if (destination !== undefined && (await this.send(tx, destination, message, now))) {
+        sentKinds.add(adapter.kind);
+      }
     }
-    return false;
+    const alerted = push === undefined ? false : await this.notify(tx, notice.id, push, now);
+    return sentKinds.size > 0 || alerted;
   }
 }

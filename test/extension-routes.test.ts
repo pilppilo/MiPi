@@ -519,13 +519,18 @@ describe("extension routes through the Worker, with Access on", () => {
 
   it("keeps unknown paths under core's subtrees as core's 404, never reaching the agent", async () => {
     const jwt = await key.sign(userClaims());
-    for (const path of ["/api/spike/xyz", "/api/sessions/a/b", "/api/push", "/api/health/deep"]) {
+    for (const path of ["/api/spike/xyz", "/api/sessions/a/b", "/api/health/deep"]) {
       const response = await call(path, { jwt });
       expect(response.status, path).toBe(404);
       // Core's own 404 carries no extension headers: the request never left the Worker's routing.
       expect(response.headers.get("Cache-Control"), path).toBeNull();
       await response.body?.cancel();
     }
+    // `/api/push` is core's own (MIPI-134): an unknown path under it is the push routes' 404, never an extension's.
+    const push = await call("/api/push/unknown", { jwt });
+    expect(push.status).toBe(404);
+    expect(push.headers.get("Cache-Control")).toBe("no-store");
+    await push.body?.cancel();
   });
 
   it("lets the owner's cross-site callback GET through to the agent, and refuses a cross-site POST", async () => {

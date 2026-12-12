@@ -602,7 +602,12 @@ export async function noticeApprovals(
       const target = await destination(tx, approval);
       if (target === false) continue;
       // Nobody to tell yet (no door knows where the owner is): left untold, as the cap notice is.
-      const notice = { id: `approval:${approval.id}`, text: noticeText(approval) };
+      // Web Push (MIPI-134) says only which bot asks: never the tool, its arguments, a secret's name or a site.
+      const notice = {
+        id: `approval:${approval.id}`,
+        text: noticeText(approval),
+        push: { kind: "approval" as const, conversationId: approval.conversationId },
+      };
       if (!(await delivery.tellOwner(tx, notice, now, target === true ? undefined : target)))
         continue;
       state.notified.push(approval.id);

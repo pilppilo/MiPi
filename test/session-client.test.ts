@@ -397,7 +397,8 @@ describe("usage reads (MIPI-82)", () => {
     transport.receive(snapshot(["usage"]));
     expect(transport.types()).toEqual(["options.list", "prompt.submit", "options.list"]);
     expect(host.timers.size).toBe(0);
-    expect(host.visibilityListeners.size).toBe(0);
+    // The one listener is presence (MIPI-134), which sends nothing to an agent without it: never a usage read.
+    expect(host.visibilityListeners.size).toBe(1);
   });
 
   it("reads on request, and keeps the last readout and the session's error line on a failure", () => {
@@ -954,6 +955,32 @@ describe("models and providers settings (COD-273)", () => {
       ok: false,
       message: "The connection closed before the agent answered.",
     });
+  });
+});
+
+describe("page visibility (MIPI-134)", () => {
+  it("tells an agent that offers it when the page hides and shows, and an older agent nothing", () => {
+    const { host, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(ALL));
+    host.setVisibility("hidden");
+    expect(transport.types()).not.toContain("presence.visible");
+
+    transport.receive(snapshot([...ALL, "presence.visible"]));
+    host.setVisibility("hidden");
+    host.setVisibility("visible");
+    expect(transport.sent.filter(({ type }) => type === "presence.visible")).toEqual([
+      { type: "presence.visible", visible: false },
+      { type: "presence.visible", visible: true },
+    ]);
+  });
+
+  it("says a page is hidden as soon as a new socket's session opens", () => {
+    const { host, transport } = setup();
+    host.platform.visibility.current = () => "hidden";
+    transport.connected();
+    transport.receive(snapshot([...ALL, "presence.visible"]));
+    expect(transport.sent).toContainEqual({ type: "presence.visible", visible: false });
   });
 });
 

@@ -122,6 +122,7 @@ export async function replaceRetiredModels(sweep: RetiredModelSweep): Promise<Re
         tx,
         {
           id: `models-retired:${catalog}`,
+          push: { kind: "notice", label: "Model update notice" },
           text:
             `${gone.join(", ")} ${gone.length === 1 ? "is" : "are"} no longer available after an update.` +
             chatLine +

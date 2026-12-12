@@ -17,6 +17,7 @@
     "changeset": "changeset",
     "lint": "oxlint --deny-warnings",
     "upgrade:pi": "node scripts/upgrade-pi.ts",
+    "vapid:keys": "node scripts/vapid-keys.ts",
     "ledger": "node scripts/ledger-cli.ts",
     "arch:map": "node scripts/arch-map.ts",
     "bump": "changeset version && node scripts/stamp-version.ts",

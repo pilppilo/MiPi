@@ -232,6 +232,14 @@ import {
 import { type DiagInput, DiagLog, type DiagQuery, errorText } from "./diag.ts";
 import { errorReply, type ExtensionRouteInput, type ExtensionRouteReply } from "./routes.ts";
 import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/channel.ts";
+import { readVapidConfig } from "../doors/web-push/crypto.ts";
+import {
+  type PushOutcome,
+  type PushStatus,
+  WEB_PUSH_CAPABILITY,
+  WebPushRuntime,
+} from "../doors/web-push/runtime.ts";
+import type { SubscriptionView } from "../doors/web-push/subscriptions.ts";
 import { botApiSender } from "../doors/telegram/bot-api.ts";
 import { RelayRuntime, type RelayResult } from "../doors/relay/relay.ts";
 import { webRequest } from "../doors/web/index.ts";
@@ -356,6 +364,8 @@ const ConversationCommandReceipts = defineDocFamily<
   checkpointWhen: () => false,
 });
 
+const PUSH_UNAVAILABLE = { ok: false, status: 503, reason: "Unavailable" } as const;
+
 type SessionConnectionState = {
   readonly username: string;
   readonly conversationId?: number;
@@ -367,6 +377,11 @@ type SessionConnectionState = {
   readonly readOnly?: true;
   /** The socket takes the diagnostic live tail (`diag.subscribe`, COD-235). Kept across hibernation. */
   readonly diag?: true;
+  /**
+   * The page is hidden (`presence.visible`, MIPI-134): a backgrounded tab doesn't count as the owner watching, so
+   * notices and Web Push alerts go out. Absent (an older client, or a visible page) counts as watching.
+   */
+  readonly visible?: false;
 };
 
 type LegacyPartyServerAttachment = {
@@ -386,7 +401,8 @@ const isSessionConnectionState = (value: unknown): value is SessionConnectionSta
         state.conversationId > 0)) &&
     (state.typing === undefined || state.typing === true) &&
     (state.readOnly === undefined || state.readOnly === true) &&
-    (state.diag === undefined || state.diag === true)
+    (state.diag === undefined || state.diag === true) &&
+    (state.visible === undefined || state.visible === false)
   );
 };
 
@@ -560,6 +576,8 @@ export class MipiAgent extends DurableObject<Env> {
   readonly #alarm = new AlarmScheduler(this.ctx.storage, () => this.#wakeSources.wake());
   /** The Telegram door's admissions, replies and outbox; present while the harness is open. */
   #telegram: TelegramChannelRuntime | undefined;
+  /** The Web Push door's runtime (MIPI-134), while the harness is open. */
+  #webPush: WebPushRuntime | undefined;
   /** What holds the open sockets were last sent: a spend or limit commit broadcasts only on a change. */
   readonly #sentHolds = new SessionHoldsTracker();
   /** The PiDu relay's admissions and results (M7); present while the harness is open. */
@@ -730,6 +748,7 @@ export class MipiAgent extends DurableObject<Env> {
     // Closes the Telegram door and the memory pass, and empties the list for the next open.
     this.#wakeSources.close();
     this.#telegram = undefined;
+    this.#webPush = undefined;
     this.#relay?.close();
     this.#relay = undefined;
     this.#runControl = undefined;
@@ -1620,6 +1639,7 @@ export class MipiAgent extends DurableObject<Env> {
       modelId: this.env.MIPI_MODEL,
       modelDefaults: () => this.#modelDefaults,
       profile: profileOrDefault(this.env.MIPI_PROFILE),
+      webPushEnabled: () => this.#webPush?.enabled() ?? false,
       readEnv: (name) => {
         const value: unknown = (this.env as unknown as Record<string, unknown>)[name];
         return typeof value === "string" ? value : undefined;
@@ -2036,7 +2056,7 @@ export class MipiAgent extends DurableObject<Env> {
           };
         },
         diag: this.#diag,
-        watched: () => this.#connections().length > 0,
+        watched: () => this.#watched(),
         origins: composition.connectors.origins,
         now: Date.now,
         // A notice cut off by a close for maintenance is told again from the graph at the next open.
@@ -2152,6 +2172,24 @@ export class MipiAgent extends DurableObject<Env> {
           }),
         );
       }
+      // Check the lane's VAPID keys before startup notices can go to Web Push.
+      const publicKey = this.#setting("VAPID_PUBLIC_KEY");
+      const webPush = new WebPushRuntime({
+        harness,
+        config: readVapidConfig({
+          publicKey,
+          privateKey: this.#setting("VAPID_PRIVATE_KEY"),
+          subject: this.#setting("VAPID_SUBJECT"),
+        }),
+        ...(publicKey === undefined ? {} : { publicKey }),
+        diag: this.#diag,
+        report: reportError,
+        onWakeChange: () =>
+          void this.#alarm
+            .schedule(harness.wake())
+            .catch(() => this.ctx.abort("Alarm write failed")),
+      });
+      this.#webPush = webPush;
       // Before anything runs: chats on a model an update removed move to the default (MIPI-105).
       const retired = await replaceRetiredModels({
         harness,
@@ -2209,6 +2247,7 @@ export class MipiAgent extends DurableObject<Env> {
         untrustedTools: composition.extensions.untrustedTools,
         // Telegram sends what was queued now, rather than at the next alarm.
         onQueued: () => telegram.refresh(),
+        watched: () => this.#watched(),
         onWakeChange: () =>
           this.#alarm.schedule(harness.wake()).catch(() => this.ctx.abort("Alarm write failed")),
         report: reportError,
@@ -2246,6 +2285,17 @@ export class MipiAgent extends DurableObject<Env> {
         observes: isTelegramChange,
         refresh: () => telegram.refresh(),
         close: () => telegram.close(),
+      });
+      this.#wakeSources.register(webPush);
+      // A startup notice may have been queued before the source could observe its commit.
+      webPush.refresh();
+      // The capability shows once the keys are proven a pair: tabs already open hear it then.
+      void webPush.enabled().then((on) => {
+        if (on && this.#webPush === webPush && this.#state.kind === "open") {
+          void this.#broadcastSessionSnapshot().catch((error) =>
+            reportError("Announcing Web Push failed", error),
+          );
+        }
       });
       // The login card's temporary logins and grants (MIPI-117): gone when their run ends or their time is up.
       const vault = composition.vault;
@@ -2345,6 +2395,8 @@ export class MipiAgent extends DurableObject<Env> {
       // A failed open leaves no source behind for the next one to register again.
       this.#wakeSources.close();
       this.#telegram = undefined;
+      this.#webPush?.close();
+      this.#webPush = undefined;
       this.#relay?.close();
       this.#relay = undefined;
       this.#runControl = undefined;
@@ -2453,6 +2505,37 @@ export class MipiAgent extends DurableObject<Env> {
       });
       return { kind: "unavailable" };
     }
+  }
+
+  /**
+   * The Worker's `/api/push` routes (MIPI-134), for the owner only: Web Push's status and the subscribed devices
+   * (never a key or an endpoint's path), adding and removing a device, and a test notification. Unavailable while the
+   * agent isn't open.
+   */
+  async pushStatus(): Promise<PushOutcome<PushStatus>> {
+    const push = await this.#openPush();
+    return push === undefined ? PUSH_UNAVAILABLE : { ok: true, value: await push.status() };
+  }
+
+  async pushSubscribe(input: unknown): Promise<PushOutcome<SubscriptionView>> {
+    const push = await this.#openPush();
+    return push === undefined ? PUSH_UNAVAILABLE : push.subscribe(input);
+  }
+
+  async pushUnsubscribe(id: string): Promise<PushOutcome<null>> {
+    const push = await this.#openPush();
+    return push === undefined ? PUSH_UNAVAILABLE : push.unsubscribe(id);
+  }
+
+  async pushTest(id: string | undefined): Promise<PushOutcome<{ readonly devices: number }>> {
+    const push = await this.#openPush();
+    return push === undefined ? PUSH_UNAVAILABLE : push.test(id);
+  }
+
+  async #openPush(): Promise<WebPushRuntime | undefined> {
+    this.#flushPendingAlarmLost();
+    await this.#reopenIfStaleExport();
+    return this.#state.kind === "open" ? this.#webPush : undefined;
   }
 
   /**
@@ -2679,10 +2762,12 @@ export class MipiAgent extends DurableObject<Env> {
         kind: "ws.command_failed",
         outcome: "fault",
         summary: `${command.type} failed: ${errorText(error)}`,
-        ...(command.type === "presence.typing" ? {} : { reqId: command.requestId }),
+        ...(command.type === "presence.typing" || command.type === "presence.visible"
+          ? {}
+          : { reqId: command.requestId }),
         detail: { command: command.type },
       });
-      if (command.type === "presence.typing") return;
+      if (command.type === "presence.typing" || command.type === "presence.visible") return;
       this.#send(socket, {
         type: "command.result",
         command: command.type,
@@ -2756,6 +2841,14 @@ export class MipiAgent extends DurableObject<Env> {
           this.#setTyping(socket, command.typing);
         }
         return;
+      case "presence.visible": {
+        // Whether this tab is on screen (MIPI-134): a hidden one doesn't count as the owner watching.
+        const state = connectionState(socket);
+        if (state === null) return;
+        const { visible: _, ...rest } = state;
+        setConnectionState(socket, command.visible ? rest : { ...rest, visible: false });
+        return;
+      }
       case "conversation.open":
         await this.#requireConversation(command.conversationId as ConversationId);
         await this.#watchConversation(socket, command.conversationId as ConversationId);
@@ -3552,6 +3645,7 @@ export class MipiAgent extends DurableObject<Env> {
     return capabilityList([
       ...CORE_CAPABILITIES,
       ...WEB_DOOR_CAPABILITIES,
+      ...(this.#webPush?.enabledNow() === true ? [WEB_PUSH_CAPABILITY] : []),
       ...(this.#composition?.extensions.capabilities ?? []),
     ]);
   }
@@ -3778,7 +3872,10 @@ export class MipiAgent extends DurableObject<Env> {
     await this.#stopView(socket);
     const previous = connectionState(socket);
     const username = previous?.username ?? "Guest";
-    const diag = previous?.diag === true ? { diag: true as const } : {};
+    const diag = {
+      ...(previous?.diag === true ? { diag: true as const } : {}),
+      ...(previous?.visible === false ? { visible: false as const } : {}),
+    };
     setConnectionState(socket, { username, ...diag });
     const conversation = await this.#requireConversation(conversationId);
     // Opened while archived: read-only, and it stays here through archive changes until it is restored (COD-201).
@@ -3912,6 +4009,14 @@ export class MipiAgent extends DurableObject<Env> {
       .filter((socket) => socket.readyState === WebSocket.READY_STATE_OPEN);
   }
 
+  /**
+   * Whether the owner is looking at MiPi now: some open tab is on screen (MIPI-134). A hidden tab, or none, means
+   * approvals are told elsewhere and a web reminder's answer is alerted by Web Push.
+   */
+  #watched(): boolean {
+    return this.#connections().some((socket) => connectionState(socket)?.visible !== false);
+  }
+
   /** One new diagnostic event to the sockets that subscribed. */
   #broadcastDiag(event: DiagEvent): void {
     const subscribed = this.#connections().filter(
@@ -3959,6 +4064,7 @@ export class MipiAgent extends DurableObject<Env> {
         ...(typing ? { typing: true } : {}),
         ...(state.readOnly === true ? { readOnly: true } : {}),
         ...(state.diag === true ? { diag: true } : {}),
+        ...(state.visible === false ? { visible: false } : {}),
       });
     }
     if (changed) this.#broadcastTyping(conversationId as ConversationId);

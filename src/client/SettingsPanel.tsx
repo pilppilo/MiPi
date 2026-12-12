@@ -13,6 +13,7 @@ import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon, MiPiLogo, WIDE_LAYOUT } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
 import { settingsHistory, skippedEntries } from "./settings-history.ts";
+import { NotificationsGroup } from "./SettingsNotifications.tsx";
 import {
   dirtyAfter,
   Page,
@@ -137,6 +138,7 @@ export function SettingsPanel({
   models,
   vault = false,
   plugs = false,
+  push = false,
   browser = false,
   usage,
   label = defaultLabel,
@@ -162,6 +164,8 @@ export function SettingsPanel({
   readonly vault?: boolean;
   /** Whether the agent has Plugs (MIPI-139): then Settings has a Plugs section. */
   readonly plugs?: boolean;
+  /** Whether the agent offers Web Push (MIPI-134): then General has Notifications. */
+  readonly push?: boolean;
   /** Whether the agent has the browser tools (MIPI-118): then Settings has a Browser section. */
   readonly browser?: boolean;
   /** Without it, Settings has no Usage section. */
@@ -308,6 +312,7 @@ export function SettingsPanel({
       models={models}
       vault={vault}
       plugs={plugs}
+      push={push}
       plugsLink={plugsLink}
       browser={browser}
       usage={usage}
@@ -433,6 +438,7 @@ function SectionPage({
   models,
   vault,
   plugs,
+  push,
   plugsLink,
   browser,
   usage,
@@ -449,6 +455,7 @@ function SectionPage({
   readonly models: ModelsProps | undefined;
   readonly vault: boolean;
   readonly plugs: boolean;
+  readonly push: boolean;
   readonly plugsLink: PlugsLink | undefined;
   readonly browser: boolean;
   readonly usage: UsageProps | undefined;
@@ -456,7 +463,7 @@ function SectionPage({
 }) {
   switch (section) {
     case "general":
-      return <GeneralSection status={status} phone={phone} />;
+      return <GeneralSection status={status} phone={phone} push={push} disabled={disabled} />;
     case "models":
       return models === undefined ? null : (
         <SettingsModelsSection
@@ -557,13 +564,18 @@ function ThemeChoiceRow() {
   );
 }
 
-/** Settings → General (MIPI-130): MiPi itself, then the theme. */
+/** Settings → General (MIPI-130): MiPi itself, the theme, then notifications where the agent offers Web Push. */
 export function GeneralSection({
   status,
   phone,
+  push = false,
+  disabled = false,
 }: {
   readonly status: ConnectionStatus;
   readonly phone: boolean;
+  /** The agent advertises `web.push` (MIPI-134): then the Notifications group shows. */
+  readonly push?: boolean;
+  readonly disabled?: boolean;
 }) {
   const theme = useTheme();
   return (
@@ -583,6 +595,7 @@ export function GeneralSection({
           </InfoRow>
         )}
       </Group>
+      {push ? <NotificationsGroup disabled={disabled} /> : null}
     </Page>
   );
 }

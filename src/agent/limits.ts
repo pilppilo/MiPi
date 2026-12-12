@@ -161,6 +161,8 @@ export async function tellProviderLimit(
         {
           id: `provider-limit:${provider}:${entry.at}`,
           text: limitText({ kind: "usage", label: entry.label }, entry, zone),
+          // Web Push (MIPI-134): a fixed phrase, never the provider's own words.
+          push: { kind: "notice", label: "Provider usage limit reached" },
         },
         now,
         prefer,

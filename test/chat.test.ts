@@ -2419,6 +2419,7 @@ describe("chat application", () => {
           "history.search",
           "models.configure",
           "plugs",
+          "presence.visible",
           "run.control",
           "usage",
           "vault",

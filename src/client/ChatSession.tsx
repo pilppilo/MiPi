@@ -539,6 +539,48 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     setSwitcherOpen(true);
   };
 
+  // A notification clicked while MiPi is open (MIPI-134): the service worker focuses this tab and names the chat.
+  const pendingNotification = useRef<number | undefined>(undefined);
+  const openFromNotificationRef = useRef<(conversationId: number) => void>(() => undefined);
+  openFromNotificationRef.current = (conversationId) => {
+    // A suspended tab can receive the click before its refreshed conversation list.
+    if (!session.conversations.some(({ id }) => id === conversationId)) {
+      pendingNotification.current = conversationId;
+      return;
+    }
+    pendingNotification.current = undefined;
+    leaveSettings(() =>
+      exitSettings(() => {
+        setSwitcherOpen(false);
+        switcherReturnRef.current = null;
+        setChosenSpace("chat");
+        if (conversationId !== session.activeConversationId) {
+          window.history.pushState(null, "", conversationHref(conversationId, "chat"));
+          session.openConversation(conversationId);
+        } else if (space !== "chat") {
+          window.history.replaceState(null, "", conversationHref(conversationId, "chat"));
+        }
+      }),
+    );
+  };
+  useEffect(() => {
+    const id = pendingNotification.current;
+    if (id !== undefined) openFromNotificationRef.current(id);
+  }, [session.conversations]);
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent): void => {
+      const data: unknown = event.data;
+      if (data === null || typeof data !== "object") return;
+      const { type, conversationId } = data as { type?: unknown; conversationId?: unknown };
+      if (type !== "mipi.open" || typeof conversationId !== "number") return;
+      if (!Number.isSafeInteger(conversationId) || conversationId <= 0) return;
+      openFromNotificationRef.current(conversationId);
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
+
   /** Closed without a pick: focus goes back to where it was. */
   const closeSwitcher = (): void => {
     setSwitcherOpen(false);
@@ -991,6 +1033,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             }
             vault={hasVault}
             plugs={hasPlugs}
+            push={session.capabilities.has("web.push")}
             browser={hasBrowser}
             {...(plugsLink === undefined ? {} : { initialSection: "plugs" as const, plugsLink })}
             usage={

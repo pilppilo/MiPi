@@ -1057,6 +1057,7 @@ describe("Pi seam contract", () => {
         "history.search",
         "models.configure",
         "plugs",
+        "presence.visible",
         "run.control",
         "usage",
         "vault",

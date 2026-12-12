@@ -730,6 +730,7 @@ describe("the approval watch", () => {
         {
           id: `approval:${ref!.id}`,
           text: 'Approval needed: Post "ping". Open MiPi on the web to approve or deny.',
+          push: { kind: "approval", conversationId: ref!.conversationId },
         },
       ]);
       expect((await agent.harness.snapshot(ApprovalNotices, ctx))?.notified).toEqual([ref!.id]);
@@ -918,6 +919,40 @@ describe("the approval watch", () => {
       await submission.wait(ctx);
       await watch.observe(await graphOf(agent.harness), ctx);
       expect(lists).toHaveLength(2);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("tells an unwatched owner with a Web Push summary that names only the chat (MIPI-134)", async () => {
+    const agent = await openAgent([call("post", { text: "secret plans" }), say("Posted.")]);
+    try {
+      const told: { id: string; text: string; push?: unknown }[] = [];
+      const watch = new ApprovalWatch({
+        harness: agent.harness,
+        delivery: {
+          tellOwner: async (_tx, notice) => {
+            told.push(notice);
+            return true;
+          },
+        },
+        tools: new Map([["post", postTool]]),
+        diag: { emit() {} },
+        watched: () => false,
+        now: () => agent.clock.now,
+        report: (error) => {
+          throw error;
+        },
+      });
+      const chat = await conversation(agent.harness);
+      void send(agent.harness, chat.id, "post secret plans");
+      const graph = await pending(agent.harness);
+      await watch.observe(graph, ctx);
+      await watch.settled();
+      expect(told).toHaveLength(1);
+      expect(told[0]!.push).toEqual({ kind: "approval", conversationId: chat.id });
+      // The alert carries no tool, argument or text: only where to look.
+      expect(JSON.stringify(told[0]!.push)).not.toContain("secret");
     } finally {
       await agent.close();
     }

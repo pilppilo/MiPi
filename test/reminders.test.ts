@@ -18,6 +18,8 @@ import {
   ScheduledReminder,
 } from "../src/extensions/builtin/reminders/reminder-task.ts";
 import { DeliverScheduledInstruction } from "../src/extensions/builtin/reminders/schedule-task.ts";
+import { WebPushOutbox } from "../src/doors/web-push/outbox.ts";
+import { WebPushSubscriptions } from "../src/doors/web-push/state.ts";
 import {
   boundId,
   CHAT,
@@ -377,5 +379,63 @@ describe("reminder times", () => {
     expect(new Date(nextOccurrence({ at: "08:00" }, at, at, ZONE)).toISOString()).toBe(
       "2026-11-24T14:00:00.000Z",
     );
+  });
+
+  it("alerts a web reminder's answer by Web Push only while nobody is watching (MIPI-134)", async () => {
+    for (const [watching, answer, alerted] of [
+      [false, "Time to call the dentist.", ["Reminder from MiPi"]],
+      [true, "Time to call the dentist.", []],
+      [false, "NO_SEND", []],
+    ] as const) {
+      await inObject(async (storage) => {
+        const agent = await openAgent(
+          storage,
+          said(answer),
+          false,
+          undefined,
+          () => watching,
+          true,
+        );
+        try {
+          const root = await agent.harness.root(ctx);
+          await root.commit(async (tx) => {
+            (await tx.doc(WebPushSubscriptions)).subscriptions = [
+              {
+                id: "wps_0000000000000001",
+                endpoint: "https://push.example.com/x",
+                p256dh: `B${"A".repeat(86)}`,
+                auth: "AAAAAAAAAAAAAAAAAAAAAA",
+                label: "Phone",
+                createdAt: 0,
+              },
+            ];
+            await tx.createTask(
+              ScheduledReminder,
+              {
+                id: "reminder:dentist",
+                conversationId: root.id,
+                instruction: "Call the dentist",
+                zone: ZONE,
+                first: clock.now,
+                destination: { kind: "web", conversationId: root.id },
+              },
+              { ownership: { kind: "conversation" }, background: true },
+            );
+          }, ctx);
+          await agent.advance(1_000);
+          const items = (await agent.harness.snapshot(WebPushOutbox, ctx))?.items ?? [];
+          expect(
+            items.map(({ notification }) => notification.title),
+            `${watching} ${answer}`,
+          ).toEqual([...alerted]);
+          // Redacted: the answer's words never reach the outbox.
+          expect(JSON.stringify(items)).not.toContain("dentist");
+          // Nothing went to Telegram for it.
+          expect(agent.sent).toEqual([]);
+        } finally {
+          await agent.close();
+        }
+      });
+    }
   });
 });
