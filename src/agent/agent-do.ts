@@ -219,6 +219,7 @@ import { type HeartbeatStatus, readHeartbeat } from "./heartbeat.ts";
 import { WakeSources } from "./wake-sources.ts";
 import {
   answerBrowserTakeover,
+  answerFromWeb,
   approvalsIn,
   type BrowserTakeoverResult,
   ApprovalWatch,
@@ -3418,45 +3419,34 @@ export class MipiAgent extends DurableObject<Env> {
       case "approval.decide": {
         const conversationId = await this.#exclusive(async () => {
           const approvals = this.#approvals;
-          const ref = approvals?.pending.find(({ id }) => id === command.approvalId);
-          if (approvals === undefined || ref === undefined) {
+          if (approvals === undefined) {
             throw new Error("That approval was already answered or has ended.");
           }
-          if (command.decision === "approve") {
-            const ask = approvals.list.find(({ id }) => id === ref.id);
-            if (ask === undefined) throw new Error("That approval is not ready. Try again.");
-            // A card's value goes to the Vault's approval endpoint, never over the socket (MIPI-117 for logins).
-            if (ask.secretRequest !== undefined)
-              throw new Error(
-                ask.secretRequest.kind === "login"
-                  ? "Enter the login in the login card."
-                  : "Enter the secret in the Vault approval card.",
-              );
-          }
-          // Archiving aborts what a bot was doing, so this only catches the moment in between.
-          const archived = await this.#harness.commit(
-            (tx) => archivedRefusal(tx, ref.conversationId),
-            BACKGROUND_CONTEXT,
-          );
-          if (archived !== undefined) throw new Error(archived);
-          // The answer wakes the call: armed first, as before `submit()`.
-          await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
-          const result = await resolveApproval(
-            this.#harness,
-            this.#activity.value,
-            command.approvalId,
-            {
-              decision: command.decision,
-              decidedBy: "web",
-              ...(command.note === undefined ? {} : { note: command.note }),
+          const answer = await answerFromWeb({
+            approvals,
+            harness: this.#harness,
+            graph: () => this.#activity.value,
+            archived: archivedRefusal,
+            arm: () => this.#alarm.schedule({ ...this.#harness.wake(), active: true }),
+            releaseTakeover: async () => {
+              await this.#composition?.connectors.browsers.releaseTakeover();
             },
-            Date.now(),
-            BACKGROUND_CONTEXT,
-          );
-          if (result.kind !== "resolved")
-            throw new Error("That approval was already answered or has ended.");
-          approvals.answered(command.approvalId);
-          return ref.conversationId;
+            approvalId: command.approvalId,
+            decision: command.decision,
+            ...(command.note === undefined ? {} : { note: command.note }),
+            now: Date.now(),
+            context: BACKGROUND_CONTEXT,
+          });
+          switch (answer.kind) {
+            case "answered":
+              return answer.conversationId;
+            case "refused":
+              throw new Error(answer.reason);
+            default: {
+              const _: never = answer;
+              throw new Error("Unknown answer");
+            }
+          }
         });
         this.#send(socket, {
           type: "command.result",

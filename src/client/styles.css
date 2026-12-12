@@ -3143,6 +3143,12 @@ kbd {
   flex-wrap: wrap;
 }
 
+/* The browser cards (MIPI-118): a "needs you" card has three buttons (Cancel, Done, Open Browser), so on a narrow phone
+   they wrap rather than squeeze. */
+.approval-card--browser .approval-actions {
+  flex-wrap: wrap;
+}
+
 .login-request-site {
   display: grid;
   gap: 0.125rem;

@@ -7,15 +7,15 @@ MIPI-118: finish a browser step from the chat, and type in the browser on a phon
 **Added**
 
 - The chat's "needs you in the browser" card has a Done button, next to Cancel and Open Browser. After doing the step in the Browser, you can come back to the chat and tap Done there instead of going back to the Browser. It answers the card the same way the Browser's Done does, and the bot hands the browser back as it carries on.
-- On a phone or tablet, the Workbench's Browser shows a Keyboard button while you have the browser. It opens the on-screen keyboard, so you can type into the page (a username, a code). Before, the only way was the viewer's own keyboard button, hidden in a side bar at the edge of the view. A browser backend names its viewer's keyboard control (`BrowserLiveView.keyboardControl`); the cloud browser names noVNC's.
+- On a phone or tablet, the Workbench's Browser shows a Keyboard button while you have the browser. It opens the on-screen keyboard, so you can type into the page (a username, a code). Before, the only way was the viewer's own keyboard button, hidden in a side bar at the edge of the view. If the view is still connecting, it says so instead of doing nothing. A browser backend names its viewer's keyboard control and the mark that says it's ready (`BrowserLiveView.keyboard`); the cloud browser names noVNC's button, ready once noVNC is connected.
 
 **Changed**
 
-- Nothing.
+- Done and Cancel on a "needs you" card in the chat hand the browser back at once, as the Browser's Done does, so the Browser shows "Watching · read-only" right away instead of after its next look.
 
 **Fixed**
 
-- Nothing.
+- A card's buttons in the chat could be refused with "That approval is not ready. Try again." on the first tap after the agent had been asleep (you were away, or working in the browser). The agent now waits until it has read what its cards ask, as the Browser's Done already did.
 
 **Pi Durable**
 

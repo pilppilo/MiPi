@@ -161,9 +161,14 @@ export class BrowserControl {
         id,
         label,
         liveView: liveView !== undefined,
-        ...(liveView?.keyboardControl === undefined
+        ...(liveView?.keyboard === undefined
           ? {}
-          : { keyboardControl: liveView.keyboardControl }),
+          : {
+              keyboard: {
+                control: liveView.keyboard.control,
+                readyClass: liveView.keyboard.readyClass,
+              },
+            }),
       })),
       status,
       takeover:
