@@ -304,9 +304,12 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     let installed = false;
     try {
       const signal = AbortSignal.timeout(30000);
+      // If the timeout wins, restoreProfile may still reject later; keep that from going unhandled.
+      const restoring = restoreProfile(this.env, container, signal);
+      void restoring.catch(() => {});
       if (
         await Promise.race([
-          restoreProfile(this.env, container, signal),
+          restoring,
           new Promise<never>((_, reject) =>
             signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
           ),
