@@ -66,6 +66,7 @@ import {
   BROWSER_TOOL_NAMES,
   landedRefusal,
 } from "../src/extensions/builtin/browser/tools.ts";
+import { BROWSER_SECTION_TEXT } from "../src/extensions/builtin/browser/index.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
 import { sandboxBrowserBackend } from "../src/extensions/optional/cloudflare-sandbox/backend.ts";
@@ -2511,6 +2512,15 @@ describe("signing in in the browser with a vault login (PR 3d)", () => {
       expect(tools.get("vault_request_login")?.description).toContain(
         "For browser_sign_in, leave out paths",
       );
+      // The system prompt says the same: a missing login goes to the Vault, not straight to the owner.
+      expect(BROWSER_SECTION_TEXT).toMatch(
+        /vault_list.*browser_sign_in.*vault_request_login without paths/,
+      );
+      expect(BROWSER_SECTION_TEXT).toMatch(
+        /browser_ask_owner only for steps the vault cannot complete \(a 2FA or verification code/,
+      );
+      expect(BROWSER_SECTION_TEXT).toContain("immediately without asking in chat");
+      expect(BROWSER_SECTION_TEXT).not.toContain("a login the vault doesn't have");
     }));
 
   it("asks after MiPi opened the page, names it on the card, and types the login once approved", () =>

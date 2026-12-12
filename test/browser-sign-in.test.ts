@@ -873,6 +873,11 @@ describe("a sign-in through MipiSandbox", () => {
         { name: "code", hidden: true },
         { name: "totp", disabled: true },
         { name: "zipcode" },
+        { name: "zip_code" },
+        { id: "postal-code" },
+        { name: "promo_code" },
+        { name: "coupon-code" },
+        { id: "country_code" },
       ].entries()) {
         oneStep(page);
         page.url = ORIGIN + "/login";
