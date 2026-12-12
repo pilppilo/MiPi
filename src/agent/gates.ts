@@ -34,12 +34,6 @@ import { afterNextChicagoMidnight, chicagoDay } from "../lib/cap-day.ts";
 
 export { PAUSED_REPLY, warnOwnerOverCap } from "./spend.ts";
 export { expectProactive } from "./proactive.ts";
-/** The browser gate (MIPI-118): browser hours this UTC month, and browsers at once (`BrowserSessions.admit`). */
-export {
-  type BrowserAdmission,
-  type BrowserLimits,
-  DEFAULT_BROWSER_LIMITS,
-} from "./browser-sessions.ts";
 
 /** The documents the gates read: a commit that changes one may open or close a gate. */
 export const GATE_DOC_KINDS: readonly string[] = [

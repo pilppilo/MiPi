@@ -1,9 +1,9 @@
 /**
- * The browser tools (MIPI-118): `browser_open`, `browser_snapshot`, `browser_click`, `browser_type` and
- * `browser_screenshot`, on the browser backend the owner chose in Settings → Browser (`connectorsOf(api.registry)
+ * The browser tools (MIPI-118): `browser_open`, `browser_snapshot`, `browser_click`, `browser_type`,
+ * `browser_screenshot`, `browser_ask_owner` and `browser_sign_in` (PR 3d), on the browser backend the owner chose in Settings → Browser (`connectorsOf(api.registry)
  * .browsers`). With none chosen or none on the lane, each refuses with a plain reason.
  *
- * Everything a page shows is untrusted: the extension declares all five tools untrusted, so a run that used one can't
+ * Everything a page shows is untrusted: the extension declares every browser tool untrusted, so a run that used one can't
  * write memory, and page text reaches the model between `<page>` tags it can't close. `browser_open` takes only public
  * http(s) addresses (`refusedUrl`), and the backend checks every address the browser lands on.
  *
@@ -24,7 +24,12 @@
  * since each can carry that data to a site (`askUnderLock`). Reading the page already open (snapshot, screenshot)
  * sends nothing and never asks.
  */
-import type { ToolExecutionResult, ToolPark, ToolRegistration } from "../../../agent/pi/durable.ts";
+import type {
+  ApprovalDescribeContext,
+  ToolExecutionResult,
+  ToolPark,
+  ToolRegistration,
+} from "../../../agent/pi/durable.ts";
 import { bool, obj, str } from "../../../agent/pi/schema.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
 import {
@@ -35,6 +40,7 @@ import {
 } from "../../../agent/approvals.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
 import { describeOrigins, readOrigins } from "../../../agent/egress-lock.ts";
+import { askFacts, cardFacts, resolveBotId, vaultOf } from "../../../agent/vault.ts";
 import { refusedUrl } from "../../../agent/outbound.ts";
 import {
   type BrowserDriver,
@@ -62,6 +68,7 @@ export const BROWSER_CLICK_TOOL = "browser_click";
 export const BROWSER_TYPE_TOOL = "browser_type";
 export const BROWSER_SCREENSHOT_TOOL = "browser_screenshot";
 export const BROWSER_ASK_OWNER_TOOL = "browser_ask_owner";
+export const BROWSER_SIGN_IN_TOOL = "browser_sign_in";
 
 export const BROWSER_TOOL_NAMES = [
   BROWSER_OPEN_TOOL,
@@ -70,6 +77,7 @@ export const BROWSER_TOOL_NAMES = [
   BROWSER_TYPE_TOOL,
   BROWSER_SCREENSHOT_TOOL,
   BROWSER_ASK_OWNER_TOOL,
+  BROWSER_SIGN_IN_TOOL,
 ] as const;
 
 /** How long `browser_ask_owner` waits for the owner's Done. */
@@ -802,6 +810,256 @@ export const browserAskOwnerTool: ToolRegistration = {
   },
 };
 
+/**
+ * The page, run and tab the owner was asked to approve a sign-in on, and the take-over count then (PR 3d). Kept on the
+ * call's task (`api.memo`) when it parks; on the wake the browser must still be exactly there, or nothing is typed.
+ */
+type SignInBound = {
+  readonly secretId: string;
+  readonly url: string;
+  readonly origin: string;
+  readonly pathname: string;
+  readonly runId: string | null;
+  readonly tabId: string | null;
+  readonly takeoverEpoch: number;
+};
+
+const SIGN_IN_BOUND = "browser-sign-in.bound";
+
+/** The owner's card: which login, and the warnings that change what approving means. */
+function describeSignIn(
+  args: { readonly [key: string]: unknown },
+  context?: ApprovalDescribeContext,
+) {
+  const id = args["secretId"];
+  const name = (typeof id === "string" ? context?.secretName?.(id) : undefined) ?? "a site login";
+  // A site login names its account, so the owner can tell two accounts on one site apart (MIPI-111).
+  const account = typeof id === "string" ? context?.secretAccount?.(id) : undefined;
+  const shared = typeof id === "string" && context?.secretNameShared?.(id) === true;
+  const origins = context?.privateOrigins ?? [];
+  return {
+    summary: `Sign in with ${name}${account === undefined ? "" : ` (${account})`} in the browser`,
+    reason:
+      "MiPi will type this login's username and password into the sign-in page open in the browser and send it. " +
+      "Check the site on this card is the one you expect." +
+      (shared
+        ? " Another login for this site has the same name, so this asks every time: check the account above, and rename one in Settings → Vault."
+        : "") +
+      (origins.length === 0
+        ? ""
+        : ` This chat holds private data from ${describeOrigins(origins)}.`),
+  };
+}
+
+const SIGNED_IN =
+  `The username and password went in and the form was sent. Take ${BROWSER_SNAPSHOT_TOOL} to check the sign-in ` +
+  `worked. If the site now asks for a code, a CAPTCHA, a passkey or another step, call ${BROWSER_ASK_OWNER_TOOL}.`;
+const USERNAME_ONLY =
+  "Only the username went in: the site didn't show a password field on this site in time (it may want a passkey, " +
+  `a code or another sign-in page). Take ${BROWSER_SNAPSHOT_TOOL}: if it shows a password field now, call ` +
+  `${BROWSER_SIGN_IN_TOOL} again; otherwise call ${BROWSER_ASK_OWNER_TOOL}.`;
+
+/**
+ * `browser_sign_in` (PR 3d): signs in on the sign-in page open in the browser with a Vault site login. The password goes
+ * from the Vault straight to the browser (`Vault.signInInBrowser`); the model names only the login's ID, and never
+ * sees, types or chooses where the password goes.
+ *
+ * The Vault decides whether to ask, as for any use of the login. Reading a page with the browser tools is untrusted,
+ * so after `browser_open` or `browser_snapshot` it always asks (MIPI-118 Spec v3). When it asks, the call keeps the
+ * page, run and tab it asked about (`SignInBound`) and parks; once approved, it refuses unless the browser is still
+ * exactly there and the owner didn't take it over meanwhile. The approval is used up either way (one per call). On
+ * the wake every Vault check runs again, so a login revoked, expired or turned off while the card waited refuses.
+ *
+ * A sign-in doesn't mark the chat as holding private data (Owner Decision #5): what MiPi reads on the signed-in site
+ * later doesn't trip the egress lock, as a Vault response does. That is the trade chosen to browse signed-in sites
+ * without a card for each step: a page MiPi reads there could steer the next `browser_open` with no card.
+ */
+export const browserSignInTool: ToolRegistration = {
+  name: BROWSER_SIGN_IN_TOOL,
+  label: "Sign in in the browser",
+  description:
+    "Sign in on the sign-in page open in MiPi's cloud browser with a site login from the vault, by its ID from " +
+    "vault_list: MiPi types the username and password into the page's own form and sends it. Open the site's " +
+    `sign-in page first with ${BROWSER_OPEN_TOOL}. The owner usually approves each sign-in. Never type a password ` +
+    `yourself. For a login that isn't in the vault, a code, a CAPTCHA, a passkey or single sign-on, call ${BROWSER_ASK_OWNER_TOOL}.`,
+  parameters: obj({
+    secretId: str({
+      minLength: 1,
+      maxLength: 64,
+      description: "The site login's ID from vault_list, like sec_…",
+    }),
+  }),
+  // A crash between typing and the result must never send the login again: a rerun could submit it twice.
+  replay: "unsafe",
+  writesOutside: true,
+  approval: { kind: "self", describe: describeSignIn, hideArguments: true },
+  execute: async (args, api, context) => {
+    const { secretId } = args as { secretId: string };
+    const vault = vaultOf(api.registry);
+    const connectors = connectorsOf(api.registry);
+    let bound: SignInBound | undefined;
+    if (api.wake !== undefined) {
+      // Woken from its card: the owner's answer first. A woken call passed the owner-only check before it asked.
+      const step = await awaitApproval(api, context);
+      if (step.kind === "park") return step.park;
+      bound = await api.memo<SignInBound>(SIGN_IN_BOUND, context);
+      // Kept before the park, so always here on a wake: a call without it can't say what was approved.
+      if (bound === undefined) {
+        return fail("Not signed in: the page the owner was asked about wasn't recorded.");
+      }
+      if (step.kind === "refused") {
+        await vault.recordDenied(
+          { secretId: bound.secretId, intent: "read", method: "BROWSER", url: bound.url },
+          { conversationId: api.conversationId, tool: BROWSER_SIGN_IN_TOOL },
+          step.reason === "denied" ? "Denied by the owner." : "The approval timed out.",
+        );
+        return step.result;
+      }
+    } else {
+      const refusal = await ownerRefusal(api, context, "signed in");
+      if (refusal !== undefined) return fail(refusal);
+    }
+    const ready = await readyBrowser(api, context);
+    if (!ready.ok) return ready.result;
+    const { driver } = ready;
+    const ownHosts = await ownHostsOf(api, context);
+    // Read before the page: a take-over and hand-back while the page is read still changes it.
+    const takeoverEpoch = connectors.browsers.takeoverEpoch();
+    // The site comes from the tab itself, never from the model.
+    let page: BrowserPage;
+    try {
+      page = await driver.page();
+    } catch (error) {
+      if (error instanceof BrowserError) return fail(error.message);
+      console.error("browser.page", String(error));
+      return fail("The browser failed; try again.");
+    }
+    if (page.url === "about:blank" || page.url.startsWith("chrome-error:")) {
+      return fail(
+        `Nothing is open in the browser: open the site's sign-in page with ${BROWSER_OPEN_TOOL} first.`,
+      );
+    }
+    const refused = landedRefusal(page.url, ownHosts);
+    const url = URL.parse(page.url);
+    if (refused !== undefined || url === null) {
+      await leave(driver);
+      return fail(
+        `Not signed in: the page open in the browser is refused (${refused ?? "no address"}).`,
+      );
+    }
+    const live = {
+      origin: url.origin,
+      pathname: url.pathname,
+      runId: page.runId ?? null,
+      tabId: page.tabId ?? null,
+    };
+    if (bound !== undefined) {
+      // Approved for one page, run and tab, with no take-over since: anything else is another sign-in to ask about.
+      if (
+        bound.origin !== live.origin ||
+        bound.pathname !== live.pathname ||
+        bound.runId !== live.runId ||
+        bound.tabId !== live.tabId ||
+        bound.takeoverEpoch !== takeoverEpoch
+      ) {
+        return fail(
+          `Not signed in: the browser moved on since the owner approved (another page, tab or browser run, or the ` +
+            `owner took it over). Nothing was typed. Take ${BROWSER_SNAPSHOT_TOOL}, and call ${BROWSER_SIGN_IN_TOOL} ` +
+            "again if the sign-in page is still the right one.",
+        );
+      }
+    }
+    // A login card on this secret (MIPI-117): read with the turn, in the same commit.
+    const grant = vault.cardGrant(secretId, api.conversationId);
+    const caller = await api.commit(
+      async (tx) => ({
+        conversationId: api.conversationId,
+        tool: BROWSER_SIGN_IN_TOOL,
+        botId: await resolveBotId(tx, api.conversationId),
+        facts: await askFacts(tx, api.registry, api.conversationId, api.callId),
+        ownHosts: [...ownHosts],
+        ...(grant === undefined
+          ? {}
+          : { card: await cardFacts(tx, api.registry, api.conversationId, grant, api.callId) }),
+      }),
+      context,
+    );
+    const expected = bound ?? live;
+    const result = await vault.signInInBrowser(
+      {
+        secretId,
+        url: page.url,
+        expected: {
+          pathname: expected.pathname,
+          ...(expected.runId === null ? {} : { runId: expected.runId }),
+          ...(expected.tabId === null ? {} : { tabId: expected.tabId }),
+        },
+      },
+      caller,
+      driver,
+      { approved: bound !== undefined },
+    );
+    switch (result.kind) {
+      case "refused":
+      case "failed":
+        return fail(`Not signed in: ${result.reason}`);
+      case "ask": {
+        // Approved already, yet asked again: the Vault changed its mind between checks; fail closed.
+        if (bound !== undefined)
+          return fail("Not signed in: the vault asked again after approval.");
+        const binding: SignInBound = {
+          secretId,
+          url: page.url,
+          ...live,
+          takeoverEpoch,
+        };
+        await api.memo<SignInBound>(SIGN_IN_BOUND, binding, context);
+        await api.commit(async (tx) => {
+          // The account too, so the owner can tell two logins for one site apart (MIPI-111).
+          (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
+            `Sign in with ${result.secretName}${result.account === undefined ? "" : ` (${result.account})`} ` +
+            `on ${clipForCard(result.host + result.path)} in the browser`;
+        }, context);
+        const step = await awaitApproval(api, context);
+        if (step.kind === "park") return step.park;
+        throw new Error("Not signed in: the owner's approval could not be asked for.");
+      }
+      case "signed-in": {
+        // The submit failed to load (a network error, a blocked address): a load failure, not a refused address.
+        if (result.page.url.startsWith("chrome-error:")) {
+          await leave(driver);
+          return fail(
+            `The sign-in was sent, but the page after it didn't load (a network error, or the address is blocked). The browser left it. Open the site again with ${BROWSER_OPEN_TOOL} to check whether the sign-in worked.`,
+          );
+        }
+        const landed = landedRefusal(result.page.url, ownHosts);
+        if (landed !== undefined) {
+          await leave(driver);
+          const host = URL.parse(result.page.url)?.host || "another address";
+          return fail(`The sign-in went to ${host}, and ${landed}. The browser left it.`);
+        }
+        const lead = result.stage === "filled" ? SIGNED_IN : USERNAME_ONLY;
+        return {
+          output: [
+            {
+              type: "text",
+              text: describePage(
+                result.page,
+                `${lead}${result.page.newTab === true ? NEW_TAB_NOTE : ""}`,
+              ),
+            },
+          ],
+          details: { url: result.page.url, stage: result.stage },
+        };
+      }
+      default: {
+        const _: never = result;
+        throw new Error("Unknown sign-in result");
+      }
+    }
+  },
+};
+
 export const BROWSER_TOOLS: readonly ToolRegistration[] = [
   browserOpenTool,
   browserSnapshotTool,
@@ -809,4 +1067,5 @@ export const BROWSER_TOOLS: readonly ToolRegistration[] = [
   browserTypeTool,
   browserScreenshotTool,
   browserAskOwnerTool,
+  browserSignInTool,
 ];

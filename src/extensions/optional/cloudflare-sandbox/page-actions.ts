@@ -67,6 +67,8 @@ type AxNode = {
   readonly value: string;
   readonly states: readonly string[];
   readonly focusable: boolean;
+  /** Text can be typed into it (`editable`): a text field, a search box, a content-editable region. */
+  readonly editable: boolean;
   readonly childIds: readonly string[];
   readonly parentId: string | undefined;
   readonly backendDOMNodeId: number | undefined;
@@ -93,6 +95,7 @@ function readNodes(raw: unknown): AxNode[] {
     if (typeof node["nodeId"] !== "string") continue;
     const states: string[] = [];
     let focusable = false;
+    let editable = false;
     if (Array.isArray(node["properties"])) {
       for (const property of node["properties"]) {
         if (typeof property !== "object" || property === null) continue;
@@ -100,6 +103,7 @@ function readNodes(raw: unknown): AxNode[] {
         const value = ((property as Record<string, unknown>)["value"] as AxValue | undefined)
           ?.value;
         if (name === "focusable" && value === true) focusable = true;
+        if (name === "editable" && typeof value === "string" && value !== "") editable = true;
         if (typeof name === "string" && (STATES as readonly string[]).includes(name)) {
           if (value === true || value === "true" || value === "mixed") states.push(name);
         }
@@ -113,6 +117,7 @@ function readNodes(raw: unknown): AxNode[] {
       value: axText(node["value"]),
       states,
       focusable,
+      editable,
       childIds: Array.isArray(node["childIds"])
         ? node["childIds"].filter((id): id is string => typeof id === "string")
         : [],
@@ -124,11 +129,25 @@ function readNodes(raw: unknown): AxNode[] {
   return nodes;
 }
 
+/** Roles that hold typed text, besides any node marked `editable`. */
+const TEXT_ROLES: ReadonlySet<string> = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
+
+/** The redaction after a sign-in (`sign-in.ts`): every typed value is hidden but the username's. */
+export interface TreeRedaction {
+  /** The username field MiPi filled, whose value stays readable; absent when none was filled. */
+  readonly keep?: number;
+}
+
+/** The value printed for a redacted field. */
+export const REDACTED = "[redacted]";
+
 /**
  * `Accessibility.getFullAXTree`'s nodes as indented text, one node per line, at most `maxChars` characters. Each node a
- * click or typing can act on ends with a ref (`[e12]`), numbered in page order.
+ * click or typing can act on ends with a ref (`[e12]`), numbered in page order. With `redact` (MiPi just typed a
+ * password on this page), every field text can be typed into is sealed, value and children, but the username's: a
+ * "Show password" button may have swapped the password field for a plain text field MiPi never saw.
  */
-export function formatTree(raw: unknown, maxChars: number): FormattedTree {
+export function formatTree(raw: unknown, maxChars: number, redact?: TreeRedaction): FormattedTree {
   const nodes = readNodes(raw);
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const root = nodes.find((node) => node.parentId === undefined || !byId.has(node.parentId));
@@ -144,6 +163,13 @@ export function formatTree(raw: unknown, maxChars: number): FormattedTree {
     seen.add(node.nodeId);
     let childDepth = depth;
     let name = parentName;
+    // After a sign-in (`redact`), a field text can be typed into is sealed: its value is hidden, and so are its
+    // children, where Chromium also puts the typed text (a `StaticText` under the field, or a content-editable
+    // region's text). Only the username MiPi filled stays readable.
+    const sealed =
+      redact !== undefined &&
+      (node.editable || TEXT_ROLES.has(node.role)) &&
+      node.backendDOMNodeId !== redact.keep;
     const printable =
       !node.ignored &&
       !SILENT_ROLES.has(node.role) &&
@@ -155,7 +181,7 @@ export function formatTree(raw: unknown, maxChars: number): FormattedTree {
         !node.states.includes("disabled") &&
         (ACTIONABLE_ROLES.has(node.role) || node.focusable);
       const label = oneLine(node.name);
-      const value = oneLine(node.value);
+      const value = sealed && node.value !== "" ? REDACTED : oneLine(node.value);
       let line =
         "  ".repeat(Math.min(depth, MAX_DEPTH)) +
         (node.role === "StaticText" ? "text" : node.role) +
@@ -178,6 +204,7 @@ export function formatTree(raw: unknown, maxChars: number): FormattedTree {
       childDepth = depth + 1;
       name = node.name.trim();
     }
+    if (sealed) return;
     for (const id of node.childIds) {
       const child = byId.get(id);
       if (child !== undefined) visit(child, childDepth, name);
@@ -310,7 +337,7 @@ function untilLoaded(
 }
 
 /** The tab's main frame: the one whose navigation an action waits for. */
-async function mainFrameId(cdp: CdpConnection, sessionId: string): Promise<string> {
+export async function mainFrameId(cdp: CdpConnection, sessionId: string): Promise<string> {
   const { frameTree } = await cdp.send("Page.getFrameTree", {}, sessionId);
   return text(record(record(frameTree)["frame"])["id"]);
 }
@@ -398,7 +425,7 @@ async function mouseClick(
   }
 }
 
-async function key(
+export async function key(
   cdp: CdpConnection,
   sessionId: string,
   down: Record<string, unknown>,
@@ -468,9 +495,46 @@ export async function readTree(
   cdp: CdpConnection,
   sessionId: string,
   maxChars: number,
+  redact?: TreeRedaction,
 ): Promise<FormattedTree> {
   const { nodes } = await cdp.send("Accessibility.getFullAXTree", {}, sessionId);
-  return formatTree(nodes, maxChars);
+  return formatTree(nodes, maxChars, redact);
+}
+
+/**
+ * Presses Enter in the focused field and waits for the navigation it started, if any. Says whether one started, so a
+ * sign-in can try the form's button when Enter did nothing.
+ */
+export async function pressEnter(
+  cdp: CdpConnection,
+  sessionId: string,
+  startMs: number = NAVIGATION_START_MS,
+): Promise<{ readonly page: PageInfo; readonly navigated: boolean }> {
+  const frameId = await mainFrameId(cdp, sessionId);
+  const started = cdp.waitFor(
+    "Page.frameStartedLoading",
+    sessionId,
+    startMs,
+    (params) => params["frameId"] === frameId,
+  );
+  const finished = untilLoaded(cdp, sessionId, frameId, LOAD_TIMEOUT_MS);
+  await key(cdp, sessionId, { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+  const navigated = (await started) !== undefined;
+  if (navigated) await finished;
+  return { page: await currentPage(cdp, sessionId), navigated };
+}
+
+/**
+ * Which document the tab shows: its address and the main frame's loader. A reload or a new page gets a new loader; a
+ * script that only rewrites the address (`pushState`) keeps it.
+ */
+export async function documentMark(
+  cdp: CdpConnection,
+  sessionId: string,
+): Promise<{ readonly url: string; readonly loaderId: string }> {
+  const { frameTree } = await cdp.send("Page.getFrameTree", {}, sessionId);
+  const frame = record(record(frameTree)["frame"]);
+  return { url: (await currentPage(cdp, sessionId)).url, loaderId: text(frame["loaderId"]) };
 }
 
 /** What a click or a key did to MiPi's tab, for the sandbox to record. */

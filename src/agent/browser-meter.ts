@@ -11,7 +11,25 @@
  * Core code: it names no door, extension or provider.
  */
 import type { BrowserRun } from "./browser.ts";
-import { BROWSER_METER_TABLE, type BrowserSql, utcMonth } from "./browser-sessions.ts";
+
+/** A SQLite value, as Durable Object SQL stores it (`SqlStorageValue`). */
+type SqlValue = ArrayBuffer | string | number | null;
+
+/**
+ * The part of Durable Object SQL (`ctx.storage.sql`) the meter uses. Structural, as `DiagSql` is, so the scripts that
+ * import `maintenance.ts` (for the table names) don't need the Workers types.
+ */
+export interface BrowserSql {
+  exec<T extends Record<string, SqlValue>>(
+    query: string,
+    ...bindings: SqlValue[]
+  ): { toArray(): T[]; readonly rowsWritten: number };
+}
+
+export const BROWSER_METER_TABLE = "app_browser_meter";
+
+/** The UTC calendar month of `at`, as the meter keys it: `2026-12`. */
+export const utcMonth = (at: number): string => new Date(at).toISOString().slice(0, 7);
 
 export const BROWSER_RUNS_TABLE = "app_browser_runs";
 /**
@@ -19,6 +37,12 @@ export const BROWSER_RUNS_TABLE = "app_browser_runs";
  * browser. Not exported: a restore starts with no browser running, so with nobody in control.
  */
 export const BROWSER_TAKEOVER_TABLE = "app_browser_takeover";
+/**
+ * How many times the owner took the browser or handed it back (PR 3d): one row, one counter, bumped by both. The
+ * take-over row is deleted on hand-back, so its `since` can't show a take-over that began and ended while a sign-in's
+ * approval waited; this can. Not exported, like the take-over itself.
+ */
+export const BROWSER_TAKEOVER_EPOCH_TABLE = "app_browser_takeover_epoch";
 
 /** The owner has the browser, since when. */
 export interface BrowserTakeover {
@@ -58,6 +82,30 @@ export class BrowserMeter {
          since INTEGER NOT NULL
        )`,
     );
+    this.#sql.exec(
+      `CREATE TABLE IF NOT EXISTS ${BROWSER_TAKEOVER_EPOCH_TABLE} (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         epoch INTEGER NOT NULL
+       )`,
+    );
+  }
+
+  /** How many times the owner took the browser or handed it back; 0 before any (or before the tables were made). */
+  takeoverEpoch(): number {
+    if (!this.#tableExists(BROWSER_TAKEOVER_EPOCH_TABLE)) return 0;
+    return (
+      this.#sql
+        .exec<{ epoch: number }>(`SELECT epoch FROM ${BROWSER_TAKEOVER_EPOCH_TABLE} WHERE id = 1`)
+        .toArray()[0]?.epoch ?? 0
+    );
+  }
+
+  /** Counts one take-over or hand-back, in the same synchronous step as the change it counts. */
+  #bumpEpoch(): void {
+    this.#sql.exec(
+      `INSERT INTO ${BROWSER_TAKEOVER_EPOCH_TABLE} (id, epoch) VALUES (1, 1)
+       ON CONFLICT (id) DO UPDATE SET epoch = epoch + 1`,
+    );
   }
 
   /** The owner's take-over, if they have the browser. */
@@ -71,10 +119,11 @@ export class BrowserMeter {
 
   /** The owner takes the browser. Taking it again keeps when they first did. */
   takeOver(now: number): BrowserTakeover {
-    this.#sql.exec(
+    const started = this.#sql.exec(
       `INSERT INTO ${BROWSER_TAKEOVER_TABLE} (id, since) VALUES (1, ?) ON CONFLICT (id) DO NOTHING`,
       now,
-    );
+    ).rowsWritten;
+    if (started > 0) this.#bumpEpoch();
     return this.takeover()!;
   }
 
@@ -84,10 +133,13 @@ export class BrowserMeter {
    */
   release(startedBy?: number): boolean {
     if (!this.#tableExists(BROWSER_TAKEOVER_TABLE)) return false;
-    return startedBy === undefined
-      ? this.#sql.exec(`DELETE FROM ${BROWSER_TAKEOVER_TABLE}`).rowsWritten > 0
-      : this.#sql.exec(`DELETE FROM ${BROWSER_TAKEOVER_TABLE} WHERE since <= ?`, startedBy)
-          .rowsWritten > 0;
+    const released =
+      startedBy === undefined
+        ? this.#sql.exec(`DELETE FROM ${BROWSER_TAKEOVER_TABLE}`).rowsWritten > 0
+        : this.#sql.exec(`DELETE FROM ${BROWSER_TAKEOVER_TABLE} WHERE since <= ?`, startedBy)
+            .rowsWritten > 0;
+    if (released) this.#bumpEpoch();
+    return released;
   }
 
   #tableExists(table: string): boolean {

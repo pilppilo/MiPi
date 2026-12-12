@@ -53,6 +53,10 @@ const TOOLS: Readonly<Record<string, Named>> = {
     label: "Ask for help in the browser",
     summary: "Hand the cloud browser to you for a step only you can do",
   },
+  browser_sign_in: {
+    label: "Sign in in the browser",
+    summary: "Sign in to a site in the cloud browser with a vault login",
+  },
   vault_request_secret: { label: "Missing secret", summary: "Ask the owner for a Vault secret" },
   vault_list: { label: "Available secrets", summary: "See which vault secrets this bot may use" },
   secret_get: {

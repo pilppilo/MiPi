@@ -3,9 +3,10 @@
  *
  * - **Browse and act** (`BrowserDriver`): open a public page, read it as an accessibility snapshot, click, type and take
  *   a screenshot. The `browser_*` tools use it; everything it returns is untrusted page content.
- * - **Sign in** (`BrowserSignIn`, PR 3c): the vault signs in to a site through the browser and the owner takes over
- *   when needed. The seam never sees a Vault ID or storage: the vault resolves the login, checks the host, and passes
- *   plain values, and the model never sees a page in sign-in mode.
+ * - **Sign in** (`BrowserDriver.fillLogin`, PR 3d): the Vault types a login into the page open in the browser and
+ *   submits it (`Vault.signInInBrowser`). The seam never sees a Vault ID or storage: the Vault resolves the login,
+ *   checks the origin, and passes plain values, which the backend uses once and keeps nowhere. MiPi then works inside
+ *   the signed-in browser; no cookie ever leaves it. What it can't fill, the owner does (`browser_ask_owner`).
  *
  * A backend is an optional extension's (`MipiExtension.browserBackends`): the cloud sandbox's container today, others
  * (Browser Run, a bridged browser on the owner's computer) later. A backend whose bindings are missing on a lane is
@@ -43,7 +44,31 @@ export interface BrowserPage {
   readonly title: string;
   /** The action opened a new tab, and the browser now works in it. */
   readonly newTab?: boolean;
+  /**
+   * Which run of the browser this is (a restart starts another), and which tab: opaque ids that `page()` reports, so a
+   * sign-in the owner approved on one page can check, when it runs, that the browser is still there (PR 3d).
+   */
+  readonly runId?: string;
+  readonly tabId?: string;
 }
+
+/**
+ * A login to type into the page open now (PR 3d), from the Vault only. `origin` is the approved site, exactly; the
+ * expected values are the page, run and tab the owner approved, checked before any field is touched.
+ */
+export interface BrowserFillLogin {
+  readonly origin: string;
+  readonly username: string;
+  readonly password: string;
+  readonly expectedPathname?: string;
+  readonly expectedRunId?: string;
+  readonly expectedTabId?: string;
+  /** A saved form login's field names: hints only. */
+  readonly fields?: { readonly username?: string; readonly password?: string };
+}
+
+/** Where the tab is after a sign-in, and how far it got: both fields sent, or only the username. */
+export type BrowserFillLoginResult = BrowserPage & { readonly stage: "filled" | "username-only" };
 
 /** A page read as text: its accessibility tree, one node per line. */
 export interface BrowserSnapshot extends BrowserPage {
@@ -87,6 +112,12 @@ export interface BrowserDriver {
   click(ref: string): Promise<BrowserPage>;
   /** Focuses the node `ref`, replaces its text with `text`, and presses Enter when `submit`. */
   type(ref: string, text: string, submit: boolean): Promise<BrowserPage>;
+  /**
+   * Types a login into the page open now and submits it: one step, or two (the username, then the password once the
+   * site shows it). Never starts a stopped browser. Refuses with nothing typed when the page, run or tab is not the one
+   * expected, or the page isn't exactly `origin`. The password is never logged, stored or put in an error.
+   */
+  fillLogin(request: BrowserFillLogin): Promise<BrowserFillLoginResult>;
   /** The visible part of the page as a JPEG of at most `maxBytes` bytes. */
   screenshot(maxBytes: number): Promise<BrowserScreenshot>;
   /** Leaves the page for `about:blank`. */
@@ -186,8 +217,6 @@ export interface BrowserBackend {
   readonly lifecycle: BrowserLifecycle;
   /** Absent for a backend whose browser has no screen to watch. */
   readonly liveView?: BrowserLiveView;
-  /** Sign-in and takeover (PR 3c); absent until the backend supports them. */
-  readonly signIn?: BrowserSignIn;
 }
 
 /** What an optional extension registers: a backend made from the lane's bindings, or none when they're missing. */
@@ -259,76 +288,4 @@ export function createBrowserBackends(
     all.push(backend);
   }
   return { all };
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Sign in (PR 3c). Types only: no backend implements them yet.
-
-/** Where a browser may go while signing in: the guardrail list fixed when the session starts. */
-export interface BrowserGuard {
-  /** The login's own host, always allowed. */
-  readonly host: string;
-  /**
-   * Sign-in provider hosts the owner added or approved: exact hosts or `*.host`. `*.example.com` does not match
-   * `example.com`, so both are listed when both are needed.
-   */
-  readonly providerHosts: readonly string[];
-  /** Whether common CDNs may load during sign-in (Settings → Browser). */
-  readonly commonCdns: boolean;
-}
-
-/** How the owner takes over: a link to open (Browser Run Live View), or a window already on their screen. */
-export type BrowserTakeover =
-  | {
-      readonly kind: "url";
-      /** Returned once, in the start response only: never stored, logged, put on the socket or sent to Telegram. */
-      readonly url: string;
-      /** When the link stops opening; a viewer already connected stays. */
-      readonly expiresAt: number;
-    }
-  | { readonly kind: "window" };
-
-/** One browser cookie as the browser reports it, before the vault decides which belong to the login's host. */
-export interface BrowserCookie {
-  readonly name: string;
-  readonly value: string;
-  readonly domain: string;
-  readonly hostOnly: boolean;
-  readonly path: string;
-  /** Seconds since the epoch; absent for a session cookie. */
-  readonly expires?: number;
-  readonly secure: boolean;
-}
-
-/** An open browser for one sign-in. Every method may throw when the browser is gone; the caller then closes it. */
-export interface BrowserSignInSession {
-  /** The backend's id for the session: what `app_browser_sessions` keeps to reconnect or close it. */
-  readonly id: string;
-  /**
-   * Types the login into the page when its current origin is exactly `origin`, finding the fields best-effort (the
-   * configured names, then a password field and the visible text or email field before it), and checks the origin
-   * again before the password on a two-step form. False when the fields weren't found: the owner takes over then.
-   */
-  fillCredentials(
-    origin: string,
-    username: string,
-    password: string,
-    fields?: { readonly username?: string; readonly password?: string },
-  ): Promise<boolean>;
-  /** Every cookie the browser holds; the vault keeps those for the login's host and scrubs all of them. */
-  cookies(): Promise<readonly BrowserCookie[]>;
-  /** The page's current address. */
-  currentUrl(): Promise<string>;
-  /** Hands the browser to the owner. */
-  takeover(): Promise<BrowserTakeover>;
-  /** Closes the browser. Safe to call twice. */
-  close(): Promise<void>;
-}
-
-/** A backend's sign-in half. */
-export interface BrowserSignIn {
-  /** Opens a browser at `page` under `guard`. */
-  open(page: string, guard: BrowserGuard): Promise<BrowserSignInSession>;
-  /** Reconnects to a session that is still open (after the Durable Object woke), or undefined when it's gone. */
-  reconnect(id: string): Promise<BrowserSignInSession | undefined>;
 }

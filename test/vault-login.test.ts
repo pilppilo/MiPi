@@ -754,9 +754,12 @@ describe("fetchWithSecret with a site login", () => {
       );
       const refused = await captcha.vault.fetchWithSecret(get(captcha.id), caller());
       expect(refused).toMatchObject({ kind: "refused" });
-      expect(refused.kind === "refused" && refused.reason).toMatch(
-        /^couldn't sign in to Forum 2: the site asks for a CAPTCHA; this site needs a real browser to sign in, and MiPi has no browser turned on$/,
+      expect(refused.kind === "refused" && refused.reason).toBe(
+        `couldn't sign in to Forum 2: the site asks for a CAPTCHA; ${BROWSER_ROUTE}`,
       );
+      // It points at the browser sign-in, not at a browser that doesn't exist (MIPI-118 PR 3d).
+      expect(BROWSER_ROUTE).toContain("browser_sign_in");
+      expect(BROWSER_ROUTE).not.toContain("has no browser turned on");
 
       const noToken = await seeded(
         sql,

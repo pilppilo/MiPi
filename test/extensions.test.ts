@@ -95,6 +95,7 @@ describe("resolveExtensions", () => {
       "browser_type",
       "browser_screenshot",
       "browser_ask_owner",
+      "browser_sign_in",
     ]);
     expect(resolved.replacements).toEqual([]);
   });
@@ -212,6 +213,7 @@ describe("resolveExtensions", () => {
       "browser_type",
       "browser_screenshot",
       "browser_ask_owner",
+      "browser_sign_in",
     ]);
   });
 
@@ -307,6 +309,7 @@ describe("input origin", () => {
       "browser_type",
       "browser_screenshot",
       "browser_ask_owner",
+      "browser_sign_in",
       "plug_list",
       "plug_schema",
       "plug_call",
@@ -329,6 +332,7 @@ describe("input origin", () => {
       "browser_type",
       "browser_screenshot",
       "browser_ask_owner",
+      "browser_sign_in",
       "plug_list",
       "plug_schema",
       "plug_call",

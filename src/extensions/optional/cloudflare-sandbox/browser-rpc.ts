@@ -15,6 +15,35 @@ export interface PageValue {
   readonly newTab?: boolean;
 }
 
+/** Where the tab is, and which browser run and tab it is: what an approval waiting on this page binds to. */
+export interface BoundPageValue extends PageValue {
+  /** The container run going now; a restarted browser has another. */
+  readonly runId?: string;
+  /** The tab MiPi works in (its DevTools target id). */
+  readonly tabId?: string;
+}
+
+/**
+ * A Vault login to type into the page open now (PR 3d). The password is used once and kept nowhere. The expected
+ * values are what the owner approved: the call refuses before touching a field if the browser moved on since.
+ */
+export interface FillLoginRequest {
+  /** The approved origin, exactly: `https://host[:port]`. */
+  readonly origin: string;
+  readonly username: string;
+  readonly password: string;
+  readonly expectedPathname?: string;
+  readonly expectedRunId?: string;
+  readonly expectedTabId?: string;
+  /** A saved form login's field names: hints only, checked like any field. */
+  readonly fields?: { readonly username?: string; readonly password?: string };
+}
+
+export interface FillLoginValue extends PageValue {
+  /** Both fields went in and the form was sent, or only the username (the site asked for something else next). */
+  readonly stage: "filled" | "username-only";
+}
+
 export interface SnapshotValue extends PageValue {
   readonly text: string;
   readonly cut: boolean;
@@ -66,12 +95,14 @@ export interface SandboxBrowser {
   /** The owner handed the browser back: no view carries input any more, open or opening. */
   viewOnly(): Promise<void>;
   /** Where the tab is now; refuses when the container isn't running, and never starts it. */
-  browserPage(): Promise<BrowserCall<PageValue>>;
+  browserPage(): Promise<BrowserCall<BoundPageValue>>;
   browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>>;
   browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>>;
   browserClick(ref: string): Promise<BrowserCall<PageValue>>;
   browserType(ref: string, text: string, submit: boolean): Promise<BrowserCall<PageValue>>;
   browserScreenshot(maxBytes: number): Promise<BrowserCall<ScreenshotValue>>;
+  /** Types a Vault login into the page open now and submits it; never starts a stopped container. */
+  browserFillLogin(request: FillLoginRequest): Promise<BrowserCall<FillLoginValue>>;
   /** Leaves the page for `about:blank`: the backend's answer to a page that landed somewhere refused. */
   browserBlank(): Promise<BrowserCall<PageValue>>;
 }

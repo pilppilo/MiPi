@@ -47,6 +47,7 @@ export function sandboxDriver(sandbox: () => SandboxBrowser): BrowserDriver {
       mimeType: "image/jpeg",
       ...unwrap(await sandbox().browserScreenshot(maxBytes)),
     }),
+    fillLogin: async (request) => unwrap(await sandbox().browserFillLogin(request)),
     blank: async () => {
       unwrap(await sandbox().browserBlank());
     },

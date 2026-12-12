@@ -133,9 +133,20 @@ export class CdpConnection {
     });
   }
 
-  /** Calls `listener` for every event `method`, on any session, for as long as the connection is open. */
-  on(method: string, listener: (params: Params, sessionId: string | undefined) => void): void {
-    this.#listeners.push({ method, listener });
+  /**
+   * Calls `listener` for every event `method`, on any session, until the returned function is called or the connection
+   * closes. A caller that listens for one step only (a sign-in's navigation watch) removes it when the step ends.
+   */
+  on(
+    method: string,
+    listener: (params: Params, sessionId: string | undefined) => void,
+  ): () => void {
+    const entry: Listener = { method, listener };
+    this.#listeners.push(entry);
+    return () => {
+      const index = this.#listeners.indexOf(entry);
+      if (index !== -1) this.#listeners.splice(index, 1);
+    };
   }
 
   close(): void {
@@ -180,7 +191,8 @@ export class CdpConnection {
     const sessionId = typeof record["sessionId"] === "string" ? record["sessionId"] : undefined;
     const raw = record["params"];
     const params: Params = typeof raw === "object" && raw !== null ? (raw as Params) : {};
-    for (const { method: wanted, listener } of this.#listeners) {
+    // A copy: a listener may remove itself (or another) while the event is handed out.
+    for (const { method: wanted, listener } of this.#listeners.slice()) {
       if (wanted === method) listener(params, sessionId);
     }
     const matched = this.#waiters.filter(

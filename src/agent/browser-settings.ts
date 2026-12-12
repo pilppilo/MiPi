@@ -11,7 +11,7 @@
 import { defineDoc, type Tx } from "./pi/durable.ts";
 import { BROWSER_SCREENS, type BrowserScreen } from "./browser.ts";
 import type { Delivery } from "./delivery.ts";
-import { utcMonth } from "./browser-sessions.ts";
+import { utcMonth } from "./browser-meter.ts";
 
 export const BROWSER_SETTINGS_KIND = "app.browser-settings";
 

@@ -7,24 +7,35 @@
  * Cloudflare's internal `_cf_*` tables and SQLite's `sqlite_*` tables are skipped; they can't be written back. The
  * diagnostic log (`app_diag_events`, `diag.ts`) is skipped too: it is operational, not the agent's data, and a
  * restore starts it empty. So are the login card's temporary logins and grants (`app_vault_ephemeral`,
- * `vault-ephemeral.ts`, MIPI-117): they belong to one running task and must never reach a backup. And so are the
- * browsers open for a sign-in (`app_browser_sessions`, `browser-sessions.ts`, MIPI-118): a restored copy's browsers
- * are gone. And so are the run ids the container-hours meter billed (`app_browser_runs`, `browser-meter.ts`): they only
- * stop a run being billed twice, and the backend forgets a run once billed. The meter itself and site sign-in memory
+ * `vault-ephemeral.ts`, MIPI-117): they belong to one running task and must never reach a backup. And so is the
+ * legacy table of browsers open for a cookie sign-in (`app_browser_sessions`, MIPI-118): no build writes it any more,
+ * but data an older build made may still hold one. And so are the run ids the container-hours meter billed (`app_browser_runs`, `browser-meter.ts`): they only
+ * stop a run being billed twice, and the backend forgets a run once billed. And so are the owner's take-over and its
+ * counter (`app_browser_takeover`, `app_browser_takeover_epoch`): a restore starts with no browser running. The meter itself and site sign-in memory
  * hold no secret and are kept.
  */
 import { DIAG_TABLE } from "./diag.ts";
 import { VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
-import { BROWSER_SESSIONS_TABLE } from "./browser-sessions.ts";
-import { BROWSER_RUNS_TABLE, BROWSER_TAKEOVER_TABLE } from "./browser-meter.ts";
+import {
+  BROWSER_RUNS_TABLE,
+  BROWSER_TAKEOVER_EPOCH_TABLE,
+  BROWSER_TAKEOVER_TABLE,
+} from "./browser-meter.ts";
+
+/**
+ * The cookie sign-in's browsers (MIPI-118, never used, removed in PR 3d). No build makes the table now; one an older
+ * build made stays out of exports and restores.
+ */
+export const LEGACY_BROWSER_SESSIONS_TABLE = "app_browser_sessions";
 
 /** Tables that are never exported or restored: operational, or for one task only. */
 export const isUnexportedTable = (name: string): boolean =>
   name === DIAG_TABLE ||
   name === VAULT_EPHEMERAL_TABLE ||
-  name === BROWSER_SESSIONS_TABLE ||
+  name === LEGACY_BROWSER_SESSIONS_TABLE ||
   name === BROWSER_RUNS_TABLE ||
-  name === BROWSER_TAKEOVER_TABLE;
+  name === BROWSER_TAKEOVER_TABLE ||
+  name === BROWSER_TAKEOVER_EPOCH_TABLE;
 
 export const META_TABLE = "app_meta";
 
