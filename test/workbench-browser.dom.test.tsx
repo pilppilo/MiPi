@@ -52,7 +52,12 @@ const view = (overrides: Partial<BrowserView> = {}): BrowserView => ({
 /** `/api/browser` as a fake that follows take-over and hand-back; every request is kept. */
 function api(
   initial: BrowserView,
-  gate?: { hold?: Promise<void>; failNext?: boolean; replace?: BrowserView },
+  gate?: {
+    hold?: Promise<void>;
+    failNext?: boolean;
+    viewerError?: 409 | 503;
+    replace?: BrowserView;
+  },
 ) {
   const sent: { url: string; method: string; body: unknown }[] = [];
   let current = initial;
@@ -82,6 +87,12 @@ function api(
         return Response.json(asked);
       }
       case "/api/browser/live-view":
+        if (gate?.viewerError !== undefined) {
+          const status = gate.viewerError;
+          gate.viewerError = undefined;
+          if (status === 409) current = view({ status: { kind: "stopped" } });
+          return Response.json({ error: "Viewer unavailable" }, { status });
+        }
         return current.status.kind === "running"
           ? Response.json({ liveViewUrl: viewer() })
           : Response.json({ error: "The browser isn't running. Start it first." }, { status: 409 });
@@ -378,6 +389,36 @@ describe("the Workbench's Browser", () => {
       "/api/browser/live-view",
       "/api/browser/live-view",
     ]);
+  });
+
+  it("keeps control and reports a failed Refresh until the owner retries", async () => {
+    const gate: { viewerError?: 503 } = {};
+    api(view({ takeover: { active: true } }), gate);
+    await show();
+    const old = frame();
+    gate.viewerError = 503;
+    click(button("Refresh"));
+    await settle();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Viewer unavailable");
+    expect(frame()).toBe(old);
+    expect(button("Done").disabled).toBe(false);
+    click(button("Refresh"));
+    await settle();
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(frame()).not.toBe(old);
+    expect(frame()?.getAttribute("src")).toBe(CONTROL);
+  });
+
+  it("rechecks status after a stop races Refresh and removes the stale viewer", async () => {
+    const gate: { viewerError?: 409 } = {};
+    api(view(), gate);
+    await show();
+    gate.viewerError = 409;
+    click(button("Refresh"));
+    await settle();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Viewer unavailable");
+    expect(frame()).toBeNull();
+    expect(button("Start").disabled).toBe(false);
   });
 
   it("clears a failed look's alert once a later look answers (review)", async () => {

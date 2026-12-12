@@ -33,7 +33,7 @@ export interface WorkbenchBrowserProps {
 
 /** What a viewer link depends on: the backend, its current run and whether the owner has control. */
 const viewerKey = (view: BrowserView): string =>
-  `${view.settings.backend}:${view.status.kind === "running" ? view.status.startedAt : ""}:${view.takeover.active ? "input" : "watch"}`;
+  `${view.settings.backend}:${view.status.kind === "running" ? (view.status.startedAt ?? "") : ""}:${view.takeover.active ? "input" : "watch"}`;
 
 const SCREEN_RATIO = { desktop: "1280 / 800", phone: "412 / 915" } as const;
 
@@ -58,8 +58,8 @@ export function WorkbenchBrowser({
    */
   const sequence = useRef(0);
   /**
-   * What the viewer link shown now was given for: the browser, and whether with input (taken over). A new one is asked
-   * for only when that changes. Undefined while no link is shown.
+   * The browser, run and control mode of the current viewer. Polls request another link
+   * only when that changes. Refresh always reconnects. Undefined while no link is shown.
    */
   const viewerFor = useRef<string | undefined>(undefined);
   /** The failure a look showed, so a later look that answers clears that one and not an action's. */
@@ -83,15 +83,16 @@ export function WorkbenchBrowser({
     }
     // The link shown still fits (the same browser, still watched or still taken over): asking again would only cost
     // the agent and the sandbox another round.
-    if (!reconnect && viewerFor.current === viewerKey(loaded)) return true;
-    // A restart can fall between polls. Remove the old desktop before requesting the new link.
-    showViewer(undefined, undefined);
+    const sameViewer = viewerFor.current === viewerKey(loaded);
+    if (sameViewer && !reconnect) return true;
+    // Keep the current controls during Refresh, but never show another run or control mode.
+    if (!sameViewer) showViewer(undefined, undefined);
     try {
       const { liveViewUrl } = await browserApi.liveView();
       if (!aborted()) showViewer(liveViewUrl, loaded);
-    } catch {
-      // Stopped in between, or out of hours: the next look shows why.
-      if (!aborted()) showViewer(undefined, undefined);
+    } catch (error) {
+      if (aborted()) return false;
+      throw error;
     }
     return true;
   };
@@ -317,6 +318,16 @@ export function WorkbenchBrowser({
       {running && !status.ready ? (
         <p className="workbench-empty" role="status">
           Starting the browser…
+        </p>
+      ) : null}
+
+      {running &&
+      status.ready &&
+      viewer === undefined &&
+      failure === undefined &&
+      view.backends.some(({ id, liveView }) => id === view.settings.backend && liveView) ? (
+        <p className="workbench-empty" role="status">
+          Connecting to the browser…
         </p>
       ) : null}
 
