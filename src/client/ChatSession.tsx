@@ -539,16 +539,6 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     setSwitcherOpen(true);
   };
 
-  /** Closed without a pick: focus goes back to where it was. */
-  const closeSwitcher = (): void => {
-    setSwitcherOpen(false);
-    const back = switcherReturnRef.current;
-    switcherReturnRef.current = null;
-    requestAnimationFrame(() => {
-      if (back?.isConnected === true) back.focus();
-    });
-  };
-
   // A notification clicked while MiPi is open (MIPI-134): the service worker focuses this tab and names the chat.
   const pendingNotification = useRef<number | undefined>(undefined);
   const openFromNotificationRef = useRef<(conversationId: number) => void>(() => undefined);
@@ -590,6 +580,16 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     navigator.serviceWorker.addEventListener("message", onMessage);
     return () => navigator.serviceWorker.removeEventListener("message", onMessage);
   }, []);
+
+  /** Closed without a pick: focus goes back to where it was. */
+  const closeSwitcher = (): void => {
+    setSwitcherOpen(false);
+    const back = switcherReturnRef.current;
+    switcherReturnRef.current = null;
+    requestAnimationFrame(() => {
+      if (back?.isConnected === true) back.focus();
+    });
+  };
 
   /** A bot or chat picked: it opens in the space shown, over Settings, and the next thing typed is a message. */
   const pickFromSwitcher = (conversationId: number): void => {

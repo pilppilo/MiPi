@@ -958,6 +958,32 @@ describe("models and providers settings (COD-273)", () => {
   });
 });
 
+describe("page visibility (MIPI-134)", () => {
+  it("tells an agent that offers it when the page hides and shows, and an older agent nothing", () => {
+    const { host, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(ALL));
+    host.setVisibility("hidden");
+    expect(transport.types()).not.toContain("presence.visible");
+
+    transport.receive(snapshot([...ALL, "presence.visible"]));
+    host.setVisibility("hidden");
+    host.setVisibility("visible");
+    expect(transport.sent.filter(({ type }) => type === "presence.visible")).toEqual([
+      { type: "presence.visible", visible: false },
+      { type: "presence.visible", visible: true },
+    ]);
+  });
+
+  it("says a page is hidden as soon as a new socket's session opens", () => {
+    const { host, transport } = setup();
+    host.platform.visibility.current = () => "hidden";
+    transport.connected();
+    transport.receive(snapshot([...ALL, "presence.visible"]));
+    expect(transport.sent).toContainEqual({ type: "presence.visible", visible: false });
+  });
+});
+
 describe("drafts and instant send (MIPI-129)", () => {
   const CONTROL = [...ALL, "run.control"];
   const open = () => {
@@ -1078,31 +1104,5 @@ describe("drafts and instant send (MIPI-129)", () => {
     cut.client.stop();
     await stopped;
     expect(error(cut)).toContain("may not have happened");
-  });
-});
-
-describe("page visibility (MIPI-134)", () => {
-  it("tells an agent that offers it when the page hides and shows, and an older agent nothing", () => {
-    const { host, transport } = setup();
-    transport.connected();
-    transport.receive(snapshot(ALL));
-    host.setVisibility("hidden");
-    expect(transport.types()).not.toContain("presence.visible");
-
-    transport.receive(snapshot([...ALL, "presence.visible"]));
-    host.setVisibility("hidden");
-    host.setVisibility("visible");
-    expect(transport.sent.filter(({ type }) => type === "presence.visible")).toEqual([
-      { type: "presence.visible", visible: false },
-      { type: "presence.visible", visible: true },
-    ]);
-  });
-
-  it("says a page is hidden as soon as a new socket's session opens", () => {
-    const { host, transport } = setup();
-    host.platform.visibility.current = () => "hidden";
-    transport.connected();
-    transport.receive(snapshot([...ALL, "presence.visible"]));
-    expect(transport.sent).toContainEqual({ type: "presence.visible", visible: false });
   });
 });
