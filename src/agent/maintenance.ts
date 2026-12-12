@@ -10,12 +10,17 @@
  * `vault-ephemeral.ts`, MIPI-117): they belong to one running task and must never reach a backup. And so is the
  * legacy table of browsers open for a cookie sign-in (`app_browser_sessions`, MIPI-118): no build writes it any more,
  * but data an older build made may still hold one. And so are the run ids the container-hours meter billed (`app_browser_runs`, `browser-meter.ts`): they only
- * stop a run being billed twice, and the backend forgets a run once billed. The meter itself and site sign-in memory
+ * stop a run being billed twice, and the backend forgets a run once billed. And so are the owner's take-over and its
+ * counter (`app_browser_takeover`, `app_browser_takeover_epoch`): a restore starts with no browser running. The meter itself and site sign-in memory
  * hold no secret and are kept.
  */
 import { DIAG_TABLE } from "./diag.ts";
 import { VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
-import { BROWSER_RUNS_TABLE, BROWSER_TAKEOVER_TABLE } from "./browser-meter.ts";
+import {
+  BROWSER_RUNS_TABLE,
+  BROWSER_TAKEOVER_EPOCH_TABLE,
+  BROWSER_TAKEOVER_TABLE,
+} from "./browser-meter.ts";
 
 /**
  * The cookie sign-in's browsers (MIPI-118, never used, removed in PR 3d). No build makes the table now; one an older
@@ -29,7 +34,8 @@ export const isUnexportedTable = (name: string): boolean =>
   name === VAULT_EPHEMERAL_TABLE ||
   name === LEGACY_BROWSER_SESSIONS_TABLE ||
   name === BROWSER_RUNS_TABLE ||
-  name === BROWSER_TAKEOVER_TABLE;
+  name === BROWSER_TAKEOVER_TABLE ||
+  name === BROWSER_TAKEOVER_EPOCH_TABLE;
 
 export const META_TABLE = "app_meta";
 

@@ -77,6 +77,14 @@ export class BrowserLane {
   }
 
   /**
+   * How many times the owner took the browser or handed it back (`BrowserMeter.takeoverEpoch`, PR 3d): a sign-in
+   * approved before a take-over refuses after it, even once the browser was handed back.
+   */
+  takeoverEpoch(): number {
+    return this.#meter?.takeoverEpoch() ?? 0;
+  }
+
+  /**
    * Hands the browser back to the agent (Done, Cancel, a `browser_ask_owner` card answered or timed out). True when the
    * owner had it. Views opened during the take-over then stop carrying input: a view's mark is read when it opens. A
    * backend that fails to answer is logged; the take-over has ended either way.

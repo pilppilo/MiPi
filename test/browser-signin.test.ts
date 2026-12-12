@@ -547,7 +547,10 @@ describe("the legacy browser sessions table", () => {
     withSql("browser-legacy-sessions", async (sql) => {
       await opened(sql, async () => new Response("unused"));
       const made = sql
-        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", LEGACY_BROWSER_SESSIONS_TABLE)
+        .exec(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+          LEGACY_BROWSER_SESSIONS_TABLE,
+        )
         .toArray();
       expect(made).toEqual([]);
       expect(isUnexportedTable(LEGACY_BROWSER_SESSIONS_TABLE)).toBe(true);

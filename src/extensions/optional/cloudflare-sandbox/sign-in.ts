@@ -1,0 +1,460 @@
+/**
+ * Signing in on the page open in the browser (MIPI-118 PR 3d): the Vault resolved a login and the owner approved it, and
+ * this types it into the page's own sign-in form and submits it. Only through `DOM`, `Page`, `Input` and
+ * `Accessibility`, as a person's keyboard would; never script in the page, never cookies.
+ *
+ * The page's own script keeps running while MiPi types (without `Runtime`, nothing can pause it), so each field is
+ * checked once more just before its text goes in, as late as one round trip allows:
+ *
+ * - nothing navigated the main frame since MiPi began on the field (`Page.frameStartedLoading`, `Page.frameNavigated`);
+ * - the page is still exactly the approved `https:` origin;
+ * - the field is still an enabled, writable, visible `<input>`, and for a password still `type="password"`;
+ * - and, last, it still has focus (`Accessibility.getPartialAXTree`): `Input.insertText` types into whatever has focus,
+ *   not into a node, so a page that moved focus elsewhere after `DOM.focus` gets nothing.
+ *
+ * Fields are looked up in the main document only, by what they are (a password goes only into `type="password"`),
+ * never by a ref the model chose. A login inside a shadow root or an iframe isn't found: the sign-in refuses, and the
+ * owner signs in themselves (`browser_ask_owner`).
+ *
+ * Runs inside `MipiSandbox`. The password passes through and is kept nowhere: not in storage, a log, an error or a
+ * return value. What is kept is which field held it (`SensitiveFill`), so later reads of the page hide it.
+ */
+import { CdpError, type CdpConnection } from "./cdp.ts";
+import {
+  clickNode,
+  currentPage,
+  key,
+  mainFrameId,
+  type PageInfo,
+  pressEnter,
+} from "./page-actions.ts";
+
+/** What the Vault sends to fill (`FillLoginRequest` over RPC). */
+export interface FillLogin {
+  /** The approved origin, exactly: `https://host[:port]`. */
+  readonly origin: string;
+  readonly username: string;
+  readonly password: string;
+  /** A saved form login's field names (`name` or `id`): hints, checked like any other field. */
+  readonly fields?: { readonly username?: string; readonly password?: string };
+}
+
+/** The password field MiPi filled, and the document it was filled in: until that document goes, reads hide it. */
+export interface SensitiveFill {
+  readonly passwordNodeId: number;
+  /** The username field MiPi filled on the same page, whose value reads may still show. */
+  readonly usernameNodeId?: number;
+  readonly url: string;
+  readonly loaderId: string;
+}
+
+export type FillStage = "filled" | "username-only";
+
+/** How long a two-step sign-in may take to show its password field after the username was sent. */
+export const PASSWORD_STEP_WAIT_MS = 5_000;
+const PASSWORD_STEP_POLL_MS = 250;
+/** How long after Enter to wait for a navigation before trying the form's button. */
+const SUBMIT_START_MS = 2_000;
+/** The most inputs read on one page: a sign-in page has a handful. */
+const MAX_INPUTS = 200;
+
+/** A plain refusal: the model and the owner may read it, and it never names a value typed. */
+const refuse = (reason: string): never => {
+  throw new CdpError(reason);
+};
+
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/** One `<input>` of the main document, as `DOM.describeNode` and `DOM.getBoxModel` report it. */
+interface Field {
+  readonly backendNodeId: number;
+  readonly type: string;
+  readonly name: string;
+  readonly id: string;
+  readonly autocomplete: string;
+  readonly usable: boolean;
+}
+
+/** `DOM.describeNode`'s flat `[name, value, …]` attribute list as a map, names lower-cased. */
+function attributesOf(node: Record<string, unknown>): Map<string, string> {
+  const list = Array.isArray(node["attributes"]) ? node["attributes"] : [];
+  const map = new Map<string, string>();
+  for (let i = 0; i + 1 < list.length; i += 2) {
+    map.set(text(list[i]).toLowerCase(), text(list[i + 1]));
+  }
+  return map;
+}
+
+/** Whether the node has a box with some size: displayed, not collapsed. A node detached from the page has none. */
+async function visible(
+  cdp: CdpConnection,
+  sessionId: string,
+  target: { readonly nodeId: number } | { readonly backendNodeId: number },
+): Promise<boolean> {
+  try {
+    const { model } = await cdp.send("DOM.getBoxModel", target, sessionId);
+    const width = record(model)["width"];
+    const height = record(model)["height"];
+    return typeof width === "number" && typeof height === "number" && width > 0 && height > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The node's own description, or undefined when it is gone. */
+async function describe(
+  cdp: CdpConnection,
+  sessionId: string,
+  target: { readonly nodeId: number } | { readonly backendNodeId: number },
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    return record((await cdp.send("DOM.describeNode", target, sessionId))["node"]);
+  } catch {
+    return undefined;
+  }
+}
+
+/** An `<input>` text can be typed into: enabled, writable, not `type="hidden"`. Visibility is checked apart. */
+function writable(node: Record<string, unknown>, attributes: Map<string, string>): boolean {
+  return (
+    text(node["nodeName"]).toUpperCase() === "INPUT" &&
+    !attributes.has("disabled") &&
+    !attributes.has("readonly") &&
+    !attributes.has("hidden") &&
+    (attributes.get("type") ?? "").toLowerCase() !== "hidden"
+  );
+}
+
+/** Every `<input>` of the main document, in page order. Never inside an iframe or a shadow root. */
+async function inputsOf(cdp: CdpConnection, sessionId: string): Promise<Field[]> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 }, sessionId);
+  const rootId = record(root)["nodeId"];
+  if (typeof rootId !== "number") return [];
+  const { nodeIds } = await cdp.send(
+    "DOM.querySelectorAll",
+    { nodeId: rootId, selector: "input" },
+    sessionId,
+  );
+  const ids = (Array.isArray(nodeIds) ? nodeIds : [])
+    .filter((id): id is number => typeof id === "number")
+    .slice(0, MAX_INPUTS);
+  const fields: Field[] = [];
+  for (const nodeId of ids) {
+    const node = await describe(cdp, sessionId, { nodeId });
+    const backendNodeId = node?.["backendNodeId"];
+    if (node === undefined || typeof backendNodeId !== "number") continue;
+    const attributes = attributesOf(node);
+    fields.push({
+      backendNodeId,
+      type: (attributes.get("type") ?? "text").toLowerCase(),
+      name: attributes.get("name") ?? "",
+      id: attributes.get("id") ?? "",
+      autocomplete: (attributes.get("autocomplete") ?? "").toLowerCase(),
+      usable: writable(node, attributes) && (await visible(cdp, sessionId, { nodeId })),
+    });
+  }
+  return fields;
+}
+
+const TEXT_TYPES: ReadonlySet<string> = new Set(["text", "email", "tel", ""]);
+const USERNAME_HINT = /user|e-?mail|login|account|identifier|handle/i;
+
+const named = (field: Field, hint: string | undefined): boolean =>
+  hint !== undefined && hint !== "" && (field.name === hint || field.id === hint);
+
+/**
+ * The password field: the saved name or id only if it is a `type="password"` input, else the first usable one. A
+ * password never goes into any other input, whatever a hint or the page says.
+ */
+export function pickPassword(fields: readonly Field[], hint?: string): Field | undefined {
+  const passwords = fields.filter((field) => field.usable && field.type === "password");
+  return passwords.find((field) => named(field, hint)) ?? passwords[0];
+}
+
+/**
+ * The username field: the saved name or id, else one marked for a username or an email, else the last text field
+ * before the password field. With no password field yet (the first step of a two-step sign-in), the only text field
+ * that looks like a username, if there is exactly one.
+ */
+export function pickUsername(
+  fields: readonly Field[],
+  password: Field | undefined,
+  hint?: string,
+): Field | undefined {
+  const before = password === undefined ? fields : fields.slice(0, fields.indexOf(password));
+  const candidates = before.filter((field) => field.usable && TEXT_TYPES.has(field.type));
+  const hinted = candidates.find((field) => named(field, hint));
+  if (hinted !== undefined) return hinted;
+  const marked = candidates.find(
+    (field) => field.autocomplete.split(/\s+/).includes("username") || field.type === "email",
+  );
+  if (marked !== undefined) return marked;
+  if (password !== undefined) return candidates.at(-1);
+  const likely = candidates.filter(
+    (field) =>
+      USERNAME_HINT.test(field.name) ||
+      USERNAME_HINT.test(field.id) ||
+      field.autocomplete.split(/\s+/).includes("email"),
+  );
+  if (likely.length === 1) return likely[0];
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+/** Refuses unless the tab is on exactly `origin`, over `https:`. */
+async function onOrigin(cdp: CdpConnection, sessionId: string, origin: string): Promise<PageInfo> {
+  const page = await currentPage(cdp, sessionId);
+  const url = URL.parse(page.url);
+  if (url === null || url.protocol !== "https:" || url.origin !== origin) {
+    refuse("The page left the site being signed in to; nothing was typed. Take a new snapshot.");
+  }
+  return page;
+}
+
+/**
+ * Watches the main frame for a navigation while one field is filled: from before its focus until its text goes in.
+ * Removed when the field is done (`stop`), so nothing is left listening on the connection.
+ */
+async function watchNavigation(
+  cdp: CdpConnection,
+  sessionId: string,
+): Promise<{ readonly moved: () => boolean; readonly stop: () => void }> {
+  const frameId = await mainFrameId(cdp, sessionId);
+  let moved = false;
+  const stops = [
+    cdp.on("Page.frameStartedLoading", (params, from) => {
+      if (from === sessionId && params["frameId"] === frameId) moved = true;
+    }),
+    cdp.on("Page.frameNavigated", (params, from) => {
+      const frame = record(params["frame"]);
+      if (from === sessionId && frame["parentId"] === undefined) moved = true;
+    }),
+  ];
+  return {
+    moved: () => moved,
+    stop: () => {
+      for (const stop of stops) stop();
+    },
+  };
+}
+
+/** Whether the node has focus now, as the accessibility tree reports it. */
+async function focused(
+  cdp: CdpConnection,
+  sessionId: string,
+  backendNodeId: number,
+): Promise<boolean> {
+  const { nodes } = await cdp.send(
+    "Accessibility.getPartialAXTree",
+    { backendNodeId, fetchRelatives: false },
+    sessionId,
+  );
+  const node = (Array.isArray(nodes) ? nodes : [])
+    .map(record)
+    .find((item) => item["backendDOMNodeId"] === backendNodeId);
+  const properties = Array.isArray(node?.["properties"]) ? node["properties"] : [];
+  return properties
+    .map(record)
+    .some(
+      (property) => property["name"] === "focused" && record(property["value"])["value"] === true,
+    );
+}
+
+/**
+ * Types `value` into one field: focus it, clear it, check everything again (see the module comment), then insert. A
+ * failed check refuses with nothing typed. `kind` says what the field must still be at the end.
+ */
+export async function fillCredentialField(
+  cdp: CdpConnection,
+  sessionId: string,
+  backendNodeId: number,
+  value: string,
+  kind: "username" | "password",
+  origin: string,
+): Promise<void> {
+  const watch = await watchNavigation(cdp, sessionId);
+  try {
+    await cdp.send("Page.bringToFront", {}, sessionId);
+    try {
+      await cdp.send("DOM.focus", { backendNodeId }, sessionId);
+    } catch {
+      refuse("The sign-in field is no longer on the page; nothing was typed. Take a new snapshot.");
+    }
+    await key(cdp, sessionId, {
+      key: "a",
+      code: "KeyA",
+      windowsVirtualKeyCode: 65,
+      modifiers: 2,
+      commands: ["selectAll"],
+    });
+    await key(cdp, sessionId, { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+
+    // The last checks, as close to the typing as the protocol allows.
+    if (watch.moved()) {
+      refuse("The page changed while signing in; nothing was typed. Take a new snapshot.");
+    }
+    await onOrigin(cdp, sessionId, origin);
+    const node = await describe(cdp, sessionId, { backendNodeId });
+    const attributes = node === undefined ? new Map<string, string>() : attributesOf(node);
+    const type = (attributes.get("type") ?? "text").toLowerCase();
+    if (
+      node === undefined ||
+      !writable(node, attributes) ||
+      !(await visible(cdp, sessionId, { backendNodeId })) ||
+      (kind === "password" ? type !== "password" : !TEXT_TYPES.has(type))
+    ) {
+      refuse(
+        `The ${kind} field changed or was hidden before MiPi could type into it; nothing was typed. Take a new snapshot.`,
+      );
+    }
+    if (!(await focused(cdp, sessionId, backendNodeId))) {
+      refuse(
+        `The page moved the focus away from the ${kind} field; nothing was typed. Take a new snapshot, or use browser_ask_owner.`,
+      );
+    }
+    if (watch.moved()) {
+      refuse("The page changed while signing in; nothing was typed. Take a new snapshot.");
+    }
+    try {
+      await cdp.send("Input.insertText", { text: value }, sessionId);
+    } catch {
+      // The browser's own message is dropped: whatever it says, it is about the text MiPi typed.
+      refuse(`The browser didn't take the ${kind}; take a new snapshot.`);
+    }
+  } finally {
+    watch.stop();
+  }
+}
+
+/**
+ * Submits the form the focused field is in: Enter, and if no page load started, the page's submit button, but only
+ * while the field MiPi filled is still there (a script that sent the form itself usually clears or replaces it).
+ */
+async function submit(cdp: CdpConnection, sessionId: string, filled: number): Promise<PageInfo> {
+  const pressed = await pressEnter(cdp, sessionId, SUBMIT_START_MS);
+  if (pressed.navigated) return pressed.page;
+  if (!(await visible(cdp, sessionId, { backendNodeId: filled }))) return pressed.page;
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 }, sessionId);
+  const rootId = record(root)["nodeId"];
+  if (typeof rootId !== "number") return pressed.page;
+  const { nodeIds } = await cdp.send(
+    "DOM.querySelectorAll",
+    {
+      nodeId: rootId,
+      selector: 'button[type="submit"], input[type="submit"], form button:not([type])',
+    },
+    sessionId,
+  );
+  for (const nodeId of (Array.isArray(nodeIds) ? nodeIds : []).filter(
+    (id): id is number => typeof id === "number",
+  )) {
+    const node = await describe(cdp, sessionId, { nodeId });
+    const backendNodeId = node?.["backendNodeId"];
+    if (node === undefined || typeof backendNodeId !== "number") continue;
+    if (attributesOf(node).has("disabled")) continue;
+    if (!(await visible(cdp, sessionId, { nodeId }))) continue;
+    return clickNode(cdp, sessionId, backendNodeId);
+  }
+  return pressed.page;
+}
+
+/** What a fill did: where the tab is, and how far it got. */
+export interface FillOutcome {
+  readonly page: PageInfo;
+  readonly stage: FillStage;
+}
+
+/**
+ * Signs in on the page open now, which the caller already checked is the approved one. One step (both fields, or a
+ * password alone, on the page) or two (the username, then the password once the site shows it, waiting up to
+ * `PASSWORD_STEP_WAIT_MS` for a page that shows it without loading). Always submits. `remember` is called with the
+ * password field just after it was filled, before submitting, so the reads after it hide it even if this fails later.
+ */
+export async function fillLogin(
+  cdp: CdpConnection,
+  sessionId: string,
+  request: FillLogin,
+  remember: (fill: SensitiveFill) => Promise<void>,
+  options: { readonly passwordWaitMs?: number; readonly pollMs?: number } = {},
+): Promise<FillOutcome> {
+  await onOrigin(cdp, sessionId, request.origin);
+  let fields = await inputsOf(cdp, sessionId);
+  let password = pickPassword(fields, request.fields?.password);
+  const username = pickUsername(fields, password, request.fields?.username);
+  if (password === undefined && username === undefined) {
+    refuse(
+      "No sign-in fields found on this page. Open the site's sign-in page, or use browser_ask_owner so the owner can sign in.",
+    );
+  }
+
+  let usernameNodeId: number | undefined;
+  if (username !== undefined) {
+    await fillCredentialField(
+      cdp,
+      sessionId,
+      username.backendNodeId,
+      request.username,
+      "username",
+      request.origin,
+    );
+    usernameNodeId = username.backendNodeId;
+  }
+
+  if (password === undefined) {
+    // Two steps: send the username, then wait for the site to ask for the password on the same origin.
+    await submit(cdp, sessionId, usernameNodeId!);
+    usernameNodeId = undefined;
+    const waitMs = options.passwordWaitMs ?? PASSWORD_STEP_WAIT_MS;
+    const pollMs = options.pollMs ?? PASSWORD_STEP_POLL_MS;
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const page = await currentPage(cdp, sessionId);
+      const url = URL.parse(page.url);
+      if (url === null || url.protocol !== "https:" || url.origin !== request.origin) {
+        // Another site (single sign-on, a passkey page): the password goes nowhere but the approved origin.
+        return { page, stage: "username-only" };
+      }
+      fields = await inputsOf(cdp, sessionId);
+      password = pickPassword(fields, request.fields?.password);
+      if (password !== undefined) break;
+      if (Date.now() >= deadline) return { page, stage: "username-only" };
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  }
+
+  await fillCredentialField(
+    cdp,
+    sessionId,
+    password.backendNodeId,
+    request.password,
+    "password",
+    request.origin,
+  );
+  const { frameTree } = await cdp.send("Page.getFrameTree", {}, sessionId);
+  await remember({
+    passwordNodeId: password.backendNodeId,
+    ...(usernameNodeId === undefined ? {} : { usernameNodeId }),
+    url: (await currentPage(cdp, sessionId)).url,
+    loaderId: text(record(record(frameTree)["frame"])["loaderId"]),
+  });
+  return { page: await submit(cdp, sessionId, password.backendNodeId), stage: "filled" };
+}
+
+/**
+ * Whether a screenshot may be taken while a filled password field's document is still open: only while that field is
+ * still on the page, shown, and still masked (`type="password"`). A "Show password" button that unmasked it, or
+ * swapped it for another field (so it is gone), makes the screen show the password.
+ */
+export async function passwordStillMasked(
+  cdp: CdpConnection,
+  sessionId: string,
+  fill: SensitiveFill,
+): Promise<boolean> {
+  await cdp.send("DOM.getDocument", { depth: 0 }, sessionId);
+  const node = await describe(cdp, sessionId, { backendNodeId: fill.passwordNodeId });
+  if (node === undefined) return false;
+  if ((attributesOf(node).get("type") ?? "").toLowerCase() !== "password") return false;
+  return visible(cdp, sessionId, { backendNodeId: fill.passwordNodeId });
+}

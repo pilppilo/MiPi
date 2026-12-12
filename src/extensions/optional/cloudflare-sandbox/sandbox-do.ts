@@ -11,12 +11,16 @@
  * billed until then. The agent pulls the runs (`runs`), bills each ended one once and acknowledges it.
  *
  * It uses `this.ctx.container` directly (scheduling policy `durable_object`): no `@cloudflare/sandbox` and no
- * `nodejs_compat`. It never imports `@earendil-works/*` and holds no secret: the container gets no Vault value and no
- * lane key, only its screen size.
+ * `nodejs_compat`. It never imports `@earendil-works/*` and holds no secret: the container gets no lane key, only its
+ * screen size. A Vault sign-in (PR 3d, `browserFillLogin`) passes a login through, typed into the page and kept
+ * nowhere: not in storage, a log or an error.
  */
 import { DurableObject } from "cloudflare:workers";
 import type {
+  BoundPageValue,
   BrowserCall,
+  FillLoginRequest,
+  FillLoginValue,
   PageValue,
   SandboxBrowser,
   SandboxRun,
@@ -35,12 +39,14 @@ import {
   clickNode,
   currentPage,
   dismissDialogs,
+  documentMark,
   navigate,
   type PageInfo,
   readTree,
   screenshot,
   typeInto,
 } from "./page-actions.ts";
+import { fillLogin, passwordStillMasked, type SensitiveFill } from "./sign-in.ts";
 
 /** noVNC and its WebSocket, inside the container. */
 const VIEW_PORT = 6080;
@@ -56,6 +62,12 @@ const CDP_READY_TIMEOUT_MS = 30_000;
 const REFS_KEY = "browser.refs";
 /** The tab MiPi works in: its DevTools target id. */
 const TAB_KEY = "browser.tab";
+/**
+ * The password field a Vault sign-in just filled, and its document (`SensitiveFill`, PR 3d): never the password. While
+ * that document is open, a snapshot hides typed values and a screenshot refuses once the password could show. Kept in
+ * storage, not memory, so an object that restarted between calls still hides it; cleared with the refs and the tab.
+ */
+const SENSITIVE_KEY = "browser.sensitive";
 /** How long the WebSocket upgrade to DevTools may take. */
 const CDP_CONNECT_TIMEOUT_MS = 10_000;
 /**
@@ -264,7 +276,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     this.#viewerTouchedAt = 0;
     this.#inputAllowed = false;
     await this.#endRun(now);
-    await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY]);
+    await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY, SENSITIVE_KEY]);
   }
 
   /** Starts the container on `standard-1` (Chromium needs the 4 GiB) and waits until noVNC answers. */
@@ -309,7 +321,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       this.#viewerTouchedAt = 0;
       this.#inputAllowed = false;
       await this.#endRun(Date.now());
-      await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY]);
+      await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY, SENSITIVE_KEY]);
       return { kind: "stopped" };
     });
   }
@@ -360,19 +372,39 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
 
   async browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>> {
     return this.#withBrowser({ start: screen }, async (cdp, page) => {
-      await this.ctx.storage.delete(REFS_KEY);
+      await this.ctx.storage.delete([REFS_KEY, SENSITIVE_KEY]);
       return navigate(cdp, page.sessionId, url);
     });
   }
 
-  /** Where the tab is now: the real address, for `browser_ask_owner`. Never starts a stopped container. */
-  async browserPage(): Promise<BrowserCall<PageValue>> {
-    return this.#withBrowser("running", async (cdp, page) => currentPage(cdp, page.sessionId));
+  /**
+   * Where the tab is now: the real address, for `browser_ask_owner`, with the run and the tab, which a sign-in's approval
+   * binds to. Never starts a stopped container.
+   */
+  async browserPage(): Promise<BrowserCall<BoundPageValue>> {
+    return this.#withBrowser("running", async (cdp, page) => {
+      const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
+      return {
+        ...(await currentPage(cdp, page.sessionId)),
+        ...(run === undefined ? {} : { runId: run.runId }),
+        tabId: page.targetId,
+      };
+    });
   }
 
   async browserSnapshot(maxChars: number): Promise<BrowserCall<SnapshotValue>> {
     return this.#withBrowser("running", async (cdp, page) => {
-      const tree = await readTree(cdp, page.sessionId, maxChars);
+      const sensitive = await this.#sensitive(cdp, page);
+      const tree = await readTree(
+        cdp,
+        page.sessionId,
+        maxChars,
+        sensitive === undefined
+          ? undefined
+          : sensitive.usernameNodeId === undefined
+            ? {}
+            : { keep: sensitive.usernameNodeId },
+      );
       await this.ctx.storage.put(REFS_KEY, tree.refs);
       return { ...(await currentPage(cdp, page.sessionId)), text: tree.text, cut: tree.cut };
     });
@@ -394,6 +426,12 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
 
   async browserScreenshot(maxBytes: number): Promise<BrowserCall<ScreenshotValue>> {
     return this.#withBrowser("running", async (cdp, page) => {
+      const sensitive = await this.#sensitive(cdp, page);
+      if (sensitive !== undefined && !(await passwordStillMasked(cdp, page.sessionId, sensitive))) {
+        throw new CdpError(
+          "The page may show the password MiPi just typed, so no screenshot was taken. Take a snapshot instead, leave the page, or use browser_ask_owner.",
+        );
+      }
       const data = await screenshot(cdp, page.sessionId, maxBytes);
       // Read after the pixels: the address checked is the page the screenshot shows (or the one after it).
       return { url: (await currentPage(cdp, page.sessionId)).url, data };
@@ -403,13 +441,86 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   async browserBlank(): Promise<BrowserCall<PageValue>> {
     // A stopped browser shows nothing already: no need to start one to leave a page.
     if (this.ctx.container?.running !== true) {
-      await this.ctx.storage.delete([REFS_KEY, TAB_KEY]);
+      await this.ctx.storage.delete([REFS_KEY, TAB_KEY, SENSITIVE_KEY]);
       return { ok: true, value: { url: "about:blank", title: "" } };
     }
     return this.#withBrowser("running", async (cdp, page) => {
-      await this.ctx.storage.delete(REFS_KEY);
+      await this.ctx.storage.delete([REFS_KEY, SENSITIVE_KEY]);
       return navigate(cdp, page.sessionId, "about:blank");
     });
+  }
+
+  /**
+   * Signs in on the page open now with a login the Vault resolved (PR 3d, `sign-in.ts`). Refuses before touching a field
+   * when the browser is no longer what the owner approved: another run (it restarted), another tab, or another page.
+   * The password is passed on once and kept nowhere; only which field held it is kept (`SENSITIVE_KEY`).
+   */
+  async browserFillLogin(request: FillLoginRequest): Promise<BrowserCall<FillLoginValue>> {
+    return this.#withBrowser("running", async (cdp, page) => {
+      const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
+      if (request.expectedRunId !== undefined && run?.runId !== request.expectedRunId) {
+        throw new CdpError(
+          "The browser restarted since the owner approved this sign-in; nothing was typed.",
+        );
+      }
+      if (request.expectedTabId !== undefined && page.targetId !== request.expectedTabId) {
+        throw new CdpError(
+          "The browser is on another tab than the one the owner approved; nothing was typed.",
+        );
+      }
+      if (
+        request.expectedPathname !== undefined &&
+        URL.parse((await currentPage(cdp, page.sessionId)).url)?.pathname !==
+          request.expectedPathname
+      ) {
+        throw new CdpError(
+          "The page changed since the owner approved this sign-in; nothing was typed.",
+        );
+      }
+      let stage: FillLoginValue["stage"] = "username-only";
+      const outcome = await actAndFollow(
+        cdp,
+        page,
+        async () => {
+          const filled = await fillLogin(
+            cdp,
+            page.sessionId,
+            {
+              origin: request.origin,
+              username: request.username,
+              password: request.password,
+              ...(request.fields === undefined ? {} : { fields: request.fields }),
+            },
+            (fill) => this.ctx.storage.put(SENSITIVE_KEY, fill),
+          );
+          stage = filled.stage;
+          return filled.page;
+        },
+        NEW_TAB_LOAD_MS,
+      );
+      if (outcome.tab !== undefined) await this.ctx.storage.put(TAB_KEY, outcome.tab.targetId);
+      // The fill and the submit changed the page under any refs the model holds.
+      await this.ctx.storage.delete(REFS_KEY);
+      if (outcome.tab !== undefined) {
+        await this.ctx.storage.delete(SENSITIVE_KEY);
+      } else {
+        await this.#sensitive(cdp, page);
+      }
+      return { ...outcome.page, stage };
+    });
+  }
+
+  /**
+   * The password field a sign-in filled, while its document is still the one the tab shows; cleared (and undefined)
+   * once the tab moved to another address or loaded another document.
+   */
+  async #sensitive(cdp: CdpConnection, page: AttachedPage): Promise<SensitiveFill | undefined> {
+    const fill = await this.ctx.storage.get<SensitiveFill>(SENSITIVE_KEY);
+    if (fill === undefined) return undefined;
+    const mark = await documentMark(cdp, page.sessionId);
+    if (mark.url === fill.url && mark.loaderId === fill.loaderId) return fill;
+    await this.ctx.storage.delete(SENSITIVE_KEY);
+    return undefined;
   }
 
   /** The node a ref from the latest snapshot points at. */
@@ -430,7 +541,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   ): Promise<PageValue> {
     const outcome = await actAndFollow(cdp, page, act, NEW_TAB_LOAD_MS);
     if (outcome.tab !== undefined) await this.ctx.storage.put(TAB_KEY, outcome.tab.targetId);
-    if (outcome.refsStale) await this.ctx.storage.delete(REFS_KEY);
+    if (outcome.refsStale) await this.ctx.storage.delete([REFS_KEY, SENSITIVE_KEY]);
     return outcome.page;
   }
 
@@ -467,8 +578,8 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     let cdp: CdpConnection | undefined;
     try {
       if (!container.running) {
-        // A fresh browser: the refs and the tab of the one before are gone with it.
-        await this.ctx.storage.delete([REFS_KEY, TAB_KEY]);
+        // A fresh browser: the refs, the tab and any filled field of the one before are gone with it.
+        await this.ctx.storage.delete([REFS_KEY, TAB_KEY, SENSITIVE_KEY]);
         if (when === "running") {
           return { ok: false, reason: "No page is open in the browser; use browser_open first." };
         }
@@ -486,7 +597,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       const page = await attachToPage(cdp, saved);
       if (page.targetId !== saved) {
         // Another tab than last time (the old one was closed, or Chromium restarted): its refs aren't this tab's.
-        await this.ctx.storage.delete(REFS_KEY);
+        await this.ctx.storage.delete([REFS_KEY, SENSITIVE_KEY]);
         await this.ctx.storage.put(TAB_KEY, page.targetId);
       }
       return { ok: true, value: await act(cdp, page) };

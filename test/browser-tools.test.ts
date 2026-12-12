@@ -66,7 +66,10 @@ import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
 import { sandboxBrowserBackend } from "../src/extensions/optional/cloudflare-sandbox/backend.ts";
 import type {
+  BoundPageValue,
   BrowserCall,
+  FillLoginRequest,
+  FillLoginValue,
   PageValue,
   SandboxBrowser,
   SandboxRun,
@@ -675,9 +678,34 @@ class FakeSandbox implements SandboxBrowser {
       ? { ok: false, reason: "No page is open in the browser; use browser_open first." }
       : undefined;
   }
-  async browserPage(): Promise<BrowserCall<PageValue>> {
+  /** The tab MiPi works in, as `browserPage` reports it (PR 3d). */
+  tabId = "tab-1";
+  async browserPage(): Promise<BrowserCall<BoundPageValue>> {
     this.calls.push("page");
-    return this.#stopped() ?? ok({ url: this.url, title: this.title });
+    return (
+      this.#stopped() ??
+      ok({
+        url: this.url,
+        title: this.title,
+        ...(this.running === undefined ? {} : { runId: this.running.runId }),
+        tabId: this.tabId,
+      })
+    );
+  }
+  /** What the next sign-in does: where it lands, how far it gets, or why the browser refuses. */
+  fill:
+    | { readonly stage: "filled" | "username-only"; readonly lands?: string }
+    | { readonly refuse: string } = { stage: "filled" };
+  /** Every login the sandbox was asked to type (PR 3d), as the backend sent it. */
+  readonly fills: FillLoginRequest[] = [];
+  async browserFillLogin(request: FillLoginRequest): Promise<BrowserCall<FillLoginValue>> {
+    this.calls.push("fill");
+    const stopped = this.#stopped();
+    if (stopped !== undefined) return stopped;
+    this.fills.push(request);
+    if ("refuse" in this.fill) return { ok: false, reason: this.fill.refuse };
+    if (this.fill.lands !== undefined) this.url = this.fill.lands;
+    return ok({ url: this.url, title: this.title, stage: this.fill.stage });
   }
   async browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>> {
     this.calls.push(`open ${url}`);
@@ -1213,6 +1241,7 @@ describe("the browser tools on the harness", () => {
         "Type on pages",
         "Page screenshots",
         "Ask for help in the browser",
+        "Sign in in the browser",
       ]);
     }));
 

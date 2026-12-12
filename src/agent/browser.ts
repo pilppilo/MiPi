@@ -3,9 +3,10 @@
  *
  * - **Browse and act** (`BrowserDriver`): open a public page, read it as an accessibility snapshot, click, type and take
  *   a screenshot. The `browser_*` tools use it; everything it returns is untrusted page content.
- * - **Sign in** (`BrowserSignIn`, PR 3c): the vault signs in to a site through the browser and the owner takes over
- *   when needed. The seam never sees a Vault ID or storage: the vault resolves the login, checks the host, and passes
- *   plain values, and the model never sees a page in sign-in mode.
+ * - **Sign in** (`BrowserDriver.fillLogin`, PR 3d): the Vault types a login into the page open in the browser and
+ *   submits it (`Vault.signInInBrowser`). The seam never sees a Vault ID or storage: the Vault resolves the login,
+ *   checks the origin, and passes plain values, which the backend uses once and keeps nowhere. MiPi then works inside
+ *   the signed-in browser; no cookie ever leaves it. What it can't fill, the owner does (`browser_ask_owner`).
  *
  * A backend is an optional extension's (`MipiExtension.browserBackends`): the cloud sandbox's container today, others
  * (Browser Run, a bridged browser on the owner's computer) later. A backend whose bindings are missing on a lane is
@@ -43,7 +44,31 @@ export interface BrowserPage {
   readonly title: string;
   /** The action opened a new tab, and the browser now works in it. */
   readonly newTab?: boolean;
+  /**
+   * Which run of the browser this is (a restart starts another), and which tab: opaque ids that `page()` reports, so a
+   * sign-in the owner approved on one page can check, when it runs, that the browser is still there (PR 3d).
+   */
+  readonly runId?: string;
+  readonly tabId?: string;
 }
+
+/**
+ * A login to type into the page open now (PR 3d), from the Vault only. `origin` is the approved site, exactly; the
+ * expected values are the page, run and tab the owner approved, checked before any field is touched.
+ */
+export interface BrowserFillLogin {
+  readonly origin: string;
+  readonly username: string;
+  readonly password: string;
+  readonly expectedPathname?: string;
+  readonly expectedRunId?: string;
+  readonly expectedTabId?: string;
+  /** A saved form login's field names: hints only. */
+  readonly fields?: { readonly username?: string; readonly password?: string };
+}
+
+/** Where the tab is after a sign-in, and how far it got: both fields sent, or only the username. */
+export type BrowserFillLoginResult = BrowserPage & { readonly stage: "filled" | "username-only" };
 
 /** A page read as text: its accessibility tree, one node per line. */
 export interface BrowserSnapshot extends BrowserPage {
@@ -87,6 +112,12 @@ export interface BrowserDriver {
   click(ref: string): Promise<BrowserPage>;
   /** Focuses the node `ref`, replaces its text with `text`, and presses Enter when `submit`. */
   type(ref: string, text: string, submit: boolean): Promise<BrowserPage>;
+  /**
+   * Types a login into the page open now and submits it: one step, or two (the username, then the password once the
+   * site shows it). Never starts a stopped browser. Refuses with nothing typed when the page, run or tab is not the one
+   * expected, or the page isn't exactly `origin`. The password is never logged, stored or put in an error.
+   */
+  fillLogin(request: BrowserFillLogin): Promise<BrowserFillLoginResult>;
   /** The visible part of the page as a JPEG of at most `maxBytes` bytes. */
   screenshot(maxBytes: number): Promise<BrowserScreenshot>;
   /** Leaves the page for `about:blank`. */

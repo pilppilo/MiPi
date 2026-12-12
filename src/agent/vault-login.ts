@@ -24,11 +24,12 @@ const MAX_LOGIN_BYTES = 512 * 1024;
 
 /** Where the refusal points when a site can't be signed in to with plain requests. */
 /**
- * What a sign-in that needs a real browser says (MIPI-117): plainly, so the owner and the assistant know why it stopped.
- * A browser comes later as an optional extension (MIPI-118); until one is turned on, MiPi refuses rather than half-runs.
+ * What a sign-in that needs a real browser says (MIPI-117): plainly, so the owner and the assistant know why it stopped,
+ * and where to go next. The browser is an optional extension (MIPI-118) that may be off on this MiPi, so the text names
+ * both ways and stays the same either way (it reaches the model; nothing time- or setting-dependent goes in it).
  */
 export const BROWSER_ROUTE =
-  "this site needs a real browser to sign in, and MiPi has no browser turned on";
+  "this site needs a real browser to sign in: if MiPi's browser is on, open the site's sign-in page with browser_open and sign in with browser_sign_in (or browser_ask_owner, so the owner signs in); otherwise tell the owner the site needs the browser";
 
 /** A session: cookie names to values, in the order the site set them. */
 export type CookieJar = Map<string, string>;

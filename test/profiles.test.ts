@@ -165,6 +165,7 @@ describe("tool profiles", () => {
       "browser_type",
       "browser_screenshot",
       "browser_ask_owner",
+      "browser_sign_in",
     ];
     expect(PROFILE_TABLE.main.tools).toEqual(expect.arrayContaining(browser));
     for (const name of PROFILE_NAMES.filter((name) => name !== "main")) {
@@ -177,7 +178,7 @@ describe("tool profiles", () => {
       .filter(({ name }) => browser.includes(name))
       .filter(({ writesOutside }) => writesOutside === true)
       .map(({ name }) => name);
-    expect(writes).toEqual(["browser_open", "browser_click", "browser_type"]);
+    expect(writes).toEqual(["browser_open", "browser_click", "browser_type", "browser_sign_in"]);
     // They ask only under the egress lock (a self approval), so the table, not `Profiles`, keeps them on main.
     for (const tool of PROFILES.toolsFor("main").filter(({ name }) => writes.includes(name)))
       expect(tool.approval?.kind, tool.name).toBe("self");
