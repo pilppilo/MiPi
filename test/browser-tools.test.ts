@@ -44,7 +44,7 @@ import {
   RETRY_MS,
   TAKEN_OVER_REASON,
 } from "../src/agent/browser-lane.ts";
-import { BrowserMeter } from "../src/agent/browser-meter.ts";
+import { BrowserMeter, utcMonth } from "../src/agent/browser-meter.ts";
 import {
   browserSettingsOf,
   BrowserSettingsDoc,
@@ -52,13 +52,15 @@ import {
   writeBrowserSettings,
   type BrowserSettingsPatch,
 } from "../src/agent/browser-settings.ts";
-import { utcMonth } from "../src/agent/browser-meter.ts";
 import { createBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
-import { mergeOrigins } from "../src/agent/egress-lock.ts";
+import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
+import { Vault } from "../src/agent/vault.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import {
   BROWSER_LOCK_REASON,
+  BROWSER_OPEN_TOOL,
+  BROWSER_SIGN_IN_TOOL,
   BROWSER_TOOL_NAMES,
   landedRefusal,
 } from "../src/extensions/builtin/browser/tools.ts";
@@ -771,6 +773,7 @@ async function openAgent(
   sandbox: FakeSandbox | undefined,
   sql: SqlStorage,
   settings: BrowserSettingsPatch = { backend: "sandbox" },
+  vault?: Vault,
 ) {
   const meter = new BrowserMeter(sql);
   meter.ensureTables();
@@ -778,6 +781,7 @@ async function openAgent(
   const models = createModels();
   models.setProvider(faux.provider);
   const composition = composeMipi({
+    ...(vault === undefined ? {} : { vault: () => vault }),
     models,
     model: { provider: "faux", modelId: "faux-1" },
     extensions: [...BUILT_IN_EXTENSIONS, ...OPTIONAL_EXTENSIONS],
@@ -886,10 +890,12 @@ function withAgent(
   sandbox: FakeSandbox | undefined,
   test: (agent: Awaited<ReturnType<typeof openAgent>>) => Promise<void>,
   settings?: BrowserSettingsPatch,
+  withVault?: (sql: SqlStorage) => Promise<Vault>,
 ) {
   return runInDurableObject(env.AGENT.getByName(`browser-${name}`), async (_i, state) => {
     await state.blockConcurrencyWhile(async () => {});
-    const agent = await openAgent(sandbox, state.storage.sql, settings);
+    const vault = withVault === undefined ? undefined : await withVault(state.storage.sql);
+    const agent = await openAgent(sandbox, state.storage.sql, settings, vault);
     try {
       await test(agent);
     } finally {
@@ -2374,4 +2380,232 @@ describe("page dialogs (PR 3b)", () => {
       { method: "Page.handleJavaScriptDialog", params: { accept: false }, sessionId: "s2" },
     ]);
   });
+});
+
+describe("signing in in the browser with a vault login (PR 3d)", () => {
+  const PASSWORD = "the-browser-password-77";
+  const SITE = "https://app.example.com";
+  const openVault = async (sql: SqlStorage) => {
+    const vault = new Vault(sql, { fetch: async () => new Response("never", { status: 500 }) });
+    await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
+    return vault;
+  };
+  /** A login for app.example.com the main bot may use, under "first-use". */
+  const saveLogin = async (vault: Vault, bot: ConversationId) => {
+    const saved = await vault.saveBotSecret({
+      category: "site-login",
+      name: "App",
+      value: PASSWORD,
+      policy: {
+        botAccess: "first-use",
+        bots: [bot],
+        hosts: ["app.example.com"],
+        methods: ["GET"],
+        login: {
+          username: "jerome",
+          action: `${SITE}/session`,
+          usernameField: "user",
+          passwordField: "pass",
+        },
+      },
+    });
+    if (!saved.ok) throw new Error(saved.reason);
+    return saved.id;
+  };
+  /** The tools on a running browser, with the vault, and the login saved. */
+  const signingIn = (
+    name: string,
+    test: (
+      agent: Awaited<ReturnType<typeof openAgent>>,
+      sandbox: FakeSandbox,
+      vault: Vault,
+      secretId: string,
+    ) => Promise<void>,
+  ) => {
+    const sandbox = runningSandbox();
+    let opened: Vault | undefined;
+    return withAgent(
+      `sign-in-${name}`,
+      sandbox,
+      async (agent) => {
+        const vault = opened!;
+        await test(agent, sandbox, vault, await saveLogin(vault, agent.main));
+      },
+      undefined,
+      async (sql) => (opened = await openVault(sql)),
+    );
+  };
+
+  it("is replay-unsafe, asks the owner and never types twice on a rerun", () =>
+    withAgent("sign-in-flags", new FakeSandbox(), async ({ composition }) => {
+      const tool = composition.extensions.tools.get(BROWSER_SIGN_IN_TOOL);
+      expect(tool?.replay).toBe("unsafe");
+      expect(tool?.writesOutside).toBe(true);
+      expect(tool?.approval).toMatchObject({ kind: "self", hideArguments: true });
+    }));
+
+  it("asks after MiPi opened the page, names it on the card, and types the login once approved", () =>
+    signingIn("approved", async (agent, sandbox, vault, secretId) => {
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: `${SITE}/login` }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      const request = await agent.pending();
+      expect(
+        (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
+      ).toBe("Sign in with App on app.example.com/login in the browser");
+      expect(sandbox.fills).toEqual([]);
+      await agent.decide(request, "approve");
+      const results = await done();
+      expect(results.at(-1)).toMatchObject({
+        isError: false,
+        text: expect.stringContaining("The username and password went in"),
+      });
+      expect(sandbox.fills).toEqual([
+        {
+          origin: SITE,
+          username: "jerome",
+          password: PASSWORD,
+          expectedPathname: "/login",
+          expectedRunId: "r",
+          expectedTabId: "tab-1",
+          fields: { username: "user", password: "pass" },
+        },
+      ]);
+      // Opening the page tainted the chat: approving remembers nothing (MIPI-118 Spec v3).
+      expect(vault.botSecret(secretId)?.policy.approvedHosts).toBeUndefined();
+      // Owner Decision #5: a sign-in doesn't mark the chat as holding private data.
+      expect(await agent.harness.commit((tx) => readOrigins(tx, agent.main), ctx)).toEqual([]);
+      expect(JSON.stringify(results)).not.toContain(PASSWORD);
+      expect(vault.readAudit().at(-1)).toMatchObject({
+        tool: BROWSER_SIGN_IN_TOOL,
+        method: "BROWSER",
+        decision: "approved",
+      });
+    }));
+
+  it("on a page the owner put the browser on (a clean chat), remembers the site once approved", () =>
+    signingIn("clean", async (agent, sandbox, vault, secretId) => {
+      // The owner opened the sign-in page themselves in the Workbench: MiPi read nothing from it.
+      sandbox.url = `${SITE}/login`;
+      const done = await agent.start(agent.main, call(BROWSER_SIGN_IN_TOOL, { secretId }));
+      await agent.decide(await agent.pending(), "approve");
+      expect((await done()).at(-1)).toMatchObject({ isError: false });
+      expect(sandbox.fills).toHaveLength(1);
+      expect(vault.botSecret(secretId)?.policy.approvedHosts).toEqual(["app.example.com"]);
+    }));
+
+  it("types nothing when the tab moved on while the card waited", () =>
+    signingIn("moved", async (agent, sandbox, _vault, secretId) => {
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: `${SITE}/login` }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      const request = await agent.pending();
+      // Same site, another page: the approval was for the one shown.
+      sandbox.url = `${SITE}/login/other`;
+      await agent.decide(request, "approve");
+      expect((await done()).at(-1)).toMatchObject({
+        isError: true,
+        text: expect.stringContaining("the browser moved on since the owner approved"),
+      });
+      expect(sandbox.fills).toEqual([]);
+    }));
+
+  it("types nothing when another tab or browser run is open by the time of the answer", () =>
+    signingIn("tab", async (agent, sandbox, _vault, secretId) => {
+      for (const change of [
+        () => (sandbox.tabId = "tab-2"),
+        () => (sandbox.running = { runId: "r-restarted", startedAt: Date.now() }),
+      ]) {
+        const done = await agent.start(
+          agent.main,
+          call(BROWSER_OPEN_TOOL, { url: `${SITE}/login` }),
+          call(BROWSER_SIGN_IN_TOOL, { secretId }),
+        );
+        const request = await agent.pending();
+        change();
+        await agent.decide(request, "approve");
+        expect((await done()).at(-1)).toMatchObject({ isError: true });
+      }
+      expect(sandbox.fills).toEqual([]);
+    }));
+
+  it("types nothing when the owner took the browser over and handed it back while the card waited", () =>
+    signingIn("takeover", async (agent, sandbox, _vault, secretId) => {
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: `${SITE}/login` }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      const request = await agent.pending();
+      const before = agent.meter.takeoverEpoch();
+      agent.meter.takeOver(Date.now());
+      expect(agent.meter.release()).toBe(true);
+      expect(agent.meter.takeoverEpoch()).toBe(before + 2);
+      await agent.decide(request, "approve");
+      expect((await done()).at(-1)).toMatchObject({
+        isError: true,
+        text: expect.stringContaining("the owner took it over"),
+      });
+      expect(sandbox.fills).toEqual([]);
+    }));
+
+  it("audits a denied card with the page it was asked about", () =>
+    signingIn("denied", async (agent, sandbox, vault, secretId) => {
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: `${SITE}/login` }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      await agent.decide(await agent.pending(), "deny");
+      expect((await done()).at(-1)).toMatchObject({ isError: true, text: "Denied by the owner." });
+      expect(sandbox.fills).toEqual([]);
+      expect(vault.readAudit().at(-1)).toMatchObject({
+        secretId,
+        tool: BROWSER_SIGN_IN_TOOL,
+        method: "BROWSER",
+        host: "app.example.com",
+        path: "/login",
+        decision: "denied",
+      });
+    }));
+
+  it("reports only the username step, and refuses plainly with nothing open", () =>
+    signingIn("partial", async (agent, sandbox, _vault, secretId) => {
+      sandbox.url = "about:blank";
+      expect(await agent.turn(agent.main, call(BROWSER_SIGN_IN_TOOL, { secretId }))).toMatchObject([
+        { isError: true, text: expect.stringContaining("Nothing is open in the browser") },
+      ]);
+      sandbox.fill = { stage: "username-only" };
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: `${SITE}/login` }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      await agent.decide(await agent.pending(), "approve");
+      expect((await done()).at(-1)).toMatchObject({
+        isError: false,
+        text: expect.stringContaining("Only the username went in"),
+      });
+    }));
+
+  it("passes on the browser's refusal in its own words", () =>
+    signingIn("refused", async (agent, sandbox, _vault, secretId) => {
+      sandbox.fill = {
+        refuse: "The page moved the focus away from the password field; nothing was typed.",
+      };
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: `${SITE}/login` }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      await agent.decide(await agent.pending(), "approve");
+      expect((await done()).at(-1)).toMatchObject({
+        isError: true,
+        text: "Not signed in: The page moved the focus away from the password field; nothing was typed.",
+      });
+    }));
 });
