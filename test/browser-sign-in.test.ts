@@ -797,6 +797,17 @@ class FakeStorage {
 
 /** A running container whose DevTools endpoint is `page`, over a real WebSocket pair. */
 class FakeContainer {
+  foreground = "Sign in";
+  onCheck = () => {};
+  exec(command: string[]) {
+    expect(command).toEqual(["/usr/local/bin/foreground.sh"]);
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const exitCode = new Response(readable).text().then((title) => {
+      this.onCheck();
+      return title === this.foreground ? 0 : 1;
+    });
+    return { stdin: writable, exitCode };
+  }
   running = true;
   readonly images = { browser: "browser" };
   readonly page: FakePage;
@@ -838,7 +849,12 @@ const SENSITIVE_KEY = "browser.sensitive";
 
 function withSandbox(
   name: string,
-  test: (make: () => MipiSandbox, page: FakePage, storage: FakeStorage) => Promise<void>,
+  test: (
+    make: () => MipiSandbox,
+    page: FakePage,
+    storage: FakeStorage,
+    container: FakeContainer,
+  ) => Promise<void>,
 ): Promise<void> {
   return runInDurableObject(env.AGENT.getByName(`sign-in-box-${name}`), async (_i, state) => {
     const page = new FakePage();
@@ -850,7 +866,7 @@ function withSandbox(
       Object.defineProperty(box, "ctx", { value: { storage, container, waitUntil: () => {} } });
       return box;
     };
-    await test(make, page, storage);
+    await test(make, page, storage, container);
   });
 }
 
@@ -863,6 +879,28 @@ describe("a sign-in through MipiSandbox", () => {
     expectedRunId: "r1",
     expectedTabId: "t1",
   };
+
+  it("refuses to type when another window stays in front", () =>
+    withSandbox("wrong-window", async (make, page, _storage, container) => {
+      oneStep(page);
+      container.foreground = "Other page";
+      expect(await make().browserFillLogin(approved)).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/Workbench/),
+      });
+      expect(page.typed()).toEqual([]);
+    }));
+
+  it("rechecks the approved page after raising the window", () =>
+    withSandbox("moved-window", async (make, page, _storage, container) => {
+      oneStep(page);
+      container.onCheck = () => page.navigate(ORIGIN + "/different");
+      expect(await make().browserFillLogin(approved)).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/page changed/),
+      });
+      expect(page.typed()).toEqual([]);
+    }));
 
   it("recognizes only usable verification fields after submit", () =>
     withSandbox("code-fields", async (make, page) => {

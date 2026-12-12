@@ -633,6 +633,10 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
         );
       }
       await this.#foreground(current.title);
+      const raised = await currentPage(cdp, page.sessionId);
+      if (raised.url !== current.url || raised.title !== current.title) {
+        throw new CdpError("The page changed while bringing it to the front; nothing was typed.");
+      }
       let stage: FillLoginValue["stage"] = "username-only";
       const outcome = await actAndFollow(
         cdp,
