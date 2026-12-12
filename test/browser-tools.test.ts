@@ -597,6 +597,7 @@ describe("browser backends", () => {
 const ok = <T>(value: T): BrowserCall<T> => ({ ok: true, value });
 
 class FakeSandbox implements SandboxBrowser {
+  async clearProfile(): Promise<void> {}
   readonly calls: string[] = [];
   url = "about:blank";
   /** Where the next open, click or submit lands, when not where it was asked to go. */

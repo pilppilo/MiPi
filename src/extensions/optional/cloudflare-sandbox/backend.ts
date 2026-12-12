@@ -60,6 +60,7 @@ export function sandboxLifecycle(sandbox: () => SandboxBrowser): BrowserLifecycl
     status: () => sandbox().status(),
     start: (screen) => sandbox().start(screen),
     stop: () => sandbox().stop(),
+    clearProfile: () => sandbox().clearProfile(),
     runs: () => sandbox().runs(),
     acknowledge: (runIds) => sandbox().acknowledge(runIds),
   };

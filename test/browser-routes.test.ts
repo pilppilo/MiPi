@@ -24,11 +24,32 @@ const same = { Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" };
 
 describe("/api/browser", () => {
   it("is behind the owner's sign-in", async () => {
-    for (const path of ["/api/browser", "/api/browser/settings", "/api/browser/view/websockify"]) {
+    for (const path of [
+      "/api/browser",
+      "/api/browser/settings",
+      "/api/browser/profile/clear",
+      "/api/browser/view/websockify",
+    ]) {
       const response = await exports.default.fetch(`${ORIGIN}${path}`);
       expect(response.status, path).toBe(401);
       await response.body?.cancel();
     }
+  });
+
+  it("requires a same-origin POST to clear browser data", async () => {
+    const path = ORIGIN + "/api/browser/profile/clear";
+    const denied = await exports.default.fetch(
+      withSpikeToken(path, {
+        method: "POST",
+        headers: { Origin: "https://other.example", "Sec-Fetch-Site": "cross-site" },
+      }),
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("Cache-Control")).toBe("no-store");
+    await denied.body?.cancel();
+    const get = await exports.default.fetch(withSpikeToken(path, { headers: same }));
+    expect(get.status).toBe(405);
+    await get.body?.cancel();
   });
 
   it("retired both spike pages", async () => {

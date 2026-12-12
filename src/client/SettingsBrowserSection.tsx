@@ -28,7 +28,7 @@ const SCREENS: readonly { readonly value: BrowserScreenView; readonly label: str
 export function SettingsBrowserSection({ disabled }: { readonly disabled: boolean }) {
   const [view, setView] = useState<BrowserView | undefined>();
   const [failure, setFailure] = useState<string | undefined>();
-  const [busy, setBusy] = useState<"save" | "refresh" | undefined>();
+  const [busy, setBusy] = useState<"save" | "refresh" | "clear" | undefined>();
   const [hoursDraft, setHoursDraft] = useState("");
   const hoursId = useId();
 
@@ -55,7 +55,7 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
     return () => controller.abort();
   }, []);
 
-  const act = async (what: "save" | "refresh", work: () => Promise<void>) => {
+  const act = async (what: "save" | "refresh" | "clear", work: () => Promise<void>) => {
     setBusy(what);
     setFailure(undefined);
     try {
@@ -189,6 +189,28 @@ export function SettingsBrowserSection({ disabled }: { readonly disabled: boolea
           )}
         </Group>
       </form>
+      {view.backends.length > 0 && (
+        <Group
+          caption="Browser data"
+          footnote="Clearing stops the cloud browser and removes its cookies and site data. Vault logins stay saved."
+        >
+          <div className="ui-row ui-row--plain">
+            <Pill
+              disabled={locked}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Stop the cloud browser and clear its saved data? You’ll need to sign in to websites again.",
+                  )
+                )
+                  void act("clear", async () => show(await browserApi.clearProfile()));
+              }}
+            >
+              {busy === "clear" ? "Clearing…" : "Clear saved browser data"}
+            </Pill>
+          </div>
+        </Group>
+      )}
     </Page>
   );
 }

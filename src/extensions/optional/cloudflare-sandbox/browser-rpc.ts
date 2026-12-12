@@ -82,6 +82,7 @@ export interface SandboxBrowser {
   status(): Promise<SandboxStatus>;
   start(screen: SandboxScreen): Promise<SandboxStatus>;
   stop(): Promise<SandboxStatus>;
+  clearProfile(): Promise<void>;
   /** The run going now, if any, and every ended run not yet acknowledged. */
   runs(): Promise<readonly SandboxRun[]>;
   acknowledge(runIds: readonly string[]): Promise<void>;

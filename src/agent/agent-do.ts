@@ -1147,6 +1147,10 @@ export class MipiAgent extends DurableObject<Env> {
     return this.#withBrowser((browser) => browser.start());
   }
 
+  browserClearProfile(): Promise<BrowserReply<BrowserView>> {
+    return this.#withBrowser((browser) => browser.clearProfile());
+  }
+
   browserStop(): Promise<BrowserReply<BrowserView>> {
     return this.#withBrowser((browser) => browser.stop());
   }

@@ -66,7 +66,8 @@ class FakeContainer {
   /** noVNC's port: its WebSocket end records what the viewer sent. */
   getTcpPort(): { fetch: (url: string, init?: RequestInit) => Promise<Response> } {
     return {
-      fetch: async () => {
+      fetch: async (url) => {
+        if (url.endsWith("/vnc.html")) return new Response("ready");
         const pair = new WebSocketPair();
         const end = pair[1];
         end.binaryType = "arraybuffer";
@@ -272,4 +273,90 @@ describe("the sandbox's run record (PR 3b)", () => {
       expect(event.code).toBe(1008);
       expect(types(container)).toEqual([82]);
     }));
+});
+
+describe("encrypted browser profiles", () => {
+  for (const mode of ["manual", "idle", "corrupt", "clear", "failed save", "unbound"]) {
+    it(mode, () =>
+      withSandbox("profile-" + mode.replace(" ", "-"), async ({ box, container, storage }) => {
+        container.running = false;
+        const events: string[] = [];
+        let saved: ArrayBuffer | undefined;
+        let restored = "";
+        const bucket = {
+          async get() {
+            return saved ? { body: new Response(saved).body } : null;
+          },
+          async put(_path: string, body: ReadableStream) {
+            const bytes = await new Response(body).arrayBuffer();
+            if (mode === "failed save") throw new Error("offline");
+            saved = bytes;
+            events.push("saved");
+          },
+          async delete() {
+            saved = undefined;
+            events.push("deleted");
+          },
+        };
+        Object.defineProperty(box, "env", {
+          value: {
+            MIPI_OWNER: "owner",
+            MIPI_VAULT_KEY: btoa("k".repeat(32)),
+            BROWSER_PROFILES: mode === "unbound" ? undefined : bucket,
+          },
+        });
+        Object.assign(container, {
+          async exec([, action]: string[]) {
+            events.push(action);
+            return {
+              exitCode: Promise.resolve(0),
+              stdout: new Response("profile").body,
+              stdin: new WritableStream({
+                write(bytes) {
+                  restored += new TextDecoder().decode(bytes);
+                },
+              }),
+              async output() {
+                return { exitCode: 0, stdout: new TextEncoder().encode("7").buffer };
+              },
+            };
+          },
+        });
+        container.destroyWith = async () => {
+          events.push("destroy");
+          container.running = false;
+        };
+        await box.start("desktop");
+        if (mode === "idle") {
+          await storage.put(RUN_KEY, { runId: "idle", startedAt: 0, idleUntil: 1 });
+          await box.alarm();
+        } else await box.stop();
+        expect(container.running).toBe(false);
+        expect(await storage.get(RUN_KEY)).toBeUndefined();
+        if (mode === "unbound" || mode === "failed save") {
+          expect(saved).toBeUndefined();
+          expect(events.includes("prepare")).toBe(mode === "failed save");
+          return;
+        }
+        expect(events.slice(-2)).toEqual(["saved", "destroy"]);
+        expect(new TextDecoder().decode(saved)).not.toContain("profile");
+        events.length = 0;
+        if (mode === "corrupt") saved = new ArrayBuffer(2);
+        await box.start("desktop");
+        if (mode === "corrupt") {
+          await box.stop();
+          expect(events).not.toContain("prepare");
+          expect(saved?.byteLength).toBe(2);
+          return;
+        }
+        expect(restored).toBe("profile");
+        expect(events).toEqual(["restore", "install"]);
+        if (mode === "clear") {
+          await box.clearProfile();
+          expect(events.slice(2)).toEqual(["destroy", "deleted"]);
+          expect(saved).toBeUndefined();
+        } else await box.stop();
+      }),
+    );
+  }
 });

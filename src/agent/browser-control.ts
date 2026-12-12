@@ -274,6 +274,23 @@ export class BrowserControl {
     );
   }
 
+  /** Also available with the browser switched off. Never save the run being discarded. */
+  clearProfile(): Promise<BrowserReply<BrowserView>> {
+    return this.#serial(() =>
+      this.#guard("stopping", async () => {
+        const settings = await this.#settings();
+        const targets = this.#lane.backends.all.filter((b) => b.lifecycle.clearProfile);
+        if (!targets.length) throw new Error("No saved browser profile is available.");
+        try {
+          for (const backend of targets) await backend.lifecycle.clearProfile?.();
+        } finally {
+          await this.#lane.releaseTakeover();
+        }
+        return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
+      }),
+    );
+  }
+
   /** Stops every browser running on this lane, bills it now, and ends a take-over. */
   stop(): Promise<BrowserReply<BrowserView>> {
     return this.#serial(() =>

@@ -15,6 +15,8 @@
  * screen size. A Vault sign-in (PR 3d, `browserFillLogin`) passes a login through, typed into the page and kept
  * nowhere: not in storage, a log or an error.
  */
+import { parseVaultKey } from "../../../lib/vault-key.ts";
+import { profilePath, restoreProfile, saveProfile } from "./profile.ts";
 import { DurableObject } from "cloudflare:workers";
 import type {
   BoundPageValue,
@@ -197,7 +199,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     if (container?.running === true) {
       void ctx.blockConcurrencyWhile(async () => {
         try {
-          await container.setInactivityTimeout(IDLE_MS);
+          await container.setInactivityTimeout(IDLE_MS + 120_000);
         } catch (error) {
           console.error("sandbox.idle-timeout", String(error));
         }
@@ -265,6 +267,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       return;
     }
     try {
+      await this.#save(container);
       await container.destroy();
     } catch (error) {
       console.error("sandbox.idle-stop", String(error));
@@ -289,14 +292,50 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
         if (image === undefined) throw new Error("The sandbox has no `browser` image configured.");
         // A run the container ended on its own (idle, a crash) ends before the next one opens.
         await this.#endRun(Date.now());
+        const persist =
+          !!this.env.BROWSER_PROFILES && parseVaultKey(this.env.MIPI_VAULT_KEY).kind === "key";
+        await this.ctx.storage.put("profileRestored", false);
+        if (!persist) console.warn("sandbox.profile.ephemeral");
         container.start({
           image,
           instance: "standard-1",
           // Open browsing for the spike. The build keeps it off and allows hosts through outbound handlers (MIPI-78).
           enableInternet: true,
-          env: { SCREEN: SCREEN_SIZES[screen] },
+          env: { SCREEN: SCREEN_SIZES[screen], ...(persist ? { WAIT_FOR_PROFILE: "1" } : {}) },
         });
         await this.ctx.storage.put("screen", screen);
+        if (persist) {
+          await this.#touchRun();
+          let safe = true;
+          let action = "ready";
+          try {
+            const signal = AbortSignal.timeout(45000);
+            if (
+              await Promise.race([
+                restoreProfile(this.env, container, signal),
+                new Promise<never>((_, reject) =>
+                  signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+                ),
+              ])
+            )
+              action = "install";
+          } catch {
+            safe = false;
+            console.warn("sandbox.profile.restore");
+          }
+          const child = await container.exec(["/usr/local/bin/profile-sync.sh", action], {
+            user: "browser",
+            signal: AbortSignal.timeout(10000),
+            stdout: "ignore",
+            stderr: "ignore",
+          });
+          if ((await child.exitCode) !== 0) {
+            await container.destroy();
+            await this.#endRun(Date.now());
+            throw new Error("Browser profile could not be installed");
+          }
+          await this.ctx.storage.put("profileRestored", safe);
+        }
       }
       await this.#touchRun();
     });
@@ -313,15 +352,51 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     return this.status();
   }
 
+  // R2 may finish after exec timed out. A reset must delete after that write settles.
+  #pendingSave: Promise<void> | undefined;
+
+  async #save(container: Container) {
+    try {
+      if ((await this.ctx.storage.get<boolean>("profileRestored")) !== true) return;
+      const signal = AbortSignal.timeout(30000);
+      const saving = saveProfile(this.env, container, signal);
+      this.#pendingSave = saving.catch(() => {});
+      await Promise.race([
+        saving,
+        new Promise<never>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        ),
+      ]);
+    } catch {
+      console.error("sandbox.profile.save");
+    }
+  }
+
+  async clearProfile(): Promise<void> {
+    await this.#stop(true);
+  }
+
   stop(): Promise<SandboxStatus> {
+    return this.#stop(false);
+  }
+
+  #stop(clear: boolean): Promise<SandboxStatus> {
     return this.#serial(async () => {
       const container = this.ctx.container;
       if (container === undefined) return { kind: "unavailable" };
-      if (container.running) await container.destroy();
+      if (container.running) {
+        if (!clear) await this.#save(container);
+        await container.destroy();
+      }
       this.#viewerTouchedAt = 0;
       this.#inputAllowed = false;
       await this.#endRun(Date.now());
       await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY, SENSITIVE_KEY]);
+      if (clear) {
+        await this.ctx.storage.delete("profileRestored");
+        await this.#pendingSave;
+        await this.env.BROWSER_PROFILES?.delete(await profilePath(this.env.MIPI_OWNER));
+      }
       return { kind: "stopped" };
     });
   }
@@ -350,7 +425,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     await this.ctx.storage.put(RUN_KEY, run);
     await this.ctx.storage.setAlarm(run.idleUntil);
     // Cloudflare's own idle timer too, since an open Live View socket may not count as activity to it.
-    await container.setInactivityTimeout(IDLE_MS);
+    await container.setInactivityTimeout(IDLE_MS + 120_000);
   }
 
   /**
