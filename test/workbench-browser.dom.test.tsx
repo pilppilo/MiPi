@@ -349,6 +349,37 @@ describe("the Workbench's Browser", () => {
     expect(frame()?.getAttribute("src")).toBe(WATCH);
   });
 
+  it("reconnects when a stop and restart fall between reads even with the same viewer URL", async () => {
+    const gate: { replace?: BrowserView } = {};
+    const sent = api(view(), gate);
+    const shown = mount(<WorkbenchBrowser requests={[]} disabled={false} />);
+    await settle();
+    const old = frame();
+    expect(old?.getAttribute("src")).toBe(WATCH);
+    gate.replace = view({
+      status: { kind: "running", screen: "desktop", ready: true, startedAt: 42 },
+    });
+    shown.rerender(<WorkbenchBrowser requests={[needsYou]} disabled={false} />);
+    await settle();
+    expect(frame()?.getAttribute("src")).toBe(WATCH);
+    expect(frame()).not.toBe(old);
+    expect(sent.filter(({ url }) => url === "/api/browser/live-view")).toHaveLength(2);
+  });
+
+  it("Refresh reconnects a frozen viewer without stopping the browser or losing control", async () => {
+    const sent = api(view({ takeover: { active: true, since: 1 } }));
+    await show();
+    const old = frame();
+    click(button("Refresh"));
+    await settle();
+    expect(frame()?.getAttribute("src")).toBe(CONTROL);
+    expect(frame()).not.toBe(old);
+    expect(sent.filter(({ method }) => method === "POST").map(({ url }) => url)).toEqual([
+      "/api/browser/live-view",
+      "/api/browser/live-view",
+    ]);
+  });
+
   it("clears a failed look's alert once a later look answers (review)", async () => {
     const gate: { failNext?: boolean } = { failNext: true };
     api(view(), gate);

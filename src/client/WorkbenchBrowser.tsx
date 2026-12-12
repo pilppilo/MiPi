@@ -31,9 +31,9 @@ export interface WorkbenchBrowserProps {
   readonly settingsOpen?: boolean;
 }
 
-/** What a viewer link depends on: the browser chosen, and whether the owner has it (the link carries input then). */
+/** What a viewer link depends on: the backend, its current run and whether the owner has control. */
 const viewerKey = (view: BrowserView): string =>
-  `${view.settings.backend}:${view.takeover.active ? "input" : "watch"}`;
+  `${view.settings.backend}:${view.status.kind === "running" ? view.status.startedAt : ""}:${view.takeover.active ? "input" : "watch"}`;
 
 const SCREEN_RATIO = { desktop: "1280 / 800", phone: "412 / 915" } as const;
 
@@ -44,7 +44,7 @@ export function WorkbenchBrowser({
   settingsOpen = false,
 }: WorkbenchBrowserProps) {
   const [view, setView] = useState<BrowserView | undefined>();
-  const [viewerUrl, setViewerUrl] = useState<string | undefined>();
+  const [viewer, setViewer] = useState<{ url: string; generation: number }>();
   const [failure, setFailure] = useState<string | undefined>();
   const [busy, setBusy] = useState<Busy | undefined>();
   /** Set when the Keyboard button found nothing to press in the viewer. */
@@ -66,7 +66,7 @@ export function WorkbenchBrowser({
   const lookFailure = useRef<string | undefined>(undefined);
 
   /** Reads the browser, then the viewer's link while it runs. Starts nothing. */
-  const load = async (signal?: AbortSignal): Promise<boolean> => {
+  const load = async (signal?: AbortSignal, reconnect = false): Promise<boolean> => {
     const mine = ++sequence.current;
     // Read through a call: the signal can abort, or a newer read or action start, while a request is out.
     const aborted = (): boolean => signal?.aborted === true || mine !== sequence.current;
@@ -83,7 +83,9 @@ export function WorkbenchBrowser({
     }
     // The link shown still fits (the same browser, still watched or still taken over): asking again would only cost
     // the agent and the sandbox another round.
-    if (viewerFor.current === viewerKey(loaded)) return true;
+    if (!reconnect && viewerFor.current === viewerKey(loaded)) return true;
+    // A restart can fall between polls. Remove the old desktop before requesting the new link.
+    showViewer(undefined, undefined);
     try {
       const { liveViewUrl } = await browserApi.liveView();
       if (!aborted()) showViewer(liveViewUrl, loaded);
@@ -97,7 +99,8 @@ export function WorkbenchBrowser({
   /** Shows a viewer link, remembering what it was given for (`viewerKey`). */
   const showViewer = (url: string | undefined, given: BrowserView | undefined): void => {
     viewerFor.current = url === undefined || given === undefined ? undefined : viewerKey(given);
-    setViewerUrl(url);
+    // The viewer URL can be identical across runs. A fresh link needs a fresh connection.
+    setViewer(url === undefined ? undefined : { url, generation: sequence.current });
     // A new viewer (taken over, handed back, stopped) starts without the last one's "not ready" hint.
     setKeyboardMissing(false);
   };
@@ -166,7 +169,7 @@ export function WorkbenchBrowser({
       disabled={disabled || busy !== undefined}
       onClick={() =>
         void act("refresh", async () => {
-          await load();
+          await load(undefined, true);
         })
       }
     >
@@ -317,7 +320,7 @@ export function WorkbenchBrowser({
         </p>
       ) : null}
 
-      {running && status.ready && viewerUrl !== undefined ? (
+      {running && status.ready && viewer !== undefined ? (
         <>
           <div
             className={`workbench-browser-control${takenOver ? " workbench-browser-control--yours" : ""}`}
@@ -348,11 +351,11 @@ export function WorkbenchBrowser({
           <div className="workbench-browser-frame" style={{ aspectRatio: ratio }}>
             <iframe
               ref={frame}
-              key={viewerUrl}
+              key={viewer.generation}
               // The viewer reloaded (it reconnects on its own): an earlier "not ready" no longer holds.
               onLoad={() => setKeyboardMissing(false)}
               title="Browser"
-              src={viewerUrl}
+              src={viewer.url}
               referrerPolicy="no-referrer"
               allow="clipboard-read; clipboard-write"
             />
