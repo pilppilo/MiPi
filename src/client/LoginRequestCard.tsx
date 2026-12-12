@@ -253,13 +253,19 @@ export function LoginRequestCard({
               ? `MiPi adds a new login to the Vault for ${botName} with these methods and never replaces one.`
               : `Not saved: MiPi keeps it encrypted for this task only, at most ${minutes} minutes.`}{" "}
             {reads.length === 0
-              ? "It can't read with this login, so signing in here approves nothing yet: every change asks you first."
+              ? "It can't read with this login. Every change asks you first."
               : warned
                 ? "Because of the warning above, signing in here approves no read: every read and every change asks you first."
                 : request.readPaths !== undefined
                   ? "Signing in here lets the bot read the paths above (a path ending in /* includes everything under it) for this task, until it reads anything else. Any other read and every change asks you first."
                   : "Signing in here approves the bot's first read on this site. Each later read and every change asks you first."}
           </p>
+          {!request.notFromOwner && (
+            <p className="vault-muted">
+              Submitting also lets MiPi sign in once with this login in the browser on this site
+              during this task, even if it has already read a page.
+            </p>
+          )}
           <div className="approval-actions">
             <button type="submit">Sign in</button>
             <button className="approval-deny" type="button" onClick={() => void deny()}>

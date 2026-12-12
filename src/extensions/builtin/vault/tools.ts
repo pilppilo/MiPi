@@ -340,7 +340,7 @@ function describeLoginRequest(args: CallArguments, context?: ApprovalDescribeCon
 export const vaultRequestLoginTool: ToolRegistration = {
   name: "vault_request_login",
   description:
-    "Ask the owner, in a secure card on the web, for a username and password for a website MiPi should sign in to. First call vault_list: if a site login for that site is there, use it instead, and if several are, ask the owner which one by name. Give the site as one host name (such as forum.example.com) and say what you need it for. Never ask for a password or a cookie in chat. The owner may save the login in the Vault or allow it for this task only; either way you get its ID for secret_get and secret_request. Declare in paths the pages you will read (exact paths such as /inbox, or /messages/* for a section), so the owner approves them on the card: reads there then go without asking for this task, until you read outside content (a web page) or anything outside them. Without paths, the owner's sign-in approves only your first read. It approves none if the card warned the owner (outside content read first, or a turn the owner didn't start). Every other read and every change asks the owner, and the owner may untick changes you asked for. If the site needs a real browser to sign in, MiPi says so: then, if the browser tools are on, open the site's sign-in page with browser_open and call browser_sign_in with the login's ID; otherwise report it. Never type a password yourself.",
+    "Ask the owner, in a secure card on the web, for a username and password for a website MiPi should sign in to. First call vault_list: if a site login for that site is there, use it instead, and if several are, ask the owner which one by name. Give the site as one host name (such as forum.example.com) and say what you need it for. Never ask for a password or a cookie in chat. The owner may save the login in the Vault or allow it for this task only; either way you get its ID. For browser_sign_in, leave out paths. Read paths apply only to plain requests with secret_get and secret_request. For those requests, declare in paths the pages you will read (exact paths such as /inbox, or /messages/* for a section), so the owner approves them on the card: reads there then go without asking for this task, until you read outside content (a web page) or anything outside them. Without paths, the owner's sign-in approves only your first read. It approves none if the card warned the owner (outside content read first, or a turn the owner didn't start). Every other read and every change asks the owner, and the owner may untick changes you asked for. If the site needs a real browser to sign in, MiPi says so: then, if the browser tools are on, open the site's sign-in page with browser_open and call browser_sign_in with the login's ID; otherwise report it. Never type a password yourself.",
   parameters: loginRequestParameters,
   replay: "safe",
   approval: { kind: "self", describe: describeLoginRequest, hideArguments: true },
@@ -380,8 +380,8 @@ export const vaultRequestLoginTool: ToolRegistration = {
           JSON.stringify({
             ...login,
             note: login.saved
-              ? "Saved in the Vault. Use this ID with secret_get or secret_request."
-              : "For this task only: use this ID with secret_get or secret_request. It ends with this task.",
+              ? "Saved in the Vault. Use this ID with browser_sign_in in the browser, or secret_get or secret_request for plain requests."
+              : "For this task only: use this ID with browser_sign_in in the browser, or secret_get or secret_request for plain requests. It ends with this task.",
           }),
         );
       }

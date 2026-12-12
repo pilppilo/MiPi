@@ -1279,6 +1279,8 @@ describe("a login card's cover (MIPI-117 review)", () => {
     await withSql("card-cover-joined", async (sql) => {
       const { vault, id } = await seeded(sql, forum(), { botAccess: "first-use" });
       vault.putCardGrant({
+        coversFirstRead: true,
+        coversSignIn: true,
         secretId: id,
         conversationId: BOT,
         botId: BOT,

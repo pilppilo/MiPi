@@ -168,6 +168,20 @@ async function inputsOf(cdp: CdpConnection, sessionId: string): Promise<Field[]>
   return fields;
 }
 
+/** Only the presence of a usable verification field leaves the browser. */
+export async function asksForCode(cdp: CdpConnection, sessionId: string): Promise<boolean> {
+  const hint =
+    /(?:^|[^a-z])(?:otp|totp|2fa|code|verification)(?:[^a-z]|$)|(?:verification|auth|security|login|one.?time)code|(?:^|[_-])otpinput/i;
+  return (await inputsOf(cdp, sessionId)).some(
+    (field) =>
+      field.usable &&
+      ["text", "tel", "number", "password", ""].includes(field.type) &&
+      (field.autocomplete.split(/\s+/).includes("one-time-code") ||
+        hint.test(field.name) ||
+        hint.test(field.id)),
+  );
+}
+
 const TEXT_TYPES: ReadonlySet<string> = new Set(["text", "email", "tel", ""]);
 const USERNAME_HINT = /user|e-?mail|login|account|identifier|handle/i;
 
