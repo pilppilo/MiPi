@@ -46,6 +46,9 @@ import { botTools } from "./bot-tools.ts";
 import { approvalsExtension } from "./approvals.ts";
 import type { DiagSink } from "./diag.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
+import { createBrowserBackends, type ReadBinding } from "./browser.ts";
+import { BrowserLane } from "./browser-lane.ts";
+import type { BrowserMeter } from "./browser-meter.ts";
 import {
   type AgentVault,
   bindVault,
@@ -60,6 +63,16 @@ export interface HarnessConfig {
   readonly modelId?: string;
   /** Reads Worker bindings, for the model seam's API keys. Default: none, so models are unauthenticated. */
   readonly readEnv?: ReadEnv;
+  /**
+   * Reads Worker bindings of any type (a Durable Object namespace), for the browser backends (MIPI-118). Default: none,
+   * so no backend runs.
+   */
+  readonly readBinding?: ReadBinding;
+  /**
+   * The container-hours meter on the Durable Object's storage (MIPI-118 PR 3b). Default: none, and the browser tools
+   * refuse, since nothing could count what they cost.
+   */
+  readonly browserMeter?: BrowserMeter;
   /** The tool profile new top-level conversations start on (`MIPI_PROFILE`). Default: `default`. */
   readonly profile?: ProfileName;
   /** Tests only: other model access and default model. */
@@ -187,11 +200,25 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const gates = [approvalsExtension(() => extensions.tools)];
   const extensions = resolveExtensions(core, config.extensions, gates);
   bindUntrustedTools(core[0]!, extensions.untrustedTools);
+  // A replaced extension isn't running, so its browser backends aren't made (as with vault providers).
+  const browsers = new BrowserLane(
+    createBrowserBackends(
+      extensions.active.flatMap((extension) =>
+        (extension.browserBackends ?? []).map((registration) => ({
+          owner: extension.name,
+          registration,
+        })),
+      ),
+      config.readBinding ?? (() => undefined),
+    ),
+    config.browserMeter,
+  );
   const connectors = createConnectors(
     config.doors,
     config.extensions.flatMap((extension) => extension.origins ?? []),
     config.diag,
     config.readEnv ?? (() => undefined),
+    browsers,
   );
   bindConnectors(core[0]!, connectors);
   // A replaced extension isn't running, so its providers aren't registered (as with wake sources).

@@ -3,6 +3,7 @@
  * extension plus one line here (or in an optional list); wiring it anywhere else is a review finding (COD-208).
  */
 import type { MipiExtension } from "../agent/extensions.ts";
+import { browserExtension } from "./builtin/browser/index.ts";
 import { historySearchExtension } from "./builtin/history-search/index.ts";
 import { memoryExtension } from "./builtin/memory/index.ts";
 import { remindersExtension } from "./builtin/reminders/index.ts";
@@ -15,4 +16,5 @@ export const BUILT_IN_EXTENSIONS: readonly MipiExtension[] = [
   historySearchExtension,
   webFetchExtension,
   vaultExtension,
+  browserExtension,
 ];

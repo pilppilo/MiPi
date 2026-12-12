@@ -40,8 +40,34 @@ export function spaceFromSearch(search: string): SpaceId {
   return SPACES.find(({ id }) => id === named)?.id ?? "chat";
 }
 
+/** What the Workbench shows (MIPI-118 PR 3c): the bot's activity, or the browser where its work happens. */
+export type WorkbenchView = "activity" | "browser";
+
+/** `&view=browser` on the page: a link straight to the Workbench's Browser. Anything else is the activity. */
+export const workbenchViewFromSearch = (search: string): WorkbenchView =>
+  new URLSearchParams(search).get("view") === "browser" ? "browser" : "activity";
+
+/**
+ * The page's query once it shows `space` (and, in the Workbench, `view`): the rest of `search` (the conversation) is
+ * kept. Chat and the activity are the defaults, so they leave no `space` or `view` behind, and nothing at all leaves
+ * no query: the caller then links to the bare path.
+ */
+export function spaceSearch(search: string, space: SpaceId, view: WorkbenchView): string {
+  const params = new URLSearchParams(search);
+  if (space === "chat") params.delete("space");
+  else params.set("space", space);
+  if (space === "workbench" && view === "browser") params.set("view", "browser");
+  else params.delete("view");
+  const query = params.toString();
+  return query.length === 0 ? "" : `?${query}`;
+}
+
 /** The link to a conversation in a space. Chat is the default, so its links stay bare. */
-export const conversationHref = (conversationId: number, space: SpaceId): string =>
+export const conversationHref = (
+  conversationId: number,
+  space: SpaceId,
+  view: WorkbenchView = "activity",
+): string =>
   space === "chat"
     ? `?conversation=${conversationId}`
-    : `?conversation=${conversationId}&space=${space}`;
+    : `?conversation=${conversationId}&space=${space}${space === "workbench" && view === "browser" ? "&view=browser" : ""}`;

@@ -56,6 +56,7 @@ import {
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { oauthTokenRequest } from "./oauth-token.ts";
 import { readMeta, writeMeta } from "./maintenance.ts";
+import { BrowserError, type BrowserDriver, type BrowserPage } from "./browser.ts";
 export type { AuditDecision, AuditRow, BotSecretInfo, NewBotSecret } from "../lib/vault.ts";
 import {
   type ConversationId,
@@ -121,7 +122,6 @@ import {
 } from "./vault-policy.ts";
 import { scrub, scrubPattern } from "./vault-scrub.ts";
 import { SiteSignIns } from "./site-signin.ts";
-import { BrowserSessions } from "./browser-sessions.ts";
 import { type EphemeralRows, type EphemeralRun, VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
 import type { FetchLike } from "./providers.ts";
 import {
@@ -271,7 +271,79 @@ const hex = (bytes: Uint8Array): string =>
 /** A new item id: the handle the model sees (`sec_…`). */
 export const newSecretId = (): string => `sec_${hex(randomBytes(12))}`;
 
+// ---- signInInBrowser (MIPI-118 PR 3d) ----
+
+/** A sign-in on the page open in the browser: which login, and the page the owner is asked about or approved. */
+export interface BrowserSignInCall {
+  readonly secretId: string;
+  /** The tab's address as the browser reports it now, never the model's words. */
+  readonly url: string;
+  /** The page, run and tab the owner approved: the browser refuses before typing if it moved on since. */
+  readonly expected?: {
+    readonly pathname?: string;
+    readonly runId?: string;
+    readonly tabId?: string;
+  };
+}
+
+/** What came of a browser sign-in. Nothing in it holds the password. */
+export type BrowserSignInResult =
+  | { readonly kind: "refused"; readonly reason: string }
+  /** The owner must say yes first. Call again with `approved` after the yes: every check runs again. */
+  | {
+      readonly kind: "ask";
+      readonly secretName: string;
+      /** The login's account (its username or display label), so the owner can tell two accounts apart (MIPI-111). */
+      readonly account?: string;
+      readonly host: string;
+      readonly path: string;
+    }
+  | {
+      readonly kind: "signed-in";
+      /** Where the tab is now, scrubbed of the password. */
+      readonly page: BrowserPage;
+      readonly stage: "filled" | "username-only";
+    }
+  /** The browser couldn't type it in (the page changed, the fields went): scrubbed. */
+  | { readonly kind: "failed"; readonly reason: string };
+
 // ---- fetchWithSecret ----
+
+/** A refusal from the shared steps, as a browser sign-in's result: they only ever refuse. */
+function refusedOf(result: SecretFetchResult): BrowserSignInResult {
+  return result.kind === "refused"
+    ? result
+    : { kind: "refused", reason: "the vault could not check this sign-in" };
+}
+
+/** What a use of a bot secret needs once every check passed (`Vault.#gate`): nothing decrypted yet. */
+interface GatePassed {
+  readonly kind: "go";
+  readonly info: BotSecretInfo;
+  readonly policy: SecretPolicy;
+  readonly row: ItemRow | undefined;
+  readonly temporary: EphemeralLoginRow | undefined;
+  readonly provider: RegisteredVaultProvider | undefined;
+  /** The call's address, parsed and checked against the policy. */
+  readonly url: URL;
+  /** Its host, normalized. */
+  readonly target: string;
+  /** The policy, bound to `target` when it lists no hosts (MIPI-116). */
+  readonly bound: SecretPolicy;
+  readonly ownHosts: readonly string[];
+  readonly sharedName: boolean;
+  /** How the audit records the use: asked and approved, or allowed outright. */
+  readonly allowed: AuditDecision;
+  /** The card's read paths a covered read stays inside (MIPI-119). */
+  readonly readScope: readonly string[] | undefined;
+}
+
+/** The stored value, decrypted, and the username a temporary login carries in it. */
+interface Decrypted {
+  readonly kind: "ok";
+  readonly stored: string;
+  readonly username: string | undefined;
+}
 
 /** One request a tool asks to send with a bot secret. */
 export interface SecretCall {
@@ -438,8 +510,6 @@ export class Vault implements AgentVault, EphemeralRows {
   readonly #sessions = new LoginSessions();
   /** What MiPi learned about signing in to each site (MIPI-118): kept outside the items, and exported. */
   readonly #siteSignIns: SiteSignIns;
-  /** The browsers open for a sign-in and the monthly browser-hours meter (MIPI-118). */
-  readonly #browserSessions: BrowserSessions;
   /** Audit appends, one at a time, so each reads the hash the one before it wrote. */
   #auditTail: Promise<unknown> = Promise.resolve();
   /** OAuth renewals, one at a time per sign-in, so concurrent calls never race a rotating refresh token (MIPI-139). */
@@ -458,7 +528,6 @@ export class Vault implements AgentVault, EphemeralRows {
     this.#now = options.now ?? Date.now;
     this.#timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
     this.#siteSignIns = new SiteSignIns(sql, this.#now);
-    this.#browserSessions = new BrowserSessions(sql);
   }
 
   get lock(): VaultLock {
@@ -468,11 +537,6 @@ export class Vault implements AgentVault, EphemeralRows {
   /** Site sign-in memory (MIPI-118), for Settings → Browser and, later, the browser's method picking. */
   get siteSignIns(): SiteSignIns {
     return this.#siteSignIns;
-  }
-
-  /** The browsers open for a sign-in, and the monthly meter the browser gate reads (MIPI-118). */
-  get browserSessions(): BrowserSessions {
-    return this.#browserSessions;
   }
 
   status(): VaultStatus {
@@ -562,7 +626,6 @@ export class Vault implements AgentVault, EphemeralRows {
       this.#sql.exec(`ALTER TABLE ${VAULT_EPHEMERAL_TABLE} ADD COLUMN read_paths TEXT`);
     }
     this.#siteSignIns.ensureTable();
-    this.#browserSessions.ensureTables();
   }
 
   #locked(reason: string): void {
@@ -1717,6 +1780,125 @@ export class Vault implements AgentVault, EphemeralRows {
       : result;
   }
 
+  /**
+   * Signs in on the page open in the browser with a site login (MIPI-118 PR 3d): the same checks, ask, decryption,
+   * provider resolution and audit as a request (`#gate`, `#decryptValue`, `#resolveValue`), then the login is typed into
+   * the page by the browser (`driver.fillLogin`) instead of sent. The password never leaves the vault but into that
+   * call: not to the tool, the model or an error. The live page must be the login's own site, exactly, over https.
+   *
+   * It is a read in the ask: under "first-use" it goes unasked only on a site the owner approved, in a turn that read
+   * nothing untrusted. Opening or reading the page with the browser tools is untrusted, so a sign-in on a page MiPi
+   * opened itself always asks and never remembers its site; only a page the owner put the browser on themselves can go
+   * unasked (MIPI-118 Spec v3). A clean owner approval remembers the site only once both fields went in.
+   */
+  async signInInBrowser(
+    call: BrowserSignInCall,
+    caller: SecretCaller,
+    driver: Pick<BrowserDriver, "fillLogin">,
+    options: { readonly approved?: boolean } = {},
+  ): Promise<BrowserSignInResult> {
+    const secretCall: SecretCall = {
+      secretId: call.secretId,
+      intent: "read",
+      method: "BROWSER",
+      url: call.url,
+    };
+    const { host, path } = where(call.url);
+    const audit = (decision: AuditDecision, reason: string | null) =>
+      this.#appendAudit({
+        secretId: clipText(call.secretId, 64),
+        conversationId: caller.conversationId,
+        tool: clipText(caller.tool, 64),
+        method: "BROWSER",
+        host: clipText(host, 253),
+        path: clipText(path, 512),
+        decision,
+        status: null,
+        reason: reason === null ? null : clipText(reason, 300),
+      });
+    const refuse = async (reason: string): Promise<SecretFetchResult> => {
+      await audit("refused", reason);
+      return { kind: "refused", reason };
+    };
+    const bot = { kind: "bot" as const, ...caller };
+    const passed = await this.#gate(secretCall, bot, options, "browser", refuse);
+    switch (passed.kind) {
+      case "go":
+        break;
+      case "refused":
+        return passed;
+      case "ask": {
+        const account = this.secretAccount(call.secretId);
+        return {
+          kind: "ask",
+          secretName: passed.secretName,
+          ...(account === undefined ? {} : { account }),
+          host: passed.host,
+          path: passed.path,
+        };
+      }
+      // A gate never sends: fail closed should that change.
+      case "response":
+      case "failed":
+        return { kind: "refused", reason: "the vault could not check this sign-in" };
+      default: {
+        const _: never = passed;
+        return { kind: "refused", reason: "the vault could not check this sign-in" };
+      }
+    }
+    const { info, policy, temporary, allowed } = passed;
+    const login = policy.login;
+    // Refused in the gate already (a header secret, a browser-only login): fail closed should that change.
+    if (login === undefined || login.mode === "browser") {
+      return refusedOf(await refuse(`${info.name} has no password to sign in with`));
+    }
+    const decrypted = await this.#decryptValue(passed, refuse);
+    if (decrypted.kind !== "ok") return refusedOf(decrypted);
+    const resolved = await this.#resolveValue(passed, decrypted, refuse);
+    if (resolved.kind !== "ok") return refusedOf(resolved);
+    const { value, username } = resolved;
+    if (username === undefined) return refusedOf(await refuse(`${info.name} has no username`));
+    const pattern = scrubPattern(value);
+    const clean = (text: string) => scrub(text, pattern, info.id);
+    let filled: Awaited<ReturnType<BrowserDriver["fillLogin"]>>;
+    try {
+      filled = await driver.fillLogin({
+        origin: passed.url.origin,
+        username,
+        password: value,
+        ...(call.expected?.pathname === undefined
+          ? {}
+          : { expectedPathname: call.expected.pathname }),
+        ...(call.expected?.runId === undefined ? {} : { expectedRunId: call.expected.runId }),
+        ...(call.expected?.tabId === undefined ? {} : { expectedTabId: call.expected.tabId }),
+        // A saved form login's field names (stored without `mode`, MIPI-118): hints for finding the fields. A
+        // temporary login has none.
+        ...(temporary === undefined
+          ? { fields: { username: login.usernameField, password: login.passwordField } }
+          : {}),
+      });
+    } catch (error) {
+      // Only the browser's own plain reason (`BrowserError`), scrubbed all the same; anything else is named only.
+      const reason =
+        error instanceof BrowserError ? clean(error.message) : "the browser failed; try again";
+      await audit(allowed, reason);
+      return { kind: "failed", reason };
+    }
+    if (filled.stage === "filled" && this.#remembersSite(bot, passed)) {
+      this.approveHost(info.id, passed.target);
+    }
+    await audit(allowed, filled.stage === "filled" ? null : "only the username went in");
+    return {
+      kind: "signed-in",
+      page: {
+        url: clean(filled.url),
+        title: clean(filled.title),
+        ...(filled.newTab === true ? { newTab: true } : {}),
+      },
+      stage: filled.stage,
+    };
+  }
+
   headerSecrets(): readonly HeaderSecretSummary[] {
     return this.listBotSecrets().flatMap(({ id, name, policy }) =>
       // A site login signs in through a form, and an OAuth sign-in is its connector's own (MIPI-139): neither is a
@@ -1735,7 +1917,13 @@ export class Vault implements AgentVault, EphemeralRows {
     );
   }
 
-  async #fetchWithSecret(
+  /**
+   * Every check a bot secret's use passes before its value is decrypted, shared by a request (`#fetchWithSecret`) and a
+   * browser sign-in (`signInInBrowser`, MIPI-118 PR 3d), so the two can never drift: the lock, the row, the bot, the
+   * expiry, the provider, the URL, the ask. A refusal or an ask comes back as the call's result; otherwise what the
+   * use needs next. A browser sign-in skips only the rules about a request's own method, body and headers.
+   */
+  async #gate(
     call: SecretCall,
     caller:
       | ({ readonly kind: "bot" } & SecretCaller)
@@ -1745,27 +1933,11 @@ export class Vault implements AgentVault, EphemeralRows {
           readonly ownHosts: readonly string[];
         },
     options: { readonly approved?: boolean },
-  ): Promise<SecretFetchResult> {
+    delivery: "request" | "browser",
+    refuse: (reason: string) => Promise<SecretFetchResult>,
+  ): Promise<SecretFetchResult | GatePassed> {
     const method = call.method.toUpperCase();
-    const { host, path } = where(call.url);
     const bot = caller.kind === "bot" ? caller : undefined;
-    const audit = (decision: AuditDecision, status: number | null, reason: string | null) =>
-      this.#appendAudit({
-        secretId: clipText(call.secretId, 64),
-        conversationId: bot === undefined ? null : bot.conversationId,
-        tool: clipText(caller.tool, 64),
-        method: clipText(method, 16),
-        host: clipText(host, 253),
-        path: clipText(path, 512),
-        decision,
-        status,
-        reason: reason === null ? null : clipText(reason, 300),
-      });
-    const refuse = async (reason: string): Promise<SecretFetchResult> => {
-      await audit("refused", null, reason);
-      return { kind: "refused", reason };
-    };
-
     if (this.#lock.state !== "open" || this.#dataKey === undefined)
       return refuse(this.#lockReason());
     // Every use is one of the times expired temporary logins go (MIPI-117).
@@ -1808,6 +1980,18 @@ export class Vault implements AgentVault, EphemeralRows {
       return refuse("no such secret");
     }
     const { policy } = info;
+    // A browser sign-in (MIPI-118 PR 3d) types a site login's username and password into a page: a header secret has
+    // no form to fill, and a browser-only login stores no password.
+    if (delivery === "browser") {
+      if (policy.login === undefined) {
+        return refuse(`${info.name} isn't a site login: only a site login signs in in the browser`);
+      }
+      if (policy.login.mode === "browser") {
+        return refuse(
+          `${info.name} has no password stored; use browser_ask_owner so the owner can sign in`,
+        );
+      }
+    }
     // An OAuth sign-in is used only by the extension path that connected it, which says so (MIPI-139): never by the
     // generic secret tools, and that path never sends any other item.
     if ((policy.oauth !== undefined) !== (call.oauth === true)) {
@@ -1847,7 +2031,9 @@ export class Vault implements AgentVault, EphemeralRows {
         `${info.name} comes from ${provider.label}, which is turned off. Turn it on or replace the item in Settings → Vault`,
       );
     }
-    const methodRefused = methodRefusal(method, call.intent, policy);
+    // A browser sign-in sends no request of MiPi's own: the method, body and headers rules are for one.
+    const methodRefused =
+      delivery === "browser" ? undefined : methodRefusal(method, call.intent, policy);
     if (methodRefused !== undefined) return refuse(methodRefused);
     if (call.body !== undefined && READ_METHODS.includes(method as HttpMethod)) {
       return refuse(`${method} sends no body`);
@@ -1864,8 +2050,9 @@ export class Vault implements AgentVault, EphemeralRows {
     const bound: SecretPolicy = policy.hosts.length === 0 ? { ...policy, hosts: [target] } : policy;
     const headerRefused = headerRefusal(call.headers ?? {}, bound);
     if (headerRefused !== undefined) return refuse(headerRefused);
-    // A browser login is signed in to in a browser (MIPI-118). None is built yet: refuse before anything is asked or
-    // decrypted, so the owner never approves a use that can't happen.
+    // A browser-only login stores no password: the owner signs in to it themselves in the browser (MIPI-118), so a
+    // plain request refuses before anything is asked or decrypted, and the owner never approves a use that can't
+    // happen. A form login signs in in the browser through `signInInBrowser` (PR 3d).
     if (policy.login?.mode === "browser") return refuse(`${info.name}: ${BROWSER_ROUTE}`);
 
     // A login sharing its name with another for the same site always asks: the assistant can't tell the accounts
@@ -1927,7 +2114,34 @@ export class Vault implements AgentVault, EphemeralRows {
         ? grant.readPaths
         : undefined;
 
-    // Every check passed: only now is the value decrypted.
+    return {
+      kind: "go",
+      info,
+      policy,
+      row,
+      temporary,
+      provider,
+      url: checked.url,
+      target,
+      bound,
+      ownHosts,
+      sharedName,
+      allowed,
+      readScope,
+    };
+  }
+
+  /**
+   * The stored value, decrypted only now that every check passed: an item's, or a temporary login's with its username
+   * (MIPI-117). A site login's username otherwise is the stored one, or a provider's resolved later.
+   */
+  async #decryptValue(
+    passed: GatePassed,
+    refuse: (reason: string) => Promise<SecretFetchResult>,
+  ): Promise<SecretFetchResult | Decrypted> {
+    const { row, temporary, policy } = passed;
+    const dataKey = this.#dataKey;
+    if (dataKey === undefined) return refuse(this.#lockReason());
     let stored: string;
     // A site login's username: the stored one, or a login provider's, resolved now with the password (MIPI-112), or a
     // temporary login's, decrypted with its password (MIPI-117).
@@ -1940,7 +2154,7 @@ export class Vault implements AgentVault, EphemeralRows {
             iv: row.iv,
             additionalData: itemAad(row.id, "bot", row.provider, row.key_version),
           },
-          this.#dataKey.key,
+          dataKey.key,
           row.ciphertext,
         );
         stored = new TextDecoder().decode(plain);
@@ -1958,7 +2172,7 @@ export class Vault implements AgentVault, EphemeralRows {
               entry.key_version,
             ),
           },
-          this.#dataKey.key,
+          dataKey.key,
           entry.ciphertext,
         );
         // Written by `putTemporaryLogin` under this AAD: read back as data all the same.
@@ -1979,23 +2193,24 @@ export class Vault implements AgentVault, EphemeralRows {
     } catch {
       return refuse("the stored secret doesn't decrypt");
     }
-    // An OAuth sign-in (MIPI-139): its token bundle, renewed when due, its access token as a bearer token.
-    if (policy.oauth !== undefined) {
-      if (provider !== undefined) {
-        return refuse(`${info.name}: an OAuth sign-in is kept in MiPi's own vault only`);
-      }
-      return this.#sendOAuth(
-        call,
-        method,
-        checked.url,
-        bound,
-        ownHosts,
-        info,
-        stored,
-        refuse,
-        (result) => this.#settle(result, allowed, audit),
-      );
-    }
+    return { kind: "ok", stored, username };
+  }
+
+  /**
+   * A provider's value and username for the item, resolved now (MIPI-112), checked as MiPi would check its own: the
+   * item must be for this site, the value usable, a login's username one line.
+   */
+  async #resolveValue(
+    passed: GatePassed,
+    decrypted: Decrypted,
+    refuse: (reason: string) => Promise<SecretFetchResult>,
+  ): Promise<
+    | SecretFetchResult
+    | { readonly kind: "ok"; readonly value: string; readonly username: string | undefined }
+  > {
+    const { info, policy, provider } = passed;
+    const { stored } = decrypted;
+    let username = decrypted.username;
     let value = stored;
     if (provider !== undefined) {
       try {
@@ -2052,19 +2267,103 @@ export class Vault implements AgentVault, EphemeralRows {
           : `${provider.label} returned a username MiPi can't use for ${info.name}`,
       );
     }
+    return { kind: "ok", value, username };
+  }
+
+  /**
+   * Whether the owner's approval of this use remembers its site for later clean reads (MIPI-116): a clean owner read under
+   * "first-use", once it worked. Not for a login sharing its name, nor a tainted, relayed or automated turn.
+   */
+  #remembersSite(
+    caller: ({ readonly kind: "bot" } & SecretCaller) | { readonly kind: "owner" },
+    passed: GatePassed,
+  ): boolean {
+    const bot = caller.kind === "bot" ? caller : undefined;
+    const { allowed, sharedName, target } = passed;
     // The owner approved a clean owner read under "first-use": once the value resolved, any sign-in worked and the site
     // answered below 400, later clean reads on this host go without asking (MIPI-116). An approval on a tainted, relayed
     // or automated turn, or one whose value never resolved, sign-in failed or site refused, is for that one call only.
     // Nor for a login sharing its name: it asks every time until renamed, so remembering its site would promise a
     // later read that never goes unasked (MIPI-116 review).
-    const rememberSite =
+    return (
       bot !== undefined &&
       allowed === "approved" &&
       !sharedName &&
       !bot.facts.untrustedRun &&
       !bot.facts.nonOwnerInput &&
       !bot.facts.automated &&
-      !crossHost(bot.facts, target);
+      !crossHost(bot.facts, target)
+    );
+  }
+
+  async #fetchWithSecret(
+    call: SecretCall,
+    caller:
+      | ({ readonly kind: "bot" } & SecretCaller)
+      | {
+          readonly kind: "owner";
+          readonly tool: string;
+          readonly ownHosts: readonly string[];
+        },
+    options: { readonly approved?: boolean },
+  ): Promise<SecretFetchResult> {
+    const method = call.method.toUpperCase();
+    const { host, path } = where(call.url);
+    const bot = caller.kind === "bot" ? caller : undefined;
+    const audit = (decision: AuditDecision, status: number | null, reason: string | null) =>
+      this.#appendAudit({
+        secretId: clipText(call.secretId, 64),
+        conversationId: bot === undefined ? null : bot.conversationId,
+        tool: clipText(caller.tool, 64),
+        method: clipText(method, 16),
+        host: clipText(host, 253),
+        path: clipText(path, 512),
+        decision,
+        status,
+        reason: reason === null ? null : clipText(reason, 300),
+      });
+    const refuse = async (reason: string): Promise<SecretFetchResult> => {
+      await audit("refused", null, reason);
+      return { kind: "refused", reason };
+    };
+
+    const passed = await this.#gate(call, caller, options, "request", refuse);
+    if (passed.kind !== "go") return passed;
+    const {
+      info,
+      policy,
+      provider,
+      url: checkedUrl,
+      target,
+      bound,
+      ownHosts,
+      allowed,
+      readScope,
+    } = passed;
+    const decrypted = await this.#decryptValue(passed, refuse);
+    if (decrypted.kind !== "ok") return decrypted;
+    const { stored } = decrypted;
+    // An OAuth sign-in (MIPI-139): its token bundle, renewed when due, its access token as a bearer token.
+    if (policy.oauth !== undefined) {
+      if (provider !== undefined) {
+        return refuse(`${info.name}: an OAuth sign-in is kept in MiPi's own vault only`);
+      }
+      return this.#sendOAuth(
+        call,
+        method,
+        checkedUrl,
+        bound,
+        ownHosts,
+        info,
+        stored,
+        refuse,
+        (result) => this.#settle(result, allowed, audit),
+      );
+    }
+    const resolved = await this.#resolveValue(passed, decrypted, refuse);
+    if (resolved.kind !== "ok") return resolved;
+    const { value, username } = resolved;
+    const rememberSite = this.#remembersSite(caller, passed);
     // A successful read can confirm both first-use access and the form sign-in method. Only first-use access
     // depends on the owner's approval above.
     const settle = async (
@@ -2096,7 +2395,7 @@ export class Vault implements AgentVault, EphemeralRows {
       const result = await this.#send(
         call,
         method,
-        checked.url,
+        checkedUrl,
         bound,
         ownHosts,
         value,
@@ -2112,6 +2411,8 @@ export class Vault implements AgentVault, EphemeralRows {
 
     // A site login: the value is the password. Send the session, signing in when there is none or it ended.
     // The username as resolved now (checked above): a login provider's replaces any stored display label (MIPI-112).
+    // A browser-only login was refused in the gate; fail closed should that change.
+    if (policy.login.mode === "browser") return refuse(`${info.name}: ${BROWSER_ROUTE}`);
     const login = { ...policy.login, username: username as string };
     // What the session was made from: the login settings, the username and the password as resolved now (a
     // provider's too, so a username or password changed in Bitwarden signs in again). Held in memory only, as a hash.
@@ -2192,7 +2493,7 @@ export class Vault implements AgentVault, EphemeralRows {
       const result = await this.#send(
         call,
         method,
-        checked.url,
+        checkedUrl,
         bound,
         ownHosts,
         value,

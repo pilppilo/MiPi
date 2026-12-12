@@ -11,6 +11,11 @@ import { OPTIONAL_EXTENSIONS } from "../extensions/optional.ts";
 import { DOORS } from "../doors/index.ts";
 import { PROFILE_TABLE } from "../extensions/profiles.ts";
 import { publicRoutePaths } from "./routes.ts";
+import { type BrowserLiveView, createBrowserBackends, type ReadBinding } from "./browser.ts";
+
+// The cloud sandbox's container class (MIPI-25), from the optional list: the Worker exports it from here, since only
+// the composition root reaches the extensions.
+export { MipiSandbox } from "../extensions/optional.ts";
 
 export type AgentConfig = Omit<HarnessConfig, "extensions" | "profiles" | "doors"> &
   Partial<Pick<HarnessConfig, "extensions" | "profiles" | "doors">>;
@@ -40,3 +45,19 @@ export const PUBLIC_EXTENSION_PATHS: ReadonlySet<string> = publicRoutePaths(
     (routes ?? []).map((registration) => ({ owner: name, registration })),
   ),
 );
+
+/**
+ * The Live View of the lane's browser backend `id`, for the Worker's `/api/browser/view/` route (MIPI-118 PR 3b): the
+ * Worker serves it straight from the backend, without the agent in between, and names no backend itself. Undefined
+ * when no backend of that id runs on this lane or it has no Live View. The agent says which id may be served.
+ */
+export function laneLiveView(readBinding: ReadBinding, id: string): BrowserLiveView | undefined {
+  const registrations = [...BUILT_IN_EXTENSIONS, ...OPTIONAL_EXTENSIONS].flatMap((extension) =>
+    (extension.browserBackends ?? []).map((registration) => ({
+      owner: extension.name,
+      registration,
+    })),
+  );
+  return createBrowserBackends(registrations, readBinding).all.find((backend) => backend.id === id)
+    ?.liveView;
+}

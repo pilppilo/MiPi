@@ -32,6 +32,7 @@ import {
 } from "./settings-ui.tsx";
 import { SettingsUsageSection, type UsageProps } from "./SettingsUsageSection.tsx";
 import { type PlugOAuthNotice, SettingsPlugsSection } from "./SettingsPlugsSection.tsx";
+import { SettingsBrowserSection } from "./SettingsBrowserSection.tsx";
 
 /** Settings → Plugs opened on a plug, as an OAuth sign-in's return links to it (MIPI-139). */
 export type PlugsLink = { readonly plug?: string; readonly notice?: PlugOAuthNotice };
@@ -52,6 +53,7 @@ export type SettingsSection =
   | "models"
   | "vault"
   | "plugs"
+  | "browser"
   | "usage"
   | "diagnostics"
   | "archived";
@@ -65,6 +67,7 @@ const SECTIONS: readonly {
   { id: "models", label: "Models & Providers", icon: ICONS.models },
   { id: "vault", label: "Vault", icon: ICONS.vault },
   { id: "plugs", label: "Plugs", icon: ICONS.plugs },
+  { id: "browser", label: "Browser", icon: ICONS.browser },
   { id: "usage", label: "Usage", icon: ICONS.usage },
   { id: "diagnostics", label: "Diagnostics", icon: ICONS.diagnostics },
   { id: "archived", label: "Archived", icon: ICONS.archived },
@@ -134,6 +137,7 @@ export function SettingsPanel({
   models,
   vault = false,
   plugs = false,
+  browser = false,
   usage,
   label = defaultLabel,
   initialSection,
@@ -158,6 +162,8 @@ export function SettingsPanel({
   readonly vault?: boolean;
   /** Whether the agent has Plugs (MIPI-139): then Settings has a Plugs section. */
   readonly plugs?: boolean;
+  /** Whether the agent has the browser tools (MIPI-118): then Settings has a Browser section. */
+  readonly browser?: boolean;
   /** Without it, Settings has no Usage section. */
   readonly usage?: UsageProps;
   /** How a bot is named in the Vault's access lists. */
@@ -184,6 +190,7 @@ export function SettingsPanel({
       (id !== "models" || models !== undefined) &&
       (id !== "vault" || vault) &&
       (id !== "plugs" || plugs) &&
+      (id !== "browser" || browser) &&
       (id !== "usage" || usage !== undefined),
   );
   // A section that went away while shown (an agent without diagnostics, COD-246) falls back to General.
@@ -302,6 +309,7 @@ export function SettingsPanel({
       vault={vault}
       plugs={plugs}
       plugsLink={plugsLink}
+      browser={browser}
       usage={usage}
       label={label}
     />
@@ -426,6 +434,7 @@ function SectionPage({
   vault,
   plugs,
   plugsLink,
+  browser,
   usage,
   label,
 }: {
@@ -441,6 +450,7 @@ function SectionPage({
   readonly vault: boolean;
   readonly plugs: boolean;
   readonly plugsLink: PlugsLink | undefined;
+  readonly browser: boolean;
   readonly usage: UsageProps | undefined;
   readonly label: (conversation: ConversationSummary) => string;
 }) {
@@ -470,6 +480,9 @@ function SectionPage({
           {...(plugsLink?.notice === undefined ? {} : { oauthNotice: plugsLink.notice })}
         />
       ) : null;
+    case "browser":
+      // Mounted only while shown: mounting it reads the browser's status and this month's hours.
+      return browser ? <SettingsBrowserSection disabled={disabled} /> : null;
     case "usage":
       // Mounted only while shown: mounting it reads the usage, which asks providers over HTTP.
       return usage === undefined ? null : <SettingsUsageSection {...usage} disabled={disabled} />;
@@ -613,6 +626,7 @@ function SettingsRoot({
       case "general":
       case "diagnostics":
       case "plugs":
+      case "browser":
         return undefined;
       default: {
         const _: never = id;

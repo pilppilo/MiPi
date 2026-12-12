@@ -142,7 +142,8 @@ const reminderResult = (reminder: ReminderInput, now: number, connectors: Connec
     output: [
       {
         type: "text" as const,
-        text: `Scheduled ${when} (${reminder.zone}): ${where} will receive ${JSON.stringify(reminder.instruction)}. It runs on its own${reminder.every === undefined ? "" : " every time"}; nothing further is needed now.`,
+        // MIPI-32: the stop signal stays, framed as a note for the model so it confirms in its own words.
+        text: `Scheduled ${when} (${reminder.zone}): ${where} will receive ${JSON.stringify(reminder.instruction)}. Note for you, not to repeat: it runs on its own${reminder.every === undefined ? "" : " every time"}, so nothing further is needed now; confirm it to the owner briefly in your own words.`,
       },
     ],
     details: {

@@ -971,31 +971,37 @@ export function ProviderEditor({
     return builtinProviderDraft(id, enabled, url, chosen, !blockedSelection);
   }
 
+  /** The provider's live model list, as the form describes the provider now; kept for the pickers below. */
+  async function fetchLiveModels(): Promise<readonly DiscoveredModel[]> {
+    if (editConflict)
+      throw new Error("Provider settings changed. Reopen the editor before fetching models.");
+    const provider = setting();
+    const saved = options.providerConfig?.providers.find((item) => item.id === id);
+    const request = providerDiscoveryRequest(
+      provider,
+      saved,
+      row?.enabled === true,
+      key,
+      removeKey,
+    );
+    const { models: found } = await keys.discover(request);
+    setDiscovered(found);
+    setDiscoveredCatalog(
+      (previous) =>
+        new Map([
+          ...previous,
+          ...found.filter((model) => model.inCatalog).map((model) => [model.id, model] as const),
+        ]),
+    );
+    return found;
+  }
+
   async function discover() {
     setDiscoveryError(undefined);
     setDiscovered(undefined);
     setDiscovering(true);
     try {
-      if (editConflict)
-        throw new Error("Provider settings changed. Reopen the editor before fetching models.");
-      const provider = setting();
-      const saved = options.providerConfig?.providers.find((item) => item.id === id);
-      const request = providerDiscoveryRequest(
-        provider,
-        saved,
-        row?.enabled === true,
-        key,
-        removeKey,
-      );
-      const { models: found } = await keys.discover(request);
-      setDiscovered(found);
-      setDiscoveredCatalog(
-        (previous) =>
-          new Map([
-            ...previous,
-            ...found.filter((model) => model.inCatalog).map((model) => [model.id, model] as const),
-          ]),
-      );
+      await fetchLiveModels();
     } catch (failure) {
       const reason = failure instanceof Error ? failure.message : String(failure);
       if (/base\s*url/i.test(reason) && !sub.stack.includes("connection")) sub.open("connection");
@@ -1242,7 +1248,16 @@ export function ProviderEditor({
       lookup.current = controller;
       setLookingUp(true);
       try {
-        defaults = await keys.lookupModel(
+        // MIPI-150: the provider's own list first, so a typed ID gets its real limits and thinking levels (a model
+        // that can't turn thinking off doesn't get Off). Any failure falls back to the shipped catalogs.
+        defaults = await Promise.race([
+          fetchLiveModels()
+            .then((found) => found.find((model) => model.id === modelId))
+            .catch(() => undefined),
+          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 8000)),
+        ]);
+        if (controller.signal.aborted) return undefined;
+        defaults ??= await keys.lookupModel(
           { provider: id, modelId },
           AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
         );

@@ -23,8 +23,20 @@ for (const lane of LANES) {
   console.log(`\n== ${lane.name}: build and dry-run deploy`);
   run(["build"], env);
   execFileSync(process.execPath, ["scripts/check-spa-csp.ts"], { stdio: "inherit", env });
+  // `--containers-rollout none` (MIPI-25): a lane with a container image would otherwise need a running Docker daemon
+  // even for a dry run, and agents' VMs and Windows machines may have none. The image itself is built by `check.yml`
+  // and for real by the deploy.
   run(
-    ["exec", "wrangler", "deploy", "--dry-run", "--outdir", `.wrangler/dry-run/${lane.name}`],
+    [
+      "exec",
+      "wrangler",
+      "deploy",
+      "--dry-run",
+      "--containers-rollout",
+      "none",
+      "--outdir",
+      `.wrangler/dry-run/${lane.name}`,
+    ],
     env,
   );
 }
