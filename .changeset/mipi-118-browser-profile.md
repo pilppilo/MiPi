@@ -13,6 +13,7 @@
 **Fixed**
 
 - Persistent site sign-ins survive a normal stop or idle shutdown.
+- A stop right after start, before Chromium launched, keeps the saved backup without logging a failed save.
 
 **Pi Durable**
 

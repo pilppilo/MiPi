@@ -5,7 +5,7 @@
  */
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   IDLE_MS,
   MipiSandbox,
@@ -282,6 +282,7 @@ describe("encrypted browser profiles", () => {
     "corrupt",
     "clear",
     "failed save",
+    "not launched",
     "unbound",
     "unset",
     "off",
@@ -294,6 +295,8 @@ describe("encrypted browser profiles", () => {
       withSandbox("profile-" + mode.replace(" ", "-"), async ({ box, container, storage }) => {
         container.running = false;
         const events: string[] = [];
+        const errors = vi.spyOn(console, "error");
+        onTestFinished(() => errors.mockRestore());
         let saved: ArrayBuffer | undefined;
         let restored = "";
         const bucket = {
@@ -344,6 +347,9 @@ describe("encrypted browser profiles", () => {
                 },
               }),
               async output() {
+                // A stop before Chromium launched: prepare finds no pid and exits 3 (profile-sync.sh).
+                if (mode === "not launched" && action === "prepare")
+                  return { exitCode: 3, stdout: new ArrayBuffer(0) };
                 return { exitCode: 0, stdout: new TextEncoder().encode("7").buffer };
               },
             };
@@ -376,6 +382,13 @@ describe("encrypted browser profiles", () => {
         if (mode === "failed save") {
           expect(saved).toBeUndefined();
           expect(events).toContain("prepare");
+          return;
+        }
+        if (mode === "not launched") {
+          // Nothing new to save: no archive is read, nothing is written, and it isn't logged as a failure.
+          expect(events).toEqual(["ready", "prepare", "destroy"]);
+          expect(saved).toBeUndefined();
+          expect(errors.mock.calls.map(([tag]) => tag)).not.toContain("sandbox.profile.save");
           return;
         }
         expect(events.slice(-2)).toEqual(["saved", "destroy"]);

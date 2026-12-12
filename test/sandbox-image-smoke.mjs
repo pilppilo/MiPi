@@ -55,6 +55,14 @@ execFileSync(
   { stdio: "inherit" },
 );
 try {
+  // A stop before Chromium launched has nothing new to save: prepare exits 3 so the Worker keeps the backup quietly.
+  const early = boot();
+  try {
+    profile(early, "prepare");
+    throw new Error("prepare should exit 3 before Chromium launched");
+  } catch (error) {
+    if (error.status !== 3) throw error;
+  }
   const first = boot();
   profile(first, "ready");
   wait(first, "http://127.0.0.1:9222/json/version");

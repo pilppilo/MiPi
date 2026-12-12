@@ -6,6 +6,8 @@ export const MAX_PROFILE_ARCHIVE_BYTES = 50 * CHUNK;
 const MAGIC = encoder.encode("MIPB");
 const HEADER = 25;
 const SCRIPT = "/usr/local/bin/profile-sync.sh";
+/** `profile-sync.sh prepare` exits with this when Chromium never launched: nothing new to save. */
+const PREPARE_NOT_STARTED = 3;
 type Bytes = Uint8Array<ArrayBuffer>;
 
 export async function profilePath(owner: string) {
@@ -208,6 +210,8 @@ export async function saveProfile(env: Env, container: Container, signal: AbortS
   const options = { user: "browser", signal, stdout: "pipe", stderr: "ignore" } as const;
   const prepare = await container.exec([SCRIPT, "prepare"], options);
   const result = await prepare.output();
+  // 3: Chromium never launched (a stop right after start), so the backup in R2 is still current.
+  if (result.exitCode === PREPARE_NOT_STARTED) return;
   if (result.exitCode !== 0) throw new Error("Profile archive failed");
   const size = Number(new TextDecoder().decode(result.stdout));
   const pipe = new FixedLengthStream(wireSize(size));

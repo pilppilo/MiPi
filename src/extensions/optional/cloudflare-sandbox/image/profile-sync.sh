@@ -22,6 +22,15 @@ case "$1" in
     ;;
   prepare)
     touch /tmp/mipi-chromium-stop
+    # A stop right after start can land before Chromium launched. start.sh checks the stop file before each launch and
+    # writes the pid just after, so allow a second for one already under way. With none, there is nothing new to save:
+    # exit 3 tells the Worker to keep the existing backup without logging a failure.
+    i=0
+    while [ ! -f /tmp/mipi-chromium.pid ]; do
+      if [ "$i" -ge 10 ]; then exit 3; fi
+      sleep 0.1
+      i=$((i+1))
+    done
     pid=$(cat /tmp/mipi-chromium.pid)
     kill -TERM "$pid" 2>/dev/null || true
     i=0
