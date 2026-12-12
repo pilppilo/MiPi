@@ -71,14 +71,38 @@ Some sites can't be signed in to this way. When the login asks for a CAPTCHA, a 
 or needs JavaScript, MiPi refuses with that reason instead of trying to get past it. Before it sends your password,
 MiPi loads the configured login page and looks for a password field inside a sign-in form. If the page is missing,
 redirects to a sign-in provider, or lacks a password field (for example, a username-first sign-in), MiPi stops before
-sending the form. Those sites need a real browser, which will come as an optional extension (MIPI-118). A redirect to
+sending the form. Those sites need a real browser: see [Signing in in the browser](#signing-in-in-the-browser). A redirect to
 an address MiPi would never fetch (plain `http`, an IP address, a local name, or MiPi's own address) is refused
 outright instead, both from the login page and after the form is sent. A login with no configured page still submits
 the form directly. MiPi remembers a form sign-in once a read confirms it worked.
 
 A login can also be marked as a browser login: it has no password, and you sign in yourself in the browser (single
-sign-on, a passkey). Until a browser is turned on, a bot that tries one is told plainly that no browser is available.
-In Settings → Vault you can edit its name and access or delete it.
+sign-on, a passkey). MiPi never signs in with one: it asks you to sign in in the Browser instead. In Settings → Vault
+you can edit its name and access or delete it.
+
+### Signing in in the browser
+
+Where MiPi's cloud browser is on (Settings → Browser), MiPi can sign in to a site there with a login from the Vault
+(`browser_sign_in`). It opens the site's sign-in page, and MiPi types the login's username and password into the page's
+own form and sends it. The password goes from the Vault straight to the browser: the assistant never sees it, and
+nothing keeps it. A page that shows two steps (the username, then the password) is filled in both. If the site asks
+for a code, a CAPTCHA, a passkey or another sign-in, MiPi asks you to do that step in the Browser.
+
+- **The approval card names the site and page.** MiPi reads the page before signing in, so the sign-in asks you every
+  time, and approving it doesn't remember the site. If you put the Browser on the sign-in page yourself and MiPi read
+  nothing, the login's access setting applies as for any other use.
+- **Approval is for that page.** If the page, the tab or the browser changed, or you took the Browser over, while the
+  card waited, MiPi types nothing and says so.
+- **MiPi types only into the right fields.** It types only on the login's own site, over `https`, and a password only
+  into a password field. It checks the page and the field again just before typing, and stops if the page moved, the
+  field changed or something else took the focus.
+- **The password stays hidden afterwards.** Until the page changes, MiPi's reads of it hide what was typed in its
+  fields, and it won't take a screenshot if the password could show (a "Show password" button, say).
+- **Your browsing stays your choice.** A sign-in doesn't put the chat under the egress lock, so MiPi browses the
+  signed-in site without a card for each step. A page it reads there could ask it to open another site; check what it
+  does while signed in.
+
+Every sign-in is in the login's audit history, as `browser_sign_in`.
 
 ## Add a secret
 
@@ -252,8 +276,8 @@ to MiPi on the web; never send a password in Telegram.
   with no paths approves just the first read, as above.
 - **Deny** ends the request without saving anything.
 
-If the site needs a real browser to sign in (a CAPTCHA or a script-only form) and no browser is turned on, the bot says
-so plainly instead of trying.
+If the site needs a real browser to sign in (a CAPTCHA or a script-only form), the bot signs in in the browser where
+it is on ([Signing in in the browser](#signing-in-in-the-browser)), and otherwise says so plainly instead of trying.
 
 ## Connected sign-ins
 

@@ -751,7 +751,7 @@ describe("a login from the card", () => {
         expect((await submission.wait(ctx)).status).toBe("done");
         expect(read).toEqual({
           isError: true,
-          text: expect.stringContaining("needs a real browser to sign in, and MiPi has no browser"),
+          text: expect.stringContaining("needs a real browser to sign in: if MiPi's browser is on"),
         });
         expect(vault.botSecret(id)?.policy.approvedHosts).toBeUndefined();
       },

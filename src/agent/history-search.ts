@@ -128,6 +128,7 @@ function matchOf(entry: EntryRecord, pattern: RegExp): HistoryMatch | undefined 
 /** One conversation's place in the scan: where its next page starts, and the turn read so far (newest first). */
 type Scan = {
   readonly id: ConversationId;
+  newestPossibleId?: number;
   cursor: Cursor | undefined;
   turn: EntryRecord[];
 };
@@ -205,13 +206,20 @@ export async function searchConversations(
         scan.turn = [];
       } else {
         scan.cursor = page.next;
+        // A turn spanning pages can still contribute its newest entry.
+        scan.newestPossibleId =
+          scan.turn[0]?.id ?? page.items.at(-1)?.id ?? Number.MAX_SAFE_INTEGER;
         next.push(scan);
       }
     }
     active = next;
-    // Checked once a round, so every conversation's newest page is read before the cap stops the search: one past
-    // the cap is enough to know there are more.
-    if (found.length > maxMatches) break;
+    if (found.length > maxMatches) {
+      // Keep scanning chats whose unread entries could displace a retained hit.
+      found.sort((a, b) => b.entryId - a.entryId);
+      const cutoff = found[maxMatches - 1]?.entryId ?? Number.MAX_SAFE_INTEGER;
+      active = next.filter((scan) => (scan.newestPossibleId ?? Number.MAX_SAFE_INTEGER) > cutoff);
+      found.length = maxMatches + 1;
+    }
   }
 
   const sorted = found.sort((a, b) => b.entryId - a.entryId);

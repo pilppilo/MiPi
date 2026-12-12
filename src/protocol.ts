@@ -13,6 +13,7 @@ import {
   normalizePersonalityNote,
 } from "./lib/personality.ts";
 import { assertValidOp, MODEL_THINKING_LEVELS, type Op } from "./agent/pi/shared.ts";
+import type { BrowserRequest } from "./lib/browser.ts";
 import type {
   BlockedReason,
   CompactionPolicy,
@@ -1006,6 +1007,8 @@ export interface ApprovalSummary {
    * before login cards ignores it instead of failing the whole list. The parser folds it into `secretRequest`.
    */
   readonly loginRequest?: LoginRequest;
+  /** A browser card (MIPI-118 PR 3c): the owner is asked into the browser, or to turn it on. */
+  readonly browserRequest?: BrowserRequest;
 }
 
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
@@ -2509,6 +2512,41 @@ function parseMissingSecretRequest(value: Record<string, unknown>): MissingSecre
   };
 }
 
+/**
+ * A browser card's request (MIPI-118 PR 3c), read forgivingly: one this client doesn't understand (a newer agent's
+ * kind, a malformed field) is dropped and the card shows as a plain approval, never failing the whole list.
+ */
+function parseBrowserRequest(value: unknown): BrowserRequest | undefined {
+  if (!isRecord(value)) return undefined;
+  switch (value.kind) {
+    case "takeover":
+      return typeof value.site === "string" &&
+        // A host with its port: 253 for the name, 6 for ":65535".
+        value.site.length <= 259 &&
+        typeof value.reason === "string" &&
+        value.reason.length <= 600
+        ? { kind: "takeover", site: value.site, reason: value.reason }
+        : undefined;
+    case "enable":
+      return typeof value.backendId === "string" &&
+        typeof value.backendLabel === "string" &&
+        typeof value.hoursPerMonth === "number" &&
+        Number.isFinite(value.hoursPerMonth) &&
+        (value.lockedFrom === undefined ||
+          (typeof value.lockedFrom === "string" && value.lockedFrom.length <= 1000))
+        ? {
+            kind: "enable",
+            backendId: value.backendId,
+            backendLabel: value.backendLabel,
+            hoursPerMonth: value.hoursPerMonth,
+            ...(value.lockedFrom === undefined ? {} : { lockedFrom: value.lockedFrom }),
+          }
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
 const parseApprovalSummary = (value: unknown): ApprovalSummary => {
   if (
     !isRecord(value) ||
@@ -2534,6 +2572,7 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
         ? {}
         : { secretRequest: parseWireLoginRequest(value.loginRequest) }
       : { secretRequest: parseSecretRequest(value.secretRequest) }),
+    ...browserRequestField(value.browserRequest),
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
   };
 };
@@ -2591,6 +2630,11 @@ function parseHistorySearch(value: unknown): HistorySearchAnswer {
     scanLimitHit: value.scanLimitHit,
   };
 }
+
+const browserRequestField = (value: unknown): { browserRequest?: BrowserRequest } => {
+  const browserRequest = value === undefined ? undefined : parseBrowserRequest(value);
+  return browserRequest === undefined ? {} : { browserRequest };
+};
 
 export function parseClientCommand(message: string): ClientCommand {
   let value: unknown;

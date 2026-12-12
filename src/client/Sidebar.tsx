@@ -14,12 +14,19 @@ import {
 import { switcherShortcut } from "./keys.ts";
 import { conversationLabel } from "./names.ts";
 import { type BotActivity, type listedBots } from "./session/bots-list.ts";
-import { type availableSpaces, conversationHref, type SpaceId } from "./spaces.ts";
+import {
+  type availableSpaces,
+  conversationHref,
+  type SpaceId,
+  type WorkbenchView,
+} from "./spaces.ts";
 import type { PiSession } from "./usePiSession.ts";
 
 interface SidebarProps {
   readonly session: PiSession;
   readonly space: SpaceId;
+  /** What the Workbench shows, so a link to another bot keeps it (`&view=browser`). */
+  readonly workbenchView: WorkbenchView;
   readonly spaces: ReturnType<typeof availableSpaces>;
   readonly listed: ReturnType<typeof listedBots>;
   /** MiPi, then the purpose bots. */
@@ -60,6 +67,7 @@ export const statusLabel = {
 export function Sidebar({
   session,
   space,
+  workbenchView,
   spaces,
   listed,
   topBots,
@@ -93,7 +101,7 @@ export function Sidebar({
     const here = summary.id === activeConversationId;
     return (
       <a
-        href={conversationHref(summary.id, space)}
+        href={conversationHref(summary.id, space, workbenchView)}
         className="bot-link"
         aria-current={here ? "page" : undefined}
         onClick={(event) => onFollowLink(event, summary.id)}
@@ -241,7 +249,7 @@ export function Sidebar({
               return (
                 <li key={approval.id}>
                   <a
-                    href={conversationHref(approval.conversationId, space)}
+                    href={conversationHref(approval.conversationId, space, workbenchView)}
                     onClick={(event) => onFollowLink(event, approval.conversationId)}
                   >
                     {where === undefined ? "A bot" : conversationLabel(where)}

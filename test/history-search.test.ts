@@ -143,6 +143,18 @@ describe("core message search", () => {
     expect(busy.id).toBeGreaterThan(quiet.id);
   });
 
+  it("keeps a newer second-page hit ahead of older first-page matches", async () => {
+    const h = await open();
+    await conversation(h, [{ user: "hit" }, { user: "hit" }]);
+    const busy = await conversation(h, [
+      { user: "hit" },
+      ...Array.from({ length: 50 }, () => ({ user: "filler" })),
+    ]);
+    const result = await search(h, "hit", { maxMatches: 1 });
+    expect(result.matches.map((match) => match.conversationId)).toEqual([busy.id]);
+    expect(result.moreMatches).toBe(true);
+  });
+
   it("reads MiPi first, then the newest conversations", async () => {
     const h = await open();
     const older = await conversation(h, [{ user: "plan one" }]);

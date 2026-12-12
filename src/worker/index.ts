@@ -3,12 +3,16 @@ import { handleAdmin } from "./admin.ts";
 import { handleRelay, isRelayPath } from "./relay.ts";
 import { handleExtensionRoute, isExtensionPath, withExtensionHeaders } from "./extension-routes.ts";
 import { handleTelegramWebhook } from "./telegram.ts";
+import { handleBrowser, isBrowserPath } from "./browser.ts";
 import { accessConfig, authenticate, handleUnlock, isSameOrigin, type Principal } from "./auth.ts";
 import { SUPPORTED_SCHEMA_VERSION } from "../agent/pi/storage.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
 import { MIPI_VERSION, PI_DURABLE_VERSION } from "../version.ts";
+import { laneLiveView } from "../agent/composition.ts";
 
 export { MipiAgent } from "../agent/agent-do.ts";
+// The cloud sandbox's container (MIPI-25). Bound on staging only for now; production exports the class unbound.
+export { MipiSandbox } from "../agent/composition.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -98,6 +102,16 @@ export default {
         return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
       // Plan facts are per account; the owner's object answers like any other.
       return json(await ownerAgent(env).spikeProbe(), 200);
+    }
+
+    // Settings → Browser and the Live View (MIPI-118 PR 3b, `browser.ts`).
+    if (isBrowserPath(url.pathname)) {
+      return handleBrowser(
+        request,
+        url,
+        () => ownerAgent(env),
+        (id) => laneLiveView((name) => (env as unknown as Record<string, unknown>)[name], id),
+      );
     }
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
