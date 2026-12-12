@@ -2454,7 +2454,7 @@ describe("signing in in the browser with a vault login (PR 3d)", () => {
       const request = await agent.pending();
       expect(
         (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
-      ).toBe("Sign in with App on app.example.com/login in the browser");
+      ).toBe("Sign in with App (jerome) on app.example.com/login in the browser");
       expect(sandbox.fills).toEqual([]);
       await agent.decide(request, "approve");
       const results = await done();
@@ -2590,6 +2590,22 @@ describe("signing in in the browser with a vault login (PR 3d)", () => {
         isError: false,
         text: expect.stringContaining("Only the username went in"),
       });
+    }));
+
+  it("reports a page that didn't load after the submit as a load failure, and leaves it", () =>
+    signingIn("chrome-error", async (agent, sandbox, _vault, secretId) => {
+      sandbox.fill = { stage: "filled", lands: "chrome-error://chromewebdata/" };
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: `${SITE}/login` }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      await agent.decide(await agent.pending(), "approve");
+      expect((await done()).at(-1)).toMatchObject({
+        isError: true,
+        text: expect.stringContaining("the page after it didn't load"),
+      });
+      expect(sandbox.calls.at(-1)).toBe("blank");
     }));
 
   it("passes on the browser's refusal in its own words", () =>

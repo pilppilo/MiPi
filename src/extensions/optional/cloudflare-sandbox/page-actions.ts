@@ -144,8 +144,8 @@ export const REDACTED = "[redacted]";
 /**
  * `Accessibility.getFullAXTree`'s nodes as indented text, one node per line, at most `maxChars` characters. Each node a
  * click or typing can act on ends with a ref (`[e12]`), numbered in page order. With `redact` (MiPi just typed a
- * password on this page), the value of every field text can be typed into is hidden, but the username's: a "Show
- * password" button may have swapped the password field for a plain text field MiPi never saw.
+ * password on this page), every field text can be typed into is sealed, value and children, but the username's: a
+ * "Show password" button may have swapped the password field for a plain text field MiPi never saw.
  */
 export function formatTree(raw: unknown, maxChars: number, redact?: TreeRedaction): FormattedTree {
   const nodes = readNodes(raw);
@@ -163,6 +163,13 @@ export function formatTree(raw: unknown, maxChars: number, redact?: TreeRedactio
     seen.add(node.nodeId);
     let childDepth = depth;
     let name = parentName;
+    // After a sign-in (`redact`), a field text can be typed into is sealed: its value is hidden, and so are its
+    // children, where Chromium also puts the typed text (a `StaticText` under the field, or a content-editable
+    // region's text). Only the username MiPi filled stays readable.
+    const sealed =
+      redact !== undefined &&
+      (node.editable || TEXT_ROLES.has(node.role)) &&
+      node.backendDOMNodeId !== redact.keep;
     const printable =
       !node.ignored &&
       !SILENT_ROLES.has(node.role) &&
@@ -174,12 +181,7 @@ export function formatTree(raw: unknown, maxChars: number, redact?: TreeRedactio
         !node.states.includes("disabled") &&
         (ACTIONABLE_ROLES.has(node.role) || node.focusable);
       const label = oneLine(node.name);
-      const hidden =
-        redact !== undefined &&
-        (node.editable || TEXT_ROLES.has(node.role)) &&
-        node.backendDOMNodeId !== redact.keep &&
-        node.value !== "";
-      const value = hidden ? REDACTED : oneLine(node.value);
+      const value = sealed && node.value !== "" ? REDACTED : oneLine(node.value);
       let line =
         "  ".repeat(Math.min(depth, MAX_DEPTH)) +
         (node.role === "StaticText" ? "text" : node.role) +
@@ -202,6 +204,7 @@ export function formatTree(raw: unknown, maxChars: number, redact?: TreeRedactio
       childDepth = depth + 1;
       name = node.name.trim();
     }
+    if (sealed) return;
     for (const id of node.childIds) {
       const child = byId.get(id);
       if (child !== undefined) visit(child, childDepth, name);

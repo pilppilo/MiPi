@@ -23,6 +23,7 @@ import { CdpError, type CdpConnection } from "./cdp.ts";
 import {
   clickNode,
   currentPage,
+  documentMark,
   key,
   mainFrameId,
   type PageInfo,
@@ -246,11 +247,17 @@ async function focused(
   sessionId: string,
   backendNodeId: number,
 ): Promise<boolean> {
-  const { nodes } = await cdp.send(
-    "Accessibility.getPartialAXTree",
-    { backendNodeId, fetchRelatives: false },
-    sessionId,
-  );
+  let nodes: unknown;
+  try {
+    ({ nodes } = await cdp.send(
+      "Accessibility.getPartialAXTree",
+      { backendNodeId, fetchRelatives: false },
+      sessionId,
+    ));
+  } catch {
+    // The node went meanwhile: not focused, and the browser's own words never reach the model.
+    return false;
+  }
   const node = (Array.isArray(nodes) ? nodes : [])
     .map(record)
     .find((item) => item["backendDOMNodeId"] === backendNodeId);
@@ -264,7 +271,9 @@ async function focused(
 
 /**
  * Types `value` into one field: focus it, clear it, check everything again (see the module comment), then insert. A
- * failed check refuses with nothing typed. `kind` says what the field must still be at the end.
+ * failed check refuses with nothing typed. `kind` says what the field must still be at the end. `beforeInsert` runs
+ * once every check passed, just before the text goes in: a password's field is remembered there, so a connection lost
+ * while the browser takes the text still leaves the page's reads hiding it.
  */
 export async function fillCredentialField(
   cdp: CdpConnection,
@@ -273,6 +282,7 @@ export async function fillCredentialField(
   value: string,
   kind: "username" | "password",
   origin: string,
+  beforeInsert?: () => Promise<void>,
 ): Promise<void> {
   const watch = await watchNavigation(cdp, sessionId);
   try {
@@ -314,6 +324,7 @@ export async function fillCredentialField(
         `The page moved the focus away from the ${kind} field; nothing was typed. Take a new snapshot, or use browser_ask_owner.`,
       );
     }
+    if (beforeInsert !== undefined) await beforeInsert();
     if (watch.moved()) {
       refuse("The page changed while signing in; nothing was typed. Take a new snapshot.");
     }
@@ -328,36 +339,101 @@ export async function fillCredentialField(
   }
 }
 
+/** The node ids `selector` matches under `nodeId`, in page order. */
+async function query(
+  cdp: CdpConnection,
+  sessionId: string,
+  nodeId: number,
+  selector: string,
+): Promise<number[]> {
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId, selector }, sessionId);
+  return (Array.isArray(nodeIds) ? nodeIds : []).filter(
+    (id): id is number => typeof id === "number",
+  );
+}
+
+/** A form's inputs and buttons as the submit fallback reads them, in page order. */
+interface FormControl {
+  readonly backendNodeId: number;
+  readonly nodeId: number;
+  readonly button: boolean;
+  /** `type="submit"`, or a `<button>` with no type (which submits). */
+  readonly submits: boolean;
+  /** `type="submit"` written out. */
+  readonly explicit: boolean;
+  readonly disabled: boolean;
+}
+
 /**
- * Submits the form the focused field is in: Enter, and if no page load started, the page's submit button, but only
- * while the field MiPi filled is still there (a script that sent the form itself usually clears or replaces it).
+ * The submit button of the form the field `filled` is in, or undefined: an explicit `type="submit"` first, preferring
+ * one after the field, then a `<button>` with no type after the field. Never a button of another form (a search box, a
+ * "Sign in with…" form), and an untyped button only after the field (a "Show password" eye often sits before it).
  */
-async function submit(cdp: CdpConnection, sessionId: string, filled: number): Promise<PageInfo> {
+async function submitButton(
+  cdp: CdpConnection,
+  sessionId: string,
+  filled: number,
+): Promise<FormControl | undefined> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 }, sessionId);
+  const rootId = record(root)["nodeId"];
+  if (typeof rootId !== "number") return undefined;
+  for (const formId of await query(cdp, sessionId, rootId, "form")) {
+    const controls: FormControl[] = [];
+    for (const nodeId of await query(cdp, sessionId, formId, "input, button")) {
+      const node = await describe(cdp, sessionId, { nodeId });
+      const backendNodeId = node?.["backendNodeId"];
+      if (node === undefined || typeof backendNodeId !== "number") continue;
+      const attributes = attributesOf(node);
+      const button = text(node["nodeName"]).toUpperCase() === "BUTTON";
+      const type = attributes.get("type")?.toLowerCase();
+      controls.push({
+        backendNodeId,
+        nodeId,
+        button,
+        explicit: type === "submit",
+        submits: type === "submit" || (button && type === undefined),
+        disabled: attributes.has("disabled"),
+      });
+    }
+    const at = controls.findIndex(({ backendNodeId }) => backendNodeId === filled);
+    if (at === -1) continue;
+    const after = controls.slice(at + 1);
+    for (const pick of [
+      ...after.filter(({ explicit }) => explicit),
+      ...controls.slice(0, at).filter(({ explicit }) => explicit),
+      ...after.filter(({ explicit, button }) => !explicit && button),
+    ]) {
+      if (
+        pick.submits &&
+        !pick.disabled &&
+        (await visible(cdp, sessionId, { nodeId: pick.nodeId }))
+      ) {
+        return pick;
+      }
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Submits the form the focused field is in: Enter, and if no page load started, that form's own submit button
+ * (`submitButton`), but only while the field MiPi filled is still there (a script that sent the form itself usually
+ * clears or replaces it) and the page is still the approved site.
+ */
+async function submit(
+  cdp: CdpConnection,
+  sessionId: string,
+  filled: number,
+  origin: string,
+): Promise<PageInfo> {
   const pressed = await pressEnter(cdp, sessionId, SUBMIT_START_MS);
   if (pressed.navigated) return pressed.page;
   if (!(await visible(cdp, sessionId, { backendNodeId: filled }))) return pressed.page;
-  const { root } = await cdp.send("DOM.getDocument", { depth: 0 }, sessionId);
-  const rootId = record(root)["nodeId"];
-  if (typeof rootId !== "number") return pressed.page;
-  const { nodeIds } = await cdp.send(
-    "DOM.querySelectorAll",
-    {
-      nodeId: rootId,
-      selector: 'button[type="submit"], input[type="submit"], form button:not([type])',
-    },
-    sessionId,
-  );
-  for (const nodeId of (Array.isArray(nodeIds) ? nodeIds : []).filter(
-    (id): id is number => typeof id === "number",
-  )) {
-    const node = await describe(cdp, sessionId, { nodeId });
-    const backendNodeId = node?.["backendNodeId"];
-    if (node === undefined || typeof backendNodeId !== "number") continue;
-    if (attributesOf(node).has("disabled")) continue;
-    if (!(await visible(cdp, sessionId, { nodeId }))) continue;
-    return clickNode(cdp, sessionId, backendNodeId);
-  }
-  return pressed.page;
+  const button = await submitButton(cdp, sessionId, filled);
+  if (button === undefined) return pressed.page;
+  await onOrigin(cdp, sessionId, origin);
+  return clickNode(cdp, sessionId, button.backendNodeId);
 }
 
 /** What a fill did: where the tab is, and how far it got. */
@@ -370,7 +446,8 @@ export interface FillOutcome {
  * Signs in on the page open now, which the caller already checked is the approved one. One step (both fields, or a
  * password alone, on the page) or two (the username, then the password once the site shows it, waiting up to
  * `PASSWORD_STEP_WAIT_MS` for a page that shows it without loading). Always submits. `remember` is called with the
- * password field just after it was filled, before submitting, so the reads after it hide it even if this fails later.
+ * password field once every check before typing it passed, just before the text goes in, so the reads after it hide
+ * it even if this fails later.
  */
 export async function fillLogin(
   cdp: CdpConnection,
@@ -404,7 +481,7 @@ export async function fillLogin(
 
   if (password === undefined) {
     // Two steps: send the username, then wait for the site to ask for the password on the same origin.
-    await submit(cdp, sessionId, usernameNodeId!);
+    await submit(cdp, sessionId, usernameNodeId!, request.origin);
     usernameNodeId = undefined;
     const waitMs = options.passwordWaitMs ?? PASSWORD_STEP_WAIT_MS;
     const pollMs = options.pollMs ?? PASSWORD_STEP_POLL_MS;
@@ -424,22 +501,29 @@ export async function fillLogin(
     }
   }
 
+  const passwordNodeId = password.backendNodeId;
+  const keep = usernameNodeId;
   await fillCredentialField(
     cdp,
     sessionId,
-    password.backendNodeId,
+    passwordNodeId,
     request.password,
     "password",
     request.origin,
+    async () => {
+      const mark = await documentMark(cdp, sessionId);
+      await remember({
+        passwordNodeId,
+        ...(keep === undefined ? {} : { usernameNodeId: keep }),
+        url: mark.url,
+        loaderId: mark.loaderId,
+      });
+    },
   );
-  const { frameTree } = await cdp.send("Page.getFrameTree", {}, sessionId);
-  await remember({
-    passwordNodeId: password.backendNodeId,
-    ...(usernameNodeId === undefined ? {} : { usernameNodeId }),
-    url: (await currentPage(cdp, sessionId)).url,
-    loaderId: text(record(record(frameTree)["frame"])["loaderId"]),
-  });
-  return { page: await submit(cdp, sessionId, password.backendNodeId), stage: "filled" };
+  return {
+    page: await submit(cdp, sessionId, passwordNodeId, request.origin),
+    stage: "filled",
+  };
 }
 
 /**

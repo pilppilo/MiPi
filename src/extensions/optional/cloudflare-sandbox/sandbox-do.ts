@@ -372,8 +372,11 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
 
   async browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>> {
     return this.#withBrowser({ start: screen }, async (cdp, page) => {
-      await this.ctx.storage.delete([REFS_KEY, SENSITIVE_KEY]);
-      return navigate(cdp, page.sessionId, url);
+      await this.ctx.storage.delete(REFS_KEY);
+      const opened = await navigate(cdp, page.sessionId, url);
+      // A `#hash` on the same page keeps its document, and a filled password with it: forgotten only with the document.
+      await this.#sensitive(cdp, page);
+      return opened;
     });
   }
 
@@ -512,13 +515,15 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
 
   /**
    * The password field a sign-in filled, while its document is still the one the tab shows; cleared (and undefined)
-   * once the tab moved to another address or loaded another document.
+   * once the tab loaded another document. An address a script rewrote (`pushState`, `replaceState`, a `#hash`) is the
+   * same document, still holding the password: only the loader tells them apart. Without one, the address does.
    */
   async #sensitive(cdp: CdpConnection, page: AttachedPage): Promise<SensitiveFill | undefined> {
     const fill = await this.ctx.storage.get<SensitiveFill>(SENSITIVE_KEY);
     if (fill === undefined) return undefined;
     const mark = await documentMark(cdp, page.sessionId);
-    if (mark.url === fill.url && mark.loaderId === fill.loaderId) return fill;
+    const same = fill.loaderId !== "" ? mark.loaderId === fill.loaderId : mark.url === fill.url;
+    if (same) return fill;
     await this.ctx.storage.delete(SENSITIVE_KEY);
     return undefined;
   }
@@ -541,7 +546,10 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   ): Promise<PageValue> {
     const outcome = await actAndFollow(cdp, page, act, NEW_TAB_LOAD_MS);
     if (outcome.tab !== undefined) await this.ctx.storage.put(TAB_KEY, outcome.tab.targetId);
-    if (outcome.refsStale) await this.ctx.storage.delete([REFS_KEY, SENSITIVE_KEY]);
+    if (outcome.refsStale) await this.ctx.storage.delete(REFS_KEY);
+    // A filled password goes with its document, not with the address: another tab or another document forgets it.
+    if (outcome.tab !== undefined) await this.ctx.storage.delete(SENSITIVE_KEY);
+    else await this.#sensitive(cdp, page);
     return outcome.page;
   }
 

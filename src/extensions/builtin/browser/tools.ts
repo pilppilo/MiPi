@@ -923,6 +923,8 @@ export const browserSignInTool: ToolRegistration = {
     if (!ready.ok) return ready.result;
     const { driver } = ready;
     const ownHosts = await ownHostsOf(api, context);
+    // Read before the page: a take-over and hand-back while the page is read still changes it.
+    const takeoverEpoch = connectors.browsers.takeoverEpoch();
     // The site comes from the tab itself, never from the model.
     let page: BrowserPage;
     try {
@@ -958,7 +960,7 @@ export const browserSignInTool: ToolRegistration = {
         bound.pathname !== live.pathname ||
         bound.runId !== live.runId ||
         bound.tabId !== live.tabId ||
-        bound.takeoverEpoch !== connectors.browsers.takeoverEpoch()
+        bound.takeoverEpoch !== takeoverEpoch
       ) {
         return fail(
           `Not signed in: the browser moved on since the owner approved (another page, tab or browser run, or the ` +
@@ -1009,18 +1011,27 @@ export const browserSignInTool: ToolRegistration = {
           secretId,
           url: page.url,
           ...live,
-          takeoverEpoch: connectors.browsers.takeoverEpoch(),
+          takeoverEpoch,
         };
         await api.memo<SignInBound>(SIGN_IN_BOUND, binding, context);
         await api.commit(async (tx) => {
+          // The account too, so the owner can tell two logins for one site apart (MIPI-111).
           (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
-            `Sign in with ${result.secretName} on ${result.host}${result.path} in the browser`;
+            `Sign in with ${result.secretName}${result.account === undefined ? "" : ` (${result.account})`} ` +
+            `on ${clipForCard(result.host + result.path)} in the browser`;
         }, context);
         const step = await awaitApproval(api, context);
         if (step.kind === "park") return step.park;
         throw new Error("Not signed in: the owner's approval could not be asked for.");
       }
       case "signed-in": {
+        // The submit failed to load (a network error, a blocked address): a load failure, not a refused address.
+        if (result.page.url.startsWith("chrome-error:")) {
+          await leave(driver);
+          return fail(
+            `The sign-in was sent, but the page after it didn't load (a network error, or the address is blocked). The browser left it. Open the site again with ${BROWSER_OPEN_TOOL} to check whether the sign-in worked.`,
+          );
+        }
         const landed = landedRefusal(result.page.url, ownHosts);
         if (landed !== undefined) {
           await leave(driver);

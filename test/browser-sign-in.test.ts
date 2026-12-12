@@ -34,6 +34,9 @@ import type { AskFacts } from "../src/agent/vault-policy.ts";
 type Input = {
   readonly backendNodeId: number;
   type: string;
+  /** The `<form>` it is in, if any, and its place in the page. */
+  form?: number;
+  order?: number;
   name?: string;
   id?: string;
   autocomplete?: string;
@@ -57,7 +60,20 @@ class FakePage implements CdpSocket {
   url = `${ORIGIN}/login`;
   loaderId = "loader-1";
   inputs: Input[] = [];
-  buttons: { backendNodeId: number; onClick: () => void }[] = [];
+  buttons: {
+    backendNodeId: number;
+    /** Its `type` attribute; absent for a `<button>` with none (which submits). */
+    type?: string;
+    form?: number;
+    order?: number;
+    onClick: () => void;
+  }[] = [];
+  /** The node the last box was read for: what a mouse click lands on. */
+  #boxed: number | undefined;
+  /** `Input.insertText` fails after the browser took the text (a connection lost at that moment). */
+  failInsert = false;
+  /** Runs just before the focus is read (a page script racing the check). */
+  beforeFocusRead: () => void = () => {};
   focused: number | undefined;
   /** Runs after each key event (a page script reacting to typing). */
   onKey: (key: string) => void = () => {};
@@ -108,9 +124,16 @@ class FakePage implements CdpSocket {
       case "Page.enable":
       case "Page.handleJavaScriptDialog":
         return {};
-      case "Page.navigate":
-        queueMicrotask(() => this.navigate(String(params["url"])));
+      case "Page.navigate": {
+        const next = String(params["url"]);
+        // A `#hash` on the same page: no loader, no events, the same document.
+        if (next.split("#")[0] === this.url.split("#")[0]) {
+          this.url = next;
+          return { frameId: "main" };
+        }
+        queueMicrotask(() => this.navigate(next));
         return { frameId: "main", loaderId: "next" };
+      }
       case "Target.getTargets":
         return { targetInfos: [{ type: "page", url: this.url, targetId: "t1" }] };
       case "Target.attachToTarget":
@@ -123,8 +146,17 @@ class FakePage implements CdpSocket {
             {
               nodeId: "root",
               role: { value: "RootWebArea" },
-              childIds: this.inputs.map(({ backendNodeId }) => `n${backendNodeId}`),
+              childIds: [...this.inputs, ...this.buttons].map(
+                ({ backendNodeId }) => `n${backendNodeId}`,
+              ),
             },
+            ...this.buttons.map((item) => ({
+              nodeId: `n${item.backendNodeId}`,
+              parentId: "root",
+              role: { value: "button" },
+              name: { value: `Button ${item.backendNodeId}` },
+              backendDOMNodeId: item.backendNodeId,
+            })),
             ...this.inputs
               .filter((item) => item.removed !== true)
               .map((item) => ({
@@ -143,23 +175,35 @@ class FakePage implements CdpSocket {
         };
       case "DOM.getDocument":
         return { root: { nodeId: 1 } };
-      case "DOM.querySelectorAll":
+      case "DOM.querySelectorAll": {
+        const inputs = this.inputs.filter((item) => item.removed !== true);
+        if (params["selector"] === "input") {
+          return { nodeIds: inputs.map((item) => item.backendNodeId) };
+        }
+        if (params["selector"] === "form") {
+          const forms = [...inputs, ...this.buttons].flatMap(({ form }) =>
+            form === undefined ? [] : [form],
+          );
+          return { nodeIds: [...new Set(forms)].sort((a, b) => a - b) };
+        }
+        // A form's controls, in page order.
+        const form = params["nodeId"];
         return {
-          nodeIds:
-            params["selector"] === "input"
-              ? this.inputs
-                  .filter((item) => item.removed !== true)
-                  .map((item) => item.backendNodeId)
-              : this.buttons.map((item) => item.backendNodeId),
+          nodeIds: [...inputs, ...this.buttons]
+            .filter((item) => item.form === form)
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+            .map((item) => item.backendNodeId),
         };
+      }
       case "DOM.describeNode": {
         const node = this.#node(params);
         if ("button" in node) {
+          const button = this.buttons.find((item) => item.backendNodeId === node.backendNodeId)!;
           return {
             node: {
               nodeName: "BUTTON",
               backendNodeId: node.backendNodeId,
-              attributes: ["type", "submit"],
+              attributes: button.type === undefined ? [] : ["type", button.type],
             },
           };
         }
@@ -172,6 +216,7 @@ class FakePage implements CdpSocket {
       }
       case "DOM.getBoxModel": {
         const node = this.#node(params);
+        this.#boxed = node.backendNodeId;
         if (!("button" in node) && node.hidden === true) {
           throw new Error("Could not compute box model.");
         }
@@ -182,7 +227,9 @@ class FakePage implements CdpSocket {
         this.focused = this.focusTo(params["backendNodeId"] as number);
         return {};
       case "Accessibility.getPartialAXTree": {
+        this.beforeFocusRead();
         const id = params["backendNodeId"] as number;
+        this.#node(params);
         return {
           nodes: [
             {
@@ -209,13 +256,14 @@ class FakePage implements CdpSocket {
       }
       case "Input.dispatchMouseEvent":
         if (params["type"] === "mouseReleased") {
-          const button = this.buttons[0];
+          const button = this.buttons.find((item) => item.backendNodeId === this.#boxed);
           if (button !== undefined) queueMicrotask(() => button.onClick());
         }
         return {};
       case "Input.insertText": {
         const field = this.inputs.find((item) => item.backendNodeId === this.focused);
         if (field !== undefined) field.value += String(params["text"]);
+        if (this.failInsert) throw new Error(`could not insert ${String(params["text"])}`);
         return {};
       }
       default:
@@ -321,11 +369,82 @@ describe("the sandbox's credential fill", () => {
     const page = new FakePage();
     oneStep(page);
     page.onEnter = () => {};
-    page.buttons = [{ backendNodeId: 20, onClick: () => page.navigate(`${ORIGIN}/home`) }];
+    for (const [order, input] of page.inputs.entries()) Object.assign(input, { form: 501, order });
+    const clicked: number[] = [];
+    page.buttons = [
+      // Another form earlier in the page: a search box's button.
+      { backendNodeId: 19, type: "submit", form: 500, order: 0, onClick: () => clicked.push(19) },
+      // The login form's "Show password" eye, untyped, before the submit button.
+      { backendNodeId: 21, form: 501, order: 2, onClick: () => clicked.push(21) },
+      {
+        backendNodeId: 20,
+        type: "submit",
+        form: 501,
+        order: 3,
+        onClick: () => {
+          clicked.push(20);
+          page.navigate(`${ORIGIN}/home`);
+        },
+      },
+    ];
     const { outcome } = await fill(page);
+    expect(clicked).toEqual([20]);
     expect(outcome.stage).toBe("filled");
     expect(outcome.page.url).toBe(`${ORIGIN}/home`);
-    expect(page.sent.filter(({ method }) => method === "Input.dispatchMouseEvent")).toHaveLength(3);
+  });
+
+  it("clicks an untyped button only after the field, and none outside the login's form", async () => {
+    const page = new FakePage();
+    oneStep(page);
+    page.onEnter = () => {};
+    const clicked: number[] = [];
+    // No form around the fields: nothing to click, whatever buttons the page has.
+    page.buttons = [{ backendNodeId: 19, type: "submit", onClick: () => clicked.push(19) }];
+    expect((await fill(page)).outcome.stage).toBe("filled");
+    expect(clicked).toEqual([]);
+
+    const second = new FakePage();
+    oneStep(second);
+    second.onEnter = () => {};
+    for (const [order, input] of second.inputs.entries()) {
+      Object.assign(input, { form: 501, order: order * 2 });
+    }
+    second.buttons = [
+      // Before the password field (order 2): never clicked.
+      { backendNodeId: 21, form: 501, order: 1, onClick: () => clicked.push(21) },
+      { backendNodeId: 22, type: "button", form: 501, order: 3, onClick: () => clicked.push(22) },
+      { backendNodeId: 23, form: 501, order: 4, onClick: () => clicked.push(23) },
+    ];
+    await fill(second);
+    expect(clicked).toEqual([23]);
+    // Two fills, each waiting out Enter's two seconds.
+  }, 15_000);
+
+  it("remembers the password field before its text goes in, even if the browser fails then", async () => {
+    const page = new FakePage();
+    oneStep(page);
+    // Only the password's insert fails, after the browser took the text.
+    page.onKey = (key) => {
+      if (key === "Backspace" && page.focused === 11) page.failInsert = true;
+    };
+    const kept: SensitiveFill[] = [];
+    const failed = await fillLogin(new CdpConnection(page), "s1", request(), async (fill) => {
+      kept.push(fill);
+    }).catch((thrown: unknown) => thrown as Error);
+    expect((failed as Error).message).toMatch(/didn't take the password/);
+    expect((failed as Error).message).not.toContain(PASSWORD);
+    expect(kept).toEqual([
+      { passwordNodeId: 11, usernameNodeId: 10, url: `${ORIGIN}/login`, loaderId: "loader-1" },
+    ]);
+  });
+
+  it("refuses in plain words when the field goes just as its focus is read", async () => {
+    const page = new FakePage();
+    oneStep(page);
+    page.beforeFocusRead = () => (page.inputs[0]!.removed = true);
+    const error = await refuses(page, /moved the focus away from the username field/);
+    expect(error?.message).not.toMatch(/No node/);
+    expect(page.typed()).toEqual([]);
   });
 
   it("fills a two-step sign-in: the username, then the password once the site shows it", async () => {
@@ -524,6 +643,38 @@ describe("a snapshot after a sign-in", () => {
     expect(formatTree(tree, 10_000, {}).text).not.toContain(USERNAME);
   });
 
+  it("hides the typed text Chromium puts under a field, and a content-editable region's text", () => {
+    const withChildren = [
+      { nodeId: "1", role: { value: "RootWebArea" }, childIds: ["2", "5"] },
+      {
+        nodeId: "2",
+        parentId: "1",
+        role: { value: "textbox" },
+        name: { value: "Password" },
+        value: { value: PASSWORD },
+        backendDOMNodeId: 99,
+        childIds: ["3"],
+      },
+      { nodeId: "3", parentId: "2", role: { value: "generic" }, childIds: ["4"] },
+      { nodeId: "4", parentId: "3", role: { value: "StaticText" }, name: { value: PASSWORD } },
+      {
+        nodeId: "5",
+        parentId: "1",
+        role: { value: "generic" },
+        backendDOMNodeId: 98,
+        properties: [{ name: "editable", value: { value: "richtext" } }],
+        childIds: ["6"],
+      },
+      { nodeId: "6", parentId: "5", role: { value: "StaticText" }, name: { value: "secret note" } },
+    ];
+    const redacted = formatTree(withChildren, 10_000, {}).text;
+    expect(redacted).not.toContain(PASSWORD);
+    expect(redacted).not.toContain("secret note");
+    expect(redacted).toContain(REDACTED);
+    // Without a sign-in, the text shows as before.
+    expect(formatTree(withChildren, 10_000).text).toContain(PASSWORD);
+  });
+
   it("shows values as before when nothing was filled", () => {
     expect(formatTree(tree, 10_000).text).toContain(PASSWORD);
   });
@@ -678,6 +829,35 @@ describe("a sign-in through MipiSandbox", () => {
       expect(storage.values.has(SENSITIVE_KEY)).toBe(false);
     }));
 
+  it("keeps hiding the password when a script only rewrites the address (same document)", () =>
+    withSandbox("same-document", async (make, page, storage) => {
+      oneStep(page);
+      // The site's script takes the submit, rewrites the address and unmasks the field, all on the same page.
+      page.onEnter = () => {
+        page.url = `${ORIGIN}/login?err=1`;
+        page.inputs[1]!.type = "text";
+      };
+      const box = make();
+      expect((await box.browserFillLogin(approved)).ok).toBe(true);
+      expect(storage.values.has(SENSITIVE_KEY)).toBe(true);
+      expect(JSON.stringify(await box.browserSnapshot(10_000))).not.toContain(PASSWORD);
+      expect((await box.browserScreenshot(250_000)).ok).toBe(false);
+
+      // A `#hash` opened on the same page keeps the document, and the redaction with it.
+      expect((await box.browserOpen(`${ORIGIN}/login?err=1#show`, "desktop")).ok).toBe(true);
+      expect(storage.values.has(SENSITIVE_KEY)).toBe(true);
+      expect((await box.browserScreenshot(250_000)).ok).toBe(false);
+
+      // A click whose script only pushes a new address keeps it too.
+      page.buttons = [{ backendNodeId: 30, onClick: () => (page.url = `${ORIGIN}/login/step`) }];
+      const tree = await box.browserSnapshot(10_000);
+      const ref = tree.ok ? /Button 30" \[(e\d+)\]/.exec(tree.value.text)?.[1] : undefined;
+      expect(ref).toBeDefined();
+      expect((await box.browserClick(ref!)).ok).toBe(true);
+      expect(storage.values.has(SENSITIVE_KEY)).toBe(true);
+      expect(JSON.stringify(await box.browserSnapshot(10_000))).not.toContain(PASSWORD);
+    }));
+
   it("forgets the filled field when the page is left or the browser stops", () =>
     withSandbox("cleared", async (make, page, storage) => {
       oneStep(page);
@@ -796,6 +976,7 @@ describe("the Vault's browser sign-in", () => {
       expect(await signIn(vault, id)).toEqual({
         kind: "ask",
         secretName: "App",
+        account: USERNAME,
         host: HOST,
         path: "/login",
       });

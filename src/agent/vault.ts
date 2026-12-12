@@ -293,6 +293,8 @@ export type BrowserSignInResult =
   | {
       readonly kind: "ask";
       readonly secretName: string;
+      /** The login's account (its username or display label), so the owner can tell two accounts apart (MIPI-111). */
+      readonly account?: string;
       readonly host: string;
       readonly path: string;
     }
@@ -1825,8 +1827,16 @@ export class Vault implements AgentVault, EphemeralRows {
         break;
       case "refused":
         return passed;
-      case "ask":
-        return { kind: "ask", secretName: passed.secretName, host: passed.host, path: passed.path };
+      case "ask": {
+        const account = this.secretAccount(call.secretId);
+        return {
+          kind: "ask",
+          secretName: passed.secretName,
+          ...(account === undefined ? {} : { account }),
+          host: passed.host,
+          path: passed.path,
+        };
+      }
       // A gate never sends: fail closed should that change.
       case "response":
       case "failed":
