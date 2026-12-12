@@ -276,7 +276,20 @@ describe("the sandbox's run record (PR 3b)", () => {
 });
 
 describe("encrypted browser profiles", () => {
-  for (const mode of ["manual", "idle", "corrupt", "clear", "failed save", "unbound"]) {
+  for (const mode of [
+    "manual",
+    "idle",
+    "corrupt",
+    "clear",
+    "failed save",
+    "unbound",
+    "unset",
+    "off",
+    "invalid",
+    "install failure",
+    "ready failure",
+    "cold",
+  ]) {
     it(mode, () =>
       withSandbox("profile-" + mode.replace(" ", "-"), async ({ box, container, storage }) => {
         container.running = false;
@@ -301,15 +314,29 @@ describe("encrypted browser profiles", () => {
         Object.defineProperty(box, "env", {
           value: {
             MIPI_OWNER: "owner",
-            MIPI_VAULT_KEY: btoa("k".repeat(32)),
+            MIPI_VAULT_KEY:
+              mode === "unset"
+                ? undefined
+                : mode === "off" || mode === "invalid"
+                  ? mode
+                  : btoa("k".repeat(32)),
             BROWSER_PROFILES: mode === "unbound" ? undefined : bucket,
           },
         });
+        let probes = 0;
+        const original = container.getTcpPort.bind(container);
+        if (mode === "cold")
+          container.getTcpPort = () => ({
+            fetch: async (url) =>
+              ++probes === 1 ? new Response(null, { status: 503 }) : original().fetch(url),
+          });
         Object.assign(container, {
           async exec([, action]: string[]) {
             events.push(action);
+            if (mode === "cold" && probes < 2) throw new Error("not ready");
+            if (mode === "ready failure" && action === "ready") throw new Error("exec unavailable");
             return {
-              exitCode: Promise.resolve(0),
+              exitCode: Promise.resolve(mode === "install failure" && action === "install" ? 1 : 0),
               stdout: new Response("profile").body,
               stdin: new WritableStream({
                 write(bytes) {
@@ -326,16 +353,29 @@ describe("encrypted browser profiles", () => {
           events.push("destroy");
           container.running = false;
         };
+        if (mode === "ready failure") {
+          await expect(box.start("desktop")).rejects.toThrow("exec unavailable");
+          expect(container.running).toBe(false);
+          expect(storage.alarm).toBeNull();
+          for (const key of [RUN_KEY, "screen", "profileRestored"])
+            expect(await storage.get(key)).toBeUndefined();
+          return;
+        }
         await box.start("desktop");
+        if (["unbound", "unset", "invalid", "off"].includes(mode)) {
+          await box.clearProfile();
+          expect(events).toEqual(mode === "unbound" ? ["destroy"] : ["destroy", "deleted"]);
+          return;
+        }
         if (mode === "idle") {
           await storage.put(RUN_KEY, { runId: "idle", startedAt: 0, idleUntil: 1 });
           await box.alarm();
         } else await box.stop();
         expect(container.running).toBe(false);
         expect(await storage.get(RUN_KEY)).toBeUndefined();
-        if (mode === "unbound" || mode === "failed save") {
+        if (mode === "failed save") {
           expect(saved).toBeUndefined();
-          expect(events.includes("prepare")).toBe(mode === "failed save");
+          expect(events).toContain("prepare");
           return;
         }
         expect(events.slice(-2)).toEqual(["saved", "destroy"]);
@@ -347,6 +387,14 @@ describe("encrypted browser profiles", () => {
           await box.stop();
           expect(events).not.toContain("prepare");
           expect(saved?.byteLength).toBe(2);
+          return;
+        }
+        if (mode === "install failure") {
+          expect(events).toEqual(["restore", "install", "ready"]);
+          const backup = saved;
+          await box.stop();
+          expect(saved).toBe(backup);
+          expect(events).not.toContain("prepare");
           return;
         }
         expect(restored).toBe("profile");

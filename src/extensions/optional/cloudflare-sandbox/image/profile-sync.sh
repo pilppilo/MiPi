@@ -1,20 +1,25 @@
 #!/bin/sh
 set -eu
 umask 077
-cd "$HOME"
+cd /home/browser
 case "$1" in
   restore)
     # Only install after the Worker has authenticated the complete archive.
     cat > /tmp/mipi-incoming.gz
     ;;
   install)
+    rm -rf -- incoming
     mkdir incoming
     tar -xzf /tmp/mipi-incoming.gz --no-same-owner --no-same-permissions -C incoming
-    rm -f incoming/SingletonLock incoming/SingletonCookie incoming/SingletonSocket /tmp/mipi-incoming.gz
+    rm -f incoming/Singleton* /tmp/mipi-incoming.gz
     mv -T incoming profile
     touch /tmp/mipi-profile-ready
     ;;
-  ready) touch /tmp/mipi-profile-ready ;;
+  ready)
+    rm -rf -- incoming
+    rm -f /tmp/mipi-incoming.gz
+    touch /tmp/mipi-profile-ready
+    ;;
   prepare)
     touch /tmp/mipi-chromium-stop
     pid=$(cat /tmp/mipi-chromium.pid)
@@ -25,6 +30,13 @@ case "$1" in
         kill -KILL "$pid" || true
         exit 1
       fi
+      sleep 0.1
+      i=$((i+1))
+    done
+    # Network and storage helpers can outlive the main process while flushing SQLite.
+    i=0
+    while pgrep -x chromium >/dev/null; do
+      if [ "$i" -ge 50 ]; then exit 1; fi
       sleep 0.1
       i=$((i+1))
     done

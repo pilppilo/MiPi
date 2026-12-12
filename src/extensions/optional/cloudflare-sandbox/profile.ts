@@ -45,8 +45,7 @@ function parameters(header: Bytes, path: string, index: number, final: boolean) 
 }
 
 // Exec and R2 can split a frame anywhere. Never buffer the whole profile.
-function source(stream: ReadableStream<Uint8Array>) {
-  const reader = stream.getReader();
+function source(reader: ReadableStreamDefaultReader<Uint8Array>) {
   let pending: Uint8Array = new Uint8Array();
   return async (size: number) => {
     const result = new Uint8Array(size);
@@ -83,6 +82,7 @@ export async function encryptProfile(
   exit: Promise<number>,
 ) {
   const writer = output.getWriter();
+  const reader = input.getReader();
   try {
     wireSize(size);
     const key = await derive(raw, path);
@@ -94,7 +94,7 @@ export async function encryptProfile(
     view.setUint32(17, CHUNK);
     view.setUint32(21, size);
     await writer.write(header);
-    const read = source(input);
+    const read = source(reader);
     for (let index = 0, left = size; left > 0; index++, left -= CHUNK) {
       const final = left <= CHUNK;
       const plain = await read(Math.min(CHUNK, left));
@@ -110,8 +110,11 @@ export async function encryptProfile(
     }
     await writer.close();
   } catch (error) {
-    await writer.abort(error);
+    await Promise.allSettled([reader.cancel(error), writer.abort(error)]);
     throw error;
+  } finally {
+    reader.releaseLock();
+    writer.releaseLock();
   }
 }
 
@@ -123,8 +126,9 @@ export async function decryptProfile(
   output: WritableStream<Uint8Array>,
 ) {
   const writer = output.getWriter();
+  const reader = input.getReader();
   try {
-    const read = source(input);
+    const read = source(reader);
     const header = await read(HEADER);
     const view = new DataView(header.buffer);
     if (!MAGIC.every((b, i) => header[i] === b) || header[4] !== 1 || view.getUint32(17) !== CHUNK)
@@ -151,8 +155,11 @@ export async function decryptProfile(
     }
     await writer.close();
   } catch (error) {
-    await writer.abort(error);
+    await Promise.allSettled([reader.cancel(error), writer.abort(error)]);
     throw error;
+  } finally {
+    reader.releaseLock();
+    writer.releaseLock();
   }
 }
 
@@ -165,26 +172,31 @@ export async function restoreProfile(env: Env, container: Container, signal: Abo
   if (!object) return false;
   const previous = parseVaultKey(env.MIPI_VAULT_KEY_PREVIOUS);
 
-  const child = await container.exec([SCRIPT, "restore"], {
-    user: "browser",
-    stdin: "pipe",
-    stdout: "ignore",
-    stderr: "ignore",
-    signal,
-  });
-  if (!child.stdin) throw new Error("Missing profile input");
-  const [, code] = await Promise.all([
-    decryptProfile(
-      object.body,
-      path,
-      current.bytes,
-      previous.kind === "key" ? previous.bytes : undefined,
-      child.stdin,
-    ),
-    child.exitCode,
-  ]);
-  if (code !== 0) throw new Error("Profile restore failed");
-  return true;
+  try {
+    const child = await container.exec([SCRIPT, "restore"], {
+      user: "browser",
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
+      signal,
+    });
+    if (!child.stdin) throw new Error("Missing profile input");
+    const [, code] = await Promise.all([
+      decryptProfile(
+        object.body,
+        path,
+        current.bytes,
+        previous.kind === "key" ? previous.bytes : undefined,
+        child.stdin,
+      ),
+      child.exitCode,
+    ]);
+    if (code !== 0) throw new Error("Profile restore failed");
+    return true;
+  } catch (error) {
+    if (!object.body.locked) await object.body.cancel().catch(() => {});
+    throw error;
+  }
 }
 
 export async function saveProfile(env: Env, container: Container, signal: AbortSignal) {

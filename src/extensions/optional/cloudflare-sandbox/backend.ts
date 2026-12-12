@@ -55,12 +55,15 @@ export function sandboxDriver(sandbox: () => SandboxBrowser): BrowserDriver {
 }
 
 /** Starting, stopping and the container's runs, for Settings → Browser and the meter. */
-export function sandboxLifecycle(sandbox: () => SandboxBrowser): BrowserLifecycle {
+export function sandboxLifecycle(
+  sandbox: () => SandboxBrowser,
+  profiles: boolean,
+): BrowserLifecycle {
   return {
     status: () => sandbox().status(),
     start: (screen) => sandbox().start(screen),
     stop: () => sandbox().stop(),
-    clearProfile: () => sandbox().clearProfile(),
+    ...(profiles ? { clearProfile: () => sandbox().clearProfile() } : {}),
     runs: () => sandbox().runs(),
     acknowledge: (runIds) => sandbox().acknowledge(runIds),
   };
@@ -94,7 +97,7 @@ export const sandboxBrowserBackend: BrowserBackendRegistration = {
       id: SANDBOX_BACKEND_ID,
       label: "Cloud browser",
       driver: sandboxDriver(sandbox),
-      lifecycle: sandboxLifecycle(sandbox),
+      lifecycle: sandboxLifecycle(sandbox, readBinding("BROWSER_PROFILES") != null),
       liveView: sandboxLiveView(sandbox),
     };
   },

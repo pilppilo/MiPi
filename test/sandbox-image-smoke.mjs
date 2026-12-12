@@ -1,0 +1,71 @@
+// From the repo root with Docker running: node test/sandbox-image-smoke.mjs
+// Exercise the image without inheriting HOME or other image variables on exec.
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+
+const image = "mipi-browser-test:" + randomUUID();
+const containers = [];
+const docker = (args, input) =>
+  execFileSync("docker", args, { input, timeout: 60000, maxBuffer: 52 * 1024 * 1024 });
+function profile(id, action, input) {
+  return docker(
+    [
+      "exec",
+      "-i",
+      id,
+      "env",
+      "-i",
+      "PATH=/usr/local/bin:/usr/bin:/bin",
+      "/usr/local/bin/profile-sync.sh",
+      action,
+    ],
+    input,
+  );
+}
+function wait(id, url) {
+  docker([
+    "exec",
+    id,
+    "timeout",
+    "30",
+    "sh",
+    "-ec",
+    `until python3 -c 'import urllib.request; urllib.request.urlopen("${url}", timeout=1)' 2>/dev/null; do sleep 0.2; done`,
+  ]);
+}
+function boot() {
+  const id = docker(["run", "-d", "--network", "none", "-e", "WAIT_FOR_PROFILE=1", image])
+    .toString()
+    .trim();
+  containers.push(id);
+  wait(id, "http://127.0.0.1:6080/vnc.html");
+  docker(["exec", id, "test", "!", "-f", "/tmp/mipi-chromium.pid"]);
+  return id;
+}
+execFileSync(
+  "docker",
+  [
+    "build",
+    "--platform",
+    "linux/amd64",
+    "-t",
+    image,
+    "src/extensions/optional/cloudflare-sandbox/image",
+  ],
+  { stdio: "inherit" },
+);
+try {
+  const first = boot();
+  profile(first, "ready");
+  wait(first, "http://127.0.0.1:9222/json/version");
+  docker(["exec", first, "touch", "/home/browser/profile/smoke-marker"]);
+  profile(first, "prepare");
+  const next = boot();
+  profile(next, "restore", profile(first, "save"));
+  profile(next, "install");
+  wait(next, "http://127.0.0.1:9222/json/version");
+  docker(["exec", next, "test", "-f", "/home/browser/profile/smoke-marker"]);
+} finally {
+  if (containers.length) docker(["rm", "-f", ...containers]);
+  docker(["image", "rm", image]);
+}

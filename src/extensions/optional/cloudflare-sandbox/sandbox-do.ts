@@ -282,6 +282,47 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     await this.ctx.storage.delete(["screen", REFS_KEY, TAB_KEY, INPUT_KEY, SENSITIVE_KEY]);
   }
 
+  async #initializeProfile(container: Container): Promise<void> {
+    // websockify comes up while Chromium waits for the authenticated archive.
+    const deadline = Date.now() + READY_TIMEOUT_MS;
+    while (!(await this.#viewReady())) {
+      if (!container.running || Date.now() >= deadline)
+        throw new Error("Browser container did not become ready");
+      await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
+    }
+    const run = async (action: "install" | "ready") => {
+      const child = await container.exec(["/usr/local/bin/profile-sync.sh", action], {
+        user: "browser",
+        signal: AbortSignal.timeout(10000),
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      const code = await child.exitCode;
+      if (code !== 0) throw new Error("Profile " + action + " exited with " + code);
+    };
+    let safe = true;
+    let installed = false;
+    try {
+      const signal = AbortSignal.timeout(30000);
+      if (
+        await Promise.race([
+          restoreProfile(this.env, container, signal),
+          new Promise<never>((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+          ),
+        ])
+      ) {
+        await run("install");
+        installed = true;
+      }
+    } catch (error) {
+      safe = false;
+      console.warn("sandbox.profile.restore", String(error));
+    }
+    if (!installed) await run("ready");
+    await this.ctx.storage.put("profileRestored", safe);
+  }
+
   /** Starts the container on `standard-1` (Chromium needs the 4 GiB) and waits until noVNC answers. */
   async start(screen: SandboxScreen): Promise<SandboxStatus> {
     const container = this.ctx.container;
@@ -303,41 +344,33 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
           enableInternet: true,
           env: { SCREEN: SCREEN_SIZES[screen], ...(persist ? { WAIT_FOR_PROFILE: "1" } : {}) },
         });
-        await this.ctx.storage.put("screen", screen);
-        if (persist) {
+        try {
+          await this.ctx.storage.put("screen", screen);
           await this.#touchRun();
-          let safe = true;
-          let action = "ready";
+          if (persist) await this.#initializeProfile(container);
+        } catch (error) {
+          console.error("sandbox.profile.start", String(error));
           try {
-            const signal = AbortSignal.timeout(45000);
-            if (
-              await Promise.race([
-                restoreProfile(this.env, container, signal),
-                new Promise<never>((_, reject) =>
-                  signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-                ),
-              ])
-            )
-              action = "install";
-          } catch {
-            safe = false;
-            console.warn("sandbox.profile.restore");
+            if (container.running) await container.destroy();
+          } finally {
+            if (container.running) await this.ctx.storage.setAlarm(Date.now() + STOP_RETRY_MS);
+            else {
+              this.#viewerTouchedAt = 0;
+              this.#inputAllowed = false;
+              await this.#endRun(Date.now());
+              await this.ctx.storage.delete([
+                "screen",
+                REFS_KEY,
+                TAB_KEY,
+                INPUT_KEY,
+                SENSITIVE_KEY,
+                "profileRestored",
+              ]);
+            }
           }
-          const child = await container.exec(["/usr/local/bin/profile-sync.sh", action], {
-            user: "browser",
-            signal: AbortSignal.timeout(10000),
-            stdout: "ignore",
-            stderr: "ignore",
-          });
-          if ((await child.exitCode) !== 0) {
-            await container.destroy();
-            await this.#endRun(Date.now());
-            throw new Error("Browser profile could not be installed");
-          }
-          await this.ctx.storage.put("profileRestored", safe);
+          throw error;
         }
-      }
-      await this.#touchRun();
+      } else await this.#touchRun();
     });
     const deadline = Date.now() + READY_TIMEOUT_MS;
     while (Date.now() < deadline) {
@@ -367,8 +400,8 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
           signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
         ),
       ]);
-    } catch {
-      console.error("sandbox.profile.save");
+    } catch (error) {
+      console.error("sandbox.profile.save", String(error));
     }
   }
 

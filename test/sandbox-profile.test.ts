@@ -54,3 +54,31 @@ it("bounds both archive directions", async () => {
   new DataView(saved.buffer).setUint32(21, MAX_PROFILE_ARCHIVE_BYTES + 1);
   await expect(open(saved)).rejects.toThrow();
 });
+
+it("accepts one exact chunk and rejects an unsuccessful archive process", async () => {
+  const data = new Uint8Array(1024 * 1024).fill(4);
+  const result = await open(await seal(data));
+  expect(result.length).toBe(data.length);
+  expect(result.every((b) => b === 4)).toBe(true);
+  await expect(
+    collect((out) =>
+      encryptProfile(input(data), data.length, "owner", key, out, Promise.resolve(1)),
+    ),
+  ).rejects.toThrow();
+});
+it("cancels unread input and releases locks on invalid framing", async () => {
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(32));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await expect(
+    decryptProfile(stream, "owner", key, undefined, new WritableStream()),
+  ).rejects.toThrow();
+  expect(cancelled).toBe(true);
+  expect(stream.locked).toBe(false);
+});

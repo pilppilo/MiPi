@@ -8,7 +8,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     chromium \
     xvfb x11vnc fluxbox \
-    novnc websockify socat \
+    novnc websockify socat procps \
     fonts-noto fonts-noto-color-emoji fonts-noto-cjk \
     ca-certificates tini \
   && rm -rf /var/lib/apt/lists/* \
