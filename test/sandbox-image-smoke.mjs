@@ -33,6 +33,19 @@ function wait(id, url) {
     `until python3 -c 'import urllib.request; urllib.request.urlopen("${url}", timeout=1)' 2>/dev/null; do sleep 0.2; done`,
   ]);
 }
+// MIPI-118: Chromium opens its own tab soon after its DevTools port answers; MipiSandbox waits for that tab rather
+// than opening one, which would land in a hidden window of its own.
+function waitForPage(id) {
+  docker([
+    "exec",
+    id,
+    "timeout",
+    "10",
+    "sh",
+    "-ec",
+    `until python3 -c 'import json, urllib.request; t = json.load(urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=1)); raise SystemExit(0 if any(x["type"] == "page" for x in t) else 1)' 2>/dev/null; do sleep 0.2; done`,
+  ]);
+}
 function boot() {
   const id = docker(["run", "-d", "--network", "none", "-e", "WAIT_FOR_PROFILE=1", image])
     .toString()
@@ -66,23 +79,14 @@ try {
   const first = boot();
   profile(first, "ready");
   wait(first, "http://127.0.0.1:9222/json/version");
-  // MIPI-118: Chromium opens its own tab soon after its DevTools port answers; MipiSandbox waits for that tab rather
-  // than opening one, which would land in a hidden window of its own.
-  docker([
-    "exec",
-    first,
-    "timeout",
-    "10",
-    "sh",
-    "-ec",
-    `until python3 -c 'import json, urllib.request; t = json.load(urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=1)); raise SystemExit(0 if any(x["type"] == "page" for x in t) else 1)' 2>/dev/null; do sleep 0.2; done`,
-  ]);
+  waitForPage(first);
   docker(["exec", first, "touch", "/home/browser/profile/smoke-marker"]);
   profile(first, "prepare");
   const next = boot();
   profile(next, "restore", profile(first, "save"));
   profile(next, "install");
   wait(next, "http://127.0.0.1:9222/json/version");
+  waitForPage(next);
   docker(["exec", next, "test", "-f", "/home/browser/profile/smoke-marker"]);
 } finally {
   if (containers.length) docker(["rm", "-f", ...containers]);
