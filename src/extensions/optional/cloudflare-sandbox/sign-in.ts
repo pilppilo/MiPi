@@ -168,6 +168,24 @@ async function inputsOf(cdp: CdpConnection, sessionId: string): Promise<Field[]>
   return fields;
 }
 
+/** Only the presence of a usable verification field leaves the browser. */
+export async function asksForCode(cdp: CdpConnection, sessionId: string): Promise<boolean> {
+  const hint =
+    /(?:^|[^a-z])(?:otp|totp|2fa|code|verification)(?:[^a-z]|$)|(?:verification|auth|security|login|one.?time)code|(?:^|[_-])otpinput/i;
+  // A landing page can carry an ordinary "…code" field (zip_code, promo-code); those aren't a sign-in step.
+  const notACode =
+    /(?:zip|postal|post|promo|coupon|discount|voucher|gift|country|area|invite|invitation|referral)[_-]?code/i;
+  const hints = (value: string) => hint.test(value) && !notACode.test(value);
+  return (await inputsOf(cdp, sessionId)).some(
+    (field) =>
+      field.usable &&
+      ["text", "tel", "number", "password", ""].includes(field.type) &&
+      (field.autocomplete.split(/\s+/).includes("one-time-code") ||
+        hints(field.name) ||
+        hints(field.id)),
+  );
+}
+
 const TEXT_TYPES: ReadonlySet<string> = new Set(["text", "email", "tel", ""]);
 const USERNAME_HINT = /user|e-?mail|login|account|identifier|handle/i;
 

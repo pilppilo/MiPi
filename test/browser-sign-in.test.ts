@@ -864,6 +864,32 @@ describe("a sign-in through MipiSandbox", () => {
     expectedTabId: "t1",
   };
 
+  it("recognizes only usable verification fields after submit", () =>
+    withSandbox("code-fields", async (make, page) => {
+      for (const [index, attributes] of [
+        { autocomplete: "one-time-code" },
+        { name: "otp" },
+        { id: "verification_code" },
+        { name: "code", hidden: true },
+        { name: "totp", disabled: true },
+        { name: "zipcode" },
+        { name: "zip_code" },
+        { id: "postal-code" },
+        { name: "promo_code" },
+        { name: "coupon-code" },
+        { id: "country_code" },
+      ].entries()) {
+        oneStep(page);
+        page.url = ORIGIN + "/login";
+        page.onEnter = () => {
+          page.navigate(ORIGIN + "/challenge");
+          page.inputs = [{ backendNodeId: 30, type: "text", value: "", ...attributes }];
+        };
+        const result = await make().browserFillLogin(approved);
+        expect(result.ok).toBe(true);
+        if (result.ok) expect(result.value.next).toBe(index < 3 ? "code" : undefined);
+      }
+    }));
   it("reports the run and tab an approval binds to", () =>
     withSandbox("bound", async (make) => {
       expect(await make().browserPage()).toEqual({
@@ -1065,6 +1091,74 @@ const fakeDriverFor: { current: ReturnType<typeof fakeDriver>["driver"] } = {
 };
 
 describe("the Vault's browser sign-in", () => {
+  it("limits a login card to the owner's current task and site", () =>
+    withVault("scope", async (vault) => {
+      const id = await saveLogin(vault);
+      const { driver, fills } = fakeDriver();
+      const put = (host = HOST, coversSignIn = true) =>
+        vault.putCardGrant({
+          conversationId: BOT,
+          botId: BOT,
+          secretId: id,
+          host,
+          coversFirstRead: true,
+          coversSignIn,
+          run: { runFirst: 4, sinceEntry: 5 },
+        });
+      const attempt = (facts: AskFacts, sameRun = true) =>
+        vault.signInInBrowser(
+          { secretId: id, url: ORIGIN + "/login" },
+          { ...callerWith(facts), card: { sameRun, cleanSinceCard: true } },
+          driver,
+        );
+      put();
+      for (const facts of [
+        { ...tainted, nonOwnerInput: true },
+        { ...tainted, automated: true },
+        { ...tainted, privateOrigins: ["other.example.com"] },
+      ])
+        expect((await attempt(facts)).kind).toBe("ask");
+      put("other.example.com");
+      expect((await attempt(tainted)).kind).toBe("ask");
+      put(HOST, false);
+      expect((await attempt(tainted)).kind).toBe("ask");
+      put();
+      expect((await attempt(tainted, false)).kind).toBe("ask");
+      expect(fills).toHaveLength(0);
+      put();
+      const concurrent = await Promise.all([attempt(tainted), attempt(tainted)]);
+      expect(concurrent.filter((result) => result.kind === "signed-in")).toHaveLength(1);
+      expect(fills).toHaveLength(1);
+      expect((await attempt(tainted)).kind).toBe("ask");
+    }));
+  it("consumes the card even when the browser refuses the handoff", () =>
+    withVault("failed-card", async (vault) => {
+      const kept = await vault.putTemporaryLogin({
+        conversationId: BOT,
+        botId: BOT,
+        host: HOST,
+        name: "temporary",
+        methods: ["GET"],
+        username: USERNAME,
+        password: PASSWORD,
+        run: { runFirst: 7, sinceEntry: null },
+        coversFirstRead: false,
+        coversSignIn: true,
+      });
+      if (!kept.ok) throw new Error(kept.reason);
+      const { driver, fills } = fakeDriver(() => {
+        throw new Error("failed");
+      });
+      const attempt = () =>
+        vault.signInInBrowser(
+          { secretId: kept.id, url: ORIGIN + "/login" },
+          { ...callerWith(tainted), card: { sameRun: true, cleanSinceCard: false } },
+          driver,
+        );
+      expect((await attempt()).kind).toBe("failed");
+      expect((await attempt()).kind).toBe("ask");
+      expect(fills).toHaveLength(1);
+    }));
   it("asks after MiPi read a page, types the login once approved, and never remembers the site", () =>
     withVault("tainted", async (vault) => {
       const id = await saveLogin(vault);

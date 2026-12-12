@@ -68,7 +68,10 @@ export interface BrowserFillLogin {
 }
 
 /** Where the tab is after a sign-in, and how far it got: both fields sent, or only the username. */
-export type BrowserFillLoginResult = BrowserPage & { readonly stage: "filled" | "username-only" };
+export type BrowserFillLoginResult = BrowserPage & {
+  readonly stage: "filled" | "username-only";
+  readonly next?: "code";
+};
 
 /** A page read as text: its accessibility tree, one node per line. */
 export interface BrowserSnapshot extends BrowserPage {

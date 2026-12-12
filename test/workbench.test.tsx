@@ -261,9 +261,12 @@ describe("Workbench", () => {
     expect(card(false, false, "forum.example.com", ["GET"])).not.toContain(
       "Changes it may ask for",
     );
-    // A card with no read approves nothing by itself, and says so.
+    expect(html).toContain("sign in once with this login");
+    expect(card(true, false)).toContain("sign in once with this login");
+    expect(warned).not.toContain("sign in once with this login");
+    // Approval of one browser sign-in does not approve any HTTP changes.
     const writesOnly = card(false, false, "forum.example.com", ["POST"]);
-    expect(writesOnly).toContain("approves nothing yet: every change asks you first.");
+    expect(writesOnly).toContain("Every change asks you first.");
     expect(writesOnly).not.toContain("first read");
   });
 

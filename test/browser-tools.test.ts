@@ -55,15 +55,18 @@ import {
 import { createBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
-import { Vault } from "../src/agent/vault.ts";
+import { cardRunOf, Vault } from "../src/agent/vault.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import {
   BROWSER_LOCK_REASON,
+  BROWSER_TYPE_TOOL,
+  BROWSER_ASK_OWNER_TOOL,
   BROWSER_OPEN_TOOL,
   BROWSER_SIGN_IN_TOOL,
   BROWSER_TOOL_NAMES,
   landedRefusal,
 } from "../src/extensions/builtin/browser/tools.ts";
+import { BROWSER_SECTION_TEXT } from "../src/extensions/builtin/browser/index.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
 import { sandboxBrowserBackend } from "../src/extensions/optional/cloudflare-sandbox/backend.ts";
@@ -696,7 +699,11 @@ class FakeSandbox implements SandboxBrowser {
   }
   /** What the next sign-in does: where it lands, how far it gets, or why the browser refuses. */
   fill:
-    | { readonly stage: "filled" | "username-only"; readonly lands?: string }
+    | {
+        readonly stage: "filled" | "username-only";
+        readonly next?: "code";
+        readonly lands?: string;
+      }
     | { readonly refuse: string } = { stage: "filled" };
   /** Every login the sandbox was asked to type (PR 3d), as the backend sent it. */
   readonly fills: FillLoginRequest[] = [];
@@ -707,7 +714,12 @@ class FakeSandbox implements SandboxBrowser {
     this.fills.push(request);
     if ("refuse" in this.fill) return { ok: false, reason: this.fill.refuse };
     if (this.fill.lands !== undefined) this.url = this.fill.lands;
-    return ok({ url: this.url, title: this.title, stage: this.fill.stage });
+    return ok({
+      url: this.url,
+      title: this.title,
+      stage: this.fill.stage,
+      ...(this.fill.next ? { next: this.fill.next } : {}),
+    });
   }
   async browserOpen(url: string, screen: SandboxScreen): Promise<BrowserCall<PageValue>> {
     this.calls.push(`open ${url}`);
@@ -2444,6 +2456,73 @@ describe("signing in in the browser with a vault login (PR 3d)", () => {
       expect(tool?.approval).toMatchObject({ kind: "self", hideArguments: true });
     }));
 
+  it("uses a warned login card once, then asks for another sign-in", () =>
+    signingIn("one-card", async (agent, sandbox, vault, secretId) => {
+      sandbox.fill = { stage: "filled", next: "code" };
+      const done = await agent.start(
+        agent.main,
+        call(BROWSER_OPEN_TOOL, { url: SITE + "/login" }),
+        call("vault_request_login", { site: "app.example.com", purpose: "Sign in" }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+        call(BROWSER_SIGN_IN_TOOL, { secretId }),
+      );
+      const { graph, ref } = await agent.pending();
+      const run = await agent.harness.commit((tx) => cardRunOf(tx, agent.main), ctx);
+      if (!run) throw new Error("No live task");
+      vault.putCardGrant({
+        secretId,
+        conversationId: agent.main,
+        botId: agent.main,
+        host: "app.example.com",
+        run,
+        coversFirstRead: false,
+        coversSignIn: true,
+        readPaths: ["/inbox"],
+      });
+      expect(
+        await resolveApproval(
+          agent.harness,
+          graph,
+          ref.id,
+          { decision: "approve", secretId, decidedBy: "web" },
+          Date.now(),
+          ctx,
+        ),
+      ).toEqual({ kind: "resolved" });
+      const retry = await agent.pending();
+      expect(sandbox.fills).toHaveLength(1);
+      expect(vault.readAudit().at(-1)).toMatchObject({
+        decision: "approved",
+        reason: "covered by the login card",
+      });
+      expect(vault.botSecret(secretId)?.policy.approvedHosts).toBeUndefined();
+      await agent.decide(retry, "deny");
+      const results = await done();
+      expect(results[2]?.text).toContain("call browser_ask_owner now");
+      expect(results[2]?.text).not.toContain("browser_snapshot");
+    }));
+  it("guides the model to check the Vault and leave out HTTP paths", () =>
+    signingIn("guidance", async (agent) => {
+      const tools = agent.composition.extensions.tools;
+      for (const tool of [BROWSER_OPEN_TOOL, BROWSER_TYPE_TOOL, BROWSER_ASK_OWNER_TOOL]) {
+        expect(tools.get(tool)?.description).toMatch(
+          /vault_list.*browser_sign_in.*vault_request_login/,
+        );
+      }
+      expect(tools.get("vault_request_login")?.description).toContain(
+        "For browser_sign_in, leave out paths",
+      );
+      // The system prompt says the same: a missing login goes to the Vault, not straight to the owner.
+      expect(BROWSER_SECTION_TEXT).toMatch(
+        /vault_list.*browser_sign_in.*vault_request_login without paths/,
+      );
+      expect(BROWSER_SECTION_TEXT).toMatch(
+        /browser_ask_owner only for steps the vault cannot complete \(a 2FA or verification code/,
+      );
+      expect(BROWSER_SECTION_TEXT).toContain("immediately without asking in chat");
+      expect(BROWSER_SECTION_TEXT).not.toContain("a login the vault doesn't have");
+    }));
+
   it("asks after MiPi opened the page, names it on the card, and types the login once approved", () =>
     signingIn("approved", async (agent, sandbox, vault, secretId) => {
       const done = await agent.start(
@@ -2473,6 +2552,8 @@ describe("signing in in the browser with a vault login (PR 3d)", () => {
           fields: { username: "user", password: "pass" },
         },
       ]);
+      expect(results.at(-1)?.text).toContain("vault_request_login");
+      expect(results.at(-1)?.text).toContain("Settings → Vault");
       // Opening the page tainted the chat: approving remembers nothing (MIPI-118 Spec v3).
       expect(vault.botSecret(secretId)?.policy.approvedHosts).toBeUndefined();
       // Owner Decision #5: a sign-in doesn't mark the chat as holding private data.

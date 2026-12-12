@@ -1299,7 +1299,8 @@ export class MipiAgent extends DurableObject<Env> {
       if (!chosen.ok) return { ok: false, kind: "invalid", reason: chosen.reason };
       const { methods } = chosen;
       // Signing in approves the first read only on a card with no warning (MIPI-117), as the card says.
-      const coversFirstRead = !request.untrustedRun && !request.notFromOwner;
+      const coversSignIn = !request.notFromOwner;
+      const coversFirstRead = !request.untrustedRun && coversSignIn;
       // The read paths the card showed (MIPI-119), checked again: for this task only, never on a saved login's policy.
       const paths = checkLoginReadPaths(request.readPaths);
       if (!paths.ok) return { ok: false, kind: "invalid", reason: paths.reason };
@@ -1330,16 +1331,16 @@ export class MipiAgent extends DurableObject<Env> {
         });
         if (!created.ok) return created;
         // A card that warned the owner approves no read (MIPI-117): the first read asks like any other.
-        if (coversFirstRead) {
-          vault.putCardGrant({
-            secretId: created.id,
-            conversationId: pending.conversationId,
-            botId: request.botId,
-            host: site.host,
-            run,
-            readPaths,
-          });
-        }
+        vault.putCardGrant({
+          coversSignIn,
+          coversFirstRead,
+          secretId: created.id,
+          conversationId: pending.conversationId,
+          botId: request.botId,
+          host: site.host,
+          run,
+          readPaths,
+        });
         made = { id: created.id, name, site: site.host, saved: true };
         undo = () => {
           vault.removeEphemeral(created.id);
@@ -1356,6 +1357,7 @@ export class MipiAgent extends DurableObject<Env> {
           password: login.password,
           run,
           coversFirstRead,
+          coversSignIn,
           readPaths,
         });
         if (!kept.ok) return kept;
