@@ -46,6 +46,62 @@ function waitForPage(id) {
     `until python3 -c 'import json, urllib.request; t = json.load(urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=1)); raise SystemExit(0 if any(x["type"] == "page" for x in t) else 1)' 2>/dev/null; do sleep 0.2; done`,
   ]);
 }
+// Share only the network namespace of the isolated image. Run the production driver in
+// a Linux Node container even when the smoke test is launched from Windows.
+function checkDesktop(id, verify = false) {
+  const runner = docker([
+    "create",
+    "--network",
+    "container:" + id,
+    "node:22-bookworm-slim",
+    "node",
+    "--experimental-strip-types",
+    "/tmp/desktop.mjs",
+    ...(verify ? ["verify"] : []),
+  ])
+    .toString()
+    .trim();
+  try {
+    for (const file of ["cdp.ts", "page-actions.ts"]) {
+      docker([
+        "cp",
+        "src/extensions/optional/cloudflare-sandbox/" + file,
+        runner + ":/tmp/" + file,
+      ]);
+    }
+    docker(["cp", "test/sandbox-desktop-smoke.mjs", runner + ":/tmp/desktop.mjs"]);
+    docker(["start", "-a", runner]);
+    if (docker(["inspect", "--format", "{{.State.ExitCode}}", runner]).toString().trim() !== "0")
+      throw new Error("The visible desktop check failed");
+  } finally {
+    docker(["rm", "-f", runner]);
+  }
+  if (verify) return;
+  // The red owner window is on top. A missing title must fail, and the real
+  // pre-fill guard must raise the green page without another CDP activation.
+  const foreground = (title) =>
+    docker(
+      [
+        "exec",
+        "-i",
+        id,
+        "env",
+        "-i",
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        "/usr/local/bin/foreground.sh",
+      ],
+      title,
+    );
+  try {
+    foreground("missing-window");
+    throw new Error("Missing sign-in window accepted");
+  } catch (error) {
+    if (error.status !== 14) throw error;
+  }
+  foreground("  swatch-228844\n ");
+  checkDesktop(id, true);
+}
+
 function boot() {
   const id = docker(["run", "-d", "--network", "none", "-e", "WAIT_FOR_PROFILE=1", image])
     .toString()
@@ -80,6 +136,7 @@ try {
   profile(first, "ready");
   wait(first, "http://127.0.0.1:9222/json/version");
   waitForPage(first);
+  checkDesktop(first);
   docker(["exec", first, "touch", "/home/browser/profile/smoke-marker"]);
   profile(first, "prepare");
   const next = boot();
@@ -87,6 +144,7 @@ try {
   profile(next, "install");
   wait(next, "http://127.0.0.1:9222/json/version");
   waitForPage(next);
+  checkDesktop(next);
   docker(["exec", next, "test", "-f", "/home/browser/profile/smoke-marker"]);
 } finally {
   if (containers.length) docker(["rm", "-f", ...containers]);

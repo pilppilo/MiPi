@@ -500,6 +500,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       const opened = await navigate(cdp, page.sessionId, url);
       // A `#hash` on the same page keeps its document, and a filled password with it: forgotten only with the document.
       await this.#sensitive(cdp, page);
+      await this.#foreground(opened.title, "open");
       return opened;
     });
   }
@@ -511,6 +512,8 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
   async browserPage(): Promise<BrowserCall<BoundPageValue>> {
     return this.#withBrowser("running", async (cdp, page) => {
       const run = await this.ctx.storage.get<CurrentRun>(RUN_KEY);
+      const current = await currentPage(cdp, page.sessionId);
+      await this.#foreground(current.title, "page");
       return {
         ...(await currentPage(cdp, page.sessionId)),
         ...(run === undefined ? {} : { runId: run.runId }),
@@ -577,6 +580,53 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     });
   }
 
+  /** A desktop consistency check only. The run, tab, path, origin and field guards still apply.
+   * Untitled pages cannot be matched reliably without guessing Chromium's URL formatting.
+   * Ordinary browsing continues, but Vault never fills an unidentified window.
+   */
+  async #foreground(title: string, operation: "open" | "page" | "action" | "login"): Promise<void> {
+    const normalized = title.replace(/\s+/g, " ").trim();
+    const container = this.ctx.container;
+    let code: number;
+    if (!normalized || title.length > 4096) {
+      code = 15;
+    } else if (container === undefined) {
+      code = 16;
+    } else {
+      const signal = AbortSignal.timeout(5000);
+      const check = async () => {
+        const child = await container.exec(["/usr/local/bin/foreground.sh"], {
+          user: "browser",
+          stdin: "pipe",
+          stdout: "ignore",
+          stderr: "ignore",
+          signal,
+        });
+        if (!child.stdin) return 16;
+        const [, exit] = await Promise.all([
+          new Response(normalized).body!.pipeTo(child.stdin, { signal }),
+          child.exitCode,
+        ]);
+        return exit;
+      };
+      // Even exec itself or exitCode can stay pending after cancellation. Promise.race
+      // observes late rejections too, so a stuck process cannot hold the browser queue.
+      const deadline = new Promise<number>((resolve) =>
+        signal.addEventListener("abort", () => resolve(17), { once: true }),
+      );
+      code = await Promise.race([deadline, check().catch(() => (signal.aborted ? 17 : 16))]);
+    }
+    if (code === 0) return;
+    // 10 no window, 11 single mismatch, 12 ambiguous, 13 activation failed,
+    // 14 multiple mismatches, 15 unusable title, 16 exec failed, 17 deadline.
+    console.warn("sandbox.foreground", { operation, code });
+    if (operation === "login") {
+      throw new CdpError(
+        "Couldn't confirm the sign-in window in Workbench. Nothing was typed. Check the visible tab and close any duplicate sign-in windows.",
+      );
+    }
+  }
+
   /**
    * Signs in on the page open now with a login the Vault resolved (PR 3d, `sign-in.ts`). Refuses before touching a field
    * when the browser is no longer what the owner approved: another run (it restarted), another tab, or another page.
@@ -595,14 +645,19 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
           "The browser is on another tab than the one the owner approved; nothing was typed.",
         );
       }
+      const current = await currentPage(cdp, page.sessionId);
       if (
         request.expectedPathname !== undefined &&
-        URL.parse((await currentPage(cdp, page.sessionId)).url)?.pathname !==
-          request.expectedPathname
+        URL.parse(current.url)?.pathname !== request.expectedPathname
       ) {
         throw new CdpError(
           "The page changed since the owner approved this sign-in; nothing was typed.",
         );
+      }
+      await this.#foreground(current.title, "login");
+      const raised = await currentPage(cdp, page.sessionId);
+      if (raised.url !== current.url || raised.title !== current.title) {
+        throw new CdpError("The page changed while bringing it to the front; nothing was typed.");
       }
       let stage: FillLoginValue["stage"] = "username-only";
       const outcome = await actAndFollow(
@@ -676,6 +731,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
     // A filled password goes with its document, not with the address: another tab or another document forgets it.
     if (outcome.tab !== undefined) await this.ctx.storage.delete(SENSITIVE_KEY);
     else await this.#sensitive(cdp, page);
+    await this.#foreground(outcome.page.title, "action");
     return outcome.page;
   }
 
