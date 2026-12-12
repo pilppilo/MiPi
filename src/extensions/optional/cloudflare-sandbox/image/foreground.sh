@@ -1,21 +1,29 @@
 #!/bin/sh
-# A tab can be selected inside a covered Chromium window. Before a Vault fill, find
-# its window on the same X display as x11vnc. The page title is untrusted: stdin
-# only, never a command, regex, log or credential authorization.
+# Match only one Chromium window on the VNC display. Titles are untrusted data:
+# stdin only, never command arguments, patterns, logs or credential authorization.
 set -eu
 export DISPLAY=:1 LC_ALL=C.UTF-8
-title=$(cat)
-[ -n "$title" ] || exit 1
+normalize() {
+  python3 -c 'import sys; print(" ".join(sys.stdin.read().split()))'
+}
+title=$(normalize)
+[ -n "$title" ] || exit 15
 match=
+count=0
 for id in $(xdotool search --class '^chromium$'); do
-  name=$(xdotool getwindowname "$id") || continue
+  name=$(xdotool getwindowname "$id" | normalize) || continue
+  [ -n "$name" ] || continue
+  count=$((count+1))
   [ "$name" = "$title - Chromium" ] || continue
-  # Two matching windows are ambiguous. Never raise one at random.
-  [ -z "$match" ] || exit 1
+  [ -z "$match" ] || exit 12
   match=$id
 done
-[ -n "$match" ] || exit 1
-xdotool windowactivate --sync "$match"
-xdotool windowraise "$match"
-[ "$(xdotool getactivewindow)" = "$match" ]
-[ "$(xdotool getwindowname "$match")" = "$title - Chromium" ]
+[ "$count" -gt 0 ] || exit 10
+if [ -z "$match" ]; then
+  [ "$count" -eq 1 ] && exit 11
+  exit 14
+fi
+timeout -k 1 3 xdotool windowactivate --sync "$match" || exit 13
+xdotool windowraise "$match" || exit 13
+[ "$(xdotool getactivewindow)" = "$match" ] || exit 13
+[ "$(xdotool getwindowname "$match" | normalize)" = "$title - Chromium" ] || exit 13

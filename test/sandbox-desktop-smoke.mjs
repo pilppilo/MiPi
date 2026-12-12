@@ -30,7 +30,19 @@ async function watchDesktop() {
   // SetPixelFormat: little-endian BGRX. SetEncodings: raw rectangles only.
   socket.write(Buffer.from([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]));
   socket.write(Buffer.from([2, 0, 0, 1, 0, 0, 0, 0]));
-  return async (color) => {
+  const click = async () => {
+    // Real RFB PointerEvents update focus through X, just as owner input does.
+    const pointer = Buffer.alloc(6);
+    pointer[0] = 5;
+    pointer.writeUInt16BE(width >> 1, 2);
+    pointer.writeUInt16BE(height >> 1, 4);
+    for (const mask of [1, 0]) {
+      pointer[1] = mask;
+      socket.write(Buffer.from(pointer));
+    }
+    await delay(150);
+  };
+  const visible = async (color) => {
     const samples = new Set();
     for (let i = 0; i < 50; i++) {
       await delay(100);
@@ -42,9 +54,12 @@ async function watchDesktop() {
       request.writeUInt16BE(y, 4);
       socket.write(request);
       let type = (await read(1))[0];
-      while (type === 3) {
-        const length = (await read(7)).readUInt32BE(3);
-        if (length) await read(length);
+      while (type === 2 || type === 3) {
+        // Bell has no payload. Skip the ServerCutText header and clipboard bytes.
+        if (type === 3) {
+          const length = (await read(7)).readUInt32BE(3);
+          if (length) await read(length);
+        }
         type = (await read(1))[0];
       }
       assert.equal(type, 0);
@@ -72,6 +87,7 @@ async function watchDesktop() {
     );
     assert.fail("Desktop did not show " + color.toString(16));
   };
+  return { visible, click };
 }
 
 const page = (color) =>
@@ -89,7 +105,7 @@ async function connectBrowser() {
   await once(socket, "open");
   return new CdpConnection(socket);
 }
-const visible = await watchDesktop();
+const { visible, click } = await watchDesktop();
 const agent = 0x228844;
 const owner = 0xcc4422;
 let cdp = await connectBrowser();
@@ -109,6 +125,7 @@ for (const newWindow of [false, true]) {
   console.error("Checking takeover", newWindow ? "window" : "tab");
   const other = await cdp.send("Target.createTarget", { url: page(owner), newWindow });
   await visible(owner);
+  await click();
   cdp.close();
   cdp = await connectBrowser();
   const resumed = await attachToPage(cdp, first.targetId);
@@ -117,6 +134,7 @@ for (const newWindow of [false, true]) {
   if (newWindow) {
     await cdp.send("Target.activateTarget", { targetId: other.targetId });
     await visible(owner);
+    await click();
   } else {
     await cdp.send("Target.closeTarget", { targetId: other.targetId });
   }

@@ -79,14 +79,26 @@ function checkDesktop(id, verify = false) {
   if (verify) return;
   // The red owner window is on top. A missing title must fail, and the real
   // pre-fill guard must raise the green page without another CDP activation.
-  const foreground = (title) => docker(["exec", "-i", id, "/usr/local/bin/foreground.sh"], title);
+  const foreground = (title) =>
+    docker(
+      [
+        "exec",
+        "-i",
+        id,
+        "env",
+        "-i",
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        "/usr/local/bin/foreground.sh",
+      ],
+      title,
+    );
   try {
     foreground("missing-window");
     throw new Error("Missing sign-in window accepted");
   } catch (error) {
-    if (error.status !== 1) throw error;
+    if (error.status !== 14) throw error;
   }
-  foreground("swatch-228844");
+  foreground("  swatch-228844\n ");
   checkDesktop(id, true);
 }
 

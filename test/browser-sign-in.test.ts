@@ -5,7 +5,7 @@
  */
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CdpConnection,
   type CdpSocket,
@@ -58,6 +58,7 @@ class FakePage implements CdpSocket {
   readonly sent: { method: string; params: Record<string, unknown> }[] = [];
   readonly #message: ((event: { readonly data: unknown }) => void)[] = [];
   url = `${ORIGIN}/login`;
+  title = "Sign in";
   loaderId = "loader-1";
   inputs: Input[] = [];
   buttons: {
@@ -118,7 +119,7 @@ class FakePage implements CdpSocket {
       case "Page.getFrameTree":
         return { frameTree: { frame: { id: "main", loaderId: this.loaderId, url: this.url } } };
       case "Page.getNavigationHistory":
-        return { currentIndex: 0, entries: [{ url: this.url, title: "Sign in" }] };
+        return { currentIndex: 0, entries: [{ url: this.url, title: this.title }] };
       case "Page.bringToFront":
       case "DOM.scrollIntoViewIfNeeded":
       case "Page.enable":
@@ -798,13 +799,17 @@ class FakeStorage {
 /** A running container whose DevTools endpoint is `page`, over a real WebSocket pair. */
 class FakeContainer {
   foreground = "Sign in";
+  failExec = false;
+  hang = false;
   onCheck = () => {};
   exec(command: string[]) {
+    if (this.failExec) throw new Error("private details");
     expect(command).toEqual(["/usr/local/bin/foreground.sh"]);
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const exitCode = new Response(readable).text().then((title) => {
       this.onCheck();
-      return title === this.foreground ? 0 : 1;
+      if (this.hang) return new Promise<number>(() => {});
+      return title === this.foreground ? 0 : 11;
     });
     return { stdin: writable, exitCode };
   }
@@ -879,6 +884,58 @@ describe("a sign-in through MipiSandbox", () => {
     expectedRunId: "r1",
     expectedTabId: "t1",
   };
+
+  it("normalizes window whitespace and refuses unusable titles before typing", () =>
+    withSandbox("titles", async (make, page, _storage, container) => {
+      const box = make();
+      oneStep(page);
+      for (const title of ["", "x".repeat(4097)]) {
+        page.title = title;
+        expect((await box.browserFillLogin(approved)).ok).toBe(false);
+        expect(page.typed()).toEqual([]);
+      }
+      page.title = "  Sign\n   in  ";
+      container.foreground = "Sign in";
+      expect((await box.browserFillLogin(approved)).ok).toBe(true);
+    }));
+
+  it("keeps handoff available on exec failure and logs only a reason code", () =>
+    withSandbox("exec-failure", async (make, page, _storage, container) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const box = make();
+        oneStep(page);
+        container.failExec = true;
+        expect((await box.browserPage()).ok).toBe(true);
+        expect((await box.browserFillLogin(approved)).ok).toBe(false);
+        expect(page.typed()).toEqual([]);
+        expect(warn.mock.calls).toEqual([
+          ["sandbox.foreground", { operation: "page", code: 16 }],
+          ["sandbox.foreground", { operation: "login", code: 16 }],
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    }));
+
+  it("releases the browser queue when exitCode never settles", () =>
+    withSandbox("exec-timeout", async (make, page, _storage, container) => {
+      const box = make();
+      oneStep(page);
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const timer = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) => timeout(ms === 5000 ? 50 : ms));
+      try {
+        container.hang = true;
+        expect((await box.browserFillLogin(approved)).ok).toBe(false);
+        expect(page.typed()).toEqual([]);
+        container.hang = false;
+        expect((await box.browserPage()).ok).toBe(true);
+      } finally {
+        timer.mockRestore();
+      }
+    }));
 
   it("refuses to type when another window stays in front", () =>
     withSandbox("wrong-window", async (make, page, _storage, container) => {
