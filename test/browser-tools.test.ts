@@ -597,6 +597,12 @@ describe("browser backends", () => {
 const ok = <T>(value: T): BrowserCall<T> => ({ ok: true, value });
 
 class FakeSandbox implements SandboxBrowser {
+  profiles = false;
+  clears = 0;
+  async clearProfile(): Promise<void> {
+    this.clears++;
+    await this.stop();
+  }
   readonly calls: string[] = [];
   url = "about:blank";
   /** Where the next open, click or submit lands, when not where it was asked to go. */
@@ -788,11 +794,13 @@ async function openAgent(
     readBinding: (name) =>
       sandbox === undefined
         ? undefined
-        : name === "SANDBOX"
-          ? { getByName: (owner: string) => (owner === "jerome" ? sandbox : undefined) }
-          : name === "MIPI_OWNER"
-            ? "jerome"
-            : undefined,
+        : name === "BROWSER_PROFILES" && sandbox.profiles
+          ? {}
+          : name === "SANDBOX"
+            ? { getByName: (owner: string) => (owner === "jerome" ? sandbox : undefined) }
+            : name === "MIPI_OWNER"
+              ? "jerome"
+              : undefined,
     browserMeter: meter,
   });
   const harness = await Harness.open(
@@ -1666,6 +1674,32 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       report: () => {},
       ...(answer === undefined ? {} : { answer }),
     });
+
+  it("refuses reset without R2 and clears the supported browser during takeover", async () => {
+    const sandbox = runningOn("https://example.com/");
+    await withAgent("reset-unbound", sandbox, async (agent) => {
+      expect(await controlOf(agent).clearProfile()).toEqual({
+        ok: false,
+        status: 409,
+        reason: "No saved browser profile is available.",
+      });
+      expect(sandbox.clears).toBe(0);
+    });
+    sandbox.profiles = true;
+    await withAgent("reset-supported", sandbox, async (agent) => {
+      const control = controlOf(agent);
+      expect((await control.takeOver()).ok).toBe(true);
+      expect(await control.clearProfile()).toMatchObject({
+        ok: true,
+        data: {
+          backends: [{ canClearProfile: true }],
+          status: { kind: "stopped" },
+          takeover: { active: false },
+        },
+      });
+      expect(sandbox.clears).toBe(1);
+    });
+  });
 
   it("watches view-only, takes over with input, and hands back with Done answering the card", () => {
     const sandbox = runningOn("https://example.com/");

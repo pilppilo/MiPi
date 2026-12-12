@@ -157,7 +157,8 @@ export class BrowserControl {
         hoursPerMonth: settings.hoursPerMonth,
         screen: settings.screen,
       },
-      backends: this.#lane.backends.all.map(({ id, label, liveView }) => ({
+      backends: this.#lane.backends.all.map(({ id, label, liveView, lifecycle }) => ({
+        ...(lifecycle.clearProfile ? { canClearProfile: true as const } : {}),
         id,
         label,
         liveView: liveView !== undefined,
@@ -270,6 +271,33 @@ export class BrowserControl {
         // The look above may have stopped it (the month's hours ran out meanwhile): no link to a stopped browser.
         const entry = view.status.kind === "running" ? this.#viewerUrl(ready.backend) : undefined;
         return { ok: true, data: entry === undefined ? { view } : { view, liveViewUrl: entry } };
+      }),
+    );
+  }
+
+  /** Also available with the browser switched off. Never save the run being discarded. */
+  clearProfile(): Promise<BrowserReply<BrowserView>> {
+    return this.#serial(() =>
+      this.#guard<BrowserView>("clearing browser data", async () => {
+        const settings = await this.#settings();
+        const targets = this.#lane.backends.all.filter((b) => b.lifecycle.clearProfile);
+        if (!targets.length)
+          return { ok: false, status: 409, reason: "No saved browser profile is available." };
+        try {
+          let failure: unknown;
+          for (const backend of targets) {
+            try {
+              await backend.lifecycle.clearProfile?.();
+            } catch (error) {
+              this.#report("The browser: clearing " + backend.id + " failed", error);
+              failure ??= error;
+            }
+          }
+          if (failure !== undefined) throw failure;
+        } finally {
+          await this.#lane.releaseTakeover();
+        }
+        return { ok: true, data: await this.#view(settings, await this.#reconcile(settings)) };
       }),
     );
   }

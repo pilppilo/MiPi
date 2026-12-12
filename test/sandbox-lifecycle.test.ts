@@ -66,7 +66,8 @@ class FakeContainer {
   /** noVNC's port: its WebSocket end records what the viewer sent. */
   getTcpPort(): { fetch: (url: string, init?: RequestInit) => Promise<Response> } {
     return {
-      fetch: async () => {
+      fetch: async (url) => {
+        if (url.endsWith("/vnc.html")) return new Response("ready");
         const pair = new WebSocketPair();
         const end = pair[1];
         end.binaryType = "arraybuffer";
@@ -272,4 +273,138 @@ describe("the sandbox's run record (PR 3b)", () => {
       expect(event.code).toBe(1008);
       expect(types(container)).toEqual([82]);
     }));
+});
+
+describe("encrypted browser profiles", () => {
+  for (const mode of [
+    "manual",
+    "idle",
+    "corrupt",
+    "clear",
+    "failed save",
+    "unbound",
+    "unset",
+    "off",
+    "invalid",
+    "install failure",
+    "ready failure",
+    "cold",
+  ]) {
+    it(mode, () =>
+      withSandbox("profile-" + mode.replace(" ", "-"), async ({ box, container, storage }) => {
+        container.running = false;
+        const events: string[] = [];
+        let saved: ArrayBuffer | undefined;
+        let restored = "";
+        const bucket = {
+          async get() {
+            return saved ? { body: new Response(saved).body } : null;
+          },
+          async put(_path: string, body: ReadableStream) {
+            const bytes = await new Response(body).arrayBuffer();
+            if (mode === "failed save") throw new Error("offline");
+            saved = bytes;
+            events.push("saved");
+          },
+          async delete() {
+            saved = undefined;
+            events.push("deleted");
+          },
+        };
+        Object.defineProperty(box, "env", {
+          value: {
+            MIPI_OWNER: "owner",
+            MIPI_VAULT_KEY:
+              mode === "unset"
+                ? undefined
+                : mode === "off" || mode === "invalid"
+                  ? mode
+                  : btoa("k".repeat(32)),
+            BROWSER_PROFILES: mode === "unbound" ? undefined : bucket,
+          },
+        });
+        let probes = 0;
+        const original = container.getTcpPort.bind(container);
+        if (mode === "cold")
+          container.getTcpPort = () => ({
+            fetch: async (url) =>
+              ++probes === 1 ? new Response(null, { status: 503 }) : original().fetch(url),
+          });
+        Object.assign(container, {
+          async exec([, action]: string[]) {
+            events.push(action);
+            if (mode === "cold" && probes < 2) throw new Error("not ready");
+            if (mode === "ready failure" && action === "ready") throw new Error("exec unavailable");
+            return {
+              exitCode: Promise.resolve(mode === "install failure" && action === "install" ? 1 : 0),
+              stdout: new Response("profile").body,
+              stdin: new WritableStream({
+                write(bytes) {
+                  restored += new TextDecoder().decode(bytes);
+                },
+              }),
+              async output() {
+                return { exitCode: 0, stdout: new TextEncoder().encode("7").buffer };
+              },
+            };
+          },
+        });
+        container.destroyWith = async () => {
+          events.push("destroy");
+          container.running = false;
+        };
+        if (mode === "ready failure") {
+          await expect(box.start("desktop")).rejects.toThrow("exec unavailable");
+          expect(container.running).toBe(false);
+          expect(storage.alarm).toBeNull();
+          for (const key of [RUN_KEY, "screen", "profileRestored"])
+            expect(await storage.get(key)).toBeUndefined();
+          return;
+        }
+        await box.start("desktop");
+        if (["unbound", "unset", "invalid", "off"].includes(mode)) {
+          await box.clearProfile();
+          expect(events).toEqual(mode === "unbound" ? ["destroy"] : ["destroy", "deleted"]);
+          return;
+        }
+        if (mode === "idle") {
+          await storage.put(RUN_KEY, { runId: "idle", startedAt: 0, idleUntil: 1 });
+          await box.alarm();
+        } else await box.stop();
+        expect(container.running).toBe(false);
+        expect(await storage.get(RUN_KEY)).toBeUndefined();
+        if (mode === "failed save") {
+          expect(saved).toBeUndefined();
+          expect(events).toContain("prepare");
+          return;
+        }
+        expect(events.slice(-2)).toEqual(["saved", "destroy"]);
+        expect(new TextDecoder().decode(saved)).not.toContain("profile");
+        events.length = 0;
+        if (mode === "corrupt") saved = new ArrayBuffer(2);
+        await box.start("desktop");
+        if (mode === "corrupt") {
+          await box.stop();
+          expect(events).not.toContain("prepare");
+          expect(saved?.byteLength).toBe(2);
+          return;
+        }
+        if (mode === "install failure") {
+          expect(events).toEqual(["restore", "install", "ready"]);
+          const backup = saved;
+          await box.stop();
+          expect(saved).toBe(backup);
+          expect(events).not.toContain("prepare");
+          return;
+        }
+        expect(restored).toBe("profile");
+        expect(events).toEqual(["restore", "install"]);
+        if (mode === "clear") {
+          await box.clearProfile();
+          expect(events.slice(2)).toEqual(["destroy", "deleted"]);
+          expect(saved).toBeUndefined();
+        } else await box.stop();
+      }),
+    );
+  }
 });

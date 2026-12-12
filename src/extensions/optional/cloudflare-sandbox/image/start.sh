@@ -34,7 +34,20 @@ socat TCP-LISTEN:9223,fork,reuseaddr TCP:127.0.0.1:9222 &
 # Chromium comes back if it is closed. --no-sandbox: the container is the sandbox, and Chromium's own needs user
 # namespaces the platform may not give it (recorded as a spike question).
 (
-  while true; do
+  if [ "${WAIT_FOR_PROFILE:-0}" = 1 ]; then
+    i=0
+    while [ ! -e /tmp/mipi-profile-ready ]; do
+      if [ "$i" -ge 600 ]; then
+        echo "sandbox: profile startup timed out" >&2
+        # In a POSIX subshell $$ still names the parent, now websockify under tini.
+        kill -TERM "$$"
+        exit 1
+      fi
+      sleep 0.1
+      i=$((i+1))
+    done
+  fi
+  while [ ! -e /tmp/mipi-chromium-stop ]; do
     chromium \
       --no-sandbox \
       --disable-dev-shm-usage \
@@ -44,7 +57,10 @@ socat TCP-LISTEN:9223,fork,reuseaddr TCP:127.0.0.1:9222 &
       --user-data-dir="$HOME/profile" \
       --window-position=0,0 \
       --window-size="$(echo "$SCREEN" | tr x ,)" \
-      about:blank || echo "sandbox: chromium exited with $?" >&2
+      about:blank &
+    pid=$!
+    echo "$pid" > /tmp/mipi-chromium.pid.tmp && mv /tmp/mipi-chromium.pid.tmp /tmp/mipi-chromium.pid
+    wait "$pid" || echo "sandbox: chromium exited with $?" >&2
     sleep 1
   done
 ) &
