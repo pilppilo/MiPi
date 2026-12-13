@@ -17,8 +17,7 @@ import { logRefusedRequest } from "../agent/diag.ts";
 import { MIPI_VERSION, PI_DURABLE_VERSION } from "../version.ts";
 import { laneLiveView } from "../agent/composition.ts";
 
-import { probeName, probePath } from "./image-probe.ts";
-export { MipiAgent } from "./image-probe.ts";
+export { MipiAgent } from "../agent/agent-do.ts";
 // The cloud sandbox's container (MIPI-25). Bound on staging only for now; production exports the class unbound.
 export { MipiSandbox } from "../agent/composition.ts";
 
@@ -80,14 +79,6 @@ export default {
     // Admin routes are for the deploy scripts only: the Access service token, or `ADMIN_TOKEN` before Access.
     if (url.pathname.startsWith("/api/admin/")) {
       const admin = await authenticate(request, env, "admin");
-      if (
-        admin.kind === "admin" &&
-        url.pathname === probePath &&
-        env.MIPI_ENV === "staging" &&
-        env.MIPI_OWNER !== probeName
-      ) {
-        return env.AGENT.getByName(probeName).fetch(request);
-      }
       return admin.kind === "admin"
         ? handleAdmin(request, env, url.pathname)
         : refuse(request, admin);
