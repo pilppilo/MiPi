@@ -1,7 +1,15 @@
 import { photo } from "./photo.ts";
 import { MAX_FILES, MAX_UPLOAD, decodedLength } from "../lib/chat-images.ts";
 import { findModel, modelOptions } from "./models-settings.ts";
-import { type KeyboardEvent, type Ref, type SubmitEvent, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type Ref,
+  type SubmitEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { MAX_PROMPT_CHARACTERS } from "../protocol.ts";
 import { ConversationEffortPicker, ConversationModelPicker } from "./ConversationDetails.tsx";
 import { sendsMessage } from "./keys.ts";
@@ -45,12 +53,12 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const [encoding, setEncoding] = useState<number>();
   const busy = encoding !== undefined && encoding === activeConversationId;
   const generation = useRef(0);
-  useEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    setEncoding(undefined);
+    return () => {
       generation.current++;
-    },
-    [activeConversationId],
-  );
+    };
+  }, [activeConversationId]);
   const [error, setError] = useState("");
   const available = session.capabilities.has("chat.images") && !readOnly;
   const known = modelOptions(options);
@@ -80,16 +88,18 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
     try {
       const next = [...images];
       for (const f of files) {
-        next.push(await photo(f));
+        const prepared = await photo(f);
+        if (token !== generation.current) return;
+        next.push(prepared);
         if (next.reduce((n, p) => n + decodedLength(p.data), 0) > MAX_UPLOAD)
           throw new Error("Images exceed 2 MiB together. Choose fewer or smaller images.");
       }
-      session.setPictures?.(activeConversationId, next);
+      if (token === generation.current) session.setPictures?.(activeConversationId, next);
     } catch (e) {
       if (token === generation.current)
         setError(e instanceof Error ? e.message : "Could not read image.");
     } finally {
-      setEncoding((id) => (id === activeConversationId ? undefined : id));
+      if (token === generation.current) setEncoding(undefined);
     }
   };
   useEffect(() => setError(""), [activeConversationId]);
@@ -202,7 +212,9 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
                   <MessageStamp stamp={input.stamp} />
                 ) : null}
                 {input.text}
-                {input.imageCount ? " [Image]".repeat(input.imageCount) : null}
+                {input.imageCount
+                  ? (input.text ? " " : "") + "[Image] ".repeat(input.imageCount).trimEnd()
+                  : null}
               </div>
               {input.mode === "steer" ? (
                 <span className="queued-state">Joining the reply</span>
@@ -225,7 +237,9 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
             <li key={message.id}>
               <div className="queued-text">
                 {message.text}
-                {message.images ? " [Image]".repeat(message.images.length) : null}
+                {message.images
+                  ? (message.text ? " " : "") + "[Image] ".repeat(message.images.length).trimEnd()
+                  : null}
               </div>
               <span className="queued-state">Sending</span>
             </li>

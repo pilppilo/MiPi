@@ -319,7 +319,9 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
             <li key={id}>
               <article className="transcript-message transcript-message--user transcript-message--sending">
                 <span className="visually-hidden">You</span>
-                <MessageText text={images ? text + " [Image]".repeat(images.length) : text} />
+                <MessageText
+                  text={images ? (text + " [Image]".repeat(images.length)).trimStart() : text}
+                />
               </article>
             </li>
           ))}
@@ -787,7 +789,7 @@ function QuietMessage({
       return (
         <article className="transcript-message transcript-message--user" title={time}>
           <span className="visually-hidden">You</span>
-          <Pictures entry={entry} /> <MessageText text={entry.caption ?? entry.text} />
+          <Pictures entry={entry} /> <EntryText entry={entry} />
         </article>
       );
     case "assistant":
@@ -1041,7 +1043,7 @@ export function TranscriptMessage({
       {formattedRoles.has(entry.role) ? (
         <Markdown text={entry.text} />
       ) : (
-        <MessageText text={entry.caption ?? entry.text} />
+        <EntryText entry={entry} />
       )}
       {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
     </article>
@@ -1148,6 +1150,11 @@ const formatAbsoluteTime = (timestamp: Date): string =>
 const capitalize = (value: string): string =>
   value.length === 0 ? value : value[0].toUpperCase() + value.slice(1);
 
+function EntryText({ entry }: { entry: TranscriptEntry }) {
+  const text = entry.caption ?? entry.text;
+  return text ? <MessageText text={text} /> : null;
+}
+
 function Pictures({ entry }: { entry: TranscriptEntry }) {
   return entry.images?.map((src, index) => (
     <span key={src}>
@@ -1170,6 +1177,13 @@ function Pictures({ entry }: { entry: TranscriptEntry }) {
       </button>
       <dialog
         className="chat-viewer"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            event.preventDefault();
+            event.currentTarget.close();
+          }
+        }}
         onClick={(event) => {
           if (event.target === event.currentTarget) event.currentTarget.close();
         }}

@@ -1385,6 +1385,14 @@ export interface UnknownServerEvent {
 export type ReceivedServerEvent = ServerEvent | UnknownServerEvent;
 
 export class InvalidClientCommand extends Error {}
+export class OversizedFrame extends InvalidClientCommand {}
+export class InvalidAttachments extends InvalidClientCommand {
+  readonly requestId: string;
+  constructor(requestId: string, message: string) {
+    super(message);
+    this.requestId = requestId;
+  }
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -2680,6 +2688,8 @@ export function parseClientCommand(message: string): ClientCommand {
   try {
     value = JSON.parse(message);
   } catch (error) {
+    if (message.length > MAX_CLIENT_FRAME_CHARACTERS)
+      throw new OversizedFrame("Command frame exceeds the size limit");
     throw new InvalidClientCommand("Message must contain valid JSON", { cause: error });
   }
   if (!isRecord(value) || typeof value.type !== "string") {
@@ -2691,7 +2701,7 @@ export function parseClientCommand(message: string): ClientCommand {
     (message.length > MAX_CLIENT_FRAME_CHARACTERS &&
       (value.type !== "prompt.submit" || value.images === undefined))
   )
-    throw new InvalidClientCommand("Command frame exceeds the size limit");
+    throw new OversizedFrame("Command frame exceeds the size limit");
   if (value.type === "presence.visible") {
     if (typeof value.visible !== "boolean") {
       throw new InvalidClientCommand("visible must be a boolean");
@@ -2801,7 +2811,7 @@ export function parseClientCommand(message: string): ClientCommand {
       let images: Attachment[] | undefined;
       if (value.images !== undefined) {
         if (!Array.isArray(value.images) || !value.images.length || value.images.length > MAX_FILES)
-          throw new InvalidClientCommand("Send one to four images.");
+          throw new InvalidAttachments(requestId, "Send one to four images.");
         let bytes = 0,
           chars = 0;
         images = value.images.map((part: unknown) => {
@@ -2811,15 +2821,15 @@ export function parseClientCommand(message: string): ClientCommand {
             typeof part.mimeType !== "string" ||
             !/^image\/(png|jpeg|webp|bmp|gif)$/.test(part.mimeType)
           )
-            throw new InvalidClientCommand("Invalid image attachment");
+            throw new InvalidAttachments(requestId, "Invalid image attachment");
           bytes += decodedLength(part.data);
           chars += part.data.length;
           if (bytes > MAX_UPLOAD)
-            throw new InvalidClientCommand("Images must total at most 2 MiB.");
+            throw new InvalidAttachments(requestId, "Images must total at most 2 MiB.");
           return { data: part.data, mimeType: part.mimeType };
         });
         if (message.length - chars > MAX_CLIENT_FRAME_CHARACTERS + 4096)
-          throw new InvalidClientCommand("Image envelope too large");
+          throw new OversizedFrame("Image envelope too large");
       }
       if (typeof value.content !== "string" || (!images && value.content.trim().length === 0)) {
         throw new InvalidClientCommand("content must contain text");

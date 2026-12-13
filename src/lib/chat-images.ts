@@ -140,6 +140,7 @@ export function cleanRaster(b: Uint8Array, mime: string) {
       if (i + 2 > b.length) return invalid();
       const n = v.getUint16(i);
       if (n < 2 || i + n > b.length) return invalid();
+      // Keep JPEG color profiles for wide-gamut photos. A profile may include descriptive text.
       const icc =
         m === 226 &&
         n >= 16 &&
@@ -147,10 +148,6 @@ export function cleanRaster(b: Uint8Array, mime: string) {
       i += n;
       if (m === 218) while (i < b.length && b[i] !== 255) i++;
       if (icc || (m !== 254 && !(m >= 224 && m <= 239 && m !== 238))) copy(start, i);
-      // Entropy data after a stuffed byte or restart marker.
-      while (i < b.length && b[i] !== 255) {
-        out[j++] = b[i++]!;
-      }
     }
     return invalid();
   }

@@ -1,4 +1,4 @@
-import type { Attachment } from "../../lib/chat-images.ts";
+import { MAX_FILES, MAX_UPLOAD, decodedLength, type Attachment } from "../../lib/chat-images.ts";
 /**
  * The web session's core (COD-245): the chat connection, protocol framing, the outbox and its replay, transcript
  * paging, on-demand usage reads and the diagnostics live tail. Plain TypeScript with no DOM and no React: the host
@@ -235,6 +235,7 @@ export class SessionClient {
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
   // Merge every revision, but publish it together with the image receipt if the
   // watch wins the race. Without that receipt two tabs' photos are indistinguishable.
+  readonly #backfillOnPublish = new Set<number>();
   readonly #heldViews = new Map<number, ReturnType<ConversationTranscript["merge"]>>();
   readonly #pendingImages = new Map<
     string,
@@ -510,16 +511,8 @@ export class SessionClient {
     if (parsed.type === "unknown") return;
 
     if (parsed.type === "conversation.view") {
+      this.#backfillOnPublish.add(parsed.conversationId);
       this.#showView(parsed.conversationId, parsed.view);
-      // The server retains a tiny raw window per tab. Backfill one projected page on
-      // connection without disturbing older history already merged by the transcript.
-      const snapshot = this.#state.session.snapshots[parsed.conversationId];
-      if (
-        snapshot?.earlier &&
-        snapshot.entries.length <= 3 &&
-        this.#capabilities.has("chat.boundedHistory")
-      )
-        this.loadEarlier(parsed.conversationId);
       return;
     }
     // Diagnostics never reach the session reducer: a live frame leaves the conversation state alone.
@@ -833,6 +826,14 @@ export class SessionClient {
       session,
       sending: snapshot ? stillSending(sending, snapshot) : sending,
     });
+    // A reconnect snapshot may have been held until the receipt arrived.
+    if (
+      this.#backfillOnPublish.delete(conversationId) &&
+      snapshot?.earlier &&
+      snapshot.entries.length <= 3 &&
+      this.#capabilities.has("chat.boundedHistory")
+    )
+      this.loadEarlier(conversationId);
     this.#resolveImages(conversationId, true);
     const waiters = this.#viewWaiters.get(conversationId);
     if (waiters !== undefined) {
@@ -1252,7 +1253,13 @@ export class SessionClient {
   readonly sendDraft = (conversationId: number): boolean => {
     const text = (this.#state.drafts.get(conversationId) ?? "").trim();
     const images = this.#state.pictures.get(conversationId);
-    if (images && !this.#capabilities.has("chat.images")) return false;
+    if (
+      images &&
+      (!this.#capabilities.has("chat.images") ||
+        images.length > MAX_FILES ||
+        images.reduce((n, p) => n + decodedLength(p.data), 0) > MAX_UPLOAD)
+    )
+      return false;
     if ((!images && text.length === 0) || this.#open() === undefined) return false;
     if (text.length > MAX_PROMPT_CHARACTERS) {
       this.#dispatch({
@@ -1415,14 +1422,21 @@ export class SessionClient {
    */
   readonly stopRun = async (conversationId: number): Promise<boolean> => {
     this.#returnUnsent(conversationId);
-    const hadImages = this.#state.session.snapshots[conversationId]?.queued.some(
-      (q) => q.withdrawable && q.imageCount,
-    );
+    const hadImages =
+      [...this.#pendingImages.values()].some((p) => p.conversationId === conversationId) ||
+      this.#state.sending.some(
+        (m) => m.conversationId === conversationId && m.images && m.state === "accepted",
+      ) ||
+      this.#state.session.snapshots[conversationId]?.queued.some(
+        (q) => q.withdrawable && q.imageCount,
+      );
     const result = await this.stopConversation(conversationId);
     if (!result.ok) {
       this.#dispatch({ type: "error", message: result.message });
       return false;
     }
+    for (const [id, pending] of this.#pendingImages)
+      if (pending.conversationId === conversationId) this.#pendingImages.delete(id);
     this.#dropSending(
       (message) => message.conversationId === conversationId && message.state === "accepted",
     );

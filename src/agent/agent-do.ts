@@ -181,7 +181,8 @@ import {
   capabilityList,
   CORE_CAPABILITIES,
   InvalidClientCommand,
-  MAX_CLIENT_FRAME_CHARACTERS,
+  InvalidAttachments,
+  OversizedFrame,
   MAX_IMAGE_FRAME_CHARACTERS,
   parseClientCommand,
   type ClientCommand,
@@ -2554,7 +2555,7 @@ export class MipiAgent extends DurableObject<Env> {
 
   async readChatImage(id: number, entryId: number, messageIndex: number, partIndex: number) {
     await this.#reopenIfStaleExport();
-    if (this.#state.kind !== "open") return;
+    if (this.#state.kind !== "open") return null;
     return this.#harness.commit(async (tx) => {
       const visible = await listVisible(tx, OWNER_ALL_SCOPE, { recordsOnly: true });
       const conversation = visible.find((c) => c.id === id);
@@ -2793,7 +2794,17 @@ export class MipiAgent extends DurableObject<Env> {
       command = parseClientCommand(message);
     } catch (error) {
       if (!(error instanceof InvalidClientCommand)) throw error;
-      if (message.length > MAX_CLIENT_FRAME_CHARACTERS) {
+      if (error instanceof InvalidAttachments) {
+        this.#send(socket, {
+          type: "command.result",
+          command: "prompt.submit",
+          requestId: error.requestId,
+          ok: false,
+          error: { code: "command_failed", message: error.message },
+        });
+        return;
+      }
+      if (error instanceof OversizedFrame) {
         this.#send(socket, {
           type: "error",
           error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
@@ -3270,9 +3281,6 @@ export class MipiAgent extends DurableObject<Env> {
         if (await isPausedNow(this.#harness)) {
           throw new Error(PAUSED_REPLY);
         }
-        // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
-        // still woken. An early alarm is harmless; a missing one strands the turn.
-        await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
         const prepare = async () => {
           if (!command.images) return;
           if (this.env.MIPI_ENV !== "staging") throw new Error("Image uploads are disabled.");
@@ -3284,6 +3292,10 @@ export class MipiAgent extends DurableObject<Env> {
           return { model, parts: await this.#images.fit(command.images, fitLimits(model)) };
         };
         const prepared = await prepare();
+        // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
+        // still woken. An early alarm is harmless; a missing one strands the turn.
+        await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
+
         const text = stampInput(
           ownerName(this.env.MIPI_OWNER),
           command.content,

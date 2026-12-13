@@ -1197,6 +1197,52 @@ describe("drafts and instant send (MIPI-129)", () => {
       expect(shown(made)).toEqual([]);
     },
   );
+  it("settles an image before the held reconnect window and requests one backfill", async () => {
+    const made = connectedImages();
+    const id = sendImage(made);
+    made.transport.drop();
+    made.transport.receive(snapshot([...CONTROL, "chat.images", "chat.boundedHistory"]));
+    const frame = displayed([51, 52, 53]);
+    made.transport.receive({ ...frame, view: { ...frame.view, before: 50 } });
+    made.transport.receive(receipt(id, 50));
+    await turn();
+    expect(shown(made)).toEqual([]);
+    expect(made.transport.sent.filter((m) => m.type === "conversation.entries")).toHaveLength(1);
+  });
+  it("stops an acknowledged pending image before the queue view and forgets lookups", async () => {
+    const made = connectedImages();
+    const id = sendImage(made);
+    made.transport.receive(receipt(id, "pending"));
+    await turn();
+    const lookup = made.transport.sent.find((m) => m.type === "prompt.placement")!;
+    const stopped = made.client.stopRun(1);
+    const stop = made.transport.sent.find((m) => m.type === "conversation.stop")!;
+    made.transport.receive({
+      type: "command.result",
+      command: "conversation.stop",
+      requestId: stop.requestId,
+      ok: true,
+      conversationId: 1,
+      withdrawn: [""],
+    });
+    await stopped;
+    expect(made.client.getState().session.error).toContain("Reattach");
+    made.transport.receive({
+      ...receipt(String(lookup.requestId), "pending"),
+      command: "prompt.placement",
+    });
+    made.transport.receive(displayed([8]));
+    expect(made.transport.sent.filter((m) => m.type === "prompt.placement")).toHaveLength(1);
+  });
+  it("refuses oversize restored drafts before enqueue and preserves all attachments", () => {
+    const made = connectedImages();
+    for (const files of [Array(5).fill(photo), [{ ...photo, data: "A".repeat(2796216) }]]) {
+      made.client.setPictures(1, files);
+      expect(made.client.sendDraft(1)).toBe(false);
+      expect(made.client.getState().pictures.get(1)).toEqual(files);
+      expect(submits(made)).toHaveLength(0);
+    }
+  });
   it("rechecks placement when a newer watch revision overtakes a pending lookup", async () => {
     const made = connectedImages();
     const id = sendImage(made);

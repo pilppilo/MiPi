@@ -314,10 +314,11 @@ export async function planPass(
       to = Math.max(to, entry.id);
       untrusted ||= entryTouches(entry, options.untrustedTools);
       external ||= UserEntry.is(entry) && options.origins.isExternalTranscript(messageText(entry));
-      for (const line of passLines([entry])) {
+      for (const line of passLines([entry]).reverse()) {
         hasUser ||= line.speaker === "user";
         if (remaining > 0) {
-          const kept = newestLines([line], remaining)[0]!;
+          const [kept] = newestLines([line], remaining);
+          if (!kept) continue;
           lines.push(kept);
           remaining -= kept.text.length;
         }

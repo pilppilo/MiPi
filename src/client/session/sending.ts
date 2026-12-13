@@ -59,7 +59,12 @@ export function stillSending(
       if (queued) takenQueued.add(queued.submissionId);
       else if (
         message.entryId === undefined ||
-        !snapshot.entries.some((entry) => entry.id === message.entryId)
+        (!snapshot.entries.some((entry) => entry.id === message.entryId) &&
+          !(
+            snapshot.earlier &&
+            snapshot.entries.length > 0 &&
+            snapshot.entries[0]!.id > message.entryId
+          ))
       )
         left.push(message);
       continue;

@@ -200,6 +200,7 @@ async function handleImage(request: Request, url: URL, env: Env) {
     Number(match[3]),
     Number(match[4]),
   );
+  if (image === null) return new Response(null, { status: 503 });
   return image
     ? new Response(image.bytes, { headers: { "Content-Type": image.mimeType } })
     : new Response(null, { status: 404 });

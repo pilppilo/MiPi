@@ -3,7 +3,7 @@ import { type Attachment, MAX_SIDE, MAX_UPLOAD, raster } from "../lib/chat-image
 export async function photo(file: File): Promise<Attachment> {
   if (file.size > 32 * 1024 * 1024) throw new Error("Choose an image smaller than 32 MiB.");
   const { width, height } = raster(new Uint8Array(await file.arrayBuffer()), 16384);
-  if (width * height > 48_000_000) throw new Error("Choose an image under 48 megapixels.");
+  if (width * height > 50_000_000) throw new Error("Choose an image of at most 50 megapixels.");
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
@@ -38,7 +38,7 @@ export async function photo(file: File): Promise<Attachment> {
     return await new Promise<Attachment>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () =>
-        resolve({ mimeType: blob.type, data: String(reader.result).split(",")[1]! });
+        resolve({ mimeType: blob.type || mimeType, data: String(reader.result).split(",")[1]! });
       reader.onerror = () => reject(new Error("Could not read image."));
       reader.readAsDataURL(blob);
     });

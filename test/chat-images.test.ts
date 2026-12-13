@@ -222,6 +222,19 @@ it("fits a real image-only web send once, projects the watch, and reads it throu
       }
     };
     const view = await next("conversation.view");
+    // Larger than a text frame but within the image ceiling. This connection must remain usable.
+    socket.send(
+      JSON.stringify({
+        ...input,
+        conversationId: view.conversationId,
+        images: Array(5).fill({ ...part, data: "A".repeat(140000) }),
+      }),
+    );
+    expect(await next("command.result")).toMatchObject({
+      ok: false,
+      requestId: input.requestId,
+      error: { code: "command_failed", message: "Send one to four images." },
+    });
     const wire = JSON.stringify({
       ...input,
       conversationId: view.conversationId,

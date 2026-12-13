@@ -135,6 +135,9 @@ it("preserves ICC APP2 and standalone TEM, rejects a dangling JPEG prefix", () =
     217,
   ]);
   expect(cleanRaster(b, "image/jpeg")).toEqual(b);
+  expect(() =>
+    cleanRaster(new Uint8Array([255, 216, 255, 225, 0, 2, 42, 255, 217]), "image/jpeg"),
+  ).toThrow();
   expect(() => cleanRaster(b.slice(0, -1), "image/jpeg")).toThrow();
 });
 
