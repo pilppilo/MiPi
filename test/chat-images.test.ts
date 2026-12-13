@@ -414,6 +414,43 @@ it("separates large text from image bytes and provider wrappers", async () => {
   }
 });
 
+it.each([
+  { type: "image_url", image_url: { url: "data:image/png;base64," + png } },
+  { type: "input_image", image_url: "data:image/png;base64," + png },
+])("reports only the prepared JSON byte counts for $type", async (image) => {
+  const models = createModels();
+  models.setProvider(fauxProvider().provider);
+  const model = models.getModel("faux", "faux-1")!;
+  const stream = vi.spyOn(models, "streamSimple").mockImplementation(() => {
+    throw new Error("dispatch reached");
+  });
+  const diag = { emit: vi.fn() };
+  const body = { content: [image], label: "é" };
+  expect(() =>
+    guardImages(models, diag).streamSimple(
+      model,
+      { messages: [{ role: "user", content: [part], timestamp: 1 }] },
+      { onPayload: () => body },
+    ),
+  ).toThrow("dispatch reached");
+  const onPayload = stream.mock.calls[0]![2]!.onPayload!;
+  await expect(onPayload({ content: [] }, model)).resolves.toBe(body);
+  expect(diag.emit).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: "chat.images.dispatch",
+      detail: {
+        model: model.id,
+        api: model.api,
+        imageCount: 1,
+        messageImageBytes: png.length,
+        payloadDataBytes: png.length,
+        payloadEnvelopeBytes: new TextEncoder().encode(JSON.stringify(image)).length - png.length,
+        serializedPayloadBytes: new TextEncoder().encode(JSON.stringify(body)).length,
+      },
+    }),
+  );
+});
+
 it.each(["throw", "replace"])(
   "guards composed generation when beforeRequest runs in %s mode",
   async (mode) => {

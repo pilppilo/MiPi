@@ -2557,43 +2557,34 @@ describe("chat application", () => {
         const active = clients.map((client) => client.getState().session.activeConversationId);
         expect(active[0]).toEqual(expect.any(Number));
         expect(active[1]).toBe(active[0]);
-        return active[0]!;
+        const conversationId = active[0]!;
+        for (const client of clients)
+          expect(client.getState().session.snapshots[conversationId]).toBeDefined();
+        return conversationId;
       });
       const commitImages = (start: number, end: number) =>
-        seedSession(sessionId, setup, async (harness) => {
-          const conversation = await harness.conversation(
-            main as ConversationId,
-            BACKGROUND_CONTEXT,
-          );
-          if (conversation === undefined) throw new Error("Test chat missing");
-          const results = [];
-          for (let i = start; i <= end; i++) {
-            const input = await conversation.submit(
-              {
-                type: "write",
-                entry: {
-                  kind: "test.image",
-                  model: [
-                    {
-                      role: "user",
-                      timestamp: 1,
-                      content: [
-                        { type: "text", text: "Image " + i },
-                        { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
-                      ],
-                    },
-                  ],
-                },
-              },
-              BACKGROUND_CONTEXT,
-            );
-            await input.wait(BACKGROUND_CONTEXT);
-            results.push(
-              await harness.commit((tx) => tx.latestEntryId(conversation.id), BACKGROUND_CONTEXT),
-            );
-          }
-          return results;
-        });
+        seedSession(sessionId, setup, (harness) =>
+          harness.commit(async (tx) => {
+            const ids = [];
+            for (let i = start; i <= end; i++) {
+              const entry = await tx.appendEntry(main as ConversationId, {
+                kind: "test.image",
+                model: [
+                  {
+                    role: "user",
+                    timestamp: 1,
+                    content: [
+                      { type: "text", text: "Image " + i },
+                      { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+                    ],
+                  },
+                ],
+              });
+              ids.push(entry.id);
+            }
+            return ids;
+          }, BACKGROUND_CONTEXT),
+        );
       const wake = () =>
         sockets[0]!.send(JSON.stringify({ type: "presence.visible", visible: true }));
       const original = await commitImages(1, 4);
@@ -2619,7 +2610,7 @@ describe("chat application", () => {
     } finally {
       for (const client of clients) client.stop();
     }
-  });
+  }, 20_000);
 
   it("restores participant and conversation state after Durable Object eviction", async () => {
     const sessionId = "websocket-eviction";

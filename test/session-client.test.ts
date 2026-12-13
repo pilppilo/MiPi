@@ -1521,66 +1521,100 @@ describe("message search and jumping to a message (MIPI-132)", () => {
     expect(client.getState().jump).toBeUndefined();
   });
 
-  it("opens another conversation far back: loads around the message, with a gap up to the newest", async () => {
-    const { client, transport } = setup();
-    transport.connected();
-    transport.receive(
-      snapshot(SEARCH, [
-        { id: 1, kind: "main" },
-        { id: 2, kind: "bot", name: "Garden" },
-      ]),
-    );
-    transport.clear();
-    const jumping = client.openEntry(2, 30);
-    expect(client.getState().jump).toMatchObject({ status: "loading" });
-    expect(transport.sent[0]).toMatchObject({ type: "conversation.open", conversationId: 2 });
-    transport.receive(view(2, [200, 201], 199));
-    await vi.waitFor(() =>
-      expect(transport.sent.filter(({ type }) => type === "conversation.entries")).toHaveLength(2),
-    );
-    const [upTo, after] = transport.sent.filter(({ type }) => type === "conversation.entries");
-    expect(upTo).toMatchObject({
-      conversationId: 2,
-      maxEntryId: 30,
-      order: "descending",
-      limit: 26,
-    });
-    expect(after).toMatchObject({
-      conversationId: 2,
-      minEntryId: 31,
-      order: "ascending",
-      limit: 25,
-    });
-    // 26 up to the message (one more before the window), and 25 after it.
-    const below = Array.from({ length: 26 }, (_, index) => entry(30 - index, 2));
-    const above = Array.from({ length: 25 }, (_, index) => entry(31 + index, 2));
-    transport.receive({
-      type: "command.result",
-      command: "conversation.entries",
-      requestId: upTo!["requestId"],
-      ok: true,
-      conversationId: 2,
-      page: { items: below, next: {} },
-    });
-    transport.receive({
-      type: "command.result",
-      command: "conversation.entries",
-      requestId: after!["requestId"],
-      ok: true,
-      conversationId: 2,
-      page: { items: above, next: {} },
-    });
-    await jumping;
-    expect(client.getState().jump).toEqual({ conversationId: 2, entryId: 30, status: "ready" });
-    const snapshotOf = client.getState().session.snapshots[2]!;
-    const ids = snapshotOf.entries.map(({ id }) => id);
-    expect(ids[0]).toBe(6);
-    expect(ids).toContain(30);
-    expect(ids.at(-1)).toBe(201);
-    // Missing between the window and the newest entries, and more before the window.
-    expect(snapshotOf.gaps).toEqual([expect.objectContaining({ after: 55, upTo: 200 })]);
-    expect(snapshotOf.earlier).toBe(true);
-  });
+  it.each([false, true])(
+    "opens a distant search hit without downloading the middle (bounded history %s)",
+    async (bounded) => {
+      const { client, transport } = setup();
+      transport.connected();
+      transport.receive(
+        snapshot(bounded ? [...SEARCH, "chat.boundedHistory"] : SEARCH, [
+          { id: 1, kind: "main" },
+          { id: 2, kind: "bot", name: "Garden" },
+        ]),
+      );
+      transport.clear();
+      const jumping = client.openEntry(2, 30);
+      expect(client.getState().jump).toMatchObject({ status: "loading" });
+      expect(transport.sent[0]).toMatchObject({ type: "conversation.open", conversationId: 2 });
+      transport.receive(view(2, [200, 201, 202, 203], 199));
+      await vi.waitFor(() =>
+        expect(transport.sent.filter(({ type }) => type === "conversation.entries")).toHaveLength(
+          2,
+        ),
+      );
+      const [upTo, after] = transport.sent.filter(({ type }) => type === "conversation.entries");
+      expect(upTo).toMatchObject({
+        conversationId: 2,
+        maxEntryId: 30,
+        order: "descending",
+        limit: 26,
+      });
+      expect(after).toMatchObject({
+        conversationId: 2,
+        minEntryId: 31,
+        order: "ascending",
+        limit: 25,
+      });
+      // 26 up to the message (one more before the window), and 25 after it.
+      const below = Array.from({ length: 26 }, (_, index) => entry(30 - index, 2));
+      const above = Array.from({ length: 25 }, (_, index) => entry(31 + index, 2));
+      transport.receive({
+        type: "command.result",
+        command: "conversation.entries",
+        requestId: upTo!["requestId"],
+        ok: true,
+        conversationId: 2,
+        page: { items: below, next: {} },
+      });
+      transport.receive({
+        type: "command.result",
+        command: "conversation.entries",
+        requestId: after!["requestId"],
+        ok: true,
+        conversationId: 2,
+        page: { items: above, next: {} },
+      });
+      await jumping;
+      expect(client.getState().jump).toEqual({ conversationId: 2, entryId: 30, status: "ready" });
+      const snapshotOf = client.getState().session.snapshots[2]!;
+      const ids = snapshotOf.entries.map(({ id }) => id);
+      expect(ids[0]).toBe(6);
+      expect(ids).toContain(30);
+      expect(ids.at(-1)).toBe(203);
+      // Missing between the window and the newest entries, and more before the window.
+      const jumpGap = expect.objectContaining({ after: 55, upTo: 200 });
+      expect(snapshotOf.gaps).toEqual([jumpGap]);
+      expect(snapshotOf.earlier).toBe(true);
+      await Promise.resolve();
+      expect(transport.sent.filter(({ type }) => type === "conversation.entries")).toHaveLength(2);
+
+      if (bounded) {
+        transport.clear();
+        transport.receive(view(2, [206, 207], 205));
+        await vi.waitFor(() =>
+          expect(transport.sent).toEqual([
+            expect.objectContaining({
+              type: "conversation.entries",
+              minEntryId: 204,
+              maxEntryId: 205,
+            }),
+          ]),
+        );
+        transport.receive({
+          type: "command.result",
+          command: "conversation.entries",
+          requestId: transport.sent[0]!.requestId,
+          ok: true,
+          conversationId: 2,
+          page: { items: [entry(204, 2), entry(205, 2)] },
+        });
+        await vi.waitFor(() =>
+          expect(client.getState().session.snapshots[2]?.gaps).toEqual([jumpGap]),
+        );
+        expect(transport.sent).toHaveLength(1);
+      }
+    },
+  );
 
   it("says so when the message is gone, and a switch by hand ends a jump", async () => {
     const { client, transport } = setup();

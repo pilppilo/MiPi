@@ -235,6 +235,8 @@ export class SessionClient {
   readonly #transcripts = new Map<number, ConversationTranscript>();
   readonly #pages = new Map<string, PendingPage>();
   #gapRecovery = { loading: new Set<number>(), failed: new Set<string>() };
+  // A live window can leave a gap above the transcript. Search jumps can deliberately leave one below it.
+  readonly #liveGaps = new Map<number, readonly TranscriptGap[]>();
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
   // Merge every revision, but publish it together with the image receipt if the
   // watch wins the race. Without that receipt two tabs' photos are indistinguishable.
@@ -793,7 +795,15 @@ export class SessionClient {
 
   #showView(conversationId: number, view: ConversationView): void {
     this.#views.set(conversationId, view);
-    this.#showMerged(conversationId, this.#transcriptFor(conversationId).merge(view));
+    const transcript = this.#transcriptFor(conversationId);
+    const tail = transcript.newest;
+    const merged = transcript.merge(view);
+    if (tail !== undefined && view.before !== undefined && view.before > tail) {
+      const gap = merged.items.find((item) => item.kind === "gap" && item.after === tail);
+      if (gap?.kind === "gap")
+        this.#liveGaps.set(conversationId, [...(this.#liveGaps.get(conversationId) ?? []), gap]);
+    }
+    this.#showMerged(conversationId, merged);
   }
 
   #showMerged(conversationId: number, merged: ReturnType<ConversationTranscript["merge"]>): void {
@@ -847,6 +857,15 @@ export class SessionClient {
     this.#heldViews.delete(conversationId);
     const session = sessionReducer(this.#state.session, { type: "view", conversationId, view });
     const snapshot = session.snapshots[conversationId];
+    const live = this.#liveGaps.get(conversationId);
+    if (live !== undefined) {
+      // A page or a search jump can shrink or split a live gap. Only its remaining portions stay eligible.
+      const remaining = snapshot?.gaps.filter(({ after, upTo }) =>
+        live.some((gap) => gap.after <= after && upTo <= gap.upTo),
+      );
+      if (remaining?.length) this.#liveGaps.set(conversationId, remaining);
+      else this.#liveGaps.delete(conversationId);
+    }
     this.#update({
       ...this.#state,
       session,
@@ -882,9 +901,9 @@ export class SessionClient {
       return;
     const transcript = this.#transcripts.get(conversationId);
     const gapKey = (gap: TranscriptGap) => `${conversationId}:${gap.after}:${gap.upTo}`;
-    const gap = session.snapshots[conversationId]?.gaps.findLast(
-      (candidate) => !recovery.failed.has(gapKey(candidate)),
-    );
+    const gap = this.#liveGaps
+      .get(conversationId)
+      ?.findLast((candidate) => !recovery.failed.has(gapKey(candidate)));
     if (transcript === undefined || gap === undefined) return;
     recovery.loading.add(conversationId);
     transcript.fillGap(gap, BACKGROUND_CONTEXT).then(
