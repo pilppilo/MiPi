@@ -133,25 +133,8 @@ async function scenario(name, run) {
   }
 }
 await clear();
-const picture = await sharp(
-  Buffer.from(
-    '<svg width="384" height="192"><rect width="192" height="192" fill="red"/><rect x="192" width="192" height="192" fill="blue"/></svg>',
-  ),
-)
-  .png()
-  .toBuffer();
-for (const model of ["deepseek-v4.1-flash", "qwen3.8-flash"])
-  await scenario(model, (ws) =>
-    send(ws, model, { mime: "image/png", images: [picture.toString("base64")] }),
-  );
-for (const mime of ["jpeg", "webp", "png"])
-  for (const n of mime === "png" ? [1] : [1, 4]) {
-    await scenario(mime + n, (ws) =>
-      send(ws, "fit", { images: Array(n).fill(fixtures[mime]), mime: "image/" + mime }),
-    );
-  }
-for (const count of [1, 2, 10, 20])
-  await scenario("entries " + count, async (ws) => {
+for (const count of [1, 2, 4, 10, 20])
+  await scenario("bounded " + count, async (ws) => {
     await send(ws, "seed", { count });
     await send(ws, "watch");
     const b = await tab();
@@ -160,8 +143,23 @@ for (const count of [1, 2, 10, 20])
     await once(ws, "close");
     const c = await tab();
     await send(c, "watch");
+    await send(c, "append");
     await send(c, "page");
-    if (count <= 2) await send(c, "fit", { images: [fixtures.jpeg], mime: "image/jpeg" });
-    for (const op of ["search", "privacy", "follow"]) await send(c, op);
+    await send(c, "search");
+    await send(c, "privacy");
+    if (count <= 4)
+      await Promise.allSettled([
+        send(c, "fit", { images: Array(4).fill(fixtures.jpeg), mime: "image/jpeg" }),
+        send(b, "page"),
+      ]).then((results) => {
+        for (const r of results) if (r.status === "rejected") log("overlap", r.reason.message);
+      });
+    await send(c, "follow");
+  });
+for (const count of [10, 20])
+  await scenario("independent follow " + count, async (ws) => {
+    await send(ws, "seed", { count });
+    await send(ws, "watch");
+    await send(ws, "follow");
   });
 log("cleaned");

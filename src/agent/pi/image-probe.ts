@@ -1,4 +1,5 @@
 import {
+  type Tx,
   type Cursor,
   Harness,
   createRegistry,
@@ -39,6 +40,21 @@ export async function openProbe(storage: DurableObjectStorage, env: Env) {
     { models, registry: createRegistry() },
     ctx,
   );
+  function bounded(tx: Tx): Tx {
+    const scan: Tx["scanEntries"] = (query, limit, cursor) =>
+      tx.scanEntries(query, Math.min(limit, 2), cursor);
+    return new Proxy(tx, {
+      get(target, key) {
+        if (key === "scanEntries") return scan;
+        const v = Reflect.get(target, key);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+  }
+  const reader: Pick<Harness, "commit"> = {
+    commit: (change, context, options) =>
+      harness.commit((tx) => change(bounded(tx)), context, options),
+  };
   const root = await harness.root(ctx);
   const conversationId = root.id;
   const views = new Map<WebSocket, Awaited<ReturnType<typeof root.watch>>>();
@@ -122,7 +138,20 @@ export async function openProbe(storage: DurableObjectStorage, env: Env) {
         stop: answer?.role === "assistant" ? answer.stopReason : "no answer",
       };
     }
-    if (op === "seed" && (count === 10 || count === 20 || count === 2 || count === 1)) {
+    if (op === "append") {
+      await harness.commit(
+        (tx) =>
+          tx.appendEntry(UserEntry, conversationId, {
+            model: [{ role: "user", timestamp: Date.now(), content: "ops check" }],
+          }),
+        ctx,
+      );
+      return { ok: true };
+    }
+    if (
+      op === "seed" &&
+      (count === 10 || count === 20 || count === 4 || count === 2 || count === 1)
+    ) {
       await root.configure({ model: { provider: "faux", modelId: "faux-1" } }, ctx);
       for (let i = 0; i < count; i++) {
         await harness.commit(
@@ -175,21 +204,18 @@ export async function openProbe(storage: DurableObjectStorage, env: Env) {
       return { items, jump: jump.items.map((i) => i.id) };
     }
     if (op === "search")
-      return searchConversations(harness, "needle", ctx, {
-        scope: OWNER_ALL_SCOPE,
-        maxMatches: 25,
-      });
+      return searchConversations(reader, "needle", ctx, { scope: OWNER_ALL_SCOPE, maxMatches: 25 });
     if (op === "privacy")
       return {
         touched: await harness.commit(
-          (tx) => contextTouched(tx, conversationId, new Set(["probe"])),
+          (tx) => contextTouched(bounded(tx), conversationId, new Set(["probe"])),
           ctx,
         ),
       };
     if (op === "follow") {
       fake.setResponses([
         ({ messages }) => {
-          seen = messages.reduce((n, m) => n + JSON.stringify(m).length, 0);
+          seen = JSON.stringify(messages).length;
           return fauxAssistantMessage([fauxText("ok")]);
         },
       ]);
