@@ -1,20 +1,13 @@
+import { admitChecked, imageBytes } from "./admission.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { MAX_IMAGE, raster } from "../lib/chat-images.ts";
 import { projectedPage } from "./entry-pages.ts";
-import {
-  ChatImages,
-  checkActive,
-  checkInbox,
-  display,
-  displayOps,
-  imageBytes,
-} from "./chat-images.ts";
+import { ChatImages, checkActive, display, displayOps } from "./chat-images.ts";
 import { fitLimits } from "./pi/images.ts";
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
   AgentDoc,
-  InboxDoc,
   type Conversation,
   type ConversationId,
   type ConversationRecord,
@@ -2786,10 +2779,7 @@ export class MipiAgent extends DurableObject<Env> {
       return;
     }
 
-    if (
-      message.length > MAX_IMAGE_FRAME_CHARACTERS ||
-      (message.length > MAX_CLIENT_FRAME_CHARACTERS && !message.includes('"images"'))
-    ) {
+    if (message.length > MAX_IMAGE_FRAME_CHARACTERS) {
       this.#send(socket, {
         type: "error",
         error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
@@ -2803,6 +2793,14 @@ export class MipiAgent extends DurableObject<Env> {
       command = parseClientCommand(message);
     } catch (error) {
       if (!(error instanceof InvalidClientCommand)) throw error;
+      if (message.length > MAX_CLIENT_FRAME_CHARACTERS) {
+        this.#send(socket, {
+          type: "error",
+          error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
+        });
+        socket.close(1009, "Command frame too large");
+        return;
+      }
       this.#send(socket, {
         type: "error",
         error: { code: "invalid_command", message: error.message },
@@ -3230,7 +3228,7 @@ export class MipiAgent extends DurableObject<Env> {
           ok: true,
           conversationId: command.conversationId,
           submissionId: record?.id,
-          placement: record?.entry ?? (record?.status === "queued" ? "pending" : "terminal"),
+          placement: placementOf(record),
         });
         return;
       }
@@ -3259,9 +3257,7 @@ export class MipiAgent extends DurableObject<Env> {
             submissionId: admitted.id,
             ...(command.images
               ? {
-                  placement:
-                    admitted.entry ??
-                    (admitted.status === "queued" ? ("pending" as const) : ("terminal" as const)),
+                  placement: placementOf(admitted),
                 }
               : {}),
           });
@@ -3311,14 +3307,12 @@ export class MipiAgent extends DurableObject<Env> {
                 throw new Error("Model changed. Please resend.");
               await checkActive(tx, conversation.id, imageBytes(prepared.parts));
             }
-            const inbox = await tx.doc(InboxDoc, conversation.id);
-            const id = await conversation.admit(tx, {
+            const id = await admitChecked(conversation, tx, {
               type: "input",
               content: prepared ? [{ type: "text", text }, ...prepared.parts] : text,
               requestId,
               whenBusy: command.mode ?? "followUp",
             });
-            checkInbox(inbox);
             return { id };
           }, BACKGROUND_CONTEXT),
         );
@@ -3333,8 +3327,7 @@ export class MipiAgent extends DurableObject<Env> {
             ? {
                 placement: await this.#harness.commit(
                   async (tx) =>
-                    (await tx.submissionByRequest(conversation.id, requestId))?.entry ??
-                    ("pending" as const),
+                    placementOf(await tx.submissionByRequest(conversation.id, requestId)),
                   BACKGROUND_CONTEXT,
                 ),
               }
@@ -4011,10 +4004,7 @@ export class MipiAgent extends DurableObject<Env> {
     );
     // A window over the transcript and the conversation's built-in documents: the run, the streamed answer, tool
     // progress, the queue, the agent, and usage. The client pages older entries with `conversation.entries`.
-    const view = await conversation.watch(
-      BACKGROUND_CONTEXT,
-      this.env.MIPI_ENV === "staging" ? { min: 2, max: 3 } : undefined,
-    );
+    const view = await conversation.watch(BACKGROUND_CONTEXT, { min: 2, max: 3 });
     this.#views.set(socket, view);
     setConnectionState(socket, {
       username,
@@ -4230,4 +4220,10 @@ export class MipiAgent extends DurableObject<Env> {
       this.#send(receiver, { type: "presence.typing", conversationId, usernames });
     }
   }
+}
+
+function placementOf(
+  record: { entry?: number; status: string } | undefined,
+): number | "pending" | "terminal" {
+  return record?.entry ?? (record?.status === "queued" ? "pending" : "terminal");
 }

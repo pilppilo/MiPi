@@ -1,16 +1,19 @@
+import { GO_MODELS_URL } from "../src/extensions/optional/opencode-go/models.ts";
+import { admitChecked, checkInbox, FULL } from "../src/agent/admission.ts";
 import { expect, it, vi } from "vitest";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { applyImmutable } from "@earendil-works/chord/delta";
-import { type ConversationView, Harness, createRegistry } from "@earendil-works/pi-durable";
+import { type Op, applyImmutable } from "@earendil-works/chord/delta";
+import { createHarnessOptions } from "../src/agent/composition.ts";
 import {
-  ChatImages,
-  display,
-  displayOps,
-  checkInbox,
-  checkActive,
-  FULL,
-} from "../src/agent/chat-images.ts";
+  GenerationTask,
+  defineExtension,
+  hook,
+  type ConversationView,
+  Harness,
+  createRegistry,
+} from "@earendil-works/pi-durable";
+import { ChatImages, display, displayOps, checkActive } from "../src/agent/chat-images.ts";
 import { projectedPage } from "../src/agent/entry-pages.ts";
 import { guardImages, requestImages } from "../src/agent/image-dispatch.ts";
 import { fitLimits } from "../src/agent/pi/images.ts";
@@ -40,6 +43,9 @@ it("checks independently padded images and the smaller text envelope", () => {
       images: sizes.map((n) => ({ mimeType: part.mimeType, data: btoa("a".repeat(n)) })),
     });
   const valid = wire([1, 1, 1, MAX_UPLOAD - 3]);
+  expect(parseClientCommand(valid.replace('"images"', '"\\u0069mages"')).type).toBe(
+    "prompt.submit",
+  );
   expect(parseClientCommand(valid.padEnd(MAX_IMAGE_FRAME_CHARACTERS)).type).toBe("prompt.submit");
   expect(() => parseClientCommand(valid.padEnd(MAX_IMAGE_FRAME_CHARACTERS + 1))).toThrow();
   expect(() => parseClientCommand(wire([1, 1, 1, MAX_UPLOAD - 2]))).toThrow();
@@ -85,7 +91,8 @@ it("removes metadata, refuses animation and preserves stuffed JPEG entropy bytes
       0,
       ...bytes.slice(33),
     ]);
-  expect(cleanRaster(chunk("tEXt"), part.mimeType)).toEqual(bytes);
+  for (const tag of ["tEXt", "iTXt", "eXIf", "zTXt"])
+    expect(cleanRaster(chunk(tag), part.mimeType)).toEqual(bytes);
   expect(() => raster(chunk("acTL"))).toThrow();
   const jpeg = new Uint8Array([
     255, 216, 255, 254, 0, 3, 88, 255, 218, 0, 2, 1, 255, 0, 9, 255, 217,
@@ -174,15 +181,19 @@ it("never caches an unauthenticated image response", async () => {
 });
 
 it("fits a real image-only web send once, projects the watch, and reads it through owner authentication", async () => {
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (url) =>
+      url === GO_MODELS_URL
+        ? Response.json({ data: [{ id: env.MIPI_MODEL }, { id: "deepseek-v4-pro" }] })
+        : new Response("offline", { status: 400 }),
+    );
   const stub = env.AGENT.getByName(env.MIPI_OWNER);
   await runInDurableObject(stub, async (instance) => {
     // Isolate the lane override to this test object. Never call a live model.
     const object = instance as unknown as { env: Env };
     object.env = { ...object.env, MIPI_ENV: "staging" };
   });
-  const fetchSpy = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValue(new Response("offline", { status: 400 }));
   const socket = (
     await stub.fetch(
       new Request("https://example.com/api/sessions/" + env.MIPI_OWNER, {
@@ -233,6 +244,9 @@ it("fits a real image-only web send once, projects the watch, and reads it throu
       "/images/0/4";
     const response = await worker.fetch(withSpikeToken(url), env);
     expect(response.status).toBe(200);
+    const wrongMethod = await worker.fetch(withSpikeToken(url, { method: "POST" }), env);
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.get("Allow")).toBe("GET");
     expect(response.headers.get("Content-Type")).toBe("image/png");
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
     expect(
@@ -244,6 +258,27 @@ it("fits a real image-only web send once, projects the watch, and reads it throu
       ).status,
     ).toBe(403);
     expect((await worker.fetch(withSpikeToken(url + "0"), env)).status).toBe(404);
+    socket.send(
+      JSON.stringify({
+        type: "conversation.configure",
+        conversationId: view.conversationId,
+        requestId: "switch",
+        model: { provider: "opencode-go", modelId: "deepseek-v4-pro" },
+      }),
+    );
+    expect(await next("command.result")).toMatchObject({ ok: true });
+    socket.send(
+      JSON.stringify({
+        ...input,
+        conversationId: view.conversationId,
+        requestId: "refused",
+        images: [part],
+      }),
+    );
+    const refusal = await next("command.result");
+    expect(refusal.ok).toBe(false);
+    expect(JSON.stringify(refusal)).toContain("can't read images");
+    expect((await worker.fetch(withSpikeToken(url), env)).status).toBe(200);
   } finally {
     socket.close();
     fetchSpy.mockRestore();
@@ -283,3 +318,195 @@ it("serially fits four near-500 KiB files through real WASM under the aggregate 
     expect(raster(output)).toEqual({ mimeType: image.mimeType, width: 400, height: 425 });
   }
 });
+
+it("replays queue edits, placement, trims and snapshot replacement without image data", () => {
+  const initial = { docs: { "pi.inbox": { items: [] } }, entries: [] };
+  let raw = initial,
+    projected = display(raw);
+  const path = ["docs", "pi.inbox", "items"] as const;
+  const row = { content: [part] };
+  const revisions: Op[][] = [
+    [["p", path, 0, 0, [row]]],
+    [["s", [...path, 0, "content"], [part, part]]],
+    [
+      ["p", path, 0, 1, []],
+      ["p", ["entries"], 0, 0, [row, row]],
+    ],
+    [["p", ["entries"], 0, 1, []]],
+    [["d", ["docs", "pi.inbox"]]],
+    [["r", { ...initial, entries: [row] }]],
+  ];
+  for (const ops of revisions) {
+    raw = applyImmutable(raw, ops);
+    const delta = displayOps(ops, raw as unknown as ConversationView);
+    expect(JSON.stringify(delta)).not.toContain(png);
+    projected = applyImmutable(projected, delta);
+    expect(projected).toEqual(display(raw));
+  }
+});
+
+it("separates large text from image bytes and provider wrappers", async () => {
+  const models = createModels();
+  models.setProvider(fauxProvider().provider);
+  const model = models.getModel("faux", "faux-1")!;
+  const spy = vi.spyOn(models, "streamSimple").mockImplementation(() => {
+    throw new Error("dispatch reached");
+  });
+  const text = "x".repeat(5 * 1024 * 1024);
+  expect(() =>
+    guardImages(models).streamSimple(model, {
+      messages: [
+        { role: "user", timestamp: 1, content: [part] },
+        { role: "user", timestamp: 2, content: text },
+      ],
+    }),
+  ).toThrow("dispatch reached");
+  const payload = spy.mock.calls[0]![2]!.onPayload!;
+  await expect(payload({ text, images: [part] }, model)).resolves.toBeUndefined();
+  const data = "A".repeat(MAX_ACTIVE + 4);
+  for (const block of [
+    { type: "image_url", image_url: { url: "data:image/png;base64," + data } },
+    { type: "image", source: { type: "base64", data } },
+    { inlineData: { data } },
+    { ...part, extra: text },
+  ]) {
+    await expect(payload({ content: [block] }, model)).rejects.toThrow(/budget/);
+  }
+});
+
+it.each(["throw", "replace"])(
+  "guards composed generation when beforeRequest runs in %s mode",
+  async (mode) => {
+    await inObject(async (storage) => {
+      const models = createModels();
+      models.setProvider(fauxProvider().provider);
+      const simple = vi.spyOn(models, "streamSimple");
+      const stream = vi.spyOn(models, "stream");
+      const big = { ...part, data: "A".repeat(MAX_ACTIVE + 4) };
+      let calls = 0;
+      const name = "probe-images";
+      const pi = defineExtension({
+        name,
+        hooks: [
+          hook(GenerationTask, {
+            beforeRequest: () => {
+              calls++;
+              if (mode === "throw") throw new Error("intentional hook error");
+              return { messages: [{ role: "user", timestamp: 1, content: [big] }] };
+            },
+          }),
+        ],
+      });
+      const options = createHarnessOptions({
+        models,
+        model: { provider: "faux", modelId: "faux-1" },
+        extensions: [{ name, tier: "builtin", pi }],
+      });
+      const harness = await Harness.open(await storage(), options, ctx);
+      try {
+        const root = await harness.root(ctx);
+        const submission = await root.submit(
+          { type: "input", content: [mode === "throw" ? big : part] },
+          ctx,
+        );
+        await submission.wait(ctx);
+        expect(calls).toBeGreaterThan(0);
+        expect(simple).not.toHaveBeenCalled();
+        expect(stream).not.toHaveBeenCalled();
+      } finally {
+        await harness.close(ctx);
+      }
+    });
+  },
+);
+
+it("counts retained tail images after a head change and frees them after reset", async () => {
+  await inObject(async (storage) => {
+    const harness = await Harness.open(
+      await storage(),
+      { models: createModels(), registry: createRegistry() },
+      ctx,
+    );
+    try {
+      const root = await harness.root(ctx);
+      for (let i = 0; i < 2; i++)
+        await root.submit(
+          {
+            type: "write",
+            entry: { kind: "test.image", model: [{ role: "user", timestamp: 1, content: [part] }] },
+          },
+          ctx,
+        );
+      const head = await harness.commit((tx) => tx.latestEntryId(root.id), ctx);
+      await root.submit({ type: "write", entry: { kind: "test.compaction", head: head! } }, ctx);
+      await harness.commit(async (tx) => {
+        await checkActive(tx, root.id, MAX_ACTIVE - png.length);
+        await expect(checkActive(tx, root.id, MAX_ACTIVE)).rejects.toThrow(FULL);
+      }, ctx);
+      await root.reset(undefined, ctx);
+      await harness.commit((tx) => checkActive(tx, root.id, MAX_ACTIVE), ctx);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+});
+
+it("serializes two competing admissions against the final image allowance", async () => {
+  await inObject(async (storage) => {
+    const harness = await Harness.open(
+      await storage(),
+      { models: createModels(), registry: createRegistry() },
+      ctx,
+    );
+    try {
+      const root = await harness.root(ctx);
+      const entry = (data: string) => ({
+        kind: "test.image",
+        model: [{ role: "user" as const, timestamp: 1, content: [{ ...part, data }] }],
+      });
+      await root.submit({ type: "write", entry: entry("A".repeat(MAX_ACTIVE - png.length)) }, ctx);
+      const competing = () =>
+        harness.commit(async (tx) => {
+          await checkActive(tx, root.id, png.length);
+          await admitChecked(root, tx, { type: "write", entry: entry(png) });
+        }, ctx);
+      const settled = await Promise.allSettled([competing(), competing()]);
+      expect(settled.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(settled).toContainEqual({ status: "rejected", reason: new Error(FULL) });
+      await harness.commit((tx) => checkActive(tx, root.id, 0), ctx);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+});
+it("projects repeated large pages in one SQLite transaction", async () => {
+  await inObject(async (storage) => {
+    const harness = await Harness.open(
+      await storage(),
+      { models: createModels(), registry: createRegistry() },
+      ctx,
+    );
+    try {
+      const root = await harness.root(ctx);
+      const content = [{ ...part, data: "A".repeat(512 * 1024) }];
+      for (let i = 0; i < 20; i++)
+        await root.submit(
+          {
+            type: "write",
+            entry: { kind: "test.image", model: [{ role: "user", timestamp: 1, content }] },
+          },
+          ctx,
+        );
+      await harness.commit(async (tx) => {
+        // 160 MiB cumulative reads. This checks completion, not the peak heap.
+        for (let i = 0; i < 16; i++) {
+          const page = await projectedPage(tx, { conversationId: root.id }, 20, undefined, display);
+          expect(page.items).toHaveLength(20);
+          expect(JSON.stringify(page.items).length).toBeLessThan(10000);
+        }
+      }, ctx);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+}, 20000);

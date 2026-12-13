@@ -847,6 +847,7 @@ export type {
  */
 export const CORE_CAPABILITIES = [
   "chat.images",
+  "chat.boundedHistory",
   "activity",
   "approvals",
   "bot.personality",

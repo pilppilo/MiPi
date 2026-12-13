@@ -161,6 +161,16 @@ describe("routes with Access on", () => {
   it("lets the owner in on web routes and the socket, from the same site only", async () => {
     published = [current];
     const jwt = await current.sign(userClaims());
+    const imagePath = "/api/conversations/1/entries/1/images/0/1";
+    const unavailable = await call(imagePath, { jwt });
+    expect(unavailable.status).toBe(404);
+    expect(unavailable.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(
+      (await call(imagePath, { jwt, headers: { "Sec-Fetch-Site": "cross-site" } })).status,
+    ).toBe(403);
+    const wrongMethod = await call(imagePath, { jwt, method: "POST" });
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.get("Allow")).toBe("GET");
     const unlocked = await call("/api/unlock", { jwt });
     expect(unlocked.status).toBe(204);
 

@@ -233,21 +233,25 @@ export class SessionClient {
   readonly #transcripts = new Map<number, ConversationTranscript>();
   readonly #pages = new Map<string, PendingPage>();
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
+  // Merge every revision, but publish it together with the image receipt if the
+  // watch wins the race. Without that receipt two tabs' photos are indistinguishable.
+  readonly #heldViews = new Map<number, ReturnType<ConversationTranscript["merge"]>>();
   readonly #pendingImages = new Map<
     string,
-    { conversationId: number; submissionId: number; lookup?: string }
+    { conversationId: number; submissionId: number; lookup?: string; changed?: boolean }
   >();
-  #resolveImages(conversationId: number) {
+  #resolveImages(conversationId: number, revision = false) {
     const snapshot = this.#state.session.snapshots[conversationId];
     if (!snapshot || !this.#capabilities.has("chat.images")) return;
     for (const [id, pending] of this.#pendingImages) {
-      if (
-        pending.conversationId !== conversationId ||
-        pending.lookup ||
-        snapshot.queued.some((q) => q.submissionId === pending.submissionId)
-      )
+      if (pending.conversationId !== conversationId) continue;
+      if (pending.lookup) {
+        if (revision) pending.changed = true;
         continue;
+      }
+      if (snapshot.queued.some((q) => q.submissionId === pending.submissionId)) continue;
       const requestId = this.#platform.randomId();
+      pending.changed = false;
       pending.lookup = requestId;
       if (
         !this.#send({ type: "prompt.placement", conversationId, requestId, originalRequestId: id })
@@ -513,7 +517,7 @@ export class SessionClient {
       if (
         snapshot?.earlier &&
         snapshot.entries.length <= 3 &&
-        this.#capabilities.has("chat.images")
+        this.#capabilities.has("chat.boundedHistory")
       )
         this.loadEarlier(parsed.conversationId);
       return;
@@ -528,8 +532,14 @@ export class SessionClient {
     if (parsed.type === "command.result" && parsed.command === "prompt.placement") {
       for (const [id, pending] of this.#pendingImages) {
         if (pending.lookup !== parsed.requestId) continue;
-        if (parsed.ok && parsed.placement === "pending") pending.lookup = undefined;
-        else this.#pendingImages.delete(id);
+        if (!parsed.ok || parsed.placement === "pending") {
+          pending.lookup = undefined;
+          // A watch revision may have overtaken this lookup. Retry once per new revision.
+          if (parsed.ok && pending.changed) this.#resolveImages(pending.conversationId);
+        } else if (parsed.conversationId === pending.conversationId) {
+          this.#pendingImages.delete(id);
+          this.#imageReceipt(id, pending.conversationId, pending.submissionId, parsed.placement);
+        }
         break;
       }
       return;
@@ -764,14 +774,66 @@ export class SessionClient {
 
   #showView(conversationId: number, view: ConversationView): void {
     this.#views.set(conversationId, view);
-    this.#dispatch({
-      type: "view",
-      conversationId,
-      view: this.#transcriptFor(conversationId).merge(view),
+    this.#showMerged(conversationId, this.#transcriptFor(conversationId).merge(view));
+  }
+
+  #showMerged(conversationId: number, merged: ReturnType<ConversationTranscript["merge"]>): void {
+    if (
+      this.#state.sending.some(
+        (m) => m.conversationId === conversationId && m.images && m.state === "sent",
+      )
+    ) {
+      this.#heldViews.set(conversationId, merged);
+      return;
+    }
+    this.#publishView(conversationId, merged, this.#state.sending);
+  }
+
+  #imageReceipt(
+    id: string,
+    conversationId: number,
+    submissionId: number | undefined,
+    placement: number | "pending" | "terminal" | undefined,
+  ) {
+    const sending = this.#state.sending.flatMap((message): SendingMessage[] => {
+      if (message.id !== id || message.conversationId !== conversationId) return [message];
+      if (placement === "terminal") return [];
+      return [
+        {
+          ...message,
+          state: "accepted",
+          submissionId,
+          entryId: typeof placement === "number" ? placement : undefined,
+        },
+      ];
     });
-    const snapshot = this.#state.session.snapshots[conversationId];
-    if (snapshot !== undefined) this.#setSending(stillSending(this.#state.sending, snapshot));
-    this.#resolveImages(conversationId);
+    const held = this.#heldViews.get(conversationId);
+    if (
+      held &&
+      !sending.some((m) => m.conversationId === conversationId && m.images && m.state === "sent")
+    )
+      this.#publishView(conversationId, held, sending);
+    else {
+      const snapshot = this.#state.session.snapshots[conversationId];
+      this.#setSending(snapshot ? stillSending(sending, snapshot) : sending);
+      this.#resolveImages(conversationId);
+    }
+  }
+
+  #publishView(
+    conversationId: number,
+    view: ReturnType<ConversationTranscript["merge"]>,
+    sending: readonly SendingMessage[],
+  ) {
+    this.#heldViews.delete(conversationId);
+    const session = sessionReducer(this.#state.session, { type: "view", conversationId, view });
+    const snapshot = session.snapshots[conversationId];
+    this.#update({
+      ...this.#state,
+      session,
+      sending: snapshot ? stillSending(sending, snapshot) : sending,
+    });
+    this.#resolveImages(conversationId, true);
     const waiters = this.#viewWaiters.get(conversationId);
     if (waiters !== undefined) {
       this.#viewWaiters.delete(conversationId);
@@ -960,7 +1022,7 @@ export class SessionClient {
         entries: [...older, ...after.items],
         ...(lookahead === undefined ? {} : { before: lookahead.id }),
       });
-      this.#dispatch({ type: "view", conversationId, view });
+      this.#showMerged(conversationId, view);
       this.#setJump({
         conversationId,
         entryId,
@@ -1246,20 +1308,23 @@ export class SessionClient {
                       conversationId: next.conversationId,
                       submissionId: result.submissionId,
                     });
-                    this.#resolveImages(next.conversationId);
                   }
                   if (ok && result?.ok)
-                    this.#setSending(
-                      this.#state.sending.map((m) =>
-                        m.id === next.id ? { ...m, submissionId: result.submissionId } : m,
-                      ),
+                    this.#imageReceipt(
+                      next.id,
+                      next.conversationId,
+                      result.submissionId,
+                      result.placement,
                     );
                   resolve(ok);
                 },
               );
             }));
-          if (!accepted) this.#returnUnsent(next.conversationId, next.id);
-          else this.#dropSending((m) => m.id === next.id);
+          if (!accepted) {
+            this.#returnUnsent(next.conversationId, next.id);
+            const held = this.#heldViews.get(next.conversationId);
+            if (held) this.#publishView(next.conversationId, held, this.#state.sending);
+          }
           continue;
         }
         if (!(await this.submitPrompt(next.conversationId, next.text))) {
@@ -1493,7 +1558,7 @@ export class SessionClient {
     const transcript = this.#transcripts.get(conversationId);
     if (transcript === undefined) return;
     transcript.loadEarlier(BACKGROUND_CONTEXT).then(
-      (view) => this.#dispatch({ type: "view", conversationId, view }),
+      (view) => this.#showMerged(conversationId, view),
       (error: Error) => this.#dispatch({ type: "error", message: error.message }),
     );
   };
@@ -1503,7 +1568,7 @@ export class SessionClient {
     const transcript = this.#transcripts.get(conversationId);
     if (transcript === undefined) return;
     transcript.fillGap(gap, BACKGROUND_CONTEXT).then(
-      (view) => this.#dispatch({ type: "view", conversationId, view }),
+      (view) => this.#showMerged(conversationId, view),
       (error: Error) => this.#dispatch({ type: "error", message: error.message }),
     );
   };

@@ -3477,3 +3477,30 @@ kbd {
   font-size: 0.875rem;
   text-align: center;
 }
+
+.prompt-pictures {
+  grid-column: 1/-1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.prompt-pictures img {
+  width: 54px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.prompt-image-hint {
+  grid-column: 1/-1;
+  font-size: 0.85rem;
+}
+.chat-thumbnail {
+  max-width: min(12rem, 60vw);
+  max-height: 10rem;
+  border-radius: 0.5rem;
+}
+.chat-viewer img {
+  display: block;
+  max-width: 85vw;
+  max-height: 80dvh;
+}

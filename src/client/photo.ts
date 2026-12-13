@@ -4,7 +4,14 @@ export async function photo(file: File): Promise<Attachment> {
   if (file.size > 32 * 1024 * 1024) throw new Error("Choose an image smaller than 32 MiB.");
   const { width, height } = raster(new Uint8Array(await file.arrayBuffer()), 16384);
   if (width * height > 48_000_000) throw new Error("Choose an image under 48 megapixels.");
-  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    // Older WebKit rejects the option but supports decoding with browser defaults.
+    bitmap = await createImageBitmap(file);
+  }
   try {
     const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");

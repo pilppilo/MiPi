@@ -1,3 +1,4 @@
+import { FULL, imageBytes } from "./admission.ts";
 import {
   type Attachment,
   cleanRaster,
@@ -19,11 +20,13 @@ import { type ConversationId, type configure, InboxDoc } from "./pi/durable.ts";
 import type { ConversationView, Op, JsonValue } from "./pi/shared.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 
-export const FULL = "Start a new chat or reset this chat. Compaction keeps recent images.";
 type Tx = Parameters<typeof configure>[0];
 
 export class ChatImages {
-  readonly #processor = createCloudflarePiImages();
+  readonly #processor: ReturnType<typeof createCloudflarePiImages>;
+  constructor(processor = createCloudflarePiImages()) {
+    this.#processor = processor;
+  }
   readonly #queue = new KeyedSerialQueue<number>();
   #waiting = 0;
   async fit(files: readonly Attachment[], limits: ReturnType<typeof fitLimits>) {
@@ -55,10 +58,18 @@ export class ChatImages {
             mimeType !== result.image.mimeType
           )
             throw new Error("Invalid fitted dimensions.");
-          const chunks: string[] = [];
-          for (let i = 0; i < clean.length; i += 8192)
-            chunks.push(String.fromCharCode(...clean.subarray(i, i + 8192)));
-          const data = btoa(chunks.join(""));
+          // fitImage decodes even unchanged images. Never persist a damaged splice,
+          // a second orientation change, or another unverified transcoding.
+          const verified = await fitImage(clean, mimeType, limits, this.#processor);
+          if (verified.kind !== "fitted" || verified.image.mimeType !== mimeType)
+            throw new Error("Cannot verify the cleaned image.");
+          const data = verified.image.data;
+          const decoded = atob(data);
+          if (
+            decoded.length !== clean.length ||
+            clean.some((byte, index) => byte !== decoded.charCodeAt(index))
+          )
+            throw new Error("Image changed during verification.");
           total += data.length;
           if (data.length > limits.maxBytes || total > MAX_ACTIVE)
             throw new Error("Fitted images are too large. Remove an image and retry.");
@@ -70,20 +81,6 @@ export class ChatImages {
       this.#waiting--;
     }
   }
-}
-
-export function imageBytes(value: unknown): number {
-  if (!value || typeof value !== "object") return 0;
-  const record = value as Record<string, unknown>;
-  if (
-    record.type === "image" &&
-    typeof record.data === "string" &&
-    typeof record.mimeType === "string"
-  )
-    return record.data.length;
-  let bytes = 0;
-  for (const child of Object.values(record)) bytes += imageBytes(child);
-  return bytes;
 }
 
 // Admission runs on the session line. Count existing queued inputs and the proposed group
@@ -105,12 +102,6 @@ export async function checkActive(tx: Tx, id: ConversationId, added: number) {
     }
     cursor = page.next;
   } while (cursor !== undefined);
-}
-
-export function checkInbox(doc: unknown) {
-  if (imageBytes(doc) > MAX_ACTIVE) throw new Error(FULL);
-  if (new TextEncoder().encode(JSON.stringify(doc)).length > 6 * 1024 * 1024)
-    throw new Error("Queue is full. Wait for the current answer.");
 }
 
 /** Project a separate display tree, leaving immutable Pi records intact. */

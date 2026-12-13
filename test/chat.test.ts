@@ -2415,6 +2415,7 @@ describe("chat application", () => {
           "bot.marks",
           "bot.personality",
           "browser",
+          "chat.boundedHistory",
           "diagnostics",
           "history.search",
           "models.configure",
@@ -3346,6 +3347,80 @@ describe("chat application", () => {
     await expect(closed).resolves.toMatchObject({ code: 1002 });
   });
 
+  it("serves archived photos and limits a fork to inherited photos before its boundary", async () => {
+    const sessionId = env.MIPI_OWNER;
+    const data =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const { parent, child, other, fork, first, last, privateEntry } = await seedSession(
+      sessionId,
+      createHarnessOptions(),
+      async (harness) => {
+        const root = await harness.root(BACKGROUND_CONTEXT);
+        const other = await harness.createConversation(
+          { ownership: { kind: "ownerless" } },
+          BACKGROUND_CONTEXT,
+        );
+        const child = await root.commit(async (tx) => {
+          const task = await tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: "schedule:private",
+              conversationId: root.id,
+              instruction: "Private",
+              runAt: Date.now() + 3600000,
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          );
+          return (await tx.createConversation({ ownership: { kind: "task", taskId: task } })).id;
+        }, BACKGROUND_CONTEXT);
+        const write = async (id: ConversationId) => {
+          const chat = (await harness.conversation(id, BACKGROUND_CONTEXT))!;
+          await chat.submit(
+            {
+              type: "write",
+              entry: {
+                kind: "pi.user",
+                model: [
+                  {
+                    role: "user",
+                    timestamp: 1,
+                    content: [{ type: "image", mimeType: "image/png", data }],
+                  },
+                ],
+              },
+            },
+            BACKGROUND_CONTEXT,
+          );
+          return (await harness.commit((tx) => tx.latestEntryId(id), BACKGROUND_CONTEXT))!;
+        };
+        const first = await write(root.id);
+        const fork = await harness.commit(
+          async (tx) =>
+            (await tx.forkConversation(root.id, first, { ownership: { kind: "ownerless" } })).id,
+          BACKGROUND_CONTEXT,
+        );
+        const last = await write(root.id);
+        const privateEntry = await write(child);
+        await harness.commit(async (tx) => {
+          const bots = await tx.doc(Bots);
+          bots.archived = { ...bots.archived, [root.id]: Date.now() };
+        }, BACKGROUND_CONTEXT);
+        return { parent: root.id, child, other: other.id, fork, first, last, privateEntry };
+      },
+    );
+    const get = (id: number, entry: number) =>
+      worker.fetch(
+        withSpikeToken(
+          "https://example.com/api/conversations/" + id + "/entries/" + entry + "/images/0/0",
+        ),
+        { ...env, MIPI_OWNER: sessionId },
+      );
+    expect((await get(parent, last)).status).toBe(200);
+    expect((await get(fork, first)).status).toBe(200);
+    expect((await get(fork, last)).status).toBe(404);
+    expect((await get(other, first)).status).toBe(404);
+    expect((await get(child, privateEntry)).status).toBe(404);
+  });
   it("lists subagent conversations with their owner", async () => {
     const sessionId = "owned-conversations-listed";
     // A task-owned conversation, as history search creates for its subagent.

@@ -1,3 +1,4 @@
+import { admitChecked } from "../../../agent/admission.ts";
 /**
  * History search: `search_history` hands a question about earlier conversations to a subagent, which searches with
  * `search_conversations` and answers. Which conversations count is core's (`visibility.ts`).
@@ -125,17 +126,17 @@ export const searchHistoryTool: ToolRegistration = {
 
     const child = await api.conversation(childId, context);
     if (child === undefined) throw new Error(`Search conversation ${childId} is missing`);
-    const submission = await child.submit(
-      {
-        type: "input",
-        content:
-          `Answer this question using search_conversations: ${question}\n\n` +
-          "Try a few relevant terms. Reply briefly, cite conversation IDs, and say so if nothing relevant was found.",
-        // The task ID is stable across reruns, so a rerun gets back this submission.
-        requestId: `search-history:${api.taskId}`,
-      },
-      context,
-    );
+    const draft = {
+      type: "input",
+      content:
+        `Answer this question using search_conversations: ${question}\n\n` +
+        "Try a few relevant terms. Reply briefly, cite conversation IDs, and say so if nothing relevant was found.",
+      // The task ID is stable across reruns, so a rerun gets back this submission.
+      requestId: `search-history:${api.taskId}`,
+    } as const;
+    await api.commit((tx) => admitChecked(child, tx, draft), context);
+    // Task conversation handles have no submission(id). Reacquire the wait handle by the same durable request ID.
+    const submission = await child.submit(draft, context);
     const settled = await submission.wait(context);
     if (settled.status !== "done" || settled.type !== "input") {
       throw new Error(`History search did not answer: ${settled.status}`);

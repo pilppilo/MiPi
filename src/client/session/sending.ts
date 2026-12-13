@@ -1,7 +1,7 @@
 import type { Attachment } from "../../lib/chat-images.ts";
 /**
  * Messages on their way (MIPI-129): shown at once, and until the agent's own copy arrives, as an entry or in the queue.
- * An entry carries no request id (pi-ledger L8), so a message is recognised by its text among what is newer than it.
+ * Images use the durable submission and placement IDs (pi-ledger L8). Only text sends use the legacy caption match.
  */
 import type { QueuedInput } from "../../protocol.ts";
 import type { ConversationSnapshot } from "./session-state.ts";
@@ -9,6 +9,7 @@ import type { ConversationSnapshot } from "./session-state.ts";
 export interface SendingMessage {
   readonly images?: readonly Attachment[];
   readonly submissionId?: number;
+  readonly entryId?: number;
   readonly id: string;
   readonly conversationId: number;
   readonly text: string;
@@ -49,12 +50,18 @@ export function stillSending(
   let takenEntry = 0;
   const takenQueued = new Set<number>();
   for (const message of sending) {
-    if (
-      message.conversationId !== snapshot.id ||
-      message.state === "waiting" ||
-      message.images !== undefined
-    ) {
+    if (message.conversationId !== snapshot.id || message.state === "waiting") {
       left.push(message);
+      continue;
+    }
+    if (message.images) {
+      const queued = queuedCopy(message, snapshot.queued, takenQueued);
+      if (queued) takenQueued.add(queued.submissionId);
+      else if (
+        message.entryId === undefined ||
+        !snapshot.entries.some((entry) => entry.id === message.entryId)
+      )
+        left.push(message);
       continue;
     }
     const after = Math.max(message.afterEntry, takenEntry);
@@ -99,7 +106,7 @@ const queuedCopy = (
 ): QueuedInput | undefined =>
   queued.find(({ submissionId, text, imageCount }) =>
     message.images
-      ? message.submissionId === submissionId
+      ? !taken.has(submissionId) && message.submissionId === submissionId
       : !imageCount &&
         !message.queuedBefore.includes(submissionId) &&
         !taken.has(submissionId) &&

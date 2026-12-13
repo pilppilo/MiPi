@@ -42,7 +42,15 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const draft =
     activeConversationId === undefined ? "" : (session.drafts.get(activeConversationId) ?? "");
   const picker = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
+  const [encoding, setEncoding] = useState<number>();
+  const busy = encoding !== undefined && encoding === activeConversationId;
+  const generation = useRef(0);
+  useEffect(
+    () => () => {
+      generation.current++;
+    },
+    [activeConversationId],
+  );
   const [error, setError] = useState("");
   const available = session.capabilities.has("chat.images") && !readOnly;
   const known = modelOptions(options);
@@ -66,7 +74,8 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
       setError("Attach up to four images.");
       return;
     }
-    setBusy(true);
+    const token = ++generation.current;
+    setEncoding(activeConversationId);
     setError("");
     try {
       const next = [...images];
@@ -77,9 +86,10 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
       }
       session.setPictures?.(activeConversationId, next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not read image.");
+      if (token === generation.current)
+        setError(e instanceof Error ? e.message : "Could not read image.");
     } finally {
-      setBusy(false);
+      setEncoding((id) => (id === activeConversationId ? undefined : id));
     }
   };
   useEffect(() => setError(""), [activeConversationId]);
@@ -155,7 +165,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
       }}
     >
       {images.length > 0 && (
-        <div style={{ gridColumn: "1/-1", display: "flex", flexWrap: "wrap", gap: 6 }}>
+        <div className="prompt-pictures">
           {images.map((img, i) => (
             <button
               type="button"
@@ -170,15 +180,13 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
                 setError("");
               }}
             >
-              <img
-                src={"data:" + img.mimeType + ";base64," + img.data}
-                alt=""
-                style={{ height: 54, width: 54, objectFit: "cover", borderRadius: 6 }}
-              />{" "}
-              ×
+              <img src={"data:" + img.mimeType + ";base64," + img.data} alt="" /> ×
             </button>
           ))}
         </div>
+      )}
+      {available && known && !vision && !error && (
+        <span className="prompt-image-hint">Switch to a vision model to attach images.</span>
       )}
       {(error || over || busy) && (
         <span role="status">
@@ -215,7 +223,10 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           ))}
           {joining.map((message) => (
             <li key={message.id}>
-              <div className="queued-text">{message.images ? "Sending images…" : message.text}</div>
+              <div className="queued-text">
+                {message.text}
+                {message.images ? " [Image]".repeat(message.images.length) : null}
+              </div>
               <span className="queued-state">Sending</span>
             </li>
           ))}

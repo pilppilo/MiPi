@@ -1059,6 +1059,176 @@ describe("drafts and instant send (MIPI-129)", () => {
     expect(shown(made)).toEqual([]);
   });
 
+  const photo = { mimeType: "image/png", data: "YQ==" };
+  const displayed = (ids: number[], queue: number[] = []) => ({
+    type: "conversation.view",
+    conversationId: 1,
+    view: {
+      conversation: { id: 1 },
+      entries: ids.map((id) => ({
+        id,
+        conversationId: 1,
+        kind: "pi.user",
+        model: [
+          {
+            role: "user",
+            timestamp: 1,
+            content: [
+              { type: "text", text: "same" },
+              { type: "image", mimeType: "image/png", data: "" },
+            ],
+          },
+        ],
+      })),
+      docs: {
+        "pi.inbox": {
+          items: queue.map((id) => ({
+            id,
+            mode: "followUp",
+            content: [
+              { type: "text", text: "same" },
+              { type: "image", mimeType: "image/png", data: "" },
+            ],
+          })),
+        },
+      },
+    },
+  });
+  it("automatically backfills the small watch window even without upload capability", async () => {
+    const made = open();
+    made.transport.receive(snapshot([...CONTROL, "chat.boundedHistory"]));
+    const frame = displayed([41, 42]);
+    made.transport.receive({ ...frame, view: { ...frame.view, before: 40 } });
+    await turn();
+    expect(made.transport.sent).toContainEqual(
+      expect.objectContaining({
+        type: "conversation.entries",
+        conversationId: 1,
+        order: "descending",
+      }),
+    );
+    expect(made.client.getState().session.snapshots[1]?.entries[0]?.text).toContain("[Image]");
+  });
+  const connectedImages = () => {
+    const made = open();
+    made.transport.receive(snapshot([...CONTROL, "chat.images"]));
+    made.transport.receive(displayed([]));
+    return made;
+  };
+  const sendImage = (made: Made, caption = "", data = photo.data) => {
+    made.client.setPictures(1, [{ ...photo, data }]);
+    made.client.setDraft(1, caption);
+    expect(made.client.sendDraft(1)).toBe(true);
+    return submits(made).at(-1)!.requestId;
+  };
+  const receipt = (
+    requestId: string,
+    placement: number | "pending" | "terminal",
+    submissionId = 4,
+  ) => ({
+    type: "command.result",
+    command: "prompt.submit",
+    requestId,
+    ok: true,
+    conversationId: 1,
+    submissionId,
+    placement,
+  });
+  it.each([true, false])(
+    "reconciles by entry across identical captions, ACK first %s",
+    async (ackFirst) => {
+      const made = connectedImages();
+      const id = sendImage(made, "same");
+      const ack = receipt(id, 11);
+      const view = displayed([10, 11]);
+      made.transport.receive(ackFirst ? ack : view);
+      await turn();
+      expect(shown(made)).toEqual(["same"]);
+      expect(made.client.getState().session.snapshots[1]?.entries).toHaveLength(0);
+      made.transport.receive(ackFirst ? view : ack);
+      await turn();
+      expect(shown(made)).toEqual([]);
+      expect(made.client.getState().session.snapshots[1]?.entries).toHaveLength(2);
+      const other = sendImage(made, "same", "Yg==");
+      made.transport.receive(receipt(other, 13, 5));
+      made.transport.receive(displayed([10, 11, 12]));
+      expect(shown(made)).toEqual(["same"]);
+      made.transport.receive(displayed([10, 11, 12, 13]));
+      expect(shown(made)).toEqual([]);
+    },
+  );
+  it("does not double render a queue update arriving before the ACK", async () => {
+    const made = connectedImages();
+    const id = sendImage(made);
+    made.transport.receive(displayed([], [4, 5]));
+    expect(made.client.getState().session.snapshots[1]?.queued).toHaveLength(0);
+    made.transport.receive(receipt(id, "pending"));
+    await turn();
+    expect(shown(made)).toEqual([]);
+    expect(made.client.getState().session.snapshots[1]?.queued.map((q) => q.submissionId)).toEqual([
+      4, 5,
+    ]);
+    made.transport.receive(displayed([9], [5]));
+    expect(made.transport.sent).toContainEqual(
+      expect.objectContaining({ type: "prompt.placement", originalRequestId: id }),
+    );
+  });
+  it.each([9, "terminal"] as const)(
+    "resolves a replayed pending receipt to %s",
+    async (placement) => {
+      const made = connectedImages();
+      const id = sendImage(made);
+      made.transport.drop();
+      made.transport.receive(snapshot([...CONTROL, "chat.images"]));
+      made.transport.receive(displayed([]));
+      made.transport.receive(receipt(id, "pending"));
+      await turn();
+      const lookup = made.transport.sent.find((m) => m.type === "prompt.placement")!;
+      expect(lookup).toMatchObject({ originalRequestId: id });
+      expect(shown(made)).toEqual([""]);
+      made.transport.receive({
+        ...receipt(String(lookup.requestId), placement),
+        command: "prompt.placement",
+      });
+      if (placement === 9) {
+        expect(shown(made)).toEqual([""]);
+        made.transport.receive(displayed([9]));
+      }
+      expect(shown(made)).toEqual([]);
+    },
+  );
+  it("rechecks placement when a newer watch revision overtakes a pending lookup", async () => {
+    const made = connectedImages();
+    const id = sendImage(made);
+    made.transport.receive(receipt(id, "pending"));
+    await turn();
+    const lookups = () => made.transport.sent.filter((m) => m.type === "prompt.placement");
+    expect(lookups()).toHaveLength(1);
+    made.transport.receive(displayed([9]));
+    made.transport.receive({
+      ...receipt(String(lookups()[0]!.requestId), "pending"),
+      command: "prompt.placement",
+    });
+    expect(lookups()).toHaveLength(2);
+    made.transport.receive({
+      ...receipt(String(lookups()[1]!.requestId), 9),
+      command: "prompt.placement",
+    });
+    expect(shown(made)).toEqual([]);
+  });
+  it("consumes each of two consecutive image-only receipts once", async () => {
+    const made = connectedImages();
+    const id = sendImage(made);
+    sendImage(made, "", "Yg==");
+    made.transport.receive(receipt(id, 5));
+    await turn();
+    const other = submits(made)[1]!.requestId;
+    made.transport.receive(receipt(other, 6, 7));
+    made.transport.receive(displayed([5]));
+    expect(shown(made)).toEqual([""]);
+    made.transport.receive(displayed([5, 6]));
+    expect(shown(made)).toEqual([]);
+  });
   it("sends two quick messages one after the other", async () => {
     const made = open();
     for (const text of ["one", "two"]) {

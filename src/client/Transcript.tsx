@@ -319,7 +319,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
             <li key={id}>
               <article className="transcript-message transcript-message--user transcript-message--sending">
                 <span className="visually-hidden">You</span>
-                <MessageText text={images ? "Sending images…" : text} />
+                <MessageText text={images ? text + " [Image]".repeat(images.length) : text} />
               </article>
             </li>
           ))}
@@ -1165,20 +1165,24 @@ function Pictures({ entry }: { entry: TranscriptEntry }) {
           loading="lazy"
           src={src}
           alt={"Attachment " + (index + 1)}
-          style={{ maxWidth: "min(12rem,60vw)", maxHeight: "10rem", borderRadius: "0.5rem" }}
+          className="chat-thumbnail"
         />
       </button>
       <dialog
-        onClick={(event) => event.currentTarget.close()}
+        className="chat-viewer"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
         onClose={(event) => event.currentTarget.querySelector("img")?.removeAttribute("src")}
       >
-        <button type="button" autoFocus>
+        <button
+          type="button"
+          autoFocus
+          onClick={(event) => event.currentTarget.closest("dialog")?.close()}
+        >
           Close
         </button>
-        <img
-          alt={"Attachment " + (index + 1)}
-          style={{ display: "block", maxWidth: "85vw", maxHeight: "80dvh" }}
-        />
+        <img alt={"Attachment " + (index + 1)} />
       </dialog>
     </span>
   ));

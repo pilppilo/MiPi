@@ -1,3 +1,4 @@
+import { admitChecked } from "../src/agent/admission.ts";
 /**
  * Stop and steer (MIPI-71) on MiPi's real harness options, a faux model and Durable Object SQLite: what a Stop gives
  * back, what it keeps and starts again, and that "Send now" moves one message, once.
@@ -125,6 +126,51 @@ const withAgent = (responses: FauxResponseStep[], test: (agent: Agent) => Promis
   });
 
 describe("Stop (MIPI-71)", () => {
+  it("rolls back a text-only enqueue when the live draft exceeds 6 MiB", async () => {
+    const run = hanging();
+    await withAgent([run.step], async (agent) => {
+      const chat = await main(agent.harness);
+      await web(chat, "long");
+      await run.started;
+      const add = (content: string, requestId: string) =>
+        agent.harness.commit(
+          (tx) =>
+            admitChecked(chat, tx, {
+              type: "input",
+              content,
+              requestId,
+              whenBusy: "followUp",
+              onAbort: "keep",
+            }),
+          ctx,
+        );
+      const image = {
+        type: "image" as const,
+        mimeType: "image/png",
+        data: "A".repeat(1024 * 1024),
+      };
+      await agent.harness.commit(
+        (tx) =>
+          admitChecked(chat, tx, {
+            type: "input",
+            content: [image, image, image],
+            requestId: "web:large",
+            whenBusy: "followUp",
+          }),
+        ctx,
+      );
+      await add("é".repeat(1500000), "relay:large");
+      await expect(add("é".repeat(100000), "relay:over")).rejects.toThrow(/Queue is full/);
+      expect(
+        await agent.harness.commit((tx) => tx.submissionByRequest(chat.id, "relay:over"), ctx),
+      ).toBeUndefined();
+      const inbox = await agent.harness.snapshot(InboxDoc, chat.id, ctx);
+      expect(inbox?.items).toHaveLength(2);
+      expect(inbox?.items[1]?.mode === "followUp" && inbox.items[1].content.length).toBe(1500000);
+      await control(agent.harness).stop(chat, "stop-image-test");
+    });
+  }, 20000);
+
   it("returns queued web messages, keeps Telegram's, and answers those next", async () => {
     const run = hanging();
     await withAgent([run.step, ...said("From Telegram.")], async (agent) => {

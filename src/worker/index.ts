@@ -190,12 +190,10 @@ async function handleImage(request: Request, url: URL, env: Env) {
     /^\/api\/conversations\/([1-9]\d*)\/entries\/([1-9]\d*)\/images\/(0|[1-9]\d*)\/(0|[1-9]\d*)$/.exec(
       url.pathname,
     );
-  if (
-    request.method !== "GET" ||
-    !match ||
-    !match.slice(1).every((v) => Number.isSafeInteger(Number(v)))
-  )
+  if (!match || !match.slice(1).every((v) => Number.isSafeInteger(Number(v))))
     return new Response(null, { status: 404 });
+  if (request.method !== "GET")
+    return new Response(null, { status: 405, headers: { Allow: "GET" } });
   const image = await ownerAgent(env).readChatImage(
     Number(match[1]),
     Number(match[2]),

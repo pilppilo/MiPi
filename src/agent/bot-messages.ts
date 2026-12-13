@@ -1,3 +1,4 @@
+import { admitChecked } from "./admission.ts";
 import { defang } from "../lib/fence.ts";
 import { isArchived } from "./archive.ts";
 import { BOT_HOP_LIMIT, BOT_REPLY_KIND, BotHops } from "./bot-hops.ts";
@@ -130,7 +131,7 @@ export async function admitBotInput(
     carriedEntries(input.privateOrigins ?? [], input.privateOriginSources),
   );
   if (input.tainted === true) await markInputUntrusted(tx, conversation.id, requestId);
-  const submissionId = await conversation.admit(tx, {
+  const submissionId = await admitChecked(conversation, tx, {
     type: "input",
     requestId,
     content: botInput(sender, text, zone, now),

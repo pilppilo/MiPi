@@ -45,6 +45,7 @@ export function raster(bytes: Uint8Array, max = 2560) {
       if (bytes[i++] !== 255) return invalid();
       while (bytes[i] === 255) i++;
       const marker = bytes[i++];
+      if (marker === 1) continue;
       if (i + 2 > bytes.length || marker === 0xda) return invalid();
       const n = word(i);
       if (n < 2 || i + n > bytes.length) return invalid();
@@ -125,12 +126,13 @@ export function cleanRaster(b: Uint8Array, mime: string) {
       if (b[i] !== 255) return invalid();
       const start = i;
       while (b[i] === 255) i++;
+      if (i >= b.length) return invalid();
       const m = b[i++]!;
       if (m === 217) {
         copy(start, i);
         return out.slice(0, j);
       }
-      if (m === 0 || (m >= 208 && m <= 215)) {
+      if (m === 0 || m === 1 || (m >= 208 && m <= 215)) {
         while (i < b.length && b[i] !== 255) i++;
         copy(start, i);
         continue;
@@ -138,9 +140,13 @@ export function cleanRaster(b: Uint8Array, mime: string) {
       if (i + 2 > b.length) return invalid();
       const n = v.getUint16(i);
       if (n < 2 || i + n > b.length) return invalid();
+      const icc =
+        m === 226 &&
+        n >= 16 &&
+        String.fromCharCode(...b.subarray(i + 2, i + 14)) === "ICC_PROFILE\0";
       i += n;
       if (m === 218) while (i < b.length && b[i] !== 255) i++;
-      if (m !== 254 && !(m >= 224 && m <= 239 && m !== 238)) copy(start, i);
+      if (icc || (m !== 254 && !(m >= 224 && m <= 239 && m !== 238))) copy(start, i);
       // Entropy data after a stuffed byte or restart marker.
       while (i < b.length && b[i] !== 255) {
         out[j++] = b[i++]!;
@@ -155,7 +161,13 @@ export function cleanRaster(b: Uint8Array, mime: string) {
     copy(0, head);
     for (let i = head; i < b.length;) {
       if (b[i] === 44) {
-        copy(i, b.length);
+        const flags = b[i + 9]!;
+        const start = i;
+        i += 11 + (flags & 128 ? 3 << (1 + (flags & 7)) : 0);
+        while (b[i]) i += 1 + b[i]!;
+        copy(start, i + 1);
+        // Exactly one frame was validated above. Discard every trailing extension.
+        out[j++] = 59;
         return out.slice(0, j);
       }
       if (b[i] !== 33) return invalid();
@@ -166,6 +178,35 @@ export function cleanRaster(b: Uint8Array, mime: string) {
       if (b[start + 1] === 249) copy(start, i);
     }
     return invalid();
+  }
+  if (mime === "image/bmp") {
+    // Pi converts BMP today. For an unchanged future result, rebuild only
+    // uncompressed 24-bit pixels, excluding profiles, gaps and padding.
+    const { width, height } = raster(b);
+    const core = v.getUint32(14, true) === 12;
+    const offset = v.getUint32(10, true);
+    const vertical = core ? height : v.getInt32(22, true);
+    const stride = Math.ceil((width * 3) / 4) * 4;
+    if (
+      v.getUint16(core ? 24 : 28, true) !== 24 ||
+      (!core && v.getUint32(30, true) !== 0) ||
+      offset < 14 + v.getUint32(14, true) ||
+      offset + stride * height > b.length
+    )
+      return invalid();
+    const pixels = new Uint8Array(54 + stride * height);
+    const header = new DataView(pixels.buffer);
+    pixels.set([66, 77]);
+    header.setUint32(2, pixels.length, true);
+    header.setUint32(10, 54, true);
+    header.setUint32(14, 40, true);
+    header.setUint32(18, width, true);
+    header.setInt32(22, vertical, true);
+    header.setUint16(26, 1, true);
+    header.setUint16(28, 24, true);
+    for (let y = 0; y < height; y++)
+      pixels.set(b.subarray(offset + y * stride, offset + y * stride + 3 * width), 54 + y * stride);
+    return pixels;
   }
   if (mime === "image/png" || mime === "image/webp") {
     const webp = mime === "image/webp";

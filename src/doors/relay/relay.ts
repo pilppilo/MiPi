@@ -1,3 +1,4 @@
+import { admitChecked } from "../../agent/admission.ts";
 /**
  * The PiDu relay inside the agent (M7): admitting a message, waiting a while for its answer, and reading where a key
  * stands. The Worker (slice 2) only authenticates the request and maps results to HTTP.
@@ -325,7 +326,7 @@ export class RelayRuntime {
         };
       }
       const open = await openSubmissions(tx, state.receipts);
-      const submissionId = await conversation.admit(tx, {
+      const submissionId = await admitChecked(conversation, tx, {
         type: "input",
         content: stampInput(RELAY_SPEAKER, relayContent(text), this.#options.timeZone, now),
         requestId,

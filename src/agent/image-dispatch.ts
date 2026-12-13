@@ -1,3 +1,4 @@
+import { imagePayloadSize } from "./pi/images.ts";
 import { MAX_ACTIVE, MAX_IMAGE } from "../lib/chat-images.ts";
 import type { Message } from "./pi/ai.ts";
 import type { HarnessOptions } from "./pi/durable.ts";
@@ -50,11 +51,13 @@ export function guardImages(models: Models): Models {
     const total = messages.reduce((n, m) => n + bytes(m), 0);
     if (total > MAX_ACTIVE) throw new Error("Image request exceeds the active budget.");
     if (!total) return options;
+    // A 1M-token text context can be much larger than the image budget.
+    // Count only binary parts and the wrappers providers add to those parts.
     const check = (body: unknown) => {
-      if (new TextEncoder().encode(JSON.stringify(body)).length > MAX_ACTIVE + MAX_IMAGE)
-        throw new Error("Image request exceeds the message budget.");
+      const { dataBytes, envelopeBytes } = imagePayloadSize(body);
+      if (dataBytes > MAX_ACTIVE || envelopeBytes > MAX_IMAGE)
+        throw new Error("Provider image payload exceeds the image budget.");
     };
-    check(messages);
     return {
       ...options,
       onPayload: async (payload: unknown, model: M) => {

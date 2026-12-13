@@ -1,4 +1,5 @@
-import { checkInbox } from "./chat-images.ts";
+import { admitChecked } from "./admission.ts";
+
 import type { ImageContent } from "./pi/images.ts";
 /**
  * Run control (MIPI-71): the owner stops a conversation's run, or sends a queued message now so it steers the run. Core
@@ -169,14 +170,12 @@ export class RunControl {
         // Admitted before the old one settles: an admission must be the commit's first table write.
         const images = attachments(input);
         const text = content(textOf(input));
-        const inbox = await tx.doc(InboxDoc, conversation.id);
-        const steered = await conversation.admit(tx, {
+        const steered = await admitChecked(conversation, tx, {
           type: "input",
           content: images.length ? [{ type: "text", text }, ...images] : text,
           requestId,
           whenBusy: "steer",
         });
-        checkInbox(inbox);
         settleWithdrawn(tx, taken);
         return steered;
       }, context);
@@ -226,7 +225,7 @@ export class RunControl {
       if (waiting && !running && !(await isArchived(tx, conversation.id))) {
         // pi-ledger L19: a write with empty `edits` runs the queue. A continue would join the run's inputs, and a
         // reminder's run would no longer count as one for the daily cap.
-        await conversation.admit(tx, {
+        await admitChecked(conversation, tx, {
           type: "write",
           entry: { kind: QUEUE_RESUMED_KIND, edits: [] },
         });
