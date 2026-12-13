@@ -1050,6 +1050,7 @@ export type ClientCommand =
       readonly type: "conversation.open";
       readonly requestId: string;
       readonly conversationId: number;
+      readonly from?: number;
     }
   | {
       /** A page of a conversation's transcript, for entries outside the view's window. */
@@ -2731,12 +2732,15 @@ export function parseClientCommand(message: string): ClientCommand {
     throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
   switch (value.type) {
-    case "conversation.open":
+    case "conversation.open": {
+      const from = optionalId(value.from, "from");
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
+        ...(from === undefined ? {} : { from }),
       };
+    }
     case "bot.create": {
       const profile = optionalChoiceId(value.profile, "profile");
       if (profile === undefined) throw new InvalidClientCommand("profile is required");

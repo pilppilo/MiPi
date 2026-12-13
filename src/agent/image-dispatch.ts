@@ -2,6 +2,7 @@ import { imagePayloadSize } from "./pi/images.ts";
 import { MAX_ACTIVE, MAX_IMAGE } from "../lib/chat-images.ts";
 import type { Message } from "./pi/ai.ts";
 import type { HarnessOptions } from "./pi/durable.ts";
+import type { DiagSink } from "./diag.ts";
 
 type Models = Exclude<HarnessOptions["models"], () => unknown>;
 
@@ -39,30 +40,57 @@ export function requestImages(messages: readonly Message[], budget = MAX_ACTIVE)
 
 // pi-ledger L23. A failed beforeRequest hook falls back to the original messages.
 // Guard both dispatch methods, binding other calls to the real models instance (private fields).
-const guarded = new WeakMap<Models, Models>();
-export function guardImages(models: Models): Models {
+const guarded = new WeakMap<Models, { diag: DiagSink | undefined; proxy: Models }>();
+export function guardImages(models: Models, diag?: DiagSink): Models {
   const existing = guarded.get(models);
-  if (existing) return existing;
-  function withBudget<M, T extends { onPayload?: (payload: unknown, model: M) => unknown }>(
-    _model: M,
-    messages: readonly Message[],
-    options: T | undefined,
-  ): T | undefined {
+  if (existing && existing.diag === diag) return existing.proxy;
+  function withBudget<
+    M extends { id: string; api: string },
+    T extends { onPayload?: (payload: unknown, model: M) => unknown },
+  >(_model: M, messages: readonly Message[], options: T | undefined): T | undefined {
     const total = messages.reduce((n, m) => n + bytes(m), 0);
     if (total > MAX_ACTIVE) throw new Error("Image request exceeds the active budget.");
     if (!total) return options;
     // A 1M-token text context can be much larger than the image budget.
     // Count only binary parts and the wrappers providers add to those parts.
-    const check = (body: unknown) => {
-      const { dataBytes, envelopeBytes } = imagePayloadSize(body);
-      if (dataBytes > MAX_ACTIVE || envelopeBytes > MAX_IMAGE)
-        throw new Error("Provider image payload exceeds the image budget.");
-    };
     return {
       ...options,
       onPayload: async (payload: unknown, model: M) => {
         const updated = await options?.onPayload?.(payload, model);
-        check(updated === undefined ? payload : updated);
+        const body = updated === undefined ? payload : updated;
+        const { dataBytes, envelopeBytes } = imagePayloadSize(body);
+        if (dataBytes > MAX_ACTIVE || envelopeBytes > MAX_IMAGE)
+          throw new Error("Provider image payload exceeds the image budget.");
+        if (diag) {
+          try {
+            const imageCount = messages.reduce((count, message) => {
+              if (
+                (message.role !== "user" && message.role !== "toolResult") ||
+                typeof message.content === "string"
+              )
+                return count;
+              return count + message.content.filter((part) => part.type === "image").length;
+            }, 0);
+            diag.emit({
+              source: "provider",
+              kind: "chat.images.dispatch",
+              level: "debug",
+              outcome: "ok",
+              summary: "Measured the prepared image request before transport",
+              detail: {
+                model: model.id,
+                api: model.api,
+                imageCount,
+                messageImageBytes: total,
+                payloadDataBytes: dataBytes,
+                payloadEnvelopeBytes: envelopeBytes,
+                serializedPayloadBytes: new TextEncoder().encode(JSON.stringify(body)).length,
+              },
+            });
+          } catch {
+            // Diagnostic measurement must not change dispatch.
+          }
+        }
         return updated;
       },
     } as T;
@@ -82,6 +110,6 @@ export function guardImages(models: Models): Models {
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  guarded.set(models, proxy);
+  guarded.set(models, { diag, proxy });
   return proxy;
 }

@@ -112,6 +112,22 @@ it("projects an inbox revision as a unit without mutating the input", () => {
   expect(JSON.stringify(after)).toContain(png);
 });
 
+it("keeps streamed content and projected entry splices in a folded delta", () => {
+  const row = { model: [{ role: "user", content: [part] }] };
+  const livePath = ["docs", "pi.live", "generation", "partial", "content"] as const;
+  const start = {
+    docs: { "pi.live": { generation: { partial: { content: [] } } } },
+    entries: [row, row],
+  };
+  const live: Op = ["s", livePath, [{ type: "text", text: "streamed" }]];
+  const ops: Op[] = [live, ["p", ["entries"], 2, 0, [row, row, row]], ["p", ["entries"], 0, 3, []]];
+  const next = applyImmutable(start, ops);
+  const projected = displayOps(ops, next as unknown as ConversationView);
+  expect(projected).toEqual([live, display(ops[1]), ops[2]]);
+  expect(applyImmutable(display(start), projected)).toEqual(display(next));
+  expect(JSON.stringify(projected)).not.toContain(png);
+});
+
 it("enforces the full UTF-8 document separately from image bytes", () => {
   const overhead = JSON.stringify({ text: "" }).length;
   const text = "é".repeat(Math.floor((6 * 1024 * 1024 - overhead) / 2)) + "x".repeat(overhead % 2);
@@ -249,6 +265,17 @@ it("fits a real image-only web send once, projects the watch, and reads it throu
       submissionId: result.submissionId,
       placement: result.placement,
     });
+    socket.send(
+      JSON.stringify({
+        type: "conversation.open",
+        requestId: "resume-at-image",
+        conversationId: view.conversationId,
+        from: result.placement,
+      }),
+    );
+    const resumed = await next("conversation.view");
+    expect(resumed.view.entries[0]?.id).toBe(result.placement);
+    expect(await next("command.result")).toMatchObject({ ok: true, requestId: "resume-at-image" });
     const url =
       "https://example.com/api/conversations/" +
       view.conversationId +
@@ -385,6 +412,43 @@ it("separates large text from image bytes and provider wrappers", async () => {
   ]) {
     await expect(payload({ content: [block] }, model)).rejects.toThrow(/budget/);
   }
+});
+
+it.each([
+  { type: "image_url", image_url: { url: "data:image/png;base64," + png } },
+  { type: "input_image", image_url: "data:image/png;base64," + png },
+])("reports only the prepared JSON byte counts for $type", async (image) => {
+  const models = createModels();
+  models.setProvider(fauxProvider().provider);
+  const model = models.getModel("faux", "faux-1")!;
+  const stream = vi.spyOn(models, "streamSimple").mockImplementation(() => {
+    throw new Error("dispatch reached");
+  });
+  const diag = { emit: vi.fn() };
+  const body = { content: [image], label: "é" };
+  expect(() =>
+    guardImages(models, diag).streamSimple(
+      model,
+      { messages: [{ role: "user", content: [part], timestamp: 1 }] },
+      { onPayload: () => body },
+    ),
+  ).toThrow("dispatch reached");
+  const onPayload = stream.mock.calls[0]![2]!.onPayload!;
+  await expect(onPayload({ content: [] }, model)).resolves.toBe(body);
+  expect(diag.emit).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      kind: "chat.images.dispatch",
+      detail: {
+        model: model.id,
+        api: model.api,
+        imageCount: 1,
+        messageImageBytes: png.length,
+        payloadDataBytes: png.length,
+        payloadEnvelopeBytes: new TextEncoder().encode(JSON.stringify(image)).length - png.length,
+        serializedPayloadBytes: new TextEncoder().encode(JSON.stringify(body)).length,
+      },
+    }),
+  );
 });
 
 it.each(["throw", "replace"])(

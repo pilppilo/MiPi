@@ -289,8 +289,12 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     ),
   );
 
+  const imageDiag = config.readEnv?.("MIPI_ENV") === "staging" ? config.diag : undefined;
   const options: HarnessOptions = {
-    models: typeof models === "function" ? () => guardImages(models()) : guardImages(models),
+    models:
+      typeof models === "function"
+        ? () => guardImages(models(), imageDiag)
+        : guardImages(models, imageDiag),
     registry,
     settings: {
       // The default selection, in the order core fixes: a conversation edits it only by `{ remove }`.

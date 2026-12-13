@@ -127,7 +127,9 @@ export function displayOps(ops: readonly Op[], view: ConversationView): Op[] {
       inbox = true;
       continue;
     }
-    if (op[1].includes("data") || op[1].includes("content"))
+    // Entry subpaths can write a bare image string. Streamed pi.live content can
+    // stay a delta, so a folded frame retains its projected entry splices.
+    if (op[1][0] === "entries" && op[1].length > 1)
       return [["r", display(view) as unknown as JsonValue]];
     result.push(display(op));
   }

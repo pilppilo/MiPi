@@ -32,6 +32,7 @@ import { Spend } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MEMORY_IDLE_MS } from "../src/extensions/builtin/memory/memory-pass.ts";
 import worker from "../src/worker/index.ts";
+import { SessionClient } from "../src/client/session/session-client.ts";
 import {
   type CommandResult,
   type ConversationSummary,
@@ -2515,6 +2516,101 @@ describe("chat application", () => {
     });
     socket.close(1000, "test complete");
   });
+
+  it("recovers twenty projected image turns on two sockets after object eviction", async () => {
+    const sessionId = "image-history-eviction";
+    const setup = createHarnessOptions();
+    const first = await openSession(sessionSocketUrl(sessionId, "Alice", "image-alice"));
+    const second = await openSession(sessionSocketUrl(sessionId, "Bob", "image-bob"));
+    const sockets = [first.webSocket!, second.webSocket!];
+    const clients = sockets.map(
+      (socket) =>
+        new SessionClient({
+          sessionId,
+          platform: {
+            visibility: { current: () => "visible", subscribe: () => () => {} },
+            storage: { get: () => undefined, set: () => {}, remove: () => {} },
+            openLink: () => {},
+            share: async () => false,
+            randomId: () => crypto.randomUUID(),
+            setTimeout: () => 0,
+            clearTimeout: () => {},
+          },
+          connect: ({ onEvent }) => {
+            socket.addEventListener("message", (event) =>
+              onEvent({ type: "message", data: String(event.data) }),
+            );
+            return {
+              isOpen: () => socket.readyState === WebSocket.OPEN,
+              send: (message) => socket.send(message),
+              close: (code, reason) => socket.close(code, reason),
+            };
+          },
+        }),
+    );
+    try {
+      for (let i = 0; i < sockets.length; i++) {
+        clients[i]!.start();
+        sockets[i]!.accept();
+      }
+      const main = await vi.waitFor(() => {
+        const active = clients.map((client) => client.getState().session.activeConversationId);
+        expect(active[0]).toEqual(expect.any(Number));
+        expect(active[1]).toBe(active[0]);
+        const conversationId = active[0]!;
+        for (const client of clients)
+          expect(client.getState().session.snapshots[conversationId]).toBeDefined();
+        return conversationId;
+      });
+      const commitImages = (start: number, end: number) =>
+        seedSession(sessionId, setup, (harness) =>
+          harness.commit(async (tx) => {
+            const ids = [];
+            for (let i = start; i <= end; i++) {
+              const entry = await tx.appendEntry(main as ConversationId, {
+                kind: "test.image",
+                model: [
+                  {
+                    role: "user",
+                    timestamp: 1,
+                    content: [
+                      { type: "text", text: "Image " + i },
+                      { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+                    ],
+                  },
+                ],
+              });
+              ids.push(entry.id);
+            }
+            return ids;
+          }, BACKGROUND_CONTEXT),
+        );
+      const wake = () =>
+        sockets[0]!.send(JSON.stringify({ type: "presence.visible", visible: true }));
+      const original = await commitImages(1, 4);
+      wake();
+      const imageIds = (client: SessionClient) =>
+        client
+          .getState()
+          .session.snapshots[main]?.entries.filter(({ kind }) => kind === "test.image")
+          .map(({ id }) => id);
+      await vi.waitFor(() => {
+        for (const client of clients) expect(imageIds(client)).toEqual(original);
+      });
+      const newer = await commitImages(5, 20);
+      wake();
+      await vi.waitFor(() => {
+        for (const client of clients) {
+          expect(imageIds(client)).toEqual([...original, ...newer]);
+          expect(client.getState().session.snapshots[main]?.gaps).toEqual([]);
+        }
+      });
+      // The wake used the same accepted sockets across both evictions.
+      expect(sockets.map(({ readyState }) => readyState)).toEqual([WebSocket.OPEN, WebSocket.OPEN]);
+    } finally {
+      for (const client of clients) client.stop();
+    }
+  }, 20_000);
 
   it("restores participant and conversation state after Durable Object eviction", async () => {
     const sessionId = "websocket-eviction";
