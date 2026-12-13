@@ -194,6 +194,8 @@ interface Connection {
   terminal: boolean;
   /** This socket's session opened (its first snapshot arrived) since it last connected. */
   conversationOpened: boolean;
+  /** The explicit watch that follows the door's initial main view on reconnect. */
+  resumeOpen?: { requestId: string; conversationId: number };
   failureMessage: string;
   disposed: boolean;
   /** Stops following the page's visibility (`presence.visible`, MIPI-134). */
@@ -232,6 +234,7 @@ export class SessionClient {
   readonly #views = new Map<number, ConversationView>();
   readonly #transcripts = new Map<number, ConversationTranscript>();
   readonly #pages = new Map<string, PendingPage>();
+  #gapRecovery = { loading: new Set<number>(), failed: new Set<string>() };
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
   // Merge every revision, but publish it together with the image receipt if the
   // watch wins the race. Without that receipt two tabs' photos are indistinguishable.
@@ -391,6 +394,7 @@ export class SessionClient {
     switch (event.type) {
       case "open":
         connection.conversationOpened = false;
+        connection.resumeOpen = undefined;
         this.#dispatch({ type: "connection", status: "connected" });
         this.#dispatch({ type: "clear-error" });
         return;
@@ -416,6 +420,7 @@ export class SessionClient {
   }
 
   #closePages(): void {
+    this.#gapRecovery = { loading: new Set(), failed: new Set() };
     for (const pending of this.#pages.values()) {
       pending.reject(new Error("The session connection closed"));
     }
@@ -511,7 +516,8 @@ export class SessionClient {
     if (parsed.type === "unknown") return;
 
     if (parsed.type === "conversation.view") {
-      this.#backfillOnPublish.add(parsed.conversationId);
+      if (this.#transcripts.get(parsed.conversationId)?.newest === undefined)
+        this.#backfillOnPublish.add(parsed.conversationId);
       this.#showView(parsed.conversationId, parsed.view);
       return;
     }
@@ -613,6 +619,15 @@ export class SessionClient {
     if (
       parsed.type === "command.result" &&
       parsed.command === "conversation.open" &&
+      parsed.requestId === connection.resumeOpen?.requestId
+    ) {
+      const { conversationId } = connection.resumeOpen;
+      connection.resumeOpen = undefined;
+      this.#healLiveGap(conversationId);
+    }
+    if (
+      parsed.type === "command.result" &&
+      parsed.command === "conversation.open" &&
       parsed.requestId === this.#jumpOpen?.requestId
     ) {
       const { conversationId } = this.#jumpOpen;
@@ -690,13 +705,18 @@ export class SessionClient {
       const conversationId = selectedStillExists ? desired : main;
       if (conversationId !== undefined) {
         this.#selectedConversation = conversationId;
-        // The door opened MiPi already: any other choice is opened again.
-        if (conversationId !== main) {
+        const from = this.#resumeFrom(conversationId);
+        // The door opens MiPi without a cursor. Replace its first window with a resumed
+        // watch before requesting pages for gaps the resumed watch can cover itself.
+        if (conversationId !== main || from !== undefined) {
           this.#dispatch({ type: "select", conversationId });
+          const requestId = this.#platform.randomId();
+          if (conversationId === main) connection.resumeOpen = { requestId, conversationId };
           this.#sendOn(transport, {
             type: "conversation.open",
-            requestId: this.#platform.randomId(),
+            requestId,
             conversationId,
+            ...(from === undefined ? {} : { from }),
           });
         }
       }
@@ -752,6 +772,12 @@ export class SessionClient {
         limit: Math.min(limit, MAX_ENTRY_PAGE),
       });
     });
+  }
+
+  #resumeFrom(conversationId: number): number | undefined {
+    return this.#capabilities.has("chat.boundedHistory")
+      ? this.#transcripts.get(conversationId)?.resume?.from
+      : undefined;
   }
 
   #transcriptFor(conversationId: number): ConversationTranscript {
@@ -835,11 +861,44 @@ export class SessionClient {
     )
       this.loadEarlier(conversationId);
     this.#resolveImages(conversationId, true);
+    this.#healLiveGap(conversationId);
     const waiters = this.#viewWaiters.get(conversationId);
     if (waiters !== undefined) {
       this.#viewWaiters.delete(conversationId);
       for (const { resolve } of waiters) resolve();
     }
+  }
+
+  #healLiveGap(conversationId: number): void {
+    const recovery = this.#gapRecovery;
+    const session = this.#state.session;
+    if (
+      conversationId !== session.activeConversationId ||
+      !this.#capabilities.has("chat.boundedHistory") ||
+      this.#open() === undefined ||
+      this.#connection?.resumeOpen?.conversationId === conversationId ||
+      recovery.loading.has(conversationId)
+    )
+      return;
+    const transcript = this.#transcripts.get(conversationId);
+    const gapKey = (gap: TranscriptGap) => `${conversationId}:${gap.after}:${gap.upTo}`;
+    const gap = session.snapshots[conversationId]?.gaps.findLast(
+      (candidate) => !recovery.failed.has(gapKey(candidate)),
+    );
+    if (transcript === undefined || gap === undefined) return;
+    recovery.loading.add(conversationId);
+    transcript.fillGap(gap, BACKGROUND_CONTEXT).then(
+      (view) => {
+        recovery.loading.delete(conversationId);
+        if (this.#gapRecovery === recovery) this.#showMerged(conversationId, view);
+      },
+      () => {
+        recovery.loading.delete(conversationId);
+        recovery.failed.add(gapKey(gap));
+        // Leave this gap available for manual retry. A reconnect gets a fresh recovery set.
+        if (this.#gapRecovery === recovery) this.#healLiveGap(conversationId);
+      },
+    );
   }
 
   // Commands: arrow fields, so a view can pass them on as stable callbacks.
@@ -877,7 +936,13 @@ export class SessionClient {
     this.#selectedConversation = conversationId;
     this.#dispatch({ type: "select", conversationId });
     const requestId = this.#platform.randomId();
-    return this.#send({ type: "conversation.open", requestId, conversationId })
+    const from = this.#resumeFrom(conversationId);
+    return this.#send({
+      type: "conversation.open",
+      requestId,
+      conversationId,
+      ...(from === undefined ? {} : { from }),
+    })
       ? requestId
       : undefined;
   }

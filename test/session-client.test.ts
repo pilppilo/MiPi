@@ -1109,6 +1109,101 @@ describe("drafts and instant send (MIPI-129)", () => {
     );
     expect(made.client.getState().session.snapshots[1]?.entries[0]?.text).toContain("[Image]");
   });
+  it("resumes the main watch before paging a gap the next view can fill", async () => {
+    const { client, transport } = open();
+    const capabilities = [...CONTROL, "chat.boundedHistory"];
+    transport.receive(snapshot(capabilities));
+    transport.receive(displayed([1, 2, 3, 4]));
+    transport.drop();
+    transport.clear();
+    transport.receive(snapshot(capabilities));
+    const resume = transport.sent.find((frame) => frame.type === "conversation.open")!;
+    expect(resume).toMatchObject({ conversationId: 1, from: 5 });
+    const first = displayed([6, 7]);
+    transport.receive({ ...first, view: { ...first.view, before: 5 } });
+    const resumed = displayed([5, 6, 7]);
+    transport.receive({ ...resumed, view: { ...resumed.view, before: 4 } });
+    transport.receive({
+      type: "command.result",
+      command: "conversation.open",
+      requestId: resume.requestId,
+      ok: true,
+    });
+    await turn();
+    expect(transport.types()).not.toContain("conversation.entries");
+    expect(client.getState().session.snapshots[1]?.gaps).toEqual([]);
+    expect(client.getState().session.snapshots[1]?.entries.map(({ id }) => id)).toEqual([
+      1, 2, 3, 4, 5, 6, 7,
+    ]);
+  });
+  it("backfills folded live gaps on both tabs and retries a failed gap only after reconnect", async () => {
+    const capabilities = [...CONTROL, "chat.boundedHistory"];
+    const tabs = [open(), open()];
+    for (const tab of tabs) {
+      tab.transport.receive(snapshot(capabilities));
+      tab.transport.receive(displayed([1, 2, 3, 4]));
+      tab.transport.receive({
+        type: "conversation.ops",
+        conversationId: 1,
+        ops: [
+          ["p", ["entries"], 4, 0, displayed([5, 6, 7, 8, 9]).view.entries],
+          ["p", ["entries"], 0, 7, []],
+          ["s", ["before"], 7],
+        ],
+      });
+    }
+    const pages = ({ transport }: Made) =>
+      transport.sent.filter((m) => m.type === "conversation.entries");
+    const deliver = (tab: Made, ids: number[]) => {
+      tab.transport.receive({
+        type: "command.result",
+        command: "conversation.entries",
+        requestId: pages(tab).at(-1)!.requestId,
+        ok: true,
+        conversationId: 1,
+        page: { items: displayed(ids).view.entries },
+      });
+    };
+    await turn();
+    for (const tab of tabs) {
+      expect(pages(tab)).toHaveLength(1);
+      expect(pages(tab)[0]).toMatchObject({ minEntryId: 5, maxEntryId: 7, order: "ascending" });
+    }
+    const [reconnect, continuous] = tabs;
+    deliver(continuous!, [5, 6, 7]);
+    reconnect!.transport.receive({
+      type: "command.result",
+      command: "conversation.entries",
+      requestId: pages(reconnect!)[0]!.requestId,
+      ok: false,
+      error: { code: "command_failed", message: "Unavailable" },
+    });
+    await turn();
+    const newest = displayed([8, 9]);
+    reconnect!.transport.receive({ ...newest, view: { ...newest.view, before: 7 } });
+    await turn();
+    expect(pages(reconnect!)).toHaveLength(1);
+    expect(reconnect!.client.getState().session.snapshots[1]?.gaps).toHaveLength(1);
+    reconnect!.transport.drop();
+    reconnect!.transport.receive(snapshot(capabilities));
+    const resume = reconnect!.transport.sent.find((frame) => frame.type === "conversation.open")!;
+    reconnect!.transport.receive({ ...newest, view: { ...newest.view, before: 7 } });
+    reconnect!.transport.receive({
+      type: "command.result",
+      command: "conversation.open",
+      requestId: resume.requestId,
+      ok: true,
+    });
+    await turn();
+    expect(pages(reconnect!)).toHaveLength(2);
+    deliver(reconnect!, [5, 6, 7]);
+    await turn();
+    for (const tab of tabs) {
+      const transcript = tab.client.getState().session.snapshots[1];
+      expect(transcript?.gaps).toEqual([]);
+      expect(transcript?.entries.map(({ id }) => id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+  });
   const connectedImages = () => {
     const made = open();
     made.transport.receive(snapshot([...CONTROL, "chat.images"]));

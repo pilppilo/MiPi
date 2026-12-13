@@ -2920,7 +2920,9 @@ export class MipiAgent extends DurableObject<Env> {
       }
       case "conversation.open":
         await this.#requireConversation(command.conversationId as ConversationId);
-        await this.#watchConversation(socket, command.conversationId as ConversationId);
+        await this.#watchConversation(socket, command.conversationId as ConversationId, {
+          from: command.from as EntryId | undefined,
+        });
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -3997,7 +3999,7 @@ export class MipiAgent extends DurableObject<Env> {
   async #watchConversation(
     socket: WebSocket,
     conversationId: ConversationId,
-    restoreTyping = false,
+    { restoreTyping = false, from }: { restoreTyping?: boolean; from?: EntryId } = {},
   ): Promise<void> {
     this.#setTyping(socket, false);
     await this.#stopView(socket);
@@ -4016,7 +4018,7 @@ export class MipiAgent extends DurableObject<Env> {
     );
     // A window over the transcript and the conversation's built-in documents: the run, the streamed answer, tool
     // progress, the queue, the agent, and usage. The client pages older entries with `conversation.entries`.
-    const view = await conversation.watch(BACKGROUND_CONTEXT, { min: 2, max: 3 });
+    const view = await conversation.watch(BACKGROUND_CONTEXT, { min: 2, max: 3, from });
     this.#views.set(socket, view);
     setConnectionState(socket, {
       username,
@@ -4138,7 +4140,9 @@ export class MipiAgent extends DurableObject<Env> {
       const attachment = connectionState(socket);
       if (attachment?.conversationId !== undefined) {
         const conversationId = attachment.conversationId as ConversationId;
-        await this.#watchConversation(socket, conversationId, attachment.typing === true);
+        await this.#watchConversation(socket, conversationId, {
+          restoreTyping: attachment.typing === true,
+        });
       }
     }
   }
