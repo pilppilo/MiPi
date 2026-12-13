@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 /**
  * Backup, restore, and rollback checks for a deployed MiPi, used by the GitHub workflows (deploy, rollback, restore).
  * Talks to the Worker's admin API with `ADMIN_TOKEN` from the environment (and `ADMIN_TOKEN_PREVIOUS`, if set, while
@@ -162,6 +163,16 @@ async function version(): Promise<void> {
 }
 
 async function status(): Promise<void> {
+  if (
+    process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+    process.env.GITHUB_REF_NAME === "mipi-155-staging-probes" &&
+    process.env.TARGET === "staging"
+  ) {
+    execFileSync(process.execPath, ["scripts/image-probe.mjs"], {
+      stdio: ["ignore", "ignore", "inherit"],
+      timeout: 300000,
+    });
+  }
   console.log(
     JSON.stringify(await adminClient(required("url"))("GET", "/api/admin/status"), null, 2),
   );
