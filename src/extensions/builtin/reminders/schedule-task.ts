@@ -1,3 +1,4 @@
+import { admitChecked } from "../../../agent/admission.ts";
 import { type ConversationId, defineDoc, defineTask } from "../../../agent/pi/durable.ts";
 import { formatScheduledInstruction } from "../../../protocol.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
@@ -348,17 +349,20 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
         }
         const conversation = await runtime.conversation(conversationId, context);
         if (conversation !== undefined) {
-          const submission = await conversation.submit(
-            {
-              type: "input",
-              content: formatScheduledInstruction(task.input, localTime(Date.now(), timeZone)),
-              requestId: task.input.id,
-              whenBusy: "followUp",
-              // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
-              onAbort: "keep",
-            },
-            context,
-          );
+          const draft = {
+            type: "input",
+            content: formatScheduledInstruction(task.input, localTime(Date.now(), timeZone)),
+            requestId: task.input.id,
+            whenBusy: "followUp",
+            // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+            onAbort: "keep",
+          } as const;
+          await runtime.commit(async (tx) => {
+            await admitChecked(conversation, tx, draft);
+            return undefined;
+          }, context);
+          // Task conversation handles have no submission(id). Reacquire the wait handle by the same durable request ID.
+          const submission = await conversation.submit(draft, context);
           const settled = await submission.wait(context);
           const recurrence = task.input.recurrence;
           if (recurrence !== undefined && isTransientModelFailure(settled)) {

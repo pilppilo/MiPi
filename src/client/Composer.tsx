@@ -1,4 +1,15 @@
-import { type KeyboardEvent, type Ref, type SubmitEvent, useEffect, useRef } from "react";
+import { photo } from "./photo.ts";
+import { MAX_FILES, MAX_UPLOAD, decodedLength } from "../lib/chat-images.ts";
+import { findModel, modelOptions } from "./models-settings.ts";
+import {
+  type KeyboardEvent,
+  type Ref,
+  type SubmitEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { MAX_PROMPT_CHARACTERS } from "../protocol.ts";
 import { ConversationEffortPicker, ConversationModelPicker } from "./ConversationDetails.tsx";
 import { sendsMessage } from "./keys.ts";
@@ -38,7 +49,60 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const isConnected = session.status === "connected";
   const draft =
     activeConversationId === undefined ? "" : (session.drafts.get(activeConversationId) ?? "");
-  const hasText = draft.trim().length > 0;
+  const picker = useRef<HTMLInputElement>(null);
+  const [encoding, setEncoding] = useState<number>();
+  const busy = encoding !== undefined && encoding === activeConversationId;
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    setEncoding(undefined);
+    return () => {
+      generation.current++;
+    };
+  }, [activeConversationId]);
+  const [error, setError] = useState("");
+  const available = session.capabilities.has("chat.images") && !readOnly;
+  const known = modelOptions(options);
+  const vision =
+    known &&
+    findModel(known, activeConversation?.agent?.model ?? known.defaultModel)?.input.includes(
+      "image",
+    );
+  const images = session.pictures?.get(activeConversationId ?? -1) ?? [];
+  const hasText = draft.trim().length > 0 || images.length > 0;
+  const over =
+    images.length > MAX_FILES || images.reduce((n, p) => n + decodedLength(p.data), 0) > MAX_UPLOAD;
+  const disabled = busy || over || (images.length > 0 && (!vision || !available));
+  const attach = async (files: File[]) => {
+    if (!available || activeConversationId === undefined || busy) return;
+    if (!vision) {
+      setError("Switch to a model that reads images.");
+      return;
+    }
+    if (files.length + images.length > MAX_FILES) {
+      setError("Attach up to four images.");
+      return;
+    }
+    const token = ++generation.current;
+    setEncoding(activeConversationId);
+    setError("");
+    try {
+      const next = [...images];
+      for (const f of files) {
+        const prepared = await photo(f);
+        if (token !== generation.current) return;
+        next.push(prepared);
+        if (next.reduce((n, p) => n + decodedLength(p.data), 0) > MAX_UPLOAD)
+          throw new Error("Images exceed 2 MiB together. Choose fewer or smaller images.");
+      }
+      if (token === generation.current) session.setPictures?.(activeConversationId, next);
+    } catch (e) {
+      if (token === generation.current)
+        setError(e instanceof Error ? e.message : "Could not read image.");
+    } finally {
+      if (token === generation.current) setEncoding(undefined);
+    }
+  };
+  useEffect(() => setError(""), [activeConversationId]);
   const canControl = session.capabilities.has("run.control");
   const running = activeConversation?.live?.active === true;
   const canStop = running && canControl && !readOnly;
@@ -72,7 +136,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
 
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (activeConversationId === undefined || readOnly) return;
+    if (activeConversationId === undefined || readOnly || disabled) return;
     if (session.sendDraft(activeConversationId)) stopTyping();
   };
 
@@ -91,7 +155,54 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
     : [];
 
   return (
-    <form className="prompt-bar" onSubmit={submit}>
+    <form
+      className="prompt-bar"
+      onSubmit={submit}
+      onDragOver={(e) => {
+        if (available && e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files.length) {
+          e.preventDefault();
+          void attach(Array.from(e.dataTransfer.files));
+        }
+      }}
+      onPaste={(e) => {
+        if (e.clipboardData.files.length && available) {
+          e.preventDefault();
+          void attach(Array.from(e.clipboardData.files));
+        }
+      }}
+    >
+      {images.length > 0 && (
+        <div className="prompt-pictures">
+          {images.map((img, i) => (
+            <button
+              type="button"
+              key={i}
+              disabled={busy}
+              aria-label={"Remove image " + (i + 1)}
+              onClick={() => {
+                session.setPictures?.(
+                  activeConversationId!,
+                  images.filter((_, j) => j !== i),
+                );
+                setError("");
+              }}
+            >
+              <img src={"data:" + img.mimeType + ";base64," + img.data} alt="" /> ×
+            </button>
+          ))}
+        </div>
+      )}
+      {available && known && !vision && !error && (
+        <span className="prompt-image-hint">Switch to a vision model to attach images.</span>
+      )}
+      {(error || over || busy) && (
+        <span role="status">
+          {busy ? "Preparing images…" : over ? "Remove images to fit four files and 2 MiB." : error}
+        </span>
+      )}
       {queued.length + joining.length === 0 ? null : (
         <ol className="queued-inputs" aria-label="Queued messages">
           {queued.map((input) => (
@@ -101,6 +212,9 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
                   <MessageStamp stamp={input.stamp} />
                 ) : null}
                 {input.text}
+                {input.imageCount
+                  ? (input.text ? " " : "") + "[Image] ".repeat(input.imageCount).trimEnd()
+                  : null}
               </div>
               {input.mode === "steer" ? (
                 <span className="queued-state">Joining the reply</span>
@@ -121,7 +235,12 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           ))}
           {joining.map((message) => (
             <li key={message.id}>
-              <div className="queued-text">{message.text}</div>
+              <div className="queued-text">
+                {message.text}
+                {message.images
+                  ? (message.text ? " " : "") + "[Image] ".repeat(message.images.length).trimEnd()
+                  : null}
+              </div>
               <span className="queued-state">Sending</span>
             </li>
           ))}
@@ -150,6 +269,30 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
         disabled={activeConversationId === undefined || readOnly}
       />
       <div className="prompt-controls">
+        {available && (
+          <>
+            <input
+              hidden
+              type="file"
+              multiple
+              ref={picker}
+              accept="image/png,image/jpeg,image/gif,image/webp,image/bmp"
+              onChange={(e) => {
+                void attach(Array.from(e.currentTarget.files ?? []));
+                e.currentTarget.value = "";
+              }}
+            />
+            <button
+              type="button"
+              disabled={busy || !vision || images.length >= MAX_FILES}
+              aria-label={vision ? "Attach images" : "Switch model to attach images"}
+              title={vision ? "Attach up to four images" : "Switch to a model that reads images"}
+              onClick={() => picker.current?.click()}
+            >
+              ＋
+            </button>
+          </>
+        )}
         {activeConversation === undefined ? null : (
           <>
             <span className="prompt-picker">
@@ -200,7 +343,9 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           <button
             className="send-button"
             type="submit"
-            disabled={!isConnected || activeConversationId === undefined || readOnly || !hasText}
+            disabled={
+              !isConnected || activeConversationId === undefined || readOnly || disabled || !hasText
+            }
             aria-label="Send"
             title={running ? "Send after this reply" : "Send"}
           >

@@ -1,3 +1,4 @@
+import { RAW_ENTRY_BATCH } from "../../../agent/entry-pages.ts";
 /**
  * The background memory pass (M8 slice 3): once a conversation has been idle for `MEMORY_IDLE_MS`, one short request to
  * its own model reads what was said since the conversation's mark and saves up to `PASS_MAX_LESSONS` lessons, by the
@@ -207,7 +208,11 @@ async function newestActivity(
   let cursor: Cursor | undefined;
   let newest: number | undefined;
   do {
-    const page = await tx.scanEntries({ conversationId, order: "descending" }, 20, cursor);
+    const page = await tx.scanEntries(
+      { conversationId, order: "descending" },
+      RAW_ENTRY_BATCH,
+      cursor,
+    );
     for (const entry of page.items) {
       if (entry.conversationId !== conversationId) continue;
       newest ??= entry.id;
@@ -226,27 +231,6 @@ function dueAt(
 ): number | undefined {
   if (activity.entry <= (mark?.entry ?? 0)) return undefined;
   return Math.max(activity.at + MEMORY_IDLE_MS, mark?.notBefore ?? 0);
-}
-
-/** The entries of a conversation after `mark`, oldest first, the conversation's own only. */
-async function entriesAfter(
-  tx: Tx,
-  conversationId: ConversationId,
-  mark: number,
-): Promise<EntryRecord[]> {
-  const entries: EntryRecord[] = [];
-  let cursor: Cursor | undefined;
-  do {
-    const page = await tx.scanEntries(
-      { conversationId, minEntryId: (mark + 1) as EntryId, order: "ascending" },
-      100,
-      cursor,
-    );
-    for (const entry of page.items)
-      if (entry.conversationId === conversationId) entries.push(entry);
-    cursor = page.next;
-  } while (cursor !== undefined);
-  return entries;
 }
 
 /** What a pass decided before any request. */
@@ -310,23 +294,41 @@ export async function planPass(
     return { kind: "later", at: now + MEMORY_IDLE_MS, reason: "busy" };
   }
   const from = mark?.entry ?? 0;
-  const entries = await entriesAfter(tx, conversationId, from);
-  const to = entries.at(-1)?.id ?? activity.entry;
-  // Anywhere in the range, not only the part the model would read: an answer may summarize an earlier page.
-  if (entries.some((entry) => entryTouches(entry, options.untrustedTools))) {
-    return advance(to, "fetched content");
-  }
-  if (
-    entries.some(
-      (entry) => UserEntry.is(entry) && options.origins.isExternalTranscript(messageText(entry)),
-    )
-  ) {
-    return advance(to, "external input");
-  }
-  const lines = passLines(entries);
-  if (!lines.some(({ speaker }) => speaker === "user")) {
-    return advance(to, "no message from a person");
-  }
+  let cursor: Cursor | undefined;
+  let to: number = activity.entry;
+  let untrusted = false,
+    external = false,
+    hasUser = false;
+  const lines: PassLine[] = [];
+  // Read newest first so truncation happens exactly once. Privacy and origin checks
+  // must continue through the oldest entry, even after the text window fills.
+  let remaining = PASS_READ_CHARS;
+  do {
+    const page = await tx.scanEntries(
+      { conversationId, minEntryId: (from + 1) as EntryId, order: "descending" },
+      RAW_ENTRY_BATCH,
+      cursor,
+    );
+    for (const entry of page.items) {
+      if (entry.conversationId !== conversationId) continue;
+      to = Math.max(to, entry.id);
+      untrusted ||= entryTouches(entry, options.untrustedTools);
+      external ||= UserEntry.is(entry) && options.origins.isExternalTranscript(messageText(entry));
+      for (const line of passLines([entry]).reverse()) {
+        hasUser ||= line.speaker === "user";
+        if (remaining > 0) {
+          const [kept] = newestLines([line], remaining);
+          if (!kept) continue;
+          lines.push(kept);
+          remaining -= kept.text.length;
+        }
+      }
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  if (untrusted) return advance(to, "fetched content");
+  if (external) return advance(to, "external input");
+  if (!hasUser) return advance(to, "no message from a person");
   // The range waits in these cases, so what was said in it can still be saved later.
   const wait = (at: number, reason: string): PassPlan => {
     setMark(state, conversationId, { ...mark, entry: from, notBefore: at });
@@ -352,7 +354,7 @@ export async function planPass(
     to,
     from,
     lessons: memory.lessons.map(({ text }) => text),
-    lines: newestLines(lines),
+    lines: lines.reverse(),
   };
 }
 

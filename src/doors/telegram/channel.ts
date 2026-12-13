@@ -1,3 +1,4 @@
+import { admitChecked } from "../../agent/admission.ts";
 /**
  * The Telegram door's work inside the agent: admitting updates, commands, and draining the outbox. The Worker only
  * authenticates the webhook and parses the update (`update.ts`); the Durable Object wires this to its alarm. Turning a
@@ -533,7 +534,7 @@ export class TelegramChannelRuntime {
         }
         let id: SubmissionId;
         try {
-          id = await target.admit(tx, {
+          id = await admitChecked(target, tx, {
             type: "input",
             content: stampInput(
               this.#options.owner,
@@ -609,7 +610,7 @@ export class TelegramChannelRuntime {
       if (staged !== undefined) this.#refuseArchived(state, await tx.doc(TelegramOutbox), staged);
       return "archived";
     }
-    return conversation.admit(tx, {
+    return admitChecked(conversation, tx, {
       type: "input",
       content: batchContent(this.#options.owner, this.#options.timeZone, messages),
       requestId,

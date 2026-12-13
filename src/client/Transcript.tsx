@@ -315,11 +315,13 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
       {sending.length === 0 ? null : (
         <ol className="transcript-list transcript-sending">
-          {sending.map(({ id, text }) => (
+          {sending.map(({ id, text, images }) => (
             <li key={id}>
               <article className="transcript-message transcript-message--user transcript-message--sending">
                 <span className="visually-hidden">You</span>
-                <MessageText text={text} />
+                <MessageText
+                  text={images ? (text + " [Image]".repeat(images.length)).trimStart() : text}
+                />
               </article>
             </li>
           ))}
@@ -787,7 +789,7 @@ function QuietMessage({
       return (
         <article className="transcript-message transcript-message--user" title={time}>
           <span className="visually-hidden">You</span>
-          <MessageText text={entry.text} />
+          <Pictures entry={entry} /> <EntryText entry={entry} />
         </article>
       );
     case "assistant":
@@ -1037,10 +1039,11 @@ export function TranscriptMessage({
         {!entry.canFork || onFork === undefined ? null : <ForkAction onFork={onFork} />}
       </header>
       {showStamp && entry.stamp !== undefined ? <MessageStamp stamp={entry.stamp} /> : null}
+      <Pictures entry={entry} />
       {formattedRoles.has(entry.role) ? (
         <Markdown text={entry.text} />
       ) : (
-        <MessageText text={entry.text} />
+        <EntryText entry={entry} />
       )}
       {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
     </article>
@@ -1146,3 +1149,55 @@ const formatAbsoluteTime = (timestamp: Date): string =>
 
 const capitalize = (value: string): string =>
   value.length === 0 ? value : value[0].toUpperCase() + value.slice(1);
+
+function EntryText({ entry }: { entry: TranscriptEntry }) {
+  const text = entry.caption ?? entry.text;
+  return text ? <MessageText text={text} /> : null;
+}
+
+function Pictures({ entry }: { entry: TranscriptEntry }) {
+  return entry.images?.map((src, index) => (
+    <span key={src}>
+      <button
+        type="button"
+        aria-label={"Open image " + (index + 1)}
+        onClick={(event) => {
+          const dialog = event.currentTarget.nextElementSibling as HTMLDialogElement;
+          const image = dialog.querySelector("img")!;
+          image.src = src;
+          dialog.showModal();
+        }}
+      >
+        <img
+          loading="lazy"
+          src={src}
+          alt={"Attachment " + (index + 1)}
+          className="chat-thumbnail"
+        />
+      </button>
+      <dialog
+        className="chat-viewer"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            event.preventDefault();
+            event.currentTarget.close();
+          }
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+        onClose={(event) => event.currentTarget.querySelector("img")?.removeAttribute("src")}
+      >
+        <button
+          type="button"
+          autoFocus
+          onClick={(event) => event.currentTarget.closest("dialog")?.close()}
+        >
+          Close
+        </button>
+        <img alt={"Attachment " + (index + 1)} />
+      </dialog>
+    </span>
+  ));
+}

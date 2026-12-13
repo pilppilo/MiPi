@@ -409,7 +409,7 @@ describe("session state", () => {
     );
     expect(state.snapshots[1]?.queued).toEqual([
       { submissionId: 5, mode: "followUp", text: "Next question", withdrawable: true },
-      { submissionId: 6, mode: "steer", text: "Faster\n[Image]", withdrawable: true },
+      { submissionId: 6, mode: "steer", text: "Faster", imageCount: 1, withdrawable: true },
     ]);
   });
 

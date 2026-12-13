@@ -1,3 +1,4 @@
+import { admitChecked } from "../../../agent/admission.ts";
 /**
  * The chat that started a sign-in hears how it went (MIPI-142). When a bot ran `plug_add` or `plug_connect`, the
  * owner signs in in their browser, away from the chat (a Telegram chat, say): the return admits one input to that chat
@@ -124,7 +125,7 @@ async function admitWake(
       await markInputUntrusted(tx, id, message.requestId);
     }
     const zone = (await tx.doc(AgentSettings)).timeZone;
-    const submissionId = await conversation.admit(tx, {
+    const submissionId = await admitChecked(conversation, tx, {
       type: "input",
       requestId: message.requestId,
       content: stampInput("plug sign-in", message.text, zone, now),

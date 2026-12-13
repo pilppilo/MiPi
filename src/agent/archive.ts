@@ -1,3 +1,4 @@
+import { admitChecked } from "./admission.ts";
 /**
  * Archive and restore (COD-198): an archived bot stops working and keeps all its data; restoring brings it all back.
  * Core code. The session's `app.bots` holds the archive index (`archived`), the channel keys that fell back to MiPi
@@ -460,7 +461,7 @@ export async function replayHeld(
           })),
           localTime(reminder.dueAt, zone),
         );
-        const submissionId = await conversation.admit(tx, {
+        const submissionId = await admitChecked(conversation, tx, {
           type: "input",
           content,
           requestId,

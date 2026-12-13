@@ -1,3 +1,4 @@
+import { admitChecked } from "../../../agent/admission.ts";
 /**
  * Reminders (M6): one durable task per schedule that sleeps until each time, admits that occurrence as input to the
  * conversation it was made in, and, for a repeat, sleeps again until the next time. The task owns its repeat, so a
@@ -280,7 +281,7 @@ export const ScheduledReminder = defineTask<ReminderInput, ReminderState, null>(
           );
           const submissionId =
             existing?.id ??
-            (await conversation.admit(tx, {
+            (await admitChecked(conversation, tx, {
               type: "input",
               content,
               requestId,

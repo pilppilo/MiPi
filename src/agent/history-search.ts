@@ -1,3 +1,4 @@
+import { projectedPage } from "./entry-pages.ts";
 /**
  * Searching message text across the owner's conversations (MIPI-132): core's read-only scanner, shared by the
  * `history-search` extension's `search_conversations` tool and the web app's own search (`history.search`). Which
@@ -126,11 +127,18 @@ function matchOf(entry: EntryRecord, pattern: RegExp): HistoryMatch | undefined 
 }
 
 /** One conversation's place in the scan: where its next page starts, and the turn read so far (newest first). */
+type SearchEntry = {
+  id: number;
+  conversationId: number;
+  user: boolean;
+  skip: boolean;
+  match: HistoryMatch | undefined;
+};
 type Scan = {
   readonly id: ConversationId;
   newestPossibleId?: number;
   cursor: Cursor | undefined;
-  turn: EntryRecord[];
+  turn: SearchEntry[];
 };
 
 export async function searchConversations(
@@ -153,10 +161,10 @@ export async function searchConversations(
 
   const found: HistoryMatch[] = [];
   /** Adds a whole turn's matches, unless it called a skipped tool. */
-  const takeTurn = (turn: readonly EntryRecord[]) => {
-    if (skipToolCalls !== undefined && turn.some((entry) => callsAny(entry, skipToolCalls))) return;
+  const takeTurn = (turn: readonly SearchEntry[]) => {
+    if (turn.some((entry) => entry.skip)) return;
     for (const entry of turn) {
-      const match = matchOf(entry, pattern);
+      const match = entry.match;
       if (match !== undefined) found.push(match);
     }
   };
@@ -176,7 +184,14 @@ export async function searchConversations(
           ? HISTORY_PAGE_SIZE
           : Math.min(HISTORY_PAGE_SIZE, maxEntriesScanned - scanned);
       const page = await api.commit(
-        (tx) => tx.scanEntries({ conversationId: scan.id }, limit, scan.cursor),
+        (tx) =>
+          projectedPage(tx, { conversationId: scan.id }, limit, scan.cursor, (entry) => ({
+            id: entry.id,
+            conversationId: entry.conversationId,
+            user: UserEntry.is(entry),
+            skip: skipToolCalls !== undefined && callsAny(entry, skipToolCalls),
+            match: matchOf(entry, pattern),
+          })),
         context,
       );
       scanned += page.items.length;
@@ -195,7 +210,7 @@ export async function searchConversations(
         }
         // Entries are newest-first. Reaching the user entry completes one whole turn.
         scan.turn.push(entry);
-        if (UserEntry.is(entry)) {
+        if (entry.user) {
           takeTurn(scan.turn);
           scan.turn = [];
         }

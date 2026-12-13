@@ -98,6 +98,16 @@ export default {
 
     // Everything else under /api, the WebSocket upgrade included, is the owner's.
     const caller = await authenticate(request, env, "web");
+    if (url.pathname === "/api/conversations" || url.pathname.startsWith("/api/conversations/")) {
+      const response =
+        caller.kind === "owner" ? await handleImage(request, url, env) : refuse(request, caller);
+      response.headers.set("Cache-Control", "private, no-store");
+      response.headers.set("Vary", "Origin, Sec-Fetch-Site");
+      response.headers.set("Cross-Origin-Resource-Policy", "same-origin");
+      response.headers.set("X-Content-Type-Options", "nosniff");
+      response.headers.set("Content-Security-Policy", "default-src 'none'; sandbox");
+      return response;
+    }
     if (isVaultPath(url.pathname)) {
       return withVaultHeaders(
         caller.kind === "owner"
@@ -170,3 +180,28 @@ export default {
     return json({ error: "Not found" }, 404);
   },
 } satisfies ExportedHandler<Env>;
+
+async function handleImage(request: Request, url: URL, env: Env) {
+  const site = request.headers.get("Sec-Fetch-Site"),
+    origin = request.headers.get("Origin");
+  if ((site !== null && site !== "same-origin") || (origin !== null && origin !== url.origin))
+    return new Response(null, { status: 403 });
+  const match =
+    /^\/api\/conversations\/([1-9]\d*)\/entries\/([1-9]\d*)\/images\/(0|[1-9]\d*)\/(0|[1-9]\d*)$/.exec(
+      url.pathname,
+    );
+  if (!match || !match.slice(1).every((v) => Number.isSafeInteger(Number(v))))
+    return new Response(null, { status: 404 });
+  if (request.method !== "GET")
+    return new Response(null, { status: 405, headers: { Allow: "GET" } });
+  const image = await ownerAgent(env).readChatImage(
+    Number(match[1]),
+    Number(match[2]),
+    Number(match[3]),
+    Number(match[4]),
+  );
+  if (image === null) return new Response(null, { status: 503 });
+  return image
+    ? new Response(image.bytes, { headers: { "Content-Type": image.mimeType } })
+    : new Response(null, { status: 404 });
+}

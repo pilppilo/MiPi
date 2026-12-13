@@ -1,3 +1,4 @@
+import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 /**
  * Untrusted content (COD-209): output a page or another outside party wrote, which must not write itself into what MiPi
  * keeps (memory). An extension declares which of its tools return it (`MipiExtension.untrustedTools`); core answers
@@ -65,7 +66,7 @@ function holdsCall(entry: EntryRecord, callId: string): boolean {
   );
 }
 
-const PAGE = 100;
+const PAGE = RAW_ENTRY_BATCH;
 
 type ScanTx = Parameters<Parameters<Parameters<ToolRegistration["execute"]>[1]["commit"]>[0]>[0];
 

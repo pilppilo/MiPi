@@ -56,7 +56,7 @@ const forOwner = (owner: string) => {
 };
 
 /** Writes conversation history through a separate harness beside the live agent, then evicts it. */
-async function seed(owner: string, content: string): Promise<void> {
+async function seed(owner: string, content: string, withImages = false): Promise<void> {
   const stub = env.AGENT.getByName(owner);
   await runInDurableObject(stub, async (_instance, state) => {
     await state.blockConcurrencyWhile(async () => {});
@@ -75,7 +75,22 @@ async function seed(owner: string, content: string): Promise<void> {
         agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
       });
       await (
-        await root.submit({ type: "input", content }, BACKGROUND_CONTEXT)
+        await root.submit(
+          {
+            type: "input",
+            content: withImages
+              ? [
+                  { type: "text", text: content },
+                  ...["A", "B", "C"].map((c) => ({
+                    type: "image" as const,
+                    mimeType: "image/png",
+                    data: c.repeat(1024 * 1024),
+                  })),
+                ]
+              : content,
+          },
+          BACKGROUND_CONTEXT,
+        )
       ).wait(BACKGROUND_CONTEXT);
       await harness.waitForIdle(BACKGROUND_CONTEXT);
     } finally {
@@ -231,6 +246,20 @@ describe("export and restore", () => {
     expect((await exportAll(call)).consistent).toBe(true);
   }, 20_000);
 
+  it("round-trips a 3 MiB inline image group through paged JSON export and restore", async () => {
+    const owner = "photo-roundtrip";
+    const { call } = forOwner(owner);
+    await seed(owner, "image group", true);
+    const first = await exportAll(call);
+    expect(first.consistent).toBe(true);
+    const entries = JSON.stringify(first.rows.filter((r) => r.table === "entries"));
+    expect(entries.length).toBeGreaterThan(3 * 1024 * 1024);
+    await call("POST", "/api/admin/restore/begin", { header: first.header, confirm: MIPI_VERSION });
+    for (const row of first.rows) await call("POST", "/api/admin/restore/rows", { rows: [row] });
+    await call("POST", "/api/admin/restore/end", { rows: countsOf(first.rows) });
+    const second = await exportAll(call);
+    expect(JSON.stringify(second.rows.filter((r) => r.table === "entries")) === entries).toBe(true);
+  }, 20000);
   it("round-trips the agent's data and reopens it", async () => {
     const owner = "round-trip";
     const { call, ownerEnv } = forOwner(owner);

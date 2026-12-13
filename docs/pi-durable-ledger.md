@@ -194,6 +194,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** `SessionClient.openEntry` (`src/client/session/session-client.ts`, MIPI-132) loads up to 25 entries up to a search hit and 25 after it with `conversation.entries`, and passes them to `merge` as a view of their own, with the live view's `conversation` and `docs`. This relies on `merge` covering a range below the known one by opening a gap up to the entries held (`#cover`), keeping `resume` and the tail, and on the merged view being the last one only until the next live view arrives. `test/contract.test.ts` merges a lower window and checks the gap, `resume`, `fillGap` and a later live append.
 - **Remove when:** `ConversationTranscript` can load a window around an entry, or `merge` documents lower windows as supported.
 
+### L23 · Limit images before provider dispatch
+
+- **Kind:** workaround
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.8.0 resumes with original messages when beforeRequest throws. Its imageLimits helper lives in the tools barrel.
+- **MiPi:** The image seam mirrors the resize defaults per field (2000 pixels, 4.5 MiB base64) before clamping to local limits. The generation hook projects older images for each attempt. Both stream methods check the resulting messages independently before dispatch.
+- **Remove when:** Pi exposes the defaults separately and offers a mandatory request budget gate that survives hook failure.
+
 ## Closed
 
 None yet.

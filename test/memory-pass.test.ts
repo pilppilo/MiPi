@@ -345,6 +345,18 @@ describe("the memory pass", () => {
     ]);
     try {
       const conversation = await chat(agent, "What does example.com say?", "web:1");
+      // The untrusted tool call is several pages before the entire retained 40k window.
+      for (let i = 0; i < 7; i++)
+        await conversation.submit(
+          {
+            type: "write",
+            entry: {
+              kind: "pi.user",
+              model: [{ role: "user", content: "x".repeat(9000), timestamp: agent.clock.now }],
+            },
+          },
+          ctx,
+        );
       idle(agent);
       expect(await agent.pass.pass(conversation.id)).toBe(false);
       expect(agent.requests).toHaveLength(2);

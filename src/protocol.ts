@@ -1,3 +1,4 @@
+import { type Attachment, MAX_FILES, MAX_UPLOAD, decodedLength } from "./lib/chat-images.ts";
 import {
   HTTP_METHODS,
   type HttpMethod,
@@ -101,6 +102,9 @@ export const MAX_HISTORY_MATCHES = 30;
 // JSON may escape each prompt code unit as six characters.
 export const MAX_CLIENT_FRAME_CHARACTERS =
   MAX_PROMPT_CHARACTERS * 6 + MAX_REQUEST_ID_CHARACTERS + 1024;
+export const MAX_UPLOAD_BASE64_CHARACTERS = 4 * Math.floor((MAX_UPLOAD + 2 * MAX_FILES) / 3);
+export const MAX_IMAGE_FRAME_CHARACTERS =
+  MAX_CLIENT_FRAME_CHARACTERS + MAX_UPLOAD_BASE64_CHARACTERS + 4096;
 const SCHEDULED_INSTRUCTION_PREFIX = "Scheduled instruction due now";
 /** `Scheduled instruction due now: …`, or with the delivery's local time: `… due now (Sun, Nov 22, 2026, 12:40 CST): …`. */
 const SCHEDULED_INSTRUCTION_HEAD = /^Scheduled instruction due now(?: \(([^)\n]*)\))?: /;
@@ -236,6 +240,7 @@ export const QUEUE_RESUMED_KIND = "app.queue-resumed";
 
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
 export interface QueuedInput {
+  readonly imageCount?: number;
   readonly submissionId: number;
   readonly mode: "steer" | "followUp";
   /** Without its stamp (COD-248). */
@@ -253,9 +258,14 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
   const items: QueuedInput[] = [];
   for (const item of inbox?.items ?? []) {
     if (item.mode === "write") continue;
-    const { text, stamp } = parseStamp(userInputText(item.content));
+    const parts = typeof item.content === "string" ? undefined : item.content;
+    const imageCount = parts?.filter((p) => p.type === "image").length ?? 0;
+    const { text, stamp } = parseStamp(
+      userInputText(parts?.filter((p) => p.type === "text") ?? item.content),
+    );
     items.push({
       submissionId: item.id,
+      ...(imageCount ? { imageCount } : {}),
       mode: item.mode,
       text,
       ...(stamp === undefined ? {} : { stamp }),
@@ -836,6 +846,8 @@ export type {
  * an older agent (no `capabilities` at all) turns every optional panel off rather than breaking the client.
  */
 export const CORE_CAPABILITIES = [
+  "chat.images",
+  "chat.boundedHistory",
   "activity",
   "approvals",
   "bot.personality",
@@ -1102,7 +1114,14 @@ export type ClientCommand =
       readonly entryId: number;
     }
   | {
+      readonly type: "prompt.placement";
+      readonly requestId: string;
+      readonly conversationId: number;
+      readonly originalRequestId: string;
+    }
+  | {
       readonly type: "prompt.submit";
+      readonly images?: readonly Attachment[];
       readonly requestId: string;
       readonly conversationId: number;
       readonly content: string;
@@ -1231,6 +1250,7 @@ export type CommandResult =
       readonly ok: true;
       readonly conversationId?: number;
       readonly submissionId?: number;
+      readonly placement?: number | "pending" | "terminal";
       /** For `conversation.entries`. */
       readonly page?: { readonly items: readonly EntryRecord[]; readonly next?: Cursor };
       /** For `options.list`. */
@@ -1365,6 +1385,14 @@ export interface UnknownServerEvent {
 export type ReceivedServerEvent = ServerEvent | UnknownServerEvent;
 
 export class InvalidClientCommand extends Error {}
+export class OversizedFrame extends InvalidClientCommand {}
+export class InvalidAttachments extends InvalidClientCommand {
+  readonly requestId: string;
+  constructor(requestId: string, message: string) {
+    super(message);
+    this.requestId = requestId;
+  }
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -2144,6 +2172,7 @@ const commandTypes = new Set<ClientCommandType>([
   "bot.mark",
   "conversation.fork",
   "prompt.submit",
+  "prompt.placement",
   "conversation.stop",
   "queued.steer",
   "options.list",
@@ -2659,12 +2688,20 @@ export function parseClientCommand(message: string): ClientCommand {
   try {
     value = JSON.parse(message);
   } catch (error) {
+    if (message.length > MAX_CLIENT_FRAME_CHARACTERS)
+      throw new OversizedFrame("Command frame exceeds the size limit");
     throw new InvalidClientCommand("Message must contain valid JSON", { cause: error });
   }
   if (!isRecord(value) || typeof value.type !== "string") {
     throw new InvalidClientCommand("Message must be a command object");
   }
 
+  if (
+    message.length > MAX_IMAGE_FRAME_CHARACTERS ||
+    (message.length > MAX_CLIENT_FRAME_CHARACTERS &&
+      (value.type !== "prompt.submit" || value.images === undefined))
+  )
+    throw new OversizedFrame("Command frame exceeds the size limit");
   if (value.type === "presence.visible") {
     if (typeof value.visible !== "boolean") {
       throw new InvalidClientCommand("visible must be a boolean");
@@ -2763,8 +2800,38 @@ export function parseClientCommand(message: string): ClientCommand {
         conversationId: requireId(value.conversationId, "conversationId"),
         entryId: requireId(value.entryId, "entryId"),
       };
+    case "prompt.placement":
+      return {
+        type: value.type,
+        requestId,
+        conversationId: requireId(value.conversationId, "conversationId"),
+        originalRequestId: requireRequestId(value.originalRequestId),
+      };
     case "prompt.submit": {
-      if (typeof value.content !== "string" || value.content.trim().length === 0) {
+      let images: Attachment[] | undefined;
+      if (value.images !== undefined) {
+        if (!Array.isArray(value.images) || !value.images.length || value.images.length > MAX_FILES)
+          throw new InvalidAttachments(requestId, "Send one to four images.");
+        let bytes = 0,
+          chars = 0;
+        images = value.images.map((part: unknown) => {
+          if (
+            !isRecord(part) ||
+            typeof part.data !== "string" ||
+            typeof part.mimeType !== "string" ||
+            !/^image\/(png|jpeg|webp|bmp|gif)$/.test(part.mimeType)
+          )
+            throw new InvalidAttachments(requestId, "Invalid image attachment");
+          bytes += decodedLength(part.data);
+          chars += part.data.length;
+          if (bytes > MAX_UPLOAD)
+            throw new InvalidAttachments(requestId, "Images must total at most 2 MiB.");
+          return { data: part.data, mimeType: part.mimeType };
+        });
+        if (message.length - chars > MAX_CLIENT_FRAME_CHARACTERS + 4096)
+          throw new OversizedFrame("Image envelope too large");
+      }
+      if (typeof value.content !== "string" || (!images && value.content.trim().length === 0)) {
         throw new InvalidClientCommand("content must contain text");
       }
       if (value.content.length > MAX_PROMPT_CHARACTERS) {
@@ -2775,6 +2842,7 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         content: value.content,
+        ...(images ? { images } : {}),
         ...(value.mode === undefined ? {} : { mode: requirePromptMode(value.mode) }),
       };
     }
@@ -3078,6 +3146,10 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
       if (value.ok === true) {
         const conversationId = optionalId(value.conversationId, "conversationId");
         const submissionId = optionalId(value.submissionId, "submissionId");
+        const placement =
+          value.placement === "pending" || value.placement === "terminal"
+            ? value.placement
+            : optionalId(value.placement, "placement");
         if (
           value.page !== undefined &&
           (!isRecord(value.page) ||
@@ -3101,6 +3173,7 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
           ok: true,
           ...(conversationId === undefined ? {} : { conversationId }),
           ...(submissionId === undefined ? {} : { submissionId }),
+          ...(placement === undefined ? {} : { placement }),
           ...(value.page === undefined
             ? {}
             : { page: value.page as unknown as { items: EntryRecord[]; next?: Cursor } }),

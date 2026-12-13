@@ -1,3 +1,4 @@
+import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 /**
  * The egress lock (MIPI-119): which hosts a conversation holds private data from. A response a vault secret fetched
  * (a saved secret, a saved login, a login entered on a card) stays in the model's context, and a later request can
@@ -73,7 +74,7 @@ export const PrivateOrigins = defineDoc<PrivateOriginsState>({
   checkpointWhen: () => true,
 });
 
-const PAGE = 100;
+const PAGE = RAW_ENTRY_BATCH;
 
 const entryKey = (entry: PrivateOriginEntry): string =>
   JSON.stringify([entry.host, entry.shareGroup ?? null, entry.sourceId ?? null]);

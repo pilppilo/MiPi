@@ -1,3 +1,6 @@
+import { admitChecked } from "./admission.ts";
+
+import type { ImageContent } from "./pi/images.ts";
 /**
  * Run control (MIPI-71): the owner stops a conversation's run, or sends a queued message now so it steers the run. Core
  * code: it names no door. A door says with `takesBack` (`origin.ts`) that its queued inputs can go back to the owner;
@@ -54,7 +57,14 @@ export const RunControlDoc = defineDoc<{ stops: StopRecord[] }>({
   checkpointWhen: () => true,
 });
 
-const textOf = ({ content }: TakenInput): string => parseStamp(userInputText(content)).text;
+function attachments(input: TakenInput): ImageContent[] {
+  if (!Array.isArray(input.content)) return [];
+  return input.content.filter((part): part is ImageContent => part?.type === "image");
+}
+const textOf = ({ content }: TakenInput): string =>
+  parseStamp(
+    userInputText(Array.isArray(content) ? content.filter((p) => p?.type === "text") : content),
+  ).text;
 
 const copyStop = (stop: StopRecord): StopRecord => ({ ...stop, withdrawn: [...stop.withdrawn] });
 
@@ -158,9 +168,11 @@ export class RunControl {
         const input = taken[0];
         if (input === undefined) throw new Error("That message is no longer waiting.");
         // Admitted before the old one settles: an admission must be the commit's first table write.
-        const steered = await conversation.admit(tx, {
+        const images = attachments(input);
+        const text = content(textOf(input));
+        const steered = await admitChecked(conversation, tx, {
           type: "input",
-          content: content(textOf(input)),
+          content: images.length ? [{ type: "text", text }, ...images] : text,
           requestId,
           whenBusy: "steer",
         });
@@ -213,7 +225,7 @@ export class RunControl {
       if (waiting && !running && !(await isArchived(tx, conversation.id))) {
         // pi-ledger L19: a write with empty `edits` runs the queue. A continue would join the run's inputs, and a
         // reminder's run would no longer count as one for the daily cap.
-        await conversation.admit(tx, {
+        await admitChecked(conversation, tx, {
           type: "write",
           entry: { kind: QUEUE_RESUMED_KIND, edits: [] },
         });
