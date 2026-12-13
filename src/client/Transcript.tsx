@@ -315,11 +315,11 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
       {sending.length === 0 ? null : (
         <ol className="transcript-list transcript-sending">
-          {sending.map(({ id, text }) => (
+          {sending.map(({ id, text, images }) => (
             <li key={id}>
               <article className="transcript-message transcript-message--user transcript-message--sending">
                 <span className="visually-hidden">You</span>
-                <MessageText text={text} />
+                <MessageText text={images ? "Sending images…" : text} />
               </article>
             </li>
           ))}
@@ -787,7 +787,7 @@ function QuietMessage({
       return (
         <article className="transcript-message transcript-message--user" title={time}>
           <span className="visually-hidden">You</span>
-          <MessageText text={entry.text} />
+          <Pictures entry={entry} /> <MessageText text={entry.caption ?? entry.text} />
         </article>
       );
     case "assistant":
@@ -1037,10 +1037,11 @@ export function TranscriptMessage({
         {!entry.canFork || onFork === undefined ? null : <ForkAction onFork={onFork} />}
       </header>
       {showStamp && entry.stamp !== undefined ? <MessageStamp stamp={entry.stamp} /> : null}
+      <Pictures entry={entry} />
       {formattedRoles.has(entry.role) ? (
         <Markdown text={entry.text} />
       ) : (
-        <MessageText text={entry.text} />
+        <MessageText text={entry.caption ?? entry.text} />
       )}
       {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
     </article>
@@ -1146,3 +1147,39 @@ const formatAbsoluteTime = (timestamp: Date): string =>
 
 const capitalize = (value: string): string =>
   value.length === 0 ? value : value[0].toUpperCase() + value.slice(1);
+
+function Pictures({ entry }: { entry: TranscriptEntry }) {
+  return entry.images?.map((src, index) => (
+    <span key={src}>
+      <button
+        type="button"
+        aria-label={"Open image " + (index + 1)}
+        onClick={(event) => {
+          const dialog = event.currentTarget.nextElementSibling as HTMLDialogElement;
+          const image = dialog.querySelector("img")!;
+          image.src = src;
+          dialog.showModal();
+        }}
+      >
+        <img
+          loading="lazy"
+          src={src}
+          alt={"Attachment " + (index + 1)}
+          style={{ maxWidth: "min(12rem,60vw)", maxHeight: "10rem", borderRadius: "0.5rem" }}
+        />
+      </button>
+      <dialog
+        onClick={(event) => event.currentTarget.close()}
+        onClose={(event) => event.currentTarget.querySelector("img")?.removeAttribute("src")}
+      >
+        <button type="button" autoFocus>
+          Close
+        </button>
+        <img
+          alt={"Attachment " + (index + 1)}
+          style={{ display: "block", maxWidth: "85vw", maxHeight: "80dvh" }}
+        />
+      </dialog>
+    </span>
+  ));
+}

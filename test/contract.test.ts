@@ -1,3 +1,4 @@
+import { createCloudflarePiImages, fitImage, fitLimits } from "../src/agent/pi/images.ts";
 /**
  * The contract between MiPi and Pi Durable: every name `src/agent/pi/` exports, used once against the real packages
  * on real Durable Object SQLite (only the model is faked). After a Pi Durable upgrade this is the test that fails
@@ -1333,4 +1334,22 @@ describe("Pi seam contract", () => {
     expect(() => shared.assertValidOp(op)).not.toThrow();
     expect(shared.applyImmutable({ a: 0, b: 2 }, [op])).toEqual({ a: 1, b: 2 });
   });
+});
+
+it("clamps per-field model limits and fits a real PNG through the image seam", async () => {
+  const limits = fitLimits();
+  expect(limits).toEqual({ maxWidth: 1568, maxHeight: 1568, maxBytes: 1048576 });
+  expect(fitLimits({ inputLimits: { images: { resize: { maxWidth: 500 } } } })).toEqual({
+    ...limits,
+    maxWidth: 500,
+  });
+  const bytes = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    ),
+    (c) => c.charCodeAt(0),
+  );
+  expect((await fitImage(bytes, "image/png", limits, createCloudflarePiImages())).kind).toBe(
+    "fitted",
+  );
 });

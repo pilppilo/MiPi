@@ -1,5 +1,8 @@
+import { guardImages, requestImages } from "./image-dispatch.ts";
 import {
   configure,
+  hook,
+  GenerationTask,
   createRegistry,
   defineExtension,
   type Extension,
@@ -128,6 +131,11 @@ export function botsSectionText(toolNames: readonly string[]): string | undefine
 export function createCoreExtension(profiles: () => Profiles): Extension {
   return defineExtension({
     name: CORE_EXTENSION_NAME,
+    hooks: [
+      hook(GenerationTask, {
+        beforeRequest: ({ messages }) => ({ messages: requestImages(messages) }),
+      }),
+    ],
     tools: [...botTools(profiles)],
     sections: [
       // pi-ledger L3. Static: the system prompt never changes between requests, so the provider's prompt cache keeps the prefix.
@@ -282,7 +290,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   );
 
   const options: HarnessOptions = {
-    models,
+    models: typeof models === "function" ? () => guardImages(models()) : guardImages(models),
     registry,
     settings: {
       // The default selection, in the order core fixes: a conversation edits it only by `{ remove }`.

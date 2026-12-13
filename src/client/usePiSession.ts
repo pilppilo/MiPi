@@ -1,3 +1,4 @@
+import type { Attachment } from "../lib/chat-images.ts";
 /**
  * The React side of the web session (COD-245): a `SessionClient` (`session/session-client.ts`) on the web's
  * transport and platform, read with `useSyncExternalStore`. The connection, outbox, paging, usage reads and
@@ -112,6 +113,8 @@ export interface PiSession {
   forkConversation(conversationId: number, entryId: number): void;
   setTyping(conversationId: number, typing: boolean): void;
   /** One unsent text per conversation, in memory (MIPI-129). */
+  readonly pictures?: ReadonlyMap<number, readonly Attachment[]>;
+  setPictures?(id: number, images: readonly Attachment[]): void;
   readonly drafts: Drafts;
   /** Messages shown before the agent's own copy arrives. */
   readonly sending: readonly SendingMessage[];
@@ -169,6 +172,7 @@ export function usePiSession(
     diag,
     approvals,
     drafts,
+    pictures,
     sending,
     jump,
   } = useSyncExternalStore(client.subscribe, client.getState, client.getState);
@@ -213,10 +217,12 @@ export function usePiSession(
     forkConversation: client.forkConversation,
     setTyping: client.setTyping,
     drafts,
+    pictures,
     sending,
     setDraft: client.setDraft,
     addToDraft: client.addToDraft,
     sendDraft: client.sendDraft,
+    setPictures: client.setPictures,
     stopRun: client.stopRun,
     sendNow: client.sendNow,
     clearError: client.clearError,

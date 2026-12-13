@@ -33,6 +33,7 @@ export const MAX_EXTENSION_REPLY_BYTES = 1024 * 1024;
 export const CORE_API_PREFIXES = [
   "/api/admin",
   "/api/browser",
+  "/api/conversations",
   "/api/health",
   "/api/push",
   "/api/relay",

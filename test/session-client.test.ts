@@ -1033,6 +1033,32 @@ describe("drafts and instant send (MIPI-129)", () => {
     expect(shown(made)).toEqual([]);
   });
 
+  it("replays an image-only send with the same identity and restores refused files beside newer edits", async () => {
+    const made = open();
+    const capabilities = [...CONTROL, "chat.images"];
+    made.transport.receive(snapshot(capabilities));
+    const first = { mimeType: "image/png", data: "YQ==" };
+    const second = { mimeType: "image/png", data: "Yg==" };
+    made.client.setPictures(1, [first]);
+    expect(made.client.sendDraft(1)).toBe(true);
+    const request = submits(made)[0]!;
+    expect(request).toMatchObject({
+      content: "",
+      images: [first],
+      requestId: made.client.getState().sending[0]!.id,
+    });
+    made.client.setPictures(1, [second]);
+    made.client.setDraft(1, "new caption");
+    made.transport.drop();
+    made.transport.clear();
+    made.transport.receive(snapshot(capabilities));
+    expect(submits(made)).toEqual([request]);
+    await answer(made, false);
+    expect(made.client.getState().pictures.get(1)).toEqual([first, second]);
+    expect(draft(made)).toBe("new caption");
+    expect(shown(made)).toEqual([]);
+  });
+
   it("sends two quick messages one after the other", async () => {
     const made = open();
     for (const text of ["one", "two"]) {

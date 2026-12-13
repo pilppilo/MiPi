@@ -1,3 +1,4 @@
+import type { Attachment } from "../../lib/chat-images.ts";
 /**
  * The web session's core (COD-245): the chat connection, protocol framing, the outbox and its replay, transcript
  * paging, on-demand usage reads and the diagnostics live tail. Plain TypeScript with no DOM and no React: the host
@@ -171,6 +172,7 @@ export interface SessionClientState {
   readonly approvals: readonly ApprovalSummary[];
   /** One unsent text per conversation (`drafts.ts`). */
   readonly drafts: Drafts;
+  readonly pictures: ReadonlyMap<number, readonly Attachment[]>;
   /** Messages on their way, oldest first (`sending.ts`). */
   readonly sending: readonly SendingMessage[];
   /** The message a search hit is opening (MIPI-132), until the transcript scrolled to it. */
@@ -212,6 +214,7 @@ export class SessionClient {
     diag: initialDiagState,
     approvals: NO_APPROVALS,
     drafts: NO_DRAFTS,
+    pictures: new Map(),
     sending: [],
     jump: undefined,
   };
@@ -230,6 +233,28 @@ export class SessionClient {
   readonly #transcripts = new Map<number, ConversationTranscript>();
   readonly #pages = new Map<string, PendingPage>();
   readonly #decisions = new Map<string, (result: DecisionResult) => void>();
+  readonly #pendingImages = new Map<
+    string,
+    { conversationId: number; submissionId: number; lookup?: string }
+  >();
+  #resolveImages(conversationId: number) {
+    const snapshot = this.#state.session.snapshots[conversationId];
+    if (!snapshot || !this.#capabilities.has("chat.images")) return;
+    for (const [id, pending] of this.#pendingImages) {
+      if (
+        pending.conversationId !== conversationId ||
+        pending.lookup ||
+        snapshot.queued.some((q) => q.submissionId === pending.submissionId)
+      )
+        continue;
+      const requestId = this.#platform.randomId();
+      pending.lookup = requestId;
+      if (
+        !this.#send({ type: "prompt.placement", conversationId, requestId, originalRequestId: id })
+      )
+        pending.lookup = undefined;
+    }
+  }
   // Settings and configure commands waiting for their results, by request id.
   readonly #mutations = new Map<string, (result: MutationResult, options?: Options) => void>();
   // Message searches waiting for their answers, by request id, and the newest: an older one's answer is dropped.
@@ -482,6 +507,15 @@ export class SessionClient {
 
     if (parsed.type === "conversation.view") {
       this.#showView(parsed.conversationId, parsed.view);
+      // The server retains a tiny raw window per tab. Backfill one projected page on
+      // connection without disturbing older history already merged by the transcript.
+      const snapshot = this.#state.session.snapshots[parsed.conversationId];
+      if (
+        snapshot?.earlier &&
+        snapshot.entries.length <= 3 &&
+        this.#capabilities.has("chat.images")
+      )
+        this.loadEarlier(parsed.conversationId);
       return;
     }
     // Diagnostics never reach the session reducer: a live frame leaves the conversation state alone.
@@ -489,6 +523,15 @@ export class SessionClient {
       if (!this.#diagWanted || !this.#diagLive) return;
       this.#diagLastId = Math.max(this.#diagLastId ?? 0, parsed.event.id);
       this.#dispatchDiag({ type: "event", event: parsed.event });
+      return;
+    }
+    if (parsed.type === "command.result" && parsed.command === "prompt.placement") {
+      for (const [id, pending] of this.#pendingImages) {
+        if (pending.lookup !== parsed.requestId) continue;
+        if (parsed.ok && parsed.placement === "pending") pending.lookup = undefined;
+        else this.#pendingImages.delete(id);
+        break;
+      }
       return;
     }
     if (parsed.type === "command.result" && parsed.command === "diag.subscribe") {
@@ -619,6 +662,7 @@ export class SessionClient {
       }
       this.#conversations = parsed.session.conversations;
       this.#capabilities = new Set(parsed.session.capabilities ?? []);
+      for (const pending of this.#pendingImages.values()) pending.lookup = undefined;
       if (!this.#capabilities.has("approvals")) this.#resetApprovals(APPROVALS_UNAVAILABLE);
       if (!this.#capabilities.has("usage")) {
         this.#cancelUsage();
@@ -657,7 +701,15 @@ export class SessionClient {
       // watching the newest acknowledged conversation rather than the pre-disconnect one.
       // Another build may answer now (a rollback): what it doesn't know would close the socket.
       if (!this.#capabilities.has("run.control")) this.#outbox.drop(RUN_CONTROL_COMMANDS);
-      this.#outbox.replay((command) => this.#sendOn(transport, command));
+      this.#outbox.replay((command) => {
+        if (
+          command.type === "prompt.submit" &&
+          command.images &&
+          !this.#capabilities.has("chat.images")
+        )
+          this.#outbox.cancel(command.requestId);
+        else this.#sendOn(transport, command);
+      });
       this.#resubscribeDiag(transport);
     }
     if (parsed.type === "command.result") {
@@ -719,6 +771,7 @@ export class SessionClient {
     });
     const snapshot = this.#state.session.snapshots[conversationId];
     if (snapshot !== undefined) this.#setSending(stillSending(this.#state.sending, snapshot));
+    this.#resolveImages(conversationId);
     const waiters = this.#viewWaiters.get(conversationId);
     if (waiters !== undefined) {
       this.#viewWaiters.delete(conversationId);
@@ -1107,10 +1160,11 @@ export class SessionClient {
     if (back.length === 0) return;
     this.#update({
       ...this.#state,
+      pictures: returnedImages(this.#state.pictures, conversationId, back),
       drafts: withReturned(
         this.#state.drafts,
         conversationId,
-        back.map(({ text }) => text),
+        back.map(({ text }) => text).filter(Boolean),
       ),
       sending: this.#state.sending.filter((message) => !back.includes(message)),
     });
@@ -1123,13 +1177,21 @@ export class SessionClient {
   readonly addToDraft = (conversationId: number, text: string): void =>
     this.#setDrafts(withReturned(this.#state.drafts, conversationId, [text]));
 
+  readonly setPictures = (id: number, images: readonly Attachment[]) => {
+    const pictures = new Map(this.#state.pictures);
+    if (images.length) pictures.set(id, images);
+    else pictures.delete(id);
+    this.#update({ ...this.#state, pictures });
+  };
   /**
    * Sends a conversation's draft: it leaves the composer and shows in the chat at once, and comes back to the draft if
    * the agent refuses it. Returns false, changing nothing, when there is nothing to send or it can't be sent.
    */
   readonly sendDraft = (conversationId: number): boolean => {
     const text = (this.#state.drafts.get(conversationId) ?? "").trim();
-    if (text.length === 0 || this.#open() === undefined) return false;
+    const images = this.#state.pictures.get(conversationId);
+    if (images && !this.#capabilities.has("chat.images")) return false;
+    if ((!images && text.length === 0) || this.#open() === undefined) return false;
     if (text.length > MAX_PROMPT_CHARACTERS) {
       this.#dispatch({
         type: "error",
@@ -1146,7 +1208,8 @@ export class SessionClient {
     this.#update({
       ...this.#state,
       drafts: withDraft(this.#state.drafts, conversationId, ""),
-      sending: [...this.#state.sending, message],
+      pictures: new Map([...this.#state.pictures].filter(([id]) => id !== conversationId)),
+      sending: [...this.#state.sending, images ? { ...message, images } : message],
     });
     void this.#submitNext();
     return true;
@@ -1160,6 +1223,45 @@ export class SessionClient {
         const next = this.#state.sending.find(({ state }) => state === "waiting");
         if (next === undefined) return;
         this.#markSending(next.id, "sent");
+        if (next.images) {
+          const accepted =
+            this.#capabilities.has("chat.images") &&
+            (await new Promise<boolean>((resolve) => {
+              this.#sendRetriable(
+                {
+                  type: "prompt.submit",
+                  requestId: next.id,
+                  conversationId: next.conversationId,
+                  content: next.text,
+                  images: next.images,
+                },
+                (ok, result) => {
+                  if (
+                    ok &&
+                    result?.ok &&
+                    result.submissionId !== undefined &&
+                    result.placement === "pending"
+                  ) {
+                    this.#pendingImages.set(next.id, {
+                      conversationId: next.conversationId,
+                      submissionId: result.submissionId,
+                    });
+                    this.#resolveImages(next.conversationId);
+                  }
+                  if (ok && result?.ok)
+                    this.#setSending(
+                      this.#state.sending.map((m) =>
+                        m.id === next.id ? { ...m, submissionId: result.submissionId } : m,
+                      ),
+                    );
+                  resolve(ok);
+                },
+              );
+            }));
+          if (!accepted) this.#returnUnsent(next.conversationId, next.id);
+          else this.#dropSending((m) => m.id === next.id);
+          continue;
+        }
         if (!(await this.submitPrompt(next.conversationId, next.text))) {
           // Refused, or given up with the connection: it goes back, with what was to follow it there.
           this.#returnUnsent(next.conversationId, next.id);
@@ -1248,6 +1350,9 @@ export class SessionClient {
    */
   readonly stopRun = async (conversationId: number): Promise<boolean> => {
     this.#returnUnsent(conversationId);
+    const hadImages = this.#state.session.snapshots[conversationId]?.queued.some(
+      (q) => q.withdrawable && q.imageCount,
+    );
     const result = await this.stopConversation(conversationId);
     if (!result.ok) {
       this.#dispatch({ type: "error", message: result.message });
@@ -1256,7 +1361,14 @@ export class SessionClient {
     this.#dropSending(
       (message) => message.conversationId === conversationId && message.state === "accepted",
     );
-    this.#setDrafts(withReturned(this.#state.drafts, conversationId, result.withdrawn));
+    this.#setDrafts(
+      withReturned(this.#state.drafts, conversationId, result.withdrawn.filter(Boolean)),
+    );
+    if (hadImages && result.withdrawn.length)
+      this.#dispatch({
+        type: "error",
+        message: "Reattach images before resending stopped messages.",
+      });
     return true;
   };
 
@@ -1395,4 +1507,15 @@ export class SessionClient {
       (error: Error) => this.#dispatch({ type: "error", message: error.message }),
     );
   };
+}
+
+function returnedImages(
+  current: ReadonlyMap<number, readonly Attachment[]>,
+  id: number,
+  back: readonly SendingMessage[],
+) {
+  const restored = back.flatMap((m) => m.images ?? []);
+  return restored.length
+    ? new Map(current).set(id, [...restored, ...(current.get(id) ?? [])])
+    : current;
 }

@@ -1,7 +1,20 @@
+import { fromBase64 } from "../lib/vault-key.ts";
+import { MAX_IMAGE, raster } from "../lib/chat-images.ts";
+import { projectedPage } from "./entry-pages.ts";
+import {
+  ChatImages,
+  checkActive,
+  checkInbox,
+  display,
+  displayOps,
+  imageBytes,
+} from "./chat-images.ts";
+import { fitLimits } from "./pi/images.ts";
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
   AgentDoc,
+  InboxDoc,
   type Conversation,
   type ConversationId,
   type ConversationRecord,
@@ -176,6 +189,7 @@ import {
   CORE_CAPABILITIES,
   InvalidClientCommand,
   MAX_CLIENT_FRAME_CHARACTERS,
+  MAX_IMAGE_FRAME_CHARACTERS,
   parseClientCommand,
   type ClientCommand,
   type ConversationSummary,
@@ -201,7 +215,7 @@ import {
   MAX_HISTORY_MATCHES,
 } from "../protocol.ts";
 import { HISTORY_SEARCH_SCAN_LIMIT, searchConversations } from "./history-search.ts";
-import { OWNER_ALL_SCOPE, OWNER_SCOPE } from "./visibility.ts";
+import { listVisible, OWNER_ALL_SCOPE, OWNER_SCOPE } from "./visibility.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
 import { BrowserMeter } from "./browser-meter.ts";
@@ -530,6 +544,7 @@ function discoveredChoice({ api, ...model }: SeamDiscoveredModel): DiscoveredMod
 export class MipiAgent extends DurableObject<Env> {
   #harness!: Harness;
   #models!: MutableModels;
+  readonly #images = new ChatImages();
   /** The agent as composed at the last start: core, the built-in extensions, the profile table. */
   #composition: AgentComposition | undefined;
   #modelList!: ModelList;
@@ -2544,6 +2559,42 @@ export class MipiAgent extends DurableObject<Env> {
     return this.#state.kind === "open" ? this.#webPush : undefined;
   }
 
+  async readChatImage(id: number, entryId: number, messageIndex: number, partIndex: number) {
+    await this.#reopenIfStaleExport();
+    if (this.#state.kind !== "open") return;
+    return this.#harness.commit(async (tx) => {
+      const visible = await listVisible(tx, OWNER_ALL_SCOPE, { recordsOnly: true });
+      const conversation = visible.find((c) => c.id === id);
+      if (!conversation) return;
+      // A scoped scan follows inherited entries only up to the fork point.
+      const page = await tx.scanEntries(
+        {
+          conversationId: conversation.id,
+          minEntryId: entryId as EntryId,
+          maxEntryId: entryId as EntryId,
+        },
+        1,
+      );
+      const message = page.items[0]?.model?.[messageIndex];
+      if (
+        !message ||
+        (message.role !== "user" && message.role !== "toolResult") ||
+        typeof message.content === "string"
+      )
+        return;
+      const part = message.content[partIndex];
+      if (part?.type !== "image" || part.data.length > MAX_IMAGE) return;
+      const bytes = fromBase64(part.data);
+      if (!bytes) return;
+      try {
+        const { mimeType } = raster(bytes, 1568);
+        if (mimeType === part.mimeType) return { mimeType, bytes };
+      } catch {
+        return;
+      }
+    }, BACKGROUND_CONTEXT);
+  }
+
   /**
    * Called by the Worker for an owner's `/api/*` request that no core route takes (MIPI-140): dispatches it to the
    * active extension whose prefix it is under (`routes.ts`). The Worker has already checked the sign-in, the
@@ -2735,7 +2786,10 @@ export class MipiAgent extends DurableObject<Env> {
       return;
     }
 
-    if (message.length > MAX_CLIENT_FRAME_CHARACTERS) {
+    if (
+      message.length > MAX_IMAGE_FRAME_CHARACTERS ||
+      (message.length > MAX_CLIENT_FRAME_CHARACTERS && !message.includes('"images"'))
+    ) {
       this.#send(socket, {
         type: "error",
         error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
@@ -2869,18 +2923,24 @@ export class MipiAgent extends DurableObject<Env> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        const page = await conversation.entries(
-          {
-            ...(command.minEntryId === undefined
-              ? {}
-              : { minEntryId: command.minEntryId as EntryId }),
-            ...(command.maxEntryId === undefined
-              ? {}
-              : { maxEntryId: command.maxEntryId as EntryId }),
-            order: command.order,
-          },
-          command.limit,
-          undefined,
+        const page = await this.#harness.commit(
+          (tx) =>
+            projectedPage(
+              tx,
+              {
+                conversationId: conversation.id,
+                ...(command.minEntryId === undefined
+                  ? {}
+                  : { minEntryId: command.minEntryId as EntryId }),
+                ...(command.maxEntryId === undefined
+                  ? {}
+                  : { maxEntryId: command.maxEntryId as EntryId }),
+                order: command.order,
+              },
+              command.limit,
+              undefined,
+              display,
+            ),
           BACKGROUND_CONTEXT,
         );
         this.#send(socket, {
@@ -3152,6 +3212,28 @@ export class MipiAgent extends DurableObject<Env> {
         });
         return;
       }
+      case "prompt.placement": {
+        const record = await this.#harness.commit(async (tx) => {
+          const id = command.conversationId as ConversationId;
+          if (
+            !(await listVisible(tx, OWNER_ALL_SCOPE, { recordsOnly: true })).some(
+              (c) => c.id === id,
+            )
+          )
+            return;
+          return tx.submissionByRequest(id, webRequest(command.originalRequestId));
+        }, BACKGROUND_CONTEXT);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: command.conversationId,
+          submissionId: record?.id,
+          placement: record?.entry ?? (record?.status === "queued" ? "pending" : "terminal"),
+        });
+        return;
+      }
       case "prompt.submit": {
         this.#setTyping(socket, false);
         const conversation = await this.#requireConversation(
@@ -3175,6 +3257,13 @@ export class MipiAgent extends DurableObject<Env> {
             ok: true,
             conversationId: conversation.id,
             submissionId: admitted.id,
+            ...(command.images
+              ? {
+                  placement:
+                    admitted.entry ??
+                    (admitted.status === "queued" ? ("pending" as const) : ("terminal" as const)),
+                }
+              : {}),
           });
           return;
         }
@@ -3188,30 +3277,51 @@ export class MipiAgent extends DurableObject<Env> {
         // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
         // still woken. An early alarm is harmless; a missing one strands the turn.
         await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
-        // In step with a Stop of the same conversation, so none is withdrawn halfway through one (MIPI-71).
-        const submission = await this.#runControl!.exclusive(conversation.id, async () => {
-          // Asked again: a Stop before it can have taken a while, and an archive may have come meanwhile.
-          const refused = await this.#harness.commit(
-            (tx) => archivedRefusal(tx, conversation.id),
-            BACKGROUND_CONTEXT,
-          );
-          if (refused !== undefined) throw new Error(refused);
-          return conversation.submit(
-            {
+        const prepare = async () => {
+          if (!command.images) return;
+          if (this.env.MIPI_ENV !== "staging") throw new Error("Image uploads are disabled.");
+          const ref = (await this.#harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT))
+            ?.model;
+          const model = ref && this.#models.getModel(ref.provider, ref.modelId);
+          if (!model?.input.includes("image"))
+            throw new Error("This model can't read images. Switch models first.");
+          return { model, parts: await this.#images.fit(command.images, fitLimits(model)) };
+        };
+        const prepared = await prepare();
+        const text = stampInput(
+          ownerName(this.env.MIPI_OWNER),
+          command.content,
+          this.env.MIPI_TIMEZONE,
+        );
+        const submission = await this.#runControl!.exclusive(conversation.id, () =>
+          this.#harness.commit(async (tx) => {
+            const existing = await tx.submissionByRequest(conversation.id, requestId);
+            if (existing) return existing;
+            const refused = await archivedRefusal(tx, conversation.id);
+            if (refused !== undefined) throw new Error(refused);
+            if (prepared) {
+              if (
+                !(await listVisible(tx, OWNER_ALL_SCOPE, { recordsOnly: true })).some(
+                  (c) => c.id === conversation.id,
+                )
+              )
+                throw new Error("Conversation unavailable.");
+              const ref = (await tx.doc(AgentDoc, conversation.id)).model;
+              if (!ref || this.#models.getModel(ref.provider, ref.modelId) !== prepared.model)
+                throw new Error("Model changed. Please resend.");
+              await checkActive(tx, conversation.id, imageBytes(prepared.parts));
+            }
+            const inbox = await tx.doc(InboxDoc, conversation.id);
+            const id = await conversation.admit(tx, {
               type: "input",
-              content: stampInput(
-                ownerName(this.env.MIPI_OWNER),
-                command.content,
-                this.env.MIPI_TIMEZONE,
-              ),
+              content: prepared ? [{ type: "text", text }, ...prepared.parts] : text,
               requestId,
-              // Queue behind a running turn instead of rejecting; the inbox places it after the current answer, or a
-              // steer after the current tool round.
               whenBusy: command.mode ?? "followUp",
-            },
-            BACKGROUND_CONTEXT,
-          );
-        });
+            });
+            checkInbox(inbox);
+            return { id };
+          }, BACKGROUND_CONTEXT),
+        );
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -3219,6 +3329,16 @@ export class MipiAgent extends DurableObject<Env> {
           ok: true,
           conversationId: conversation.id,
           submissionId: submission.id,
+          ...(prepared
+            ? {
+                placement: await this.#harness.commit(
+                  async (tx) =>
+                    (await tx.submissionByRequest(conversation.id, requestId))?.entry ??
+                    ("pending" as const),
+                  BACKGROUND_CONTEXT,
+                ),
+              }
+            : {}),
         });
         await this.#nameConversation(conversation.id, command.content);
         return;
@@ -3649,7 +3769,7 @@ export class MipiAgent extends DurableObject<Env> {
    */
   #capabilities(): readonly string[] {
     return capabilityList([
-      ...CORE_CAPABILITIES,
+      ...CORE_CAPABILITIES.filter((c) => c !== "chat.images" || this.env.MIPI_ENV === "staging"),
       ...WEB_DOOR_CAPABILITIES,
       ...(this.#webPush?.enabledNow() === true ? [WEB_PUSH_CAPABILITY] : []),
       ...(this.#composition?.extensions.capabilities ?? []),
@@ -3891,7 +4011,10 @@ export class MipiAgent extends DurableObject<Env> {
     );
     // A window over the transcript and the conversation's built-in documents: the run, the streamed answer, tool
     // progress, the queue, the agent, and usage. The client pages older entries with `conversation.entries`.
-    const view = await conversation.watch(BACKGROUND_CONTEXT);
+    const view = await conversation.watch(
+      BACKGROUND_CONTEXT,
+      this.env.MIPI_ENV === "staging" ? { min: 2, max: 3 } : undefined,
+    );
     this.#views.set(socket, view);
     setConnectionState(socket, {
       username,
@@ -3901,10 +4024,14 @@ export class MipiAgent extends DurableObject<Env> {
       ...diag,
     });
     if (restoreTyping) this.#typingConnections.add(socket);
-    this.#send(socket, { type: "conversation.view", conversationId, view: view.value });
+    this.#send(socket, { type: "conversation.view", conversationId, view: display(view.value) });
     view.start(async (call) => {
       if (this.#views.get(socket) !== view || call.kind !== "value") return;
-      this.#send(socket, { type: "conversation.ops", conversationId, ops: call.ops });
+      this.#send(socket, {
+        type: "conversation.ops",
+        conversationId,
+        ops: displayOps(call.ops, call.value),
+      });
     });
     void view.closed.finally(() => {
       if (this.#views.get(socket) === view) this.#views.delete(socket);
@@ -3935,10 +4062,15 @@ export class MipiAgent extends DurableObject<Env> {
       BACKGROUND_CONTEXT,
     );
     if (meta === undefined || meta.kind !== undefined || meta.title !== undefined) return undefined;
-    const page = await conversation.entries(
-      { order: "ascending" },
-      20,
-      undefined,
+    const page = await this.#harness.commit(
+      (tx) =>
+        projectedPage(
+          tx,
+          { conversationId: conversation.id, order: "ascending" },
+          20,
+          undefined,
+          display,
+        ),
       BACKGROUND_CONTEXT,
     );
     for (const entry of page.items) {
@@ -4039,7 +4171,12 @@ export class MipiAgent extends DurableObject<Env> {
   }
 
   #send(socket: WebSocket, event: ServerEvent): void {
-    this.#sendMessage(socket, JSON.stringify(event));
+    const encoded = JSON.stringify(event);
+    if (encoded.length > 8 * 1024 * 1024) {
+      socket.close(1009, "Event exceeds the size limit");
+      return;
+    }
+    this.#sendMessage(socket, encoded);
   }
 
   #sendMessage(socket: WebSocket, message: string): void {

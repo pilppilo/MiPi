@@ -264,6 +264,37 @@ describe("steering (MIPI-71)", () => {
       }),
     );
 
+  it("preserves images on steer and withdraws only the original caption on Stop", async () => {
+    const run = hanging();
+    await withAgent([run.step], async (agent) => {
+      const chat = await main(agent.harness);
+      await web(chat, "long");
+      await run.started;
+      const picture = { type: "image" as const, mimeType: "image/png", data: "aW1hZ2U=" };
+      const waiting = await chat.submit(
+        {
+          type: "input",
+          content: [{ type: "text", text: stamp("literal [Image]") }, picture],
+          whenBusy: "followUp",
+          requestId: "web:photo",
+        },
+        ctx,
+      );
+      const runs = control(agent.harness);
+      const id = await runs.steer(chat, waiting.id, "web:move-image", stamp);
+      expect(await queued(agent, chat)).toMatchObject([
+        { submissionId: id, mode: "steer", imageCount: 1, text: "literal [Image]" },
+      ]);
+      expect(JSON.stringify(await agent.harness.snapshot(InboxDoc, chat.id, ctx))).toContain(
+        picture.data,
+      );
+      expect(await runs.stop(chat, "withdraw-image")).toEqual(["literal [Image]"]);
+      expect(JSON.stringify(await agent.harness.snapshot(RunControlDoc, ctx))).not.toContain(
+        picture.data,
+      );
+    });
+  });
+
   it("sends a queued web message into the running turn, once", async () => {
     const round = toolRound();
     await withAgent([round.step, ...said("Both answered.", "The other one.")], async (agent) => {

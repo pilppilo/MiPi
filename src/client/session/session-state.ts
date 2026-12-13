@@ -46,6 +46,8 @@ export interface TranscriptToolResult {
 }
 
 export interface TranscriptEntry {
+  readonly images?: readonly string[];
+  readonly caption?: string;
   readonly id: number;
   readonly conversationId: number;
   readonly kind: string;
@@ -333,7 +335,7 @@ export function conversationSnapshot(
   return {
     id,
     entries: view.items.flatMap((item) =>
-      item.kind === "entry" ? [transcriptEntry(item.entry)] : [],
+      item.kind === "entry" ? [transcriptEntry(item.entry, id)] : [],
     ),
     earlier: view.items[0]?.kind === "earlier",
     gaps: view.items.filter((item): item is TranscriptGap => item.kind === "gap"),
@@ -405,11 +407,42 @@ function liveConversation(
   };
 }
 
-function transcriptEntry(entry: EntryRecord): TranscriptEntry {
+function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry {
+  const images =
+    entry.model?.flatMap((m, mi) =>
+      m.role === "user" && typeof m.content !== "string"
+        ? m.content.flatMap((part, pi) =>
+            part.type === "image"
+              ? [
+                  "/api/conversations/" +
+                    visibleId +
+                    "/entries/" +
+                    entry.id +
+                    "/images/" +
+                    mi +
+                    "/" +
+                    pi,
+                ]
+              : [],
+          )
+        : [],
+    ) ?? [];
+  const caption = images.length
+    ? parseStamp(
+        entry.model
+          ?.flatMap((m) =>
+            m.role === "user" && typeof m.content !== "string"
+              ? m.content.flatMap((p) => (p.type === "text" ? [p.text] : []))
+              : [],
+          )
+          .join("\n") ?? "",
+      ).text
+    : undefined;
   const first = entry.model?.[0];
   const base = {
     id: entry.id,
     conversationId: entry.conversationId,
+    ...(caption === undefined ? {} : { images, caption }),
     kind: entry.kind,
     ...(first === undefined ? {} : { timestamp: first.timestamp }),
     canFork: false,

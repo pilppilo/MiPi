@@ -1,3 +1,5 @@
+import { checkInbox } from "./chat-images.ts";
+import type { ImageContent } from "./pi/images.ts";
 /**
  * Run control (MIPI-71): the owner stops a conversation's run, or sends a queued message now so it steers the run. Core
  * code: it names no door. A door says with `takesBack` (`origin.ts`) that its queued inputs can go back to the owner;
@@ -54,7 +56,14 @@ export const RunControlDoc = defineDoc<{ stops: StopRecord[] }>({
   checkpointWhen: () => true,
 });
 
-const textOf = ({ content }: TakenInput): string => parseStamp(userInputText(content)).text;
+function attachments(input: TakenInput): ImageContent[] {
+  if (!Array.isArray(input.content)) return [];
+  return input.content.filter((part): part is ImageContent => part?.type === "image");
+}
+const textOf = ({ content }: TakenInput): string =>
+  parseStamp(
+    userInputText(Array.isArray(content) ? content.filter((p) => p?.type === "text") : content),
+  ).text;
 
 const copyStop = (stop: StopRecord): StopRecord => ({ ...stop, withdrawn: [...stop.withdrawn] });
 
@@ -158,12 +167,16 @@ export class RunControl {
         const input = taken[0];
         if (input === undefined) throw new Error("That message is no longer waiting.");
         // Admitted before the old one settles: an admission must be the commit's first table write.
+        const images = attachments(input);
+        const text = content(textOf(input));
+        const inbox = await tx.doc(InboxDoc, conversation.id);
         const steered = await conversation.admit(tx, {
           type: "input",
-          content: content(textOf(input)),
+          content: images.length ? [{ type: "text", text }, ...images] : text,
           requestId,
           whenBusy: "steer",
         });
+        checkInbox(inbox);
         settleWithdrawn(tx, taken);
         return steered;
       }, context);
