@@ -133,9 +133,10 @@ async function scenario(name, run) {
   }
 }
 await clear();
-for (const count of [1, 2, 4, 10, 20])
-  await scenario("bounded " + count, async (ws) => {
-    await send(ws, "seed", { count });
+for (const mime of ["jpeg", "webp", "png", "jpeg", "webp", "jpeg"]) {
+  const seed = mime === "png" ? "full" : "seed";
+  await scenario("limited " + mime + " " + seed, async (ws) => {
+    await send(ws, seed, { count: 20 });
     await send(ws, "watch");
     const b = await tab();
     await send(b, "watch");
@@ -143,23 +144,17 @@ for (const count of [1, 2, 4, 10, 20])
     await once(ws, "close");
     const c = await tab();
     await send(c, "watch");
-    await send(c, "append");
     await send(c, "page");
     await send(c, "search");
     await send(c, "privacy");
-    if (count <= 4)
-      await Promise.allSettled([
-        send(c, "fit", { images: Array(4).fill(fixtures.jpeg), mime: "image/jpeg" }),
-        send(b, "page"),
-      ]).then((results) => {
-        for (const r of results) if (r.status === "rejected") log("overlap", r.reason.message);
-      });
+    await send(c, "fit", { images: Array(4).fill(fixtures[mime]), mime: "image/" + mime });
+    await Promise.allSettled([
+      send(c, "fit", { images: [fixtures[mime]], mime: "image/" + mime }),
+      send(b, "page"),
+    ]).then((results) => {
+      for (const r of results) if (r.status === "rejected") log("overlap", r.reason.message);
+    });
     await send(c, "follow");
   });
-for (const count of [10, 20])
-  await scenario("independent follow " + count, async (ws) => {
-    await send(ws, "seed", { count });
-    await send(ws, "watch");
-    await send(ws, "follow");
-  });
+}
 log("cleaned");

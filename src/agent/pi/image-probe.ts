@@ -61,9 +61,10 @@ export async function openProbe(storage: DurableObjectStorage, env: Env) {
   const inbox = async () =>
     JSON.stringify((await harness.snapshot(InboxDoc, conversationId, ctx)) ?? null).length;
   const boot = crypto.randomUUID();
-  let busy = false;
+  let busy = false,
+    active = 0;
   async function run(socket: WebSocket, raw: string) {
-    if (raw.length > 11200000) throw Error("frame");
+    if (raw.length > 2867200) return { refusedFrame: raw.length };
     const {
       op,
       images = [],
@@ -74,6 +75,14 @@ export async function openProbe(storage: DurableObjectStorage, env: Env) {
     const latest = async () => (await root.entries({}, 1, undefined, ctx)).items[0];
     if (op === "fit" || op === "deepseek-v4.1-flash" || op === "qwen3.8-flash") {
       if (!Array.isArray(images) || images.length < 1 || images.length > 4) throw Error("count");
+      if (
+        images.reduce(
+          (n, d) => n + (3 * d.length) / 4 - (d.endsWith("==") ? 2 : d.endsWith("=") ? 1 : 0),
+          0,
+        ) >
+        2 * MiB
+      )
+        return { refusedDecoded: true };
       const prior = (await latest())?.id;
       const fitted: { type: "image"; data: string; mimeType: string }[] = [];
       let input = 0;
@@ -95,7 +104,8 @@ export async function openProbe(storage: DurableObjectStorage, env: Env) {
       }
       const total = fitted.reduce((s, i) => s + i.data.length, 0);
       if (op === "fit") {
-        const rejected = total > 3 * MiB;
+        const rejected = active + total > 3 * MiB;
+        if (!rejected) active += total;
         if (!rejected)
           await harness.commit(
             (tx) =>
@@ -107,6 +117,7 @@ export async function openProbe(storage: DurableObjectStorage, env: Env) {
         return {
           input,
           total,
+          active,
           rejected,
           unchanged: (await latest())?.id === prior && before === (await inbox()),
           before,
@@ -149,21 +160,23 @@ export async function openProbe(storage: DurableObjectStorage, env: Env) {
       return { ok: true };
     }
     if (
-      op === "seed" &&
+      (op === "seed" || op === "full") &&
       (count === 10 || count === 20 || count === 4 || count === 2 || count === 1)
     ) {
       await root.configure({ model: { provider: "faux", modelId: "faux-1" } }, ctx);
+      active = (op === "full" ? 3 : 2) * MiB;
       for (let i = 0; i < count; i++) {
         await harness.commit(
           (tx) =>
             tx.appendEntry(UserEntry, conversationId, {
+              ...(i === count - 1 ? { head: "self" as const } : {}),
               model: [
                 {
                   role: "user",
                   timestamp: Date.now(),
                   content: [
                     { type: "text", text: "needle " + i },
-                    ...Array.from({ length: 3 }, () => ({
+                    ...Array.from({ length: i === count - 1 ? active / MiB : 3 }, () => ({
                       type: "image" as const,
                       mimeType: "image/jpeg",
                       data: "A".repeat(MiB),
