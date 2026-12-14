@@ -210,6 +210,15 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** The final tool hook catches failures and replaces unverified image output. Core ties in-flight image reservations to tool task identities and stops counting a reservation when the task settles on the session line, where the stored entry is visible to the active-context scan.
 - **Remove when:** Pi offers a mandatory result validator and atomic host admission in the tool result commit.
 
+### L25 · Remote machines use pi-env agent, with MiPi as its gateway
+
+- **Kind:** watch
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable reaches a machine over SSH or through `pi-env agent`, which dials out to a relay. SSH can't run from a Worker (no `ssh` binary, and the PC accepts no inbound connections). The agent's relay protocol (`pi-server.host.v5`, `pi-server.channel.v1`, `/v1/oauth/token`) is readable in `packages/env/daemon/src/agent/` and `docs/agent.md` but is not a published API. Upstream marks the Windows scheduled task unvalidated as of pi-env 1.9.1.
+- **Upstream link:** https://github.com/earendil-works/pi/blob/main/packages/env/docs/agent.md
+- **MiPi:** nothing yet (MIPI-153). Remote machines use Pi Durable's `pi-env agent` with MiPi as its gateway; MiPi does not build its own PC client. The Milestone 2 spike promotes this entry to `choice` / `internals` with the wire-protocol details it relies on, pins `pi-env` in lockstep with `@earendil-works/*`, and adds `pi-ledger L25` comments on the gateway code.
+- **Revisit when:** upstream publishes the relay protocol as an API, validates the Windows service, or offers a Workers-native gateway.
+
 ## Closed
 
 None yet.
