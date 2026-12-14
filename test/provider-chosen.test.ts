@@ -613,8 +613,8 @@ describe("live model discovery", () => {
     const found = parseDiscoveredModels(
       {
         data: [
-          model("muse-ember-1.1-free", ["minimal", "low", "medium", "high", "xhigh", "max"]),
-          model("subq-savant-1.4-free", ["low", "high", "max"]),
+          model("future-ember-9-free", ["minimal", "low", "medium", "high", "xhigh", "max"]),
+          model("future-savant-9-free", ["low", "high", "max"]),
           model("future-reasoner", ["none", "high", "unsupported"]),
         ],
       },
