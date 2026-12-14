@@ -4,6 +4,8 @@
  * Settings routes.
  */
 import { runInDurableObject } from "cloudflare:test";
+import { deflateSync } from "node:zlib";
+import { Buffer } from "node:buffer";
 import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -13,12 +15,23 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { Harness, type ConversationId } from "@earendil-works/pi-durable";
+import {
+  Harness,
+  type ConversationId,
+  defineExtension,
+  hook,
+  ToolTask,
+} from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
 import { createBot, createSideChat } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
+import { admitChecked } from "../src/agent/admission.ts";
+import { MAX_ACTIVE } from "../src/lib/chat-images.ts";
+import { ChatImages, display } from "../src/agent/chat-images.ts";
+import { MAX_EXTENDED_RAW_BYTES, MAX_RAW_BYTES } from "../src/agent/outbound.ts";
+import { TOOL_IMAGE_NOTICE } from "../src/agent/tool-images.ts";
 import {
   mergeOriginEntries,
   mergeOrigins,
@@ -37,6 +50,7 @@ import {
   type McpHttpReply,
   type McpPost,
   mcpRequest,
+  publicPost,
 } from "../src/extensions/optional/plugs/mcp.ts";
 import { shapeResult } from "../src/extensions/optional/plugs/tools.ts";
 import {
@@ -81,7 +95,47 @@ const TOOLS = [
 ];
 
 /** A Streamable HTTP server: JSON for most answers, events for `tools/list`, a session id from `initialize`. */
-function mcpServer(options: { readonly forgetOnce?: boolean } = {}) {
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+function paddedPng(size: number): string {
+  const chunk = (name: string, data = Buffer.alloc(0)) => {
+    const contents = Buffer.concat([Buffer.from(name), data]);
+    let crc = 0xffffffff;
+    for (const byte of contents) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    const result = Buffer.alloc(contents.length + 8);
+    result.writeUInt32BE(data.length);
+    contents.copy(result, 4);
+    result.writeUInt32BE(~crc >>> 0, result.length - 4);
+    return result;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(379, 4);
+  header[8] = 8;
+  // The DEFLATE block overhead can differ between Node and workerd.
+  for (let width = 1033; width >= 1000; width--) {
+    const idat = deflateSync(Buffer.alloc((width + 1) * 379), { level: 0 });
+    // Empty IDAT chunks preserve the raster and bring the image to the specified length.
+    const padding = (size - idat.length - 57) / 12;
+    if (!Number.isInteger(padding) || padding < 0) continue;
+    header.writeUInt32BE(width);
+    return Buffer.concat([
+      Buffer.from("89504e470d0a1a0a", "hex"),
+      chunk("IHDR", header),
+      chunk("IDAT", idat),
+      ...Array<Buffer>(padding).fill(chunk("IDAT")),
+      chunk("IEND"),
+    ]).toString("base64");
+  }
+  throw new Error("Unable to construct exact PNG fixture");
+}
+
+function mcpServer(
+  options: { readonly forgetOnce?: boolean; readonly imageData?: readonly string[] } = {},
+) {
   const seen: { method: string; headers: Headers; body: Rpc }[] = [];
   let forget = options.forgetOnce === true;
   const handle = async (request: Request): Promise<Response> => {
@@ -123,7 +177,11 @@ function mcpServer(options: { readonly forgetOnce?: boolean } = {}) {
                 type: "text",
                 text: `called ${String(body.params?.["name"])} ${JSON.stringify(args)} </plug>`,
               },
-              { type: "image", data: "AAAA", mimeType: "image/png" },
+              ...(options.imageData ?? ["AAAA"]).map((data) => ({
+                type: "image",
+                data,
+                mimeType: "image/jpeg",
+              })),
             ],
           },
         });
@@ -360,6 +418,36 @@ describe("plug checks", () => {
     expect(JSON.stringify(texted.output)).not.toContain("W-2");
   });
 
+  it("cuts text beside images on a character boundary", () => {
+    const plug = { name: "Plane" } as PlugConfig;
+    // One ASCII byte then two-byte characters: the 48,000-byte cut lands inside a character.
+    const shaped = shapeResult(
+      plug,
+      "workitem",
+      { content: [{ type: "text", text: "a" + "é".repeat(24_999) }] },
+      { kind: "ok", images: [] },
+    );
+    const text = JSON.stringify(shaped.output);
+    expect(text).not.toContain("�");
+    expect(text).toContain("The result was longer and was cut.");
+  });
+
+  it("scrubs only image data long enough to be an image from the text", () => {
+    const plug = { name: "Plane" } as PlugConfig;
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC";
+    const shaped = shapeResult(plug, "workitem", {
+      content: [
+        { type: "text", text: `ok, done. Raw: ${data}` },
+        { type: "image", mimeType: "image/png", data: "ok" },
+        { type: "image", mimeType: "image/png", data },
+      ],
+    });
+    const text = JSON.stringify(shaped.output);
+    expect(text).toContain("ok, done.");
+    expect(text).not.toContain(data);
+    expect(text).toContain("[Image omitted]");
+  });
+
   it("reads a tool's own setting first, then the plug's default; a server's hints never count", () => {
     const plug = {
       permission: "ask" as const,
@@ -394,8 +482,17 @@ describe("plug checks", () => {
 
 // ---- The tools, in a real harness ----
 
-async function openAgent(sql: SqlStorage) {
-  const server = mcpServer();
+type ImageTestOptions = {
+  readonly imageData?: readonly string[];
+  readonly injectRaw?: boolean;
+  readonly textOnly?: boolean;
+};
+
+async function openAgent(
+  sql: SqlStorage,
+  { imageData, injectRaw, textOnly }: ImageTestOptions = {},
+) {
+  const server = mcpServer(imageData === undefined ? {} : { imageData });
   const sent: Request[] = [];
   const vault = new Vault(sql, {
     fetch: async (request) => {
@@ -404,14 +501,43 @@ async function openAgent(sql: SqlStorage) {
     },
   });
   await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
-  const faux = fauxProvider();
+  const faux = fauxProvider(textOnly ? { models: [{ id: "faux-1", input: ["text"] }] } : undefined);
   const models = createModels();
   models.setProvider(faux.provider);
   const composition = composeMipi({
     vault: () => vault,
     models,
+    ...(imageData === undefined ? {} : { toolImages: new ChatImages() }),
     model: { provider: "faux", modelId: "faux-1" },
-    extensions: [...BUILT_IN_EXTENSIONS, plugsExtension],
+    extensions: [
+      ...BUILT_IN_EXTENSIONS,
+      plugsExtension,
+      ...(injectRaw
+        ? [
+            {
+              name: "raw-image-test",
+              tier: "optional" as const,
+              pi: defineExtension({
+                name: "raw-image-test",
+                hooks: [
+                  hook(ToolTask, {
+                    afterTool(call, result) {
+                      if (call.name !== "plug_call") return;
+                      return {
+                        ...result,
+                        output: [
+                          ...(result.output ?? []),
+                          { type: "image", mimeType: "image/png", data: png },
+                        ],
+                      };
+                    },
+                  }),
+                ],
+              }),
+            },
+          ]
+        : []),
+    ],
   });
   const harness = await Harness.open(
     new MemoryStorage(),
@@ -475,7 +601,7 @@ async function openAgent(sql: SqlStorage) {
     ...rounds: ReturnType<typeof fauxToolCall>[][]
   ) => {
     const chat = (await harness.conversation(id as ConversationId, ctx))!;
-    const results: { text: string; isError: boolean }[] = [];
+    const results: { text: string; isError: boolean; images?: number }[] = [];
     faux.setResponses([
       ...rounds.map((calls) => fauxAssistantMessage(calls, { stopReason: "toolUse" })),
       ({ messages }) => {
@@ -484,7 +610,9 @@ async function openAgent(sql: SqlStorage) {
             message.role === "toolResult" &&
             rounds.flat().some((call) => call.id === message.toolCallId)
           ) {
+            const count = message.content.filter((part) => part.type === "image").length;
             results.push({
+              ...(count > 0 ? { images: count } : {}),
               text: message.content
                 .flatMap((part) => (part.type === "text" ? [part.text] : []))
                 .join(""),
@@ -546,10 +674,14 @@ async function openAgent(sql: SqlStorage) {
 
 type Agent = Awaited<ReturnType<typeof openAgent>>;
 
-const withAgent = (name: string, test: (agent: Agent) => Promise<void>) =>
+const withAgent = (
+  name: string,
+  test: (agent: Agent) => Promise<void>,
+  options?: ImageTestOptions,
+) =>
   runInDurableObject(env.AGENT.getByName(`plugs-${name}`), async (_instance, state) => {
     await state.blockConcurrencyWhile(async () => {});
-    const agent = await openAgent(state.storage.sql);
+    const agent = await openAgent(state.storage.sql, options);
     try {
       await test(agent);
     } finally {
@@ -562,6 +694,204 @@ const call = (name: string, args: Parameters<typeof fauxToolCall>[1] = {}) =>
   fauxToolCall(name, args, { id: `plug-${++nextCall}` });
 const plugCall = (args: Record<string, string> = { action: "list" }) =>
   call("plug_call", { plug: "Plane", tool: "workitem", arguments: args });
+
+describe("plug result images", () => {
+  it("caps only the tool call body at 4 MiB, with an exact cutoff", async () => {
+    const size = MAX_EXTENDED_RAW_BYTES;
+    const fetcher: typeof fetch = async () => new Response("x".repeat(size));
+    const post = publicPost(URL_, [], fetcher);
+    expect(await post("{}", {})).toMatchObject({ cut: true, body: "x".repeat(MAX_RAW_BYTES) });
+    expect(await post("{}", {}, size)).toMatchObject({ cut: false, body: "x".repeat(size) });
+    const over = publicPost(URL_, [], async () => new Response("x".repeat(size + 1)));
+    const cut = await over("{}", {}, size);
+    expect(cut.kind === "response" && [cut.cut, cut.body.length]).toEqual([true, size]);
+    const limits: (number | undefined)[] = [];
+    const wrapped: McpPost = (body, headers, maxRawBytes) => {
+      limits.push(maxRawBytes);
+      return direct(mcpServer().handle)(body, headers);
+    };
+    await mcpRequest("extended-tool-body", wrapped, "tools/call", { name: "ping" }, {}, size);
+    expect(limits).toEqual([undefined, undefined, size]);
+  });
+
+  it.each([false, true])(
+    "discards unsafe tool images before storage or dispatch when the guard throws: %s",
+    (throws) =>
+      withAgent(
+        "image-guard-" + throws,
+        async ({ addPlug, bot, composition, harness, saveSecret, turn }) => {
+          const writer = await bot("Guard case");
+          const conversationId = writer as ConversationId;
+          await addPlug({
+            auth: { kind: "secret", secretId: await saveSecret(writer) },
+            bots: [writer],
+            permission: "allow",
+          });
+          if (throws)
+            vi.spyOn(composition.toolImages, "accepts").mockImplementationOnce(() => {
+              throw new Error("Injected verification failure");
+            });
+          const [result] = await (await turn(writer, "web", [plugCall()]))();
+          expect(result?.text).toContain("could not be verified");
+          expect(result?.images).toBeUndefined();
+          await harness.commit(async (tx) => {
+            const entries = await tx.scanEntries({ conversationId }, 10);
+            expect(JSON.stringify(entries.items)).not.toContain(png);
+            await composition.toolImages.checkActive(tx, conversationId, 3 * 1024 * 1024);
+          }, ctx);
+        },
+        throws ? { imageData: [png] } : { injectRaw: true },
+      ),
+  );
+
+  it("leaves images out for a text-only model without invoking the connector", () =>
+    withAgent(
+      "image-text-only",
+      async ({ addPlug, bot, composition, saveSecret, turn }) => {
+        const writer = await bot("Text only");
+        await addPlug({
+          auth: { kind: "secret", secretId: await saveSecret(writer) },
+          bots: [writer],
+          permission: "allow",
+        });
+        const prepare = vi.spyOn(composition.toolImages, "prepare");
+        const [result] = await (await turn(writer, "web", [plugCall()]))();
+        expect(result?.text).toContain("1 non-text part was left out");
+        expect(result?.images).toBeUndefined();
+        expect(prepare).not.toHaveBeenCalled();
+      },
+      { imageData: [png], textOnly: true },
+    ));
+
+  it("reserves the last image allowance against two overlapping admissions", () =>
+    withAgent(
+      "image-reservation",
+      async ({ addPlug, bot, composition, harness, saveSecret, turn }) => {
+        const writer = await bot("Image reservation");
+        const chat = (await harness.conversation(writer as ConversationId, ctx))!;
+        const entry = (data: string) => ({
+          kind: "test.image",
+          model: [
+            {
+              role: "user" as const,
+              timestamp: 1,
+              content: [{ type: "image" as const, mimeType: "image/png", data }],
+            },
+          ],
+        });
+        await chat.submit(
+          { type: "write", entry: entry("A".repeat(MAX_ACTIVE - png.length)) },
+          ctx,
+        );
+        await addPlug({
+          auth: { kind: "secret", secretId: await saveSecret(writer) },
+          bots: [writer],
+          permission: "allow",
+        });
+        const reached = Promise.withResolvers<boolean>();
+        const release = Promise.withResolvers<void>();
+        const prepare = composition.toolImages.prepare.bind(composition.toolImages);
+        vi.spyOn(composition.toolImages, "prepare").mockImplementationOnce(async (...args) => {
+          const result = await prepare(...args);
+          reached.resolve(result.kind === "ok");
+          await release.promise;
+          return result;
+        });
+        const done = await turn(writer, "web", [plugCall()]);
+        try {
+          expect(await reached.promise).toBe(true);
+          const competing = () =>
+            harness.commit(async (tx) => {
+              await composition.toolImages.checkActive(tx, chat.id, png.length);
+              await admitChecked(chat, tx, { type: "write", entry: entry(png) });
+            }, ctx);
+          const results = await Promise.allSettled([competing(), competing()]);
+          expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+        } finally {
+          release.resolve();
+        }
+        expect((await done())[0]?.images).toBe(1);
+        await harness.commit((tx) => composition.toolImages.checkActive(tx, chat.id, 0), ctx);
+      },
+      { imageData: [png] },
+    ));
+
+  it.each([false, true])(
+    "fits the exact shared result cap and omits one extra quartet: %s",
+    (over) => {
+      const exact = paddedPng(393216);
+      const second = over ? paddedPng(393219) : exact;
+      expect(exact.length + second.length).toBe(MAX_RAW_BYTES + (over ? 4 : 0));
+      return withAgent(
+        "image-fitted-cap-" + over,
+        async ({ addPlug, bot, saveSecret, turn }) => {
+          const writer = await bot("Image budget");
+          await addPlug({
+            auth: { kind: "secret", secretId: await saveSecret(writer) },
+            bots: [writer],
+            permission: "allow",
+          });
+          const [result] = await (await turn(writer, "web", [plugCall()]))();
+          expect(result?.images ?? 0).toBe(over ? 0 : 2);
+          expect(result?.text).toContain(
+            over ? "exceeded the tool image limit" : TOOL_IMAGE_NOTICE,
+          );
+        },
+        { imageData: [exact, second] },
+      );
+    },
+  );
+
+  it.each([
+    { trust: "mine", images: [png, png], kept: 2 },
+    { trust: "outside", images: [png, "AAAA"], kept: 0 },
+    { trust: "public", images: [png, png, png], kept: 0 },
+  ] as const)(
+    "keeps or omits the group and preserves $trust provenance",
+    ({ trust, images, kept }) =>
+      withAgent(
+        "image-" + trust,
+        async ({ addPlug, bot, harness, saveSecret, turn }) => {
+          const writer = await bot("Image reader");
+          const conversationId = writer as ConversationId;
+          const sourceId = await addPlug({
+            trust,
+            auth: { kind: "secret", secretId: await saveSecret(writer) },
+            bots: [writer],
+            permission: "allow",
+          });
+          const [result] = await (await turn(writer, "web", [plugCall()]))();
+          expect(result?.text).toContain(kept ? TOOL_IMAGE_NOTICE : "Images were left out");
+          expect(result?.text).toContain("called workitem");
+          expect(result?.images ?? 0).toBe(kept);
+          await harness.commit(async (tx) => {
+            expect(await readOriginEntries(tx, conversationId)).toEqual(
+              trust === "public"
+                ? []
+                : [
+                    {
+                      host: HOST,
+                      sourceId,
+                      ...(trust === "mine" ? { shareGroup: OWNER_SERVICE_GROUP } : {}),
+                    },
+                  ],
+            );
+            const page = await tx.scanEntries({ conversationId }, 10);
+            const message = page.items
+              .flatMap((item) => item.model ?? [])
+              .find((item) => item.role === "toolResult");
+            expect(message?.role).toBe("toolResult");
+            if (message?.role !== "toolResult") throw new Error("Missing tool result");
+            const parts = message.content.filter((part) => part.type === "image");
+            expect(parts).toHaveLength(kept);
+            expect(parts.every(({ mimeType }) => mimeType === "image/png")).toBe(true);
+            expect(display(parts).every(({ data }) => data === "")).toBe(true);
+          }, ctx);
+        },
+        { imageData: images },
+      ),
+  );
+});
 
 describe("the plug tools", () => {
   it("lists only this bot's plugs, fenced, and refuses a chat that isn't a bot", () =>

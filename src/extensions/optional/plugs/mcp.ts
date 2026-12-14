@@ -10,7 +10,7 @@
 import type { VaultAskReason } from "../../../agent/vault-policy.ts";
 import {
   FETCH_TIMEOUT_MS,
-  MAX_RAW_BYTES,
+  clampRawBytes,
   readCapped,
   refusedUrl,
 } from "../../../agent/outbound.ts";
@@ -39,6 +39,7 @@ export type McpHttpReply =
 export type McpPost = (
   body: string,
   headers: Readonly<Record<string, string>>,
+  maxRawBytes?: number,
 ) => Promise<McpHttpReply>;
 
 /** What came of one MCP request. */
@@ -155,6 +156,7 @@ async function exchange(
   params: Record<string, unknown> | undefined,
   session: Session | undefined,
   extra: Readonly<Record<string, string>>,
+  maxRawBytes?: number,
 ): Promise<
   | McpOutcome
   | { readonly kind: "stale" }
@@ -168,11 +170,14 @@ async function exchange(
   const reply = await post(
     JSON.stringify({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }),
     headersFor(session, extra),
+    maxRawBytes,
   );
   if (reply.kind !== "response") return reply;
   // A session the server forgot: start again (the caller retries once).
   if (reply.status === 404 && session?.id !== undefined) return { kind: "stale" };
   if (reply.status >= 400) return statusFailure(reply.status, method === "initialize");
+  if (reply.cut && maxRawBytes !== undefined)
+    return { kind: "failed", reason: "the server's answer was too large" };
   const found = findAnswer(reply.body, header(reply, "content-type"), id);
   switch (found.kind) {
     case "legacy":
@@ -285,12 +290,20 @@ export async function mcpRequest(
   method: "tools/list" | "tools/call",
   params: Record<string, unknown> | undefined,
   extra: Readonly<Record<string, string>> = {},
+  maxRawBytes?: number,
 ): Promise<McpOutcome> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const opened = await openSession(key, post, extra);
     if (opened.kind !== "session") return opened;
     const session = opened.session;
-    const answer = await exchange(post, method, params, session, extra);
+    const answer = await exchange(
+      post,
+      method,
+      params,
+      session,
+      extra,
+      method === "tools/call" ? maxRawBytes : undefined,
+    );
     if (answer.kind === "stale") {
       sessions.delete(key);
       continue;
@@ -358,7 +371,7 @@ export function publicPost(
   ownHosts: readonly string[],
   fetcher: typeof fetch = fetch,
 ): McpPost {
-  return async (body, headers) => {
+  return async (body, headers, maxRawBytes) => {
     const parsed = URL.parse(url);
     if (parsed === null || parsed.protocol !== "https:") {
       return { kind: "refused", reason: "a plug's address must be https" };
@@ -371,7 +384,7 @@ export function publicPost(
         { method: "POST", headers, body, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) },
         (input, init) => fetcher(input, init),
       );
-      const { bytes, cut } = await readCapped(response, MAX_RAW_BYTES);
+      const { bytes, cut } = await readCapped(response, clampRawBytes(maxRawBytes));
       return {
         kind: "response",
         status: response.status,

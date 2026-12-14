@@ -17,6 +17,9 @@ import {
   EXPIRED_TEXT,
 } from "../../../agent/approvals.ts";
 import type { Context } from "../../../agent/pi/context.ts";
+import { connectorsOf } from "../../../agent/connectors.ts";
+import { TOOL_IMAGE_NOTICE, type RawToolImage } from "../../../agent/tool-images.ts";
+import type { ImageContent } from "../../../agent/pi/images.ts";
 import type {
   ApprovalDescribeContext,
   CallArguments,
@@ -26,7 +29,7 @@ import type {
 } from "../../../agent/pi/durable.ts";
 import { map, obj, opt, str, unknown } from "../../../agent/pi/schema.ts";
 import { describeOrigins, recordOrigin } from "../../../agent/egress-lock.ts";
-import { MAX_TEXT } from "../../../agent/outbound.ts";
+import { MAX_EXTENDED_RAW_BYTES, MAX_TEXT } from "../../../agent/outbound.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
 import type { CallTarget } from "../../../agent/vault-policy.ts";
 import {
@@ -343,38 +346,136 @@ function describeCall(args: CallArguments, context?: ApprovalDescribeContext) {
   };
 }
 
-/** A tool's result as the model reads it: text and structured content, fenced; anything else noted, not sent. */
-export function shapeResult(plug: PlugConfig, tool: string, result: unknown): ToolExecutionResult {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Text bytes kept beside images, leaving room for the fence and notice inside Pi's text output limit. */
+const MAX_IMAGE_TEXT_BYTES = 48_000;
+/** Base64 long enough to be image data (32+ characters), the shortest a raw string is scrubbed from text. */
+const RAW_IMAGE = /^[A-Za-z0-9+/]{32,}={0,2}$/;
+
+type PreparedImages =
+  | { readonly kind: "ok"; readonly images: readonly ImageContent[] }
+  | { readonly kind: "omitted"; readonly note: string };
+
+/** A tool's result as the model reads it, with remote text fenced and only core-verified images. */
+export function shapeResult(
+  plug: PlugConfig,
+  tool: string,
+  result: unknown,
+  prepared?: PreparedImages,
+): ToolExecutionResult {
   const { content, structuredContent, isError } = (result ?? {}) as {
     content?: unknown;
     structuredContent?: unknown;
     isError?: unknown;
   };
   const texts: string[] = [];
+  const raw = new Set<string>();
   let skipped = 0;
   for (const block of Array.isArray(content) ? content : []) {
-    const { type, text } = (block ?? {}) as { type?: unknown; text?: unknown };
+    const { type, text, data } = (block ?? {}) as {
+      type?: unknown;
+      text?: unknown;
+      data?: unknown;
+    };
     if (type === "text" && typeof text === "string") texts.push(text);
-    else skipped += 1;
+    else if (type !== "image" || prepared === undefined) skipped += 1;
+    // Only strings long enough to be real image data are scrubbed, so short junk like "ok" can't rewrite words.
+    if (type === "image" && typeof data === "string" && RAW_IMAGE.test(data)) raw.add(data);
   }
   // A server may send structured content beside an empty text block: the empty text doesn't stand in for it.
   if (structuredContent !== undefined && texts.every((text) => text.trim() === "")) {
     texts.length = 0;
-    texts.push(JSON.stringify(structuredContent, null, 1));
+    texts.push(
+      JSON.stringify(
+        structuredContent,
+        (_key, value: unknown) => {
+          if (isRecord(value) && value.type === "image") return "[Image omitted]";
+          if (typeof value === "string" && raw.has(value)) return "[Image omitted]";
+          return value;
+        },
+        1,
+      ),
+    );
   }
   let text = texts.join("\n\n");
-  const cut = text.length > MAX_TEXT;
-  if (cut) text = text.slice(0, MAX_TEXT);
+  if (raw.size)
+    text = text.replace(/[A-Za-z0-9+/=]+/g, (word) => (raw.has(word) ? "[Image omitted]" : word));
+  let cut = text.length > MAX_TEXT;
+  let safeText = defang(text.slice(0, MAX_TEXT));
+  if (prepared?.kind === "ok") {
+    // Leave room for the fence and notice inside Pi's text output limit.
+    const lines = safeText.split("\n", 1800).join("\n");
+    const bytes = new TextEncoder().encode(lines);
+    cut ||= lines.length < safeText.length || bytes.length > MAX_IMAGE_TEXT_BYTES;
+    // Step back past UTF-8 continuation bytes so the cut never splits a character.
+    let end = Math.min(bytes.length, MAX_IMAGE_TEXT_BYTES);
+    if (end < bytes.length) while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+    safeText = new TextDecoder().decode(bytes.subarray(0, end));
+  }
   const notes = [
     ...(skipped > 0
       ? [`${skipped} non-text part${skipped === 1 ? " was" : "s were"} left out.`]
       : []),
     ...(cut ? ["The result was longer and was cut."] : []),
+    ...(prepared?.kind === "omitted" ? [prepared.note] : []),
   ];
-  return toolText(
-    `<plug name="${attribute(plug.name)}" tool="${attribute(tool)}"${isError === true ? ' error="true"' : ""}>\n${defang(text)}\n</plug>\n${DATA_NOTE}${notes.length === 0 ? "" : ` ${notes.join(" ")}`}`,
+  const shaped = toolText(
+    `<plug name="${attribute(plug.name)}" tool="${attribute(tool)}"${isError === true ? ' error="true"' : ""}>\n${safeText}\n</plug>\n${DATA_NOTE}${notes.length === 0 ? "" : ` ${notes.join(" ")}`}`,
     isError === true,
   );
+  if (prepared?.kind !== "ok") return shaped;
+  return {
+    ...shaped,
+    output: [
+      { type: "text", text: TOOL_IMAGE_NOTICE },
+      ...(shaped.output ?? []),
+      ...prepared.images,
+    ],
+  };
+}
+
+async function shapeCallResult(
+  plug: PlugConfig,
+  tool: string,
+  result: unknown,
+  api: ToolExecutionApi,
+  context: Context,
+): Promise<ToolExecutionResult> {
+  const content = isRecord(result) ? result.content : undefined;
+  const images: RawToolImage[] = [];
+  for (const part of Array.isArray(content) ? content : []) {
+    if (isRecord(part) && part.type === "image") images.push({ data: part.data });
+  }
+  if (!images.length || (isRecord(result) && result.isError === true))
+    return shapeResult(plug, tool, result);
+  try {
+    const ref = (await api.agent(context)).model;
+    const model = ref && api.models.getModel(ref.provider, ref.modelId);
+    if (!model?.input.includes("image")) return shapeResult(plug, tool, result);
+    const prepared = await connectorsOf(api.registry).toolImages.prepare(
+      {
+        conversationId: api.conversationId,
+        model,
+        images,
+      },
+      api,
+      context,
+    );
+    return shapeResult(
+      plug,
+      tool,
+      result,
+      prepared.kind === "omitted" && prepared.reason === "disabled" ? undefined : prepared,
+    );
+  } catch {
+    return shapeResult(plug, tool, result, {
+      kind: "omitted",
+      note: "The tool images could not be prepared.",
+    });
+  }
 }
 
 export const plugCallTool: ToolRegistration = {
@@ -547,6 +648,7 @@ export const plugCallTool: ToolRegistration = {
       "tools/call",
       { name: tool.name, arguments: toolArgs },
       staticHeadersOf(plug),
+      MAX_EXTENDED_RAW_BYTES,
     );
     // A signed-in plug's answer is private data from its host (MIPI-119), recorded before the model reads it with
     // where it came from as the plug stands now (MIPI-154). A plug set to public results only records nothing.
@@ -572,7 +674,7 @@ export const plugCallTool: ToolRegistration = {
           true,
         );
       case "result":
-        return shapeResult(plug, tool.name, outcome.result);
+        return shapeCallResult(plug, tool.name, outcome.result, api, context);
       default: {
         const _: never = outcome;
         throw new Error("Unknown plug outcome");
@@ -594,7 +696,7 @@ export function vaultPost(
   target: CallTarget = {},
 ): McpPost {
   const vault = vaultOf(api.registry);
-  return async (body, headers) => {
+  return async (body, headers, maxRawBytes) => {
     const result = await vault.fetchWithSecret(
       {
         secretId,
@@ -604,6 +706,7 @@ export function vaultPost(
         body,
         headers,
         allowlisted,
+        ...(maxRawBytes === undefined ? {} : { maxRawBytes }),
         ...(oauth ? { oauth } : {}),
         ...(target.targetSourceId === undefined ? {} : { targetSourceId: target.targetSourceId }),
         ...(target.sharePolicy === undefined ? {} : { sharePolicy: target.sharePolicy }),

@@ -18,6 +18,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
+import { MAX_EXTENDED_RAW_BYTES } from "../src/agent/outbound.ts";
 import { rowCounts } from "../src/agent/maintenance.ts";
 import { oauthTokenRequest } from "../src/agent/oauth-token.ts";
 import type { ExtensionRouteInput } from "../src/agent/routes.ts";
@@ -73,6 +74,7 @@ type Rpc = { readonly id?: number; readonly method: string; readonly params?: un
 function service(
   options: {
     readonly echo?: boolean;
+    readonly rawBytes?: number;
     /** The authorization server takes a client metadata document (MIPI-148). */
     readonly cimd?: boolean;
     /** The authorization server says it sends `iss` on its return (RFC 9207). */
@@ -118,6 +120,12 @@ function service(
             : {
                 content: [{ type: "text", text: options.echo === true ? `token ${token}` : "ok" }],
               };
+      if (rpc.method === "tools/call" && options.rawBytes !== undefined) {
+        const json = JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result });
+        return new Response(json.padEnd(options.rawBytes, " "), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       return Response.json({ jsonrpc: "2.0", id: rpc.id, result });
     }
     if (url.origin === AS) {
@@ -213,7 +221,7 @@ const call = (secretId: string, extra: { readonly oauth?: boolean } = { oauth: t
 async function withVault(
   name: string,
   test: (vault: Vault, server: ReturnType<typeof service>, sql: SqlStorage) => Promise<void>,
-  options: { readonly echo?: boolean; readonly now?: () => number } = {},
+  options: Parameters<typeof service>[0] & { readonly now?: () => number } = {},
 ) {
   await runInDurableObject(env.AGENT.getByName(`oauth-vault-${name}`), async (_instance, state) => {
     await state.blockConcurrencyWhile(async () => {});
@@ -351,6 +359,24 @@ describe("the Vault's OAuth sign-ins", () => {
       },
       { echo: true },
     ));
+
+  it.each([false, true])("uses the extended response cutoff for an OAuth call: %s", (over) =>
+    withVault(
+      "extended-" + over,
+      async (vault) => {
+        const id = await connect(vault);
+        const result = await vault.fetchWithSecret(
+          { ...call(id), maxRawBytes: MAX_EXTENDED_RAW_BYTES },
+          caller(7),
+        );
+        if (result.kind !== "response") throw new Error("Expected OAuth response");
+        expect(result.cut).toBe(over);
+        expect(result.body).toContain(`[REDACTED:${id}]`);
+        expect(result.body).not.toContain(ACCESS);
+      },
+      { echo: true, rawBytes: MAX_EXTENDED_RAW_BYTES + (over ? 1 : 0) },
+    ),
+  );
 
   it("asks for a call the owner didn't allow outright", () =>
     withVault("ask", async (vault) => {

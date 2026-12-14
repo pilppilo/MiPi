@@ -13,6 +13,12 @@ export const MAX_REDIRECTS = 3;
 export const FETCH_TIMEOUT_MS = 10_000;
 /** The most of a response body read; past it the rest is cancelled and the response is marked cut. */
 export const MAX_RAW_BYTES = 1024 * 1024;
+export const MAX_EXTENDED_RAW_BYTES = 4 * MAX_RAW_BYTES;
+
+export function clampRawBytes(limit = MAX_RAW_BYTES): number {
+  if (!Number.isFinite(limit) || limit <= 0) return MAX_RAW_BYTES;
+  return Math.min(Math.max(1, Math.floor(limit)), MAX_EXTENDED_RAW_BYTES);
+}
 /** How much response text a tool can pass to the model. */
 export const MAX_TEXT = 50_000;
 

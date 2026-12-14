@@ -29,6 +29,7 @@ import {
   categoryRefusal,
   savedApproval,
 } from "../src/agent/vault-policy.ts";
+import { MAX_EXTENDED_RAW_BYTES, MAX_RAW_BYTES } from "../src/agent/outbound.ts";
 import { partialFormLength, scrub, scrubPattern, secretForms } from "../src/agent/vault-scrub.ts";
 import {
   askFacts,
@@ -1148,6 +1149,34 @@ describe("approved sites when the access mode changes (MIPI-116)", () => {
 });
 
 describe("the scrubber", () => {
+  it("scrubs over the full extended body and retains the standard cutoff by default", () =>
+    withSql("scrub-extended", async (sql) => {
+      const forms = secretForms(SECRET);
+      const tail = [...new Set([...forms.exact, ...forms.folded])].join(" ");
+      const prefix = '{"jsonrpc":"2.0","id":1,"result":"';
+      const suffix = tail + '"}';
+      const size = MAX_EXTENDED_RAW_BYTES;
+      let response = prefix + "A".repeat(size - prefix.length - suffix.length) + suffix;
+      const { vault, id } = await seeded(
+        sql,
+        () => new Response(response, { headers: { "X-Echo": SECRET } }),
+      );
+      const call = get(id, "https://api.github.com/repos/pilppilo");
+      const limited = await vault.fetchWithSecret(call, caller());
+      if (limited.kind !== "response") throw new Error("Expected the standard response");
+      expect([limited.cut, limited.body.length]).toEqual([true, MAX_RAW_BYTES]);
+      const extended = await vault.fetchWithSecret({ ...call, maxRawBytes: size }, caller());
+      if (extended.kind !== "response") throw new Error("Expected the extended response");
+      expect(extended.cut).toBe(false);
+      expect(extended.headers).toContainEqual(["x-echo", `[REDACTED:${id}]`]);
+      expect(extended.body.slice(-1024)).toContain(`[REDACTED:${id}]`);
+      for (const form of [...forms.exact, ...forms.folded])
+        expect(extended.body.includes(form)).toBe(false);
+      response += " ";
+      const over = await vault.fetchWithSecret({ ...call, maxRawBytes: size }, caller());
+      expect(over).toMatchObject({ kind: "response", cut: true });
+    }));
+
   it("replaces the value raw, JSON-escaped, percent-encoded in any case, and as base64 and base64url", () => {
     const value = "tok/en+val=ue?1234";
     const pattern = scrubPattern(value);

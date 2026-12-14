@@ -202,6 +202,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** The image seam mirrors the resize defaults per field (2000 pixels, 4.5 MiB base64) before clamping to local limits. The generation hook projects older images for each attempt. Both stream methods check the resulting messages independently before dispatch.
 - **Remove when:** Pi exposes the defaults separately and offers a mandatory request budget gate that survives hook failure.
 
+### L24 · Guard tool images before tool settlement
+
+- **Kind:** workaround
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.8.0 reports exceptions from an `afterTool` hook and proceeds with the previous result. The tool result entry and tool task settlement share one commit. Text output limits are applied after `afterTool`.
+- **MiPi:** The final tool hook catches failures and replaces unverified image output. Core ties in-flight image reservations to tool task identities and stops counting a reservation when the task settles on the session line, where the stored entry is visible to the active-context scan.
+- **Remove when:** Pi offers a mandatory result validator and atomic host admission in the tool result commit.
+
 ## Closed
 
 None yet.

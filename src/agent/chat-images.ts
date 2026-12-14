@@ -5,6 +5,7 @@ import {
   decodedLength,
   MAX_ACTIVE,
   MAX_FILES,
+  MAX_IMAGE,
   MAX_UPLOAD,
   raster,
 } from "../lib/chat-images.ts";
@@ -22,6 +23,14 @@ import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 
 type Tx = Parameters<typeof configure>[0];
 
+/** Thrown when too many image groups are already waiting: contention, not a bad image. */
+export class ImageUploadsBusy extends Error {
+  constructor() {
+    super("Too many image uploads. Try again shortly.");
+    this.name = "ImageUploadsBusy";
+  }
+}
+
 export class ChatImages {
   readonly #processor: ReturnType<typeof createCloudflarePiImages>;
   constructor(processor = createCloudflarePiImages()) {
@@ -29,12 +38,25 @@ export class ChatImages {
   }
   readonly #queue = new KeyedSerialQueue<number>();
   #waiting = 0;
-  async fit(files: readonly Attachment[], limits: ReturnType<typeof fitLimits>) {
-    if (this.#waiting >= 3) throw new Error("Too many image uploads. Try again shortly.");
+  fit(files: readonly Attachment[], limits: ReturnType<typeof fitLimits>) {
+    return this.#fit(files, limits, false, MAX_UPLOAD);
+  }
+
+  fitTool(files: readonly { readonly data: string }[], limits: ReturnType<typeof fitLimits>) {
+    return this.#fit(files, limits, true, 3 * MAX_IMAGE);
+  }
+
+  async #fit(
+    files: readonly { readonly data: string; readonly mimeType?: string }[],
+    limits: ReturnType<typeof fitLimits>,
+    sniff: boolean,
+    maxUpload: number,
+  ) {
+    if (this.#waiting >= 3) throw new ImageUploadsBusy();
     if (
       !files.length ||
       files.length > MAX_FILES ||
-      files.reduce((n, f) => n + decodedLength(f.data), 0) > MAX_UPLOAD
+      files.reduce((n, f) => n + decodedLength(f.data), 0) > maxUpload
     )
       throw new Error("Send up to four images totaling at most 2 MiB.");
     this.#waiting++;
@@ -42,11 +64,23 @@ export class ChatImages {
       return await this.#queue.run(0, async () => {
         const parts: ImageContent[] = [];
         let total = 0;
-        for (const file of files) {
+        const inspect = (file: (typeof files)[number]) => {
           const bytes = fromBase64(file.data);
-          if (!bytes || raster(bytes).mimeType !== file.mimeType)
+          if (!bytes) throw new Error("Invalid image data.");
+          const { mimeType } = raster(bytes);
+          if (!sniff && mimeType !== file.mimeType)
             throw new Error("Image type does not match its bytes.");
-          const result = await fitImage(bytes, file.mimeType, limits, this.#processor);
+          return { bytes, mimeType };
+        };
+        // Validate the whole external group before the first decode. Uploads retain one decoded input at a time.
+        const inputs: (ReturnType<typeof inspect> | undefined)[] | undefined = sniff
+          ? files.map(inspect)
+          : undefined;
+        for (const [index, file] of files.entries()) {
+          const { bytes, mimeType: inputMime } = inputs?.[index] ?? inspect(file);
+          // Drop each decoded input once it is used, so only the image being fitted stays held.
+          if (inputs) inputs[index] = undefined;
+          const result = await fitImage(bytes, inputMime, limits, this.#processor);
           if (result.kind === "omitted") throw new Error("Could not prepare this image.");
           const fitted = fromBase64(result.image.data);
           if (!fitted) throw new Error("Invalid fitted image.");

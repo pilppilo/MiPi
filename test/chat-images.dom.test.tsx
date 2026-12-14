@@ -4,6 +4,8 @@ import { Composer } from "../src/client/Composer.tsx";
 import { Transcript } from "../src/client/Transcript.tsx";
 import * as photos from "../src/client/photo.ts";
 import type { PiSession } from "../src/client/usePiSession.ts";
+import { conversationSnapshot } from "../src/client/session/session-state.ts";
+import { ToolResultEntry, type TranscriptView } from "../src/protocol.ts";
 import { cleanup, click, mount, press } from "./helpers/dom.tsx";
 
 afterEach(() => {
@@ -128,6 +130,76 @@ it("opens the full image and keeps Escape away from the window Stop listener", (
     window.removeEventListener("keydown", globalKey);
   }
 });
+it.each([false, true])(
+  "shows a tool result image in the transcript, system detail %s",
+  (showSystem) => {
+    const src = "/api/conversations/1/entries/2/images/0/1";
+    // Projected entries as the server stores them, run through the same snapshot the session client builds.
+    const view = {
+      items: [
+        {
+          kind: "entry",
+          entry: {
+            id: 1,
+            conversationId: 1,
+            kind: "pi.assistant",
+            model: [
+              {
+                role: "assistant",
+                content: [{ type: "toolCall", id: "a", name: "external_tool", arguments: {} }],
+                stopReason: "toolUse",
+                timestamp: 1,
+              },
+            ],
+          },
+        },
+        {
+          kind: "entry",
+          entry: {
+            id: 2,
+            conversationId: 1,
+            kind: ToolResultEntry.kind,
+            data: { diagnostics: [] },
+            model: [
+              {
+                role: "toolResult",
+                toolCallId: "a",
+                toolName: "external_tool",
+                isError: false,
+                content: [
+                  { type: "text", text: "One image" },
+                  { type: "image", mimeType: "image/png", data: "YQ==" },
+                ],
+                timestamp: 2,
+              },
+            ],
+          },
+        },
+      ],
+      docs: {},
+    } as unknown as TranscriptView;
+    const snapshot = conversationSnapshot(1, view);
+    const result = snapshot.entries[1]!;
+    expect(result).toMatchObject({ role: "tool", text: "One image\n[Image]", images: [src] });
+    expect(result.caption).toBeUndefined();
+    const session = {
+      activeConversationId: 1,
+      sending: [],
+      activeConversation: snapshot,
+    } as unknown as PiSession;
+    const ui = mount(<Transcript session={session} showSystem={showSystem} readOnly={false} />);
+    const open = ui.host.querySelectorAll('[aria-label="Open image 1"]');
+    expect(open).toHaveLength(1);
+    const thumbnail = open[0]!.querySelector("img")!;
+    expect(thumbnail.getAttribute("src")).toBe(src);
+    expect(thumbnail.loading).toBe("lazy");
+    click(open[0]!);
+    const dialog = ui.host.querySelector("dialog")!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe(src);
+  },
+);
+
 it.each([255, 0])(
   "resizes a 48 MP phone header with WebKit fallback and alpha %i",
   async (alpha) => {
