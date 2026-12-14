@@ -18,7 +18,8 @@ import {
 } from "../../../agent/approvals.ts";
 import type { Context } from "../../../agent/pi/context.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
-import { TOOL_IMAGE_NOTICE, type RawToolImage } from "../../../agent/tool-images.ts";
+import type { RawToolImage } from "../../../agent/tool-images.ts";
+import { TOOL_IMAGE_NOTICE } from "../../../lib/chat-images.ts";
 import type { ImageContent } from "../../../agent/pi/images.ts";
 import type {
   ApprovalDescribeContext,

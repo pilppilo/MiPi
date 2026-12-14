@@ -168,7 +168,8 @@ it.each([false, true])(
                 isError: false,
                 content: [
                   { type: "text", text: "One image" },
-                  { type: "image", mimeType: "image/png", data: "YQ==" },
+                  // The server blanks image bytes before sending (display()); the URL is all the client gets.
+                  { type: "image", mimeType: "image/png", data: "" },
                 ],
                 timestamp: 2,
               },

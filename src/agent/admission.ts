@@ -1,4 +1,11 @@
-import { type Conversation, type Tx, InboxDoc } from "./pi/durable.ts";
+import {
+  type Conversation,
+  type ConversationId,
+  type configure,
+  type Tx,
+  InboxDoc,
+} from "./pi/durable.ts";
+import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 import { MAX_ACTIVE } from "../lib/chat-images.ts";
 export const FULL = "Start a new chat or reset this chat. Compaction keeps recent images.";
 
@@ -32,4 +39,37 @@ export async function admitChecked(
   const id = await conversation.admit(tx, draft);
   checkInbox(inbox);
   return id;
+}
+
+/** Thrown when too many image groups are already waiting: contention, not a bad image. */
+export class ImageUploadsBusy extends Error {
+  constructor() {
+    super("Too many image uploads. Try again shortly.");
+    this.name = "ImageUploadsBusy";
+  }
+}
+
+// Admission runs on the session line. Count existing queued inputs and the proposed group
+// once, then commit the group in that same transaction, leaving no asynchronous reservation.
+export async function checkActive(
+  tx: Parameters<typeof configure>[0],
+  id: ConversationId,
+  added: number,
+) {
+  const head = (await tx.latestHeadMarker(id))?.head;
+  let total = added + imageBytes(await tx.doc(InboxDoc, id));
+  if (total > MAX_ACTIVE) throw new Error(FULL);
+  let cursor;
+  do {
+    const page = await tx.scanEntries(
+      { conversationId: id, ...(head === undefined ? {} : { minEntryId: head }) },
+      RAW_ENTRY_BATCH,
+      cursor,
+    );
+    for (const entry of page.items) {
+      total += imageBytes(entry.model);
+      if (total > MAX_ACTIVE) throw new Error(FULL);
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
 }

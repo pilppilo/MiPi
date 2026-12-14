@@ -1,4 +1,6 @@
-import { FULL, imageBytes } from "./admission.ts";
+import { ImageUploadsBusy } from "./admission.ts";
+// Re-exported so callers keep one import for chat images; they live in admission.ts, free of the image fitter.
+export { checkActive, ImageUploadsBusy } from "./admission.ts";
 import {
   type Attachment,
   cleanRaster,
@@ -11,25 +13,8 @@ import {
 } from "../lib/chat-images.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
-import {
-  createCloudflarePiImages,
-  fitImage,
-  type ImageContent,
-  type fitLimits,
-} from "./pi/images.ts";
-import { type ConversationId, type configure, InboxDoc } from "./pi/durable.ts";
+import { createCloudflarePiImages, fitImage, type ImageContent, fitLimits } from "./pi/images.ts";
 import type { ConversationView, Op, JsonValue } from "./pi/shared.ts";
-import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
-
-type Tx = Parameters<typeof configure>[0];
-
-/** Thrown when too many image groups are already waiting: contention, not a bad image. */
-export class ImageUploadsBusy extends Error {
-  constructor() {
-    super("Too many image uploads. Try again shortly.");
-    this.name = "ImageUploadsBusy";
-  }
-}
 
 export class ChatImages {
   readonly #processor: ReturnType<typeof createCloudflarePiImages>;
@@ -42,8 +27,9 @@ export class ChatImages {
     return this.#fit(files, limits, false, MAX_UPLOAD);
   }
 
-  fitTool(files: readonly { readonly data: string }[], limits: ReturnType<typeof fitLimits>) {
-    return this.#fit(files, limits, true, 3 * MAX_IMAGE);
+  /** Fit a tool's images for `model`; the limits come from here so callers needn't load the fitter. */
+  fitTool(files: readonly { readonly data: string }[], model: Parameters<typeof fitLimits>[0]) {
+    return this.#fit(files, fitLimits(model), true, 3 * MAX_IMAGE);
   }
 
   async #fit(
@@ -115,27 +101,6 @@ export class ChatImages {
       this.#waiting--;
     }
   }
-}
-
-// Admission runs on the session line. Count existing queued inputs and the proposed group
-// once, then commit the group in that same transaction, leaving no asynchronous reservation.
-export async function checkActive(tx: Tx, id: ConversationId, added: number) {
-  const head = (await tx.latestHeadMarker(id))?.head;
-  let total = added + imageBytes(await tx.doc(InboxDoc, id));
-  if (total > MAX_ACTIVE) throw new Error(FULL);
-  let cursor;
-  do {
-    const page = await tx.scanEntries(
-      { conversationId: id, ...(head === undefined ? {} : { minEntryId: head }) },
-      RAW_ENTRY_BATCH,
-      cursor,
-    );
-    for (const entry of page.items) {
-      total += imageBytes(entry.model);
-      if (total > MAX_ACTIVE) throw new Error(FULL);
-    }
-    cursor = page.next;
-  } while (cursor !== undefined);
 }
 
 /** Project a separate display tree, leaving immutable Pi records intact. */
