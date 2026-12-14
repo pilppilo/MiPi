@@ -25,6 +25,8 @@ export default defineConfig({
                 ADMIN_TOKEN: "test-admin-token",
                 // The vault's lane key in tests (COD-255): bytes 0 to 31. Fixtures with vault rows are captured with it.
                 MIPI_VAULT_KEY: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+                // The computers' relay key in tests (MIPI-153): bytes 32 to 63.
+                MIPI_PC_TOKEN_KEY: "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
                 // `node scripts/fixture-capture.ts` sets it: the capture test runs only then.
                 MIPI_CAPTURE_FIXTURE: process.env.MIPI_CAPTURE_FIXTURE ?? "",
               },

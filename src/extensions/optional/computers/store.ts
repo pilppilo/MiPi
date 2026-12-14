@@ -1,0 +1,237 @@
+/**
+ * What the computers extension stores (MIPI-153), in the agent's SQLite beside Pi Durable's tables.
+ *
+ * - `app_pc_computers` (exported): each paired machine's id, name and allowed roots, so a restore keeps the setup and
+ *   only needs a re-pair.
+ * - `app_private_pc_codes` and `app_private_pc_grants` (never exported or restored, `gateways.ts`): pairing codes and
+ *   each machine's grant, with its refresh token, as SHA-256 hashes only.
+ */
+import type { GatewaySql } from "../../../agent/gateways.ts";
+import { CODE_TTL_MS, REFRESH_TTL_MS } from "./tokens.ts";
+
+export const COMPUTERS_TABLE = "app_pc_computers";
+export const CODES_TABLE = "app_private_pc_codes";
+export const GRANTS_TABLE = "app_private_pc_grants";
+export const PRIVATE_TABLES = [CODES_TABLE, GRANTS_TABLE] as const;
+
+/** After a refresh, the token it replaced still works this long, in case pi-env never got the answer. */
+export const PREVIOUS_REFRESH_GRACE_MS = 10 * 60_000;
+
+/** A paired (or once paired) machine. */
+export interface ComputerRecord {
+  readonly id: string;
+  readonly name: string;
+  /** The project folders MiPi may use there (MIPI-153 Milestone 3); none until the owner sets them. */
+  readonly roots: readonly string[];
+  readonly createdAt: number;
+}
+
+/** A pairing code waiting to be used. */
+export interface PairingCode {
+  readonly name: string | null;
+  /** A code that re-pairs this machine only; null for a new one. */
+  readonly computer: string | null;
+  readonly expiresAt: number;
+}
+
+/** A machine's current grant. */
+export interface Grant {
+  readonly computer: string;
+  readonly grantId: string;
+  readonly issuedAt: number;
+}
+
+export class ComputerStore {
+  readonly #sql: GatewaySql;
+  #ready = false;
+
+  constructor(sql: GatewaySql) {
+    this.#sql = sql;
+  }
+
+  /** Makes the tables on first use, not when the agent opens: a lane that never pairs a machine has none. */
+  #tables(): GatewaySql {
+    if (!this.#ready) {
+      this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${COMPUTERS_TABLE} (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, roots TEXT NOT NULL, created_at INTEGER NOT NULL)`);
+      this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${CODES_TABLE} (
+        hash TEXT PRIMARY KEY, name TEXT, computer TEXT, expires_at INTEGER NOT NULL)`);
+      this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${GRANTS_TABLE} (
+        computer TEXT PRIMARY KEY, grant_id TEXT NOT NULL, refresh_hash TEXT NOT NULL,
+        previous_hash TEXT, previous_until INTEGER, refresh_expires_at INTEGER NOT NULL,
+        issued_at INTEGER NOT NULL)`);
+      this.#ready = true;
+    }
+    return this.#sql;
+  }
+
+  computers(): ComputerRecord[] {
+    return this.#tables()
+      .exec<{ id: string; name: string; roots: string; created_at: number }>(
+        `SELECT id, name, roots, created_at FROM ${COMPUTERS_TABLE} ORDER BY created_at, id`,
+      )
+      .toArray()
+      .map(recordOf);
+  }
+
+  computer(id: string): ComputerRecord | undefined {
+    const row = this.#tables()
+      .exec<{ id: string; name: string; roots: string; created_at: number }>(
+        `SELECT id, name, roots, created_at FROM ${COMPUTERS_TABLE} WHERE id = ?`,
+        id,
+      )
+      .toArray()[0];
+    return row === undefined ? undefined : recordOf(row);
+  }
+
+  /** Adds a machine, or renames one that exists (its roots stay). */
+  putComputer(id: string, name: string, now: number): void {
+    this.#tables().exec(
+      `INSERT INTO ${COMPUTERS_TABLE} (id, name, roots, created_at) VALUES (?, ?, '[]', ?)
+       ON CONFLICT (id) DO UPDATE SET name = excluded.name`,
+      id,
+      name,
+      now,
+    );
+  }
+
+  setRoots(id: string, roots: readonly string[]): boolean {
+    return (
+      this.#tables().exec(
+        `UPDATE ${COMPUTERS_TABLE} SET roots = ? WHERE id = ?`,
+        JSON.stringify(roots),
+        id,
+      ).rowsWritten > 0
+    );
+  }
+
+  /** Forgets a machine and its grant. */
+  removeComputer(id: string): boolean {
+    const sql = this.#tables();
+    sql.exec(`DELETE FROM ${GRANTS_TABLE} WHERE computer = ?`, id);
+    sql.exec(`DELETE FROM ${CODES_TABLE} WHERE computer = ?`, id);
+    return sql.exec(`DELETE FROM ${COMPUTERS_TABLE} WHERE id = ?`, id).rowsWritten > 0;
+  }
+
+  addCode(hash: string, name: string | null, computer: string | null, now: number): number {
+    const sql = this.#tables();
+    // Expired codes go whenever a new one is made: there are never many.
+    sql.exec(`DELETE FROM ${CODES_TABLE} WHERE expires_at <= ?`, now);
+    const expiresAt = now + CODE_TTL_MS;
+    sql.exec(
+      `INSERT INTO ${CODES_TABLE} (hash, name, computer, expires_at) VALUES (?, ?, ?, ?)`,
+      hash,
+      name,
+      computer,
+      expiresAt,
+    );
+    return expiresAt;
+  }
+
+  /** A code that hasn't expired; it stays until `takeCode`. */
+  code(hash: string, now: number): PairingCode | undefined {
+    const row = this.#tables()
+      .exec<{ name: string | null; computer: string | null; expires_at: number }>(
+        `SELECT name, computer, expires_at FROM ${CODES_TABLE} WHERE hash = ? AND expires_at > ?`,
+        hash,
+        now,
+      )
+      .toArray()[0];
+    return row === undefined
+      ? undefined
+      : { name: row.name, computer: row.computer, expiresAt: row.expires_at };
+  }
+
+  takeCode(hash: string): void {
+    this.#tables().exec(`DELETE FROM ${CODES_TABLE} WHERE hash = ?`, hash);
+  }
+
+  /** Replaces a machine's grant: every token of the earlier one stops working. */
+  putGrant(computer: string, grantId: string, refreshHash: string, now: number): void {
+    this.#tables().exec(
+      `INSERT INTO ${GRANTS_TABLE}
+         (computer, grant_id, refresh_hash, previous_hash, previous_until, refresh_expires_at, issued_at)
+       VALUES (?, ?, ?, NULL, NULL, ?, ?)
+       ON CONFLICT (computer) DO UPDATE SET grant_id = excluded.grant_id,
+         refresh_hash = excluded.refresh_hash, previous_hash = NULL, previous_until = NULL,
+         refresh_expires_at = excluded.refresh_expires_at, issued_at = excluded.issued_at`,
+      computer,
+      grantId,
+      refreshHash,
+      now + REFRESH_TTL_MS,
+      now,
+    );
+  }
+
+  grant(computer: string): Grant | undefined {
+    const row = this.#tables()
+      .exec<{ computer: string; grant_id: string; issued_at: number }>(
+        `SELECT computer, grant_id, issued_at FROM ${GRANTS_TABLE} WHERE computer = ?`,
+        computer,
+      )
+      .toArray()[0];
+    return row === undefined
+      ? undefined
+      : { computer: row.computer, grantId: row.grant_id, issuedAt: row.issued_at };
+  }
+
+  /** The grant a refresh token (by hash) belongs to: the current one, or the one it replaced within the grace. */
+  grantByRefresh(hash: string, now: number): Grant | undefined {
+    const row = this.#tables()
+      .exec<{ computer: string; grant_id: string; issued_at: number }>(
+        `SELECT computer, grant_id, issued_at FROM ${GRANTS_TABLE}
+         WHERE refresh_expires_at > ?
+           AND (refresh_hash = ? OR (previous_hash = ? AND previous_until > ?))`,
+        now,
+        hash,
+        hash,
+        now,
+      )
+      .toArray()[0];
+    return row === undefined
+      ? undefined
+      : { computer: row.computer, grantId: row.grant_id, issuedAt: row.issued_at };
+  }
+
+  /** Rotates a grant's refresh token; the one used stays valid for a short grace. */
+  rotateRefresh(computer: string, usedHash: string, newHash: string, now: number): void {
+    this.#tables().exec(
+      `UPDATE ${GRANTS_TABLE} SET previous_hash = ?, previous_until = ?, refresh_hash = ?,
+         refresh_expires_at = ? WHERE computer = ?`,
+      usedHash,
+      now + PREVIOUS_REFRESH_GRACE_MS,
+      newHash,
+      now + REFRESH_TTL_MS,
+      computer,
+    );
+  }
+
+  /** Ends a machine's grant; whether it had one. */
+  revoke(computer: string): boolean {
+    return (
+      this.#tables().exec(`DELETE FROM ${GRANTS_TABLE} WHERE computer = ?`, computer).rowsWritten >
+      0
+    );
+  }
+}
+
+function recordOf(row: {
+  id: string;
+  name: string;
+  roots: string;
+  created_at: number;
+}): ComputerRecord {
+  let roots: unknown;
+  try {
+    roots = JSON.parse(row.roots);
+  } catch {
+    roots = [];
+  }
+  // Stored data read back: a restore may bring a row from an older build.
+  return {
+    id: row.id,
+    name: row.name,
+    roots: Array.isArray(roots) ? roots.filter((root) => typeof root === "string") : [],
+    createdAt: row.created_at,
+  };
+}

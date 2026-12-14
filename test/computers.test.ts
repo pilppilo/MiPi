@@ -1,0 +1,701 @@
+/**
+ * The owner's computers' relay (MIPI-153 Milestone 2), end to end in workerd: the test plays `pi-env agent` (pairing,
+ * the host socket, a channel and the daemon's side of a session) against the real Worker and agent.
+ */
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import worker from "../src/worker/index.ts";
+import {
+  encodeFrame,
+  FRAME,
+  type Frame,
+  FrameDecoder,
+  findSync,
+} from "../src/extensions/optional/computers/frames.ts";
+import { matchRoute } from "../src/extensions/optional/computers/routes.ts";
+import { HOST_PING, HOST_PONG } from "../src/extensions/optional/computers/relay.ts";
+import { rootProblem } from "../src/extensions/optional/computers/admin.ts";
+import { signAccess, tokenKey, verifyAccess } from "../src/extensions/optional/computers/tokens.ts";
+import { isUnexportedTable } from "../src/agent/maintenance.ts";
+import {
+  CODES_TABLE,
+  COMPUTERS_TABLE,
+  GRANTS_TABLE,
+} from "../src/extensions/optional/computers/store.ts";
+import { createGateways, socketOwner } from "../src/agent/gateways.ts";
+
+const ADMIN = "test-admin-token";
+const base = "https://mipi.example";
+let owners = 0;
+
+const serverId = (): string => crypto.randomUUID();
+
+/** A fresh agent per test, as the diagnostics tests do. */
+function lane(overrides: Record<string, string> = {}) {
+  const owner = `pc-owner-${++owners}-${Date.now()}`;
+  const laneEnv = { ...env, MIPI_OWNER: owner, ...overrides } as Env;
+  const call = (request: Request) => worker.fetch(request, laneEnv);
+  const admin = async (method: "GET" | "POST", path: string, body?: unknown) => {
+    const response = await call(
+      new Request(`${base}/api/admin/gateways/computers${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${ADMIN}`, "Content-Type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+    return { status: response.status, body: (await response.json()) as Record<string, any> };
+  };
+  const token = (fields: Record<string, string>) =>
+    call(
+      new Request(`${base}/v1/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: "pi-env", ...fields }).toString(),
+      }),
+    );
+  const upgrade = (path: string, access: string | undefined, protocol: string) =>
+    call(
+      new Request(`${base}${path}`, {
+        headers: {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": protocol,
+          ...(access === undefined ? {} : { Authorization: `Bearer ${access}` }),
+        },
+      }),
+    );
+  return { owner, laneEnv, call, admin, token, upgrade, stub: env.AGENT.getByName(owner) };
+}
+
+type Lane = ReturnType<typeof lane>;
+
+/** Pairs a machine with a fresh code and returns its tokens. */
+async function pair(l: Lane, id = serverId(), name = "Test PC") {
+  const { body } = await l.admin("POST", "/pair", { name });
+  const response = await l.token({
+    grant_type: "urn:radius:params:oauth:grant-type:enrollment_code",
+    code: body.code,
+    server_id: id,
+  });
+  expect(response.status).toBe(200);
+  const grant = (await response.json()) as Record<string, any>;
+  return {
+    id,
+    access: grant.access_token as string,
+    refresh: grant.refresh_token as string,
+    grant,
+  };
+}
+
+/** Collects a socket's messages, and waits for one that matches. */
+function inbox(socket: WebSocket) {
+  const messages: (string | ArrayBuffer)[] = [];
+  const waiters: (() => void)[] = [];
+  let closed: { code: number; reason: string } | undefined;
+  socket.addEventListener("message", (event) => {
+    messages.push(event.data as string | ArrayBuffer);
+    for (const wake of waiters.splice(0)) wake();
+  });
+  socket.addEventListener("close", (event) => {
+    closed = { code: event.code, reason: event.reason };
+    for (const wake of waiters.splice(0)) wake();
+  });
+  const next = async <T>(
+    pick: (message: string | ArrayBuffer) => T | undefined,
+    ms = 5000,
+  ): Promise<T> => {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      for (const [index, message] of messages.entries()) {
+        const found = pick(message);
+        if (found !== undefined) {
+          messages.splice(index, 1);
+          return found;
+        }
+      }
+      if (Date.now() > deadline) throw new Error("No such message");
+      await new Promise<void>((resolve) => {
+        waiters.push(resolve);
+        setTimeout(resolve, 50);
+      });
+    }
+  };
+  const close = async (ms = 5000) => {
+    const deadline = Date.now() + ms;
+    while (closed === undefined && Date.now() < deadline) {
+      await new Promise<void>((resolve) => {
+        waiters.push(resolve);
+        setTimeout(resolve, 50);
+      });
+    }
+    return closed;
+  };
+  return { messages, next, close };
+}
+
+/** Connects a paired machine's host socket. */
+async function connectHost(l: Lane, machine: { id: string; access: string }, replace = true) {
+  const response = await l.upgrade(
+    `/v1/servers/${machine.id}/connect?${replace ? "replace=1&" : ""}name=test`,
+    machine.access,
+    "pi-server.host.v5",
+  );
+  expect(response.status).toBe(101);
+  expect(response.headers.get("Sec-WebSocket-Protocol")).toBe("pi-server.host.v5");
+  const socket = response.webSocket!;
+  socket.accept();
+  return { socket, box: inbox(socket) };
+}
+
+/**
+ * Plays the daemon on every channel the relay announces: answers the head, `hello`, and `exec` with output. Returns
+ * what it saw.
+ */
+function fakeDaemon(
+  l: Lane,
+  machine: { id: string; access: string },
+  host: ReturnType<typeof inbox>,
+  socket: WebSocket,
+) {
+  const seen: { op: string; json: Record<string, unknown> }[] = [];
+  socket.addEventListener("message", (event) => {
+    if (typeof event.data !== "string") return;
+    const control = JSON.parse(event.data) as Record<string, any>;
+    if (control.type !== "connection_open") return;
+    expect(control.principal).toEqual({ kind: "user", id: "owner", organization_id: "mipi" });
+    void (async () => {
+      const response = await l.upgrade(
+        `/v1/servers/${machine.id}/channels/${control.connection_id}`,
+        machine.access,
+        "pi-server.channel.v1",
+      );
+      expect(response.status).toBe(101);
+      const channel = response.webSocket!;
+      channel.accept();
+      const decoder = new FrameDecoder();
+      // The test's side of a socket gets binary messages as Blobs: read them in order.
+      let reading = Promise.resolve();
+      channel.addEventListener("message", (message) => {
+        reading = reading.then(() => onMessage(message.data as string | Blob | ArrayBuffer));
+      });
+      const onMessage = async (data: string | Blob | ArrayBuffer) => {
+        if (typeof data === "string") {
+          const head = JSON.parse(data) as { type: string; token: string };
+          expect(head.type).toBe("pi-env");
+          // Junk first, as a login shell might print: the client skips to the sync line.
+          channel.send(new TextEncoder().encode(`motd\nPI-ENV ${head.token}\n`));
+          return;
+        }
+        const bytes = new Uint8Array(data instanceof Blob ? await data.arrayBuffer() : data);
+        for (const frame of decoder.push(bytes)) {
+          if (frame.type !== FRAME.request) continue;
+          const op = frame.json.op as string;
+          seen.push({ op, json: frame.json });
+          if (op === "hello") {
+            channel.send(
+              encodeFrame(FRAME.result, frame.id, {
+                protocol: 1,
+                version: "1.10.0",
+                os: "linux",
+                arch: "x86_64",
+                home: "/home/test",
+                features: ["listFiles", "forwards"],
+              }),
+            );
+          } else if (op === "exec") {
+            channel.send(
+              encodeFrame(
+                FRAME.event,
+                frame.id,
+                { kind: "output", stream: "stdout" },
+                new TextEncoder().encode("mipi-check\n"),
+              ),
+            );
+            channel.send(encodeFrame(FRAME.result, frame.id, { exitCode: 0 }));
+          } else {
+            channel.send(
+              encodeFrame(FRAME.error, frame.id, { code: "EINVAL", message: "unknown" }),
+            );
+          }
+        }
+      };
+    })();
+  });
+  void host;
+  return seen;
+}
+
+describe("relay paths", () => {
+  it("matches only the three exact, lowercase paths", () => {
+    const id = "0123abcd-4567-4890-abcd-ef0123456789";
+    expect(matchRoute("/v1/oauth/token")).toEqual({ kind: "token" });
+    expect(matchRoute(`/v1/servers/${id}/connect`)).toEqual({ kind: "host", serverId: id });
+    expect(matchRoute(`/v1/servers/${id}/channels/${id}`)).toEqual({
+      kind: "channel",
+      serverId: id,
+      connectionId: id,
+    });
+    for (const path of [
+      "/v1",
+      "/v1/servers",
+      "/v1/servers/",
+      `/v1/SERVERS/${id}/connect`,
+      `/V1/servers/${id}/connect`,
+      `/v1/servers/${id.toUpperCase()}/connect`,
+      `/v1/servers/${id}/connect/`,
+      `/v1/servers/${id}%2Fconnect`,
+      "/v1/servers/not-a-uuid/connect",
+      // A v1 UUID: pi-env makes v4 server ids.
+      "/v1/servers/0123abcd-4567-1890-abcd-ef0123456789/connect",
+      "/v1/oauth/device",
+      "/v1/oauth/token/",
+    ]) {
+      expect(matchRoute(path), path).toBeUndefined();
+    }
+  });
+
+  it("answers 404 for every other /v1 path, in any case, before any sign-in", async () => {
+    const l = lane();
+    const id = serverId();
+    for (const path of [
+      "/v1/unknown",
+      "/v1/servers",
+      "/v1/servers/test",
+      "/V1/servers/test",
+      `/V1/servers/${id}/connect`,
+      `/v1/SERVERS/${id}/connect`,
+      `/v1/servers/${id}%2Fconnect`,
+      `/v1/servers/..%2fapi%2Fhealth`,
+      "/v1/oauth/device",
+    ]) {
+      const response = await l.call(
+        new Request(`${base}${path}`, { headers: { Accept: "text/html" } }),
+      );
+      expect(response.status, path).toBe(404);
+      expect(response.headers.get("Content-Type"), path).toContain("application/json");
+    }
+  });
+
+  it("leaves a literal .. to URL parsing: out of /v1 it is an owner route, which refuses it", async () => {
+    const l = lane();
+    expect(new URL(`${base}/v1/servers/../api/unlock`).pathname).toBe("/v1/api/unlock");
+    expect((await l.call(new Request(`${base}/v1/servers/../api/unlock`))).status).toBe(404);
+    expect(new URL(`${base}/v1/servers/../../api/unlock`).pathname).toBe("/api/unlock");
+    const response = await l.call(new Request(`${base}/v1/servers/../../api/unlock`));
+    expect([401, 403]).toContain(response.status);
+  });
+
+  it("is off, 404 everywhere, without a key", async () => {
+    const l = lane({ MIPI_PC_TOKEN_KEY: "off" });
+    const response = await l.call(
+      new Request(`${base}/v1/oauth/token`, { method: "POST", body: "client_id=pi-env" }),
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it("refuses an upgrade without a valid token at the edge", async () => {
+    const l = lane();
+    const id = serverId();
+    expect(
+      (await l.upgrade(`/v1/servers/${id}/connect`, undefined, "pi-server.host.v5")).status,
+    ).toBe(401);
+    expect(
+      (await l.upgrade(`/v1/servers/${id}/connect`, "mpa1.x.y", "pi-server.host.v5")).status,
+    ).toBe(401);
+    // Signed with another key.
+    const other = await tokenKey(() => "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=");
+    if (other.kind !== "key") throw new Error("key");
+    const forged = await signAccess(other.key, {
+      serverId: id,
+      grantId: "g",
+      expiresAt: Date.now() / 1000 + 60,
+    });
+    expect((await l.upgrade(`/v1/servers/${id}/connect`, forged, "pi-server.host.v5")).status).toBe(
+      401,
+    );
+    // No subprotocol.
+    expect((await l.upgrade(`/v1/servers/${id}/connect`, forged, "other")).status).toBe(400);
+  });
+});
+
+describe("tokens", () => {
+  it("signs and verifies, and refuses an expired or altered token", async () => {
+    const key = await tokenKey(() => env.MIPI_PC_TOKEN_KEY);
+    if (key.kind !== "key") throw new Error("key");
+    const id = serverId();
+    const now = Date.now();
+    const token = await signAccess(key.key, {
+      serverId: id,
+      grantId: "g1",
+      expiresAt: now / 1000 + 60,
+    });
+    expect(await verifyAccess(key.key, token, now)).toMatchObject({ serverId: id, grantId: "g1" });
+    expect(await verifyAccess(key.key, token, now + 61_000)).toBeUndefined();
+    const [prefix, payload, signature] = token.split(".");
+    const altered = `${prefix}.${payload}x.${signature}`;
+    expect(await verifyAccess(key.key, altered, now)).toBeUndefined();
+  });
+});
+
+describe("pairing", () => {
+  it("pairs with a one-time code, refreshes with rotation, and refuses a used or wrong code", async () => {
+    const l = lane();
+    const { body: paired } = await l.admin("POST", "/pair", { name: "Laptop" });
+    expect(paired.code).toMatch(/^[0-9A-Z]{4}(-[0-9A-Z]{4}){4}$/);
+    expect(paired.gateway).toBe(base);
+    const id = serverId();
+    const enroll = (code: string, server = id) =>
+      l.token({
+        grant_type: "urn:radius:params:oauth:grant-type:enrollment_code",
+        code,
+        server_id: server,
+      });
+
+    expect((await (await enroll("WRONG")).json()) as object).toMatchObject({
+      error: "invalid_grant",
+    });
+    // Lower case and without dashes, as someone may type it.
+    const first = await enroll(paired.code.toLowerCase().replaceAll("-", ""));
+    expect(first.status).toBe(200);
+    const grant = (await first.json()) as Record<string, any>;
+    expect(grant).toMatchObject({
+      server_id: id,
+      organization_id: "mipi",
+      principal_id: "owner",
+      token_type: "Bearer",
+      expires_in: 3600,
+    });
+    expect((await (await enroll(paired.code)).json()) as object).toMatchObject({
+      error: "invalid_grant",
+    });
+
+    const refresh = async (token: string) =>
+      l.token({ grant_type: "refresh_token", refresh_token: token });
+    const second = (await (await refresh(grant.refresh_token)).json()) as Record<string, any>;
+    expect(second.access_token).toMatch(/^mpa1\./);
+    expect(second.refresh_token).not.toBe(grant.refresh_token);
+    // The token it replaced still works for a short grace, in case the answer was lost.
+    expect((await refresh(grant.refresh_token)).status).toBe(200);
+    expect((await (await refresh("mpr1_nothing")).json()) as object).toMatchObject({
+      error: "invalid_grant",
+    });
+
+    const { body: list } = await l.admin("GET", "/computers");
+    expect(list.computers).toEqual([
+      expect.objectContaining({ id, name: "Laptop", roots: [], paired: true, online: false }),
+    ]);
+  });
+
+  it("follows Radius' codes: an ordinary code is for new machines, a re-pair code for one", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const { body: ordinary } = await l.admin("POST", "/pair", {});
+    const claimed = await l.token({
+      grant_type: "urn:radius:params:oauth:grant-type:enrollment_code",
+      code: ordinary.code,
+      server_id: machine.id,
+    });
+    expect((await claimed.json()) as object).toMatchObject({ error: "server_id_claimed" });
+
+    const { body: again } = await l.admin("POST", "/pair", { computer: machine.id });
+    const mismatch = await l.token({
+      grant_type: "urn:radius:params:oauth:grant-type:enrollment_code",
+      code: again.code,
+      server_id: serverId(),
+    });
+    expect((await mismatch.json()) as object).toMatchObject({
+      error: "server_id_mismatch",
+      server_id: machine.id,
+    });
+    // The code stayed usable: the right machine re-pairs, and its earlier tokens stop working.
+    const repaired = await l.token({
+      grant_type: "urn:radius:params:oauth:grant-type:enrollment_code",
+      code: again.code,
+      server_id: machine.id,
+    });
+    expect(repaired.status).toBe(200);
+    expect(
+      (await l.upgrade(`/v1/servers/${machine.id}/connect`, machine.access, "pi-server.host.v5"))
+        .status,
+    ).toBe(401);
+    expect(
+      (await l.token({ grant_type: "refresh_token", refresh_token: machine.refresh })).status,
+    ).toBe(400);
+  });
+
+  it("keeps codes and grants out of exports, and computer records in", async () => {
+    const l = lane();
+    await pair(l);
+    expect(isUnexportedTable(CODES_TABLE)).toBe(true);
+    expect(isUnexportedTable(GRANTS_TABLE)).toBe(true);
+    expect(isUnexportedTable(COMPUTERS_TABLE)).toBe(false);
+    const stored = await runInDurableObject(l.stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ refresh_hash: string }>(`SELECT refresh_hash FROM ${GRANTS_TABLE}`)
+        .toArray(),
+    );
+    // Only a SHA-256 hash is kept.
+    expect(stored[0]!.refresh_hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("host socket and sessions", () => {
+  it("runs hello and one exec on a connected machine", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const host = await connectHost(l, machine);
+    const seen = fakeDaemon(l, machine, host.box, host.socket);
+    const { body: list } = await l.admin("GET", "/computers");
+    expect(list.computers[0]).toMatchObject({ online: true });
+
+    const check = await l.admin("POST", "/check", { computer: machine.id });
+    expect(check.status).toBe(200);
+    expect(check.body).toMatchObject({
+      hello: { version: "1.10.0", expectedVersion: "1.10.0", os: "linux", protocol: 1 },
+      exec: { exitCode: 0, output: "mipi-check\n" },
+    });
+    expect(seen.map(({ op }) => op)).toEqual(["hello", "exec"]);
+    expect(seen[1]!.json).toMatchObject({
+      command: "echo mipi-check",
+      cwd: "/home/test",
+      inheritEnv: true,
+    });
+    host.socket.close(1000);
+  });
+
+  it("answers the agent's idle ping, and any other ping", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const host = await connectHost(l, machine);
+    host.socket.send(HOST_PING);
+    expect(await host.box.next((message) => (message === HOST_PONG ? message : undefined))).toBe(
+      HOST_PONG,
+    );
+    host.socket.send('{"version":2,"type":"ping"}');
+    expect(await host.box.next((message) => (message === HOST_PONG ? message : undefined))).toBe(
+      HOST_PONG,
+    );
+    host.socket.close(1000);
+  });
+
+  it("refuses a second host without replace, and replaces the first with it", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const first = await connectHost(l, machine);
+    const refused = await l.upgrade(
+      `/v1/servers/${machine.id}/connect?name=x`,
+      machine.access,
+      "pi-server.host.v5",
+    );
+    expect(refused.status).toBe(409);
+    const second = await connectHost(l, machine, true);
+    expect(await first.box.close()).toMatchObject({ code: 1012, reason: "Server host replaced" });
+    second.socket.close(1000);
+  });
+
+  it("refuses a channel MiPi never announced", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const response = await l.upgrade(
+      `/v1/servers/${machine.id}/channels/${crypto.randomUUID()}`,
+      machine.access,
+      "pi-server.channel.v1",
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it("reports an offline machine clearly", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const check = await l.admin("POST", "/check", { computer: machine.id });
+    expect(check).toEqual({ status: 409, body: { error: "The computer is offline" } });
+  });
+
+  it("fails a session the machine refuses", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const host = await connectHost(l, machine);
+    host.socket.addEventListener("message", (event) => {
+      const control = JSON.parse(event.data as string) as Record<string, any>;
+      if (control.type === "connection_open") {
+        host.socket.send(
+          JSON.stringify({
+            version: 2,
+            type: "connection_close",
+            connection_id: control.connection_id,
+            code: 1011,
+          }),
+        );
+      }
+    });
+    const check = await l.admin("POST", "/check", { computer: machine.id });
+    expect(check).toEqual({
+      status: 409,
+      body: { error: "The computer refused the session (1011)" },
+    });
+    host.socket.close(1000);
+  });
+
+  it("revokes at once: the host socket closes and the tokens stop working", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const host = await connectHost(l, machine);
+    const { body } = await l.admin("POST", "/revoke", { computer: machine.id });
+    expect(body.computers[0]).toMatchObject({ paired: false, online: false });
+    expect(await host.box.close()).toMatchObject({ code: 1008 });
+    expect(
+      (
+        await l.upgrade(
+          `/v1/servers/${machine.id}/connect?replace=1`,
+          machine.access,
+          "pi-server.host.v5",
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (await (
+        await l.token({ grant_type: "refresh_token", refresh_token: machine.refresh })
+      ).json()) as object,
+    ).toMatchObject({ error: "invalid_grant" });
+  });
+
+  it("never sends the web door's events to a machine's socket", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const host = await connectHost(l, machine);
+    // A web socket opens and gets its session snapshot; the machine's host socket gets nothing.
+    const web = await l.call(
+      new Request(`${base}/api/sessions/${encodeURIComponent(l.owner)}`, {
+        headers: { Upgrade: "websocket", Authorization: "Bearer test-spike-token", Origin: base },
+      }),
+    );
+    expect(web.status).toBe(101);
+    const socket = web.webSocket!;
+    socket.accept();
+    const page = inbox(socket);
+    await page.next((message) => (typeof message === "string" ? message : undefined));
+    socket.close(1000);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(host.box.messages).toEqual([]);
+    host.socket.close(1000);
+  });
+});
+
+describe("admin", () => {
+  it("sets roots, and refuses a drive, a home folder or a relative path", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const ok = await l.admin("POST", "/roots", {
+      computer: machine.id,
+      roots: ["/home/me/src/MiPi", "C:\\Users\\me\\src\\MiPi", "/home/me/src/MiPi"],
+    });
+    expect(ok.body.roots).toEqual(["/home/me/src/MiPi", "C:\\Users\\me\\src\\MiPi"]);
+    for (const root of [
+      "/",
+      "C:\\",
+      "/home/me",
+      "/root",
+      "C:\\Users\\me",
+      "src/MiPi",
+      "/home/me/../x",
+      "~",
+    ]) {
+      expect(rootProblem(root), root).toBeDefined();
+      const refused = await l.admin("POST", "/roots", { computer: machine.id, roots: [root] });
+      expect(refused.status, root).toBe(400);
+    }
+  });
+
+  it("removes a machine, and refuses an unknown one", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    expect((await l.admin("POST", "/check", { computer: serverId() })).status).toBe(404);
+    expect((await l.admin("POST", "/check", { computer: "nope" })).status).toBe(400);
+    const removed = await l.admin("POST", "/remove", { computer: machine.id });
+    expect(removed.body.computers).toEqual([]);
+  });
+
+  it("needs the admin token", async () => {
+    const l = lane();
+    const response = await l.call(new Request(`${base}/api/admin/gateways/computers/computers`));
+    expect(response.status).toBe(401);
+  });
+});
+
+describe("gateways connector", () => {
+  const registration = {
+    prefix: "/v1",
+    edge: async () => ({ kind: "forward" as const }),
+    open: () => {
+      throw new Error("not opened");
+    },
+  };
+
+  it("refuses a bad prefix, a clash, a private table without its prefix, and two auto-responses", () => {
+    const owned = (owner: string, overrides: object = {}) => ({
+      owner,
+      registration: { ...registration, ...overrides },
+    });
+    expect(() => createGateways([owned("a", { prefix: "/api" })], new Set())).toThrow(
+      /invalid gateway prefix/,
+    );
+    expect(() => createGateways([owned("a", { prefix: "/V1" })], new Set())).toThrow(
+      /invalid gateway prefix/,
+    );
+    expect(() => createGateways([owned("a"), owned("b")], new Set())).toThrow(/which "a" has/);
+    expect(() => createGateways([owned("a", { privateTables: ["app_codes"] })], new Set())).toThrow(
+      /app_private_/,
+    );
+    const auto = { autoResponse: { request: "ping", response: "pong" } };
+    expect(() =>
+      createGateways([owned("a", auto), owned("b", { ...auto, prefix: "/v2" })], new Set()),
+    ).toThrow(/auto-response/);
+    const gateways = createGateways([owned("a", auto)], new Set(["a"]));
+    expect(gateways.ownerOf("/v1/x")).toBe("a");
+    expect(gateways.ownerOf("/v10/x")).toBeUndefined();
+    expect(gateways.autoResponse).toEqual(auto.autoResponse);
+    // An installed but inactive gateway still claims its paths, so the agent never takes one as a web session.
+    const inactive = createGateways([owned("a")], new Set());
+    expect(inactive.ownerOf("/v1/x")).toBeUndefined();
+    expect(inactive.claims("/v1/x")).toBe(true);
+    expect(inactive.claims("/api/sessions/x")).toBe(false);
+  });
+
+  it("tells a web socket from a gateway's by its first tag", () => {
+    expect(socketOwner(["web"])).toEqual({ kind: "web" });
+    expect(socketOwner(["gw:x", "pc-host"])).toEqual({
+      kind: "gateway",
+      owner: "x",
+      tags: ["pc-host"],
+    });
+    expect(socketOwner([])).toEqual({ kind: "unknown" });
+  });
+});
+
+describe("frames", () => {
+  it("round-trips frames split anywhere, and finds the sync after junk", () => {
+    const one = encodeFrame(FRAME.result, 7, { a: 1 }, new Uint8Array([0, 255, 10]));
+    const two = encodeFrame(FRAME.ping, 0, {});
+    const bytes = new Uint8Array([...one, ...two]);
+    for (let split = 0; split <= bytes.length; split += 1) {
+      const decoder = new FrameDecoder();
+      const frames: Frame[] = [
+        ...decoder.push(bytes.slice(0, split)),
+        ...decoder.push(bytes.slice(split)),
+      ];
+      expect(frames.map(({ type, id }) => [type, id])).toEqual([
+        [FRAME.result, 7],
+        [FRAME.ping, 0],
+      ]);
+      expect([...frames[0]!.payload]).toEqual([0, 255, 10]);
+      expect(frames[0]!.json).toEqual({ a: 1 });
+    }
+    const line = new TextEncoder().encode("hello\nPI-ENV abc\nrest");
+    expect(findSync(line, "abc")).toBe("hello\nPI-ENV abc\n".length);
+    expect(findSync(line, "abd")).toBe(-1);
+  });
+
+  it("refuses a frame whose length is out of range", () => {
+    expect(() => new FrameDecoder().push(new Uint8Array([0, 0, 0, 1, 0]))).toThrow(/out of range/);
+  });
+});

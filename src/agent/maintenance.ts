@@ -12,9 +12,12 @@
  * but data an older build made may still hold one. And so are the run ids the container-hours meter billed (`app_browser_runs`, `browser-meter.ts`): they only
  * stop a run being billed twice, and the backend forgets a run once billed. And so are the owner's take-over and its
  * counter (`app_browser_takeover`, `app_browser_takeover_epoch`): a restore starts with no browser running. The meter itself and site sign-in memory
- * hold no secret and are kept.
+ * hold no secret and are kept. And so is every gateway's private table (`app_private_*`, `gateways.ts`, MIPI-153):
+ * pairing codes, hashed tokens and grants, which a restore must never bring back. Core can't name an extension's
+ * tables, so these go by their prefix; `createGateways` refuses a declared private table without it.
  */
 import { DIAG_TABLE } from "./diag.ts";
+import { PRIVATE_TABLE_PREFIX } from "./gateways.ts";
 import { VAULT_EPHEMERAL_TABLE } from "./vault-ephemeral.ts";
 import {
   BROWSER_RUNS_TABLE,
@@ -35,7 +38,8 @@ export const isUnexportedTable = (name: string): boolean =>
   name === LEGACY_BROWSER_SESSIONS_TABLE ||
   name === BROWSER_RUNS_TABLE ||
   name === BROWSER_TAKEOVER_TABLE ||
-  name === BROWSER_TAKEOVER_EPOCH_TABLE;
+  name === BROWSER_TAKEOVER_EPOCH_TABLE ||
+  name.startsWith(PRIVATE_TABLE_PREFIX);
 
 export const META_TABLE = "app_meta";
 

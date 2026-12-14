@@ -52,6 +52,7 @@ import { ToolImages } from "./tool-images.ts";
 import { toolImageGuardExtension } from "./tool-image-guard.ts";
 import type { DiagSink } from "./diag.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
+import { createGateways, type Gateways } from "./gateways.ts";
 import { createBrowserBackends, type ReadBinding } from "./browser.ts";
 import { BrowserLane } from "./browser-lane.ts";
 import type { BrowserMeter } from "./browser-meter.ts";
@@ -185,6 +186,8 @@ export interface AgentComposition {
   readonly vault?: AgentVault;
   /** The active extensions' `/api/*` routes (`routes.ts`), for the Durable Object's `handleExtensionRoute`. */
   readonly routes: ExtensionRoutes;
+  /** The active extensions' gateways (`gateways.ts`, MIPI-153), opened by the Durable Object with the harness. */
+  readonly gateways: Gateways;
   readonly limitExtension: Extension;
   /** Every durable task of the installed extensions: the startup guard's version check (`APP_TASKS` before COD-209). */
   readonly tasks: ReturnType<typeof collectTasks>;
@@ -273,6 +276,13 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
       connectors,
     },
   );
+  // As with routes: every installed extension's gateways are checked, only the active ones' are opened.
+  const gateways = createGateways(
+    config.extensions.flatMap((extension) =>
+      (extension.gateways ?? []).map((registration) => ({ owner: extension.name, registration })),
+    ),
+    new Set(extensions.active.map(({ name }) => name)),
+  );
   const profiles = new Profiles(config.profiles, extensions.tools);
   const profile =
     config.profile === MAIN_PROFILE ? DEFAULT_PROFILE : (config.profile ?? DEFAULT_PROFILE);
@@ -347,6 +357,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     vaultProviders,
     ...(vault === undefined ? {} : { vault }),
     routes,
+    gateways,
     limitExtension: core[2]!,
     tasks: collectTasks(extensions.installed),
     switchOff: async (tx, conversationId, names) => {
