@@ -13,7 +13,14 @@ import {
   Harness,
   createRegistry,
 } from "@earendil-works/pi-durable";
-import { ChatImages, display, displayOps, checkActive } from "../src/agent/chat-images.ts";
+import {
+  ChatImages,
+  display,
+  displayOps,
+  checkActive,
+  ImageUploadsBusy,
+} from "../src/agent/chat-images.ts";
+import { ToolImages } from "../src/agent/tool-images.ts";
 import { projectedPage } from "../src/agent/entry-pages.ts";
 import { guardImages, requestImages } from "../src/agent/image-dispatch.ts";
 import { fitLimits } from "../src/agent/pi/images.ts";
@@ -587,3 +594,22 @@ it("projects repeated large pages in one SQLite transaction", async () => {
     }
   });
 }, 20000);
+
+it.each([
+  ["busy", new ImageUploadsBusy()],
+  ["invalid", new Error("Invalid image data.")],
+] as const)("reports a %s fitter failure as that reason", async (reason, failure) => {
+  // Contention is a retryable wait, not bad image bytes, so the model is told which one it hit.
+  const fitter = {
+    fitTool: () => Promise.reject(failure),
+  } as unknown as ChatImages;
+  const conversationId = 1 as Parameters<ToolImages["checkActive"]>[1];
+  const commit = vi.fn();
+  const result = await new ToolImages(fitter).prepare(
+    { conversationId, model: { input: ["text", "image"] }, images: [{ data: "AAAA" }] },
+    { taskId: 1, conversationId, commit } as unknown as Parameters<ToolImages["prepare"]>[1],
+    ctx,
+  );
+  expect(result).toMatchObject({ kind: "omitted", reason });
+  expect(commit).not.toHaveBeenCalled();
+});

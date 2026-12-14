@@ -410,7 +410,7 @@ function liveConversation(
 function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry {
   const images =
     entry.model?.flatMap((m, mi) =>
-      m.role === "user" && typeof m.content !== "string"
+      (m.role === "user" || m.role === "toolResult") && typeof m.content !== "string"
         ? m.content.flatMap((part, pi) =>
             part.type === "image"
               ? [
@@ -427,22 +427,25 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
           )
         : [],
     ) ?? [];
-  const caption = images.length
-    ? parseStamp(
-        entry.model
-          ?.flatMap((m) =>
-            m.role === "user" && typeof m.content !== "string"
-              ? m.content.flatMap((p) => (p.type === "text" ? [p.text] : []))
-              : [],
-          )
-          .join("\n") ?? "",
-      ).text
-    : undefined;
+  // A caption replaces the text only on a user message with images; a tool result keeps its own text.
+  const caption =
+    images.length > 0 && entry.model?.[0]?.role === "user"
+      ? parseStamp(
+          entry.model
+            ?.flatMap((m) =>
+              m.role === "user" && typeof m.content !== "string"
+                ? m.content.flatMap((p) => (p.type === "text" ? [p.text] : []))
+                : [],
+            )
+            .join("\n") ?? "",
+        ).text
+      : undefined;
   const first = entry.model?.[0];
   const base = {
     id: entry.id,
     conversationId: entry.conversationId,
-    ...(caption === undefined ? {} : { images, caption }),
+    ...(images.length === 0 ? {} : { images }),
+    ...(caption === undefined ? {} : { caption }),
     kind: entry.kind,
     ...(first === undefined ? {} : { timestamp: first.timestamp }),
     canFork: false,

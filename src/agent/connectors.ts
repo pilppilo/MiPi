@@ -16,6 +16,7 @@ import { botReplyDelivery } from "./bot-messages.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import type { ReadEnv } from "./pi/models.ts";
 import { BrowserLane } from "./browser-lane.ts";
+import { ToolImages } from "./tool-images.ts";
 
 /** One input a door admitted and answers: a "direct" expectation, delivered to `destination` when it settles. */
 export type PendingInput = {
@@ -68,6 +69,7 @@ export interface Connectors {
    * no meter outside a Durable Object.
    */
   readonly browsers: BrowserLane;
+  readonly toolImages: Pick<ToolImages, "prepare">;
 }
 
 /** Builds an agent's connectors from its doors and its extensions' origins. Duplicates throw. */
@@ -77,6 +79,7 @@ export function createConnectors(
   diag: DiagSink = NOOP_DIAG,
   readEnv: ReadEnv = () => undefined,
   browsers: BrowserLane = new BrowserLane(),
+  toolImages = new ToolImages(),
 ): Connectors {
   const names = new Set<string>();
   for (const { name } of doors) {
@@ -107,6 +110,7 @@ export function createConnectors(
     diag,
     readEnv,
     browsers,
+    toolImages,
   };
 }
 

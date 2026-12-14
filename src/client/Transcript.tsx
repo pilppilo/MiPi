@@ -460,6 +460,7 @@ export function TranscriptList({
                     name,
                     status: toolStatus(turn, undefined, false),
                     output: turn.text,
+                    result: turn,
                   },
                 ];
               }
@@ -471,6 +472,7 @@ export function TranscriptList({
                   name: call.name,
                   status: toolStatus(result, running, runActive),
                   output: result?.text ?? running?.output,
+                  result,
                 };
               });
             })}
@@ -713,6 +715,7 @@ interface ToolStep {
   readonly name: string;
   readonly status: ToolDisplayStatus;
   readonly output: string | undefined;
+  readonly result: TranscriptEntry | undefined;
 }
 
 /** Tool calls as one quiet line: what was used, by plain name, and whether it worked. Open, each call's result. */
@@ -759,9 +762,10 @@ function ToolFold({
         <ChevronIcon />
       </summary>
       <ul>
-        {steps.map(({ key, name, status, output }) => (
+        {steps.map(({ key, name, status, output, result }) => (
           <li key={key}>
             <strong>{toolName(name, options)}</strong> {toolStatusLabel[status]}
+            {result === undefined ? null : <Pictures entry={result} />}
             {output === undefined || output.trim().length === 0 ? null : (
               <ToolOutput text={output} open={false} />
             )}
@@ -908,6 +912,7 @@ function ToolExecution({
           <pre>{JSON.stringify(call.args, null, 2)}</pre>
         </details>
       ) : null}
+      {result === undefined ? null : <Pictures entry={result} />}
       {output === undefined || output.length === 0 ? null : (
         <ToolOutput text={output} details={details} open={status === "failed"} />
       )}

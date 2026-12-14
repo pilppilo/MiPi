@@ -40,6 +40,8 @@ describe("bare core", () => {
       "provider-limits",
       // The approval gate (COD-173): core's, last, so it sees the arguments a call runs with.
       "approvals",
+      // The tool image guard (MIPI-155): a core gate too, after approvals, so no unverified image settles.
+      "tool-image-guard",
     ]);
     expect(composition.profiles.toolsFor("default")).toEqual([]);
     expect(composition.tasks.map(({ definition }) => definition.name).sort()).toEqual([

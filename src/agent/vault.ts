@@ -89,7 +89,7 @@ import { connectorsOf } from "./connectors.ts";
 import type { Origins, RunInput } from "./origin.ts";
 import { contextTouched, runTouched, untrustedToolNames } from "./untrusted.ts";
 import { type PrivateOriginEntry, readOriginEntries } from "./egress-lock.ts";
-import { FETCH_TIMEOUT_MS, MAX_RAW_BYTES, MAX_REDIRECTS, readCapped } from "./outbound.ts";
+import { clampRawBytes, FETCH_TIMEOUT_MS, MAX_REDIRECTS, readCapped } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import {
@@ -358,6 +358,7 @@ export interface SecretCall {
   readonly url: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
+  readonly maxRawBytes?: number;
   /**
    * The owner allowed this change (a `POST`) outright in the calling extension's settings, as a tool set to Allow, so
    * it goes without a card. Only for a change: a read follows the secret's access as always. The vault still checks
@@ -3550,7 +3551,7 @@ export class Vault implements AgentVault, EphemeralRows {
           url = checked.url;
           continue;
         }
-        const { bytes, cut } = await readCapped(response, MAX_RAW_BYTES);
+        const { bytes, cut } = await readCapped(response, clampRawBytes(call.maxRawBytes));
         const body = new TextDecoder().decode(bytes);
         const headersOut: [string, string][] = [];
         response.headers.forEach((headerValue, name) => {

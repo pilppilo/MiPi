@@ -47,6 +47,9 @@ import { createProviders, type Providers } from "./providers.ts";
 import { providerLimitsExtension } from "./limits.ts";
 import { botTools } from "./bot-tools.ts";
 import { approvalsExtension } from "./approvals.ts";
+import type { ChatImages } from "./chat-images.ts";
+import { ToolImages } from "./tool-images.ts";
+import { toolImageGuardExtension } from "./tool-image-guard.ts";
 import type { DiagSink } from "./diag.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
 import { createBrowserBackends, type ReadBinding } from "./browser.ts";
@@ -76,6 +79,8 @@ export interface HarnessConfig {
    * refuse, since nothing could count what they cost.
    */
   readonly browserMeter?: BrowserMeter;
+  /** The lane's shared image fitter when tool image admission is enabled. */
+  readonly toolImages?: ChatImages;
   /** The tool profile new top-level conversations start on (`MIPI_PROFILE`). Default: `default`. */
   readonly profile?: ProfileName;
   /** Tests only: other model access and default model. */
@@ -170,6 +175,7 @@ export interface AgentComposition {
   readonly profiles: Profiles;
   /** Origin, delivery and the doors' pending inputs, as the doors and extensions registered them. */
   readonly connectors: Connectors;
+  readonly toolImages: ToolImages;
   /** The provider pieces (usage readers, model lists) the extensions in use registered. */
   readonly providers: Providers;
   readonly modelPayload: ModelPayloadTransform | undefined;
@@ -205,7 +211,11 @@ export const CACHE_RETENTION = "long" as const;
 export function composeAgent(config: HarnessConfig): AgentComposition {
   const core = coreExtensions(() => profiles);
   // The approval gate (COD-173) runs after every other `beforeTool` hook, on the arguments the call will run with.
-  const gates = [approvalsExtension(() => extensions.tools)];
+  const toolImages = new ToolImages(config.toolImages);
+  const gates = [
+    approvalsExtension(() => extensions.tools),
+    toolImageGuardExtension(toolImages, () => extensions.untrustedTools),
+  ];
   const extensions = resolveExtensions(core, config.extensions, gates);
   bindUntrustedTools(core[0]!, extensions.untrustedTools);
   // A replaced extension isn't running, so its browser backends aren't made (as with vault providers).
@@ -227,6 +237,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     config.diag,
     config.readEnv ?? (() => undefined),
     browsers,
+    toolImages,
   );
   bindConnectors(core[0]!, connectors);
   // A replaced extension isn't running, so its providers aren't registered (as with wake sources).
@@ -330,6 +341,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     extensions,
     profiles,
     connectors,
+    toolImages,
     providers,
     modelPayload,
     vaultProviders,

@@ -2,7 +2,7 @@ import { admitChecked, imageBytes } from "./admission.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { MAX_IMAGE, raster } from "../lib/chat-images.ts";
 import { projectedPage } from "./entry-pages.ts";
-import { ChatImages, checkActive, display, displayOps } from "./chat-images.ts";
+import { ChatImages, display, displayOps } from "./chat-images.ts";
 import { fitLimits } from "./pi/images.ts";
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
@@ -1661,6 +1661,8 @@ export class MipiAgent extends DurableObject<Env> {
       },
       readBinding: (name) => (this.env as unknown as Record<string, unknown>)[name],
       browserMeter: this.#browserMeter,
+      // Core verifies and budgets every tool image on every lane; plug images roll out separately, in the plugs extension.
+      toolImages: this.#images,
       vault: (providers) => new Vault(this.ctx.storage.sql, { providers, diag: this.#diag }),
     });
     for (const replacement of composition.extensions.replacements) {
@@ -3319,7 +3321,11 @@ export class MipiAgent extends DurableObject<Env> {
               const ref = (await tx.doc(AgentDoc, conversation.id)).model;
               if (!ref || this.#models.getModel(ref.provider, ref.modelId) !== prepared.model)
                 throw new Error("Model changed. Please resend.");
-              await checkActive(tx, conversation.id, imageBytes(prepared.parts));
+              await this.#composition!.toolImages.checkActive(
+                tx,
+                conversation.id,
+                imageBytes(prepared.parts),
+              );
             }
             const id = await admitChecked(conversation, tx, {
               type: "input",
