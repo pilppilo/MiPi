@@ -18,7 +18,10 @@ MiPi runs in your own Cloudflare account, so your conversations stay with you an
 - **Use bot secrets on approved sites.** Grant a bot access to an API key or token in Settings → Vault so it can make requests within the rules you set. Requests that change data ask you first, unless they are a plug tool you set to Allow. [Using bot secrets](docs/vault.md).
 - **Connect remote services.** Add a service's MCP address in Settings → Plugs, such as Plane, and choose which bots may use it. A plug can sign in with a Vault secret, and you set each of its tools to Allow, Ask first or Block, as with connectors in Claude. [Plugs](docs/plugs.md).
 
-MiPi only does what it has been given tools for. It cannot read your files or run programs on your computer. A planned optional cloud sandbox will let bots you choose run commands and keep files in an isolated container in your own Cloudflare account, never on your computer; it will need the Workers Paid plan.
+MiPi only does what it has been given tools for. Today it cannot read your files or run programs on your computer. Two optional additions are planned:
+
+- **A cloud sandbox** will let bots you choose run commands and keep files in an isolated container in your own Cloudflare account, never on your computer. It will need the Workers Paid plan.
+- **Your own computers** (Linux and Windows) will be reachable if you install a small helper on them and pair it with MiPi. The helper connects out to MiPi, so nothing on your computer is opened to the internet. MiPi will only see the project folders you choose. It can read there for bots you allow; before it writes or runs anything, it asks you, and your yes lasts 15 minutes or an hour in that one conversation. Reminders and other assistants can never use it. A command it runs has your full permissions on that computer, so only allow bots and folders you trust.
 
 If you used the old passphrase vault, move or download those items from [Settings → Vault](docs/vault.md#move-your-old-personal-items).
 
