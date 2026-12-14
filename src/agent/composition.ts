@@ -11,6 +11,7 @@ import { OPTIONAL_EXTENSIONS } from "../extensions/optional.ts";
 import { DOORS, doorsWithWebPush } from "../doors/index.ts";
 import { PROFILE_TABLE } from "../extensions/profiles.ts";
 import { publicRoutePaths } from "./routes.ts";
+import { edgeGateways } from "./gateways.ts";
 import { type BrowserLiveView, createBrowserBackends, type ReadBinding } from "./browser.ts";
 
 // The cloud sandbox's container class (MIPI-25), from the optional list: the Worker exports it from here, since only
@@ -46,6 +47,16 @@ export function createHarnessOptions(config: AgentConfig = {}): HarnessOptions {
 export const PUBLIC_EXTENSION_PATHS: ReadonlySet<string> = publicRoutePaths(
   [...BUILT_IN_EXTENSIONS, ...OPTIONAL_EXTENSIONS].flatMap(({ name, routes }) =>
     (routes ?? []).map((registration) => ({ owner: name, registration })),
+  ),
+);
+
+/**
+ * The edge of the gateway whose prefix a path is under (MIPI-153), for the Worker: it runs before any sign-in, so the
+ * Worker needs it without naming an extension. The agent serves what it forwards only while its extension is active.
+ */
+export const EDGE_GATEWAY = edgeGateways(
+  [...BUILT_IN_EXTENSIONS, ...OPTIONAL_EXTENSIONS].flatMap(({ name, gateways }) =>
+    (gateways ?? []).map((registration) => ({ owner: name, registration })),
   ),
 );
 

@@ -19,7 +19,9 @@
   },
   "assets": {
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"],
+    // `/v1/*` is the computers' relay (MIPI-153). Matching here is case-sensitive while Access's path match may not be,
+    // so `/V1/*` runs the Worker too: its edge answers 404 instead of the SPA's index.html.
+    "run_worker_first": ["/api/*", "/v1/*", "/V1/*"],
   },
   "vars": {
     // The one person this agent belongs to: names the single session (Durable Object) everything lives in.

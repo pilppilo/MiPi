@@ -346,6 +346,7 @@ describe("export and restore", () => {
         "bitwarden",
         "browser",
         "cloudflare-sandbox",
+        "computers",
         "history-search",
         "opencode-go",
         "plugs",

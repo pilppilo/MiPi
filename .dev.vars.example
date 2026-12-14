@@ -32,6 +32,9 @@ RELAY_TOKEN_PREVIOUS=
 MIPI_VAULT_KEY=
 # Only while rotating MIPI_VAULT_KEY: the old key, so the agent can rewrap the data key with the new one.
 MIPI_VAULT_KEY_PREVIOUS=
+# The owner's computers (MIPI-153), optional: 32 random bytes, base64, that sign the relay's access tokens for paired
+# PCs (pi-env agent). Make one as for MIPI_VAULT_KEY, a different one per lane. Empty or "off": the relay is off.
+MIPI_PC_TOKEN_KEY=
 # Only for Bitwarden's EU cloud (https://identity.bitwarden.eu, https://api.bitwarden.eu) or a self-hosted server.
 BITWARDEN_IDENTITY_URL=
 BITWARDEN_API_URL=

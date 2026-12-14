@@ -1,0 +1,494 @@
+/**
+ * MiPi as the relay `pi-env agent` dials out to (MIPI-153). Radius, Pi's hosted relay, sits between a Pi client and
+ * a machine; here MiPi is both: it answers the agent's token endpoint and host socket, and when it wants a session it
+ * announces a channel on the host socket, takes the channel socket the agent opens back, and runs the session itself.
+ *
+ * - `POST /v1/oauth/token`: a pairing code (`enrollment_code` grant) or a refresh token for an access token.
+ * - `GET /v1/servers/<serverId>/connect` (`pi-server.host.v5`): the machine's one host socket, kept open while it is
+ *   on. Its idle `ping` is answered by the runtime's auto-response, so an idle machine never wakes the agent.
+ * - `GET /v1/servers/<serverId>/channels/<connectionId>` (`pi-server.channel.v1`): a channel MiPi announced, one per
+ *   session; the session ends with it.
+ *
+ * Every socket and session lives in this Durable Object's memory while a call runs: an eviction or deploy ends them,
+ * and the call fails clearly instead of running again.
+ *
+ * pi-ledger L25: Radius' host protocol v5 and its OAuth answers, as pi-env 1.10.0 speaks them
+ * (`packages/env/daemon/src/agent/relay.rs`, `oauth.rs`, `channel.rs`).
+ */
+import type {
+  GatewayAdminReply,
+  GatewayAdminRequest,
+  GatewayContext,
+  GatewayRuntime,
+} from "../../../agent/gateways.ts";
+import { readCapped } from "../../../lib/read-capped.ts";
+import { matchRoute, SERVER_ID } from "./routes.ts";
+import { PiEnvSession } from "./session.ts";
+import { ComputerStore } from "./store.ts";
+import {
+  ACCESS_TTL_SECONDS,
+  bearer,
+  hashSecret,
+  newGrantId,
+  newRefreshToken,
+  normalizeCode,
+  signAccess,
+  type TokenKey,
+  tokenKey,
+  verifyAccess,
+} from "./tokens.ts";
+import { handleAdmin } from "./admin.ts";
+
+export const HOST_PROTOCOL = "pi-server.host.v5";
+export const CHANNEL_PROTOCOL = "pi-server.channel.v1";
+/** The host protocol's version field. */
+const RELAY_VERSION = 2;
+/**
+ * The agent's idle ping and the relay's answer, byte for byte: pi-env's serde_json writes keys sorted, so the ping is
+ * always this text. The runtime answers it without waking the agent (`setWebSocketAutoResponse`).
+ */
+export const HOST_PING = '{"type":"ping","version":2}';
+export const HOST_PONG = '{"version":2,"type":"pong"}';
+/** Who MiPi says the owner is: the agent opens env channels only for this principal. */
+export const OWNER_PRINCIPAL = { kind: "user", id: "owner", organization_id: "mipi" } as const;
+/** How long a machine may take to open a channel MiPi announced. */
+export const CHANNEL_OPEN_TIMEOUT_MS = 15_000;
+/** The largest token request body: a form of a few short fields. */
+const MAX_TOKEN_BODY_BYTES = 4096;
+const MAX_NAME_CHARACTERS = 64;
+
+/** The diagnostic log's source for this extension's events. */
+const SOURCE = "ext:computers";
+const HOST_TAG = "pc-host";
+const CHANNEL_TAG = "pc-channel";
+const serverTag = (serverId: string): string => `pc:${serverId}`;
+const channelTag = (connectionId: string): string => `ch:${connectionId}`;
+
+/** The machine isn't connected: asleep, off, offline, or not paired. */
+export class ComputerOffline extends Error {}
+
+const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
+  Response.json(body, { status, headers });
+const notFound = (): Response => json({ error: "Not found" }, 404);
+/** pi-env reads `error` and `error_description`, as from Radius. */
+const oauthError = (error: string, description: string, extra: Record<string, unknown> = {}) =>
+  json({ error, error_description: description, ...extra }, 400);
+/** What the relay answers a token it refuses: pi-env refreshes, then reports the machine revoked. */
+const invalidToken = (): Response => json({ error: { code: "invalid_token" } }, 401);
+
+/** A machine's name as typed: no control characters, at most 64 characters. */
+export function cleanName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  // oxlint-disable-next-line no-control-regex -- removing control characters is the point.
+  const name = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  return name.length === 0 ? undefined : name.slice(0, MAX_NAME_CHARACTERS);
+}
+
+interface WaitingChannel {
+  readonly serverId: string;
+  readonly resolve: (socket: WebSocket) => void;
+  readonly reject: (error: Error) => void;
+}
+
+export class ComputersRuntime implements GatewayRuntime {
+  readonly store: ComputerStore;
+  readonly #context: GatewayContext;
+  #key: Promise<TokenKey> | undefined;
+  readonly #waiting = new Map<string, WaitingChannel>();
+  readonly #sessions = new Map<string, PiEnvSession>();
+
+  constructor(context: GatewayContext) {
+    this.#context = context;
+    this.store = new ComputerStore(context.sql);
+  }
+
+  /** The lane's key, read once per open. */
+  key(): Promise<TokenKey> {
+    this.#key ??= tokenKey(this.#context.readEnv);
+    return this.#key;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const route = matchRoute(new URL(request.url).pathname);
+    if (route === undefined) return notFound();
+    const key = await this.key();
+    if (key.kind !== "key") return notFound();
+    switch (route.kind) {
+      case "token":
+        return request.method === "POST"
+          ? this.#token(request, key.key)
+          : json({ error: "Method not allowed" }, 405, { Allow: "POST" });
+      case "host":
+      case "channel": {
+        const refusal = upgradeRefusal(
+          request,
+          route.kind === "host" ? HOST_PROTOCOL : CHANNEL_PROTOCOL,
+        );
+        if (refusal !== undefined) return refusal;
+        if (!(await this.#authorized(request, key.key, route.serverId))) return invalidToken();
+        return route.kind === "host"
+          ? this.#host(request, route.serverId)
+          : this.#channel(route.serverId, route.connectionId);
+      }
+      default: {
+        const _: never = route;
+        return notFound();
+      }
+    }
+  }
+
+  async message(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const [kind, , channel] = this.#context.tags(socket);
+    if (kind === HOST_TAG) {
+      this.#hostMessage(socket, message);
+      return;
+    }
+    if (kind === CHANNEL_TAG && channel !== undefined) {
+      const session = this.#sessions.get(channel.slice("ch:".length));
+      if (session === undefined) {
+        // A channel whose session this instance never had (it restarted): nothing can use it.
+        socket.close(1011, "No session");
+        return;
+      }
+      session.receive(message);
+    }
+  }
+
+  async closed(socket: WebSocket, code: number, reason: string): Promise<void> {
+    const [kind, server, channel] = this.#context.tags(socket);
+    if (kind === HOST_TAG && server !== undefined) {
+      const serverId = server.slice("pc:".length);
+      // A channel announced on this host can't come now.
+      for (const [id, waiting] of this.#waiting) {
+        if (waiting.serverId !== serverId) continue;
+        this.#waiting.delete(id);
+        waiting.reject(new ComputerOffline("The computer disconnected"));
+      }
+      this.#context.diag.emit({
+        level: "info",
+        source: SOURCE,
+        kind: "pc.host_closed",
+        outcome: "ok",
+        summary: `A computer disconnected (${code})`,
+        detail: { computer: serverId, code, reason: reason.slice(0, 120) },
+      });
+      return;
+    }
+    if (kind === CHANNEL_TAG && channel !== undefined) {
+      this.#sessions.get(channel.slice("ch:".length))?.ended(code, reason);
+    }
+  }
+
+  admin(request: GatewayAdminRequest): Promise<GatewayAdminReply> {
+    return handleAdmin(this, request);
+  }
+
+  close(): void {
+    for (const [id, waiting] of this.#waiting) {
+      this.#waiting.delete(id);
+      waiting.reject(new ComputerOffline("MiPi is closing"));
+    }
+    for (const session of this.#sessions.values()) session.close("MiPi is closing");
+    this.#sessions.clear();
+    for (const socket of this.#context.sockets()) {
+      try {
+        socket.close(1012, "Restarting");
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  /** Whether a machine's host socket is open now, and since when. */
+  online(serverId: string): { readonly connectedAt: number } | undefined {
+    const host = this.#hostSocket(serverId);
+    if (host === undefined) return undefined;
+    const attachment: unknown = host.deserializeAttachment();
+    // Stored data read back.
+    const connectedAt =
+      typeof attachment === "object" && attachment !== null && "connectedAt" in attachment
+        ? Number(attachment.connectedAt)
+        : 0;
+    return { connectedAt };
+  }
+
+  /** Ends a machine's grant and its sockets: it can't connect again until it is paired again. */
+  revoke(serverId: string, reason: string): boolean {
+    const had = this.store.revoke(serverId);
+    for (const socket of this.#context.sockets(serverTag(serverId))) {
+      try {
+        socket.close(1008, reason);
+      } catch {
+        // Already closed.
+      }
+    }
+    this.#context.diag.emit({
+      level: "info",
+      source: SOURCE,
+      kind: "pc.revoked",
+      outcome: "ok",
+      summary: `A computer's access was revoked: ${reason}`,
+      detail: { computer: serverId },
+    });
+    return had;
+  }
+
+  /**
+   * Opens a session on a machine for `work`, and ends it after: the agent kills whatever the session started. Fails
+   * with `ComputerOffline` when the machine isn't connected.
+   */
+  async withSession<T>(serverId: string, work: (session: PiEnvSession) => Promise<T>): Promise<T> {
+    const host = this.#hostSocket(serverId);
+    if (host === undefined) throw new ComputerOffline("The computer is offline");
+    const connectionId = crypto.randomUUID();
+    const opened = new Promise<WebSocket>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.#waiting.delete(connectionId)) {
+          reject(new ComputerOffline("The computer did not open the session's channel in time"));
+        }
+      }, CHANNEL_OPEN_TIMEOUT_MS);
+      this.#waiting.set(connectionId, {
+        serverId,
+        resolve: (socket) => {
+          clearTimeout(timer);
+          resolve(socket);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+    });
+    host.send(
+      JSON.stringify({
+        version: RELAY_VERSION,
+        type: "connection_open",
+        connection_id: connectionId,
+        kind: "ws",
+        principal: OWNER_PRINCIPAL,
+      }),
+    );
+    const socket = await opened;
+    const session = new PiEnvSession({
+      send: (data) => socket.send(data),
+      close: (code, reason) => socket.close(code, reason),
+    });
+    this.#sessions.set(connectionId, session);
+    try {
+      await session.start();
+      return await work(session);
+    } finally {
+      session.close();
+      this.#sessions.delete(connectionId);
+      try {
+        socket.close(1000, "Done");
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+
+  #hostSocket(serverId: string): WebSocket | undefined {
+    return this.#context
+      .sockets(serverTag(serverId))
+      .find((socket) => this.#context.tags(socket)[0] === HOST_TAG);
+  }
+
+  /** The request's access token is the lane's, unexpired, for this machine, and of its current grant. */
+  async #authorized(request: Request, key: CryptoKey, serverId: string): Promise<boolean> {
+    const token = bearer(request);
+    if (token === undefined) return false;
+    const claims = await verifyAccess(key, token);
+    if (claims === undefined || claims.serverId !== serverId) return false;
+    return this.store.grant(serverId)?.grantId === claims.grantId;
+  }
+
+  #host(request: Request, serverId: string): Response {
+    const existing = this.#hostSocket(serverId);
+    if (existing !== undefined) {
+      // pi-env reconnects with `replace=1` (it may be the same machine back from sleep) and without it after another
+      // instance replaced it, so the two don't take turns.
+      if (new URL(request.url).searchParams.get("replace") !== "1") {
+        return json({ error: "Host already connected" }, 409);
+      }
+      for (const socket of this.#context.sockets(serverTag(serverId))) {
+        if (this.#context.tags(socket)[0] !== HOST_TAG) continue;
+        try {
+          socket.close(1012, "Server host replaced");
+        } catch {
+          // Already closed.
+        }
+      }
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.#context.accept(server, [HOST_TAG, serverTag(serverId)]);
+    server.serializeAttachment({ connectedAt: Date.now() });
+    this.#context.diag.emit({
+      level: "info",
+      source: SOURCE,
+      kind: "pc.host_connected",
+      outcome: "ok",
+      summary: "A computer connected",
+      detail: { computer: serverId, replaced: existing !== undefined },
+    });
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      headers: { "Sec-WebSocket-Protocol": HOST_PROTOCOL },
+    });
+  }
+
+  #channel(serverId: string, connectionId: string): Response {
+    const waiting = this.#waiting.get(connectionId);
+    // Only a channel MiPi announced to this machine, once.
+    if (waiting === undefined || waiting.serverId !== serverId) return notFound();
+    this.#waiting.delete(connectionId);
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.#context.accept(server, [CHANNEL_TAG, serverTag(serverId), channelTag(connectionId)]);
+    waiting.resolve(server);
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      headers: { "Sec-WebSocket-Protocol": CHANNEL_PROTOCOL },
+    });
+  }
+
+  #hostMessage(socket: WebSocket, message: string | ArrayBuffer): void {
+    // Binary frames carry HTTP channel bodies, which MiPi never opens.
+    if (typeof message !== "string") return;
+    let control: unknown;
+    try {
+      control = JSON.parse(message);
+    } catch {
+      return;
+    }
+    // The machine's JSON: a trust boundary.
+    if (typeof control !== "object" || control === null) return;
+    const { type, connection_id: id, code } = control as Record<string, unknown>;
+    if (type === "ping") {
+      // The auto-response answers the exact text; this is a ping written any other way.
+      socket.send(HOST_PONG);
+      return;
+    }
+    if (type === "connection_close" && typeof id === "string") {
+      const reason = `The computer refused the session (${typeof code === "number" ? code : "no code"})`;
+      const waiting = this.#waiting.get(id);
+      if (waiting !== undefined) {
+        this.#waiting.delete(id);
+        waiting.reject(new ComputerOffline(reason));
+      }
+      this.#sessions
+        .get(id)
+        ?.ended(typeof code === "number" ? code : 1000, "closed by the computer");
+    }
+  }
+
+  async #token(request: Request, key: CryptoKey): Promise<Response> {
+    const { bytes, cut } = await readCapped(new Response(request.body), MAX_TOKEN_BODY_BYTES);
+    if (cut) return json({ error: "invalid_request" }, 413);
+    const form = new URLSearchParams(new TextDecoder().decode(bytes));
+    if (form.get("client_id") !== "pi-env") return oauthError("invalid_client", "Unknown client.");
+    const now = Date.now();
+    switch (form.get("grant_type")) {
+      case "urn:radius:params:oauth:grant-type:enrollment_code":
+        return this.#enroll(form, key, now);
+      case "refresh_token":
+        return this.#refresh(form, key, now);
+      default:
+        return oauthError("unsupported_grant_type", "Pair with a code from MiPi.");
+    }
+  }
+
+  async #enroll(form: URLSearchParams, key: CryptoKey, now: number): Promise<Response> {
+    const serverId = form.get("server_id") ?? "";
+    if (!SERVER_ID.test(serverId)) return oauthError("invalid_request", "Bad server_id.");
+    const hash = await hashSecret(normalizeCode(form.get("code") ?? ""));
+    const code = this.store.code(hash, now);
+    if (code === undefined) return oauthError("invalid_grant", "The code is wrong or has expired.");
+    // As Radius does: a re-pair code is for one machine; an ordinary code only makes new ones. The code stays usable.
+    if (code.computer !== null && code.computer !== serverId) {
+      return oauthError("server_id_mismatch", "The code is for another machine.", {
+        server_id: code.computer,
+      });
+    }
+    if (code.computer === null && this.store.computer(serverId) !== undefined) {
+      return oauthError("server_id_claimed", "This machine is paired already.");
+    }
+    this.store.takeCode(hash);
+    const existing = this.store.computer(serverId);
+    const name = code.name ?? cleanName(form.get("name")) ?? existing?.name ?? "Computer";
+    this.store.putComputer(serverId, name, now);
+    // A re-pair replaces the grant: the machine's earlier tokens stop working.
+    if (existing !== undefined) this.revoke(serverId, "Paired again");
+    const reply = await this.#issue(serverId, key, now);
+    this.#context.diag.emit({
+      level: "info",
+      source: SOURCE,
+      kind: "pc.paired",
+      outcome: "ok",
+      summary: `Paired a computer: ${name}`,
+      detail: { computer: serverId, again: existing !== undefined },
+    });
+    return json(
+      {
+        ...reply,
+        server_id: serverId,
+        organization_id: OWNER_PRINCIPAL.organization_id,
+        principal_id: OWNER_PRINCIPAL.id,
+      },
+      200,
+    );
+  }
+
+  async #refresh(form: URLSearchParams, key: CryptoKey, now: number): Promise<Response> {
+    const used = await hashSecret(form.get("refresh_token") ?? "");
+    const grant = this.store.grantByRefresh(used, now);
+    if (grant === undefined || this.store.computer(grant.computer) === undefined) {
+      return oauthError("invalid_grant", "Refresh token is not valid.");
+    }
+    const refreshToken = newRefreshToken();
+    this.store.rotateRefresh(grant.computer, used, await hashSecret(refreshToken), now);
+    const accessToken = await signAccess(key, {
+      serverId: grant.computer,
+      grantId: grant.grantId,
+      expiresAt: Math.floor(now / 1000) + ACCESS_TTL_SECONDS,
+    });
+    return json(tokenReply(accessToken, refreshToken), 200);
+  }
+
+  /** A new grant for a machine, with its first tokens. */
+  async #issue(serverId: string, key: CryptoKey, now: number) {
+    const grantId = newGrantId();
+    const refreshToken = newRefreshToken();
+    this.store.putGrant(serverId, grantId, await hashSecret(refreshToken), now);
+    const accessToken = await signAccess(key, {
+      serverId,
+      grantId,
+      expiresAt: Math.floor(now / 1000) + ACCESS_TTL_SECONDS,
+    });
+    return tokenReply(accessToken, refreshToken);
+  }
+}
+
+const tokenReply = (accessToken: string, refreshToken: string) => ({
+  access_token: accessToken,
+  refresh_token: refreshToken,
+  token_type: "Bearer",
+  expires_in: ACCESS_TTL_SECONDS,
+  scope: "host offline_access",
+});
+
+/** Why a request is no WebSocket upgrade for `protocol`, or undefined when it is one. */
+export function upgradeRefusal(request: Request, protocol: string): Response | undefined {
+  if (request.method !== "GET") return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+    return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
+  }
+  const offered = (request.headers.get("Sec-WebSocket-Protocol") ?? "")
+    .split(",")
+    .map((value) => value.trim());
+  if (!offered.includes(protocol)) return json({ error: `${protocol} required` }, 400);
+  return undefined;
+}

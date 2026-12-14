@@ -65,6 +65,7 @@ MiPi is built to be run by one person for themselves. Setting it up takes a Clou
 2. [Cloudflare Access](docs/cloudflare-access.md): put the sign-in in front of MiPi.
 3. [Telegram](docs/telegram.md): create your private bot.
 4. [The PiDu relay](docs/relay.md): connect another assistant (optional).
+5. [Your computers](docs/computers.md): pair your own Linux or Windows PC (optional, early: pairing and a check only for now).
 
 ## For developers
 

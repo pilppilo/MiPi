@@ -21,6 +21,7 @@ import type { ReportSourceError, WakeSource } from "./wake-sources.ts";
 import type { DiagSink } from "./diag.ts";
 import type { ExtensionRouteRegistration } from "./routes.ts";
 import type { BrowserBackendRegistration } from "./browser.ts";
+import type { GatewayRegistration } from "./gateways.ts";
 import { capabilityList, isCapabilityId } from "../protocol.ts";
 
 /** `builtin` ships on by default; `optional` is added at build time (an npm extension is one too, on Workers). */
@@ -112,6 +113,12 @@ export interface MipiExtension {
    * Not registered for an extension that was replaced.
    */
   readonly browserBackends?: readonly BrowserBackendRegistration[];
+  /**
+   * Its own protocols outside `/api` (`gateways.ts`, MIPI-153): served before the owner's sign-in with their own
+   * credentials, with WebSockets kept on the agent. Checked for every installed extension; opened only while the
+   * extension is active.
+   */
+  readonly gateways?: readonly GatewayRegistration[];
 }
 
 /** One replacement, for the startup report and the admin status. */

@@ -21,7 +21,8 @@
     "ledger": "node scripts/ledger-cli.ts",
     "arch:map": "node scripts/arch-map.ts",
     "bump": "changeset version && node scripts/stamp-version.ts",
-    "fixture:capture": "node scripts/fixture-capture.ts"
+    "fixture:capture": "node scripts/fixture-capture.ts",
+    "computers": "node scripts/computers.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.10.0",

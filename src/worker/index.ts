@@ -15,7 +15,7 @@ import { accessConfig, authenticate, handleUnlock, isSameOrigin, type Principal 
 import { SUPPORTED_SCHEMA_VERSION } from "../agent/pi/storage.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
 import { MIPI_VERSION, PI_DURABLE_VERSION } from "../version.ts";
-import { laneLiveView } from "../agent/composition.ts";
+import { EDGE_GATEWAY, laneLiveView } from "../agent/composition.ts";
 
 export { MipiAgent } from "../agent/agent-do.ts";
 // The cloud sandbox's container (MIPI-25). Bound on staging only for now; production exports the class unbound.
@@ -42,6 +42,17 @@ const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    // An extension's gateway (MIPI-153), such as the computers' relay under `/v1`: before owner auth (Access bypasses
+    // its exact paths). Its edge matches paths exactly and checks the request's own token, then forwards to the agent.
+    const gateway = EDGE_GATEWAY(url.pathname);
+    if (gateway !== undefined) {
+      const verdict = await gateway(request, (name) => {
+        const value: unknown = (env as unknown as Record<string, unknown>)[name];
+        return typeof value === "string" ? value : undefined;
+      });
+      return verdict.kind === "answer" ? verdict.response : ownerAgent(env).fetch(request);
+    }
 
     // Telegram's webhook: before owner auth (Access bypasses this exact path); its own secret authenticates it.
     if (url.pathname === "/api/telegram") {

@@ -239,6 +239,15 @@ import {
 } from "./approvals.ts";
 import { type DiagInput, DiagLog, type DiagQuery, errorText } from "./diag.ts";
 import { errorReply, type ExtensionRouteInput, type ExtensionRouteReply } from "./routes.ts";
+import {
+  type GatewayAdminReply,
+  type GatewayAdminRequest,
+  gatewayOwnerTag,
+  type GatewayRuntime,
+  gatewaySocketTags,
+  socketOwner,
+  WEB_SOCKET_TAG,
+} from "./gateways.ts";
 import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/channel.ts";
 import { readVapidConfig } from "../doors/web-push/crypto.ts";
 import {
@@ -593,6 +602,8 @@ export class MipiAgent extends DurableObject<Env> {
   #relay: RelayRuntime | undefined;
   /** Each provider's own usage figures for the readout (M9), cached in memory only. */
   #providerUsage = new ProviderUsageCache([]);
+  /** The active extensions' gateways (MIPI-153), by extension, while the agent is open. */
+  #gateways: ReadonlyMap<string, GatewayRuntime> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -706,6 +717,7 @@ export class MipiAgent extends DurableObject<Env> {
       conversation_kinds: String(CONVERSATION_KINDS_VERSION),
     });
     this.#state = { kind: "open" };
+    this.#openGateways(composition);
     this.#diag.emit({
       level: "info",
       source: "do",
@@ -762,6 +774,15 @@ export class MipiAgent extends DurableObject<Env> {
     this.#relay = undefined;
     this.#runControl = undefined;
     this.#browser = undefined;
+    // Calls in flight end with a clear error, and the gateways close their sockets: a peer reconnects once reopened.
+    for (const [owner, runtime] of this.#gateways ?? []) {
+      try {
+        runtime.close();
+      } catch (error) {
+        reportError("Closing a gateway failed", error, { owner });
+      }
+    }
+    this.#gateways = undefined;
     await this.#activity.stop();
     // No frame comes after the stop; the notices already queued finish before the harness closes.
     await this.#approvals?.settled();
@@ -1646,6 +1667,120 @@ export class MipiAgent extends DurableObject<Env> {
     }
   }
 
+  /** A text binding of the lane: a variable or a secret. */
+  #readEnv(name: string): string | undefined {
+    const value: unknown = (this.env as unknown as Record<string, unknown>)[name];
+    return typeof value === "string" ? value : undefined;
+  }
+
+  /**
+   * Opens the active extensions' gateways (MIPI-153) once the agent is open, and sets the one WebSocket auto-response
+   * one may declare (or clears an earlier build's). A gateway that fails to open leaves the rest of the agent running;
+   * its requests and sockets are then refused as unavailable.
+   */
+  #openGateways(composition: AgentComposition): void {
+    const { gateways } = composition;
+    const auto = gateways.autoResponse;
+    this.ctx.setWebSocketAutoResponse(
+      auto === undefined
+        ? undefined
+        : new WebSocketRequestResponsePair(auto.request, auto.response),
+    );
+    try {
+      this.#gateways = gateways.open((owner) => {
+        const source = `ext:${owner}`;
+        const ownerTag = gatewayOwnerTag(owner);
+        return {
+          sql: this.ctx.storage.sql,
+          readEnv: (name) => this.#readEnv(name),
+          diag: { emit: (event) => this.#diag.emit({ ...event, source }) },
+          harness: this.#harness,
+          accept: (socket, tags) =>
+            this.ctx.acceptWebSocket(socket, gatewaySocketTags(owner, tags)),
+          sockets: (tag) =>
+            this.ctx
+              .getWebSockets(ownerTag)
+              .filter(
+                (socket) =>
+                  socket.readyState === WebSocket.READY_STATE_OPEN &&
+                  (tag === undefined || this.ctx.getTags(socket).includes(tag)),
+              ),
+          tags: (socket) => this.ctx.getTags(socket).slice(1),
+        };
+      });
+    } catch (error) {
+      this.#gateways = undefined;
+      reportError("Opening the gateways failed", error);
+      this.#diag.emit({
+        level: "error",
+        source: "do",
+        kind: "gateway.open",
+        outcome: "fault",
+        summary: `The gateways failed to open: ${errorText(error)}`,
+      });
+    }
+  }
+
+  /**
+   * The admin API's call to a gateway (MIPI-153, `/api/admin/gateways/<owner>/…`): headless setup such as pairing.
+   * The Worker lets only the deploy service token through.
+   */
+  async gatewayAdmin(
+    owner: string,
+    request: GatewayAdminRequest,
+  ): Promise<{ readonly status: number; readonly json: string }> {
+    const { status, body } = await this.#gatewayAdmin(owner, request);
+    // JSON text over RPC: the reply's body is whatever the gateway answers.
+    return { status, json: JSON.stringify(body) };
+  }
+
+  async #gatewayAdmin(owner: string, request: GatewayAdminRequest): Promise<GatewayAdminReply> {
+    this.#flushPendingAlarmLost();
+    await this.#reopenIfStaleExport();
+    if (this.#state.kind !== "open") {
+      return {
+        status: 503,
+        body: {
+          error: this.#state.kind === "maintenance" ? "Maintenance in progress" : "Unavailable",
+        },
+      };
+    }
+    const runtime = this.#gateways?.get(owner);
+    if (runtime === undefined) {
+      return this.#composition?.gateways.isActive(owner) === true
+        ? { status: 503, body: { error: "Unavailable" } }
+        : { status: 404, body: { error: "Not found" } };
+    }
+    try {
+      return await runtime.admin(request);
+    } catch (error) {
+      reportError("A gateway's admin call failed", error, { owner, method: request.method });
+      return { status: 503, body: { error: `Failed: ${errorText(error)}` } };
+    }
+  }
+
+  /** Runs `work` on the gateway that owns `socket`, or closes the socket when that gateway isn't running. */
+  async #onGatewaySocket(
+    owner: string,
+    socket: WebSocket,
+    work: (runtime: GatewayRuntime) => Promise<void>,
+  ): Promise<void> {
+    const runtime = this.#state.kind === "open" ? this.#gateways?.get(owner) : undefined;
+    if (runtime === undefined) {
+      try {
+        socket.close(1012, "Unavailable");
+      } catch {
+        // Already closed.
+      }
+      return;
+    }
+    try {
+      await work(runtime);
+    } catch (error) {
+      reportError("A gateway socket event failed", error, { owner });
+    }
+  }
+
   /** Core, the built-in extensions and the profile table, configured from the bindings. Throws on a conflict. */
   #compose(): AgentComposition {
     const composition = composeMipi({
@@ -1655,10 +1790,7 @@ export class MipiAgent extends DurableObject<Env> {
       modelDefaults: () => this.#modelDefaults,
       profile: profileOrDefault(this.env.MIPI_PROFILE),
       webPushEnabled: () => this.#webPush?.enabled() ?? false,
-      readEnv: (name) => {
-        const value: unknown = (this.env as unknown as Record<string, unknown>)[name];
-        return typeof value === "string" ? value : undefined;
-      },
+      readEnv: (name) => this.#readEnv(name),
       readBinding: (name) => (this.env as unknown as Record<string, unknown>)[name],
       browserMeter: this.#browserMeter,
       // Core verifies and budgets every tool image on every lane; plug images roll out separately, in the plugs extension.
@@ -2665,6 +2797,17 @@ export class MipiAgent extends DurableObject<Env> {
     this.#flushPendingAlarmLost();
     await this.#reopenIfStaleExport();
     if (this.#state.kind !== "open") return this.#refusal();
+    const path = new URL(request.url).pathname;
+    // A gateway's request (MIPI-153), which its edge forwarded before any sign-in: the gateway authenticates it.
+    const gateway = this.#composition?.gateways.ownerOf(path);
+    if (gateway !== undefined) {
+      const runtime = this.#gateways?.get(gateway);
+      if (runtime === undefined)
+        return json({ error: "Unavailable" }, 503, { "Retry-After": "60" });
+      return runtime.fetch(request);
+    }
+    // A replaced gateway's path, which its edge still forwards: never a session.
+    if (this.#composition?.gateways.claims(path) === true) return json({ error: "Not found" }, 404);
     if (request.method !== "GET") {
       return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
     }
@@ -2676,7 +2819,7 @@ export class MipiAgent extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    this.ctx.acceptWebSocket(server);
+    this.ctx.acceptWebSocket(server, [WEB_SOCKET_TAG]);
     setConnectionState(server, { username: ownerName(this.env.MIPI_OWNER) });
     try {
       await this.#connect(server);
@@ -2760,6 +2903,17 @@ export class MipiAgent extends DurableObject<Env> {
 
   override async webSocketMessage(socket: WebSocket, message: WSMessage): Promise<void> {
     this.#flushPendingAlarmLost();
+    const owner = socketOwner(this.ctx.getTags(socket));
+    if (owner.kind === "gateway") {
+      return this.#onGatewaySocket(owner.owner, socket, (runtime) =>
+        runtime.message(socket, message),
+      );
+    }
+    if (owner.kind === "unknown") {
+      // A socket from before sockets were tagged: the client reconnects and gets a tagged one.
+      socket.close(1012, "Reconnect");
+      return;
+    }
     if (this.#state.kind !== "open") {
       // A socket that outlived a restart into maintenance or refusal: tell the client to come back later.
       socket.close(1012, "Unavailable");
@@ -2859,6 +3013,21 @@ export class MipiAgent extends DurableObject<Env> {
     _wasClean: boolean,
   ): Promise<void> {
     this.#flushPendingAlarmLost();
+    const owner = socketOwner(this.ctx.getTags(socket));
+    if (owner.kind === "gateway") {
+      try {
+        await this.#onGatewaySocket(owner.owner, socket, (runtime) =>
+          runtime.closed(socket, code, reason),
+        );
+      } finally {
+        reciprocateClose(socket, code, reason);
+      }
+      return;
+    }
+    if (owner.kind === "unknown") {
+      reciprocateClose(socket, code, reason);
+      return;
+    }
     try {
       await this.#connectionOperations.run(socket, async () => {
         this.#setTyping(socket, false);
@@ -2873,6 +3042,13 @@ export class MipiAgent extends DurableObject<Env> {
 
   override async webSocketError(socket: WebSocket, error: unknown): Promise<void> {
     this.#flushPendingAlarmLost();
+    const owner = socketOwner(this.ctx.getTags(socket));
+    if (owner.kind === "gateway") {
+      return this.#onGatewaySocket(owner.owner, socket, (runtime) =>
+        runtime.closed(socket, 1006, errorText(error)),
+      );
+    }
+    if (owner.kind === "unknown") return;
     try {
       await this.#connectionOperations.run(socket, async () => {
         reportError("Session WebSocket failed", error);
@@ -4153,9 +4329,10 @@ export class MipiAgent extends DurableObject<Env> {
     }
   }
 
+  /** The web door's open sockets: never a gateway's (MIPI-153), which carry their own tags. */
   #connections(): WebSocket[] {
     return this.ctx
-      .getWebSockets()
+      .getWebSockets(WEB_SOCKET_TAG)
       .filter((socket) => socket.readyState === WebSocket.READY_STATE_OPEN);
   }
 

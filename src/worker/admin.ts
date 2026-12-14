@@ -12,6 +12,7 @@
  *   POST /api/admin/restore/rows    { rows }
  *   POST /api/admin/restore/end     { rows: counts }  → status (reopens the agent if the guard allows)
  *   POST /api/admin/restore-bookmark { bookmark, confirm }
+ *   *    /api/admin/gateways/<owner>/…                 → the gateway's own admin (MIPI-153), such as pairing
  */
 import type { ExportCursor, ExportHeader, ExportRow } from "../agent/maintenance.ts";
 import type { DiagQuery } from "../agent/diag.ts";
@@ -90,10 +91,29 @@ export function parseEventsQuery(params: URLSearchParams): DiagQuery {
   };
 }
 
+/** `/api/admin/gateways/<owner>` and below: the owner is an extension's name. */
+const GATEWAY_ADMIN = /^\/api\/admin\/gateways\/([a-z][a-z0-9-]*)((?:\/[A-Za-z0-9._-]+)*)$/;
+
 export async function handleAdmin(request: Request, env: Env, path: string): Promise<Response> {
   const agent = env.AGENT.getByName(env.MIPI_OWNER);
   const route = `${request.method} ${path}`;
   try {
+    const gateway = GATEWAY_ADMIN.exec(path);
+    if (gateway !== null) {
+      if (request.method !== "GET" && request.method !== "POST") {
+        return json({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
+      }
+      const reply = await agent.gatewayAdmin(gateway[1]!, {
+        method: request.method,
+        subpath: gateway[2] ?? "",
+        body: request.method === "GET" ? undefined : await body<unknown>(request),
+        origin: new URL(request.url).origin,
+      });
+      return new Response(reply.json, {
+        status: reply.status,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     switch (route) {
       case "GET /api/admin/status":
         return json(await agent.adminStatus(), 200);
