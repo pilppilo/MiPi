@@ -654,10 +654,10 @@ describe("Pi seam contract", () => {
         expect(SUPPORTED_SCHEMA_VERSION).toBeGreaterThan(0);
         expect(storedSchemaVersion(state.storage.sql)).toBe(SUPPORTED_SCHEMA_VERSION);
         const stored = storedTaskVersions(state.storage.sql);
-        expect(stored).toMatchObject({ "pi.tool": 4, "pi.generation": 3 });
+        expect(stored).toMatchObject({ "pi.tool": 5, "pi.generation": 3 });
         const supported = supportedTaskVersions([DeliverScheduledInstruction]);
         expect(supported).toMatchObject({
-          "pi.tool": 4,
+          "pi.tool": 5,
           "pi.generation": 3,
           "pi.compaction": 1,
           "app.deliver-scheduled-instruction": 1,
@@ -1277,8 +1277,8 @@ describe("Pi seam contract", () => {
       "pi.compaction",
     ]);
     expect(
-      tasksNewerThanSupported({ "pi.tool": 5, "pi.generation": 3, "other.kind": 9 }, supported),
-    ).toEqual([{ kind: "pi.tool", stored: 5, supported: 4 }]);
+      tasksNewerThanSupported({ "pi.tool": 6, "pi.generation": 3, "other.kind": 9 }, supported),
+    ).toEqual([{ kind: "pi.tool", stored: 6, supported: 5 }]);
   });
 
   // pi-ledger L22: the web app's jump to a search hit merges a window far below the live one.
