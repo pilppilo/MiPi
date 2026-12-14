@@ -1661,8 +1661,8 @@ export class MipiAgent extends DurableObject<Env> {
       },
       readBinding: (name) => (this.env as unknown as Record<string, unknown>)[name],
       browserMeter: this.#browserMeter,
-      // Separate rollout from the web upload capability.
-      ...(this.env.MIPI_ENV === "staging" ? { toolImages: this.#images } : {}),
+      // Core verifies and budgets every tool image on every lane; plug images roll out separately, in the plugs extension.
+      toolImages: this.#images,
       vault: (providers) => new Vault(this.ctx.storage.sql, { providers, diag: this.#diag }),
     });
     for (const replacement of composition.extensions.replacements) {

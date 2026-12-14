@@ -450,7 +450,13 @@ async function shapeCallResult(
   for (const part of Array.isArray(content) ? content : []) {
     if (isRecord(part) && part.type === "image") images.push({ data: part.data });
   }
-  if (!images.length || (isRecord(result) && result.isError === true))
+  // Plug images roll out on staging first. Elsewhere they stay "non-text parts left out", and core's guard still
+  // refuses any image that wasn't admitted.
+  if (
+    !images.length ||
+    (isRecord(result) && result.isError === true) ||
+    connectorsOf(api.registry).readEnv("MIPI_ENV") !== "staging"
+  )
     return shapeResult(plug, tool, result);
   try {
     const ref = (await api.agent(context)).model;

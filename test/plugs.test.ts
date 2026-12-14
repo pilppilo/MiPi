@@ -486,11 +486,13 @@ type ImageTestOptions = {
   readonly imageData?: readonly string[];
   readonly injectRaw?: boolean;
   readonly textOnly?: boolean;
+  /** `MIPI_ENV` for image tests: plug images roll out on staging only. Default: staging. */
+  readonly lane?: string;
 };
 
 async function openAgent(
   sql: SqlStorage,
-  { imageData, injectRaw, textOnly }: ImageTestOptions = {},
+  { imageData, injectRaw, textOnly, lane = "staging" }: ImageTestOptions = {},
 ) {
   const server = mcpServer(imageData === undefined ? {} : { imageData });
   const sent: Request[] = [];
@@ -507,7 +509,12 @@ async function openAgent(
   const composition = composeMipi({
     vault: () => vault,
     models,
-    ...(imageData === undefined ? {} : { toolImages: new ChatImages() }),
+    ...(imageData === undefined
+      ? {}
+      : {
+          toolImages: new ChatImages(),
+          readEnv: (name: string) => (name === "MIPI_ENV" ? lane : undefined),
+        }),
     model: { provider: "faux", modelId: "faux-1" },
     extensions: [
       ...BUILT_IN_EXTENSIONS,
@@ -761,6 +768,26 @@ describe("plug result images", () => {
         expect(prepare).not.toHaveBeenCalled();
       },
       { imageData: [png], textOnly: true },
+    ));
+
+  it("leaves plug images out off staging, without invoking the connector", () =>
+    withAgent(
+      "image-production",
+      async ({ addPlug, bot, composition, saveSecret, turn }) => {
+        const writer = await bot("Production lane");
+        await addPlug({
+          auth: { kind: "secret", secretId: await saveSecret(writer) },
+          bots: [writer],
+          permission: "allow",
+        });
+        const prepare = vi.spyOn(composition.toolImages, "prepare");
+        const [result] = await (await turn(writer, "web", [plugCall()]))();
+        expect(result?.text).toContain("1 non-text part was left out");
+        expect(result?.text).not.toContain(TOOL_IMAGE_NOTICE);
+        expect(result?.images).toBeUndefined();
+        expect(prepare).not.toHaveBeenCalled();
+      },
+      { imageData: [png], lane: "production" },
     ));
 
   it("reserves the last image allowance against two overlapping admissions", () =>
