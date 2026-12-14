@@ -5,7 +5,7 @@
 MIPI-161: upgrade the Pi Durable dependency family to 1.10.0.
 
 > [!WARNING]
-> **One-way:** Pi Durable 1.10.0 writes the per-conversation `pi.live` document as version 4 and tool tasks as `pi.tool` version 5. A 1.8.0 build throws on a `pi.live` v4 document ("has newer version 4 than 3") when it reads a conversation 1.10.0 has run in, and MiPi's startup guard checks the storage schema and tasks but not documents, so an older build would open and then fail conversation by conversation. To recover, restore the exact pre-upgrade Worker build, then restore its matching pre-upgrade backup.
+> **One-way:** Pi Durable 1.10.0 writes the per-conversation `pi.live` document as version 4 and tool tasks as `pi.tool` version 5. Pi Durable never deletes task rows, so once 1.10.0 has run one tool call, a 1.8.0 build's startup guard refuses to open ("Stored tasks are newer"). If 1.10.0 ran only text turns, the guard (which checks the storage schema and tasks, not documents) lets 1.8.0 open, and it then throws on each conversation's `pi.live` v4 document ("has newer version 4 than 3"). To recover, restore the exact pre-upgrade Worker build, then restore its matching pre-upgrade backup.
 
 **Added**
 
