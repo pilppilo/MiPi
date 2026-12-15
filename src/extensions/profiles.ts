@@ -55,6 +55,13 @@ const PLUG_MANAGE_TOOLS = [
   "plug_remove",
 ] as const;
 
+/**
+ * The owner's computers (MIPI-153): an opt-in tool group, off for every bot (MiPi included) until the owner turns it on
+ * in Settings → Computers; a cobot uses its bot's. Milestone 3b adds the read-only folder tools here, Milestone 4 the
+ * write and run tools (which ask for the owner's time-bounded grant).
+ */
+const COMPUTERS_GROUP = { computers: [] } as const;
+
 export const PROFILE_TABLE: ProfileTable = {
   default: {
     label: "Everyday",
@@ -72,6 +79,7 @@ export const PROFILE_TABLE: ProfileTable = {
       "archive_cobot",
       ...PLUG_MANAGE_TOOLS,
     ],
+    toolGroups: COMPUTERS_GROUP,
   },
   empty: {
     label: "Just chat",
@@ -101,5 +109,6 @@ export const PROFILE_TABLE: ProfileTable = {
       "create_cobot",
       "message_cobot",
     ],
+    toolGroups: COMPUTERS_GROUP,
   },
 };

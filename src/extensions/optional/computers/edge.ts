@@ -2,7 +2,8 @@
  * The relay's edge (MIPI-153): runs in the Worker before any sign-in, since Cloudflare Access bypasses the relay's
  * paths (`v1/oauth/token` and `v1/servers`, docs/cloudflare-access.md). It matches the three paths exactly, refuses
  * everything else with `404`, and checks a socket's access token (signature, expiry, machine) before it wakes the
- * agent, which checks it again with the grant. With no `MIPI_PC_TOKEN_KEY` the relay doesn't exist: `404` everywhere.
+ * agent, which checks it again with the grant and the master switch (the edge can't read the switch: it lives in the
+ * agent). With no `MIPI_VAULT_KEY`, which its signing key is derived from, the relay doesn't exist: `404` everywhere.
  */
 import type { EdgeVerdict } from "../../../agent/gateways.ts";
 import type { ReadEnv } from "../../../agent/pi/models.ts";

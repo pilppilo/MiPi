@@ -95,6 +95,8 @@ export type ConversationChange = {
   readonly profile?: string | null;
   /** MIPI-147: MiPi's or a purpose bot's; null goes back to the default. Needs `bot.personality`. */
   readonly personality?: BotPersonality | null;
+  /** MIPI-153: MiPi's or a purpose bot's opt-in tool groups, on or off by id. Needs `bot.toolGroups`. */
+  readonly toolGroups?: Readonly<Record<string, boolean>>;
 };
 
 /** The settings commands whose results come back to their caller (COD-273), not to the session's error line. */

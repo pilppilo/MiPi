@@ -17,6 +17,7 @@ import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import type { ReadEnv } from "./pi/models.ts";
 import { BrowserLane } from "./browser-lane.ts";
 import { ToolImages } from "./tool-images.ts";
+import type { GatewayRuntime } from "./gateways.ts";
 
 /** One input a door admitted and answers: a "direct" expectation, delivered to `destination` when it settles. */
 export type PendingInput = {
@@ -70,7 +71,16 @@ export interface Connectors {
    */
   readonly browsers: BrowserLane;
   readonly toolImages: Pick<ToolImages, "prepare">;
+  /**
+   * An active extension's gateway runtime (`gateways.ts`, MIPI-153) while the agent is open, by its owner's name: how
+   * the extension's own tools and `/api` routes reach the sockets its gateway keeps. Undefined while the agent is
+   * closed or the gateway isn't running. Core never names an owner.
+   */
+  gateway(owner: string): GatewayRuntime | undefined;
 }
+
+/** Finds an open gateway's runtime by owner (`Connectors.gateway`): none outside a Durable Object. */
+export type GatewayLookup = (owner: string) => GatewayRuntime | undefined;
 
 /** Builds an agent's connectors from its doors and its extensions' origins. Duplicates throw. */
 export function createConnectors(
@@ -80,6 +90,7 @@ export function createConnectors(
   readEnv: ReadEnv = () => undefined,
   browsers: BrowserLane = new BrowserLane(),
   toolImages = new ToolImages(),
+  gateway: GatewayLookup = () => undefined,
 ): Connectors {
   const names = new Set<string>();
   for (const { name } of doors) {
@@ -111,6 +122,7 @@ export function createConnectors(
     readEnv,
     browsers,
     toolImages,
+    gateway,
   };
 }
 

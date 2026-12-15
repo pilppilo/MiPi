@@ -1052,14 +1052,16 @@ describe("Pi seam contract", () => {
       expect(snapshot.type).toBe("session.snapshot");
       if (snapshot.type !== "session.snapshot") throw new Error("Expected a session snapshot");
       // COD-246: core's capabilities, the web door's (MIPI-39), the built-in browser's (MIPI-118) and the optional
-      // extensions' (Plugs, MIPI-139), sorted, in every snapshot.
+      // extensions' (Plugs, MIPI-139; Computers, MIPI-153), sorted, in every snapshot.
       expect(snapshot.session.capabilities).toEqual([
         "activity",
         "approvals",
         "bot.marks",
         "bot.personality",
+        "bot.toolGroups",
         "browser",
         "chat.boundedHistory",
+        "computers",
         "diagnostics",
         "history.search",
         "models.configure",

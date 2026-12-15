@@ -2,25 +2,19 @@
 
 MiPi can reach your own Linux and Windows PCs (MIPI-153). Each PC runs Pi Durable's small helper, `pi-env agent`, which connects out to MiPi over `wss` and keeps that connection open; nothing on the PC is opened to the internet, and MiPi never connects in. While the PC is asleep, off or offline, MiPi says so.
 
-> **Milestone 2 (today): pairing and a check, no tools yet.** A paired PC can be listed, checked (MiPi opens a session, asks the helper who it is and runs `echo mipi-check`), revoked and removed, all from the command line. Reading files in the folders you allow comes in Milestone 3; writing and running commands, under a grant you give for 15 minutes or an hour, in Milestone 4. No bot can use a PC until then, and only on profiles that opt in.
+> **Milestone 3a (today): Settings → Computers, no tools yet.** You turn computers on, pair a PC, set its folders, check, revoke and remove it in Settings → Computers, or from the command line. Each bot has its own switch there, off for every bot, MiPi included; a bot's cobots follow it. Reading files in the folders you allow comes in Milestone 3b, to bots with their switch on; writing and running commands, under a grant you give for 15 minutes or an hour, in Milestone 4.
 
 What MiPi will and won't do there is in [`AGENTS.md`](../AGENTS.md) ("The owner's own computers"): only folders you set, never the home folder; a command runs with your full permissions on that PC, and what it sends over the network leaves from the PC, where MiPi can't see it.
 
 Each command below is given for a Linux or macOS shell and for Windows PowerShell. In PowerShell, environment variables are `$env:NAME`, and `curl` must be written `curl.exe` (plain `curl` is PowerShell's own `Invoke-WebRequest`, which takes other options).
 
-## 1. GitHub: the lane's key
+## 1. No key to add
 
-Make 32 random bytes in base64:
+Computers need no secret of their own. The relay signs the PCs' access tokens with a key derived from the lane's `MIPI_VAULT_KEY` (HKDF-SHA256), which every lane already has. Without `MIPI_VAULT_KEY` the relay doesn't exist on that lane: every `/v1` path answers `404`.
 
-```sh
-node -e "console.log(crypto.randomBytes(32).toString('base64'))"
-```
+Rotating `MIPI_VAULT_KEY` (with `MIPI_VAULT_KEY_PREVIOUS`, `docs/vault.md`) changes the signing key too. The PCs' tokens are refused once and they get new ones with their refresh tokens, which are not signed: no PC needs pairing again.
 
-The same line works in PowerShell.
-
-Settings → Environments → `staging` (or `production`) → Environment secrets → Add environment secret: name `MIPI_PC_TOKEN_KEY`, value the key. Use a different key per lane. It signs the PCs' access tokens. Without it the relay doesn't exist on that lane: every `/v1` path answers `404`.
-
-Changing the key later only makes the PCs refresh their tokens (within the hour); it never needs a re-pair. Deleting it turns the relay off. A value that is set but isn't 32 bytes of base64 stops the deploy at its "Check the keys" step, before the backup, so a mistyped key never reaches the lane.
+Lanes that set the retired `MIPI_PC_TOKEN_KEY` can delete it from the lane's GitHub Environment (Settings → Environments → the lane → Environment secrets): nothing reads it any more.
 
 ## 2. Cloudflare: let the relay past Access
 
@@ -33,23 +27,29 @@ Changing the key later only makes the PCs refresh their tokens (within the hour)
 
 No leading slash, no `*`. Every other path keeps Access in front of it. The Worker checks the token itself and answers `404` to every other `/v1` path, in any case.
 
-## 3. Deploy
+## 3. Turn computers on
 
-Merging to `main` deploys staging. A key added after a deploy takes effect on the next one: Actions → deploy → Run workflow → target.
+Settings → Computers → **Computers**. It is off on every lane, existing ones included, until you turn it on. Turning it off pauses computers at once: each PC's connection closes, and it is refused (`409`) until you turn it back on. Your pairings stay, so the PCs reconnect by themselves.
+
+While computers are off, each PC's helper keeps trying, up to every 30 seconds, and each try wakes MiPi just to be refused: about 2,880 wake-ups a day per PC. That is well within the Workers free plan for a few PCs. To stop it, stop the helper on the PC (or remove the PC).
 
 ## 4. Pair a PC
 
-From a checkout, with the lane's deploy credentials in the environment (`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or `ADMIN_TOKEN` on a lane without Access). Set the lane's address once in `MIPI_URL`, so no command needs `--url` (`--url` still works and wins over it):
+In Settings → Computers, type a name and choose **Get a pairing code**. MiPi shows a one-time code (15 minutes) and the command for each system, with the code passed on stdin.
+
+From the command line instead, with the lane's deploy credentials in the environment (`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or `ADMIN_TOKEN` on a lane without Access). Set the lane's address once in `MIPI_URL`, so no command needs `--url` (`--url` still works and wins over it):
 
 ```sh
 export MIPI_URL=https://mipi-staging.<you>.workers.dev
 export CF_ACCESS_CLIENT_ID=… CF_ACCESS_CLIENT_SECRET=…
+pnpm computers on
 pnpm computers pair --name "Desk PC"
 ```
 
 ```powershell
 $env:MIPI_URL = "https://mipi-staging.<you>.workers.dev"
 $env:CF_ACCESS_CLIENT_ID = "…"; $env:CF_ACCESS_CLIENT_SECRET = "…"
+pnpm computers on
 pnpm computers pair --name "Desk PC"
 ```
 
@@ -78,10 +78,11 @@ cd package\bin\pi-env-windows-x64
 
 ## 5. Check, roots, revoke, remove
 
-With `MIPI_URL` set (above). The commands are the same in PowerShell; put a Windows folder in double quotes:
+Settings → Computers does each of these for a PC. From the command line, with `MIPI_URL` set (above); the commands are the same in PowerShell, with a Windows folder in double quotes:
 
 ```sh
-pnpm computers list                        # each PC: id, name, roots, paired, online; idle pings (below)
+pnpm computers on | off                    # the master switch; off pauses every PC and keeps the pairings
+pnpm computers list                        # the switch, then each PC: id, name, roots, paired, online; idle pings (below)
 pnpm computers check  --computer <id>      # hello (version, os, home) and `echo mipi-check`
 pnpm computers roots  --computer <id> /home/me/src/MiPi "C:\Users\me\src\MiPi"
 pnpm computers revoke --computer <id>      # its connection drops and its tokens stop at once
@@ -92,11 +93,15 @@ A wrong or missing option prints the problem and the usage line and exits with c
 
 A revoked PC reports `revoked` in `pi-env status` and tries again every 5 minutes. To bring it back, pair it again with `pnpm computers pair --computer <id>`: a code bound to that PC, which keeps its id, name and roots. Roots must be absolute folders, never a drive, `/`, a home folder or a path with `..`.
 
+## 6. Let bots use them
+
+Settings → Computers → **Bots that may use them**: one switch per bot, MiPi and each purpose bot (not on "Just chat"). Off for every bot until you turn it on. A bot's cobots follow it, including ones it makes later; a side chat never gets computers. A bot's tools change from its next message. Until Milestone 3b, the switch is there but there are no tools behind it yet.
+
 ## Backups and restores
 
-The PC records (id, name, roots) are in backups. Pairing codes, tokens and grants are not: after a restore every PC must be paired again (with `--computer <id>`, so it keeps its record).
+The PC records (id, name, roots) and the on/off switch are in backups, and so is each bot's switch. Pairing codes, tokens and grants are not: after a restore every PC must be paired again (with **Pair again** in Settings, or `--computer <id>`, so it keeps its record).
 
-## Verify (Milestone 2, per lane)
+## Verify (per lane)
 
 - Signed out, these each answer `404` with a JSON body, never `index.html` or an owner route:
 
@@ -118,3 +123,4 @@ The PC records (id, name, roots) are in backups. Pairing codes, tokens and grant
 - Reboot each PC: the service starts at login and the PC comes back online.
 - Leave a PC connected and idle for an hour, then `list`: `lastAutoPongAt` is within the last minute or so (Cloudflare answered the agent's idle ping without waking the agent) and `fallbackPings` is still `0`. A growing `fallbackPings` means pi-env's ping no longer matches the auto-response byte for byte (ledger L25), so every ping wakes the agent: check the pinned pi-env version. Both reset when the PC reconnects.
 - `revoke` drops the connection at once, and `pi-env status` shows `revoked`.
+- Turn Computers off: each PC drops at once, `pi-env status` shows it retrying, never `revoked`. Turn it back on: each PC is online again within about 30 seconds, with no new pairing.

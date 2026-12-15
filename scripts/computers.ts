@@ -2,7 +2,9 @@
  * The owner's computers, headless (MIPI-153): pair a PC, check it, set its roots, revoke or remove it, through the
  * lane's admin API with the deploy credentials (the Access service token, or `ADMIN_TOKEN` before Access).
  *
- *   node scripts/computers.ts list   --url https://mipi-staging.<you>.workers.dev
+ *   node scripts/computers.ts on     --url https://mipi-staging.<you>.workers.dev   (the master switch, off on a new lane)
+ *   node scripts/computers.ts off    --url …                                          (pauses every PC, keeps the pairings)
+ *   node scripts/computers.ts list   --url …
  *   node scripts/computers.ts pair   --url … [--name "Desk PC"] [--computer <id>]   (with --computer: re-pair it)
  *   node scripts/computers.ts check  --url … --computer <id>
  *   node scripts/computers.ts roots  --url … --computer <id> [<folder> …]           (no folder: none allowed)
@@ -17,7 +19,7 @@
 import { parseArgs } from "node:util";
 import { AdminError, adminClientFromEnv } from "./admin-client.ts";
 
-const COMMANDS = ["list", "pair", "check", "roots", "revoke", "remove"] as const;
+const COMMANDS = ["on", "off", "list", "pair", "check", "roots", "revoke", "remove"] as const;
 type Command = (typeof COMMANDS)[number];
 const BASE = "/api/admin/gateways/computers";
 
@@ -60,7 +62,8 @@ const command: Command = given;
 // An empty value counts as unset, like the deploy's secrets.
 const url = values.url || process.env.MIPI_URL || undefined;
 if (url === undefined) usageError("No lane URL: pass --url <lane URL> or set MIPI_URL.");
-const needsComputer = command !== "list" && command !== "pair";
+const needsComputer =
+  command !== "list" && command !== "pair" && command !== "on" && command !== "off";
 if (needsComputer && values.computer === undefined) {
   usageError(`${command} needs --computer <id> (list shows the ids)`);
 }
@@ -86,6 +89,16 @@ try {
   const call = adminClientFromEnv(url, process.env);
   const computer = values.computer;
   switch (command) {
+    case "on":
+    case "off":
+      console.log(
+        JSON.stringify(
+          await call("POST", `${BASE}/switch`, { enabled: command === "on" }),
+          null,
+          2,
+        ),
+      );
+      break;
     case "list":
       console.log(JSON.stringify(await call("GET", `${BASE}/computers`), null, 2));
       break;

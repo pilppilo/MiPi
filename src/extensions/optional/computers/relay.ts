@@ -67,6 +67,16 @@ const channelTag = (connectionId: string): string => `ch:${connectionId}`;
 /** The machine isn't connected: asleep, off, offline, or not paired. */
 export class ComputerOffline extends Error {}
 
+/** What a call on a PC says while the owner has computers paused (the master switch is off). */
+export const COMPUTERS_OFF_MESSAGE = "Computers is turned off";
+
+/** The master switch is off: computers are paused, and nothing reaches a PC. */
+export class ComputersOff extends Error {
+  constructor() {
+    super(COMPUTERS_OFF_MESSAGE);
+  }
+}
+
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 const notFound = (): Response => json({ error: "Not found" }, 404);
@@ -75,6 +85,16 @@ const oauthError = (error: string, description: string, extra: Record<string, un
   json({ error, error_description: description, ...extra }, 400);
 /** What the relay answers a token it refuses: pi-env refreshes, then reports the machine revoked. */
 const invalidToken = (): Response => json({ error: { code: "invalid_token" } }, 401);
+/**
+ * What the relay answers while computers are paused: `409`, never `400` or `401`, which pi-env would take for a removed
+ * machine (it reports `revoked`). It retries a refused connect with its backoff, up to every 30 seconds, and each try
+ * wakes the agent to answer this: the switch lives in the agent's storage, which the Worker's edge can't read.
+ */
+const paused = (): Response =>
+  json(
+    { error: "computers_paused", error_description: "Computers is turned off in MiPi's Settings." },
+    409,
+  );
 
 /** A machine's name as typed: no control characters, at most 64 characters. */
 export function cleanName(value: unknown): string | undefined {
@@ -139,6 +159,7 @@ export class ComputersRuntime implements GatewayRuntime {
     if (route === undefined) return notFound();
     const key = await this.key();
     if (key.kind !== "key") return notFound();
+    if (!this.store.enabled()) return paused();
     switch (route.kind) {
       case "token":
         return request.method === "POST"
@@ -210,19 +231,48 @@ export class ComputersRuntime implements GatewayRuntime {
   }
 
   close(): void {
+    this.#closeAll(new ComputerOffline("MiPi is closing"), 1012, "Restarting");
+  }
+
+  /** Ends every call in flight with `error` and closes every socket of the gateway with `code`. */
+  #closeAll(error: Error, code: number, reason: string): void {
     for (const [id, waiting] of this.#waiting) {
       this.#waiting.delete(id);
-      waiting.reject(new ComputerOffline("MiPi is closing"));
+      waiting.reject(error);
     }
-    for (const session of this.#sessions.values()) session.close("MiPi is closing");
+    for (const session of this.#sessions.values()) session.close(error.message);
     this.#sessions.clear();
     for (const socket of this.#context.sockets()) {
       try {
-        socket.close(1012, "Restarting");
+        socket.close(code, reason);
       } catch {
         // Already closed.
       }
     }
+  }
+
+  /** Whether computers are on: the master switch. */
+  enabled(): boolean {
+    return this.store.enabled();
+  }
+
+  /**
+   * Turns computers on or pauses them. Pausing closes every socket at once (the PCs retry, and are refused with `409`
+   * until computers are on again) and ends calls in flight; the pairings stay, so turning them back on lets each PC
+   * reconnect with its own tokens.
+   */
+  setEnabled(on: boolean): void {
+    const was = this.store.enabled();
+    this.store.setEnabled(on);
+    if (was === on) return;
+    if (!on) this.#closeAll(new ComputersOff(), 1001, COMPUTERS_OFF_MESSAGE);
+    this.#context.diag.emit({
+      level: "info",
+      source: SOURCE,
+      kind: on ? "pc.enabled" : "pc.paused",
+      outcome: "ok",
+      summary: on ? "Computers were turned on" : "Computers were turned off (paused)",
+    });
   }
 
   /** Whether a machine's host socket is open now, since when, and how its idle pings were answered. */
@@ -256,9 +306,10 @@ export class ComputersRuntime implements GatewayRuntime {
 
   /**
    * Opens a session on a machine for `work`, and ends it after: the agent kills whatever the session started. Fails
-   * with `ComputerOffline` when the machine isn't connected.
+   * with `ComputersOff` while computers are paused and `ComputerOffline` when the machine isn't connected.
    */
   async withSession<T>(serverId: string, work: (session: PiEnvSession) => Promise<T>): Promise<T> {
+    if (!this.store.enabled()) throw new ComputersOff();
     const host = this.#hostSocket(serverId);
     if (host === undefined) throw new ComputerOffline("The computer is offline");
     const connectionId = crypto.randomUUID();

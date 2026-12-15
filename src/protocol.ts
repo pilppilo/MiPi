@@ -298,6 +298,8 @@ export interface ConversationSummary {
   readonly purpose?: string;
   /** How the bot sounds (MIPI-147), when it isn't the default. Only on an agent with `bot.personality`. */
   readonly personality?: BotPersonality;
+  /** MiPi's or a purpose bot's opt-in tool groups turned on (MIPI-153), sorted; unset when none. Never a cobot's own. */
+  readonly toolGroups?: readonly string[];
   /** A cobot's bot. A side chat has none. */
   readonly bot?: number;
   /** When it was archived; an archived conversation isn't a live bot. */
@@ -851,6 +853,7 @@ export const CORE_CAPABILITIES = [
   "activity",
   "approvals",
   "bot.personality",
+  "bot.toolGroups",
   "diagnostics",
   "history.search",
   "models.configure",
@@ -867,6 +870,16 @@ export const MAX_CAPABILITY_ID_CHARACTERS = 64;
 
 export const isCapabilityId = (value: string): boolean =>
   value.length <= MAX_CAPABILITY_ID_CHARACTERS && CAPABILITY_ID.test(value);
+
+/**
+ * An opt-in tool group's id (MIPI-153), named by an extension, such as `computers`: lower-case words joined by `-` or
+ * `.`, like a capability's.
+ */
+export const isToolGroupId = (value: unknown): value is string =>
+  typeof value === "string" && isCapabilityId(value);
+
+/** The most tool groups one `conversation.configure` may switch. */
+export const MAX_TOOL_GROUP_CHANGES = 16;
 
 /** Capabilities as the snapshot sends them: deduplicated and sorted, so the same set is always the same frame. */
 export const capabilityList = (ids: Iterable<string>): readonly string[] =>
@@ -1181,6 +1194,11 @@ export type ClientCommand =
       readonly profile?: string | null;
       /** A main or purpose bot's personality (MIPI-147); null or the default with no note goes back to the default. */
       readonly personality?: BotPersonality | null;
+      /**
+       * Turns MiPi's or a purpose bot's opt-in tool groups on (`true`) or off (`false`), by id (MIPI-153); groups not
+       * named stay as they are. Its cobots follow. Only the owner sends it; never a model tool.
+       */
+      readonly toolGroups?: Readonly<Record<string, boolean>>;
     }
   | {
       /**
@@ -1671,6 +1689,22 @@ function parseHeaders(value: unknown): Record<string, string> | undefined {
     headers[name] = text;
   }
   return entries.length === 0 ? undefined : headers;
+}
+
+/** A tool group switch from the client (MIPI-153): at least one known-shaped id, each `true` or `false`. */
+function parseToolGroups(value: unknown): Readonly<Record<string, boolean>> {
+  if (!isRecord(value)) throw new InvalidClientCommand("toolGroups must be an object");
+  const entries = Object.entries(value);
+  if (entries.length === 0 || entries.length > MAX_TOOL_GROUP_CHANGES) {
+    throw new InvalidClientCommand(`toolGroups must switch 1 to ${MAX_TOOL_GROUP_CHANGES} groups`);
+  }
+  const groups: Record<string, boolean> = {};
+  for (const [id, on] of entries) {
+    if (!isToolGroupId(id)) throw new InvalidClientCommand("toolGroups names an invalid group");
+    if (typeof on !== "boolean") throw new InvalidClientCommand("Each tool group is true or false");
+    groups[id] = on;
+  }
+  return groups;
 }
 
 function onlyKeys(value: Record<string, unknown>, keys: readonly string[], name: string): void {
@@ -2326,6 +2360,12 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   if (typeof value.purpose === "string") summary.purpose = value.purpose;
   const personality = readBotPersonality(value.personality);
   if (personality !== undefined) summary.personality = personality;
+  if (value.toolGroups !== undefined) {
+    if (!Array.isArray(value.toolGroups) || !value.toolGroups.every(isToolGroupId)) {
+      throw new Error("Conversation toolGroups are invalid");
+    }
+    summary.toolGroups = [...new Set(value.toolGroups)].sort();
+  }
   if (value.bot !== undefined) summary.bot = requireId(value.bot, "conversation.bot");
   if (value.archivedAt !== undefined) {
     summary.archivedAt = finite(value.archivedAt, "conversation.archivedAt");
@@ -2955,12 +2995,15 @@ export function parseClientCommand(message: string): ClientCommand {
       const compaction = parseOptionalOverride(value.compaction, parseCompaction);
       const profile = value.profile === null ? null : optionalChoiceId(value.profile, "profile");
       const personality = parseOptionalOverride(value.personality, parseBotPersonality);
+      const toolGroups =
+        value.toolGroups === undefined ? undefined : parseToolGroups(value.toolGroups);
       if (
         model === undefined &&
         thinkingLevel === undefined &&
         compaction === undefined &&
         profile === undefined &&
-        personality === undefined
+        personality === undefined &&
+        toolGroups === undefined
       ) {
         throw new InvalidClientCommand("conversation.configure needs at least one setting");
       }
@@ -2973,6 +3016,7 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(compaction === undefined ? {} : { compaction }),
         ...(profile === undefined ? {} : { profile }),
         ...(personality === undefined ? {} : { personality }),
+        ...(toolGroups === undefined ? {} : { toolGroups }),
       };
     }
     case "approval.decide": {

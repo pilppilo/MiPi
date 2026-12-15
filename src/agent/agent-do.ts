@@ -79,7 +79,7 @@ import {
   PICKABLE_PROFILES,
   profileOrDefault,
 } from "./profiles.ts";
-import { createBot, createSideChat, ensureBots, renameBot } from "./bots.ts";
+import { createBot, createSideChat, ensureBots, renameBot, switchToolGroups } from "./bots.ts";
 import { bindBotDoor, BOT_LIST_CHANGE } from "./bot-tools.ts";
 import {
   abortArchived,
@@ -473,6 +473,11 @@ const conversationSummary = (
           ...(meta.personality.note === undefined ? {} : { note: meta.personality.note }),
         },
       }),
+  ...(meta?.toolGroups === undefined ||
+  meta.toolGroups.length === 0 ||
+  (meta.kind !== "main" && meta.kind !== "bot")
+    ? {}
+    : { toolGroups: [...meta.toolGroups] }),
   ...(meta?.bot === undefined ? {} : { bot: meta.bot }),
   ...(meta?.archivedAt === undefined ? {} : { archivedAt: meta.archivedAt }),
   ...(latestEntryId === undefined ? {} : { latestEntryId }),
@@ -1796,6 +1801,8 @@ export class MipiAgent extends DurableObject<Env> {
       browserMeter: this.#browserMeter,
       // Core verifies and budgets every tool image on every lane; plug images roll out separately, in the plugs extension.
       toolImages: this.#images,
+      // The extension's own tools and routes reach its gateway's sockets (MIPI-153), only while the agent is open.
+      gateway: (owner) => (this.#state.kind === "open" ? this.#gateways?.get(owner) : undefined),
       vault: (providers) => new Vault(this.ctx.storage.sql, { providers, diag: this.#diag }),
     });
     for (const replacement of composition.extensions.replacements) {
@@ -3804,6 +3811,14 @@ export class MipiAgent extends DurableObject<Env> {
                       (await tx.doc(AgentDoc, conversation.id)).model,
                     ),
             });
+          }
+          if (command.toolGroups !== undefined) {
+            await switchToolGroups(
+              tx,
+              conversation.id,
+              command.toolGroups,
+              this.#composition!.profiles,
+            );
           }
           if (profile === null) {
             const meta = await tx.doc(ConversationMeta, conversation.id);

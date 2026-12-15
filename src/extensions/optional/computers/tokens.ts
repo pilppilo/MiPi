@@ -1,10 +1,11 @@
 /**
  * The relay's credentials (MIPI-153). Plain Web Crypto, so the Worker's edge and the agent share them.
  *
- * - **Access token:** `mpa1.<payload>.<signature>`, HMAC-SHA256 with the lane's `MIPI_PC_TOKEN_KEY` over the first two
- *   parts. The payload names the machine (`s`), its grant (`g`) and the expiry (`e`, seconds). The edge checks the
- *   signature and expiry before it wakes the agent; the agent checks again and that the grant is still current, so a
- *   revoke takes effect at once.
+ * - **Access token:** `mpa1.<payload>.<signature>`, HMAC-SHA256 over the first two parts with a key derived from the
+ *   lane's `MIPI_VAULT_KEY` (HKDF-SHA256, info `mipi-pc-token:v1`), so the relay needs no secret of its own. The
+ *   payload names the machine (`s`), its grant (`g`) and the expiry (`e`, seconds). The edge checks the signature and
+ *   expiry before it wakes the agent; the agent checks again and that the grant is still current, so a revoke takes
+ *   effect at once.
  * - **Refresh token:** 32 random bytes, stored only as a SHA-256 hash. Rotated on each use. Not signed, so rotating the
  *   key only makes machines refresh, never re-pair.
  * - **Pairing code:** 20 random base32 characters (100 bits), stored only as a hash, single use, 15 minutes.
@@ -12,8 +13,10 @@
 import { parseVaultKey } from "../../../lib/vault-key.ts";
 import type { ReadEnv } from "../../../agent/pi/models.ts";
 
-/** The lane's signing key: 32 random bytes, base64. Empty or `off`: the relay is off. */
-export const TOKEN_KEY_BINDING = "MIPI_PC_TOKEN_KEY";
+/** The lane's key the signing key is derived from: the vault's, so turning computers on needs no secret of its own. */
+export const TOKEN_KEY_BINDING = "MIPI_VAULT_KEY";
+/** HKDF's info for the signing key: a key derived for nothing else. */
+const TOKEN_KEY_INFO = "mipi-pc-token:v1";
 /** An access token lasts an hour; pi-env refreshes it 5 minutes before. */
 export const ACCESS_TTL_SECONDS = 3600;
 /** A refresh token lasts 90 days from its last use. */
@@ -30,7 +33,34 @@ export type TokenKey =
   | { readonly kind: "invalid"; readonly reason: string }
   | { readonly kind: "key"; readonly key: CryptoKey };
 
-/** Reads and imports the lane's key. */
+/**
+ * The HMAC key, derived from the lane's vault key. A vault key rotation changes it: tokens signed with the old one are
+ * refused with `401`, and pi-env refreshes with its refresh token, which is no signature (a hash in the store).
+ */
+async function deriveTokenKey(bytes: Uint8Array): Promise<CryptoKey> {
+  // A copy for importKey, zeroed once imported, as the vault and the browser profile do.
+  const copy = new Uint8Array(bytes);
+  let material: CryptoKey;
+  try {
+    material = await crypto.subtle.importKey("raw", copy, "HKDF", false, ["deriveKey"]);
+  } finally {
+    copy.fill(0);
+  }
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(0),
+      info: encoder.encode(TOKEN_KEY_INFO),
+    },
+    material,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+/** Reads the lane's vault key and derives the relay's signing key from it. */
 export async function tokenKey(readEnv: ReadEnv): Promise<TokenKey> {
   const parsed = parseVaultKey(readEnv(TOKEN_KEY_BINDING), TOKEN_KEY_BINDING);
   switch (parsed.kind) {
@@ -39,16 +69,7 @@ export async function tokenKey(readEnv: ReadEnv): Promise<TokenKey> {
     case "invalid":
       return { kind: "invalid", reason: parsed.reason };
     case "key":
-      return {
-        kind: "key",
-        key: await crypto.subtle.importKey(
-          "raw",
-          new Uint8Array(parsed.bytes),
-          { name: "HMAC", hash: "SHA-256" },
-          false,
-          ["sign", "verify"],
-        ),
-      };
+      return { kind: "key", key: await deriveTokenKey(parsed.bytes) };
     default: {
       const _: never = parsed;
       throw new Error("Unknown key state");

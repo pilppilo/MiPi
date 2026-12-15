@@ -3,6 +3,7 @@
  *
  * - `app_pc_computers` (exported): each paired machine's id, name and allowed roots, so a restore keeps the setup and
  *   only needs a re-pair.
+ * - `app_pc_settings` (exported): the master switch. No row is off, on every lane until the owner turns it on.
  * - `app_private_pc_codes` and `app_private_pc_grants` (never exported or restored, `gateways.ts`): pairing codes and
  *   each machine's grant, with its refresh token, as SHA-256 hashes only.
  */
@@ -10,6 +11,9 @@ import type { GatewaySql } from "../../../agent/gateways.ts";
 import { CODE_TTL_MS, REFRESH_TTL_MS } from "./tokens.ts";
 
 export const COMPUTERS_TABLE = "app_pc_computers";
+export const SETTINGS_TABLE = "app_pc_settings";
+/** The master switch's row in `app_pc_settings`. */
+const ENABLED_SETTING = "enabled";
 export const CODES_TABLE = "app_private_pc_codes";
 export const GRANTS_TABLE = "app_private_pc_grants";
 export const PRIVATE_TABLES = [CODES_TABLE, GRANTS_TABLE] as const;
@@ -54,6 +58,8 @@ export class ComputerStore {
     if (!this.#ready) {
       this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${COMPUTERS_TABLE} (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, roots TEXT NOT NULL, created_at INTEGER NOT NULL)`);
+      this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${SETTINGS_TABLE} (
+        name TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${CODES_TABLE} (
         hash TEXT PRIMARY KEY, name TEXT, computer TEXT, expires_at INTEGER NOT NULL)`);
       this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${GRANTS_TABLE} (
@@ -63,6 +69,29 @@ export class ComputerStore {
       this.#ready = true;
     }
     return this.#sql;
+  }
+
+  /**
+   * The master switch: whether computers are on. Off (no row, or anything but `on`) until the owner turns it on; off
+   * pauses them, and the pairings stay.
+   */
+  enabled(): boolean {
+    const row = this.#tables()
+      .exec<{ value: string }>(
+        `SELECT value FROM ${SETTINGS_TABLE} WHERE name = ?`,
+        ENABLED_SETTING,
+      )
+      .toArray()[0];
+    return row?.value === "on";
+  }
+
+  setEnabled(on: boolean): void {
+    this.#tables().exec(
+      `INSERT INTO ${SETTINGS_TABLE} (name, value) VALUES (?, ?)
+       ON CONFLICT (name) DO UPDATE SET value = excluded.value`,
+      ENABLED_SETTING,
+      on ? "on" : "off",
+    );
   }
 
   computers(): ComputerRecord[] {

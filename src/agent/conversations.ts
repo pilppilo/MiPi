@@ -62,6 +62,12 @@ export type ConversationMetaState = {
   createdBy?: string;
   /** When it was archived. A chat from before bots is archived when MiPi is made. */
   archivedAt?: number;
+  /**
+   * The opt-in tool groups the owner turned on for MiPi or a purpose bot (MIPI-153), sorted; unset when none. Only the
+   * owner sets it (`conversation.configure`), never a model tool. A cobot has none of its own: it uses its bot's
+   * (`toolGroupsOf`). A fork drops it with the other bot fields.
+   */
+  toolGroups?: string[];
 };
 
 export const ConversationMeta = defineDoc<ConversationMetaState>({
@@ -109,6 +115,35 @@ export function clearBotFields(meta: ConversationMetaState): void {
   delete meta.bot;
   delete meta.createdBy;
   delete meta.archivedAt;
+  delete meta.toolGroups;
+}
+
+/**
+ * The opt-in tool groups a conversation runs with (MIPI-153): MiPi's or a purpose bot's own, a cobot's bot's, and none
+ * for anything else (a side chat, a chat from before bots, a fork, a subagent's). A copy, safe after the commit.
+ */
+export async function toolGroupsOf(
+  tx: Tx,
+  meta: Readonly<ConversationMetaState>,
+): Promise<string[]> {
+  const kind = meta.kind;
+  switch (kind) {
+    case "main":
+    case "bot":
+      return [...(meta.toolGroups ?? [])];
+    case "cobot": {
+      if (meta.bot === undefined) return [];
+      const parent = await tx.doc(ConversationMeta, meta.bot as ConversationId);
+      return parent.kind === "main" || parent.kind === "bot" ? [...(parent.toolGroups ?? [])] : [];
+    }
+    case "chat":
+    case undefined:
+      return [];
+    default: {
+      const _: never = kind;
+      return [];
+    }
+  }
 }
 
 export function profileOf(meta: Readonly<ConversationMetaState> | undefined): ProfileName {
@@ -128,7 +163,9 @@ export async function setProfile(
   const meta = await tx.doc(ConversationMeta, conversationId);
   const refused = profileRefusal(meta, profile);
   if (refused !== undefined) throw new Error(refused);
-  await configure(tx, conversationId, { tools: profiles.toolsFor(profile, meta.kind) });
+  // Its bot's tool groups too (MIPI-153): stored with the tools, so a toggle or a restore calls this again.
+  const groups = await toolGroupsOf(tx, meta);
+  await configure(tx, conversationId, { tools: profiles.toolsFor(profile, meta.kind, groups) });
   meta.profile = profile;
 }
 
@@ -307,7 +344,12 @@ export async function syncProfileTools(
   );
   if (synced) return [];
   const conversations = await harness.commit(async (tx) => {
-    const found: Array<{ id: ConversationId; profile: ProfileName; kind?: BotKind }> = [];
+    const found: Array<{
+      id: ConversationId;
+      profile: ProfileName;
+      kind?: BotKind;
+      groups: string[];
+    }> = [];
     let cursor: Cursor | undefined;
     do {
       const page = await tx.scanConversations({}, 100, cursor);
@@ -318,6 +360,8 @@ export async function syncProfileTools(
           id: record.id,
           profile: profileOf(meta),
           ...(meta.kind === undefined ? {} : { kind: meta.kind }),
+          // Its bot's tool groups (MIPI-153): without them, a new tool in a group would strip the group from every bot.
+          groups: await toolGroupsOf(tx, meta),
         });
       }
       cursor = page.next;
@@ -325,7 +369,7 @@ export async function syncProfileTools(
     return found;
   }, context);
   const changed: ConversationId[] = [];
-  for (const { id, profile, kind } of conversations) {
+  for (const { id, profile, kind, groups } of conversations) {
     const conversation = await harness.conversation(id, context);
     if (conversation === undefined) continue;
     const agent = await conversation.agent(context);
@@ -335,7 +379,7 @@ export async function syncProfileTools(
       agent.extensions.flatMap(({ tools }) => (tools ?? []).map(({ name }) => name)),
     );
     const expected = profiles
-      .toolsFor(profile, kind)
+      .toolsFor(profile, kind, groups)
       .map(({ name }) => name)
       .filter((name) => provided.has(name))
       .sort();
