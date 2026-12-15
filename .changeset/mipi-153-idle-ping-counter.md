@@ -23,4 +23,4 @@ MIPI-153: `pnpm computers list` shows how each connected PC's idle ping was answ
 
 **Migration**
 
-- None. A host socket an older build accepted reports `fallbackPings: 0` until it reconnects. Not one-way.
+- None. Not one-way.

@@ -2,8 +2,8 @@
  * Headless setup of the owner's computers (MIPI-153), through the admin API with the deploy service token
  * (`/api/admin/gateways/computers/…`, `scripts/computers.ts`). There is no Settings screen for it.
  *
- *   GET  /computers                       → { relay, computers: [{ id, name, roots, paired, online, connectedAt,
- *                                             lastAutoPongAt, fallbackPings }] }: the last two while online
+ *   GET  /computers                       → { computers: [{ id, name, roots, paired, online, connectedAt,
+ *                                             lastAutoPongAt, fallbackPings }] }: the last three while online
  *   POST /pair    { name?, computer? }    → { code, expiresAt, gateway }: a one-time code for `pi-env install`
  *   POST /check   { computer }            → { hello, exec, milliseconds }: a session with `hello` and one `exec`
  *   POST /roots   { computer, roots }     → the record: the project folders MiPi may use there (from Milestone 3)

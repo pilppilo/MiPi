@@ -485,6 +485,11 @@ describe("host socket and sessions", () => {
     );
     // Any other ping wakes the agent and is counted, so a pi-env that changes its ping shows in `list`.
     expect(await status()).toMatchObject({ fallbackPings: 1, lastAutoPongAt: auto.lastAutoPongAt });
+
+    // A reconnect (`replace=1`) starts both afresh.
+    const again = await connectHost(l, machine);
+    expect(await status()).toMatchObject({ online: true, lastAutoPongAt: null, fallbackPings: 0 });
+    again.socket.close(1000);
     host.socket.close(1000);
   });
 
