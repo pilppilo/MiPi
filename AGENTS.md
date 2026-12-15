@@ -32,7 +32,7 @@ Coordinate through Plane and GitHub, not chat memory. Set the issue to In Progre
     - Pairing codes, tokens (hashed) and grants live in tables that are never exported; computer records (name, roots) are exported, so a restore keeps them and only needs a re-pair. No Vault value is ever sent to a PC.
     - Setup and repair (MIPI-164): the PC side wraps the pinned, unmodified `pi-env`, never a fork or a MiPi build of it (ledger L25). A bot may help set up, repair or re-pair a PC only under these rules:
       - Only MiPi or a purpose bot whose computers switch is on, never a cobot, and only on owner turns. Whether Computers is on is checked when a tool is called, never by adding or removing tools.
-      - Reading a PC's setup status needs no card. Anything that changes the setup (a pairing, a re-pair, proposed folders) asks first on an approval card, and is refused in a conversation that has read untrusted content.
+      - Reading a PC's setup status needs no card. Anything that changes the setup (a pairing, a re-pair, proposed folders) asks first on an approval card, every time; when the conversation has read untrusted content, the card says so, since chats don't end and a refusal would block setup there for good.
       - A pairing code is made only after the owner approves, shown only in the web app (never Telegram, Web Push or the relay), and never written to the approval's stored record, the transcript, a tool result or any exported table.
       - Folders a bot proposes are saved only from the approved card, under the same root rules.
       - The master switch, the per-bot switches, revoke and remove stay the owner's own, in Settings, never a model tool.
