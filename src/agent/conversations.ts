@@ -163,10 +163,50 @@ export async function setProfile(
   const meta = await tx.doc(ConversationMeta, conversationId);
   const refused = profileRefusal(meta, profile);
   if (refused !== undefined) throw new Error(refused);
-  // Its bot's tool groups too (MIPI-153): stored with the tools, so a toggle or a restore calls this again.
+  // A bot's tool groups its new profile doesn't declare go (MIPI-153): on "Just chat" it has none, and switching back
+  // never turns one on again without the owner.
+  const pruned = pruneToolGroups(meta, profiles.groupsOf(profile));
+  // Its bot's tool groups too: stored with the tools, so a toggle or a restore calls this again.
   const groups = await toolGroupsOf(tx, meta);
   await configure(tx, conversationId, { tools: profiles.toolsFor(profile, meta.kind, groups) });
   meta.profile = profile;
+  // Its cobots use its groups: theirs change in the same commit.
+  if (pruned) {
+    for (const cobot of await cobotsOf(tx, conversationId)) {
+      const cobotMeta = await tx.doc(ConversationMeta, cobot);
+      await setProfile(tx, cobot, profileOf(cobotMeta), profiles);
+    }
+  }
+}
+
+/** Drops a bot's tool groups that `offered` doesn't hold; whether any went. */
+function pruneToolGroups(meta: ConversationMetaState, offered: readonly string[]): boolean {
+  if (meta.kind !== "main" && meta.kind !== "bot") return false;
+  const groups = meta.toolGroups ?? [];
+  const kept = groups.filter((group) => offered.includes(group));
+  if (kept.length === groups.length) return false;
+  if (kept.length === 0) delete meta.toolGroups;
+  else meta.toolGroups = kept;
+  return true;
+}
+
+/**
+ * Every cobot of `bot`, archived ones too (an archived cobot's tools are set again on restore anyway): by scanning,
+ * since cobots aren't indexed. Only when a bot's tool groups change.
+ */
+async function cobotsOf(tx: Tx, bot: ConversationId): Promise<ConversationId[]> {
+  const found: ConversationId[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanConversations({}, 100, cursor);
+    for (const record of page.items) {
+      if (record.owner !== undefined || record.id === bot) continue;
+      const meta = await tx.doc(ConversationMeta, record.id);
+      if (meta.kind === "cobot" && meta.bot === bot) found.push(record.id);
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return found;
 }
 
 /**

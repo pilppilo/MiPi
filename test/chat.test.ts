@@ -676,6 +676,37 @@ describe("chat application", () => {
       ).toBeUndefined();
       expect((await configure({ computers: true }))?.toolGroups).toEqual(["computers"]);
       expect((await configure({ computers: false }))?.toolGroups).toBeUndefined();
+      // A bot on "Just chat" moved to default and given the group in one command: the profile applies first.
+      const created = crypto.randomUUID();
+      socket.send(
+        JSON.stringify({
+          type: "bot.create",
+          requestId: created,
+          name: "Plain",
+          purpose: "Chat.",
+          profile: "empty",
+        }),
+      );
+      const plain = (
+        await messages.nextMatching<{ type: string; requestId?: string; conversationId?: number }>(
+          (message) => message.type === "command.result" && message.requestId === created,
+        )
+      ).conversationId!;
+      const both = crypto.randomUUID();
+      socket.send(
+        JSON.stringify({
+          type: "conversation.configure",
+          requestId: both,
+          conversationId: plain,
+          profile: "default",
+          toolGroups: { computers: true },
+        }),
+      );
+      expect(
+        await messages.nextMatching<{ type: string; requestId?: string }>(
+          (message) => message.type === "command.result" && message.requestId === both,
+        ),
+      ).toMatchObject({ ok: true });
     } finally {
       socket.close(1000, "test complete");
     }

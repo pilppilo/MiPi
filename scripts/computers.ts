@@ -68,17 +68,23 @@ if (needsComputer && values.computer === undefined) {
   usageError(`${command} needs --computer <id> (list shows the ids)`);
 }
 
-/** The commands to run on the PC, for the code `pair` made. */
+/** A value single-quoted for bash, where nothing inside expands; a quote is written `'\''`. */
+const bash = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+/** A value single-quoted for PowerShell, where nothing inside expands; a quote is written `''`. */
+const powershell = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+
+/** The commands to run on the PC, for the code `pair` made: every value single-quoted, so any name pastes safely. */
 function installHelp(reply: { code: string; expiresAt: string; gateway: string }): string {
-  const name = values.name === undefined ? "" : ` --name "${values.name}"`;
+  const linuxName = values.name === undefined ? "" : ` --name ${bash(values.name)}`;
+  const windowsName = values.name === undefined ? "" : ` --name ${powershell(values.name)}`;
   return [
     `Pairing code: ${reply.code} (one use, until ${reply.expiresAt})`,
     "",
     "On Linux (pi-env 1.10.0, from the npm package @earendil-works/pi-env, bin/pi-env-linux-x64/pi-env):",
-    `  printf '%s' '${reply.code}' | ./pi-env install --gateway ${reply.gateway} --code-stdin${name}`,
+    `  printf '%s' ${bash(reply.code)} | ./pi-env install --gateway ${bash(reply.gateway)} --code-stdin${linuxName}`,
     "",
     "On Windows, in PowerShell (bin\\pi-env-windows-x64\\pi-env.exe; Git for Windows must be installed):",
-    `  '${reply.code}' | .\\pi-env.exe install --gateway ${reply.gateway} --code-stdin${name}`,
+    `  ${powershell(reply.code)} | .\\pi-env.exe install --gateway ${powershell(reply.gateway)} --code-stdin${windowsName}`,
     "",
     "Then: pnpm computers list (it shows online once the PC connects), and check.",
   ].join("\n");

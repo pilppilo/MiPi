@@ -3812,14 +3812,6 @@ export class MipiAgent extends DurableObject<Env> {
                     ),
             });
           }
-          if (command.toolGroups !== undefined) {
-            await switchToolGroups(
-              tx,
-              conversation.id,
-              command.toolGroups,
-              this.#composition!.profiles,
-            );
-          }
           if (profile === null) {
             const meta = await tx.doc(ConversationMeta, conversation.id);
             // Every conversation but MiPi falls back to the lane's default profile: a cobot's own was picked by its bot,
@@ -3829,6 +3821,15 @@ export class MipiAgent extends DurableObject<Env> {
             await setProfile(tx, conversation.id, fallback, this.#composition!.profiles);
           } else if (profile !== undefined && isProfileName(profile)) {
             await setProfile(tx, conversation.id, profile, this.#composition!.profiles);
+          }
+          // After the profile (MIPI-153): a group is checked against the profile the bot will run on.
+          if (command.toolGroups !== undefined) {
+            await switchToolGroups(
+              tx,
+              conversation.id,
+              command.toolGroups,
+              this.#composition!.profiles,
+            );
           }
         }, BACKGROUND_CONTEXT);
         await this.#broadcastSessionSnapshot();

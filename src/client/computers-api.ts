@@ -81,14 +81,19 @@ export const computersApi = {
     request<ComputersList>("/remove", { method: "POST", body: { computer } }),
 };
 
-/** The install command for each system, as `docs/computers.md` gives them. The code goes in on stdin, never as an argument. */
+/**
+ * The install command for each system, as `docs/computers.md` gives them. The code goes in on stdin, never as an
+ * argument, and every value is single-quoted, so any name is copy-paste safe: in bash and PowerShell nothing inside
+ * single quotes expands, and a quote is written `'\''` (bash) or `''` (PowerShell).
+ */
 export function installCommands(
   pairing: PairingCode,
   name: string,
 ): { readonly linux: string; readonly windows: string } {
-  const quotedName = name.replaceAll('"', "");
+  const bash = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  const powershell = (value: string) => `'${value.replaceAll("'", "''")}'`;
   return {
-    linux: `printf '%s' '${pairing.code}' | ./pi-env install --gateway ${pairing.gateway} --code-stdin --name "${quotedName}"`,
-    windows: `'${pairing.code}' | .\\pi-env.exe install --gateway ${pairing.gateway} --code-stdin --name "${quotedName}"`,
+    linux: `printf '%s' ${bash(pairing.code)} | ./pi-env install --gateway ${bash(pairing.gateway)} --code-stdin --name ${bash(name)}`,
+    windows: `${powershell(pairing.code)} | .\\pi-env.exe install --gateway ${powershell(pairing.gateway)} --code-stdin --name ${powershell(name)}`,
   };
 }

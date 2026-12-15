@@ -1,6 +1,6 @@
 /**
  * Setup of the owner's computers (MIPI-153): the same calls behind Settings → Computers (`/api/computers/…`, the
- * owner's sign-in, `routes.ts` in this folder) and the headless admin API with the deploy service token
+ * owner's sign-in, `settings-routes.ts` in this folder) and the headless admin API with the deploy service token
  * (`/api/admin/gateways/computers/…`, `scripts/computers.ts`).
  *
  *   GET  /computers                       → { enabled, computers: [{ id, name, roots, paired, online, connectedAt,

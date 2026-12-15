@@ -23,6 +23,7 @@ import {
   Bots,
   clearBotFields,
   ConversationMeta,
+  setProfile,
   syncProfileTools,
   toolGroupsOf,
 } from "../src/agent/conversations.ts";
@@ -154,6 +155,35 @@ describe("opt-in tool groups (MIPI-153)", () => {
         delete (await tx.doc(AgentSettings)).profileTools;
       }, ctx);
       expect(await syncProfileTools(harness, profiles)).toEqual([]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("drops a bot's groups its new profile lacks, with its cobots', and never turns them back on (review)", async () => {
+    const { harness, profiles, bot, cobot, tools, toggle } = await open();
+    const groupsOf = (id: ConversationId) =>
+      harness.commit(async (tx) => (await tx.doc(ConversationMeta, id)).toolGroups?.slice(), ctx);
+    try {
+      await toggle(bot, true);
+      expect((await tools(cobot)).at(-1)).toBe("list_bots");
+      // To "Just chat": the bot has no groups and its cobot loses the group's tools in the same commit.
+      await harness.commit((tx) => setProfile(tx, bot, "empty", profiles), ctx);
+      expect(await groupsOf(bot)).toBeUndefined();
+      expect(await tools(cobot)).not.toContain("list_bots");
+      // Back on default: still off until the owner turns it on.
+      await harness.commit((tx) => setProfile(tx, bot, "default", profiles), ctx);
+      expect(await groupsOf(bot)).toBeUndefined();
+      expect(await tools(bot)).not.toContain("list_bots");
+      expect(await tools(cobot)).not.toContain("list_bots");
+      // The web's order: the profile first, then the group, in one commit.
+      await harness.commit((tx) => setProfile(tx, bot, "empty", profiles), ctx);
+      await harness.commit(async (tx) => {
+        await setProfile(tx, bot, "default", profiles);
+        await switchToolGroups(tx, bot, { computers: true }, profiles);
+      }, ctx);
+      expect(await groupsOf(bot)).toEqual(["computers"]);
+      expect((await tools(cobot)).at(-1)).toBe("list_bots");
     } finally {
       await harness.close(ctx);
     }

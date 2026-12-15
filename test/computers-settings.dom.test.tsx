@@ -5,7 +5,7 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computerBots, SettingsComputersSection } from "../src/client/SettingsComputersSection.tsx";
-import type { ComputersList } from "../src/client/computers-api.ts";
+import { type ComputersList, installCommands } from "../src/client/computers-api.ts";
 import { type SettingsNav, SettingsNavContext } from "../src/client/settings-nav.tsx";
 import type { ConversationSummary } from "../src/protocol.ts";
 import { cleanup, click, mount } from "./helpers/dom.tsx";
@@ -119,8 +119,71 @@ describe("Settings → Computers", () => {
     const text = document.body.textContent ?? "";
     expect(text).toContain("ABCD-EFGH-JKMN-PQRS-TVWX");
     expect(text).toContain(
-      "printf '%s' 'ABCD-EFGH-JKMN-PQRS-TVWX' | ./pi-env install --gateway https://mipi.example --code-stdin",
+      "printf '%s' 'ABCD-EFGH-JKMN-PQRS-TVWX' | ./pi-env install --gateway 'https://mipi.example' --code-stdin --name 'Computer'",
     );
-    expect(text).toContain("| .\\pi-env.exe install --gateway https://mipi.example --code-stdin");
+    expect(text).toContain(
+      "'ABCD-EFGH-JKMN-PQRS-TVWX' | .\\pi-env.exe install --gateway 'https://mipi.example' --code-stdin --name 'Computer'",
+    );
+  });
+
+  it("quotes any PC name so the commands paste safely in bash and PowerShell", () => {
+    const pairing = {
+      code: "ABCD-EFGH-JKMN-PQRS-TVWX",
+      expiresAt: "2026-12-15T12:15:00.000Z",
+      gateway: "https://mipi.example",
+    };
+    const { linux, windows } = installCommands(pairing, `Jo's $(rm -rf ~) \`pc\``);
+    expect(linux.endsWith(`--name 'Jo'\\''s $(rm -rf ~) \`pc\`'`)).toBe(true);
+    expect(windows.endsWith(`--name 'Jo''s $(rm -rf ~) \`pc\`'`)).toBe(true);
+  });
+
+  it("shows the folders as saved, normalized, and again after a Refresh", async () => {
+    const computer = {
+      id: "6e7a6359-0000-4000-8000-000000000000",
+      name: "Farmland",
+      roots: [] as string[],
+      paired: true,
+      online: true,
+      connectedAt: "2026-12-15T12:00:00.000Z",
+      lastAutoPongAt: "2026-12-15T12:05:00.000Z",
+      fallbackPings: 2,
+    };
+    let current: ComputersList = { enabled: true, computers: [computer] };
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as any) : undefined;
+      if (input === "/api/computers/roots") {
+        // The server keeps each folder once.
+        const roots = [...new Set(body.roots as string[])];
+        current = { ...current, computers: [{ ...computer, roots }] };
+        return Response.json(current.computers[0]);
+      }
+      return Response.json(current);
+    });
+    await show();
+    // The idle ping shows while online, and the pings that woke MiPi.
+    expect(document.body.textContent).toContain("2 pings woke MiPi");
+    const area = document.querySelector("textarea")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(area, "/home/me/src/a\n  /home/me/src/a  \n\n");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const save = () =>
+      [...document.querySelectorAll("button")].find(
+        (one) => one.textContent?.trim() === "Save folders",
+      );
+    await act(async () => click(save()!));
+    for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+    expect(document.querySelector("textarea")!.value).toBe("/home/me/src/a");
+    expect(save()).toBeUndefined();
+
+    // Changed elsewhere (pnpm computers roots), then Refresh: the field shows it.
+    current = { ...current, computers: [{ ...computer, roots: ["/srv/b"] }] };
+    const refresh = [...document.querySelectorAll("button")].find(
+      (one) => one.textContent?.trim() === "Refresh",
+    )!;
+    await act(async () => click(refresh));
+    for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+    expect(document.querySelector("textarea")!.value).toBe("/srv/b");
   });
 });

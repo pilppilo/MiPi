@@ -59,6 +59,20 @@ const when = (iso: string | undefined): string =>
     ? ""
     : new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
+/**
+ * How its idle pings were answered while online: Cloudflare's last auto-answer, and the pings that woke MiPi instead
+ * (more than none means pi-env's ping no longer matches, so every ping wakes MiPi: check the pinned version).
+ */
+function idle(computer: ComputerView): string | undefined {
+  if (!computer.online) return undefined;
+  const pings = computer.fallbackPings ?? 0;
+  const last =
+    computer.lastAutoPongAt === undefined || computer.lastAutoPongAt === null
+      ? "No idle ping answered yet"
+      : `Idle ping answered ${when(computer.lastAutoPongAt)}`;
+  return pings === 0 ? last : `${last}; ${pings} ping${pings === 1 ? "" : "s"} woke MiPi`;
+}
+
 function status(computer: ComputerView, enabled: boolean): string {
   if (!computer.paired) return "Revoked: pair it again";
   if (!enabled) return "Paused";
@@ -200,7 +214,7 @@ export function SettingsComputersSection({
               <SwitchRow
                 key={bot.id}
                 title={label(bot)}
-                detail={bot.kind === "main" ? "MiPi" : bot.purpose}
+                {...(bot.kind === "main" ? {} : { detail: bot.purpose })}
                 checked={bot.toolGroups?.includes(COMPUTERS_TOOL_GROUP) === true}
                 disabled={locked}
                 onChange={(on) => switchBot(bot, on)}
@@ -353,6 +367,12 @@ function ComputerGroup({
 }) {
   const saved = computer.roots.join("\n");
   const [draft, setDraft] = useState(saved);
+  // The saved list changed (a save, which normalizes it, or a Refresh after another change): the draft follows it.
+  const [seen, setSeen] = useState(saved);
+  if (seen !== saved) {
+    setSeen(saved);
+    setDraft(saved);
+  }
   const rootsId = useId();
   const roots = draft
     .split("\n")
@@ -367,7 +387,10 @@ function ComputerGroup({
         <InfoRow
           title="Status"
           value={status(computer, enabled)}
-          {...(checked === undefined ? {} : { detail: checked })}
+          {...(checked === undefined && idle(computer) === undefined
+            ? {}
+            : { detail: [checked, idle(computer)].filter(Boolean).join(" · ") })}
+          {...((computer.fallbackPings ?? 0) > 0 ? { detailTone: "waiting" as const } : {})}
         />
         <form
           onSubmit={(event) => {
