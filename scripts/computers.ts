@@ -51,9 +51,12 @@ function parseCommandLine() {
 }
 
 const { values, positionals } = readArgs();
-const [command, ...folders] = positionals;
-if (command === undefined) usageError("No command given.");
-if (!COMMANDS.includes(command as Command)) usageError(`Unknown command: ${command}`);
+const isCommand = (value: string): value is Command =>
+  (COMMANDS as readonly string[]).includes(value);
+const [given, ...folders] = positionals;
+if (given === undefined) usageError("No command given.");
+if (!isCommand(given)) usageError(`Unknown command: ${given}`);
+const command: Command = given;
 // An empty value counts as unset, like the deploy's secrets.
 const url = values.url || process.env.MIPI_URL || undefined;
 if (url === undefined) usageError("No lane URL: pass --url <lane URL> or set MIPI_URL.");
@@ -82,7 +85,7 @@ try {
   // Inside the try: missing credentials are an AdminError, printed as one line.
   const call = adminClientFromEnv(url, process.env);
   const computer = values.computer;
-  switch (command as Command) {
+  switch (command) {
     case "list":
       console.log(JSON.stringify(await call("GET", `${BASE}/computers`), null, 2));
       break;
@@ -108,6 +111,10 @@ try {
         JSON.stringify(await call("POST", `${BASE}/roots`, { computer, roots: folders }), null, 2),
       );
       break;
+    default: {
+      const _: never = command;
+      throw new Error(`Unhandled command: ${String(_)}`);
+    }
   }
 } catch (error) {
   console.error(error instanceof AdminError ? error.message : String(error));

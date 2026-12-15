@@ -72,13 +72,13 @@ cd package\bin\pi-env-windows-x64
 (`tar` comes with Windows 10 and later.)
 
 - **Linux:** `printf '%s' '<code>' | ./pi-env install --gateway <lane URL> --code-stdin --name "Desk PC"`. It installs a systemd user service that starts at login, and turns on lingering so it runs without a session.
-- **Windows (PowerShell):** `'<code>' | .\pi-env.exe install --gateway <lane URL> --code-stdin --name "Desk PC"`. It installs a scheduled task at logon. Install Git for Windows first: commands run through Git Bash. Upstream marks the Windows task unvalidated as of pi-env 1.9.1; Milestone 2's job is to find out.
+- **Windows (PowerShell):** `'<code>' | .\pi-env.exe install --gateway <lane URL> --code-stdin --name "Desk PC"`. It installs a scheduled task at logon. Install Git for Windows first: commands run through Git Bash. Upstream marks the Windows task unvalidated; on MiPi's staging test it connected and came back after a reboot, but it runs in a visible console window, and closing that window disconnects the PC. Leave the window open until the windowless fix lands (MIPI-163).
 
 `pi-env status` on the PC (`.\pi-env.exe status` in PowerShell) shows `relay: connected` once it is in.
 
 ## 5. Check, roots, revoke, remove
 
-With `MIPI_URL` set (above); these are the same in PowerShell, except comments start with `#` there too and a Windows folder goes in double quotes:
+With `MIPI_URL` set (above). The commands are the same in PowerShell; put a Windows folder in double quotes:
 
 ```sh
 pnpm computers list                        # each PC: id, name, roots, paired, online; idle pings (below)
