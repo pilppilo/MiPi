@@ -160,10 +160,11 @@ jobs:
           name="mipi"; [ "$TARGET" = staging ] && name="mipi-staging"
           echo "WORKER_URL=https://$name.$subdomain.workers.dev" >> "$GITHUB_ENV"
 
-      - name: Check the vault key
+      - name: Check the keys
         # Before anything ships: refuses when the lane has bot secrets and this deploy's MIPI_VAULT_KEY is missing, isn't
         # a key, or matches neither the stored key nor MIPI_VAULT_KEY_PREVIOUS, so an unset secret never replaces a live
-        # lane key with "off".
+        # lane key with "off". Also refuses a MIPI_PC_TOKEN_KEY that is set but isn't 32 bytes of base64 (MIPI-153), which
+        # the Worker would otherwise refuse only at run time, leaving the relay off.
         run: node scripts/deploy.ts vault-check --url "$WORKER_URL"
 
       - name: Back up the agent
@@ -215,7 +216,7 @@ jobs:
           # an unset one as "off", which is under 24 characters and accepted by nothing: removing RELAY_TOKEN turns the
           # relay off, and removing RELAY_TOKEN_PREVIOUS after a rotation stops the old token working. OPENCODE_USAGE_KEY
           # is written the same way, so removing it stops the readout using it. Both vault keys are too: removing
-          # MIPI_VAULT_KEY_PREVIOUS after a rotation stops the old key working ("Check the vault key" already refused a
+          # MIPI_VAULT_KEY_PREVIOUS after a rotation stops the old key working ("Check the keys" already refused a
           # deploy that would lock bot secrets). The web search keys are too: removing one turns that backend off. So is
           # VAPID_PRIVATE_KEY: removing it turns Web Push off. So is MIPI_PC_TOKEN_KEY: removing it turns the relay off.
           # Access settings ride with the version as vars (they're not secret); unset, Access stays off.

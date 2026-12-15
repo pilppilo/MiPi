@@ -47,7 +47,7 @@ import {
 } from "../src/agent/vault.ts";
 import { parseVaultKey, toBase64, vaultKeyFingerprint } from "../src/lib/vault-key.ts";
 import type { DiagInput } from "../src/agent/diag.ts";
-import { vaultDeployCheck } from "../scripts/vault-check.ts";
+import { pcTokenKeyCheck, vaultDeployCheck } from "../scripts/vault-check.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { createBot, createCobot, createSideChat } from "../src/agent/bots.ts";
 import { PROFILES } from "./mipi.ts";
@@ -1954,6 +1954,25 @@ describe("the agent's vault", () => {
 
 describe("the deploy's vault check", () => {
   const fingerprintA = () => vaultKeyFingerprint(new Uint8Array(32).fill(7));
+
+  it("refuses a computers relay key that is set but isn't one, and passes none or a real key (MIPI-153)", () => {
+    expect(pcTokenKeyCheck(undefined)).toMatchObject({ ok: true });
+    expect(pcTokenKeyCheck("")).toMatchObject({ ok: true });
+    expect(pcTokenKeyCheck("off")).toMatchObject({ ok: true });
+    expect(pcTokenKeyCheck(KEY_A)).toMatchObject({
+      ok: true,
+      message: "MIPI_PC_TOKEN_KEY is a key.",
+    });
+    const notBase64 = pcTokenKeyCheck("not base64!");
+    expect(notBase64.ok).toBe(false);
+    expect(notBase64.ok ? "" : notBase64.reason).toMatch(
+      /^MIPI_PC_TOKEN_KEY is not base64\. Make one with /,
+    );
+    expect(pcTokenKeyCheck(toBase64(new Uint8Array(16)))).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/^MIPI_PC_TOKEN_KEY is 16 bytes; it must be 32\. /),
+    });
+  });
 
   it("passes a lane with no vault or no bot secrets, and refuses a key that isn't one", async () => {
     expect(
