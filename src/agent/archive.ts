@@ -252,9 +252,9 @@ export async function restoreBot(
     case "main":
       throw new Error("MiPi can't be restored.");
     case "bot":
-      return restoreBotTree(tx, id, meta);
+      return restoreBotTree(tx, id, meta, profiles);
     case "cobot":
-      return restoreCobot(tx, id, meta);
+      return restoreCobot(tx, id, meta, profiles);
     case "chat":
       return restoreAlone(tx, id, meta);
     case undefined:
@@ -276,12 +276,18 @@ async function restoreBotTree(
   tx: Tx,
   id: ConversationId,
   meta: ConversationMetaState,
+  profiles: Profiles,
 ): Promise<Restored> {
   const at = meta.archivedAt;
   // Live already: its live cobots, whose held reminders a restore cut short may have left.
   const cobots = await cobotsOf(tx, id, (archivedAt) => archivedAt === at);
   if (at === undefined) return { restored: [], conversations: [id, ...cobots] };
   const ids = [id, ...cobots];
+  // Its cobots' tools from its tool groups as they are now (MIPI-153): nothing changes them while it is archived, but
+  // a restore says so itself rather than rely on that.
+  for (const cobot of cobots) {
+    await setProfile(tx, cobot, profileOf(await tx.doc(ConversationMeta, cobot)), profiles);
+  }
   await unarchive(tx, ids);
   return { restored: ids, conversations: ids };
 }
@@ -291,6 +297,7 @@ async function restoreCobot(
   tx: Tx,
   id: ConversationId,
   meta: ConversationMetaState,
+  profiles: Profiles,
 ): Promise<Restored> {
   const parentId = meta.bot as ConversationId | undefined;
   const parent = parentId === undefined ? undefined : await tx.doc(ConversationMeta, parentId);
@@ -308,6 +315,8 @@ async function restoreCobot(
       `${parent.name ?? "Its bot"} already has a live cobot named ${meta.name}. Archive that one first.`,
     );
   }
+  // Its bot's tool groups as they are now (MIPI-153): the owner may have turned one on or off while it was archived.
+  await setProfile(tx, id, profileOf(meta), profiles);
   return restoreAlone(tx, id, meta);
 }
 

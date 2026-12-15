@@ -1,17 +1,27 @@
 /**
- * Headless setup of the owner's computers (MIPI-153), through the admin API with the deploy service token
- * (`/api/admin/gateways/computers/…`, `scripts/computers.ts`). There is no Settings screen for it.
+ * Setup of the owner's computers (MIPI-153): the same calls behind Settings → Computers (`/api/computers/…`, the
+ * owner's sign-in, `settings-routes.ts` in this folder) and the headless admin API with the deploy service token
+ * (`/api/admin/gateways/computers/…`, `scripts/computers.ts`).
  *
- *   GET  /computers                       → { computers: [{ id, name, roots, paired, online, connectedAt,
+ *   GET  /computers                       → { enabled, computers: [{ id, name, roots, paired, online, connectedAt,
  *                                             lastAutoPongAt, fallbackPings }] }: the last three while online
- *   POST /pair    { name?, computer? }    → { code, expiresAt, gateway }: a one-time code for `pi-env install`
+ *   POST /switch  { enabled }             → the list: turns computers on, or pauses them (off keeps the pairings)
+ *   POST /pair    { name?, computer? }    → { code, expiresAt, gateway, piEnvVersion }: a one-time code for `pi-env install`
  *   POST /check   { computer }            → { hello, exec, milliseconds }: a session with `hello` and one `exec`
+ *
+ * While computers are paused, `pair` and `check` answer `409`; the list, roots, revoke and remove still work.
  *   POST /roots   { computer, roots }     → the record: the project folders MiPi may use there (from Milestone 3)
  *   POST /revoke  { computer }            → its tokens stop working at once; it must be paired again
  *   POST /remove  { computer }            → revoked and forgotten
  */
 import type { GatewayAdminReply, GatewayAdminRequest } from "../../../agent/gateways.ts";
-import { cleanName, ComputerOffline, type ComputersRuntime } from "./relay.ts";
+import {
+  cleanName,
+  ComputerOffline,
+  COMPUTERS_OFF_MESSAGE,
+  ComputersOff,
+  type ComputersRuntime,
+} from "./relay.ts";
 import { SERVER_ID } from "./routes.ts";
 import { PiEnvError, SessionLost } from "./session.ts";
 import { hashSecret, newPairingCode, normalizeCode, TOKEN_KEY_BINDING } from "./tokens.ts";
@@ -43,7 +53,7 @@ export async function handleAdmin(
   if (key.kind === "off") {
     return refuse(
       409,
-      `The relay is off: set ${TOKEN_KEY_BINDING} for this lane (docs/computers.md)`,
+      `The relay is off: computers need ${TOKEN_KEY_BINDING} set on this lane (docs/computers.md)`,
     );
   }
   const route = `${request.method} ${request.subpath}`;
@@ -51,7 +61,14 @@ export async function handleAdmin(
   if (request.method !== "POST") return refuse(404, "Not found");
   const computer = field(request.body, "computer");
   switch (request.subpath) {
+    case "/switch": {
+      const enabled = field(request.body, "enabled");
+      if (typeof enabled !== "boolean") return refuse(400, "enabled must be true or false");
+      runtime.setEnabled(enabled);
+      return list(runtime);
+    }
     case "/pair":
+      if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
       return pair(runtime, request);
     case "/check":
     case "/roots":
@@ -61,7 +78,10 @@ export async function handleAdmin(
         return refuse(400, "computer must be a computer's id (GET /computers lists them)");
       }
       if (runtime.store.computer(computer) === undefined) return refuse(404, "No such computer");
-      if (request.subpath === "/check") return check(runtime, computer);
+      if (request.subpath === "/check") {
+        if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
+        return check(runtime, computer);
+      }
       if (request.subpath === "/roots")
         return roots(runtime, computer, field(request.body, "roots"));
       if (request.subpath === "/revoke") {
@@ -78,6 +98,7 @@ export async function handleAdmin(
 
 function list(runtime: ComputersRuntime): GatewayAdminReply {
   return reply(200, {
+    enabled: runtime.enabled(),
     computers: runtime.store.computers().map((record) => {
       const online = runtime.online(record.id);
       return {
@@ -127,6 +148,7 @@ async function pair(
     code,
     expiresAt: new Date(expiresAt).toISOString(),
     gateway: request.origin,
+    piEnvVersion: PI_ENV_VERSION,
   });
 }
 
@@ -191,7 +213,11 @@ async function check(runtime: ComputersRuntime, computer: string): Promise<Gatew
       }),
     );
   } catch (error) {
-    if (error instanceof ComputerOffline || error instanceof SessionLost) {
+    if (
+      error instanceof ComputerOffline ||
+      error instanceof ComputersOff ||
+      error instanceof SessionLost
+    ) {
       return refuse(409, error.message);
     }
     if (error instanceof PiEnvError)

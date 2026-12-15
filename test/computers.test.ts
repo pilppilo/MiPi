@@ -22,7 +22,9 @@ import {
   CODES_TABLE,
   COMPUTERS_TABLE,
   GRANTS_TABLE,
+  SETTINGS_TABLE,
 } from "../src/extensions/optional/computers/store.ts";
+import { withSpikeToken } from "./spike.ts";
 import { createGateways, socketOwner } from "../src/agent/gateways.ts";
 
 const ADMIN = "test-admin-token";
@@ -31,12 +33,24 @@ let owners = 0;
 
 const serverId = (): string => crypto.randomUUID();
 
-/** A fresh agent per test, as the diagnostics tests do. */
-function lane(overrides: Record<string, string> = {}) {
+/**
+ * A fresh agent per test, as the diagnostics tests do. Computers are off on every new lane (MIPI-153 Milestone 3a), so
+ * the first admin call turns them on, unless `{ on: false }`.
+ */
+function lane(overrides: Record<string, string> = {}, { on = true }: { on?: boolean } = {}) {
   const owner = `pc-owner-${++owners}-${Date.now()}`;
   const laneEnv = { ...env, MIPI_OWNER: owner, ...overrides } as Env;
   const call = (request: Request) => worker.fetch(request, laneEnv);
-  const admin = async (method: "GET" | "POST", path: string, body?: unknown) => {
+  let switched = !on;
+  const admin = async (
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+  ): Promise<{ status: number; body: Record<string, any> }> => {
+    if (!switched) {
+      switched = true;
+      expect((await admin("POST", "/switch", { enabled: true })).status).toBe(200);
+    }
     const response = await call(
       new Request(`${base}/api/admin/gateways/computers${path}`, {
         method,
@@ -285,8 +299,8 @@ describe("relay paths", () => {
     expect([401, 403]).toContain(response.status);
   });
 
-  it("is off, 404 everywhere, without a key", async () => {
-    const l = lane({ MIPI_PC_TOKEN_KEY: "off" });
+  it("is off, 404 everywhere, without a vault key to derive its own from", async () => {
+    const l = lane({ MIPI_VAULT_KEY: "off" });
     const response = await l.call(
       new Request(`${base}/v1/oauth/token`, { method: "POST", body: "client_id=pi-env" }),
     );
@@ -302,8 +316,8 @@ describe("relay paths", () => {
     expect(
       (await l.upgrade(`/v1/servers/${id}/connect`, "mpa1.x.y", "pi-server.host.v5")).status,
     ).toBe(401);
-    // Signed with another key.
-    const other = await tokenKey(() => "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=");
+    // Signed with a key derived from another vault key.
+    const other = await tokenKey(() => "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=");
     if (other.kind !== "key") throw new Error("key");
     const forged = await signAccess(other.key, {
       serverId: id,
@@ -320,7 +334,7 @@ describe("relay paths", () => {
 
 describe("tokens", () => {
   it("signs and verifies, and refuses an expired or altered token", async () => {
-    const key = await tokenKey(() => env.MIPI_PC_TOKEN_KEY);
+    const key = await tokenKey(() => env.MIPI_VAULT_KEY);
     if (key.kind !== "key") throw new Error("key");
     const id = serverId();
     const now = Date.now();
@@ -634,6 +648,148 @@ describe("admin", () => {
     const l = lane();
     const response = await l.call(new Request(`${base}/api/admin/gateways/computers/computers`));
     expect(response.status).toBe(401);
+  });
+});
+
+describe("the master switch (Milestone 3a)", () => {
+  it("is off on a new lane: pairing and checks wait, and the PCs are refused with 409, never 401", async () => {
+    const l = lane({}, { on: false });
+    expect((await l.admin("GET", "/computers")).body).toEqual({ enabled: false, computers: [] });
+    expect(await l.admin("POST", "/pair", {})).toEqual({
+      status: 409,
+      body: { error: "Computers is turned off: turn it on first" },
+    });
+    // pi-env would report a 400 or 401 as a removed machine: a paused relay answers 409.
+    const token = await l.token({ grant_type: "refresh_token", refresh_token: "mpr1_x" });
+    expect(token.status).toBe(409);
+    expect(await token.json()).toMatchObject({ error: "computers_paused" });
+    expect((await l.admin("POST", "/switch", { enabled: "yes" })).status).toBe(400);
+  });
+
+  it("pauses at once and keeps the pairing, so the PC reconnects without a new code", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const host = await connectHost(l, machine);
+    const off = await l.admin("POST", "/switch", { enabled: false });
+    expect(off.body).toMatchObject({
+      enabled: false,
+      computers: [{ paired: true, online: false }],
+    });
+    expect(await host.box.close()).toMatchObject({ code: 1001, reason: "Computers is turned off" });
+    // Its token is still good at the edge; the agent answers 409 to the connect, the refresh and a check.
+    expect(
+      (
+        await l.upgrade(
+          `/v1/servers/${machine.id}/connect?replace=1`,
+          machine.access,
+          "pi-server.host.v5",
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (await l.token({ grant_type: "refresh_token", refresh_token: machine.refresh })).status,
+    ).toBe(409);
+    expect((await l.admin("POST", "/check", { computer: machine.id })).status).toBe(409);
+
+    await l.admin("POST", "/switch", { enabled: true });
+    const back = await connectHost(l, machine);
+    expect((await l.admin("GET", "/computers")).body.computers[0]).toMatchObject({
+      paired: true,
+      online: true,
+    });
+    // Its refresh token still works too.
+    expect(
+      (await l.token({ grant_type: "refresh_token", refresh_token: machine.refresh })).status,
+    ).toBe(200);
+    back.socket.close(1000);
+  });
+
+  it("keeps the switch in an exported table", async () => {
+    const l = lane();
+    await l.admin("GET", "/computers");
+    expect(isUnexportedTable(SETTINGS_TABLE)).toBe(false);
+    const rows = await runInDurableObject(l.stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ name: string; value: string }>(`SELECT name, value FROM ${SETTINGS_TABLE}`)
+        .toArray(),
+    );
+    expect(rows).toEqual([{ name: "enabled", value: "on" }]);
+  });
+});
+
+describe("the signing key (Milestone 3a)", () => {
+  it("is derived from the vault key: a PC with a token signed any other way refreshes, never re-pairs", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    // A token as Milestone 2 signed it, with the retired MIPI_PC_TOKEN_KEY used as the HMAC key itself.
+    const old = await crypto.subtle.importKey(
+      "raw",
+      Uint8Array.from(atob("ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8="), (c) => c.charCodeAt(0)),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const stale = await signAccess(old, {
+      serverId: machine.id,
+      grantId: "g",
+      expiresAt: Date.now() / 1000 + 600,
+    });
+    expect(
+      (await l.upgrade(`/v1/servers/${machine.id}/connect?replace=1`, stale, "pi-server.host.v5"))
+        .status,
+    ).toBe(401);
+    // pi-env refreshes after a 401: the refresh token is a hash in the store, not a signature, so it still works.
+    const refreshed = await l.token({
+      grant_type: "refresh_token",
+      refresh_token: machine.refresh,
+    });
+    expect(refreshed.status).toBe(200);
+    const fresh = ((await refreshed.json()) as Record<string, string>).access_token!;
+    const host = await connectHost(l, { id: machine.id, access: fresh });
+    host.socket.close(1000);
+  });
+});
+
+describe("Settings → Computers (/api/computers)", () => {
+  const same = {
+    Origin: base,
+    "Sec-Fetch-Site": "same-origin",
+    "Content-Type": "application/json",
+  };
+
+  it("is behind the owner's sign-in and the same-origin rule, and answers as the admin API does", async () => {
+    const l = lane({}, { on: false });
+    expect((await l.call(new Request(`${base}/api/computers/computers`))).status).toBe(401);
+    const cross = await l.call(
+      withSpikeToken(`${base}/api/computers/switch`, {
+        method: "POST",
+        headers: { ...same, Origin: "https://evil.example", "Sec-Fetch-Site": "cross-site" },
+        body: JSON.stringify({ enabled: true }),
+      }),
+    );
+    expect(cross.status).toBe(403);
+    const on = await l.call(
+      withSpikeToken(`${base}/api/computers/switch`, {
+        method: "POST",
+        headers: same,
+        body: JSON.stringify({ enabled: true }),
+      }),
+    );
+    expect(on.status).toBe(200);
+    expect(await on.json()).toEqual({ enabled: true, computers: [] });
+    const code = await l.call(
+      withSpikeToken(`${base}/api/computers/pair`, {
+        method: "POST",
+        headers: same,
+        body: JSON.stringify({ name: "Desk" }),
+      }),
+    );
+    expect(code.status).toBe(200);
+    expect(await code.json()).toMatchObject({ gateway: base, piEnvVersion: "1.10.0" });
+    const bad = await l.call(
+      withSpikeToken(`${base}/api/computers/pair`, { method: "POST", headers: same, body: "{" }),
+    );
+    expect(bad.status).toBe(400);
   });
 });
 

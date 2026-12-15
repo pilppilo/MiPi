@@ -20,7 +20,7 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { archivedIn, backfillArchived } from "./archive.ts";
-import { Bots, type BotsState, ConversationMeta, setProfile } from "./conversations.ts";
+import { Bots, type BotsState, ConversationMeta, profileOf, setProfile } from "./conversations.ts";
 import { MAIN_PROFILE, PICKABLE_PROFILES, type ProfileName, type Profiles } from "./profiles.ts";
 
 export const ACTIVE_BOT_LIMIT = 20;
@@ -459,4 +459,44 @@ export async function findLiveCobot(
   return matches.length === 1
     ? { kind: "found", cobot }
     : { kind: "ambiguous", count: matches.length };
+}
+
+/**
+ * The owner turns opt-in tool groups on or off for MiPi or a purpose bot (MIPI-153), in the caller's commit. Only a
+ * group its profile declares; never for a cobot (it follows its bot), a side chat, a fork or a chat from before bots.
+ * Its tools change from its next request, and its live cobots' in the same commit, since Pi Durable keeps each
+ * conversation's tools (`setProfile`); an archived cobot catches up when it is restored (`restoreBot`).
+ */
+export async function switchToolGroups(
+  tx: Tx,
+  id: ConversationId,
+  change: Readonly<Record<string, boolean>>,
+  profiles: Profiles,
+): Promise<void> {
+  const meta = await tx.doc(ConversationMeta, id);
+  if (meta.kind !== "main" && meta.kind !== "bot") {
+    throw new Error(
+      meta.kind === "cobot"
+        ? "A cobot uses its bot's tool groups: change them on its bot"
+        : "Only MiPi and purpose bots have tool groups to turn on",
+    );
+  }
+  const profile = profileOf(meta);
+  const offered = profiles.groupsOf(profile);
+  const groups = new Set(meta.toolGroups ?? []);
+  for (const [group, on] of Object.entries(change)) {
+    if (on && !offered.includes(group)) {
+      throw new Error(`The ${profile} profile has no ${group} tools to turn on`);
+    }
+    if (on) groups.add(group);
+    else groups.delete(group);
+  }
+  const next = [...groups].sort();
+  if (next.join("\n") === (meta.toolGroups ?? []).join("\n")) return;
+  if (next.length === 0) delete meta.toolGroups;
+  else meta.toolGroups = next;
+  await setProfile(tx, id, profile, profiles);
+  for (const cobot of await liveCobots(tx, id)) {
+    await setProfile(tx, cobot.id, profileOf(await tx.doc(ConversationMeta, cobot.id)), profiles);
+  }
 }

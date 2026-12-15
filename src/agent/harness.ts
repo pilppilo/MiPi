@@ -42,6 +42,7 @@ import {
   type Connectors,
   createConnectors,
   type DoorRegistration,
+  type GatewayLookup,
 } from "./connectors.ts";
 import { createProviders, type Providers } from "./providers.ts";
 import { providerLimitsExtension } from "./limits.ts";
@@ -82,6 +83,8 @@ export interface HarnessConfig {
   readonly browserMeter?: BrowserMeter;
   /** The lane's shared image fitter when tool image admission is enabled. */
   readonly toolImages?: ChatImages;
+  /** The open gateways' runtimes by owner (`Connectors.gateway`, MIPI-153). Default: none. */
+  readonly gateway?: GatewayLookup;
   /** The tool profile new top-level conversations start on (`MIPI_PROFILE`). Default: `default`. */
   readonly profile?: ProfileName;
   /** Tests only: other model access and default model. */
@@ -241,6 +244,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     config.readEnv ?? (() => undefined),
     browsers,
     toolImages,
+    config.gateway,
   );
   bindConnectors(core[0]!, connectors);
   // A replaced extension isn't running, so its providers aren't registered (as with wake sources).

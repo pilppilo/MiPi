@@ -630,6 +630,88 @@ describe("chat application", () => {
     }
   });
 
+  it("turns a bot's tool groups on and off from the web, on its summary (MIPI-153)", async () => {
+    const response = await openSession(sessionSocketUrl("tool-groups", "Alice", "tool-groups-1"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    type Summary = { id: number; toolGroups?: string[] };
+    type Snapshot = {
+      type: string;
+      session?: { conversations: Summary[]; capabilities?: string[] };
+    };
+    const first = await messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot");
+    expect(first.session?.capabilities).toEqual(
+      expect.arrayContaining(["bot.toolGroups", "computers"]),
+    );
+    const main = (
+      await messages.nextMatching<{ type: string; conversationId: number }>(
+        ({ type }) => type === "conversation.view",
+      )
+    ).conversationId;
+    const configure = async (toolGroups: Record<string, boolean>) => {
+      const requestId = crypto.randomUUID();
+      socket.send(
+        JSON.stringify({
+          type: "conversation.configure",
+          requestId,
+          conversationId: main,
+          toolGroups,
+        }),
+      );
+      let snapshot: Snapshot | undefined;
+      let result: { type: string; requestId?: string; ok?: boolean } | undefined;
+      while (snapshot === undefined || result === undefined) {
+        const frame = await messages.next<Snapshot & { requestId?: string; ok?: boolean }>();
+        if (frame.type === "session.snapshot") snapshot = frame;
+        if (frame.type === "command.result" && frame.requestId === requestId) result = frame;
+      }
+      expect(result).toMatchObject({ ok: true });
+      return snapshot.session?.conversations.find(({ id }) => id === main);
+    };
+    try {
+      // Off for MiPi too until the owner turns it on.
+      expect(
+        first.session?.conversations.find(({ id }) => id === main)?.toolGroups,
+      ).toBeUndefined();
+      expect((await configure({ computers: true }))?.toolGroups).toEqual(["computers"]);
+      expect((await configure({ computers: false }))?.toolGroups).toBeUndefined();
+      // A bot on "Just chat" moved to default and given the group in one command: the profile applies first.
+      const created = crypto.randomUUID();
+      socket.send(
+        JSON.stringify({
+          type: "bot.create",
+          requestId: created,
+          name: "Plain",
+          purpose: "Chat.",
+          profile: "empty",
+        }),
+      );
+      const plain = (
+        await messages.nextMatching<{ type: string; requestId?: string; conversationId?: number }>(
+          (message) => message.type === "command.result" && message.requestId === created,
+        )
+      ).conversationId!;
+      const both = crypto.randomUUID();
+      socket.send(
+        JSON.stringify({
+          type: "conversation.configure",
+          requestId: both,
+          conversationId: plain,
+          profile: "default",
+          toolGroups: { computers: true },
+        }),
+      );
+      expect(
+        await messages.nextMatching<{ type: string; requestId?: string }>(
+          (message) => message.type === "command.result" && message.requestId === both,
+        ),
+      ).toMatchObject({ ok: true });
+    } finally {
+      socket.close(1000, "test complete");
+    }
+  });
+
   it("refuses a personality for a cobot, a fork and an archived bot, and keeps the bot's (MIPI-147 review)", async () => {
     const sessionId = "personality-refusals";
     const { garden, cobot, fork, archived } = await seedSession(
@@ -2415,8 +2497,10 @@ describe("chat application", () => {
           "approvals",
           "bot.marks",
           "bot.personality",
+          "bot.toolGroups",
           "browser",
           "chat.boundedHistory",
+          "computers",
           "diagnostics",
           "history.search",
           "models.configure",

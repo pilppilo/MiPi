@@ -10,6 +10,7 @@
  */
 import type { BotKind } from "./conversations.ts";
 import type { ToolRegistration } from "./pi/durable.ts";
+import { isToolGroupId } from "../protocol.ts";
 
 export const PROFILE_NAMES = ["default", "empty", "pidu", "main"] as const;
 export type ProfileName = (typeof PROFILE_NAMES)[number];
@@ -31,6 +32,13 @@ export interface ProfileEntry {
    * itself, such as its cobots, that its cobots and side chats on the same profile would only see refused.
    */
   readonly botTools?: readonly string[];
+  /**
+   * Opt-in tool groups (MIPI-153), by id: tool names offered last, in id order, only to a conversation whose bot turned
+   * the group on (`ConversationMetaState.toolGroups`: MiPi or a purpose bot for itself, a cobot through its bot). Off
+   * for every bot until the owner turns it on, so a new group never reaches a conversation on its own. The ids are the
+   * extensions' to name; core only checks that a profile declares the one asked for.
+   */
+  readonly toolGroups?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Every profile's description and tool names: plain data, supplied by the composition root. */
@@ -98,8 +106,15 @@ export class Profiles {
     this.#table = table;
     this.#tools = tools;
     for (const name of PROFILE_NAMES) {
+      for (const id of this.groupsOf(name)) {
+        if (!isToolGroupId(id)) throw new Error(`Profile "${name}" declares tool group "${id}"`);
+      }
+    }
+    for (const name of PROFILE_NAMES) {
       if (name === MAIN_PROFILE) continue;
-      for (const tool of KINDS.flatMap((kind) => this.toolsFor(name, kind))) {
+      // Every group on: a group's tools must keep the rule too.
+      const groups = this.groupsOf(name);
+      for (const tool of KINDS.flatMap((kind) => this.toolsFor(name, kind, groups))) {
         if (tool.writesOutside === true && tool.approval === undefined) {
           throw new Error(
             `Profile "${name}" offers "${tool.name}", which writes outside MiPi without asking the owner first`,
@@ -117,17 +132,29 @@ export class Profiles {
     return this.#table[profile].description;
   }
 
+  /** The opt-in tool groups `profile` declares, sorted: what a bot on it may turn on. */
+  groupsOf(profile: ProfileName): readonly string[] {
+    return Object.keys(this.#table[profile].toolGroups ?? {}).sort();
+  }
+
   /**
    * The tools a conversation of `kind` on `profile` is offered: the profile's own, then its bot-scoped ones for a
-   * conversation that acts for a bot, then its bot tools for a purpose bot. The only place profiles become tool
+   * conversation that acts for a bot, then its bot tools for a purpose bot, then the tools of each group turned on
+   * (`groups`, its bot's: `toolGroupsOf`) that the profile declares, in id order. The only place profiles become tool
    * registrations.
    */
-  toolsFor(profile: ProfileName, kind?: BotKind): ToolRegistration[] {
+  toolsFor(
+    profile: ProfileName,
+    kind?: BotKind,
+    groups: readonly string[] = [],
+  ): ToolRegistration[] {
     const entry = this.#table[profile];
+    const on = new Set(actsForBot(kind) ? groups : []);
     const names = [
       ...entry.tools,
       ...(actsForBot(kind) ? (entry.botScopedTools ?? []) : []),
       ...(kind === "bot" ? (entry.botTools ?? []) : []),
+      ...this.groupsOf(profile).flatMap((id) => (on.has(id) ? (entry.toolGroups?.[id] ?? []) : [])),
     ];
     return names.flatMap((name) => {
       const tool = this.#tools.get(name);
@@ -135,11 +162,18 @@ export class Profiles {
     });
   }
 
-  /** Every profile's tool names, in one string: a different one means some conversation may need new tools. */
+  /**
+   * Every profile's tool names, each group's too, in one string: a different one means some conversation may need new
+   * tools.
+   */
   digest(): string {
     const names = (tools: readonly ToolRegistration[]) => tools.map((tool) => tool.name);
     return JSON.stringify(
-      PROFILE_NAMES.map((name) => [name, ...KINDS.map((kind) => names(this.toolsFor(name, kind)))]),
+      PROFILE_NAMES.map((name) => [
+        name,
+        ...KINDS.map((kind) => names(this.toolsFor(name, kind))),
+        ...this.groupsOf(name).map((id) => [id, ...names(this.toolsFor(name, "bot", [id]))]),
+      ]),
     );
   }
 }
