@@ -84,6 +84,32 @@ export function cleanName(value: unknown): string | undefined {
   return name.length === 0 ? undefined : name.slice(0, MAX_NAME_CHARACTERS);
 }
 
+/** What a host socket keeps across hibernation: when it connected, and how many pings MiPi answered in code. */
+interface HostAttachment {
+  readonly connectedAt: number;
+  readonly fallbackPings: number;
+}
+
+/** A host socket's attachment as stored (an older build stored only `connectedAt`). */
+function hostAttachment(socket: WebSocket): HostAttachment {
+  const stored: unknown = socket.deserializeAttachment();
+  // Stored data read back.
+  const record =
+    typeof stored === "object" && stored !== null ? (stored as Record<string, unknown>) : {};
+  const number = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0;
+  return { connectedAt: number(record.connectedAt), fallbackPings: number(record.fallbackPings) };
+}
+
+/** Whether a machine is connected, since when, and how its idle pings were answered. */
+export interface HostStatus {
+  readonly connectedAt: number;
+  /** When Cloudflare's auto-response last answered its idle ping; undefined if it hasn't on this connection. */
+  readonly lastAutoPongAt: number | undefined;
+  /** Pings MiPi had to answer in code on this connection (each woke the agent): 0 while the auto-response matches. */
+  readonly fallbackPings: number;
+}
+
 interface WaitingChannel {
   readonly serverId: string;
   readonly resolve: (socket: WebSocket) => void;
@@ -199,17 +225,12 @@ export class ComputersRuntime implements GatewayRuntime {
     }
   }
 
-  /** Whether a machine's host socket is open now, and since when. */
-  online(serverId: string): { readonly connectedAt: number } | undefined {
+  /** Whether a machine's host socket is open now, since when, and how its idle pings were answered. */
+  online(serverId: string): HostStatus | undefined {
     const host = this.#hostSocket(serverId);
     if (host === undefined) return undefined;
-    const attachment: unknown = host.deserializeAttachment();
-    // Stored data read back.
-    const connectedAt =
-      typeof attachment === "object" && attachment !== null && "connectedAt" in attachment
-        ? Number(attachment.connectedAt)
-        : 0;
-    return { connectedAt };
+    const { connectedAt, fallbackPings } = hostAttachment(host);
+    return { connectedAt, lastAutoPongAt: this.#context.autoResponseAt(host), fallbackPings };
   }
 
   /** Ends a machine's grant and its sockets: it can't connect again until it is paired again. */
@@ -323,7 +344,10 @@ export class ComputersRuntime implements GatewayRuntime {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.#context.accept(server, [HOST_TAG, serverTag(serverId)]);
-    server.serializeAttachment({ connectedAt: Date.now() });
+    server.serializeAttachment({
+      connectedAt: Date.now(),
+      fallbackPings: 0,
+    } satisfies HostAttachment);
     this.#context.diag.emit({
       level: "info",
       source: SOURCE,
@@ -368,7 +392,13 @@ export class ComputersRuntime implements GatewayRuntime {
     if (typeof control !== "object" || control === null) return;
     const { type, connection_id: id, code } = control as Record<string, unknown>;
     if (type === "ping") {
-      // The auto-response answers the exact text; this is a ping written any other way.
+      // The auto-response answers the exact text; this is a ping written any other way, and it woke the agent. Counted
+      // on the socket, so `list` shows when pi-env's ping stops matching (MIPI-153 setup feedback #5).
+      const attachment = hostAttachment(socket);
+      socket.serializeAttachment({
+        ...attachment,
+        fallbackPings: attachment.fallbackPings + 1,
+      } satisfies HostAttachment);
       socket.send(HOST_PONG);
       return;
     }

@@ -15,7 +15,8 @@
  * - **Private tables.** A gateway's raw SQL tables are named `app_private_*` and are never exported or restored
  *   (`maintenance.ts`): pairing codes, hashed tokens, grants.
  * - **Auto-response.** At most one gateway may declare a static ping and pong that the runtime answers without waking
- *   the agent (`setWebSocketAutoResponse`), so an idle connection costs no wake-ups.
+ *   the agent (`setWebSocketAutoResponse`), so an idle connection costs no wake-ups. `GatewayContext.autoResponseAt`
+ *   says when it last did, per socket, so a gateway can show that it works.
  * - **Admin.** The deploy service token's admin API reaches a runtime's `admin` at `/api/admin/gateways/<owner>/…`, for
  *   headless setup such as pairing.
  *
@@ -75,6 +76,8 @@ export interface GatewayContext {
   sockets(tag?: string): WebSocket[];
   /** A socket's own tags, without the owner's. */
   tags(socket: WebSocket): readonly string[];
+  /** When the runtime last answered this socket with the auto-response (epoch ms), or undefined if it never has. */
+  autoResponseAt(socket: WebSocket): number | undefined;
 }
 
 /** A request on the admin API, below `/api/admin/gateways/<owner>`. */

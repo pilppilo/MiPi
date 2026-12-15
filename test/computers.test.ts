@@ -467,14 +467,29 @@ describe("host socket and sessions", () => {
     const l = lane();
     const machine = await pair(l);
     const host = await connectHost(l, machine);
+    const status = async () => (await l.admin("GET", "/computers")).body.computers[0];
+    expect(await status()).toMatchObject({ online: true, lastAutoPongAt: null, fallbackPings: 0 });
+
     host.socket.send(HOST_PING);
     expect(await host.box.next((message) => (message === HOST_PONG ? message : undefined))).toBe(
       HOST_PONG,
     );
+    // The exact ping is Cloudflare's to answer: it shows up as the last auto-answer, never as a fallback.
+    const auto = await status();
+    expect(auto.fallbackPings).toBe(0);
+    expect(Date.parse(auto.lastAutoPongAt)).not.toBeNaN();
+
     host.socket.send('{"version":2,"type":"ping"}');
     expect(await host.box.next((message) => (message === HOST_PONG ? message : undefined))).toBe(
       HOST_PONG,
     );
+    // Any other ping wakes the agent and is counted, so a pi-env that changes its ping shows in `list`.
+    expect(await status()).toMatchObject({ fallbackPings: 1, lastAutoPongAt: auto.lastAutoPongAt });
+
+    // A reconnect (`replace=1`) starts both afresh.
+    const again = await connectHost(l, machine);
+    expect(await status()).toMatchObject({ online: true, lastAutoPongAt: null, fallbackPings: 0 });
+    again.socket.close(1000);
     host.socket.close(1000);
   });
 
