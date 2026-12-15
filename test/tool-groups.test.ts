@@ -132,6 +132,23 @@ describe("opt-in tool groups (MIPI-153)", () => {
     }
   });
 
+  it("gives cobots restored with their bot its groups as they are then", async () => {
+    const { harness, profiles, bot, cobot, tools, toggle } = await open();
+    try {
+      await toggle(bot, true);
+      await harness.commit((tx) => archiveBot(tx, bot, 1), ctx);
+      // Not reachable from the web while archived; changed here to show the restore re-applies them anyway.
+      await harness.commit(async (tx) => {
+        delete (await tx.doc(ConversationMeta, bot)).toolGroups;
+      }, ctx);
+      expect((await tools(cobot)).at(-1)).toBe("list_bots");
+      await harness.commit((tx) => restoreBot(tx, bot, profiles), ctx);
+      expect(await tools(cobot)).not.toContain("list_bots");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("is kept by the startup sync, which never strips a group from a bot or its cobots", async () => {
     const { harness, profiles, bot, cobot, tools, toggle } = await open();
     try {

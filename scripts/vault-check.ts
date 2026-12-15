@@ -3,7 +3,6 @@
  * agent's admin status and refuses a deploy that would lock server-encrypted Vault items: a lane with encrypted items but no key, a key
  * that matches neither the stored fingerprint nor (while rotating) `MIPI_VAULT_KEY_PREVIOUS`, or a key that isn't a
  * key. Kept apart from `deploy.ts` (which runs on import) so tests can call it.
-
  */
 import { parseVaultKey, vaultKeyFingerprint } from "../src/lib/vault-key.ts";
 

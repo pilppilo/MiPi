@@ -118,11 +118,13 @@ describe("Settings → Computers", () => {
     for (let i = 0; i < 4; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
     const text = document.body.textContent ?? "";
     expect(text).toContain("ABCD-EFGH-JKMN-PQRS-TVWX");
+    // No name typed: no --name, so pi-env names the PC after its host name.
     expect(text).toContain(
-      "printf '%s' 'ABCD-EFGH-JKMN-PQRS-TVWX' | ./pi-env install --gateway 'https://mipi.example' --code-stdin --name 'Computer'",
+      "printf '%s' 'ABCD-EFGH-JKMN-PQRS-TVWX' | ./pi-env install --gateway 'https://mipi.example' --code-stdin",
     );
+    expect(text).not.toContain("--name");
     expect(text).toContain(
-      "'ABCD-EFGH-JKMN-PQRS-TVWX' | .\\pi-env.exe install --gateway 'https://mipi.example' --code-stdin --name 'Computer'",
+      "'ABCD-EFGH-JKMN-PQRS-TVWX' | .\\pi-env.exe install --gateway 'https://mipi.example' --code-stdin",
     );
   });
 
@@ -185,5 +187,42 @@ describe("Settings → Computers", () => {
     await act(async () => click(refresh));
     for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
     expect(document.querySelector("textarea")!.value).toBe("/srv/b");
+  });
+
+  it("clears Save when a save keeps the same folders it had (a duplicate dropped)", async () => {
+    const computer = {
+      id: "6e7a6359-0000-4000-8000-000000000001",
+      name: "Desk",
+      roots: ["/home/me/src/a"],
+      paired: true,
+      online: false,
+    };
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (input === "/api/computers/roots") {
+        const body = JSON.parse(String(init?.body)) as { roots: string[] };
+        return Response.json({
+          id: computer.id,
+          name: "Desk",
+          roots: [...new Set(body.roots)],
+          createdAt: 1,
+        });
+      }
+      return Response.json({ enabled: true, computers: [computer] });
+    });
+    await show();
+    const area = document.querySelector("textarea")!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(area, "/home/me/src/a\n/home/me/src/a\n");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const save = () =>
+      [...document.querySelectorAll("button")].find(
+        (one) => one.textContent?.trim() === "Save folders",
+      );
+    await act(async () => click(save()!));
+    for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+    expect(document.querySelector("textarea")!.value).toBe("/home/me/src/a");
+    expect(save()).toBeUndefined();
   });
 });

@@ -28,6 +28,14 @@ export interface PairingCode {
   readonly piEnvVersion?: string;
 }
 
+/** A PC's record, as `POST /roots` answers: the folders as the server kept them (each once). */
+export interface ComputerRecordView {
+  readonly id: string;
+  readonly name: string;
+  readonly roots: readonly string[];
+  readonly createdAt: number;
+}
+
 export interface CheckResult {
   readonly hello: Record<string, unknown>;
   readonly exec: { readonly exitCode?: number; readonly output?: string; readonly error?: string };
@@ -74,7 +82,7 @@ export const computersApi = {
   check: (computer: string) =>
     request<CheckResult>("/check", { method: "POST", body: { computer } }),
   setRoots: (computer: string, roots: readonly string[]) =>
-    request<ComputerView>("/roots", { method: "POST", body: { computer, roots } }),
+    request<ComputerRecordView>("/roots", { method: "POST", body: { computer, roots } }),
   revoke: (computer: string) =>
     request<ComputersList>("/revoke", { method: "POST", body: { computer } }),
   remove: (computer: string) =>
@@ -88,12 +96,13 @@ export const computersApi = {
  */
 export function installCommands(
   pairing: PairingCode,
-  name: string,
+  /** None: pi-env names the PC after its host name. */
+  name?: string,
 ): { readonly linux: string; readonly windows: string } {
   const bash = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   const powershell = (value: string) => `'${value.replaceAll("'", "''")}'`;
   return {
-    linux: `printf '%s' ${bash(pairing.code)} | ./pi-env install --gateway ${bash(pairing.gateway)} --code-stdin --name ${bash(name)}`,
-    windows: `${powershell(pairing.code)} | .\\pi-env.exe install --gateway ${powershell(pairing.gateway)} --code-stdin --name ${powershell(name)}`,
+    linux: `printf '%s' ${bash(pairing.code)} | ./pi-env install --gateway ${bash(pairing.gateway)} --code-stdin${name === undefined ? "" : ` --name ${bash(name)}`}`,
+    windows: `${powershell(pairing.code)} | .\\pi-env.exe install --gateway ${powershell(pairing.gateway)} --code-stdin${name === undefined ? "" : ` --name ${powershell(name)}`}`,
   };
 }

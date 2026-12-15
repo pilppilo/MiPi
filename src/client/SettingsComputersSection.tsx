@@ -94,7 +94,9 @@ export function SettingsComputersSection({
   const [failure, setFailure] = useState<string | undefined>();
   const [busy, setBusy] = useState<string | undefined>();
   const [pairName, setPairName] = useState("");
-  const [pairing, setPairing] = useState<{ code: PairingCode; name: string } | undefined>();
+  const [pairing, setPairing] = useState<
+    { readonly code: PairingCode; readonly name?: string } | undefined
+  >();
   const [checked, setChecked] = useState<Record<string, string>>({});
   const nameId = useId();
 
@@ -162,8 +164,9 @@ export function SettingsComputersSection({
       const code = await computersApi.pair(
         computer === undefined ? (name.length === 0 ? {} : { name }) : { computer: computer.id },
       );
-      setPairing({ code, name: name.length === 0 ? "Computer" : name });
-      setPairName("");
+      // No name typed: pi-env names the PC after its host name, as `pnpm computers pair` leaves it.
+      setPairing(name.length === 0 ? { code } : { code, name });
+      if (computer === undefined) setPairName("");
     });
   };
 
@@ -227,7 +230,7 @@ export function SettingsComputersSection({
       {pairing === undefined ? null : (
         <PairingCard
           pairing={pairing.code}
-          name={pairing.name}
+          {...(pairing.name === undefined ? {} : { name: pairing.name })}
           onDone={() => {
             setPairing(undefined);
             void act("refresh", () => load());
@@ -282,12 +285,14 @@ export function SettingsComputersSection({
               setChecked((current) => ({ ...current, [computer.id]: text }));
             })
           }
-          onRoots={(roots) =>
-            void act(`roots:${computer.id}`, async () => {
-              await computersApi.setRoots(computer.id, roots);
+          onRoots={async (roots) => {
+            let saved: readonly string[] | undefined;
+            await act(`roots:${computer.id}`, async () => {
+              saved = (await computersApi.setRoots(computer.id, roots)).roots;
               await load();
-            })
-          }
+            });
+            return saved;
+          }}
           onPairAgain={() => pair(computer)}
           onRevoke={() =>
             void act(`revoke:${computer.id}`, async () =>
@@ -315,7 +320,7 @@ function PairingCard({
   onDone,
 }: {
   readonly pairing: PairingCode;
-  readonly name: string;
+  readonly name?: string;
   readonly onDone: () => void;
 }) {
   const commands = installCommands(pairing, name);
@@ -360,7 +365,8 @@ function ComputerGroup({
   readonly busy: string | undefined;
   readonly checked: string | undefined;
   readonly onCheck: () => void;
-  readonly onRoots: (roots: readonly string[]) => void;
+  /** Saves the folders; resolves with the list as the server kept it, or undefined when the save failed. */
+  readonly onRoots: (roots: readonly string[]) => Promise<readonly string[] | undefined>;
   readonly onPairAgain: () => void;
   readonly onRevoke: () => void;
   readonly onRemove: () => Promise<void>;
@@ -395,7 +401,11 @@ function ComputerGroup({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            onRoots(roots);
+            // The draft becomes what was kept, even when that equals the list saved before (a duplicate or a blank
+            // line dropped), so Save goes away.
+            void onRoots(roots).then((kept) => {
+              if (kept !== undefined) setDraft(kept.join("\n"));
+            });
           }}
         >
           <FieldRow label="Folders" htmlFor={rootsId}>

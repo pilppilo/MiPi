@@ -74,13 +74,19 @@ const bash = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 const powershell = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 
 /** The commands to run on the PC, for the code `pair` made: every value single-quoted, so any name pastes safely. */
-function installHelp(reply: { code: string; expiresAt: string; gateway: string }): string {
+function installHelp(reply: {
+  code: string;
+  expiresAt: string;
+  gateway: string;
+  piEnvVersion?: string;
+}): string {
+  const version = reply.piEnvVersion ?? "1.10.0";
   const linuxName = values.name === undefined ? "" : ` --name ${bash(values.name)}`;
   const windowsName = values.name === undefined ? "" : ` --name ${powershell(values.name)}`;
   return [
     `Pairing code: ${reply.code} (one use, until ${reply.expiresAt})`,
     "",
-    "On Linux (pi-env 1.10.0, from the npm package @earendil-works/pi-env, bin/pi-env-linux-x64/pi-env):",
+    `On Linux (pi-env ${version}, from the npm package @earendil-works/pi-env@${version}, bin/pi-env-linux-x64/pi-env):`,
     `  printf '%s' ${bash(reply.code)} | ./pi-env install --gateway ${bash(reply.gateway)} --code-stdin${linuxName}`,
     "",
     "On Windows, in PowerShell (bin\\pi-env-windows-x64\\pi-env.exe; Git for Windows must be installed):",
@@ -109,14 +115,15 @@ try {
       console.log(JSON.stringify(await call("GET", `${BASE}/computers`), null, 2));
       break;
     case "pair": {
-      const reply = await call<{ code: string; expiresAt: string; gateway: string }>(
-        "POST",
-        `${BASE}/pair`,
-        {
-          ...(values.name === undefined ? {} : { name: values.name }),
-          ...(computer === undefined ? {} : { computer }),
-        },
-      );
+      const reply = await call<{
+        code: string;
+        expiresAt: string;
+        gateway: string;
+        piEnvVersion?: string;
+      }>("POST", `${BASE}/pair`, {
+        ...(values.name === undefined ? {} : { name: values.name }),
+        ...(computer === undefined ? {} : { computer }),
+      });
       console.log(installHelp(reply));
       break;
     }
