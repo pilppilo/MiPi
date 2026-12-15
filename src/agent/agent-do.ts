@@ -1706,6 +1706,8 @@ export class MipiAgent extends DurableObject<Env> {
                   (tag === undefined || this.ctx.getTags(socket).includes(tag)),
               ),
           tags: (socket) => this.ctx.getTags(socket).slice(1),
+          autoResponseAt: (socket) =>
+            this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? undefined,
         };
       });
     } catch (error) {

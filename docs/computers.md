@@ -51,7 +51,7 @@ It prints a one-time code (15 minutes) and the command for each system. Get `pi-
 ## 5. Check, roots, revoke, remove
 
 ```sh
-pnpm computers list   --url …                    # each PC: id, name, roots, paired, online
+pnpm computers list   --url …                    # each PC: id, name, roots, paired, online; idle pings (below)
 pnpm computers check  --url … --computer <id>    # hello (version, os, home) and `echo mipi-check`
 pnpm computers roots  --url … --computer <id> /home/me/src/MiPi "C:\Users\me\src\MiPi"
 pnpm computers revoke --url … --computer <id>    # its connection drops and its tokens stop at once
@@ -71,5 +71,5 @@ The PC records (id, name, roots) are in backups. Pairing codes, tokens and grant
 - Pair a Linux PC and a Windows PC; `check` answers `exec: { exitCode: 0, output: "mipi-check\n" }` on both (on Windows, through Git Bash).
 - Put each PC to sleep and wake it: `list` shows it offline, then online again within about a minute, with no new pairing.
 - Reboot each PC: the service starts at login and the PC comes back online.
-- Leave a PC connected for an hour: the agent's idle pings are answered by Cloudflare's auto-response, so the Durable Object's request count doesn't grow by one per ping (Workers & Pages → `mipi-staging` → Metrics).
+- Leave a PC connected and idle for an hour, then `list`: `lastAutoPongAt` is within the last minute or so (Cloudflare answered the agent's idle ping without waking the agent) and `fallbackPings` is still `0`. A growing `fallbackPings` means pi-env's ping no longer matches the auto-response byte for byte (ledger L25), so every ping wakes the agent: check the pinned pi-env version. Both reset when the PC reconnects.
 - `revoke` drops the connection at once, and `pi-env status` shows `revoked`.

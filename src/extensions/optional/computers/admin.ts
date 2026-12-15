@@ -2,7 +2,8 @@
  * Headless setup of the owner's computers (MIPI-153), through the admin API with the deploy service token
  * (`/api/admin/gateways/computers/…`, `scripts/computers.ts`). There is no Settings screen for it.
  *
- *   GET  /computers                       → { relay, computers: [{ id, name, roots, paired, online, connectedAt }] }
+ *   GET  /computers                       → { relay, computers: [{ id, name, roots, paired, online, connectedAt,
+ *                                             lastAutoPongAt, fallbackPings }] }: the last two while online
  *   POST /pair    { name?, computer? }    → { code, expiresAt, gateway }: a one-time code for `pi-env install`
  *   POST /check   { computer }            → { hello, exec, milliseconds }: a session with `hello` and one `exec`
  *   POST /roots   { computer, roots }     → the record: the project folders MiPi may use there (from Milestone 3)
@@ -87,7 +88,15 @@ function list(runtime: ComputersRuntime): GatewayAdminReply {
         online: online !== undefined,
         ...(online === undefined
           ? {}
-          : { connectedAt: new Date(online.connectedAt).toISOString() }),
+          : {
+              connectedAt: new Date(online.connectedAt).toISOString(),
+              // The idle ping: Cloudflare's last auto-answer, and the pings that woke the agent instead.
+              lastAutoPongAt:
+                online.lastAutoPongAt === undefined
+                  ? null
+                  : new Date(online.lastAutoPongAt).toISOString(),
+              fallbackPings: online.fallbackPings,
+            }),
       };
     }),
   });
