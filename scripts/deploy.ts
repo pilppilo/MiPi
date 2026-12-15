@@ -10,7 +10,8 @@
  *   node scripts/deploy.ts restore-bookmark --url … --bookmark <bookmark>
  *   node scripts/deploy.ts check-rollback  --from <deployed version> --to <target version> [--force]
  *                                           [--include-unreleased]   (count `.changeset/` one-way changes too)
- *   node scripts/deploy.ts vault-check     --url …   (refuses a deploy whose MIPI_VAULT_KEY would lock bot secrets)
+ *   node scripts/deploy.ts vault-check     --url …   (refuses a deploy whose MIPI_VAULT_KEY would lock bot secrets,
+ *                                                     or whose MIPI_PC_TOKEN_KEY isn't a key)
  *
  * A backup pauses the agent for as long as the export takes (its harness is closed and doors answer 503), then
  * reopens it. A restore wipes the agent first; the startup guard then decides whether the running build may open it.
@@ -20,7 +21,7 @@ import { parseArgs } from "node:util";
 import { adminClientFromEnv, hasAgentToBackUp } from "./admin-client.ts";
 import { readChangesets } from "./changesets.ts";
 import { oneWayChangesets, oneWayReleasesCrossed, parseChangelog } from "./release-notes.ts";
-import { type DeployedVault, vaultDeployCheck } from "./vault-check.ts";
+import { type DeployedVault, pcTokenKeyCheck, vaultDeployCheck } from "./vault-check.ts";
 
 interface ExportRow {
   readonly table: string;
@@ -169,9 +170,13 @@ async function status(): Promise<void> {
 
 /**
  * Before `wrangler deploy` (COD-255): the key this deploy ships (`MIPI_VAULT_KEY`, and `MIPI_VAULT_KEY_PREVIOUS` while
- * rotating, from the environment) against what the running agent stored. A lane with no agent yet passes.
+ * rotating, from the environment) against what the running agent stored. A lane with no agent yet passes. First, with
+ * no call to the lane, the computers relay's key (`MIPI_PC_TOKEN_KEY`, MIPI-153) must be a key if it is set.
  */
 async function vaultCheck(): Promise<void> {
+  const pcKey = pcTokenKeyCheck(process.env.MIPI_PC_TOKEN_KEY);
+  if (!pcKey.ok) throw new Error(`Key check refused the deploy: ${pcKey.reason}`);
+  console.log(`Key check: ${pcKey.message}`);
   const call = adminClient(required("url"));
   // A new lane (404) has no vault yet, but its key is still checked: a malformed one would lock it from the start.
   const status = (await hasAgentToBackUp(call))
