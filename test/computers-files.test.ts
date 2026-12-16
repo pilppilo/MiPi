@@ -425,6 +425,32 @@ describe("reading a computer", () => {
     expect(pc.ops.some(({ op }) => op === "open" || op === "pread")).toBe(false);
   });
 
+  it("resolves a symlinked home by default and refuses the same link as an explicit path", async () => {
+    const pc = new FakePc("linux", "/home/me")
+      .dir("/var")
+      .dir("/var/home")
+      .dir("/var/home/me")
+      .dir("/var/home/me/Projects")
+      .dir("/var/home/me/.ssh")
+      .link("/home", "/var/home");
+    const info = await hello(pc);
+    await expect(browseFolders(pc, info, undefined)).resolves.toEqual({
+      path: "/var/home/me",
+      folders: [{ name: "Projects" }],
+      truncated: false,
+    });
+    await expect(browseFolders(pc, info, "/home/me")).rejects.toThrow(/is a link/);
+
+    const deniedHome = new FakePc("linux", "/home/me")
+      .dir("/home")
+      .dir("/home/.ssh")
+      .link("/home/me", "/home/.ssh");
+    await expect(browseFolders(deniedHome, await hello(deniedHome), undefined)).rejects.toThrow(
+      /never lists/,
+    );
+    expect(deniedHome.ops.some(({ op }) => op === "opendir")).toBe(false);
+  });
+
   it("finds folders after many ordinary files", async () => {
     const pc = linuxPc().dir("/home/me/Downloads");
     for (let i = 0; i < 1_201; i++) pc.file("/home/me/Downloads/file-" + i, "");
@@ -638,6 +664,25 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
         0,
         MAX_READ_BYTES,
       ]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("omits the continuation when a file shrinks and pread returns no bytes", async () => {
+    const path = "/home/me/src/app/shrunk.txt";
+    const pc = linuxPc().file(path, "");
+    pc.reportedSize = 20;
+    const agent = await openAgent(new FakeAccess(pc, [DESK]));
+    try {
+      const result = await agent.call(agent.main, COMPUTER_READ_TOOL, { path, offset: 5 });
+      expect(result.isError).toBe(false);
+      expect(result.text).toContain('range="bytes 5–5 of 20"');
+      expect(result.text).not.toContain("read on with offset");
+      expect(pc.ops.filter(({ op }) => op === "pread")).toEqual([
+        { op: "pread", json: { handle: expect.any(Number), offset: 5, length: 15 } },
+      ]);
+      expect(pc.openHandles).toBe(0);
     } finally {
       await agent.harness.close(ctx);
     }

@@ -7,8 +7,8 @@
  *   of the path, as asked and as resolved, is checked against the denylist (`paths.ts`).
  * - A file is opened with `noFollow` and read with `pread`, up to a cap; a file with a NUL byte is binary and refused.
  * - Folder names (`browseFolders`) may be listed anywhere on the PC, never contents: one level, folders only, links
- *   shown but never entered, denylisted and system names hidden. Only the path as asked is listed, never one that
- *   resolves elsewhere.
+ *   shown and denylisted and system names hidden. Explicit paths may not traverse links. The default starts in
+ *   the resolved home folder reported by the PC.
  *
  * pi-ledger L25: protocol 1's `hello`, `realpath`, `opendir`, `readdir`, `open` and `pread` (pi-env 1.10.0,
  * `packages/env/docs/protocol.md`).
@@ -258,7 +258,7 @@ export async function readFile(
       offset: start,
       bytesRead: payload.length,
       text,
-      more: start + payload.length < size,
+      more: payload.length > 0 && start + payload.length < size,
     };
   } finally {
     await ask(session, "close", { handle }).catch(() => undefined);
@@ -273,8 +273,7 @@ export interface FolderName {
 
 /**
  * The names of the folders in `path` (default: the PC's home folder), anywhere on the PC: names only, one level,
- * links shown but never entered, denied names hidden. `path` itself must be a real folder: one that resolves to
- * another path (it is, or goes through, a link) is refused.
+ * with denied names hidden. An explicit path must resolve to itself. The default uses the resolved home folder.
  */
 export async function browseFolders(
   session: Requester,
@@ -289,14 +288,18 @@ export async function browseFolders(
     throw new ReadRefused("That folder is one MiPi never lists (secrets and keys are off limits).");
   }
   const real = await resolved(session, info.flavor, folder);
-  if (!samePath(real, folder)) {
+  if (path !== undefined && !samePath(real, folder)) {
     throw new ReadRefused(
       `${JSON.stringify(start)} is a link or goes through one; MiPi doesn't follow links when listing folders.`,
     );
   }
+  if (deniedParts(real.parts)) {
+    throw new ReadRefused("That folder is one MiPi never lists (secrets and keys are off limits).");
+  }
+  const target = path === undefined ? real : folder;
   const { entries: found, truncated } = await entries(
     session,
-    folder,
+    target,
     MAX_FOLDER_NAMES,
     (kind) => kind === "directory" || kind === "symlink",
   );
@@ -304,5 +307,5 @@ export async function browseFolders(
   const folders = found.map(({ kind, name }): FolderName =>
     kind === "symlink" ? { name, link: true } : { name },
   );
-  return { path: formatPath(folder), folders, truncated };
+  return { path: formatPath(target), folders, truncated };
 }

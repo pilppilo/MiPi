@@ -22,7 +22,6 @@ import type {
   ToolRegistration,
 } from "../../../agent/pi/durable.ts";
 import { int, obj, opt, str } from "../../../agent/pi/schema.ts";
-import { askFacts } from "../../../agent/vault.ts";
 import { attribute, defang } from "../../../lib/fence.ts";
 import {
   browseFolders,
@@ -171,15 +170,18 @@ async function gate(
   botsOnly: boolean,
 ): Promise<Gated> {
   const refused = (body: string): Gated => ({ kind: "refused", result: text(body, true) });
-  const { nonOwner, kind } = await api.commit(async (tx) => {
-    const facts = await askFacts(tx, api.registry, api.conversationId, api.callId);
-    return {
-      nonOwner: facts.nonOwnerInput,
-      kind: (await tx.doc(ConversationMeta, api.conversationId)).kind,
-    };
+  const refusal = await api.commit(async (tx) => {
+    const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
+    if (inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner")) {
+      return NOT_OWNER_TURN;
+    }
+    if (botsOnly) {
+      const { kind } = await tx.doc(ConversationMeta, api.conversationId);
+      if (kind !== "main" && kind !== "bot") return COBOT_REFUSAL;
+    }
+    return undefined;
   }, context);
-  if (nonOwner) return refused(NOT_OWNER_TURN);
-  if (botsOnly && kind !== "main" && kind !== "bot") return refused(COBOT_REFUSAL);
+  if (refusal !== undefined) return refused(refusal);
   const access = accessOf(api);
   if (access === undefined) return refused(NOT_RUNNING);
   if (!access.enabled()) return refused(TURNED_OFF);
@@ -343,9 +345,9 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     name: COMPUTER_FOLDERS_TOOL,
     label: "Computer folders",
     description:
-      "List the names of the folders in one folder of the owner's computer (default: the home folder), anywhere on it, to find a " +
-      "folder to ask the owner for. Names only, never what is in them; links are shown but not followed, and secret and " +
-      "system folders are hidden. Reading files still needs the folder to be allowed.",
+      "List the names of the folders in one folder of the owner's computer (default: the resolved home folder), to find a " +
+      "folder to ask the owner for. Explicit paths cannot go through links, and secret and system folders are hidden. " +
+      "Reading files still needs the folder to be allowed.",
     parameters: obj({
       computer: computerArgument,
       path: opt(
