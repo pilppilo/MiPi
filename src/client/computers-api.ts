@@ -48,6 +48,15 @@ export interface CheckResult {
 
 const ROOT = "/api/computers";
 
+export class ComputersRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function request<T>(
   path: string,
   { method = "GET", body, signal }: { method?: string; body?: unknown; signal?: AbortSignal } = {},
@@ -64,13 +73,14 @@ async function request<T>(
   });
   if (!response.ok) {
     const failure: unknown = await response.json().catch(() => null);
-    throw new Error(
+    throw new ComputersRequestError(
       failure !== null &&
         typeof failure === "object" &&
         "error" in failure &&
         typeof failure.error === "string"
         ? failure.error
         : `Computers request failed (${response.status}).`,
+      response.status,
     );
   }
   return (await response.json()) as T;

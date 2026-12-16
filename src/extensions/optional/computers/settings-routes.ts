@@ -13,7 +13,7 @@ import type {
   ExtensionRouteRequest,
 } from "../../../agent/routes.ts";
 import { cleanName, ComputersRuntime } from "./relay.ts";
-import { hashSecret, normalizeCode } from "./tokens.ts";
+import { hashSecret, normalizeCode, relayKeyProblem } from "./tokens.ts";
 
 /** The extension's name, which is also its gateway's owner (`Connectors.gateway`). */
 export const COMPUTERS_OWNER = "computers";
@@ -62,9 +62,10 @@ async function deviceDecision(runtime: ComputersRuntime, body: unknown, approve:
   if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(code)) {
     return json({ error: "Enter the short code shown on the computer." }, 400);
   }
-  const key = await runtime.key();
+  const problem = relayKeyProblem(await runtime.key());
+  if (problem !== undefined) return json({ error: problem }, 409);
   const hash = await hashSecret(code);
-  if (key.kind !== "key" || !runtime.enabled()) {
+  if (!runtime.enabled()) {
     return json({ error: "Turn Computers on before pairing." }, 409);
   }
   const id = runtime.store.pendingDevice(hash, Date.now());

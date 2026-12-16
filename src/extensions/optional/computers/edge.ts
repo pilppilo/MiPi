@@ -9,13 +9,13 @@ import type { EdgeVerdict } from "../../../agent/gateways.ts";
 import type { ReadEnv } from "../../../agent/pi/models.ts";
 import { matchRoute } from "./routes.ts";
 import { bearer, tokenKey, verifyAccess } from "./tokens.ts";
-import { CHANNEL_PROTOCOL, HOST_PROTOCOL, upgradeRefusal } from "./relay.ts";
+import { CHANNEL_PROTOCOL, HOST_PROTOCOL, json as relayJson, upgradeRefusal } from "./relay.ts";
 import { MAX_OAUTH_BODY_BYTES, oauthForm, requestedComputer } from "./device.ts";
 import { installScript } from "./install.ts";
 
 const answer = (body: unknown, status: number, headers?: HeadersInit): EdgeVerdict => ({
   kind: "answer",
-  response: Response.json(body, { status, headers }),
+  response: relayJson(body, status, headers),
 });
 
 export async function relayEdge(request: Request, readEnv: ReadEnv): Promise<EdgeVerdict> {

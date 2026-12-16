@@ -17,7 +17,12 @@ import { matchRoute } from "../src/extensions/optional/computers/routes.ts";
 import { HOST_PING, HOST_PONG } from "../src/extensions/optional/computers/relay.ts";
 import { DEVICE_GRANT } from "../src/extensions/optional/computers/device.ts";
 import { rootProblem } from "../src/extensions/optional/computers/admin.ts";
-import { signAccess, tokenKey, verifyAccess } from "../src/extensions/optional/computers/tokens.ts";
+import {
+  relayKeyProblem,
+  signAccess,
+  tokenKey,
+  verifyAccess,
+} from "../src/extensions/optional/computers/tokens.ts";
 import { isUnexportedTable } from "../src/agent/maintenance.ts";
 import {
   CODES_TABLE,
@@ -94,6 +99,7 @@ async function pair(l: Lane, id = serverId(), name = "Test PC") {
     server_id: id,
   });
   expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
   const grant = (await response.json()) as Record<string, any>;
   return {
     id,
@@ -845,6 +851,14 @@ describe("Settings → Computers (/api/computers)", () => {
       expect(script).toContain("install --gateway 'https://mipi.example'");
       expect(script).toMatch(/[0-9a-f]{128}/);
     }
+  });
+
+  it("identifies an unconfigured relay when reviewing a device code", async () => {
+    expect(relayKeyProblem(await tokenKey(() => "off"))).toContain("computers need MIPI_VAULT_KEY");
+    const invalid = await tokenKey(() => "invalid");
+    expect(invalid.kind).toBe("invalid");
+    expect(relayKeyProblem(invalid)).toContain("MIPI_VAULT_KEY");
+    expect(relayKeyProblem(await tokenKey(() => env.MIPI_VAULT_KEY))).toBeUndefined();
   });
 
   it("checks device requests, caps pending codes and drops them on pause or expiry", async () => {

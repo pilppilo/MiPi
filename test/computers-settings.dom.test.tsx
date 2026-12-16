@@ -39,7 +39,11 @@ const conversations: ConversationSummary[] = [
   { id: 6, kind: "bot", name: "Old", purpose: "Old.", profile: "default", archivedAt: 1 },
 ];
 
-function api(initial: ComputersList, previewKind: "new" | "repair" = "repair") {
+function api(
+  initial: ComputersList,
+  previewKind: "new" | "repair" = "repair",
+  approvalStatus = 200,
+) {
   const sent: { url: string; method: string; body: unknown }[] = [];
   let current = initial;
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
@@ -66,7 +70,11 @@ function api(initial: ComputersList, previewKind: "new" | "repair" = "repair") {
         ...(previewKind === "repair" ? { name: "Desk PC" } : {}),
       });
     }
-    if (input === "/api/computers/device/approve") return Response.json({ approved: true });
+    if (input === "/api/computers/device/approve") {
+      return approvalStatus === 200
+        ? Response.json({ approved: true })
+        : Response.json({ error: "Review the code again." }, { status: approvalStatus });
+    }
     return Response.json({ error: "Not found" }, { status: 404 });
   });
   return sent;
@@ -137,7 +145,8 @@ describe("Settings → Computers", () => {
       body: { code: "7K2M-PQRS" },
     });
     expect(document.body.textContent).toContain("Pair Desk PC again");
-    await act(async () => click(button("Approve")));
+    expect(button("Approve")).toHaveProperty("type", "submit");
+    await act(async () => button("Approve").form!.requestSubmit(button("Approve")));
     expect(sent.at(-1)).toMatchObject({
       url: "/api/computers/device/approve",
       body: { code: "7K2M-PQRS", kind: "repair", id: "6e7a6359-0000-4000-8000-000000000000" },
@@ -174,11 +183,31 @@ describe("Settings → Computers", () => {
       review();
     });
     await act(async () => enter(field()[1]!, "  Desk PC  "));
-    await act(async () => click(button("Approve")));
+    await act(async () => button("Approve").form!.requestSubmit(button("Approve")));
     expect(sent.at(-1)).toMatchObject({
       url: "/api/computers/device/approve",
       body: { kind: "new", name: "Desk PC" },
     });
+  });
+
+  it.each([404, 409])("returns to code review when approval fails with %i", async (status) => {
+    api({ enabled: true, computers: [] }, "new", status);
+    await show(undefined, "7K2M-PQRS");
+    const button = (label: string) =>
+      [...document.querySelectorAll("button")].find(
+        (element) => element.textContent?.trim() === label,
+      );
+    const submit = (label: string) => {
+      const submitter = button(label)!;
+      submitter.form!.requestSubmit(submitter);
+    };
+    await act(async () => submit("Review code"));
+    await act(async () => submit("Approve"));
+    expect(button("Approve")).toBeUndefined();
+    expect(button("Review code")?.disabled).toBe(false);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "Review the code again.",
+    );
   });
 
   it("keeps a one-time recovery code for a revoked PC", async () => {

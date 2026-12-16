@@ -33,6 +33,21 @@ export type TokenKey =
   | { readonly kind: "invalid"; readonly reason: string }
   | { readonly kind: "key"; readonly key: CryptoKey };
 
+export function relayKeyProblem(key: TokenKey): string | undefined {
+  switch (key.kind) {
+    case "key":
+      return undefined;
+    case "invalid":
+      return `${key.reason}: the relay is off`;
+    case "off":
+      return `The relay is off: computers need ${TOKEN_KEY_BINDING} set on this lane (docs/computers.md)`;
+    default: {
+      const _: never = key;
+      return _;
+    }
+  }
+}
+
 /**
  * The HMAC key, derived from the lane's vault key. A vault key rotation changes it: tokens signed with the old one are
  * refused with `401`, and pi-env refreshes with its refresh token, which is no signature (a hash in the store).

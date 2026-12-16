@@ -84,8 +84,11 @@ export class ComputersOff extends Error {
   }
 }
 
-const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers });
+export const json = (body: unknown, status: number, extra?: HeadersInit): Response => {
+  const headers = new Headers(extra);
+  headers.set("Cache-Control", "no-store");
+  return Response.json(body, { status, headers });
+};
 const notFound = (): Response => json({ error: "Not found" }, 404);
 /** pi-env reads `error` and `error_description`, as from Radius. */
 const oauthError = (error: string, description: string, extra: Record<string, unknown> = {}) =>
@@ -534,7 +537,6 @@ export class ComputersRuntime implements GatewayRuntime {
         interval: DEVICE_INTERVAL_SECONDS,
       },
       200,
-      { "Cache-Control": "no-store" },
     );
   }
 
@@ -574,9 +576,7 @@ export class ComputersRuntime implements GatewayRuntime {
         const name = existing?.name ?? state.name ?? "Computer";
         this.#recordPairing(serverId, name, existing !== undefined, now);
         this.store.putGrant(serverId, grantId, refreshHash, now);
-        return json(enrollmentReply(serverId, tokenReply(accessToken, refreshToken)), 200, {
-          "Cache-Control": "no-store",
-        });
+        return json(enrollmentReply(serverId, tokenReply(accessToken, refreshToken)), 200);
       }
       default: {
         const _: never = state;

@@ -10,6 +10,7 @@ import type { ConversationChange, MutationResult } from "./session/session-clien
 import {
   type ComputersList,
   computersApi,
+  ComputersRequestError,
   type ComputerView,
   type DevicePairing,
   installCommands,
@@ -325,10 +326,29 @@ function DevicePairingForm({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (disabled || code.trim() === "" || preview !== undefined) return;
-          void act("device-preview", async () =>
-            setPreview(await computersApi.previewDevice(code)),
-          );
+          if (disabled || code.trim() === "") return;
+          if (preview === undefined) {
+            void act("device-preview", async () =>
+              setPreview(await computersApi.previewDevice(code)),
+            );
+            return;
+          }
+          void act("device-approve", async () => {
+            try {
+              await computersApi.approveDevice(code, preview, name.trim());
+            } catch (error) {
+              if (
+                error instanceof ComputersRequestError &&
+                (error.status === 404 || error.status === 409)
+              )
+                setPreview(undefined);
+              throw error;
+            }
+            setPreview(undefined);
+            setCode("");
+            setName("");
+            setApproved(true);
+          });
         }}
       >
         <FieldRow label="Code from pi-env" htmlFor={codeId}>
@@ -375,19 +395,7 @@ function DevicePairingForm({
               </FieldRow>
             ) : null}
             <div className="ui-row ui-row--plain">
-              <Pill
-                primary
-                disabled={disabled}
-                onClick={() =>
-                  void act("device-approve", async () => {
-                    await computersApi.approveDevice(code, preview, name.trim());
-                    setPreview(undefined);
-                    setCode("");
-                    setName("");
-                    setApproved(true);
-                  })
-                }
-              >
+              <Pill primary type="submit" disabled={disabled}>
                 {busy === "device-approve" ? "Approving…" : "Approve"}
               </Pill>
               <Pill

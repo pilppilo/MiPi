@@ -27,6 +27,8 @@ case "$(uname -s):$(uname -m)" in
 esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 curl -fsSL --proto '=https' --proto-redir '=https' '${archiveUrl}' -o "$work/pi-env.tgz"
 if ! printf '%s  %s\n' '${sha512}' "$work/pi-env.tgz" | sha512sum -c - >/dev/null; then
   echo 'The pi-env archive failed its SHA-512 integrity check.' >&2
