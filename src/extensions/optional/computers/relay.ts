@@ -3,7 +3,8 @@
  * a machine; here MiPi is both: it answers the agent's token endpoint and host socket, and when it wants a session it
  * announces a channel on the host socket, takes the channel socket the agent opens back, and runs the session itself.
  *
- * - `POST /v1/oauth/token`: a pairing code (`enrollment_code` grant) or a refresh token for an access token.
+ * - `POST /v1/oauth/device`: start an owner-approved device pairing.
+ * - `POST /v1/oauth/token`: exchange an approved device code, recovery code or refresh token for tokens.
  * - `GET /v1/servers/<serverId>/connect` (`pi-server.host.v5`): the machine's one host socket, kept open while it is
  *   on. Its idle `ping` is answered by the runtime's auto-response, so an idle machine never wakes the agent.
  * - `GET /v1/servers/<serverId>/channels/<connectionId>` (`pi-server.channel.v1`): a channel MiPi announced, one per
@@ -21,8 +22,14 @@ import type {
   GatewayContext,
   GatewayRuntime,
 } from "../../../agent/gateways.ts";
-import { readCapped } from "../../../lib/read-capped.ts";
 import { matchRoute, SERVER_ID } from "./routes.ts";
+import {
+  DEVICE_GRANT,
+  DEVICE_INTERVAL_SECONDS,
+  DEVICE_TTL_SECONDS,
+  oauthForm,
+  requestedComputer,
+} from "./device.ts";
 import { PiEnvSession } from "./session.ts";
 import { ComputerStore } from "./store.ts";
 import {
@@ -30,7 +37,9 @@ import {
   bearer,
   hashSecret,
   newGrantId,
+  newDeviceCode,
   newRefreshToken,
+  newUserCode,
   normalizeCode,
   signAccess,
   type TokenKey,
@@ -53,8 +62,6 @@ export const HOST_PONG = '{"version":2,"type":"pong"}';
 export const OWNER_PRINCIPAL = { kind: "user", id: "owner", organization_id: "mipi" } as const;
 /** How long a machine may take to open a channel MiPi announced. */
 export const CHANNEL_OPEN_TIMEOUT_MS = 15_000;
-/** The largest token request body: a form of a few short fields. */
-const MAX_TOKEN_BODY_BYTES = 4096;
 const MAX_NAME_CHARACTERS = 64;
 
 /** The diagnostic log's source for this extension's events. */
@@ -77,8 +84,11 @@ export class ComputersOff extends Error {
   }
 }
 
-const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers });
+export const json = (body: unknown, status: number, extra?: HeadersInit): Response => {
+  const headers = new Headers(extra);
+  headers.set("Cache-Control", "no-store");
+  return Response.json(body, { status, headers });
+};
 const notFound = (): Response => json({ error: "Not found" }, 404);
 /** pi-env reads `error` and `error_description`, as from Radius. */
 const oauthError = (error: string, description: string, extra: Record<string, unknown> = {}) =>
@@ -161,6 +171,12 @@ export class ComputersRuntime implements GatewayRuntime {
     if (key.kind !== "key") return notFound();
     if (!this.store.enabled()) return paused();
     switch (route.kind) {
+      case "install":
+        return notFound();
+      case "device":
+        return request.method === "POST"
+          ? this.#device(request)
+          : json({ error: "Method not allowed" }, 405, { Allow: "POST" });
       case "token":
         return request.method === "POST"
           ? this.#token(request, key.key)
@@ -265,7 +281,10 @@ export class ComputersRuntime implements GatewayRuntime {
     const was = this.store.enabled();
     this.store.setEnabled(on);
     if (was === on) return;
-    if (!on) this.#closeAll(new ComputersOff(), 1001, COMPUTERS_OFF_MESSAGE);
+    if (!on) {
+      this.store.clearDevices();
+      this.#closeAll(new ComputersOff(), 1001, COMPUTERS_OFF_MESSAGE);
+    }
     this.#context.diag.emit({
       level: "info",
       source: SOURCE,
@@ -285,6 +304,7 @@ export class ComputersRuntime implements GatewayRuntime {
 
   /** Ends a machine's grant and its sockets: it can't connect again until it is paired again. */
   revoke(serverId: string, reason: string): boolean {
+    this.store.clearDevices(serverId);
     const had = this.store.revoke(serverId);
     for (const socket of this.#context.sockets(serverTag(serverId))) {
       try {
@@ -467,18 +487,101 @@ export class ComputersRuntime implements GatewayRuntime {
   }
 
   async #token(request: Request, key: CryptoKey): Promise<Response> {
-    const { bytes, cut } = await readCapped(new Response(request.body), MAX_TOKEN_BODY_BYTES);
-    if (cut) return json({ error: "invalid_request" }, 413);
-    const form = new URLSearchParams(new TextDecoder().decode(bytes));
+    const form = await oauthForm(request);
+    if (form === undefined) return json({ error: "invalid_request" }, 413);
     if (form.get("client_id") !== "pi-env") return oauthError("invalid_client", "Unknown client.");
     const now = Date.now();
     switch (form.get("grant_type")) {
+      case DEVICE_GRANT:
+        return this.#deviceToken(form, key);
       case "urn:radius:params:oauth:grant-type:enrollment_code":
         return this.#enroll(form, key, now);
       case "refresh_token":
         return this.#refresh(form, key, now);
       default:
         return oauthError("unsupported_grant_type", "Pair with a code from MiPi.");
+    }
+  }
+
+  async #device(request: Request): Promise<Response> {
+    const form = await oauthForm(request);
+    if (form === undefined) return json({ error: "invalid_request" }, 413);
+    const serverId = requestedComputer(form);
+    if (serverId === undefined) return oauthError("invalid_request", "Invalid device request.");
+    const deviceCode = newDeviceCode();
+    const userCode = newUserCode();
+    const [deviceHash, userHash] = await Promise.all([
+      hashSecret(deviceCode),
+      hashSecret(normalizeCode(userCode)),
+    ]);
+    if (!this.enabled()) return paused();
+    if (!this.store.addDevice(deviceHash, userHash, serverId, Date.now())) {
+      return json(
+        {
+          error: "temporarily_unavailable",
+          error_description: "Too many pairing requests. Try again in five minutes.",
+        },
+        429,
+      );
+    }
+    const verification = new URL("/?settings=computers", request.url);
+    const verificationUri = verification.href;
+    verification.hash = new URLSearchParams({ user_code: userCode }).toString();
+    return json(
+      {
+        device_code: deviceCode,
+        user_code: userCode,
+        verification_uri: verificationUri,
+        verification_uri_complete: verification.href,
+        expires_in: DEVICE_TTL_SECONDS,
+        interval: DEVICE_INTERVAL_SECONDS,
+      },
+      200,
+    );
+  }
+
+  async #deviceToken(form: URLSearchParams, key: CryptoKey): Promise<Response> {
+    const code = form.get("device_code") ?? "";
+    if (!/^[A-Za-z0-9_-]{43}$/.test(code)) {
+      return oauthError("invalid_request", "Invalid device code.");
+    }
+    const hash = await hashSecret(code);
+    const now = Date.now();
+    if (!this.enabled()) return paused();
+    const state = this.store.devicePoll(hash, now);
+    switch (state.kind) {
+      case "expired_token":
+        return oauthError(state.kind, "The device code is no longer available.");
+      case "authorization_pending":
+        return oauthError(state.kind, "Approve the request in Settings → Computers.");
+      case "slow_down":
+        return oauthError(state.kind, "Wait longer before polling again.");
+      case "approved": {
+        const serverId = state.computer;
+        const grantId = newGrantId();
+        const refreshToken = newRefreshToken();
+        const [refreshHash, accessToken] = await Promise.all([
+          hashSecret(refreshToken),
+          signAccess(key, {
+            serverId,
+            grantId,
+            expiresAt: Math.floor(now / 1000) + ACCESS_TTL_SECONDS,
+          }),
+        ]);
+        if (!this.enabled()) return paused();
+        if (!this.store.takeDevice(hash, Date.now())) {
+          return oauthError("expired_token", "The device code is no longer available.");
+        }
+        const existing = this.store.computer(serverId);
+        const name = existing?.name ?? state.name ?? "Computer";
+        this.#recordPairing(serverId, name, existing !== undefined, now);
+        this.store.putGrant(serverId, grantId, refreshHash, now);
+        return json(enrollmentReply(serverId, tokenReply(accessToken, refreshToken)), 200);
+      }
+      default: {
+        const _: never = state;
+        return _;
+      }
     }
   }
 
@@ -500,27 +603,24 @@ export class ComputersRuntime implements GatewayRuntime {
     this.store.takeCode(hash);
     const existing = this.store.computer(serverId);
     const name = code.name ?? cleanName(form.get("name")) ?? existing?.name ?? "Computer";
-    this.store.putComputer(serverId, name, now);
-    // A re-pair replaces the grant: the machine's earlier tokens stop working.
-    if (existing !== undefined) this.revoke(serverId, "Paired again");
+    this.#recordPairing(serverId, name, existing !== undefined, now);
     const reply = await this.#issue(serverId, key, now);
+    return json(enrollmentReply(serverId, reply), 200);
+  }
+
+  #recordPairing(serverId: string, name: string, again: boolean, now: number): void {
+    this.store.putComputer(serverId, name, now);
+    // A re-pair replaces the grant and invalidates outstanding requests for this ID.
+    if (again) this.revoke(serverId, "Paired again");
+    else this.store.clearDevices(serverId);
     this.#context.diag.emit({
       level: "info",
       source: SOURCE,
       kind: "pc.paired",
       outcome: "ok",
       summary: `Paired a computer: ${name}`,
-      detail: { computer: serverId, again: existing !== undefined },
+      detail: { computer: serverId, again },
     });
-    return json(
-      {
-        ...reply,
-        server_id: serverId,
-        organization_id: OWNER_PRINCIPAL.organization_id,
-        principal_id: OWNER_PRINCIPAL.id,
-      },
-      200,
-    );
   }
 
   async #refresh(form: URLSearchParams, key: CryptoKey, now: number): Promise<Response> {
@@ -559,6 +659,13 @@ const tokenReply = (accessToken: string, refreshToken: string) => ({
   token_type: "Bearer",
   expires_in: ACCESS_TTL_SECONDS,
   scope: "host offline_access",
+});
+
+const enrollmentReply = (serverId: string, reply: ReturnType<typeof tokenReply>) => ({
+  ...reply,
+  server_id: serverId,
+  organization_id: OWNER_PRINCIPAL.organization_id,
+  principal_id: OWNER_PRINCIPAL.id,
 });
 
 /** Why a request is no WebSocket upgrade for `protocol`, or undefined when it is one. */

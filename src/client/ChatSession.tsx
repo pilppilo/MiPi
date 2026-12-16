@@ -125,6 +125,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [newBotOpen, setNewBotOpen] = useState(false);
   // Back from an OAuth sign-in (MIPI-139): Settings opens on the plug, once.
   const [plugsLink, setPlugsLink] = useState(() => plugsLinkFromLocation(window.location.search));
+  const [computersLink, setComputersLink] = useState(() =>
+    new URLSearchParams(window.location.search).get("settings") === "computers"
+      ? { code: new URLSearchParams(window.location.hash.slice(1)).get("user_code") ?? "" }
+      : undefined,
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The phone's sheet slides away after it closes (MIPI-130): it stays drawn, inert, for its 420 ms.
   const [settingsLeaving, setSettingsLeaving] = useState(false);
@@ -133,6 +138,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     setSettingsWasOpen(settingsOpen);
     // The sign-in's return is shown once: Settings opened again later opens as usual.
     if (!settingsOpen) setPlugsLink(undefined);
+    if (!settingsOpen) setComputersLink(undefined);
     setSettingsLeaving(
       !settingsOpen &&
         !window.matchMedia(WIDE_LAYOUT).matches &&
@@ -146,7 +152,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   }, [settingsLeaving]);
   // Back from an OAuth sign-in: its parameters leave the address, and Settings opens on Plugs.
   const openPlugsLink = useEffectEvent(() => {
-    if (plugsLink === undefined) return;
+    if (plugsLink === undefined && computersLink === undefined) return;
     window.history.replaceState(
       window.history.state,
       "",
@@ -1046,6 +1052,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 }
               : {})}
             {...(plugsLink === undefined ? {} : { initialSection: "plugs" as const, plugsLink })}
+            {...(computersLink === undefined
+              ? {}
+              : { initialSection: "computers" as const, computersLink })}
             usage={
               hasUsage
                 ? {

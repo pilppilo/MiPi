@@ -10,7 +10,9 @@ import type { ConversationChange, MutationResult } from "./session/session-clien
 import {
   type ComputersList,
   computersApi,
+  ComputersRequestError,
   type ComputerView,
+  type DevicePairing,
   installCommands,
   type PairingCode,
 } from "./computers-api.ts";
@@ -84,21 +86,21 @@ export function SettingsComputersSection({
   conversations,
   label,
   toolGroups,
+  initialCode = "",
 }: {
   readonly disabled: boolean;
   readonly conversations: readonly ConversationSummary[];
   readonly label: (conversation: ConversationSummary) => string;
   readonly toolGroups: ComputersToolGroups | undefined;
+  readonly initialCode?: string;
 }) {
   const [view, setView] = useState<ComputersList | undefined>();
   const [failure, setFailure] = useState<string | undefined>();
   const [busy, setBusy] = useState<string | undefined>();
-  const [pairName, setPairName] = useState("");
   const [pairing, setPairing] = useState<
     { readonly code: PairingCode; readonly name?: string } | undefined
   >();
   const [checked, setChecked] = useState<Record<string, string>>({});
-  const nameId = useId();
 
   const load = async (signal?: AbortSignal): Promise<void> => {
     const loaded = await computersApi.list(signal);
@@ -158,15 +160,10 @@ export function SettingsComputersSection({
   const locked = disabled || busy !== undefined;
   const bots = computerBots(conversations);
 
-  const pair = (computer?: ComputerView) => {
-    const name = computer?.name ?? pairName.trim();
+  const pairAgain = (computer: ComputerView) => {
     void act("pair", async () => {
-      const code = await computersApi.pair(
-        computer === undefined ? (name.length === 0 ? {} : { name }) : { computer: computer.id },
-      );
-      // No name typed: pi-env names the PC after its host name, as `pnpm computers pair` leaves it.
-      setPairing(name.length === 0 ? { code } : { code, name });
-      if (computer === undefined) setPairName("");
+      const code = await computersApi.pair({ computer: computer.id });
+      setPairing({ code, name: computer.name });
     });
   };
 
@@ -238,34 +235,12 @@ export function SettingsComputersSection({
         />
       )}
 
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          pair();
-        }}
-      >
-        <Group
-          caption="Pair a computer"
-          footnote="You get a one-time code for 15 minutes and the command to run on the PC. The PC connects out to MiPi; nothing on it is opened to the internet."
-        >
-          <FieldRow label="Name" htmlFor={nameId}>
-            <input
-              id={nameId}
-              type="text"
-              maxLength={64}
-              placeholder="Desk PC"
-              value={pairName}
-              disabled={locked || !view.enabled}
-              onChange={(event) => setPairName(event.target.value)}
-            />
-          </FieldRow>
-          <div className="ui-row ui-row--plain">
-            <Pill primary type="submit" disabled={locked || !view.enabled}>
-              {busy === "pair" ? "Getting a code…" : "Get a pairing code"}
-            </Pill>
-          </div>
-        </Group>
-      </form>
+      <DevicePairingForm
+        initialCode={initialCode}
+        disabled={locked || !view.enabled}
+        busy={busy}
+        act={act}
+      />
 
       {view.computers.map((computer) => (
         <ComputerGroup
@@ -293,7 +268,7 @@ export function SettingsComputersSection({
             });
             return saved;
           }}
-          onPairAgain={() => pair(computer)}
+          onPairAgain={() => pairAgain(computer)}
           onRevoke={() =>
             void act(`revoke:${computer.id}`, async () =>
               setView(await computersApi.revoke(computer.id)),
@@ -311,6 +286,136 @@ export function SettingsComputersSection({
         />
       ))}
     </Page>
+  );
+}
+
+function DevicePairingForm({
+  initialCode,
+  disabled,
+  busy,
+  act,
+}: {
+  readonly initialCode: string;
+  readonly disabled: boolean;
+  readonly busy: string | undefined;
+  readonly act: (what: string, work: () => Promise<void>) => Promise<void>;
+}) {
+  const codeId = useId();
+  const nameId = useId();
+  const [code, setCode] = useState(initialCode);
+  const [name, setName] = useState("");
+  const [preview, setPreview] = useState<DevicePairing>();
+  const [approved, setApproved] = useState(false);
+  const origin = window.location.origin;
+  return (
+    <Group
+      caption="Pair a computer"
+      footnote="Run the command on the computer you want to pair, then enter the code pi-env shows. Only approve a code from your own computer."
+    >
+      <details>
+        <summary>Installation commands</summary>
+        <p>Linux</p>
+        <pre className="computers-command">
+          <code>{`curl -fsSL '${origin}/v1/pair/install.sh' | sh`}</code>
+        </pre>
+        <p>Windows (PowerShell)</p>
+        <pre className="computers-command">
+          <code>{`Invoke-Expression (Invoke-RestMethod '${origin}/v1/pair/install.ps1')`}</code>
+        </pre>
+      </details>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (disabled || code.trim() === "") return;
+          if (preview === undefined) {
+            void act("device-preview", async () =>
+              setPreview(await computersApi.previewDevice(code)),
+            );
+            return;
+          }
+          void act("device-approve", async () => {
+            try {
+              await computersApi.approveDevice(code, preview, name.trim());
+            } catch (error) {
+              if (
+                error instanceof ComputersRequestError &&
+                (error.status === 404 || error.status === 409)
+              )
+                setPreview(undefined);
+              throw error;
+            }
+            setPreview(undefined);
+            setCode("");
+            setName("");
+            setApproved(true);
+          });
+        }}
+      >
+        <FieldRow label="Code from pi-env" htmlFor={codeId}>
+          <input
+            id={codeId}
+            type="text"
+            value={code}
+            maxLength={20}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={disabled}
+            onChange={(event) => {
+              setCode(event.target.value);
+              setPreview(undefined);
+              setName("");
+              setApproved(false);
+            }}
+          />
+        </FieldRow>
+        {preview === undefined ? (
+          <div className="ui-row ui-row--plain">
+            <Pill primary type="submit" disabled={disabled || code.trim() === ""}>
+              {busy === "device-preview" ? "Reviewing…" : "Review code"}
+            </Pill>
+          </div>
+        ) : (
+          <>
+            <InfoRow
+              title={
+                preview.kind === "repair" ? `Pair ${preview.name} again` : "Pair a new computer"
+              }
+              detail={preview.id}
+            />
+            {preview.kind === "new" ? (
+              <FieldRow label="Computer name (optional)" htmlFor={nameId}>
+                <input
+                  id={nameId}
+                  type="text"
+                  maxLength={64}
+                  value={name}
+                  disabled={disabled}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </FieldRow>
+            ) : null}
+            <div className="ui-row ui-row--plain">
+              <Pill primary type="submit" disabled={disabled}>
+                {busy === "device-approve" ? "Approving…" : "Approve"}
+              </Pill>
+              <Pill
+                disabled={disabled}
+                onClick={() => {
+                  setPreview(undefined);
+                  setCode("");
+                  setName("");
+                }}
+              >
+                Cancel
+              </Pill>
+            </div>
+          </>
+        )}
+      </form>
+      {approved ? (
+        <p role="status">Approved. Wait for pi-env to finish, then refresh this list.</p>
+      ) : null}
+    </Group>
   );
 }
 
@@ -430,9 +535,11 @@ function ComputerGroup({
           <Pill disabled={locked || !enabled || !computer.online} onClick={onCheck}>
             {busy === `check:${computer.id}` ? "Checking…" : "Check"}
           </Pill>
-          <Pill disabled={locked || !enabled} onClick={onPairAgain}>
-            Pair again
-          </Pill>
+          {!computer.paired ? (
+            <Pill disabled={locked || !enabled} onClick={onPairAgain}>
+              Pair again with a recovery code
+            </Pill>
+          ) : null}
           {computer.paired ? (
             <Pill tone="danger" disabled={locked} onClick={onRevoke}>
               Revoke

@@ -28,10 +28,9 @@ import { SERVER_ID } from "./routes.ts";
 import { browseFolders, hello, ReadRefused } from "./files.ts";
 import { deniedParts, parsePath } from "./paths.ts";
 import { PiEnvError, SessionLost } from "./session.ts";
-import { hashSecret, newPairingCode, normalizeCode, TOKEN_KEY_BINDING } from "./tokens.ts";
+import { hashSecret, newPairingCode, normalizeCode, relayKeyProblem } from "./tokens.ts";
+import { PI_ENV_VERSION } from "./install.ts";
 
-/** The pi-env version MiPi's relay is written against (ledger L25); `check` reports a machine on another one. */
-export const PI_ENV_VERSION = "1.10.0";
 /** The command `check` runs: through bash, or Git Bash on Windows, as every string command does. */
 export const CHECK_COMMAND = "echo mipi-check";
 const CHECK_TIMEOUT_MS = 15_000;
@@ -51,14 +50,8 @@ export async function handleAdmin(
   runtime: ComputersRuntime,
   request: GatewayAdminRequest,
 ): Promise<GatewayAdminReply> {
-  const key = await runtime.key();
-  if (key.kind === "invalid") return refuse(409, `${key.reason}: the relay is off`);
-  if (key.kind === "off") {
-    return refuse(
-      409,
-      `The relay is off: computers need ${TOKEN_KEY_BINDING} set on this lane (docs/computers.md)`,
-    );
-  }
+  const problem = relayKeyProblem(await runtime.key());
+  if (problem !== undefined) return refuse(409, problem);
   const route = `${request.method} ${request.subpath}`;
   if (route === "GET /computers") return list(runtime);
   if (request.method !== "POST") return refuse(404, "Not found");

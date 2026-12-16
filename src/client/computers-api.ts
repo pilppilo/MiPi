@@ -19,6 +19,10 @@ export interface ComputersList {
   readonly computers: readonly ComputerView[];
 }
 
+export type DevicePairing =
+  | { readonly kind: "new"; readonly id: string }
+  | { readonly kind: "repair"; readonly id: string; readonly name: string };
+
 export interface PairingCode {
   readonly code: string;
   readonly expiresAt: string;
@@ -44,6 +48,15 @@ export interface CheckResult {
 
 const ROOT = "/api/computers";
 
+export class ComputersRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function request<T>(
   path: string,
   { method = "GET", body, signal }: { method?: string; body?: unknown; signal?: AbortSignal } = {},
@@ -60,13 +73,14 @@ async function request<T>(
   });
   if (!response.ok) {
     const failure: unknown = await response.json().catch(() => null);
-    throw new Error(
+    throw new ComputersRequestError(
       failure !== null &&
         typeof failure === "object" &&
         "error" in failure &&
         typeof failure.error === "string"
         ? failure.error
         : `Computers request failed (${response.status}).`,
+      response.status,
     );
   }
   return (await response.json()) as T;
@@ -79,6 +93,13 @@ export const computersApi = {
   /** A one-time code for a new PC, or one bound to `computer` that pairs it again and keeps its record. */
   pair: (input: { readonly name?: string; readonly computer?: string }) =>
     request<PairingCode>("/pair", { method: "POST", body: input }),
+  previewDevice: (code: string) =>
+    request<DevicePairing>("/device/preview", { method: "POST", body: { code } }),
+  approveDevice: (code: string, { id, kind }: DevicePairing, name: string) =>
+    request<{ readonly approved: true }>("/device/approve", {
+      method: "POST",
+      body: { code, id, kind, ...(kind === "new" && name !== "" ? { name } : {}) },
+    }),
   check: (computer: string) =>
     request<CheckResult>("/check", { method: "POST", body: { computer } }),
   setRoots: (computer: string, roots: readonly string[]) =>
