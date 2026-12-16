@@ -121,6 +121,7 @@ test("DeepSeek Flash resolves once with the same picker efforts, compat and body
     kind: "custom",
     provider,
     id,
+    api: "openai-completions",
     name: "My Flash",
     reasoning: true,
     contextWindow: 128000,
@@ -162,6 +163,34 @@ test("DeepSeek Flash resolves once with the same picker efforts, compat and body
       assert.match(reply.errorMessage ?? "", /checked DeepSeek payload/);
     }
   }
+});
+
+test("a saved custom model retains its default API and endpoint across a catalog collision", () => {
+  const provider = MODEL_PROVIDER;
+  const id = "gpt-5.6-luna";
+  const models = createGoModels(() => "fake-key");
+  const runtime = new ProviderRuntime(models);
+  assert.equal(models.getModel(provider, id)?.api, "openai-responses");
+  runtime.apply({
+    providers: [{ kind: "builtin", id: provider, enabled: true, chosenModels: [id] }],
+    models: [
+      {
+        kind: "custom",
+        provider,
+        id,
+        name: "Saved Luna",
+        reasoning: true,
+        contextWindow: 128000,
+        maxTokens: 16000,
+        input: ["text"],
+      },
+    ],
+  });
+  assert.equal(runtime.models(provider)?.filter((model) => model.id === id).length, 1);
+  const saved = models.getModel(provider, id);
+  assert.equal(saved?.name, "Saved Luna");
+  assert.equal(saved?.api, "anthropic-messages");
+  assert.equal(saved?.baseUrl, "https://opencode.ai/inference/go/anthropic");
 });
 
 test("discovery preserves the provider's literal off/none token in a saved catalog override", async () => {

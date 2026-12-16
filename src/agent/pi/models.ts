@@ -1082,22 +1082,22 @@ export class ProviderRuntime {
   #customModel(model: Extract<SeamModel, { kind: "custom" }>, config: SeamConfig): Model<Api> {
     const provider = config.providers.find(({ id }) => id === model.provider);
     const custom = provider?.kind === "custom" ? provider : undefined;
-    // A saved custom ID may be shipped by a later pi-ai. Keep owner settings, but use that exact route's
-    // compatibility flags, not another provider's or a model that merely shares its API.
-    const match = lookupCatalogModel(model.id, model.provider);
-    const own = match?.match === "provider" ? match.model : undefined;
-    const api = model.api ?? custom?.api ?? own?.api ?? builtinApis(model.provider)[0];
-    const exact = own?.api === api ? own : undefined;
+    const api = model.api ?? custom?.api ?? builtinApis(model.provider)[0];
     // A built-in provider's endpoint for this API: its catalog's (`refusedModel` checks the API is one of them).
     const baseUrl =
       custom?.baseUrl ??
-      exact?.baseUrl ??
       catalogModels(model.provider).find((candidate) => candidate.api === api)?.baseUrl;
     if (api === undefined || baseUrl === undefined || baseUrl.length === 0) {
       throw new Error(
         `${model.provider}/${model.id} has no endpoint for ${api ?? "any API"}: its provider doesn't stream that API`,
       );
     }
+    // A newly shipped ID may lend compatibility fields only for the route the saved row already uses.
+    const match = lookupCatalogModel(model.id, model.provider);
+    const exact =
+      match?.match === "provider" && match.model.api === api && match.model.baseUrl === baseUrl
+        ? match.model
+        : undefined;
     const explicitThinking = thinkingLevelMapFor(model.reasoning, model.supportedThinkingLevels);
     if (explicitThinking !== undefined && exact !== undefined) {
       for (const level of model.supportedThinkingLevels ?? []) {

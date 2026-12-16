@@ -839,7 +839,13 @@ describe("provider settings: what a connection test tells the owner", () => {
 it("keeps a previously saved custom row editable when the provider starts shipping the same ID", async () => {
   const provider = MODEL_PROVIDER;
   const id = "deepseek-v4.1-flash";
-  const saved = { ...gatewayModel, provider, id, supportedThinkingLevels: ["high"] as const };
+  const saved = {
+    ...gatewayModel,
+    provider,
+    id,
+    api: "openai-completions" as const,
+    supportedThinkingLevels: ["high"] as const,
+  };
   const config = storedProviderConfig(
     {
       providers: [{ kind: "builtin", id: provider, enabled: true, chosenModels: [id] }],
@@ -925,6 +931,7 @@ it("does not inherit thinking settings or prices that a custom row did not ask f
         ...gatewayModel,
         provider: MODEL_PROVIDER,
         id: DEFAULT_MODEL_ID,
+        api: "openai-completions",
         reasoning: false,
         supportedThinkingLevels: undefined,
         cost: undefined,
