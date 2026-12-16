@@ -141,6 +141,8 @@ function failure(error: unknown, computer: ComputerRecord): ToolExecutionResult 
         EACCES: "the computer's permissions don't allow it",
         EPERM: "the computer's permissions don't allow it",
         ELOOP: "that is a link, and MiPi doesn't follow it",
+        SYMLINK: "that is a link, and MiPi doesn't follow it",
+        NOT_REGULAR: "that is not a regular file",
         timeout: "the computer took too long",
       }[error.code] ?? `the computer refused it (${error.code})`;
     return text(`Not done: ${reason}.`, true);
@@ -274,7 +276,7 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
       if (computer.roots.length === 0) return text(NO_ROOTS(computer), true);
       try {
         const listed = await access.withSession(computer.id, async (session) =>
-          listFolder(session, (await hello(session)).flavor, computer.roots, path),
+          listFolder(session, await hello(session), computer.roots, path),
         );
         const body =
           listed.entries.length === 0 ? "(empty)" : listed.entries.map(describeEntry).join("\n");
@@ -304,6 +306,8 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
       path: str({ minLength: 1, maxLength: 1024, description: "The file's absolute path." }),
       offset: opt(int({ minimum: 0, description: "Where to start, in bytes. Default 0." })),
     }),
+    // pi-ledger L25: Keep a whole page and its continuation. Decoding or fencing can expand a byte to three.
+    outputLimits: { maxBytes: MAX_READ_BYTES * 3 + 8_192, maxLines: MAX_READ_BYTES + 8 },
     replay: "safe",
     execute: async (args, api, context) => {
       const {
@@ -317,9 +321,9 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
       if (computer.roots.length === 0) return text(NO_ROOTS(computer), true);
       try {
         const file = await access.withSession(computer.id, async (session) =>
-          readFile(session, (await hello(session)).flavor, computer.roots, path, offset ?? 0),
+          readFile(session, await hello(session), computer.roots, path, offset ?? 0),
         );
-        const end = file.offset + new TextEncoder().encode(file.text).length;
+        const end = file.offset + file.bytesRead;
         const range = `bytes ${file.offset}–${end} of ${file.size}`;
         return await deliver(
           api,

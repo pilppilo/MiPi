@@ -26,6 +26,7 @@ import {
 } from "./relay.ts";
 import { SERVER_ID } from "./routes.ts";
 import { browseFolders, hello, ReadRefused } from "./files.ts";
+import { deniedParts, parsePath } from "./paths.ts";
 import { PiEnvError, SessionLost } from "./session.ts";
 import { hashSecret, newPairingCode, normalizeCode, TOKEN_KEY_BINDING } from "./tokens.ts";
 
@@ -35,7 +36,6 @@ export const PI_ENV_VERSION = "1.10.0";
 export const CHECK_COMMAND = "echo mipi-check";
 const CHECK_TIMEOUT_MS = 15_000;
 const MAX_ROOTS = 16;
-const MAX_ROOT_CHARACTERS = 1024;
 const MAX_CHECK_OUTPUT_CHARACTERS = 4096;
 
 const reply = (status: number, body: unknown): GatewayAdminReply => ({ status, body });
@@ -270,21 +270,16 @@ async function folders(
 
 /**
  * An allowed root: an absolute folder, POSIX (`/home/me/src/MiPi`) or Windows (`C:\Users\me\src\MiPi`), never a
- * drive's or the file system's root, a home folder or a path with `..`. Milestone 3 resolves each on the machine
- * (symlinks, junctions) and refuses one that is the machine's home there too.
+ * drive's or the file system's root, a home folder, or a sensitive path. Reads also check the actual home and
+ * resolve the root on the computer before using it.
  */
 export function rootProblem(root: string): string | undefined {
-  if (root.length === 0 || root.length > MAX_ROOT_CHARACTERS) return "is empty or too long";
-  // oxlint-disable-next-line no-control-regex -- refusing control characters is the point.
-  if (/[\u0000-\u001f\u007f]/.test(root)) return "has control characters";
-  const windows = /^[A-Za-z]:[\\/]/.test(root);
-  if (!windows && !root.startsWith("/")) return "is not an absolute path";
-  const parts = root
-    .slice(windows ? 3 : 1)
-    .split(/[\\/]+/)
-    .filter((part) => part.length > 0);
+  const flavor = /^[A-Za-z]:[\\/]/.test(root) ? "windows" : "posix";
+  const parsed = parsePath(flavor, root);
+  if (parsed.kind === "problem") return parsed.problem;
+  const { parts } = parsed.path;
   if (parts.length === 0) return "is a whole drive or file system";
-  if (parts.some((part) => part === ".." || part === ".")) return "has . or .. in it";
+  if (deniedParts(parts)) return "is a sensitive path MiPi never reads";
   const [first] = parts.map((part) => part.toLowerCase());
   const home =
     (parts.length === 1 && (first === "root" || first === "home" || first === "users")) ||

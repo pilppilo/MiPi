@@ -79,6 +79,9 @@ describe("computer paths", () => {
       ["windows", "C:relative"],
       ["windows", "/home/me"],
       ["windows", "C:\\Users\\me\\a:b"],
+      ["windows", "C:/Users/me/src/.dev.vars "],
+      ["windows", "C:/Users/me/src/.ssh./x"],
+      ["windows", "C:/Users/me/src/secret.key."],
     ] as const) {
       expect(parsePath(flavor, bad).kind, `${flavor} ${bad}`).toBe("problem");
     }
@@ -101,6 +104,7 @@ describe("computer paths", () => {
       ".ssh",
       ".aws",
       "id_rsa.pub",
+      "id_dsa.pub",
       "AppData",
       "x.pem",
       "db.kdbx",
@@ -124,7 +128,9 @@ type Node =
 class FakePc implements Requester {
   readonly ops: { op: string; json: FrameJson }[] = [];
   readonly #nodes = new Map<string, Node>();
-  readonly #handles = new Map<number, { path: string; read: boolean }>();
+  readonly #handles = new Map<number, { path: string; index: number }>();
+  openError: string | undefined;
+  reportedSize: number | undefined;
   #next = 1;
   readonly os: string;
   readonly home: string;
@@ -190,13 +196,11 @@ class FakePc implements Requester {
         const node = this.#nodes.get(json.path as string);
         if (node?.kind !== "directory") throw new PiEnvError(node ? "ENOTDIR" : "ENOENT", "no");
         const handle = this.#next++;
-        this.#handles.set(handle, { path: json.path as string, read: false });
+        this.#handles.set(handle, { path: json.path as string, index: 0 });
         return done({ handle });
       }
       case "readdir": {
         const open = this.#handles.get(json.handle as number)!;
-        if (open.read) return done({ entries: [], done: true });
-        open.read = true;
         const prefix = `${open.path}${this.#sep}`;
         const entries = [...this.#nodes]
           .filter(
@@ -209,15 +213,22 @@ class FakePc implements Requester {
               size: node.kind === "file" ? node.content.length : 0,
             },
           }));
-        return done({ entries, done: true });
+        const end = open.index + (json.max as number);
+        const batch = entries.slice(open.index, end);
+        open.index = end;
+        return done({ entries: batch, done: end >= entries.length });
       }
       case "open": {
         expect(json.noFollow).toBe(true);
+        if (this.openError !== undefined) throw new PiEnvError(this.openError, "no");
         const node = this.#nodes.get(json.path as string);
         if (node?.kind !== "file") throw new PiEnvError(node ? "EISDIR" : "ENOENT", "no");
         const handle = this.#next++;
-        this.#handles.set(handle, { path: json.path as string, read: false });
-        return done({ handle, info: { kind: "file", size: node.content.length } });
+        this.#handles.set(handle, { path: json.path as string, index: 0 });
+        return done({
+          handle,
+          info: { kind: "file", size: this.reportedSize ?? node.content.length },
+        });
       }
       case "pread": {
         const open = this.#handles.get(json.handle as number)!;
@@ -260,11 +271,12 @@ function linuxPc(): FakePc {
 }
 
 const ROOTS = ["/home/me/src/app"];
+const LINUX = { flavor: "posix", home: "/home/me" } as const;
 
 describe("reading a computer", () => {
   it("lists a folder inside an allowed one, without secrets, and closes what it opened", async () => {
     const pc = linuxPc();
-    const listed = await listFolder(pc, "posix", ROOTS, "/home/me/src/app");
+    const listed = await listFolder(pc, LINUX, ROOTS, "/home/me/src/app");
     expect(listed.entries.map(({ name, kind }) => `${name}:${kind}`)).toEqual([
       "docs:directory",
       "escape:symlink",
@@ -277,13 +289,11 @@ describe("reading a computer", () => {
 
   it("reads a text file, refuses a binary one, and pages a long one", async () => {
     const pc = linuxPc().file("/home/me/src/app/long.txt", "x".repeat(MAX_READ_BYTES + 10));
-    expect((await readFile(pc, "posix", ROOTS, "/home/me/src/app/README.md")).text).toBe("# App\n");
-    await expect(readFile(pc, "posix", ROOTS, "/home/me/src/app/logo.png")).rejects.toThrow(
-      /binary/,
-    );
-    const first = await readFile(pc, "posix", ROOTS, "/home/me/src/app/long.txt");
+    expect((await readFile(pc, LINUX, ROOTS, "/home/me/src/app/README.md")).text).toBe("# App\n");
+    await expect(readFile(pc, LINUX, ROOTS, "/home/me/src/app/logo.png")).rejects.toThrow(/binary/);
+    const first = await readFile(pc, LINUX, ROOTS, "/home/me/src/app/long.txt");
     expect(first).toMatchObject({ more: true, offset: 0, size: MAX_READ_BYTES + 10 });
-    const rest = await readFile(pc, "posix", ROOTS, "/home/me/src/app/long.txt", MAX_READ_BYTES);
+    const rest = await readFile(pc, LINUX, ROOTS, "/home/me/src/app/long.txt", MAX_READ_BYTES);
     expect(rest).toMatchObject({ more: false, text: "x".repeat(10) });
     expect(pc.openHandles).toBe(0);
   });
@@ -298,14 +308,66 @@ describe("reading a computer", () => {
       ["/home/me/src/app/../../private/notes.txt", /\. or \.\./],
       ["src/app/README.md", /not an absolute path/],
     ] as const) {
-      await expect(readFile(pc, "posix", ROOTS, asked), asked).rejects.toThrow(why);
+      await expect(readFile(pc, LINUX, ROOTS, asked), asked).rejects.toThrow(why);
     }
     // Nothing was opened for any of them.
     expect(pc.ops.filter(({ op }) => op === "open")).toEqual([]);
     // A link that stays inside the root is read where it leads.
-    expect((await readFile(pc, "posix", ROOTS, "/home/me/src/app/inside/a.txt")).path).toBe(
+    expect((await readFile(pc, LINUX, ROOTS, "/home/me/src/app/inside/a.txt")).path).toBe(
       "/home/me/src/app/docs/a.txt",
     );
+  });
+
+  it("refuses a secret or overbroad root as asked or after resolution", async () => {
+    const pc = linuxPc()
+      .dir("/home/me/.config")
+      .dir("/home/me/.config/gcloud")
+      .dir("/home/me/.config/gcloud/project")
+      .link("/home/me/src/secret", "/home/me/.ssh")
+      .link("/home/me/src/home", "/home/me")
+      .link("/home/me/src/home-parent", "/home")
+      .link("/home/me/src/filesystem", "/");
+    for (const [root, why] of [
+      ["/home/me/.ssh", /never reads/],
+      ["/home/me/.config/gcloud/project", /never reads/],
+      ["/home/me/src/secret", /sensitive path/],
+      ["/home/me/src/home", /home folder/],
+      ["/home/me/src/home-parent", /home folder/],
+      ["/home/me/src/filesystem", /whole drive/],
+      ["/home", /home folder/],
+      ["/", /whole drive/],
+    ] as const) {
+      await expect(listFolder(pc, LINUX, [root], root), root).rejects.toThrow(why);
+    }
+    expect(pc.ops.some(({ op }) => op === "opendir")).toBe(false);
+
+    const alternateHome = new FakePc("linux", "/var/home/me")
+      .dir("/var")
+      .dir("/var/home")
+      .dir("/var/home/me")
+      .dir("/var/home/me/project")
+      .link("/project-home", "/var/home/me");
+    const info = await hello(alternateHome);
+    for (const root of ["/var/home/me", "/project-home"]) {
+      await expect(listFolder(alternateHome, info, [root], root)).rejects.toThrow(/home folder/);
+    }
+    await expect(
+      listFolder(alternateHome, info, ["/var/home/me/project"], "/var/home/me/project"),
+    ).resolves.toMatchObject({ entries: [] });
+  });
+
+  it("refuses invalid file sizes and non-finite offsets", async () => {
+    const pc = linuxPc();
+    const file = "/home/me/src/app/README.md";
+    for (const size of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      pc.reportedSize = size;
+      await expect(readFile(pc, LINUX, ROOTS, file)).rejects.toThrow(/invalid file size/);
+    }
+    await expect(readFile(pc, LINUX, ROOTS, file, Infinity)).rejects.toThrow(
+      /offset must be finite/,
+    );
+    expect(pc.ops.some(({ op }) => op === "pread")).toBe(false);
+    expect(pc.openHandles).toBe(0);
   });
 
   it("compares Windows paths without case and reads a root given another way", async () => {
@@ -314,7 +376,12 @@ describe("reading a computer", () => {
       .dir("C:\\Users\\me")
       .dir("C:\\Users\\me\\src")
       .file("C:\\Users\\me\\src\\a.txt", "hi");
-    const read = await readFile(pc, "windows", ["c:/users/me/SRC"], "C:\\Users\\me\\src\\a.txt");
+    const read = await readFile(
+      pc,
+      await hello(pc),
+      ["c:/users/me/SRC"],
+      "C:\\Users\\me\\src\\a.txt",
+    );
     expect(read.text).toBe("hi");
 
     // Windows may answer a resolution in its long form: read as the same path.
@@ -328,7 +395,8 @@ describe("reading a computer", () => {
           : pc.request(op, json),
     };
     expect(
-      (await readFile(long, "windows", ["C:\\Users\\me\\src"], "C:\\Users\\me\\src\\a.txt")).text,
+      (await readFile(long, await hello(pc), ["C:\\Users\\me\\src"], "C:\\Users\\me\\src\\a.txt"))
+        .text,
     ).toBe("hi");
   });
 
@@ -346,7 +414,10 @@ describe("reading a computer", () => {
       ],
       truncated: false,
     });
-    await expect(browseFolders(pc, info, "/home/me/projects")).rejects.toThrow(/a link/);
+    pc.link("/home/me/hidden", "/home/me/.ssh");
+    await expect(browseFolders(pc, info, "/home/me/hidden")).rejects.toThrow(
+      '"/home/me/hidden" is a link or goes through one; MiPi doesn\'t follow links when listing folders.',
+    );
     await expect(browseFolders(pc, info, "/home/me/.ssh")).rejects.toThrow(/never lists/);
     // Folders only: files are never named.
     const app = await browseFolders(pc, info, "/home/me/src/app");
@@ -354,8 +425,20 @@ describe("reading a computer", () => {
     expect(pc.ops.some(({ op }) => op === "open" || op === "pread")).toBe(false);
   });
 
+  it("finds folders after many ordinary files", async () => {
+    const pc = linuxPc().dir("/home/me/Downloads");
+    for (let i = 0; i < 1_201; i++) pc.file("/home/me/Downloads/file-" + i, "");
+    pc.dir("/home/me/Downloads/Project");
+    await expect(browseFolders(pc, LINUX, "/home/me/Downloads")).resolves.toEqual({
+      path: "/home/me/Downloads",
+      folders: [{ name: "Project" }],
+      truncated: false,
+    });
+    expect(pc.openHandles).toBe(0);
+  });
+
   it("refuses with ReadRefused, which the tools turn into a plain refusal", async () => {
-    await expect(listFolder(linuxPc(), "posix", ROOTS, "/etc")).rejects.toBeInstanceOf(ReadRefused);
+    await expect(listFolder(linuxPc(), LINUX, ROOTS, "/etc")).rejects.toBeInstanceOf(ReadRefused);
   });
 });
 
@@ -535,16 +618,70 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
     }
   });
 
-  it("refuse on a turn that isn't the owner's own, with no card and no session", async () => {
+  it("uses raw byte offsets when paging through a split UTF-8 character", async () => {
+    const path = "/home/me/src/app/utf8.txt";
+    const pc = linuxPc().file(path, "x".repeat(MAX_READ_BYTES - 1) + "€Z");
+    const agent = await openAgent(new FakeAccess(pc, [DESK]));
+    try {
+      const first = await agent.call(agent.main, COMPUTER_READ_TOOL, { path });
+      expect(first.text).toContain('range="bytes 0–65536 of 65539"');
+      expect(first.text).toContain("x".repeat(MAX_READ_BYTES - 1) + "�");
+      expect(first.text).toContain("read on with offset 65536.");
+      const second = await agent.call(agent.main, COMPUTER_READ_TOOL, {
+        path,
+        offset: MAX_READ_BYTES,
+      });
+      expect(second.text).toContain('range="bytes 65536–65539 of 65539"');
+      expect(second.text).toContain("�Z");
+      expect(second.text).not.toContain("read on with offset");
+      expect(pc.ops.filter(({ op }) => op === "pread").map(({ json }) => json.offset)).toEqual([
+        0,
+        MAX_READ_BYTES,
+      ]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("explains pi-env's refusals for links and non-regular files", async () => {
+    const pc = linuxPc();
+    const agent = await openAgent(new FakeAccess(pc, [DESK]));
+    try {
+      for (const [code, explanation] of [
+        ["SYMLINK", /that is a link/],
+        ["NOT_REGULAR", /not a regular file/],
+      ] as const) {
+        pc.openError = code;
+        const result = await agent.call(agent.main, COMPUTER_READ_TOOL, {
+          path: "/home/me/src/app/README.md",
+        });
+        expect(result.isError).toBe(true);
+        expect(result.text).toMatch(explanation);
+      }
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it.each(["relay", "sched"])("refuse on %s turns, with no card and no session", async (door) => {
     const access = new FakeAccess(linuxPc(), [DESK]);
     const agent = await openAgent(access);
     try {
-      for (const tool of [COMPUTER_LIST_TOOL, COMPUTER_READ_TOOL, COMPUTER_FOLDERS_TOOL]) {
+      for (const tool of [
+        COMPUTER_LIST_TOOL,
+        COMPUTER_FILES_TOOL,
+        COMPUTER_READ_TOOL,
+        COMPUTER_FOLDERS_TOOL,
+      ]) {
         const result = await agent.call(
           agent.main,
           tool,
-          tool === COMPUTER_READ_TOOL ? { path: "/home/me/src/app/README.md" } : {},
-          "relay",
+          tool === COMPUTER_READ_TOOL
+            ? { path: "/home/me/src/app/README.md" }
+            : tool === COMPUTER_FILES_TOOL
+              ? { path: "/home/me/src/app" }
+              : {},
+          door,
         );
         expect(result, tool).toEqual({ text: NOT_OWNER_TURN, isError: true });
       }

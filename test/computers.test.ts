@@ -653,7 +653,7 @@ describe("host socket and sessions", () => {
 });
 
 describe("admin", () => {
-  it("sets roots, and refuses a drive, a home folder or a relative path", async () => {
+  it("sets roots, and refuses a drive, a home folder, a relative path or a sensitive path", async () => {
     const l = lane();
     const machine = await pair(l);
     const ok = await l.admin("POST", "/roots", {
@@ -669,6 +669,10 @@ describe("admin", () => {
       "C:\\Users\\me",
       "src/MiPi",
       "/home/me/../x",
+      "/home/me/.ssh/project",
+      "/home/me/.config/gcloud",
+      "C:/Users/me/AppData/project",
+      "C:/Users/me/project. ",
       "~",
     ]) {
       expect(rootProblem(root), root).toBeDefined();

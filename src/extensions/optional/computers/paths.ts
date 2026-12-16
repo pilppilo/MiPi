@@ -54,6 +54,8 @@ export function parsePath(
   // A Windows name can't hold these; asking for one is never a real folder.
   if (flavor === "windows" && parts.some((part) => /[<>:"|?*]/.test(part)))
     return { kind: "problem", problem: "has a character Windows doesn't allow in a name" };
+  if (flavor === "windows" && parts.some((part) => /[. ]$/.test(part)))
+    return { kind: "problem", problem: "has a Windows name ending in a dot or space" };
   return { kind: "path", path: { flavor, root, parts } };
 }
 
@@ -132,15 +134,13 @@ export function deniedName(name: string, parent?: string): boolean {
   if (DENIED_NAMES.has(lower)) return true;
   // `.env.local`, `.env.production`: every variant of `.env`.
   if (lower.startsWith(".env.") || lower.startsWith(".dev.vars.")) return true;
-  if (lower.startsWith("id_rsa") || lower.startsWith("id_ed25519") || lower.startsWith("id_ecdsa"))
+  if (["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"].some((prefix) => lower.startsWith(prefix)))
     return true;
   if (DENIED_ENDINGS.some((ending) => lower.endsWith(ending))) return true;
   return parent !== undefined && DENIED_CHILDREN[parent.toLowerCase()]?.has(lower) === true;
 }
 
-/** Whether any of `parts` (each in the one before it, the first in `parentOfFirst`) is denied. */
-export function deniedParts(parts: readonly string[], parentOfFirst?: string): boolean {
-  return parts.some((part, index) =>
-    deniedName(part, index === 0 ? parentOfFirst : parts[index - 1]),
-  );
+/** Whether any component of an absolute path is denied. */
+export function deniedParts(parts: readonly string[]): boolean {
+  return parts.some((part, index) => deniedName(part, parts[index - 1]));
 }

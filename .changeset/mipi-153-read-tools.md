@@ -19,7 +19,8 @@ MIPI-153 Milestone 3b: bots can read the owner's computers, inside the folders t
 
 **Fixed**
 
-- Nothing.
+- Computer reads use the number of bytes returned by the PC to advance the next page, even when a page splits a UTF-8 character.
+- Computer reads refuse paths beneath sensitive directories and roots that resolve to the PC's home, one of its parent folders, or a whole drive. Folder discovery keeps link targets private and can find folders past large sets of files.
 
 **Pi Durable**
 
