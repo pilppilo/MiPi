@@ -395,6 +395,7 @@ export const MAX_DISCOVERED_MODELS = 2000;
 
 /** One model a list answered with, enriched from pi-ai's catalog when it is there (`DiscoveredModel` on the wire). */
 export interface SeamDiscoveredModel {
+  readonly publishedEfforts?: ThinkingLevelMap;
   readonly id: string;
   readonly name: string;
   readonly api?: string;
@@ -467,6 +468,14 @@ function discoveredCapabilities(entry: Record<string, unknown>) {
           ? false
           : undefined,
     supportedThinkingLevels: hasEfforts ? levels : undefined,
+    // Only a complete, understood list can replace existing settings. Partial lists may still seed a new model.
+    published:
+      hasEfforts &&
+      Array.isArray(effort) &&
+      effort.every(
+        (value: unknown) =>
+          value === "none" || MODEL_THINKING_LEVELS.some((level) => level === value),
+      ),
     input,
     api,
   };
@@ -516,18 +525,34 @@ export function parseDiscoveredModels(body: unknown, provider: string): SeamDisc
       api !== undefined &&
       shippedProvider(provider) !== undefined &&
       builtinApis(provider).includes(api);
-    found.push(
-      discoveredModelDefaults(rawId, provider, {
-        ...capabilities,
-        api: acceptsApi ? api : undefined,
-        name,
-        contextWindow:
-          capabilities.contextWindow ??
-          positive(entry.inputTokenLimit) ??
-          positive(entry.context_length),
-        maxTokens: capabilities.maxTokens ?? positive(entry.outputTokenLimit),
-      }),
-    );
+    const defaults = discoveredModelDefaults(rawId, provider, {
+      ...capabilities,
+      api: acceptsApi ? api : undefined,
+      name,
+      contextWindow:
+        capabilities.contextWindow ??
+        positive(entry.inputTokenLimit) ??
+        positive(entry.context_length),
+      maxTokens: capabilities.maxTokens ?? positive(entry.outputTokenLimit),
+    });
+    const levels = capabilities.supportedThinkingLevels;
+    if (
+      !capabilities.published ||
+      levels === undefined ||
+      (defaults.inCatalog && !defaults.reasoning)
+    ) {
+      found.push(defaults);
+      continue;
+    }
+    // pi-ledger L20: keep the shipped route and provider-specific aliases. An ID alone is never a refresh.
+    const known = defaults.inCatalog ? lookupCatalogModel(rawId, provider)?.model : undefined;
+    const publishedEfforts: ThinkingLevelMap = {};
+    for (const level of MODEL_THINKING_LEVELS) {
+      publishedEfforts[level] = levels.includes(level)
+        ? (known?.thinkingLevelMap?.[level] ?? (level === "off" ? "none" : level))
+        : null;
+    }
+    found.push({ ...defaults, publishedEfforts });
   }
   return found;
 }
@@ -1056,10 +1081,16 @@ export class ProviderRuntime {
   #customModel(model: Extract<SeamModel, { kind: "custom" }>, config: SeamConfig): Model<Api> {
     const provider = config.providers.find(({ id }) => id === model.provider);
     const custom = provider?.kind === "custom" ? provider : undefined;
-    const api = model.api ?? custom?.api ?? builtinApis(model.provider)[0];
+    // A saved custom ID may be shipped by a later pi-ai. Keep owner settings, but use that exact route's
+    // compatibility flags, not another provider's or a model that merely shares its API.
+    const match = lookupCatalogModel(model.id, model.provider);
+    const own = match?.match === "provider" ? match.model : undefined;
+    const api = model.api ?? custom?.api ?? own?.api ?? builtinApis(model.provider)[0];
+    const exact = own?.api === api ? own : undefined;
     // A built-in provider's endpoint for this API: its catalog's (`refusedModel` checks the API is one of them).
     const baseUrl =
       custom?.baseUrl ??
+      exact?.baseUrl ??
       catalogModels(model.provider).find((candidate) => candidate.api === api)?.baseUrl;
     if (api === undefined || baseUrl === undefined || baseUrl.length === 0) {
       throw new Error(
@@ -1067,7 +1098,14 @@ export class ProviderRuntime {
       );
     }
     const thinkingLevelMap = thinkingLevelMapFor(model.reasoning, model.supportedThinkingLevels);
+    if (thinkingLevelMap !== undefined && exact !== undefined) {
+      for (const level of model.supportedThinkingLevels ?? []) {
+        const alias = exact.thinkingLevelMap?.[level];
+        if (typeof alias === "string") thinkingLevelMap[level] = alias;
+      }
+    }
     return {
+      ...exact,
       id: model.id,
       name: model.name,
       api,
@@ -1076,7 +1114,7 @@ export class ProviderRuntime {
       reasoning: model.reasoning,
       ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
       input: [...model.input],
-      cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: model.cost ?? exact?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
       ...(custom?.headers === undefined ? {} : { headers: { ...custom.headers } }),
@@ -1095,7 +1133,11 @@ function withModels(
   adjust: (model: Model<Api>) => Model<Api>,
   chosen?: ReadonlySet<string>,
 ): Provider {
-  const catalog = base.getModels().filter((model) => chosen === undefined || chosen.has(model.id));
+  // pi-ledger L16: an older custom row is already enriched with the matching catalog entry above.
+  const customIds = new Set(added.map((model) => model.id));
+  const catalog = base
+    .getModels()
+    .filter((model) => !customIds.has(model.id) && (chosen === undefined || chosen.has(model.id)));
   const chat = [...catalog.map(adjust), ...added];
   const others = (base.getAllModels?.() ?? []).filter(
     (model) => model.type !== undefined && model.type !== "chat",

@@ -835,3 +835,40 @@ describe("provider settings: what a connection test tells the owner", () => {
     ).toEqual({ ok: false, kind: "unavailable", reason: "Could not reach the provider" });
   });
 });
+
+it("keeps a previously saved custom row editable when the provider starts shipping the same ID", async () => {
+  const provider = MODEL_PROVIDER;
+  const id = "deepseek-v4.1-flash";
+  const saved = { ...gatewayModel, provider, id, supportedThinkingLevels: ["high"] as const };
+  const config = storedProviderConfig(
+    {
+      providers: [{ kind: "builtin", id: provider, enabled: true, chosenModels: [id] }],
+      models: [saved],
+    },
+    [],
+    (error) => {
+      throw error;
+    },
+  );
+  const { providers, models } = runtime();
+  providers.apply(config);
+  const list = new ModelList([goWith(async () => [id])], fetch, undefined, providers);
+  expect((await list.models()).models).toEqual([
+    expect.objectContaining({ id, source: "custom", supportedThinkingLevels: ["high"] }),
+  ]);
+  expect(() => saveModel(EMPTY_PROVIDER_CONFIG, saved)).toThrow("save an override");
+  const updated = saveModel(config, { ...saved, supportedThinkingLevels: ["low", "high", "max"] });
+  providers.apply(updated);
+  expect((await list.models()).models).toEqual([
+    expect.objectContaining({
+      id,
+      source: "custom",
+      supportedThinkingLevels: ["low", "high", "max"],
+    }),
+  ]);
+  expect(models.getModel(provider, id)).toMatchObject({
+    cost: saved.cost,
+    contextWindow: saved.contextWindow,
+    compat: { thinkingFormat: "deepseek" },
+  });
+});

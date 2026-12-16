@@ -488,3 +488,68 @@ describe("a chosen catalog model's Fine-tune (MIPI-137)", () => {
     expect(field("Context window (tokens)").value).toBe("64000");
   });
 });
+
+describe("Review refreshed model efforts", () => {
+  const publishedEfforts = {
+    off: null,
+    minimal: null,
+    low: "low",
+    medium: null,
+    high: "high",
+    xhigh: null,
+    max: "max",
+  } as const;
+  for (const builtIn of [true, false]) {
+    it(
+      "stages only accepted efforts without replacing " +
+        (builtIn ? "catalog limits" : "custom settings"),
+      async () => {
+        const id = builtIn ? "deepseek" : "big/model";
+        const providerId = builtIn ? "opencode-go" : "gateway";
+        const original = builtIn
+          ? {
+              kind: "override" as const,
+              provider: providerId,
+              modelId: id,
+              maxTokens: 4500,
+              thinkingLevelMap: { low: "light" },
+            }
+          : options.providerConfig!.models[0]!;
+        const saved = actions();
+        const api = keys({
+          discover: vi.fn(async () => ({
+            status: "ok" as const,
+            checkedAt: 0,
+            models: [{ ...fallback(id), inCatalog: builtIn, reasoning: true, publishedEfforts }],
+          })),
+        });
+        provider(providerId, {
+          actions: saved,
+          keys: api,
+          options: {
+            ...options,
+            providerConfig: { ...options.providerConfig!, models: [original] },
+          },
+        });
+        click(button("Fetch available models"));
+        await settle();
+        expect(top().textContent).toContain("Low, High, Max");
+        expect(saved.saveModel).not.toHaveBeenCalled();
+        click(button("Use provider efforts"));
+        expect(top().textContent).not.toContain("Use provider efforts");
+        expect(saved.saveModel).not.toHaveBeenCalled();
+        click(top().querySelector("button.ui-back")!);
+        expect(top().querySelector("[data-model]")!.textContent).toContain("Low, High, Max");
+        click(button("Save"));
+        await settle();
+        expect(saved.saveModel).toHaveBeenCalledWith(
+          builtIn
+            ? { ...original, thinkingLevelMap: { ...publishedEfforts, low: "light" } }
+            : { ...original, reasoning: true, supportedThinkingLevels: ["low", "high", "max"] },
+        );
+        expect(api.save).not.toHaveBeenCalled();
+        expect(saved.deleteModel).not.toHaveBeenCalled();
+      },
+    );
+  }
+});

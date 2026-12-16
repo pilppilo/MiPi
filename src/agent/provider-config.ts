@@ -367,7 +367,13 @@ export function saveModel(config: ProviderConfig, setting: ModelSetting): Provid
   const catalog = builtin ? catalogModels(setting.provider) : [];
   switch (setting.kind) {
     case "custom": {
-      if (catalog.some(({ id }) => id === setting.id)) {
+      // Allow edits to an existing custom row after pi-ai adds its ID; still refuse new duplicates.
+      if (
+        catalog.some(({ id }) => id === setting.id) &&
+        !config.models.some(
+          (model) => model.kind === "custom" && sameModel(model, setting.provider, setting.id),
+        )
+      ) {
         throw new Error(
           `${setting.provider}/${setting.id} is in pi-ai's catalog: save an override instead`,
         );

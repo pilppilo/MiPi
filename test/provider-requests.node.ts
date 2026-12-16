@@ -111,3 +111,55 @@ test("OpenCode Muse requests send the owner identity and the selected reasoning 
     assert.match(reply.errorMessage ?? "", /checked payload/);
   }
 });
+
+test("DeepSeek Flash resolves once with the same picker efforts, compat and body after a catalog collision", async () => {
+  const id = "deepseek-v4.1-flash";
+  const provider = MODEL_PROVIDER;
+  const models = createGoModels(() => "fake-key");
+  const runtime = new ProviderRuntime(models);
+  const saved = {
+    kind: "custom",
+    provider,
+    id,
+    name: "My Flash",
+    reasoning: true,
+    contextWindow: 128000,
+    maxTokens: 16000,
+    input: ["text"],
+  } as const;
+  for (const chosenModels of [[], [id], undefined]) {
+    runtime.apply({
+      providers: [{ kind: "builtin", id: provider, enabled: true, chosenModels }],
+      models: [saved],
+    });
+    assert.equal(runtime.models(provider)?.filter((model) => model.id === id).length, 1);
+    const model = models.getModel(provider, id)!;
+    assert.deepEqual(getSupportedThinkingLevels(model), ["low", "high", "max"]);
+    assert.equal(model.name, saved.name);
+    for (const reasoning of ["low", "high", "max"] as const) {
+      const reply = await models.completeSimple(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        {
+          apiKey: "fake-opencode-key",
+          reasoning,
+          maxRetries: 0,
+          fetch: async (url, init) => {
+            assert.equal(new URL(String(url)).pathname, "/inference/go/openai/v1/chat/completions");
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            assert.equal(body.model, id);
+            assert.equal(body.reasoning_effort, reasoning);
+            assert.deepEqual(body.thinking, { type: "enabled" });
+            assert.equal(body.max_tokens, saved.maxTokens);
+            assert.equal(body.max_completion_tokens, undefined);
+            return Response.json(
+              { error: { message: "checked DeepSeek payload" } },
+              { status: 400 },
+            );
+          },
+        },
+      );
+      assert.match(reply.errorMessage ?? "", /checked DeepSeek payload/);
+    }
+  }
+});
