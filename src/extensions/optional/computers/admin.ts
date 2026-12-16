@@ -8,8 +8,10 @@
  *   POST /switch  { enabled }             → the list: turns computers on, or pauses them (off keeps the pairings)
  *   POST /pair    { name?, computer? }    → { code, expiresAt, gateway, piEnvVersion }: a one-time code for `pi-env install`
  *   POST /check   { computer }            → { hello, exec, milliseconds }: a session with `hello` and one `exec`
+ *   POST /folders { computer, path? }     → { path, folders: [{ name, link? }], truncated }: folder names in one folder,
+ *                                           the home folder by default (names only, `files.ts`), to pick roots from
  *
- * While computers are paused, `pair` and `check` answer `409`; the list, roots, revoke and remove still work.
+ * While computers are paused, `pair`, `check` and `folders` answer `409`; the list, roots, revoke and remove still work.
  *   POST /roots   { computer, roots }     → the record: the project folders MiPi may use there (from Milestone 3)
  *   POST /revoke  { computer }            → its tokens stop working at once; it must be paired again
  *   POST /remove  { computer }            → revoked and forgotten
@@ -23,6 +25,7 @@ import {
   type ComputersRuntime,
 } from "./relay.ts";
 import { SERVER_ID } from "./routes.ts";
+import { browseFolders, hello, ReadRefused } from "./files.ts";
 import { PiEnvError, SessionLost } from "./session.ts";
 import { hashSecret, newPairingCode, normalizeCode, TOKEN_KEY_BINDING } from "./tokens.ts";
 
@@ -71,6 +74,7 @@ export async function handleAdmin(
       if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
       return pair(runtime, request);
     case "/check":
+    case "/folders":
     case "/roots":
     case "/revoke":
     case "/remove": {
@@ -81,6 +85,13 @@ export async function handleAdmin(
       if (request.subpath === "/check") {
         if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
         return check(runtime, computer);
+      }
+      if (request.subpath === "/folders") {
+        if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
+        const path = field(request.body, "path");
+        if (path !== undefined && typeof path !== "string")
+          return refuse(400, "path must be a text");
+        return folders(runtime, computer, path);
       }
       if (request.subpath === "/roots")
         return roots(runtime, computer, field(request.body, "roots"));
@@ -222,6 +233,37 @@ async function check(runtime: ComputersRuntime, computer: string): Promise<Gatew
     }
     if (error instanceof PiEnvError)
       return refuse(502, `The computer refused hello: ${error.code}`);
+    throw error;
+  }
+}
+
+async function folders(
+  runtime: ComputersRuntime,
+  computer: string,
+  path: string | undefined,
+): Promise<GatewayAdminReply> {
+  try {
+    return reply(
+      200,
+      await runtime.withSession(computer, async (session) =>
+        browseFolders(session, await hello(session), path),
+      ),
+    );
+  } catch (error) {
+    if (error instanceof ReadRefused) return refuse(400, error.message);
+    if (
+      error instanceof ComputerOffline ||
+      error instanceof ComputersOff ||
+      error instanceof SessionLost
+    ) {
+      return refuse(409, error.message);
+    }
+    if (error instanceof PiEnvError) {
+      return refuse(
+        error.code === "ENOENT" || error.code === "ENOTDIR" ? 404 : 502,
+        `The computer refused it: ${error.code}`,
+      );
+    }
     throw error;
   }
 }

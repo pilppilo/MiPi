@@ -57,10 +57,12 @@ const PLUG_MANAGE_TOOLS = [
 
 /**
  * The owner's computers (MIPI-153): an opt-in tool group, off for every bot (MiPi included) until the owner turns it on
- * in Settings → Computers; a cobot uses its bot's. Milestone 3b adds the read-only folder tools here, Milestone 4 the
- * write and run tools (which ask for the owner's time-bounded grant).
+ * in Settings → Computers; a cobot uses its bot's. Milestone 3b's read tools (a cobot is refused `computer_folders` when
+ * it calls it); Milestone 4 adds the write and run tools (which ask for the owner's time-bounded grant).
  */
-const COMPUTERS_GROUP = { computers: [] } as const;
+const COMPUTERS_GROUP = {
+  computers: ["computer_list", "computer_files", "computer_read", "computer_folders"],
+} as const;
 
 export const PROFILE_TABLE: ProfileTable = {
   default: {
