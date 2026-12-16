@@ -702,3 +702,40 @@ it("shows the effective catalog efforts before selecting a new row without apply
   );
   expect(save.saveModel).not.toHaveBeenCalled();
 });
+
+it("does not restore a removed model under the old ID when renaming a new custom provider", async () => {
+  const save = actions();
+  provider("foo", {
+    actions: save,
+    keys: keys({
+      discover: vi.fn(async () => ({
+        status: "ok" as const,
+        checkedAt: 0,
+        models: [fallback("m1")],
+      })),
+    }),
+  });
+  type(field("Provider ID"), "foo");
+  type(top().querySelector<HTMLInputElement>('input[placeholder="My gateway"]')!, "My gateway");
+  click(button("Connection"));
+  type(field("Base URL"), "https://proxy.example/v1");
+  click(top().querySelector("button.ui-back")!);
+  click(button("Fetch available models"));
+  await settle();
+  act(() => check("m1").click());
+  act(() => check("m1").click());
+  expect(check("m1").checked).toBe(false);
+  click(top().querySelector("button.ui-back")!);
+
+  type(field("Provider ID"), "bar");
+  click(button("Fetch available models"));
+  await settle();
+  act(() => check("m1").click());
+  click(top().querySelector("button.ui-back")!);
+  click(button("Save"));
+  await settle();
+  expect(save.saveProvider).toHaveBeenCalledWith(expect.objectContaining({ id: "bar" }), null);
+  expect(save.saveModel).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: "m1", provider: "bar" }),
+  );
+});

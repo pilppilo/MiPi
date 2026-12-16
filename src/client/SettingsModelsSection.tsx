@@ -1527,6 +1527,7 @@ export function ProviderEditor({
                       setIdentity(event.currentTarget.value);
                       setKey("");
                       setModels(new Map());
+                      removedCustom.current.clear();
                       setModelEditor(undefined);
                       resetDiscovery();
                     }}
