@@ -22,6 +22,7 @@ import { isUnexportedTable } from "../src/agent/maintenance.ts";
 import {
   CODES_TABLE,
   COMPUTERS_TABLE,
+  ComputerStore,
   GRANTS_TABLE,
   SETTINGS_TABLE,
 } from "../src/extensions/optional/computers/store.ts";
@@ -889,12 +890,33 @@ describe("Settings → Computers (/api/computers)", () => {
     expect(count).toBe(0);
   });
 
+  it("accepts poll jitter before and after approval and still backs off early polls", async () => {
+    const l = lane();
+    await runInDurableObject(l.stub, (_instance, state) => {
+      const store = new ComputerStore(state.storage.sql);
+      const computer = crypto.randomUUID();
+      expect(store.addDevice("device-hash", "user-hash", computer, 1000)).toBe(true);
+      expect(store.devicePoll("device-hash", 2000)).toEqual({ kind: "slow_down" });
+      expect(store.devicePoll("device-hash", 11_500)).toEqual({ kind: "authorization_pending" });
+      store.approveDevice("user-hash", "Desk PC");
+      expect(store.devicePoll("device-hash", 21_000)).toEqual({
+        kind: "approved",
+        computer,
+        name: "Desk PC",
+      });
+      store.putComputer(computer, "Desk PC", 21_000);
+      expect(store.removeComputer(computer)).toBe(true);
+      expect(store.devicePoll("device-hash", 22_000)).toEqual({ kind: "expired_token" });
+    });
+  });
+
   it("requires the owner to approve the named pairing and issues a grant only once", async () => {
     const l = lane();
     const old = await pair(l, serverId(), "Desk PC");
     await l.admin("POST", "/roots", { computer: old.id, roots: ["/srv/project"] });
+    const newId = serverId();
     for (const [id, kind] of [
-      [serverId(), "new"],
+      [newId, "new"],
       [old.id, "repair"],
     ] as const) {
       const started = await device(l, id);
@@ -913,7 +935,12 @@ describe("Settings → Computers (/api/computers)", () => {
       expect(request.verification_uri_complete).toBe(
         `${base}/?settings=computers#user_code=${request.user_code}`,
       );
-      const poll = () => l.token({ grant_type: DEVICE_GRANT, device_code: request.device_code });
+      const poll = () =>
+        l.token({
+          grant_type: DEVICE_GRANT,
+          device_code: request.device_code,
+          name: "Name sent by the PC",
+        });
       const allowPoll = () =>
         runInDurableObject(l.stub, (_instance, state) => {
           state.storage.sql.exec("UPDATE app_private_pc_devices SET poll_at = 0");
@@ -937,7 +964,7 @@ describe("Settings → Computers (/api/computers)", () => {
         ...(kind === "repair" ? { name: "Desk PC" } : {}),
       });
       expect((await decision(l, "approve", { ...body, id: serverId() })).status).toBe(409);
-      expect((await decision(l, "approve", body)).status).toBe(200);
+      expect((await decision(l, "approve", { ...body, name: "  New PC  " })).status).toBe(200);
       await allowPoll();
       const results = await Promise.all([poll(), poll()]);
       expect(results.map((response) => response.status).sort()).toEqual([200, 400]);
@@ -954,6 +981,9 @@ describe("Settings → Computers (/api/computers)", () => {
     ).toBe(400);
     expect((await l.admin("GET", "/computers")).body.computers).toContainEqual(
       expect.objectContaining({ id: old.id, name: "Desk PC", roots: ["/srv/project"] }),
+    );
+    expect((await l.admin("GET", "/computers")).body.computers).toContainEqual(
+      expect.objectContaining({ id: newId, name: "New PC" }),
     );
   });
 

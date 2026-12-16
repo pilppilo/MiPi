@@ -2,7 +2,7 @@
 "mipi": patch
 ---
 
-**Added:** Pair a computer with the short code that pi-env shows. Review the computer in Settings before approving. The lane serves Linux and PowerShell installers that verify the pinned upstream archive.
+**Added:** Pair a computer with the short code that pi-env shows. Review the request in Settings and optionally name a new computer before approving. The lane serves Linux and PowerShell installers that verify the pinned upstream archive.
 
 **Changed:** New PCs pair through the device flow. A revoked PC can still use its bound recovery code.
 

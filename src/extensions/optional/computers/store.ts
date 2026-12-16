@@ -19,11 +19,14 @@ export const CODES_TABLE = "app_private_pc_codes";
 export const GRANTS_TABLE = "app_private_pc_grants";
 const DEVICES_TABLE = "app_private_pc_devices";
 const MAX_PENDING_DEVICES = 5;
+/** Allow normal timing variation without increasing the daemon's poll interval. */
+const DEVICE_POLL_GRACE_MS = 1000;
 export const PRIVATE_TABLES = [CODES_TABLE, GRANTS_TABLE, DEVICES_TABLE] as const;
 
 interface DeviceRow {
   computer: string;
   approved: number;
+  approved_name: string | null;
   interval_seconds: number;
   poll_at: number;
 }
@@ -78,7 +81,7 @@ export class ComputerStore {
         issued_at INTEGER NOT NULL)`);
       this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${DEVICES_TABLE} (
         device_hash TEXT PRIMARY KEY, user_hash TEXT UNIQUE NOT NULL, computer TEXT NOT NULL,
-        expires_at INTEGER NOT NULL, approved INTEGER NOT NULL DEFAULT 0,
+        expires_at INTEGER NOT NULL, approved INTEGER NOT NULL DEFAULT 0, approved_name TEXT,
         interval_seconds INTEGER NOT NULL, poll_at INTEGER NOT NULL)`);
       this.#ready = true;
     }
@@ -153,6 +156,7 @@ export class ComputerStore {
     const sql = this.#tables();
     sql.exec(`DELETE FROM ${GRANTS_TABLE} WHERE computer = ?`, id);
     sql.exec(`DELETE FROM ${CODES_TABLE} WHERE computer = ?`, id);
+    sql.exec(`DELETE FROM ${DEVICES_TABLE} WHERE computer = ?`, id);
     return sql.exec(`DELETE FROM ${COMPUTERS_TABLE} WHERE id = ?`, id).rowsWritten > 0;
   }
 
@@ -218,28 +222,33 @@ export class ComputerStore {
       .toArray()[0]?.computer;
   }
 
-  approveDevice(userHash: string): void {
-    this.#tables().exec(`UPDATE ${DEVICES_TABLE} SET approved = 1 WHERE user_hash = ?`, userHash);
+  approveDevice(userHash: string, name: string | null): void {
+    this.#tables().exec(
+      `UPDATE ${DEVICES_TABLE} SET approved = 1, approved_name = ? WHERE user_hash = ?`,
+      name,
+      userHash,
+    );
   }
 
   devicePoll(
     hash: string,
     now: number,
   ):
-    | { kind: "approved"; computer: string }
+    | { kind: "approved"; computer: string; name: string | null }
     | { kind: "expired_token" | "authorization_pending" | "slow_down" } {
     const sql = this.#tables();
     const row = sql
-      .exec<DeviceRow & Record<string, string | number>>(
-        `SELECT computer, approved, interval_seconds, poll_at FROM ${DEVICES_TABLE}
+      .exec<DeviceRow & Record<string, string | number | null>>(
+        `SELECT computer, approved, approved_name, interval_seconds, poll_at FROM ${DEVICES_TABLE}
        WHERE device_hash = ? AND expires_at > ?`,
         hash,
         now,
       )
       .toArray()[0];
     if (row === undefined) return { kind: "expired_token" };
-    const early = row.poll_at > now;
-    if (!early && row.approved === 1) return { kind: "approved", computer: row.computer };
+    const early = row.poll_at - now > DEVICE_POLL_GRACE_MS;
+    if (!early && row.approved === 1)
+      return { kind: "approved", computer: row.computer, name: row.approved_name };
     const interval = row.interval_seconds + (early ? 5 : 0);
     sql.exec(
       `UPDATE ${DEVICES_TABLE} SET interval_seconds = ?, poll_at = ? WHERE device_hash = ?`,

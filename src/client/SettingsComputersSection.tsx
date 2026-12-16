@@ -234,7 +234,12 @@ export function SettingsComputersSection({
         />
       )}
 
-      <DevicePairingForm initialCode={initialCode} disabled={locked || !view.enabled} act={act} />
+      <DevicePairingForm
+        initialCode={initialCode}
+        disabled={locked || !view.enabled}
+        busy={busy}
+        act={act}
+      />
 
       {view.computers.map((computer) => (
         <ComputerGroup
@@ -286,14 +291,18 @@ export function SettingsComputersSection({
 function DevicePairingForm({
   initialCode,
   disabled,
+  busy,
   act,
 }: {
   readonly initialCode: string;
   readonly disabled: boolean;
+  readonly busy: string | undefined;
   readonly act: (what: string, work: () => Promise<void>) => Promise<void>;
 }) {
   const codeId = useId();
+  const nameId = useId();
   const [code, setCode] = useState(initialCode);
+  const [name, setName] = useState("");
   const [preview, setPreview] = useState<DevicePairing>();
   const [approved, setApproved] = useState(false);
   const origin = window.location.origin;
@@ -334,14 +343,17 @@ function DevicePairingForm({
             onChange={(event) => {
               setCode(event.target.value);
               setPreview(undefined);
+              setName("");
               setApproved(false);
             }}
           />
         </FieldRow>
         {preview === undefined ? (
-          <Pill primary type="submit" disabled={disabled || code.trim() === ""}>
-            Review code
-          </Pill>
+          <div className="ui-row ui-row--plain">
+            <Pill primary type="submit" disabled={disabled || code.trim() === ""}>
+              {busy === "device-preview" ? "Reviewing…" : "Review code"}
+            </Pill>
+          </div>
         ) : (
           <>
             <InfoRow
@@ -350,20 +362,45 @@ function DevicePairingForm({
               }
               detail={preview.id}
             />
-            <Pill
-              primary
-              disabled={disabled}
-              onClick={() =>
-                void act("device-approve", async () => {
-                  await computersApi.approveDevice(code, preview);
+            {preview.kind === "new" ? (
+              <FieldRow label="Computer name (optional)" htmlFor={nameId}>
+                <input
+                  id={nameId}
+                  type="text"
+                  maxLength={64}
+                  value={name}
+                  disabled={disabled}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </FieldRow>
+            ) : null}
+            <div className="ui-row ui-row--plain">
+              <Pill
+                primary
+                disabled={disabled}
+                onClick={() =>
+                  void act("device-approve", async () => {
+                    await computersApi.approveDevice(code, preview, name.trim());
+                    setPreview(undefined);
+                    setCode("");
+                    setName("");
+                    setApproved(true);
+                  })
+                }
+              >
+                {busy === "device-approve" ? "Approving…" : "Approve"}
+              </Pill>
+              <Pill
+                disabled={disabled}
+                onClick={() => {
                   setPreview(undefined);
                   setCode("");
-                  setApproved(true);
-                })
-              }
-            >
-              Approve
-            </Pill>
+                  setName("");
+                }}
+              >
+                Cancel
+              </Pill>
+            </div>
           </>
         )}
       </form>

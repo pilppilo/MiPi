@@ -12,7 +12,7 @@ import type {
   ExtensionRouteRegistration,
   ExtensionRouteRequest,
 } from "../../../agent/routes.ts";
-import { ComputersRuntime } from "./relay.ts";
+import { cleanName, ComputersRuntime } from "./relay.ts";
 import { hashSecret, normalizeCode } from "./tokens.ts";
 
 /** The extension's name, which is also its gateway's owner (`Connectors.gateway`). */
@@ -78,6 +78,10 @@ async function deviceDecision(runtime: ComputersRuntime, body: unknown, approve:
   if (fields.id !== id || fields.kind !== kind) {
     return json({ error: "This pairing request changed. Review the code again." }, 409);
   }
-  runtime.store.approveDevice(hash);
+  const name = kind === "new" ? cleanName(fields.name) : undefined;
+  if (kind === "new" && fields.name !== undefined && name === undefined) {
+    return json({ error: "Enter a computer name or leave it blank." }, 400);
+  }
+  runtime.store.approveDevice(hash, name ?? null);
   return json({ approved: true });
 }

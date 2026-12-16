@@ -28,7 +28,7 @@ esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 curl -fsSL --proto '=https' --proto-redir '=https' '${archiveUrl}' -o "$work/pi-env.tgz"
-if ! printf '%s  %s\n' '${sha512}' "$work/pi-env.tgz" | sha512sum --check --status; then
+if ! printf '%s  %s\n' '${sha512}' "$work/pi-env.tgz" | sha512sum -c - >/dev/null; then
   echo 'The pi-env archive failed its SHA-512 integrity check.' >&2
   exit 1
 fi
@@ -62,7 +62,7 @@ try {
   & (Join-Path $work $binary) install --gateway '${origin.replaceAll("'", "''")}'
   if ($LASTEXITCODE -ne 0) { throw "pi-env install exited with code $LASTEXITCODE." }
 } finally {
-  Remove-Item -LiteralPath $work -Recurse -Force
+  Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 `;
 }

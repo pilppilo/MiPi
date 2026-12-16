@@ -39,7 +39,7 @@ const conversations: ConversationSummary[] = [
   { id: 6, kind: "bot", name: "Old", purpose: "Old.", profile: "default", archivedAt: 1 },
 ];
 
-function api(initial: ComputersList) {
+function api(initial: ComputersList, previewKind: "new" | "repair" = "repair") {
   const sent: { url: string; method: string; body: unknown }[] = [];
   let current = initial;
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
@@ -61,9 +61,9 @@ function api(initial: ComputersList) {
     }
     if (input === "/api/computers/device/preview") {
       return Response.json({
-        kind: "repair",
+        kind: previewKind,
         id: "6e7a6359-0000-4000-8000-000000000000",
-        name: "Desk PC",
+        ...(previewKind === "repair" ? { name: "Desk PC" } : {}),
       });
     }
     if (input === "/api/computers/device/approve") return Response.json({ approved: true });
@@ -144,6 +144,41 @@ describe("Settings → Computers", () => {
     });
     expect(document.body.textContent).toContain("Approved. Wait for pi-env to finish");
     expect(document.querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe("");
+  });
+
+  it("lets the owner name a new computer and cancel the review", async () => {
+    const sent = api({ enabled: true, computers: [] }, "new");
+    await show(undefined, "7K2M-PQRS");
+    const button = (label: string) =>
+      [...document.querySelectorAll("button")].find(
+        (element) => element.textContent?.trim() === label,
+      )!;
+    const enter = (input: HTMLInputElement, value: string) => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setValue.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const review = () =>
+      button("Review code")
+        .closest("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await act(async () => {
+      review();
+    });
+    await act(async () => click(button("Cancel")));
+    expect(document.body.textContent).not.toContain("Pair a new computer");
+    expect(sent.some(({ url }) => url === "/api/computers/device/approve")).toBe(false);
+    const field = () => [...document.querySelectorAll<HTMLInputElement>('input[type="text"]')];
+    await act(async () => enter(field()[0]!, "7K2M-PQRS"));
+    await act(async () => {
+      review();
+    });
+    await act(async () => enter(field()[1]!, "  Desk PC  "));
+    await act(async () => click(button("Approve")));
+    expect(sent.at(-1)).toMatchObject({
+      url: "/api/computers/device/approve",
+      body: { kind: "new", name: "Desk PC" },
+    });
   });
 
   it("keeps a one-time recovery code for a revoked PC", async () => {

@@ -571,7 +571,7 @@ export class ComputersRuntime implements GatewayRuntime {
           return oauthError("expired_token", "The device code is no longer available.");
         }
         const existing = this.store.computer(serverId);
-        const name = existing?.name ?? cleanName(form.get("name")) ?? "Computer";
+        const name = existing?.name ?? state.name ?? "Computer";
         this.#recordPairing(serverId, name, existing !== undefined, now);
         this.store.putGrant(serverId, grantId, refreshHash, now);
         return json(enrollmentReply(serverId, tokenReply(accessToken, refreshToken)), 200, {

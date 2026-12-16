@@ -48,7 +48,7 @@ Invoke-Expression (Invoke-RestMethod 'https://mipi-staging.example.com/v1/pair/i
 
 The installers use `curl` and `tar` to download and unpack the official pi-env 1.10.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows, install Git for Windows first if you use a MiPi feature that runs Git Bash. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
 
-When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code** to see whether it is a new computer or a re-pair, then approve. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer. Run the same one-liner again to update or repair the installation.
+When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code** to see whether it is a new computer or a re-pair. You can name a new computer before approving it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer. Run the same one-liner again to update or repair the installation.
 
 For headless administration or a revoked PC's recovery code, set the lane's deploy credentials in the environment (`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or `ADMIN_TOKEN` on a lane without Access). Set `MIPI_URL` to the lane's address. An explicit `--url` takes precedence.
 

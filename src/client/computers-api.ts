@@ -85,10 +85,10 @@ export const computersApi = {
     request<PairingCode>("/pair", { method: "POST", body: input }),
   previewDevice: (code: string) =>
     request<DevicePairing>("/device/preview", { method: "POST", body: { code } }),
-  approveDevice: (code: string, { id, kind }: DevicePairing) =>
+  approveDevice: (code: string, { id, kind }: DevicePairing, name: string) =>
     request<{ readonly approved: true }>("/device/approve", {
       method: "POST",
-      body: { code, id, kind },
+      body: { code, id, kind, ...(kind === "new" && name !== "" ? { name } : {}) },
     }),
   check: (computer: string) =>
     request<CheckResult>("/check", { method: "POST", body: { computer } }),
