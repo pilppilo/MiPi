@@ -884,7 +884,9 @@ export function ProviderEditor({
   const [removeKey, setRemoveKey] = useState(false);
   const [chosen, setChosen] = useState<readonly string[]>();
   const [models, setModels] = useState<ReadonlyMap<string, ModelSetting | null>>(new Map());
-  const removedCustom = useRef(new Map<string, Extract<ModelSetting, { kind: "custom" }>>());
+  const [removedCustom, setRemovedCustom] = useState<
+    ReadonlyMap<string, Extract<ModelSetting, { kind: "custom" }>>
+  >(new Map());
   const [modelEditor, setModelEditor] = useState<ModelDraftEditor>();
   // Each opening of a chosen model's Fine-tune starts from its current limits: the page stays mounted under the
   // model page, so a new key drops whatever was typed and left there.
@@ -975,7 +977,7 @@ export function ProviderEditor({
     setChosen(undefined);
     setDiscoveredCatalog(new Map());
     setModels(new Map());
-    removedCustom.current.clear();
+    setRemovedCustom(new Map());
     setModelEditor(undefined);
     resetDiscovery();
   }
@@ -1038,9 +1040,15 @@ export function ProviderEditor({
   function stageModel(modelId: string, model: ModelSetting | null) {
     if (remaining === undefined) {
       const previous = customModels.get(modelId);
-      if (model === null && previous?.kind === "custom")
-        removedCustom.current.set(modelId, previous);
-      if (model !== null) removedCustom.current.delete(modelId);
+      if (model === null && previous?.kind === "custom") {
+        setRemovedCustom((removed) => new Map(removed).set(modelId, previous));
+      } else if (model !== null && removedCustom.has(modelId)) {
+        setRemovedCustom((removed) => {
+          const next = new Map(removed);
+          next.delete(modelId);
+          return next;
+        });
+      }
       setModels((previous) => new Map(previous).set(modelId, model));
       return;
     }
@@ -1268,7 +1276,7 @@ export function ProviderEditor({
       setModelError("A model with this ID is already selected.");
       return undefined;
     }
-    const removed = removedCustom.current.get(modelId);
+    const removed = removedCustom.get(modelId);
     if (removed !== undefined) {
       const restored = {
         ...draft,
@@ -1367,7 +1375,7 @@ export function ProviderEditor({
         sub.show("model-fine-tune");
         return;
       }
-      const removed = removedCustom.current.get(modelId);
+      const removed = removedCustom.get(modelId);
       let setting = checked.value;
       // Restoring a row as it was should not pin previously inherited effort defaults.
       if (
@@ -1396,7 +1404,7 @@ export function ProviderEditor({
       stageModel(model.id, null);
       return;
     }
-    const saved = removedCustom.current.get(model.id);
+    const saved = removedCustom.get(model.id);
     if (saved !== undefined) {
       stageModel(model.id, saved);
       return;
@@ -1527,7 +1535,7 @@ export function ProviderEditor({
                       setIdentity(event.currentTarget.value);
                       setKey("");
                       setModels(new Map());
-                      removedCustom.current.clear();
+                      setRemovedCustom(new Map());
                       setModelEditor(undefined);
                       resetDiscovery();
                     }}
@@ -1849,7 +1857,7 @@ export function ProviderEditor({
 
   function discoveryFacts(found: DiscoveredModel): ModelDetails {
     const selected = customModels.get(found.id);
-    const customRow = selected ?? removedCustom.current.get(found.id);
+    const customRow = selected ?? removedCustom.get(found.id);
     if (customRow?.kind === "custom") {
       return {
         ...customRow,

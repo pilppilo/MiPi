@@ -905,12 +905,17 @@ it.each(["explicit", "implicit", "no provider setting"] as const)(
     expect(() => deleteModel(config, { provider, modelId: id }, context())).toThrow(
       "lane's default model",
     );
-    const removed = deleteModel(config, { provider, modelId: id }, context({ protectedRefs: [] }));
+    const removed = deleteModel(
+      config,
+      { provider, modelId: id },
+      context({ protectedRefs: [] }),
+      new Set([id, another, "not-in-the-catalog"]),
+    );
     expect(removed.models).toEqual([]);
     expect(removed.providers[0]).toMatchObject({
       kind: "builtin",
       id: provider,
-      chosenModels: expect.arrayContaining([another]),
+      chosenModels: [another],
     });
     providers.apply(
       storedProviderConfig(storedForm(removed), [], (error) => {

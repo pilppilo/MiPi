@@ -3708,6 +3708,7 @@ export class MipiAgent extends DurableObject<Env> {
                       current,
                       { provider: command.provider, modelId: command.modelId },
                       context,
+                      this.#modelList.cachedLiveIds(command.provider),
                     ),
                   };
                 default: {

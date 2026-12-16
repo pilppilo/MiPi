@@ -420,6 +420,7 @@ export function deleteModel(
   config: ProviderConfig,
   ref: ModelRef,
   context: ConfigContext,
+  liveIds?: ReadonlySet<string>,
 ): ProviderConfig {
   const setting = config.providers.find(({ id }) => id === ref.provider);
   const chosen = chosenFor(setting, context.defaultOn);
@@ -431,8 +432,18 @@ export function deleteModel(
   let keep = chosen;
   if (keep === undefined && saved?.kind === "custom" && context.defaultOn.has(ref.provider)) {
     const catalog = catalogModels(ref.provider).map(({ id }) => id);
-    // Deleting a custom row whose ID is now shipped removes the model, not just the custom settings.
-    if (catalog.includes(ref.modelId)) keep = catalog;
+    if (catalog.includes(ref.modelId)) {
+      // Keep the models the provider serves when we have its list. If the list could not be read,
+      // retain the other catalog IDs so a temporary outage does not disable the rest of the provider.
+      const keepIds = liveIds === undefined ? undefined : new Set(liveIds);
+      if (keepIds !== undefined) {
+        keepIds.add(ref.modelId);
+        for (const { ref: protectedRef } of context.protectedRefs) {
+          if (protectedRef.provider === ref.provider) keepIds.add(protectedRef.modelId);
+        }
+      }
+      keep = keepIds === undefined ? catalog : catalog.filter((id) => keepIds.has(id));
+    }
   }
   let providers = config.providers;
   if (keep?.includes(ref.modelId)) {
