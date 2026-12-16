@@ -553,3 +553,152 @@ describe("Review refreshed model efforts", () => {
     );
   }
 });
+
+describe("Handling a custom model with a shipped ID", () => {
+  const id = "deepseek";
+  const providerId = "opencode-go";
+  const original = {
+    kind: "custom",
+    provider: providerId,
+    id,
+    name: "My Flash",
+    reasoning: true,
+    supportedThinkingLevels: ["high"],
+    contextWindow: 64000,
+    maxTokens: 8000,
+    input: ["text"],
+  } as const;
+  const opts = (explicit: boolean): ModelOptions => ({
+    ...options,
+    models: options.models.map((model) =>
+      model.id === id
+        ? { ...model, name: original.name, source: "custom", supportedThinkingLevels: ["high"] }
+        : model,
+    ),
+    providerConfig: {
+      providers: [
+        {
+          kind: "builtin",
+          id: providerId,
+          enabled: true,
+          ...(explicit ? { chosenModels: [id] } : {}),
+        },
+      ],
+      models: [original],
+    },
+  });
+  const live = () =>
+    keys({
+      discover: vi.fn(async () => ({
+        status: "ok" as const,
+        checkedAt: 0,
+        models: [
+          {
+            ...fallback(id),
+            name: "Provider Flash",
+            inCatalog: true,
+            reasoning: true,
+            publishedEfforts: {
+              off: null,
+              minimal: null,
+              low: "low",
+              medium: null,
+              high: "high",
+              xhigh: null,
+              max: "max",
+            },
+          },
+        ],
+      })),
+    });
+  for (const explicit of [true, false]) {
+    it(`restores a staged edit after uncheck and recheck (${explicit ? "explicit" : "implicit"})`, async () => {
+      const save = actions();
+      provider(providerId, { actions: save, keys: live(), options: opts(explicit) });
+      expect(listed().filter((key) => key === providerId + "/" + id)).toHaveLength(1);
+      click(button("Fetch available models"));
+      await settle();
+      click(button("Use provider efforts"));
+      const tick = check("Provider Flash");
+      expect(tick.checked).toBe(true);
+      act(() => tick.click());
+      expect(check("Provider Flash").checked).toBe(false);
+      act(() => check("Provider Flash").click());
+      expect(check("Provider Flash").checked).toBe(true);
+      expect(check("Provider Flash").closest("label")?.textContent).toContain("Low, High, Max");
+      click(top().querySelector("button.ui-back")!);
+      click(button("Save"));
+      await settle();
+      expect(save.saveModel).toHaveBeenCalledWith({
+        ...original,
+        supportedThinkingLevels: ["low", "high", "max"],
+      });
+      expect(save.deleteModel).not.toHaveBeenCalled();
+    });
+  }
+  it("re-adds an ID just removed from a selected custom row by typing it", async () => {
+    const save = actions();
+    provider(providerId, { actions: save, keys: live(), options: opts(true) });
+    click(button("My Flash"));
+    click(button("Remove model"));
+    click(top().querySelector('[role="alertdialog"] button:last-child')!);
+    await settle();
+    expect(listed()).not.toContain(providerId + "/" + id);
+    click(button("Add model"));
+    type(field("Model id"), id);
+    click(button("Add"));
+    await settle();
+    expect(listed().filter((key) => key === providerId + "/" + id)).toHaveLength(1);
+    click(button("Save"));
+    await settle();
+    expect(save.saveModel).toHaveBeenCalledWith(original);
+    expect(save.deleteModel).not.toHaveBeenCalled();
+  });
+});
+
+it("shows the effective catalog efforts before selecting a new row without applying a hidden update", async () => {
+  const save = actions();
+  provider("opencode-go", {
+    actions: save,
+    options: withCatalog,
+    keys: keys({
+      discover: vi.fn(async () => ({
+        status: "ok" as const,
+        checkedAt: 0,
+        models: [
+          {
+            ...fallback("glm-5"),
+            name: "GLM 5",
+            inCatalog: true,
+            reasoning: true,
+            supportedThinkingLevels: ["off", "high"],
+            publishedEfforts: {
+              off: null,
+              minimal: null,
+              low: "low",
+              medium: null,
+              high: "high",
+              xhigh: null,
+              max: "max",
+            },
+          },
+        ],
+      })),
+    }),
+  });
+  click(button("Fetch available models"));
+  await settle();
+  expect(check("GLM 5").closest("label")?.textContent).toContain("Effort: Off, High");
+  expect(top().textContent).not.toContain("Low, High, Max");
+  act(() => check("GLM 5").click());
+  expect(check("GLM 5").closest("label")?.textContent).toContain("Effort: Off, High");
+  expect(button("Use provider efforts").textContent).toContain("Low, High, Max");
+  click(top().querySelector("button.ui-back")!);
+  click(button("Save"));
+  await settle();
+  expect(save.saveProvider).toHaveBeenCalledWith(
+    expect.objectContaining({ chosenModels: ["deepseek", "glm-5"] }),
+    expect.anything(),
+  );
+  expect(save.saveModel).not.toHaveBeenCalled();
+});

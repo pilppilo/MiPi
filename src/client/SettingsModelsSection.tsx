@@ -884,6 +884,7 @@ export function ProviderEditor({
   const [removeKey, setRemoveKey] = useState(false);
   const [chosen, setChosen] = useState<readonly string[]>();
   const [models, setModels] = useState<ReadonlyMap<string, ModelSetting | null>>(new Map());
+  const removedCustom = useRef(new Map<string, Extract<ModelSetting, { kind: "custom" }>>());
   const [modelEditor, setModelEditor] = useState<ModelDraftEditor>();
   // Each opening of a chosen model's Fine-tune starts from its current limits: the page stays mounted under the
   // model page, so a new key drops whatever was typed and left there.
@@ -974,6 +975,7 @@ export function ProviderEditor({
     setChosen(undefined);
     setDiscoveredCatalog(new Map());
     setModels(new Map());
+    removedCustom.current.clear();
     setModelEditor(undefined);
     resetDiscovery();
   }
@@ -1035,6 +1037,10 @@ export function ProviderEditor({
 
   function stageModel(modelId: string, model: ModelSetting | null) {
     if (remaining === undefined) {
+      const previous = customModels.get(modelId);
+      if (model === null && previous?.kind === "custom")
+        removedCustom.current.set(modelId, previous);
+      if (model !== null) removedCustom.current.delete(modelId);
       setModels((previous) => new Map(previous).set(modelId, model));
       return;
     }
@@ -1258,9 +1264,22 @@ export function ProviderEditor({
       return undefined;
     }
     // Before a lookup and before Fine-tune opens: a model already on this provider isn't added again.
-    if (customModels.has(modelId) || picked.includes(modelId)) {
+    if (customModels.has(modelId) || pickedCatalog.includes(modelId)) {
       setModelError("A model with this ID is already selected.");
       return undefined;
+    }
+    const removed = removedCustom.current.get(modelId);
+    if (removed !== undefined) {
+      const restored = {
+        ...draft,
+        editing: true,
+        form: {
+          ...customModelForm(effectiveCustom(removed)),
+          name: draft.form.name.trim() || removed.name,
+        },
+      };
+      setModelEditor(restored);
+      return restored;
     }
     const existing = currentModels.find((model) => model.id === modelId);
     let defaults: Omit<DiscoveredModel, "api"> | undefined =
@@ -1322,7 +1341,7 @@ export function ProviderEditor({
     if (resolved === undefined) return;
     const { form, defaults } = resolved;
     const modelId = form.id.trim();
-    if (!draft.editing && (customModels.has(modelId) || picked.includes(modelId))) {
+    if (!resolved.editing && (customModels.has(modelId) || pickedCatalog.includes(modelId))) {
       setModelError("A model with this ID is already selected.");
       return;
     }
@@ -1348,7 +1367,20 @@ export function ProviderEditor({
         sub.show("model-fine-tune");
         return;
       }
-      stageModel(modelId, checked.value);
+      const removed = removedCustom.current.get(modelId);
+      let setting = checked.value;
+      // Restoring a row as it was should not pin previously inherited effort defaults.
+      if (
+        setting.kind === "custom" &&
+        removed?.reasoning === true &&
+        removed.supportedThinkingLevels === undefined &&
+        setting.supportedThinkingLevels?.join() ===
+          customModelForm(effectiveCustom(removed)).levels.join()
+      ) {
+        const { supportedThinkingLevels: _levels, ...inherited } = setting;
+        setting = inherited;
+      }
+      stageModel(modelId, setting);
     }
     setTouched(true);
     sub.back();
@@ -1364,7 +1396,7 @@ export function ProviderEditor({
       stageModel(model.id, null);
       return;
     }
-    const saved = modelSettings.find((item) => item.kind === "custom" && item.id === model.id);
+    const saved = removedCustom.current.get(model.id);
     if (saved !== undefined) {
       stageModel(model.id, saved);
       return;
@@ -1814,6 +1846,20 @@ export function ProviderEditor({
     ];
   });
 
+  function discoveryFacts(found: DiscoveredModel): ModelDetails {
+    const selected = customModels.get(found.id);
+    const customRow = selected ?? removedCustom.current.get(found.id);
+    if (customRow?.kind === "custom") {
+      return {
+        ...customRow,
+        supportedThinkingLevels: customModelForm(effectiveCustom(customRow)).levels,
+      };
+    }
+    // For catalog rows show the efforts that selecting the row actually uses. Any published
+    // difference is shown separately for review, never silently applied by the checkbox.
+    return isCatalog(found) ? (chosenModel(found.id).model ?? found) : found;
+  }
+
   const discovery = (
     <Page title="Available models" backLabel={title} onBack={sub.back}>
       <section aria-label="Available models">
@@ -1856,18 +1902,13 @@ export function ProviderEditor({
                       <>
                         <span className="ui-mono">{model.id}</span>
                         {" · "}
-                        <ModelFacts
-                          model={{
-                            ...model,
-                            supportedThinkingLevels:
-                              completeEfforts(model.publishedEfforts) ??
-                              model.supportedThinkingLevels,
-                          }}
-                        />
+                        <ModelFacts model={discoveryFacts(model)} />
                       </>
                     }
                     checked={
-                      isCatalog(model) ? picked.includes(model.id) : customModels.has(model.id)
+                      isCatalog(model)
+                        ? pickedCatalog.includes(model.id)
+                        : customModels.has(model.id)
                     }
                     disabled={editingDisabled}
                     onChange={(event) => toggleDiscovered(model, event.currentTarget.checked)}

@@ -872,3 +872,68 @@ it("keeps a previously saved custom row editable when the provider starts shippi
     compat: { thinkingFormat: "deepseek" },
   });
 });
+
+it.each(["explicit", "implicit", "no provider setting"] as const)(
+  "deleting an overlapping custom model really deselects the ID (%s)",
+  (selection) => {
+    const provider = MODEL_PROVIDER;
+    const id = DEFAULT_MODEL_ID;
+    const another = catalogModels(provider).find((model) => model.id !== id)!.id;
+    const config: ProviderConfig = {
+      providers:
+        selection === "no provider setting"
+          ? []
+          : [
+              {
+                kind: "builtin",
+                id: provider,
+                enabled: true,
+                ...(selection === "explicit" ? { chosenModels: [id, another] } : {}),
+              },
+            ],
+      models: [{ ...gatewayModel, provider, id }],
+    };
+    const { providers, models } = runtime();
+    providers.apply(config);
+    expect(models.getModel(provider, id)).toBeDefined();
+    expect(() => deleteModel(config, { provider, modelId: id }, context())).toThrow(
+      "lane's default model",
+    );
+    const removed = deleteModel(config, { provider, modelId: id }, context({ protectedRefs: [] }));
+    expect(removed.models).toEqual([]);
+    expect(removed.providers[0]).toMatchObject({
+      kind: "builtin",
+      id: provider,
+      chosenModels: expect.arrayContaining([another]),
+    });
+    providers.apply(
+      storedProviderConfig(storedForm(removed), [], (error) => {
+        throw error;
+      }),
+    );
+    expect(models.getModel(provider, id)).toBeUndefined();
+    expect(models.getModel(provider, another)).toBeDefined();
+  },
+);
+
+it("does not inherit thinking settings or prices that a custom row did not ask for", () => {
+  const { models, providers } = runtime();
+  providers.apply({
+    providers: [],
+    models: [
+      {
+        ...gatewayModel,
+        provider: MODEL_PROVIDER,
+        id: DEFAULT_MODEL_ID,
+        reasoning: false,
+        supportedThinkingLevels: undefined,
+        cost: undefined,
+      },
+    ],
+  });
+  const model = models.getModel(MODEL_PROVIDER, DEFAULT_MODEL_ID)!;
+  expect(model.compat).toMatchObject({ thinkingFormat: "deepseek" });
+  expect(model).not.toHaveProperty("thinkingLevelMap");
+  expect(getSupportedThinkingLevels(model)).toEqual(["off"]);
+  expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});

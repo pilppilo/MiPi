@@ -163,3 +163,46 @@ test("DeepSeek Flash resolves once with the same picker efforts, compat and body
     }
   }
 });
+
+test("discovery preserves the provider's literal off/none token in a saved catalog override", async () => {
+  const id = "gpt-5.6-luna";
+  const provider = MODEL_PROVIDER;
+  const models = createGoModels(() => "fake-key");
+  const runtime = new ProviderRuntime(models);
+  for (const off of ["off", "none"] as const) {
+    const [found] = parseDiscoveredModels(
+      {
+        data: [{ id, capabilities: { reasoning: { supported: true, effort: [off, "high"] } } }],
+      },
+      provider,
+    );
+    assert.equal(found?.publishedEfforts?.off, off);
+    runtime.apply({
+      providers: [],
+      models: [
+        {
+          kind: "override",
+          provider,
+          modelId: id,
+          thinkingLevelMap: found?.publishedEfforts,
+        },
+      ],
+    });
+    const model = models.getModel(provider, id)!;
+    assert.deepEqual(getSupportedThinkingLevels(model), ["off", "high"]);
+    const reply = await models.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "fake-opencode-key",
+        maxRetries: 0,
+        fetch: async (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as { reasoning?: { effort: string } };
+          assert.equal(body.reasoning?.effort, off);
+          return Response.json({ error: { message: "checked literal effort" } }, { status: 400 });
+        },
+      },
+    );
+    assert.match(reply.errorMessage ?? "", /checked literal effort/);
+  }
+});

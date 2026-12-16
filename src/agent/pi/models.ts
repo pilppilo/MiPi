@@ -468,6 +468,7 @@ function discoveredCapabilities(entry: Record<string, unknown>) {
           ? false
           : undefined,
     supportedThinkingLevels: hasEfforts ? levels : undefined,
+    offToken: Array.isArray(effort) && effort.includes("none") ? "none" : "off",
     // Only a complete, understood list can replace existing settings. Partial lists may still seed a new model.
     published:
       hasEfforts &&
@@ -549,7 +550,7 @@ export function parseDiscoveredModels(body: unknown, provider: string): SeamDisc
     const publishedEfforts: ThinkingLevelMap = {};
     for (const level of MODEL_THINKING_LEVELS) {
       publishedEfforts[level] = levels.includes(level)
-        ? (known?.thinkingLevelMap?.[level] ?? (level === "off" ? "none" : level))
+        ? (known?.thinkingLevelMap?.[level] ?? (level === "off" ? capabilities.offToken : level))
         : null;
     }
     found.push({ ...defaults, publishedEfforts });
@@ -1097,15 +1098,20 @@ export class ProviderRuntime {
         `${model.provider}/${model.id} has no endpoint for ${api ?? "any API"}: its provider doesn't stream that API`,
       );
     }
-    const thinkingLevelMap = thinkingLevelMapFor(model.reasoning, model.supportedThinkingLevels);
-    if (thinkingLevelMap !== undefined && exact !== undefined) {
+    const explicitThinking = thinkingLevelMapFor(model.reasoning, model.supportedThinkingLevels);
+    if (explicitThinking !== undefined && exact !== undefined) {
       for (const level of model.supportedThinkingLevels ?? []) {
         const alias = exact.thinkingLevelMap?.[level];
-        if (typeof alias === "string") thinkingLevelMap[level] = alias;
+        if (typeof alias === "string") explicitThinking[level] = alias;
       }
     }
+    const thinkingLevelMap = model.reasoning
+      ? (explicitThinking ?? exact?.thinkingLevelMap)
+      : undefined;
+    // Inherit the shipped route's fields without leaving a stale map on a non-reasoning custom row.
+    const { thinkingLevelMap: _shippedMap, ...route } = exact ?? {};
     return {
-      ...exact,
+      ...route,
       id: model.id,
       name: model.name,
       api,
@@ -1114,7 +1120,7 @@ export class ProviderRuntime {
       reasoning: model.reasoning,
       ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
       input: [...model.input],
-      cost: model.cost ?? exact?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
       ...(custom?.headers === undefined ? {} : { headers: { ...custom.headers } }),

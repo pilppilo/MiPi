@@ -423,20 +423,32 @@ export function deleteModel(
 ): ProviderConfig {
   const setting = config.providers.find(({ id }) => id === ref.provider);
   const chosen = chosenFor(setting, context.defaultOn);
-  // A chosen catalog model leaves the list (MIPI-93). One of a provider offering its whole catalog (OpenCode Go with
-  // no list) can't: the list it would leave doesn't exist yet. Choose models for it first.
+  const saved = config.models.find((model) => sameModel(model, ref.provider, ref.modelId));
   const inChosen = setting?.kind === "builtin" && chosen?.includes(ref.modelId) === true;
-  if (!inChosen && !config.models.some((model) => sameModel(model, ref.provider, ref.modelId))) {
+  if (!inChosen && saved === undefined) {
     throw new Error(`No model setting for ${ref.provider}/${ref.modelId}`);
   }
+  let keep = chosen;
+  if (keep === undefined && saved?.kind === "custom" && context.defaultOn.has(ref.provider)) {
+    const catalog = catalogModels(ref.provider).map(({ id }) => id);
+    // Deleting a custom row whose ID is now shipped removes the model, not just the custom settings.
+    if (catalog.includes(ref.modelId)) keep = catalog;
+  }
+  let providers = config.providers;
+  if (keep?.includes(ref.modelId)) {
+    const replacement: ProviderSetting = {
+      ...(setting?.kind === "builtin"
+        ? setting
+        : { kind: "builtin", id: ref.provider, enabled: true }),
+      chosenModels: keep.filter((id) => id !== ref.modelId),
+    };
+    providers =
+      setting === undefined
+        ? [...providers, replacement]
+        : providers.map((candidate) => (candidate === setting ? replacement : candidate));
+  }
   const next = {
-    providers: inChosen
-      ? config.providers.map((candidate) =>
-          candidate === setting && candidate.kind === "builtin"
-            ? { ...candidate, chosenModels: chosen!.filter((id) => id !== ref.modelId) }
-            : candidate,
-        )
-      : config.providers,
+    providers,
     models: config.models.filter((model) => !sameModel(model, ref.provider, ref.modelId)),
   };
   const blocked = refusedChange(config, next, context);
