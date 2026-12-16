@@ -2,7 +2,7 @@
 
 MiPi can reach your own Linux and Windows PCs (MIPI-153). Each PC runs Pi Durable's small helper, `pi-env agent`, which connects out to MiPi over `wss` and keeps that connection open; nothing on the PC is opened to the internet, and MiPi never connects in. While the PC is asleep, off or offline, MiPi says so.
 
-> **Milestone 3a (today): Settings → Computers, no tools yet.** You turn computers on, pair a PC, set its folders, check, revoke and remove it in Settings → Computers, or from the command line. Each bot has its own switch there, off for every bot, MiPi included; a bot's cobots follow it. Reading files in the folders you allow comes in Milestone 3b, to bots with their switch on; writing and running commands, under a grant you give for 15 minutes or an hour, in Milestone 4.
+> **Milestone 3b (today): Settings → Computers and the read tools.** You turn computers on, pair a PC, set its folders, check, revoke and remove it in Settings → Computers, or from the command line. Each bot has its own switch there, off for every bot, MiPi included; a bot's cobots follow it. A bot with its switch on can read inside the folders you allow (below, "What bots can do"). Writing and running commands, under a grant you give for 15 minutes or an hour, come in Milestone 4.
 
 What MiPi will and won't do there is in [`AGENTS.md`](../AGENTS.md) ("The owner's own computers"): only folders you set, never the home folder; a command runs with your full permissions on that PC, and what it sends over the network leaves from the PC, where MiPi can't see it.
 
@@ -84,6 +84,7 @@ Settings → Computers does each of these for a PC. From the command line, with 
 pnpm computers on | off                    # the master switch; off pauses every PC and keeps the pairings
 pnpm computers list                        # the switch, then each PC: id, name, roots, paired, online; idle pings (below)
 pnpm computers check  --computer <id>      # hello (version, os, home) and `echo mipi-check`
+pnpm computers folders --computer <id> [<folder>]   # folder names in a folder (default: home), to pick roots from
 pnpm computers roots  --computer <id> /home/me/src/MiPi "C:\Users\me\src\MiPi"
 pnpm computers revoke --computer <id>      # its connection drops and its tokens stop at once
 pnpm computers remove --computer <id>      # revoked and forgotten
@@ -95,7 +96,23 @@ A revoked PC reports `revoked` in `pi-env status` and tries again every 5 minute
 
 ## 6. Let bots use them
 
-Settings → Computers → **Bots that may use them**: one switch per bot, MiPi and each purpose bot (not on "Just chat"). Off for every bot until you turn it on. A bot's cobots follow it, including ones it makes later; a side chat never gets computers. A bot's tools change from its next message. Until Milestone 3b, the switch is there but there are no tools behind it yet.
+Settings → Computers → **Bots that may use them**: one switch per bot, MiPi and each purpose bot (not on "Just chat"). Off for every bot until you turn it on. A bot's cobots follow it, including ones it makes later; a side chat never gets computers. A bot's tools change from its next message.
+
+### What bots can do (Milestone 3b)
+
+With its switch on, a bot has four tools. Each works only on your own turns (never from a reminder, a wake, the relay or another bot), only while Computers is on, and only on a PC that is online; otherwise it says why.
+
+| Tool               | What it does                                                                                                                                             |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `computer_list`    | Your PCs: name, id, online or not, and their folders.                                                                                                    |
+| `computer_files`   | One folder's entries (files with sizes, folders, links), inside an allowed folder.                                                                       |
+| `computer_read`    | A text file, 64 KB at a time, inside an allowed folder. Binary files are refused.                                                                        |
+| `computer_folders` | Folder names anywhere on the PC (default: home), never what is in them, to find a folder to ask you for. MiPi and purpose bots only; a cobot is refused. |
+
+- **Inside your folders only.** A path must be in one of the PC's folders as asked, and again once the PC has resolved it, so a symbolic link or an NTFS junction can't lead out. Paths are absolute, never with `.` or `..`.
+- **Secrets are never read or listed:** `.env` and its variants, `.dev.vars`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.netrc`, `.npmrc`, key files (`id_rsa`, `*.pem`, `*.key`, …), password databases, `AppData` and the like, in any folder.
+- **Folder discovery** shows one level of names and hides secret and system folders. With no path given, it starts in the PC's resolved home folder. Links can appear in the listing, and selecting one by path is refused. Settings and `pnpm computers folders` use the same listing.
+- **What a PC says is untrusted.** It reaches the model fenced, as data, and a chat that read it can't write memory in that turn. The chat then holds private data from that PC (`computer:<id>`), so a later web fetch or plug call that could carry it out asks you first.
 
 ## Backups and restores
 
@@ -118,6 +135,8 @@ The PC records (id, name, roots) and the on/off switch are in backups, and so is
   ```
 
 - Signed out, `GET /api/unlock` is still refused by Access.
+- With a folder set and MiPi's switch on, ask MiPi on the web to read a file there: it answers from the file. Ask it to read `.env` there, or a file outside the folder, or through a link that leads out: each is refused. On Telegram from a reminder, the same ask is refused.
+- `pnpm computers folders --computer <id>` lists the home folder's folder names, without `.ssh`, on Linux and on Windows (where `AppData` is hidden too).
 - Pair a Linux PC and a Windows PC; `check` answers `exec: { exitCode: 0, output: "mipi-check\n" }` on both (on Windows, through Git Bash).
 - Put each PC to sleep and wake it: `list` shows it offline, then online again within about a minute, with no new pairing.
 - Reboot each PC: the service starts at login and the PC comes back online.

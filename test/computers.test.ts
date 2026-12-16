@@ -226,6 +226,26 @@ function fakeDaemon(
               ),
             );
             channel.send(encodeFrame(FRAME.result, frame.id, { exitCode: 0 }));
+          } else if (op === "realpath") {
+            channel.send(encodeFrame(FRAME.result, frame.id, { path: frame.json.path }));
+          } else if (op === "opendir") {
+            channel.send(encodeFrame(FRAME.result, frame.id, { handle: 7 }));
+          } else if (op === "readdir") {
+            // Folders, a file (never named), a link (named, never entered) and a secret (hidden).
+            const entry = (name: string, kind: string) => ({ name, info: { kind, size: 0 } });
+            channel.send(
+              encodeFrame(FRAME.result, frame.id, {
+                entries: [
+                  entry("src", "directory"),
+                  entry(".ssh", "directory"),
+                  entry("notes.txt", "file"),
+                  entry("work", "symlink"),
+                ],
+                done: true,
+              }),
+            );
+          } else if (op === "close") {
+            channel.send(encodeFrame(FRAME.result, frame.id, {}));
           } else {
             channel.send(
               encodeFrame(FRAME.error, frame.id, { code: "EINVAL", message: "unknown" }),
@@ -477,6 +497,28 @@ describe("host socket and sessions", () => {
     host.socket.close(1000);
   });
 
+  it("lists folder names for the owner, names only, and refuses while paused (Milestone 3b)", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    const host = await connectHost(l, machine);
+    const seen = fakeDaemon(l, machine, host.box, host.socket);
+    const folders = await l.admin("POST", "/folders", { computer: machine.id });
+    expect(folders.status).toBe(200);
+    expect(folders.body).toEqual({
+      path: "/home/test",
+      folders: [{ name: "src" }, { name: "work", link: true }],
+      truncated: false,
+    });
+    expect(seen.map(({ op }) => op)).toEqual(["hello", "realpath", "opendir", "readdir", "close"]);
+    // A relative path is refused before the computer is asked.
+    expect((await l.admin("POST", "/folders", { computer: machine.id, path: "src" })).status).toBe(
+      400,
+    );
+    expect((await l.admin("POST", "/switch", { enabled: false })).status).toBe(200);
+    expect((await l.admin("POST", "/folders", { computer: machine.id })).status).toBe(409);
+    host.socket.close(1000);
+  });
+
   it("answers the agent's idle ping, and any other ping", async () => {
     const l = lane();
     const machine = await pair(l);
@@ -611,7 +653,7 @@ describe("host socket and sessions", () => {
 });
 
 describe("admin", () => {
-  it("sets roots, and refuses a drive, a home folder or a relative path", async () => {
+  it("sets roots, and refuses a drive, a home folder, a relative path or a sensitive path", async () => {
     const l = lane();
     const machine = await pair(l);
     const ok = await l.admin("POST", "/roots", {
@@ -627,6 +669,10 @@ describe("admin", () => {
       "C:\\Users\\me",
       "src/MiPi",
       "/home/me/../x",
+      "/home/me/.ssh/project",
+      "/home/me/.config/gcloud",
+      "C:/Users/me/AppData/project",
+      "C:/Users/me/project. ",
       "~",
     ]) {
       expect(rootProblem(root), root).toBeDefined();

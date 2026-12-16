@@ -7,6 +7,7 @@
  *   node scripts/computers.ts list   --url …
  *   node scripts/computers.ts pair   --url … [--name "Desk PC"] [--computer <id>]   (with --computer: re-pair it)
  *   node scripts/computers.ts check  --url … --computer <id>
+ *   node scripts/computers.ts folders --url … --computer <id> [<folder>]            (folder names in it; default: home)
  *   node scripts/computers.ts roots  --url … --computer <id> [<folder> …]           (no folder: none allowed)
  *   node scripts/computers.ts revoke --url … --computer <id>
  *   node scripts/computers.ts remove --url … --computer <id>
@@ -19,7 +20,17 @@
 import { parseArgs } from "node:util";
 import { AdminError, adminClientFromEnv } from "./admin-client.ts";
 
-const COMMANDS = ["on", "off", "list", "pair", "check", "roots", "revoke", "remove"] as const;
+const COMMANDS = [
+  "on",
+  "off",
+  "list",
+  "pair",
+  "check",
+  "folders",
+  "roots",
+  "revoke",
+  "remove",
+] as const;
 type Command = (typeof COMMANDS)[number];
 const BASE = "/api/admin/gateways/computers";
 
@@ -131,6 +142,19 @@ try {
     case "revoke":
     case "remove":
       console.log(JSON.stringify(await call("POST", `${BASE}/${command}`, { computer }), null, 2));
+      break;
+    case "folders":
+      if (folders.length > 1) usageError("folders takes at most one folder.");
+      console.log(
+        JSON.stringify(
+          await call("POST", `${BASE}/folders`, {
+            computer,
+            ...(folders[0] === undefined ? {} : { path: folders[0] }),
+          }),
+          null,
+          2,
+        ),
+      );
       break;
     case "roots":
       console.log(

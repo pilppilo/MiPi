@@ -157,6 +157,25 @@ describe("tool profiles", () => {
     expect(call?.approval?.kind).toBe("self");
   });
 
+  it("offers all four computer tools only through its opt-in group (MIPI-153)", () => {
+    const tools = ["computer_list", "computer_files", "computer_read", "computer_folders"];
+    for (const [profile, kind] of [
+      ["main", "main"],
+      ["default", "bot"],
+      ["default", "cobot"],
+    ] as const) {
+      const computers = (groups: string[]) =>
+        PROFILES.toolsFor(profile, kind, groups)
+          .map(({ name }) => name)
+          .filter((name) => tools.includes(name));
+      expect(computers([])).toEqual([]);
+      expect(computers(["computers"])).toEqual(tools);
+    }
+    for (const profile of ["empty", "pidu"] as const) {
+      expect(PROFILES.groupsOf(profile)).not.toContain("computers");
+    }
+  });
+
   it("offers the browser only on main, where opening, clicking and typing ask only under the egress lock (MIPI-118)", () => {
     const browser = [
       "browser_open",

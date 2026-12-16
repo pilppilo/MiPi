@@ -8,8 +8,10 @@
  *   POST /switch  { enabled }             → the list: turns computers on, or pauses them (off keeps the pairings)
  *   POST /pair    { name?, computer? }    → { code, expiresAt, gateway, piEnvVersion }: a one-time code for `pi-env install`
  *   POST /check   { computer }            → { hello, exec, milliseconds }: a session with `hello` and one `exec`
+ *   POST /folders { computer, path? }     → { path, folders: [{ name, link? }], truncated }: folder names in one folder,
+ *                                           the home folder by default (names only, `files.ts`), to pick roots from
  *
- * While computers are paused, `pair` and `check` answer `409`; the list, roots, revoke and remove still work.
+ * While computers are paused, `pair`, `check` and `folders` answer `409`; the list, roots, revoke and remove still work.
  *   POST /roots   { computer, roots }     → the record: the project folders MiPi may use there (from Milestone 3)
  *   POST /revoke  { computer }            → its tokens stop working at once; it must be paired again
  *   POST /remove  { computer }            → revoked and forgotten
@@ -23,6 +25,8 @@ import {
   type ComputersRuntime,
 } from "./relay.ts";
 import { SERVER_ID } from "./routes.ts";
+import { browseFolders, hello, ReadRefused } from "./files.ts";
+import { deniedParts, parsePath } from "./paths.ts";
 import { PiEnvError, SessionLost } from "./session.ts";
 import { hashSecret, newPairingCode, normalizeCode, TOKEN_KEY_BINDING } from "./tokens.ts";
 
@@ -32,7 +36,6 @@ export const PI_ENV_VERSION = "1.10.0";
 export const CHECK_COMMAND = "echo mipi-check";
 const CHECK_TIMEOUT_MS = 15_000;
 const MAX_ROOTS = 16;
-const MAX_ROOT_CHARACTERS = 1024;
 const MAX_CHECK_OUTPUT_CHARACTERS = 4096;
 
 const reply = (status: number, body: unknown): GatewayAdminReply => ({ status, body });
@@ -71,6 +74,7 @@ export async function handleAdmin(
       if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
       return pair(runtime, request);
     case "/check":
+    case "/folders":
     case "/roots":
     case "/revoke":
     case "/remove": {
@@ -81,6 +85,13 @@ export async function handleAdmin(
       if (request.subpath === "/check") {
         if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
         return check(runtime, computer);
+      }
+      if (request.subpath === "/folders") {
+        if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
+        const path = field(request.body, "path");
+        if (path !== undefined && typeof path !== "string")
+          return refuse(400, "path must be a text");
+        return folders(runtime, computer, path);
       }
       if (request.subpath === "/roots")
         return roots(runtime, computer, field(request.body, "roots"));
@@ -226,23 +237,49 @@ async function check(runtime: ComputersRuntime, computer: string): Promise<Gatew
   }
 }
 
+async function folders(
+  runtime: ComputersRuntime,
+  computer: string,
+  path: string | undefined,
+): Promise<GatewayAdminReply> {
+  try {
+    return reply(
+      200,
+      await runtime.withSession(computer, async (session) =>
+        browseFolders(session, await hello(session), path),
+      ),
+    );
+  } catch (error) {
+    if (error instanceof ReadRefused) return refuse(400, error.message);
+    if (
+      error instanceof ComputerOffline ||
+      error instanceof ComputersOff ||
+      error instanceof SessionLost
+    ) {
+      return refuse(409, error.message);
+    }
+    if (error instanceof PiEnvError) {
+      return refuse(
+        error.code === "ENOENT" || error.code === "ENOTDIR" ? 404 : 502,
+        `The computer refused it: ${error.code}`,
+      );
+    }
+    throw error;
+  }
+}
+
 /**
  * An allowed root: an absolute folder, POSIX (`/home/me/src/MiPi`) or Windows (`C:\Users\me\src\MiPi`), never a
- * drive's or the file system's root, a home folder or a path with `..`. Milestone 3 resolves each on the machine
- * (symlinks, junctions) and refuses one that is the machine's home there too.
+ * drive's or the file system's root, a home folder, or a sensitive path. Reads also check the actual home and
+ * resolve the root on the computer before using it.
  */
 export function rootProblem(root: string): string | undefined {
-  if (root.length === 0 || root.length > MAX_ROOT_CHARACTERS) return "is empty or too long";
-  // oxlint-disable-next-line no-control-regex -- refusing control characters is the point.
-  if (/[\u0000-\u001f\u007f]/.test(root)) return "has control characters";
-  const windows = /^[A-Za-z]:[\\/]/.test(root);
-  if (!windows && !root.startsWith("/")) return "is not an absolute path";
-  const parts = root
-    .slice(windows ? 3 : 1)
-    .split(/[\\/]+/)
-    .filter((part) => part.length > 0);
+  const flavor = /^[A-Za-z]:[\\/]/.test(root) ? "windows" : "posix";
+  const parsed = parsePath(flavor, root);
+  if (parsed.kind === "problem") return parsed.problem;
+  const { parts } = parsed.path;
   if (parts.length === 0) return "is a whole drive or file system";
-  if (parts.some((part) => part === ".." || part === ".")) return "has . or .. in it";
+  if (deniedParts(parts)) return "is a sensitive path MiPi never reads";
   const [first] = parts.map((part) => part.toLowerCase());
   const home =
     (parts.length === 1 && (first === "root" || first === "home" || first === "users")) ||
