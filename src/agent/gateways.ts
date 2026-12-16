@@ -46,7 +46,7 @@ const RESERVED_PREFIXES = new Set(["/api"]);
 /** What the edge decided: answer the request itself, or forward it to the agent. */
 export type EdgeVerdict =
   | { readonly kind: "answer"; readonly response: Response }
-  | { readonly kind: "forward" };
+  | { readonly kind: "forward"; readonly request?: Request };
 
 /** A value Durable Object SQL stores. */
 export type GatewaySqlValue = string | number | null | ArrayBuffer;

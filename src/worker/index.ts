@@ -51,7 +51,9 @@ export default {
         const value: unknown = (env as unknown as Record<string, unknown>)[name];
         return typeof value === "string" ? value : undefined;
       });
-      return verdict.kind === "answer" ? verdict.response : ownerAgent(env).fetch(request);
+      return verdict.kind === "answer"
+        ? verdict.response
+        : ownerAgent(env).fetch(verdict.request ?? request);
     }
 
     // Telegram's webhook: before owner auth (Access bypasses this exact path); its own secret authenticates it.

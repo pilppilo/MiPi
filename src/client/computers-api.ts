@@ -19,6 +19,10 @@ export interface ComputersList {
   readonly computers: readonly ComputerView[];
 }
 
+export type DevicePairing =
+  | { readonly kind: "new"; readonly id: string }
+  | { readonly kind: "repair"; readonly id: string; readonly name: string };
+
 export interface PairingCode {
   readonly code: string;
   readonly expiresAt: string;
@@ -79,6 +83,13 @@ export const computersApi = {
   /** A one-time code for a new PC, or one bound to `computer` that pairs it again and keeps its record. */
   pair: (input: { readonly name?: string; readonly computer?: string }) =>
     request<PairingCode>("/pair", { method: "POST", body: input }),
+  previewDevice: (code: string) =>
+    request<DevicePairing>("/device/preview", { method: "POST", body: { code } }),
+  approveDevice: (code: string, { id, kind }: DevicePairing) =>
+    request<{ readonly approved: true }>("/device/approve", {
+      method: "POST",
+      body: { code, id, kind },
+    }),
   check: (computer: string) =>
     request<CheckResult>("/check", { method: "POST", body: { computer } }),
   setRoots: (computer: string, roots: readonly string[]) =>

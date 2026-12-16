@@ -15,6 +15,7 @@ import {
 } from "../src/extensions/optional/computers/frames.ts";
 import { matchRoute } from "../src/extensions/optional/computers/routes.ts";
 import { HOST_PING, HOST_PONG } from "../src/extensions/optional/computers/relay.ts";
+import { DEVICE_GRANT } from "../src/extensions/optional/computers/device.ts";
 import { rootProblem } from "../src/extensions/optional/computers/admin.ts";
 import { signAccess, tokenKey, verifyAccess } from "../src/extensions/optional/computers/tokens.ts";
 import { isUnexportedTable } from "../src/agent/maintenance.ts";
@@ -260,9 +261,12 @@ function fakeDaemon(
 }
 
 describe("relay paths", () => {
-  it("matches only the three exact, lowercase paths", () => {
+  it("matches only the exact, lowercase relay and install paths", () => {
     const id = "0123abcd-4567-4890-abcd-ef0123456789";
     expect(matchRoute("/v1/oauth/token")).toEqual({ kind: "token" });
+    expect(matchRoute("/v1/oauth/device")).toEqual({ kind: "device" });
+    expect(matchRoute("/v1/pair/install.sh")).toEqual({ kind: "install", os: "linux" });
+    expect(matchRoute("/v1/pair/install.ps1")).toEqual({ kind: "install", os: "windows" });
     expect(matchRoute(`/v1/servers/${id}/connect`)).toEqual({ kind: "host", serverId: id });
     expect(matchRoute(`/v1/servers/${id}/channels/${id}`)).toEqual({
       kind: "channel",
@@ -281,7 +285,8 @@ describe("relay paths", () => {
       "/v1/servers/not-a-uuid/connect",
       // A v1 UUID: pi-env makes v4 server ids.
       "/v1/servers/0123abcd-4567-1890-abcd-ef0123456789/connect",
-      "/v1/oauth/device",
+      "/v1/oauth/device/",
+      "/v1/pair/install.sh/",
       "/v1/oauth/token/",
     ]) {
       expect(matchRoute(path), path).toBeUndefined();
@@ -300,7 +305,8 @@ describe("relay paths", () => {
       `/v1/SERVERS/${id}/connect`,
       `/v1/servers/${id}%2Fconnect`,
       `/v1/servers/..%2fapi%2Fhealth`,
-      "/v1/oauth/device",
+      "/v1/pair/",
+      "/v1/pair/INSTALL.PS1",
     ]) {
       const response = await l.call(
         new Request(`${base}${path}`, { headers: { Accept: "text/html" } }),
@@ -802,6 +808,154 @@ describe("Settings → Computers (/api/computers)", () => {
     "Sec-Fetch-Site": "same-origin",
     "Content-Type": "application/json",
   };
+
+  const device = (l: Lane, id: string, fields: Record<string, string> = {}) =>
+    l.call(
+      new Request(`${base}/v1/oauth/device`, {
+        method: "POST",
+        body: new URLSearchParams({
+          client_id: "pi-env",
+          scope: "host offline_access",
+          server_id: id,
+          ...fields,
+        }),
+      }),
+    );
+
+  const decision = (l: Lane, step: "preview" | "approve", body: unknown) =>
+    l.call(
+      withSpikeToken(`${base}/api/computers/device/${step}`, {
+        method: "POST",
+        headers: same,
+        body: JSON.stringify(body),
+      }),
+    );
+
+  it("serves both pinned install scripts while Computers is off", async () => {
+    const l = lane({}, { on: false });
+    for (const ext of ["sh", "ps1"]) {
+      const response = await l.call(new Request(`${base}/v1/pair/install.${ext}`));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Type")).toContain("text/plain");
+      const script = await response.text();
+      expect(script).toContain(
+        "https://registry.npmjs.org/@earendil-works/pi-env/-/pi-env-1.10.0.tgz",
+      );
+      expect(script).toContain("install --gateway 'https://mipi.example'");
+      expect(script).toMatch(/[0-9a-f]{128}/);
+    }
+  });
+
+  it("checks device requests, caps pending codes and drops them on pause or expiry", async () => {
+    const l = lane({}, { on: false });
+    const id = "0123abcd-4567-4890-abcd-ef0123456789";
+    expect((await device(l, id.toUpperCase())).status).toBe(400);
+    expect((await device(l, id, { client_id: "other" })).status).toBe(400);
+    expect((await device(l, id, { scope: "host" })).status).toBe(400);
+    expect((await device(l, id, { ignored: "a".repeat(4096) })).status).toBe(413);
+    expect((await device(l, id)).status).toBe(409);
+    await l.admin("POST", "/switch", { enabled: true });
+    const fresh = await Promise.all(Array.from({ length: 6 }, () => device(l, id)));
+    expect(fresh.map((response) => response.status).sort()).toEqual([200, 200, 200, 200, 200, 429]);
+    const pair = await fresh
+      .find((response) => response.ok)!
+      .json<{ user_code: string; device_code: string }>();
+    expect(isUnexportedTable("app_private_pc_devices")).toBe(true);
+    await runInDurableObject(l.stub, (_instance, state) => {
+      const rows = state.storage.sql
+        .exec<{ user_hash: string; device_hash: string }>(
+          "SELECT user_hash, device_hash FROM app_private_pc_devices",
+        )
+        .toArray();
+      expect(rows).toHaveLength(5);
+      for (const row of rows) {
+        expect(row.user_hash).toMatch(/^[0-9a-f]{64}$/);
+        expect(row.device_hash).toMatch(/^[0-9a-f]{64}$/);
+      }
+      state.storage.sql.exec("UPDATE app_private_pc_devices SET expires_at = 0");
+    });
+    expect((await decision(l, "preview", { code: pair.user_code })).status).toBe(404);
+    expect((await device(l, id)).status).toBe(200);
+    await l.admin("POST", "/switch", { enabled: false });
+    expect(
+      (await l.token({ grant_type: DEVICE_GRANT, device_code: pair.device_code })).status,
+    ).toBe(409);
+    await l.admin("POST", "/switch", { enabled: true });
+    const count = await runInDurableObject(
+      l.stub,
+      (_instance, state) =>
+        state.storage.sql.exec("SELECT * FROM app_private_pc_devices").toArray().length,
+    );
+    expect(count).toBe(0);
+  });
+
+  it("requires the owner to approve the named pairing and issues a grant only once", async () => {
+    const l = lane();
+    const old = await pair(l, serverId(), "Desk PC");
+    await l.admin("POST", "/roots", { computer: old.id, roots: ["/srv/project"] });
+    for (const [id, kind] of [
+      [serverId(), "new"],
+      [old.id, "repair"],
+    ] as const) {
+      const started = await device(l, id);
+      expect(started.status).toBe(200);
+      expect(started.headers.get("Cache-Control")).toBe("no-store");
+      const request = await started.json<{
+        user_code: string;
+        device_code: string;
+        verification_uri_complete: string;
+      }>();
+      expect(request).toMatchObject({
+        expires_in: 300,
+        interval: 5,
+        verification_uri: `${base}/?settings=computers`,
+      });
+      expect(request.verification_uri_complete).toBe(
+        `${base}/?settings=computers#user_code=${request.user_code}`,
+      );
+      const poll = () => l.token({ grant_type: DEVICE_GRANT, device_code: request.device_code });
+      const allowPoll = () =>
+        runInDurableObject(l.stub, (_instance, state) => {
+          state.storage.sql.exec("UPDATE app_private_pc_devices SET poll_at = 0");
+        });
+      expect(await (await poll()).json()).toMatchObject({ error: "slow_down" });
+      await allowPoll();
+      expect(await (await poll()).json()).toMatchObject({ error: "authorization_pending" });
+      const body = { code: request.user_code, id, kind };
+      const unsigned = await l.call(
+        new Request(`${base}/api/computers/device/approve`, {
+          method: "POST",
+          headers: same,
+          body: JSON.stringify(body),
+        }),
+      );
+      expect(unsigned.status).toBe(401);
+      const preview = await decision(l, "preview", body);
+      expect(await preview.json()).toEqual({
+        id,
+        kind,
+        ...(kind === "repair" ? { name: "Desk PC" } : {}),
+      });
+      expect((await decision(l, "approve", { ...body, id: serverId() })).status).toBe(409);
+      expect((await decision(l, "approve", body)).status).toBe(200);
+      await allowPoll();
+      const results = await Promise.all([poll(), poll()]);
+      expect(results.map((response) => response.status).sort()).toEqual([200, 400]);
+      expect(await results.find((response) => response.ok)!.json()).toMatchObject({
+        server_id: id,
+        token_type: "Bearer",
+        organization_id: "mipi",
+        principal_id: "owner",
+      });
+      expect(await (await poll()).json()).toMatchObject({ error: "expired_token" });
+    }
+    expect(
+      (await l.token({ grant_type: "refresh_token", refresh_token: old.refresh })).status,
+    ).toBe(400);
+    expect((await l.admin("GET", "/computers")).body.computers).toContainEqual(
+      expect.objectContaining({ id: old.id, name: "Desk PC", roots: ["/srv/project"] }),
+    );
+  });
 
   it("is behind the owner's sign-in and the same-origin rule, and answers as the admin API does", async () => {
     const l = lane({}, { on: false });

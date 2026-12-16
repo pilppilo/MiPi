@@ -167,6 +167,14 @@ const random = (bytes: number): Uint8Array<ArrayBuffer> =>
 /** A new refresh token. */
 export const newRefreshToken = (): string => `mpr1_${base64url(random(32))}`;
 
+/** The device code is private to the waiting daemon. Its shorter user code is typed by the owner. */
+export const newDeviceCode = (): string => base64url(random(32));
+
+export function newUserCode(): string {
+  const characters = [...random(8)].map((byte) => CODE_ALPHABET[byte & 31]!);
+  return [characters.slice(0, 4).join(""), characters.slice(4).join("")].join("-");
+}
+
 /** A new grant id. */
 export const newGrantId = (): string => base64url(random(16));
 

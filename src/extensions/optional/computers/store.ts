@@ -9,6 +9,7 @@
  */
 import type { GatewaySql } from "../../../agent/gateways.ts";
 import { CODE_TTL_MS, REFRESH_TTL_MS } from "./tokens.ts";
+import { DEVICE_INTERVAL_SECONDS, DEVICE_TTL_SECONDS } from "./device.ts";
 
 export const COMPUTERS_TABLE = "app_pc_computers";
 export const SETTINGS_TABLE = "app_pc_settings";
@@ -16,7 +17,16 @@ export const SETTINGS_TABLE = "app_pc_settings";
 const ENABLED_SETTING = "enabled";
 export const CODES_TABLE = "app_private_pc_codes";
 export const GRANTS_TABLE = "app_private_pc_grants";
-export const PRIVATE_TABLES = [CODES_TABLE, GRANTS_TABLE] as const;
+const DEVICES_TABLE = "app_private_pc_devices";
+const MAX_PENDING_DEVICES = 5;
+export const PRIVATE_TABLES = [CODES_TABLE, GRANTS_TABLE, DEVICES_TABLE] as const;
+
+interface DeviceRow {
+  computer: string;
+  approved: number;
+  interval_seconds: number;
+  poll_at: number;
+}
 
 /** After a refresh, the token it replaced still works this long, in case pi-env never got the answer. */
 export const PREVIOUS_REFRESH_GRACE_MS = 10 * 60_000;
@@ -66,6 +76,10 @@ export class ComputerStore {
         computer TEXT PRIMARY KEY, grant_id TEXT NOT NULL, refresh_hash TEXT NOT NULL,
         previous_hash TEXT, previous_until INTEGER, refresh_expires_at INTEGER NOT NULL,
         issued_at INTEGER NOT NULL)`);
+      this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${DEVICES_TABLE} (
+        device_hash TEXT PRIMARY KEY, user_hash TEXT UNIQUE NOT NULL, computer TEXT NOT NULL,
+        expires_at INTEGER NOT NULL, approved INTEGER NOT NULL DEFAULT 0,
+        interval_seconds INTEGER NOT NULL, poll_at INTEGER NOT NULL)`);
       this.#ready = true;
     }
     return this.#sql;
@@ -173,6 +187,83 @@ export class ComputerStore {
 
   takeCode(hash: string): void {
     this.#tables().exec(`DELETE FROM ${CODES_TABLE} WHERE hash = ?`, hash);
+  }
+
+  addDevice(deviceHash: string, userHash: string, computer: string, now: number): boolean {
+    const sql = this.#tables();
+    sql.exec(`DELETE FROM ${DEVICES_TABLE} WHERE expires_at <= ?`, now);
+    return (
+      sql.exec(
+        `INSERT OR IGNORE INTO ${DEVICES_TABLE}
+        (device_hash, user_hash, computer, expires_at, interval_seconds, poll_at)
+        SELECT ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM ${DEVICES_TABLE}) < ?`,
+        deviceHash,
+        userHash,
+        computer,
+        now + DEVICE_TTL_SECONDS * 1000,
+        DEVICE_INTERVAL_SECONDS,
+        now + DEVICE_INTERVAL_SECONDS * 1000,
+        MAX_PENDING_DEVICES,
+      ).rowsWritten > 0
+    );
+  }
+
+  pendingDevice(userHash: string, now: number): string | undefined {
+    return this.#tables()
+      .exec<{ computer: string }>(
+        `SELECT computer FROM ${DEVICES_TABLE} WHERE user_hash = ? AND expires_at > ? AND approved = 0`,
+        userHash,
+        now,
+      )
+      .toArray()[0]?.computer;
+  }
+
+  approveDevice(userHash: string): void {
+    this.#tables().exec(`UPDATE ${DEVICES_TABLE} SET approved = 1 WHERE user_hash = ?`, userHash);
+  }
+
+  devicePoll(
+    hash: string,
+    now: number,
+  ):
+    | { kind: "approved"; computer: string }
+    | { kind: "expired_token" | "authorization_pending" | "slow_down" } {
+    const sql = this.#tables();
+    const row = sql
+      .exec<DeviceRow & Record<string, string | number>>(
+        `SELECT computer, approved, interval_seconds, poll_at FROM ${DEVICES_TABLE}
+       WHERE device_hash = ? AND expires_at > ?`,
+        hash,
+        now,
+      )
+      .toArray()[0];
+    if (row === undefined) return { kind: "expired_token" };
+    const early = row.poll_at > now;
+    if (!early && row.approved === 1) return { kind: "approved", computer: row.computer };
+    const interval = row.interval_seconds + (early ? 5 : 0);
+    sql.exec(
+      `UPDATE ${DEVICES_TABLE} SET interval_seconds = ?, poll_at = ? WHERE device_hash = ?`,
+      interval,
+      now + interval * 1000,
+      hash,
+    );
+    return { kind: early ? "slow_down" : "authorization_pending" };
+  }
+
+  takeDevice(hash: string, now: number): boolean {
+    return (
+      this.#tables().exec(
+        `DELETE FROM ${DEVICES_TABLE} WHERE device_hash = ? AND expires_at > ? AND approved = 1`,
+        hash,
+        now,
+      ).rowsWritten > 0
+    );
+  }
+
+  clearDevices(computer?: string): void {
+    const sql = this.#tables();
+    if (computer === undefined) sql.exec(`DELETE FROM ${DEVICES_TABLE}`);
+    else sql.exec(`DELETE FROM ${DEVICES_TABLE} WHERE computer = ?`, computer);
   }
 
   /** Replaces a machine's grant: every token of the earlier one stops working. */

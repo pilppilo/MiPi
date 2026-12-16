@@ -148,6 +148,7 @@ export function SettingsPanel({
   label = defaultLabel,
   initialSection,
   plugsLink,
+  computersLink,
 }: {
   readonly conversations: readonly ConversationSummary[];
   readonly disabled: boolean;
@@ -185,6 +186,7 @@ export function SettingsPanel({
   readonly initialSection?: SettingsSection;
   /** A plug to open in the Plugs section, and how its sign-in went: the return from an OAuth sign-in (MIPI-139). */
   readonly plugsLink?: PlugsLink;
+  readonly computersLink?: { readonly code: string };
 }) {
   const wide = useMedia(WIDE_LAYOUT);
   const phone = !wide;
@@ -324,6 +326,7 @@ export function SettingsPanel({
       plugs={plugs}
       push={push}
       plugsLink={plugsLink}
+      pairingCode={computersLink?.code}
       browser={browser}
       computers={computers}
       usage={usage}
@@ -451,6 +454,7 @@ function SectionPage({
   plugs,
   push,
   plugsLink,
+  pairingCode,
   browser,
   computers,
   usage,
@@ -469,6 +473,7 @@ function SectionPage({
   readonly plugs: boolean;
   readonly push: boolean;
   readonly plugsLink: PlugsLink | undefined;
+  readonly pairingCode: string | undefined;
   readonly browser: boolean;
   readonly computers: { readonly toolGroups: ComputersToolGroups | undefined } | undefined;
   readonly usage: UsageProps | undefined;
@@ -511,6 +516,7 @@ function SectionPage({
           conversations={conversations}
           label={label}
           toolGroups={computers.toolGroups}
+          {...(pairingCode === undefined ? {} : { initialCode: pairingCode })}
         />
       );
     case "usage":

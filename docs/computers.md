@@ -18,14 +18,15 @@ Lanes that set the retired `MIPI_PC_TOKEN_KEY` can delete it from the lane's Git
 
 ## 2. Cloudflare: let the relay past Access
 
-`pi-env` calls three paths at the root of the address it is given, with its own bearer token. Add two **standalone** Self-hosted applications per lane, like the relay's (`docs/relay.md`): Zero Trust → Access controls → Applications → Add an application → Self-hosted, the lane's hostname, a policy with **Action: Bypass**, **Include: Everyone**.
+Use three **standalone** Self-hosted applications per Access-enabled lane, like the relay's (`docs/relay.md`). In Zero Trust → Access controls → Applications, select the lane's hostname and set each path policy to **Action: Bypass**, **Include: Everyone**. On an existing lane, widen `v1/oauth/token` to `v1/oauth` and add `v1/pair`.
 
-| Application name        | Path             | Covers                                                 |
-| ----------------------- | ---------------- | ------------------------------------------------------ |
-| `mipi-staging-pc-token` | `v1/oauth/token` | pairing and token refresh                              |
-| `mipi-staging-pc-relay` | `v1/servers`     | each PC's connection and its sessions (`v1/servers/…`) |
+| Application name        | Path         | Covers                                                 |
+| ----------------------- | ------------ | ------------------------------------------------------ |
+| `mipi-staging-pc-token` | `v1/oauth`   | device requests, token exchange and token refresh      |
+| `mipi-staging-pc-relay` | `v1/servers` | each PC's connection and its sessions (`v1/servers/…`) |
+| `mipi-staging-pc-pair`  | `v1/pair`    | Linux and Windows installation scripts                 |
 
-No leading slash, no `*`. Every other path keeps Access in front of it. The Worker checks the token itself and answers `404` to every other `/v1` path, in any case.
+No leading slash or `*`. Settings and its approval endpoint keep the owner's sign-in. The Worker checks computer access tokens and answers `404` to unrecognized `/v1` paths. After staging deploys, check signed out that both install URLs return `200`, and that an unknown path inside `/v1/pair` returns `404`.
 
 ## 3. Turn computers on
 
@@ -35,9 +36,21 @@ While computers are off, each PC's helper keeps trying, up to every 30 seconds, 
 
 ## 4. Pair a PC
 
-In Settings → Computers, type a name and choose **Get a pairing code**. MiPi shows a one-time code (15 minutes) and the command for each system, with the code passed on stdin.
+In Settings → Computers → **Installation commands**, copy the command for the computer you want to pair. For example, replace the address below with your lane.
 
-From the command line instead, with the lane's deploy credentials in the environment (`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or `ADMIN_TOKEN` on a lane without Access). Set the lane's address once in `MIPI_URL`, so no command needs `--url` (`--url` still works and wins over it):
+```sh
+curl -fsSL 'https://mipi-staging.example.com/v1/pair/install.sh' | sh
+```
+
+```powershell
+Invoke-Expression (Invoke-RestMethod 'https://mipi-staging.example.com/v1/pair/install.ps1')
+```
+
+The installers use `curl` and `tar` to download and unpack the official pi-env 1.10.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows, install Git for Windows first if you use a MiPi feature that runs Git Bash. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
+
+When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code** to see whether it is a new computer or a re-pair, then approve. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer. Run the same one-liner again to update or repair the installation.
+
+For headless administration or a revoked PC's recovery code, set the lane's deploy credentials in the environment (`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or `ADMIN_TOKEN` on a lane without Access). Set `MIPI_URL` to the lane's address. An explicit `--url` takes precedence.
 
 ```sh
 export MIPI_URL=https://mipi-staging.<you>.workers.dev
@@ -55,7 +68,7 @@ pnpm computers pair --name "Desk PC"
 
 These last for that terminal window only; set them again in a new one.
 
-It prints a one-time code (15 minutes) and the command for each system. Get `pi-env` 1.10.0 from the npm package `@earendil-works/pi-env@1.10.0`. MiPi is written against that version (ledger L25).
+The headless `pair` command prints a one-time code (15 minutes) and the command for each system. For manual recovery with this code, get `pi-env` 1.10.0 from the npm package `@earendil-works/pi-env@1.10.0`. MiPi is written against that version (ledger L25).
 
 ```sh
 npm pack @earendil-works/pi-env@1.10.0
