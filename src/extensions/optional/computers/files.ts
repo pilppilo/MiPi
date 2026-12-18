@@ -117,6 +117,7 @@ export async function resolveRoot(
   text: string,
 ): Promise<ResolvedRoot> {
   const asked = parsed(flavor, text);
+  if (deniedParts(asked.parts)) throw new ReadRefused(DENIED_PATH);
   const homePath = home === undefined ? undefined : parsePath(flavor, home);
   if (homePath?.kind !== "path") {
     throw new ReadRefused("The computer didn't name a usable home folder.");

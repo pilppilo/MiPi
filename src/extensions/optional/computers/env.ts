@@ -183,7 +183,11 @@ export class PiEnvExecutionEnv implements ExecutionEnv {
   /** Opens the session if this is the first operation, and gives it with requests that stop with the call. */
   async #connected({ abortSignal }: Context): Promise<Opened> {
     if (abortSignal?.aborted) throw new PiEnvError("aborted", "Stopped");
-    this.#opened ??= this.#open();
+    if (this.#opened === undefined) {
+      this.#opened = this.#open();
+      // A stopped call leaves before the PC answers; what then fails is nobody's to hear.
+      void this.#opened.catch(() => undefined);
+    }
     const opened = await untilStopped(this.#opened, abortSignal);
     return { ...opened, session: stoppable(opened.session, abortSignal) };
   }
@@ -371,6 +375,20 @@ export class PiEnvExecutionEnv implements ExecutionEnv {
     const onAbort = () => stop.abort();
     const { abortSignal } = context;
     let broken: Error | undefined;
+    let decoders = outputDecoders();
+    const emit = (text: string, stream: "stdout" | "stderr", skipped?: ShellOutputSkip) => {
+      if (broken !== undefined) return;
+      try {
+        options?.onOutput?.(text, context, {
+          stream,
+          ...(skipped === undefined ? {} : { skipped }),
+        });
+      } catch (error) {
+        // Never thrown into the socket's handler, where it would take the agent's other work down.
+        broken = error instanceof Error ? error : new Error(String(error));
+        stop.abort();
+      }
+    };
     try {
       const opened = await this.#connected(context);
       const cwd = await resolveBelow(
@@ -395,25 +413,20 @@ export class PiEnvExecutionEnv implements ExecutionEnv {
           timeoutMs: seconds * 1000 + COMMAND_GRACE_MS,
           signal: stop.signal,
           onEvent: ({ json: event, payload }) => {
-            if (event.kind !== "output" || broken !== undefined) return;
+            if (event.kind !== "output") return;
+            const stream = event.stream === "stderr" ? "stderr" : "stdout";
             const skipped = outputSkip(event.skipped);
-            try {
-              options?.onOutput?.(
-                new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(payload),
-                context,
-                {
-                  stream: event.stream === "stderr" ? "stderr" : "stdout",
-                  ...(skipped === undefined ? {} : { skipped }),
-                },
-              );
-            } catch (error) {
-              // Never thrown into the socket's handler, where it would take the agent's other work down.
-              broken = error instanceof Error ? error : new Error(String(error));
-              stop.abort();
-            }
+            // What was left out may have held the rest of a character.
+            if (skipped !== undefined) decoders = outputDecoders();
+            emit(decoders[stream].decode(payload, { stream: true }), stream, skipped);
           },
         },
       );
+      for (const stream of ["stdout", "stderr"] as const) {
+        const rest = decoders[stream].decode();
+        if (rest !== "") emit(rest, stream);
+      }
+      if (broken !== undefined) throw broken;
       if (typeof json.exitCode !== "number") {
         throw new ReadRefused("The computer didn't say how the command ended.");
       }
@@ -541,6 +554,15 @@ function lineScan(json: FrameJson): LineScan {
   }
   return { newlines, start, end, firstLineEnd, lastLineStart, selectedBytes, firstLineBytes };
 }
+
+/**
+ * One decoder per stream, so a character split between two chunks survives. `pi-env` 1.10.0 sends whole characters, but
+ * its protocol only says the text is UTF-8.
+ */
+const outputDecoders = () => ({
+  stdout: new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }),
+  stderr: new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }),
+});
 
 function outputSkip(value: unknown): ShellOutputSkip | undefined {
   if (typeof value !== "object" || value === null) return undefined;

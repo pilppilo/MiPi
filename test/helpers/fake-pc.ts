@@ -19,7 +19,7 @@ export class FakePc implements Requester {
   /** What `exec` does: prints through `print`, then gives the exit code or throws. Stopped when `signal` aborts. */
   run: (
     json: FrameJson,
-    print: (text: string, skipped?: FrameJson) => void,
+    print: (text: string | Uint8Array, skipped?: FrameJson, stream?: string) => void,
     signal: AbortSignal | undefined,
   ) => Promise<number> = async () => 0;
   openError: string | undefined;
@@ -185,10 +185,10 @@ export class FakePc implements Requester {
         return done({
           exitCode: await this.run(
             json,
-            (text, skipped) =>
+            (text, skipped, stream = "stdout") =>
               options.onEvent?.({
-                json: { kind: "output", stream: "stdout", ...(skipped && { skipped }) },
-                payload: new TextEncoder().encode(text),
+                json: { kind: "output", stream, ...(skipped && { skipped }) },
+                payload: typeof text === "string" ? new TextEncoder().encode(text) : text,
               }),
             options.signal,
           ),
