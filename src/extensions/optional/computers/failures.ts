@@ -1,5 +1,5 @@
 /**
- * Why something on the owner's computer wasn't done (MIPI-153), in MiPi's own words: the read tools and the coding tools'
+ * Why something on the owner's computer wasn't done (MIPI-153), in MiPi's own words: the `computer_*` tools and the coding tools'
  * environment say the same. The PC's error messages are never repeated; only their codes are read.
  */
 import { ReadRefused } from "./files.ts";

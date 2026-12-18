@@ -2,9 +2,9 @@
  * Pi Durable's coding tools, wrapped for the owner's computers (MIPI-153 Milestone 4; AGENTS.md, "No default tools"):
  * `read`, `edit`, `write`, `bash` and `powershell`, each run in one allowed folder of one PC (`env.ts`).
  *
- * Not offered to any bot yet: the extension doesn't register them. Whoever does gives `workspaceOf`, which makes the
- * checks every call needs before it may reach a PC (the owner's own turn, the switch) and names the folder. A call that
- * changes something then needs the owner's grant (`session-grant.ts`), which the wrapper itself asks for.
+ * Offered only in the `computers` tool group. `workspaceOf` (`tools.ts`) makes the checks every call needs before it may
+ * reach a PC (the owner's own turn, the switch) and names the folder. A call that changes something then needs the
+ * owner's grant (`session-grant.ts`), which the wrapper itself asks for.
  *
  * What the wrapper adds to Pi's tools:
  *
@@ -349,7 +349,7 @@ const shellDescription = (shell: string) =>
   "command or send its output to a file in the folder. It is stopped at its time limit.";
 
 const LIMITS = {
-  // Room for the tags around a whole page, as `computer_read` has: fencing can make a byte three.
+  // Room for the tags around a whole page: fencing can make a byte three.
   read: { maxBytes: OUTPUT_BYTES * 3 + 8_192, maxLines: OUTPUT_LINES + FENCE_LINES },
   command: { maxBytes: OUTPUT_BYTES, maxLines: OUTPUT_LINES, retain: "tail" },
 } as const;

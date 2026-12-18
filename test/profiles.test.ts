@@ -159,52 +159,83 @@ describe("tool profiles", () => {
     expect(call?.approval?.kind).toBe("self");
   });
 
-  it("offers the computer tools only through their opt-in group (MIPI-153, MIPI-164)", () => {
-    const tools = [
-      "computer_list",
-      "computer_files",
-      "computer_read",
-      "computer_folders",
-      "computer_setup",
-      "computer_add_folder",
-    ];
-    for (const [profile, kind] of [
+  const COMPUTERS = [
+    "computer_list",
+    "computer_files",
+    "computer_use",
+    "read",
+    "edit",
+    "write",
+    "bash",
+    "powershell",
+    "computer_folders",
+    "computer_setup",
+    "computer_add_folder",
+  ];
+  const KINDS = [undefined, "main", "bot", "cobot", "chat"] as const;
+  const computersOf = (
+    profile: ProfileName,
+    kind: (typeof KINDS)[number],
+    groups: readonly string[],
+  ) =>
+    PROFILES.toolsFor(profile, kind, groups)
+      .map(({ name }) => name)
+      .filter((name) => COMPUTERS.includes(name));
+
+  it("offers the computer tools, Pi's coding tools among them, only through their opt-in group (MIPI-153)", () => {
+    const offering = [
       ["main", "main"],
       ["default", "bot"],
       ["default", "cobot"],
-    ] as const) {
-      const computers = (groups: string[]) =>
-        PROFILES.toolsFor(profile, kind, groups)
-          .map(({ name }) => name)
-          .filter((name) => tools.includes(name));
-      expect(computers([])).toEqual([]);
-      expect(computers(["computers"])).toEqual(tools);
+    ] as const;
+    for (const profile of PROFILE_NAMES) {
+      for (const kind of KINDS) {
+        const what = `${profile} ${kind}`;
+        expect(computersOf(profile, kind, []), what).toEqual([]);
+        // A side chat, a fork and a chat from before bots act for no bot; `empty` and `pidu` declare no group.
+        const offers =
+          (profile === "default" || profile === "main") && kind !== undefined && kind !== "chat";
+        expect(computersOf(profile, kind, ["computers"]), what).toEqual(offers ? COMPUTERS : []);
+      }
+    }
+    for (const [profile, kind] of offering) {
+      expect(computersOf(profile, kind, ["computers"])).toHaveLength(11);
     }
     for (const profile of ["empty", "pidu"] as const) {
       expect(PROFILES.groupsOf(profile)).not.toContain("computers");
     }
   });
 
-  it("offers none of Pi's coding tools anywhere, under any name a bot could call (MIPI-153)", () => {
-    const coding = ["read", "edit", "write", "bash", "powershell"];
-    // With the group on too: they come in with the owner's grant, in a later change.
-    for (const profile of PROFILE_NAMES) {
-      for (const kind of [undefined, "main", "bot", "cobot", "chat"] as const) {
-        for (const groups of [[], [...PROFILES.groupsOf(profile)]]) {
-          const offered = PROFILES.toolsFor(profile, kind, groups).map(({ name }) => name);
-          expect(
-            offered.filter((name) => coding.includes(name)),
-            `${profile} ${kind}`,
-          ).toEqual([]);
-        }
-      }
+  it("has the computer tools that change something ask first, one at a time, and never replay", () => {
+    const tools = new Map(
+      PROFILES.toolsFor("default", "bot", ["computers"]).map((tool) => [tool.name, tool]),
+    );
+    for (const name of ["edit", "write", "bash", "powershell"]) {
+      expect(tools.get(name), name).toMatchObject({
+        writesOutside: true,
+        replay: "unsafe",
+        approval: { kind: "self" },
+        executionMode: "sequential",
+      });
     }
+    for (const name of ["read", "computer_list", "computer_files", "computer_use"]) {
+      expect(tools.get(name)?.writesOutside, name).toBeUndefined();
+      expect(tools.get(name)?.approval, name).toBeUndefined();
+      expect(tools.get(name)?.replay, name).toBe("safe");
+    }
+    // Choosing a folder comes before the calls after it; reads alone still run side by side.
+    expect(tools.get("computer_use")?.executionMode).toBe("sequential");
+    expect(tools.get("read")?.executionMode).toBeUndefined();
+  });
+
+  it("registers Pi's coding tools nowhere but in the computers extension (MIPI-153)", () => {
+    const coding = ["read", "edit", "write", "bash", "powershell"];
     for (const extension of [...BUILT_IN_EXTENSIONS, ...OPTIONAL_EXTENSIONS]) {
       const names = (extension.pi?.tools ?? []).map(({ name }) => name);
       expect(
         names.filter((name) => coding.includes(name)),
         extension.name,
-      ).toEqual([]);
+      ).toEqual(extension.name === "computers" ? coding : []);
     }
   });
 

@@ -1,8 +1,7 @@
 /**
  * Pi Durable's coding tools on the owner's computer (MIPI-153 Milestone 4): the environment's path rules, text-only
  * reads, changes that go through no link and bounded commands, against a fake PC; then the wrapped tools on a real
- * harness, with one session per call, fenced output, the egress lock and Stop. No bot is offered them yet
- * (`profiles.test.ts`).
+ * harness, with one session per call, fenced output, the egress lock and Stop.
  */
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { OutputBuffer } from "@earendil-works/chord/output";
@@ -217,6 +216,15 @@ describe("PiEnvExecutionEnv", () => {
     expect(await said(env.writeFile("junction\\x.txt", "x", ctx))).toMatch(/is a link/);
     expect(await said(env.exists("junction\\x.txt", ctx))).toBe(false);
     expect(pc.ops.some(({ op }) => op === "write")).toBe(false);
+  });
+
+  it("refuses a file whose size the PC reports as no size at all", async () => {
+    const pc = linuxPc();
+    for (const size of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      pc.reportedSize = size;
+      expect(await said(envOn(pc).readTextFile("README.md", ctx))).toMatch(/invalid file size/);
+    }
+    expect(pc.ops.some(({ op }) => op === "pread")).toBe(false);
   });
 
   it("gives `edit` only what it can write back unharmed", async () => {
