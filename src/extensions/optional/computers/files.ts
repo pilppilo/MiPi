@@ -10,7 +10,7 @@
  *   shown and denylisted and system names hidden. Explicit paths may not traverse links. The default starts in
  *   the resolved home folder reported by the PC.
  *
- * pi-ledger L25: protocol 1's `hello`, `realpath`, `lstat`, `opendir`, `readdir`, `open` and `pread` (pi-env 1.10.0,
+ * pi-ledger L25: protocol 1's `hello`, `realpath`, `lstat`, `opendir`, `readdir` and `close` (pi-env 1.10.0,
  * `packages/env/docs/protocol.md`).
  */
 import {

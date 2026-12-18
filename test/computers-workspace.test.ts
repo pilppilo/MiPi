@@ -250,7 +250,9 @@ describe("the only folder, used without choosing", () => {
       expect((await agent.read()).text).toContain("# App");
       expect((await agent.run("computer_list")).text).toContain(`Laptop (${LAPTOP.id}), revoked`);
       agent.access.revoked.add(DESK.id);
-      expect((await agent.read()).text).toContain("No computer is paired");
+      expect((await agent.read()).text).toContain(
+        "No computer is paired now. The owner can pair Desk PC or Laptop again in Settings → Computers.",
+      );
     }));
 
   it("says what is missing when no folder is allowed", () =>
@@ -357,6 +359,11 @@ describe("a choice", () => {
       agent.access.records[0] = BOTH;
       agent.access.revoked.add(DESK.id);
       expect((await agent.read()).text).toContain("Desk PC was revoked");
+      // With no other PC, it says how that one comes back.
+      agent.access.records.splice(0, 1, BOTH);
+      const alone = (await agent.read()).text;
+      expect(alone).toContain("The owner can pair Desk PC again in Settings → Computers.");
+      expect(alone).not.toContain("pairs one");
       agent.access.records.splice(0, 1, LAPTOP);
       expect((await agent.read()).text).toContain("was removed. Choose one with computer_use.");
       expect(agent.access.sessions).toBe(0);

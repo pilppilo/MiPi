@@ -105,11 +105,14 @@ const choices = (paired: readonly ComputerRecord[]): string =>
 /** The folder a call works in now: the chat's choice if it still holds, else the only one there is. */
 export function findWorkspace(access: PairedComputers, choice: Choice | undefined): Found {
   const paired = pairedComputers(access);
+  const revoked = access.computers().filter(({ id }) => !access.paired(id));
   const none = (why: string): Found => ({
     kind: "none",
     why:
       paired.length === 0
-        ? `${why} No computer is paired. The owner pairs one in Settings → Computers.`
+        ? revoked.length === 0
+          ? `${why} No computer is paired. The owner pairs one in Settings → Computers.`
+          : `${why} No computer is paired now. The owner can pair ${revoked.map(({ name }) => name).join(" or ")} again in Settings → Computers.`
         : paired.every(({ roots }) => roots.length === 0)
           ? `${why} No folders are allowed yet. The owner adds them in Settings → Computers, or approves one from computer_add_folder.`
           : `${why} Choose one with computer_use. ${choices(paired)}.`,
