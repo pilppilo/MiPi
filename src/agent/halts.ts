@@ -18,7 +18,16 @@ import {
 import { ResetEntry } from "./pi/shared.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 
-export const Halts = defineDoc<{ count: number }>({
+type HaltsState = {
+  /** Stops and archives so far. */
+  count: number;
+  /** The newest entry read for a reset, so each is read once however many marks and calls there are. */
+  scannedTo?: number;
+  /** The newest reset read. */
+  resetAt?: number;
+};
+
+export const Halts = defineDoc<HaltsState>({
   kind: "app.halts",
   version: 1,
   scope: "conversation",
@@ -36,10 +45,41 @@ export async function noteHalt(tx: Tx, conversationId: ConversationId): Promise<
   (await tx.doc(Halts, conversationId)).count += 1;
 }
 
+/** Reads the entries after `from` for a reset. Writes only when there were any. */
+async function advance(
+  tx: Tx,
+  conversationId: ConversationId,
+  doc: HaltsState,
+  from: number,
+): Promise<void> {
+  const query = { conversationId, minEntryId: (from + 1) as EntryId, order: "ascending" as const };
+  let { resetAt } = doc;
+  let scannedTo = from;
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanEntries(query, RAW_ENTRY_BATCH, cursor);
+    for (const entry of page.items) {
+      scannedTo = Number(entry.id);
+      if (ResetEntry.is(entry)) resetAt = scannedTo;
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  if (scannedTo === from) return;
+  doc.scannedTo = scannedTo;
+  if (resetAt !== undefined) doc.resetAt = resetAt;
+}
+
 export async function haltMark(tx: Tx, conversationId: ConversationId): Promise<HaltMark> {
-  const { count } = await tx.doc(Halts, conversationId);
-  const newest = await tx.scanEntries({ conversationId, order: "descending" }, 1);
-  return { count, entry: Number(newest.items[0]?.id ?? 0) };
+  const doc = await tx.doc(Halts, conversationId);
+  if (doc.scannedTo === undefined) {
+    // The first mark: no reset before it matters, so the chat's history isn't read.
+    const newest = await tx.scanEntries({ conversationId, order: "descending" }, 1);
+    doc.scannedTo = Number(newest.items[0]?.id ?? 0);
+  } else {
+    // Read, not skipped: an earlier mark may still need a reset in between.
+    await advance(tx, conversationId, doc, doc.scannedTo);
+  }
+  return { count: doc.count, entry: doc.scannedTo };
 }
 
 export async function haltedSince(
@@ -47,17 +87,8 @@ export async function haltedSince(
   conversationId: ConversationId,
   mark: HaltMark,
 ): Promise<boolean> {
-  if ((await tx.doc(Halts, conversationId)).count !== mark.count) return true;
-  const query = {
-    conversationId,
-    minEntryId: (mark.entry + 1) as EntryId,
-    order: "ascending" as const,
-  };
-  let cursor: Cursor | undefined;
-  do {
-    const page = await tx.scanEntries(query, RAW_ENTRY_BATCH, cursor);
-    if (page.items.some((entry) => ResetEntry.is(entry))) return true;
-    cursor = page.next;
-  } while (cursor !== undefined);
-  return false;
+  const doc = await tx.doc(Halts, conversationId);
+  if (doc.count !== mark.count) return true;
+  await advance(tx, conversationId, doc, doc.scannedTo ?? mark.entry);
+  return (doc.resetAt ?? 0) > mark.entry;
 }

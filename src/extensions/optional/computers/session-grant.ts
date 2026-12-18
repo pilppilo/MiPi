@@ -10,7 +10,12 @@
  *
  * Only the owner's own turns get this far (`WorkspaceOf` checks that on every run, the one after the answer too).
  */
-import { ApprovalSummaryDoc, awaitApproval, clipForCard } from "../../../agent/approvals.ts";
+import {
+  type ApprovalStep,
+  ApprovalSummaryDoc,
+  awaitApproval,
+  clipForCard,
+} from "../../../agent/approvals.ts";
 import { haltedSince, type HaltMark, haltMark } from "../../../agent/halts.ts";
 import type { Context } from "../../../agent/pi/context.ts";
 import type {
@@ -78,15 +83,21 @@ const refused = (body: string): GrantStep => ({
   result: { output: [{ type: "text", text: `Not done: ${body}` }], isError: true },
 });
 
-/** Whether this call may change something on `computer` now; asks the owner when it may not yet. */
+export type Approved = Extract<ApprovalStep, { kind: "approved" }>;
+
+/**
+ * Whether this call may change something on `computer` now; asks the owner when it may not yet. `approved` is the
+ * owner's yes to this call's card, read before any other check (`pi-tools.ts`).
+ */
 export async function requireSessionGrant(
   api: ToolExecutionApi,
   context: Context,
   grants: SessionGrants,
   computer: Pick<ComputerRecord, "id" | "name" | "roots">,
+  approved: Approved | undefined,
 ): Promise<GrantStep> {
   const { conversationId } = api;
-  if (api.wake === undefined) {
+  if (approved === undefined) {
     const held = grants.sessionGrant(conversationId, computer.id, api.now());
     const mark = await api.commit(
       async (tx): Promise<HaltMark | undefined> =>
@@ -100,22 +111,13 @@ export async function requireSessionGrant(
     await api.commit(async (tx) => {
       const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
       card.summary = `Change files and run commands on ${visible(computer.name)} (${computer.id.slice(0, 8)})`;
-      const folders = clipForCard(computer.roots.map(visible).join(", "), 600);
+      const folders = clipForCard(computer.roots.map(visible).join(", ") || "none", 600);
       const touched = await contextTouched(tx, conversationId, untrustedToolNames(api.registry));
       card.reason = `${touched ? UNTRUSTED : ""}Folders: ${folders}. ${RISK}`;
     }, context);
-  }
-  const step = await awaitApproval(api, context);
-  switch (step.kind) {
-    case "park":
-    case "refused":
-      return step;
-    case "approved":
-      break;
-    default: {
-      const _: never = step;
-      throw new Error("Unknown approval step");
-    }
+    const step = await awaitApproval(api, context);
+    if (step.kind === "park") return step;
+    throw new Error("Not done: the owner's approval could not be asked for.");
   }
   const asked = await api.memo<Asked>("grant", context);
   if (asked === undefined) throw new Error("What the card asked was not kept.");
@@ -132,7 +134,7 @@ export async function requireSessionGrant(
   if (!grants.paired(computer.id)) {
     return refused(`${computer.name} was revoked or removed while the card waited.`);
   }
-  const expiresAt = step.decidedAt + (DURATIONS[step.choice ?? ""] ?? DEFAULT_DURATION);
+  const expiresAt = approved.decidedAt + (DURATIONS[approved.choice ?? ""] ?? DEFAULT_DURATION);
   const now = api.now();
   if (expiresAt <= now) return refused("the time the owner allowed is already over. Ask again.");
   grants.putSessionGrant({ conversationId, computer: computer.id, expiresAt, mark }, now);

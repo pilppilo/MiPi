@@ -24,6 +24,7 @@ import { answerFromWeb, approvalsIn, describeApproval } from "../src/agent/appro
 import { archiveBot, restoreBot } from "../src/agent/archive.ts";
 import { createBot, ensureBots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
+import { haltedSince, type HaltMark, haltMark, noteHalt } from "../src/agent/halts.ts";
 import { Origins } from "../src/agent/origin.ts";
 import { RunControl } from "../src/agent/run-control.ts";
 import { webDoor } from "../src/doors/web/index.ts";
@@ -75,7 +76,12 @@ async function open(pc: FakePc = linuxPc()) {
     model: { provider: "faux", modelId: "faux-1" },
     extensions: [
       ...BUILT_IN_EXTENSIONS,
-      { name: "pc-test", tier: "optional", pi: defineExtension({ name: "pc-test", tools }) },
+      {
+        name: "pc-test",
+        tier: "optional",
+        pi: defineExtension({ name: "pc-test", tools }),
+        untrustedTools: ["read"],
+      },
     ],
   });
   const harness = await Harness.open(
@@ -117,7 +123,7 @@ async function open(pc: FakePc = linuxPc()) {
     throw new Error("No card");
   };
   /** The owner's answer, as the web sends it. */
-  const answer = async (decision: "approve" | "deny", choice?: string) => {
+  const answer = async (decision: "approve" | "deny", choice?: string, note?: string) => {
     const asked = await card();
     const current = await graph();
     return answerFromWeb({
@@ -135,6 +141,7 @@ async function open(pc: FakePc = linuxPc()) {
       approvalId: asked.id,
       decision,
       ...(choice === undefined ? {} : { choice }),
+      ...(note === undefined ? {} : { note }),
       now: clock.now,
       context: ctx,
     });
@@ -337,6 +344,98 @@ describe("the owner's time-limited yes (MIPI-153 Milestone 4)", () => {
         ctx,
       );
       await agent.asks(WRITE);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("reports a no with its note, whatever else changed while the card waited", async () => {
+    for (const change of [
+      { on: false },
+      { paired: false },
+      { computer: LAPTOP },
+      { ownerTurn: false },
+    ]) {
+      const agent = await open();
+      try {
+        const asked = await agent.turn([WRITE]);
+        await agent.card();
+        Object.assign(agent.state, change);
+        await agent.answer("deny", undefined, "use the other branch");
+        expect((await asked.done())[0], JSON.stringify(change)).toContain(
+          "Denied by the owner. Their note: use the other branch",
+        );
+      } finally {
+        await agent.harness.close(ctx);
+      }
+    }
+  });
+
+  it("says so on the card when the chat read outside content", async () => {
+    const agent = await open();
+    try {
+      const before = await agent.turn([WRITE]);
+      expect((await agent.card()).reason).toMatch(/^Folders: /);
+      await agent.answer("deny");
+      await before.done();
+      await agent.runs(["read", { path: "README.md" }]);
+      const after = await agent.turn([WRITE]);
+      expect((await agent.card()).reason).toMatch(/^This chat read outside content, .* Folders: /);
+      await agent.answer("deny");
+      await after.done();
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("gives nothing when the chat was halted while the card waited", async () => {
+    const agent = await open();
+    try {
+      const asked = await agent.turn([WRITE]);
+      await agent.card();
+      // A real Stop also ends the waiting call; this is the moment before it does.
+      await agent.harness.commit((tx) => noteHalt(tx, agent.bot), ctx);
+      await agent.answer("approve", "1h");
+      expect((await asked.done())[0]).toContain("stopped or reset while the card waited");
+      expect(agent.held.size).toBe(0);
+      expect(agent.pc.ops).toEqual([]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("reads each entry for a reset once, and a later mark hides none from an earlier one", async () => {
+    const agent = await open();
+    try {
+      const chat = (await agent.harness.conversation(agent.bot, ctx))!;
+      const mark = () => agent.harness.commit((tx) => haltMark(tx, agent.bot), ctx);
+      const halted = (at: HaltMark) =>
+        agent.harness.commit((tx) => haltedSince(tx, agent.bot, at), ctx);
+      const first = await mark();
+      await agent.runs(["read", { path: "README.md" }]);
+      expect(await halted(first)).toBe(false);
+      // Nothing new: only the query that finds that out.
+      const pages = await agent.harness.commit(async (tx) => {
+        let calls = 0;
+        const counted = new Proxy(tx, {
+          get: (target, name) => {
+            const value = Reflect.get(target, name) as unknown;
+            if (typeof value !== "function") return value;
+            return (...args: unknown[]) => {
+              if (name === "scanEntries") calls++;
+              return value.apply(target, args) as unknown;
+            };
+          },
+        });
+        expect(await haltedSince(counted, agent.bot, first)).toBe(false);
+        return calls;
+      }, ctx);
+      expect(pages).toBe(1);
+
+      await chat.reset(undefined, ctx);
+      const second = await mark();
+      expect(await halted(first)).toBe(true);
+      expect(await halted(second)).toBe(false);
     } finally {
       await agent.harness.close(ctx);
     }

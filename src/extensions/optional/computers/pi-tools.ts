@@ -14,6 +14,7 @@
  *   call that is stopped leaves the model what had streamed.
  * - `structuredOutput` is dropped, so a program that calls the tool gets the same fenced text as the model.
  */
+import { awaitApproval } from "../../../agent/approvals.ts";
 import { recordOrigin } from "../../../agent/egress-lock.ts";
 import type { Context } from "../../../agent/pi/context.ts";
 import type {
@@ -42,6 +43,7 @@ import {
 import type { Requester } from "./files.ts";
 import { PiEnvError } from "./session.ts";
 import {
+  type Approved,
   requireSessionGrant,
   SESSION_GRANT_APPROVAL,
   type SessionGrants,
@@ -374,11 +376,35 @@ const wrapped = (
       }),
   ...(kind === "change" ? {} : { outputLimits: LIMITS[kind] }),
   execute: async (args, api, context) => {
+    let approved: Approved | undefined;
+    if (kind !== "read" && api.wake !== undefined) {
+      // First, as every tool that asks does: a no, with its note, is reported whatever else changed meanwhile.
+      const answer = await awaitApproval(api, context);
+      switch (answer.kind) {
+        case "park":
+          return answer.park;
+        case "refused":
+          return answer.result;
+        case "approved":
+          approved = answer;
+          break;
+        default: {
+          const _: never = answer;
+          throw new Error("Unknown approval step");
+        }
+      }
+    }
     const checked = await workspaceOf(kind, api, context);
     if (checked.kind === "refused") return checked.result;
     const { workspace } = checked;
     if (kind !== "read") {
-      const step = await requireSessionGrant(api, context, workspace.access, workspace.computer);
+      const step = await requireSessionGrant(
+        api,
+        context,
+        workspace.access,
+        workspace.computer,
+        approved,
+      );
       switch (step.kind) {
         case "park":
           return step.park;
