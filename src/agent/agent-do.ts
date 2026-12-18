@@ -3894,6 +3894,7 @@ export class MipiAgent extends DurableObject<Env> {
             approvalId: command.approvalId,
             decision: command.decision,
             ...(command.note === undefined ? {} : { note: command.note }),
+            ...(command.choice === undefined ? {} : { choice: command.choice }),
             now: Date.now(),
             context: BACKGROUND_CONTEXT,
           });

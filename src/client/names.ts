@@ -57,6 +57,14 @@ const TOOLS: Readonly<Record<string, Named>> = {
     label: "Sign in in the browser",
     summary: "Sign in to a site in the cloud browser with a vault login",
   },
+  read: { label: "Read computer files", summary: "Read a file on your computer" },
+  edit: { label: "Edit computer files", summary: "Change a file on your computer" },
+  write: { label: "Write computer files", summary: "Write a file on your computer" },
+  bash: { label: "Run commands", summary: "Run a command on your computer" },
+  powershell: {
+    label: "Run PowerShell commands",
+    summary: "Run a PowerShell command on your computer",
+  },
   vault_request_secret: { label: "Missing secret", summary: "Ask the owner for a Vault secret" },
   vault_list: { label: "Available secrets", summary: "See which vault secrets this bot may use" },
   secret_get: {

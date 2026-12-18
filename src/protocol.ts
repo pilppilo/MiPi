@@ -1013,6 +1013,12 @@ function parseBotMarks(value: unknown): readonly BotMark[] {
   });
 }
 
+/** What the owner picks along with a yes (MIPI-153), such as for how long. The first option is the default. */
+export interface ApprovalChoice {
+  readonly label: string;
+  readonly options: readonly { readonly id: string; readonly label: string }[];
+}
+
 /** One tool call waiting for the owner's approval (COD-173), as the web shows it. */
 export interface ApprovalSummary {
   /** What `approval.decide` names. */
@@ -1037,6 +1043,8 @@ export interface ApprovalSummary {
   readonly loginRequest?: LoginRequest;
   /** A browser card (MIPI-118 PR 3c): the owner is asked into the browser, or to turn it on. */
   readonly browserRequest?: BrowserRequest;
+  /** Optional: a client that doesn't show it approves with the default. */
+  readonly choice?: ApprovalChoice;
 }
 
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
@@ -1255,6 +1263,8 @@ export type ClientCommand =
       readonly approvalId: string;
       readonly decision: ApprovalDecision;
       readonly note?: string;
+      /** The option picked with a yes (`ApprovalSummary.choice`). Absent: the default. */
+      readonly choice?: string;
     };
 export type ClientCommandType = Exclude<
   ClientCommand["type"],
@@ -2631,6 +2641,29 @@ function parseBrowserRequest(value: unknown): BrowserRequest | undefined {
   }
 }
 
+const isChoiceId = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-z0-9-]{1,40}$/.test(value);
+
+/** A card's options, read forgivingly as `parseBrowserRequest` is: one this client can't read approves with the default. */
+function parseApprovalChoice(value: unknown): ApprovalChoice | undefined {
+  if (!isRecord(value) || typeof value.label !== "string" || !Array.isArray(value.options)) {
+    return undefined;
+  }
+  const options = value.options.flatMap((option: unknown) =>
+    isRecord(option) && isChoiceId(option.id) && typeof option.label === "string"
+      ? [{ id: option.id, label: option.label }]
+      : [],
+  );
+  return options.length === 0 || options.length !== value.options.length
+    ? undefined
+    : { label: value.label, options };
+}
+
+const choiceField = (value: unknown): { choice?: ApprovalChoice } => {
+  const choice = parseApprovalChoice(value);
+  return choice === undefined ? {} : { choice };
+};
+
 const parseApprovalSummary = (value: unknown): ApprovalSummary => {
   if (
     !isRecord(value) ||
@@ -2661,6 +2694,7 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
         : { secretRequest: parseWireLoginRequest(value.loginRequest) }
       : { secretRequest: parseSecretRequest(value.secretRequest) }),
     ...browserRequestField(value.browserRequest),
+    ...choiceField(value.choice),
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
   };
 };
@@ -3037,12 +3071,16 @@ export function parseClientCommand(message: string): ClientCommand {
         }
         if (value.note.trim().length > 0) note = value.note.trim();
       }
+      if (value.choice !== undefined && !isChoiceId(value.choice)) {
+        throw new InvalidClientCommand("choice must be one of the approval's options");
+      }
       return {
         type: value.type,
         requestId,
         approvalId,
         decision: value.decision,
         ...(note === undefined ? {} : { note }),
+        ...(value.choice === undefined ? {} : { choice: value.choice }),
       };
     }
     case "history.search": {

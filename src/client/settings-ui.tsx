@@ -556,7 +556,7 @@ export const PILL_ICONS = {
   refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
 } as const;
 
-/** A segmented control: the desktop theme switch and the Diagnostics filter only. */
+/** A segmented control: the desktop theme switch, the Diagnostics filter and an approval's options only. */
 export function Segmented<T extends string>({
   label,
   options,

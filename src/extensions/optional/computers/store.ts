@@ -6,8 +6,11 @@
  * - `app_pc_settings` (exported): the master switch. No row is off, on every lane until the owner turns it on.
  * - `app_private_pc_codes` and `app_private_pc_grants` (never exported or restored, `gateways.ts`): pairing codes and
  *   each machine's grant, with its refresh token, as SHA-256 hashes only.
+ * - `app_private_pc_session_grants` (never exported or restored): until when a chat may change files and run commands on
+ *   a machine (`session-grant.ts`).
  */
 import type { GatewaySql } from "../../../agent/gateways.ts";
+import type { HaltMark } from "../../../agent/halts.ts";
 import { CODE_TTL_MS, REFRESH_TTL_MS } from "./tokens.ts";
 import { DEVICE_INTERVAL_SECONDS, DEVICE_TTL_SECONDS } from "./device.ts";
 
@@ -21,7 +24,13 @@ const DEVICES_TABLE = "app_private_pc_devices";
 const MAX_PENDING_DEVICES = 5;
 /** Allow normal timing variation without increasing the daemon's poll interval. */
 const DEVICE_POLL_GRACE_MS = 1000;
-export const PRIVATE_TABLES = [CODES_TABLE, GRANTS_TABLE, DEVICES_TABLE] as const;
+const SESSION_GRANTS_TABLE = "app_private_pc_session_grants";
+export const PRIVATE_TABLES = [
+  CODES_TABLE,
+  GRANTS_TABLE,
+  DEVICES_TABLE,
+  SESSION_GRANTS_TABLE,
+] as const;
 
 interface DeviceRow {
   computer: string;
@@ -58,6 +67,15 @@ export interface Grant {
   readonly issuedAt: number;
 }
 
+/** The owner's yes to one chat changing files and running commands on one machine, until `expiresAt`. */
+export interface SessionGrant {
+  readonly conversationId: number;
+  readonly computer: string;
+  readonly expiresAt: number;
+  /** The chat as it was when it asked: a Stop, an archive or a reset after it ends the grant. */
+  readonly mark: HaltMark;
+}
+
 /** What became of a folder the owner approved: saved, there already, or why not. */
 export type AddedRoot = "added" | "present" | "full" | "gone";
 
@@ -86,6 +104,9 @@ export class ComputerStore {
         device_hash TEXT PRIMARY KEY, user_hash TEXT UNIQUE NOT NULL, computer TEXT NOT NULL,
         expires_at INTEGER NOT NULL, approved INTEGER NOT NULL DEFAULT 0, approved_name TEXT,
         interval_seconds INTEGER NOT NULL, poll_at INTEGER NOT NULL)`);
+      this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${SESSION_GRANTS_TABLE} (
+        conversation INTEGER NOT NULL, computer TEXT NOT NULL, expires_at INTEGER NOT NULL,
+        halts INTEGER NOT NULL, entry INTEGER NOT NULL, PRIMARY KEY (conversation, computer))`);
       this.#ready = true;
     }
     return this.#sql;
@@ -112,6 +133,7 @@ export class ComputerStore {
       ENABLED_SETTING,
       on ? "on" : "off",
     );
+    if (!on) this.endSessionGrants();
   }
 
   computers(): ComputerRecord[] {
@@ -167,9 +189,61 @@ export class ComputerStore {
     return "added";
   }
 
+  /** Lets a chat change files and run commands on a machine until a time, replacing what it had there. */
+  putSessionGrant({ conversationId, computer, expiresAt, mark }: SessionGrant, now: number): void {
+    const sql = this.#tables();
+    sql.exec(`DELETE FROM ${SESSION_GRANTS_TABLE} WHERE expires_at <= ?`, now);
+    sql.exec(
+      `INSERT OR REPLACE INTO ${SESSION_GRANTS_TABLE}
+         (conversation, computer, expires_at, halts, entry) VALUES (?, ?, ?, ?, ?)`,
+      conversationId,
+      computer,
+      expiresAt,
+      mark.count,
+      mark.entry,
+    );
+  }
+
+  /** The unexpired ones. Whether the chat was stopped since is the caller's to check (`halts.ts`). */
+  sessionGrants(now: number): SessionGrant[] {
+    return this.#tables()
+      .exec<{
+        conversation: number;
+        computer: string;
+        expires_at: number;
+        halts: number;
+        entry: number;
+      }>(
+        `SELECT conversation, computer, expires_at, halts, entry FROM ${SESSION_GRANTS_TABLE}
+         WHERE expires_at > ? ORDER BY conversation, computer`,
+        now,
+      )
+      .toArray()
+      .map((row) => ({
+        conversationId: row.conversation,
+        computer: row.computer,
+        expiresAt: row.expires_at,
+        mark: { count: row.halts, entry: row.entry },
+      }));
+  }
+
+  sessionGrant(conversationId: number, computer: string, now: number): SessionGrant | undefined {
+    return this.sessionGrants(now).find(
+      (grant) => grant.conversationId === conversationId && grant.computer === computer,
+    );
+  }
+
+  /** Ends every chat's on one machine, or on all of them. */
+  endSessionGrants(computer?: string): void {
+    const sql = this.#tables();
+    if (computer === undefined) sql.exec(`DELETE FROM ${SESSION_GRANTS_TABLE}`);
+    else sql.exec(`DELETE FROM ${SESSION_GRANTS_TABLE} WHERE computer = ?`, computer);
+  }
+
   /** Forgets a machine and its grant. */
   removeComputer(id: string): boolean {
     const sql = this.#tables();
+    this.endSessionGrants(id);
     sql.exec(`DELETE FROM ${GRANTS_TABLE} WHERE computer = ?`, id);
     sql.exec(`DELETE FROM ${CODES_TABLE} WHERE computer = ?`, id);
     sql.exec(`DELETE FROM ${DEVICES_TABLE} WHERE computer = ?`, id);
@@ -353,6 +427,7 @@ export class ComputerStore {
 
   /** Ends a machine's grant; whether it had one. */
   revoke(computer: string): boolean {
+    this.endSessionGrants(computer);
     return (
       this.#tables().exec(`DELETE FROM ${GRANTS_TABLE} WHERE computer = ?`, computer).rowsWritten >
       0

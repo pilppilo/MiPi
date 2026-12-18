@@ -11,6 +11,8 @@ export interface ComputerView {
   readonly connectedAt?: string;
   readonly lastAutoPongAt?: string | null;
   readonly fallbackPings?: number;
+  /** The chats that may change files and run commands here now without asking. An older agent sends none. */
+  readonly access?: readonly { readonly conversationId: number; readonly expiresAt: string }[];
 }
 
 export interface ComputersList {
@@ -110,6 +112,9 @@ export const computersApi = {
       method: "POST",
       body: { computer, ...(path === undefined ? {} : { path }) },
     }),
+  /** Ends every chat's time to change files and run commands on a PC. */
+  endAccess: (computer: string) =>
+    request<ComputersList>("/end-access", { method: "POST", body: { computer } }),
   revoke: (computer: string) =>
     request<ComputersList>("/revoke", { method: "POST", body: { computer } }),
   remove: (computer: string) =>

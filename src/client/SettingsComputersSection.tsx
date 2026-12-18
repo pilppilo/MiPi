@@ -87,6 +87,17 @@ function status(computer: ComputerView, enabled: boolean): string {
   return computer.online ? `Online since ${when(computer.connectedAt)}` : "Offline";
 }
 
+/** Which chats may change files and run commands on a PC now, and until when; undefined when none may. */
+export function accessText(
+  access: ComputerView["access"],
+  nameOf: (conversationId: number) => string,
+): string | undefined {
+  if (access === undefined || access.length === 0) return undefined;
+  return access
+    .map(({ conversationId, expiresAt }) => `${nameOf(conversationId)} until ${when(expiresAt)}`)
+    .join(" · ");
+}
+
 /** Enough of a PC's id to tell two with one name apart; the chat card and `computer_setup` name PCs the same way. */
 const shortId = (id: string): string => id.slice(0, 8);
 
@@ -312,6 +323,15 @@ export function SettingsComputersSection({
               setBusy(undefined);
             }
           }}
+          access={accessText(computer.access, (id) => {
+            const chat = conversations.find((conversation) => conversation.id === id);
+            return chat === undefined ? `Chat ${id}` : label(chat);
+          })}
+          onEndAccess={() =>
+            void act(`end:${computer.id}`, async () =>
+              setView(await computersApi.endAccess(computer.id)),
+            )
+          }
           onPairAgain={() => pairAgain(computer)}
           onRevoke={() =>
             void act(`revoke:${computer.id}`, async () =>
@@ -504,6 +524,8 @@ function ComputerGroup({
   checked,
   onCheck,
   onRoots,
+  access,
+  onEndAccess,
   onPairAgain,
   onRevoke,
   onRemove,
@@ -520,6 +542,9 @@ function ComputerGroup({
   readonly onRoots: (
     change: (roots: readonly string[]) => readonly string[],
   ) => Promise<string | undefined>;
+  /** The chats the owner let change files and run commands here for a while (`accessText`). */
+  readonly access: string | undefined;
+  readonly onEndAccess: () => void;
   readonly onPairAgain: () => void;
   readonly onRevoke: () => void;
   readonly onRemove: () => Promise<void>;
@@ -571,6 +596,18 @@ function ComputerGroup({
             Copy
           </Pill>
         </InfoRow>
+        {access === undefined ? null : (
+          <InfoRow title="May change files and run commands" detail={access}>
+            <Pill
+              tone="danger"
+              aria-label={`End access to ${computer.name} now`}
+              disabled={locked}
+              onClick={onEndAccess}
+            >
+              {busy === `end:${computer.id}` ? "Ending…" : "End now"}
+            </Pill>
+          </InfoRow>
+        )}
         {computer.roots.length === 0 ? (
           <InfoRow title="No folders yet" detail="Bots can't read files here until you add one." />
         ) : (

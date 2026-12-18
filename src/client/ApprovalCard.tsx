@@ -9,7 +9,7 @@ import type { DecisionResult } from "./session/session-client.ts";
 import { LoginRequestCard } from "./LoginRequestCard.tsx";
 import { MissingSecretCard } from "./MissingSecretCard.tsx";
 import { toolName } from "./names.ts";
-import { Pill } from "./settings-ui.tsx";
+import { Pill, Segmented } from "./settings-ui.tsx";
 
 /** When a request times out, as the owner reads it: a time today, or a date and time. */
 export function expiryText(expiresAt: number, now: number = Date.now()): string {
@@ -102,7 +102,12 @@ interface ApprovalCardProps {
   readonly disabled: boolean;
   readonly where?: string;
   readonly botLabel?: (id: number) => string | undefined;
-  readonly onDecide: (decision: ApprovalDecision, note: string) => Promise<DecisionResult>;
+  /** `choice` comes only with a yes on a card that offers options. */
+  readonly onDecide: (
+    decision: ApprovalDecision,
+    note: string,
+    choice?: string,
+  ) => Promise<DecisionResult>;
   /** Opens the Workbench's Browser (MIPI-118 PR 3c), where a "needs you" card is done. */
   readonly onOpenBrowser?: () => void;
 }
@@ -291,6 +296,7 @@ function BrowserEnableCard({
 
 function ToolApprovalCard({ approval, disabled, onDecide, where, botLabel }: ApprovalCardProps) {
   const [note, setNote] = useState("");
+  const [choice, setChoice] = useState(approval.choice?.options[0]?.id);
   const [sending, setSending] = useState<ApprovalDecision>();
   const [error, setError] = useState<string>();
   const [details, setDetails] = useState(false);
@@ -305,7 +311,9 @@ function ToolApprovalCard({ approval, disabled, onDecide, where, botLabel }: App
     if (disabled || sending !== undefined) return;
     setSending(decision);
     setError(undefined);
-    const result = await onDecide(decision, note);
+    const result = await (decision === "approve" && choice !== undefined
+      ? onDecide(decision, note, choice)
+      : onDecide(decision, note));
     // Taken: the card leaves with the next list. Refused: it says why and can be tried again.
     if (!result.ok) {
       setError(result.message);
@@ -336,6 +344,18 @@ function ToolApprovalCard({ approval, disabled, onDecide, where, botLabel }: App
       >
         {approval.reason}
       </p>
+      {approval.choice === undefined || choice === undefined ? null : (
+        <div className="approval-choice">
+          <span aria-hidden="true">{approval.choice.label}</span>
+          <Segmented
+            label={approval.choice.label}
+            options={approval.choice.options}
+            value={choice}
+            disabled={disabled || sending !== undefined}
+            onChange={setChoice}
+          />
+        </div>
+      )}
       <div className="approval-rows">
         {hasArguments ? (
           <button

@@ -1571,6 +1571,7 @@ export class SessionClient {
     approvalId: string,
     decision: ApprovalDecision,
     note?: string,
+    choice?: string,
   ): Promise<DecisionResult> => {
     const transport = this.#open();
     if (transport === undefined) {
@@ -1590,6 +1591,7 @@ export class SessionClient {
           approvalId,
           decision,
           ...(trimmedNote ? { note: trimmedNote } : {}),
+          ...(choice === undefined ? {} : { choice }),
         });
       } catch {
         this.#decisions.delete(requestId);

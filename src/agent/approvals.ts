@@ -43,7 +43,11 @@ import type { BrowserRequest } from "../lib/browser.ts";
 import type { Context } from "./pi/context.ts";
 import { int, obj, oneOf, opt, str } from "./pi/schema.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
-import { type ApprovalSummary, MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../protocol.ts";
+import {
+  type ApprovalChoice,
+  type ApprovalSummary,
+  MAX_APPROVAL_ARGUMENTS_CHARACTERS,
+} from "../protocol.ts";
 import type { DiagSink } from "./diag.ts";
 import type { Origins } from "./origin.ts";
 
@@ -67,6 +71,8 @@ export const ApprovalSignal = defineSignal({
     decision: oneOf(APPROVAL_DECISIONS),
     secretId: opt(str()),
     note: opt(str({ maxLength: MAX_APPROVAL_NOTE })),
+    /** The option picked with a yes (`ApprovalAsk.choice`); absent when the owner's client sent none. */
+    choice: opt(str({ maxLength: 40 })),
     decidedBy: str({ minLength: 1 }),
     decidedAt: int(),
   }),
@@ -136,6 +142,8 @@ export type ApprovalStep =
       readonly kind: "approved";
       readonly note?: string;
       readonly secretId?: string;
+      /** The option the owner picked (`ApprovalAsk.choice`). Absent: the default. */
+      readonly choice?: string;
       /** When the owner answered (the signal's `decidedAt`). */
       readonly decidedAt: number;
     }
@@ -181,12 +189,13 @@ export async function awaitApproval(
     case "signal": {
       const state = await api.readSignal(ApprovalSignal, key, context);
       if (state?.kind !== "value") return refused(EXPIRED_TEXT);
-      const { note, secretId, decidedAt } = state.value;
+      const { note, secretId, choice, decidedAt } = state.value;
       if (state.value.decision === "deny") return refused(deniedText(note), "denied", decidedAt);
       return {
         kind: "approved",
         ...(note === undefined ? {} : { note }),
         ...(secretId === undefined ? {} : { secretId }),
+        ...(choice === undefined ? {} : { choice }),
         decidedAt,
       };
     }
@@ -246,6 +255,7 @@ export interface PendingApproval extends ApprovalRef {
   readonly secretRequest?: SecretRequest;
   /** A browser card (PR 3c): the owner is asked into the browser, or to turn it on. */
   readonly browserRequest?: BrowserRequest;
+  readonly choice?: ApprovalChoice;
 }
 
 /** The call a tool task runs: from its assistant entry (a model's call) or its input (a nested call). */
@@ -372,6 +382,7 @@ export type ApprovalAnswer = {
   readonly decision: ApprovalDecisionKind;
   readonly secretId?: string;
   readonly note?: string;
+  readonly choice?: string;
   /** Who decided: the door and person, such as `web:owner`. */
   readonly decidedBy: string;
 };
@@ -406,6 +417,7 @@ export async function resolveApproval(
       decision: answer.decision,
       ...(answer.secretId === undefined ? {} : { secretId: answer.secretId }),
       ...(note ? { note } : {}),
+      ...(answer.choice === undefined ? {} : { choice: answer.choice }),
       decidedBy: answer.decidedBy,
       decidedAt: Math.floor(now),
     },
@@ -675,6 +687,7 @@ export function approvalSummary(approval: PendingApproval): ApprovalSummary {
     ...(approval.reasonCode === undefined ? {} : { reasonCode: approval.reasonCode }),
     ...(approval.secretRequest === undefined ? {} : { secretRequest: approval.secretRequest }),
     ...(approval.browserRequest === undefined ? {} : { browserRequest: approval.browserRequest }),
+    ...(approval.choice === undefined ? {} : { choice: approval.choice }),
     arguments:
       json.length <= MAX_APPROVAL_ARGUMENTS_CHARACTERS
         ? json
@@ -772,6 +785,8 @@ const ANSWER_ENDED: WebAnswerResult = {
 export interface WebAnswer extends BrowserTakeoverAnswer {
   /** Gives the browser back to the agent (the owner had taken it over). */
   readonly releaseTakeover: () => Promise<void>;
+  /** The option picked with a yes, checked against the ones the card offered. */
+  readonly choice?: string;
 }
 
 /**
@@ -805,6 +820,10 @@ export async function answerFromWeb(options: WebAnswer): Promise<WebAnswerResult
       };
     }
   }
+  const { choice } = options;
+  if (choice !== undefined && !ask?.choice?.options.some(({ id }) => id === choice)) {
+    return { kind: "refused", reason: "That isn't one of this approval's options." };
+  }
   // Archiving aborts what a bot was doing, so this only catches the moment in between.
   const archived = await harness.commit((tx) => options.archived(tx, ref.conversationId), context);
   if (archived !== undefined) return { kind: "refused", reason: archived };
@@ -818,6 +837,7 @@ export async function answerFromWeb(options: WebAnswer): Promise<WebAnswerResult
       decision,
       decidedBy: "web",
       ...(options.note === undefined ? {} : { note: options.note }),
+      ...(choice === undefined ? {} : { choice }),
     },
     options.now,
     context,

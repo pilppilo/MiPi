@@ -127,9 +127,20 @@ With its switch on, a bot has six tools. Each works only on your own turns (neve
 - **Adding a folder always asks.** The PC confirms it is a real folder, not a link, before the card. If the chat has read anything from outside, the card says so. An approved folder stays until you remove it in Settings.
 - **What a PC says is untrusted.** It reaches the model fenced, as data, and a chat that read it can't write memory in that turn. The chat then holds private data from that PC (`computer:<id>`), so a later web fetch or plug call that could carry it out asks you first.
 
+### Changing files and running commands
+
+> **Not offered to any bot yet.** The approval below is built; the tools that use it come next (MIPI-153, Milestone 4).
+
+The first time a chat wants to change a file or run a command on a PC, it shows you a card with the PC, its folders and the risk, and you pick **15 minutes** (the default) or **1 hour**. For that long, the chat doesn't ask again on that PC. Reading never needs the card.
+
+- **It covers one chat on one PC.** Another chat, a fork or another PC asks for itself.
+- **It ends early** when you stop, archive or reset the chat, press **End now** under the PC in Settings → Computers, revoke or remove the PC, or turn Computers off. Nothing brings it back but a new card.
+- **A command already running** when the time is up, or when you press End now, may finish within its own limit (10 minutes at most). Stop ends it at once.
+- **A command has your full permissions on the PC.** It can reach anything you can, not only the folders, and what it sends over the network leaves from the PC, where MiPi can't see it.
+
 ## Backups and restores
 
-The PC records (id, name, roots) and the on/off switch are in backups, and so is each bot's switch. Pairing codes, tokens and grants are not: after a restore every PC must be paired again (with **Pair again** in Settings, or `--computer <id>`, so it keeps its record).
+The PC records (id, name, roots) and the on/off switch are in backups, and so is each bot's switch. Pairing codes, tokens, grants and the time a chat was given to change files are not: after a restore every PC must be paired again (with **Pair again** in Settings, or `--computer <id>`, so it keeps its record).
 
 ## Verify (per lane)
 

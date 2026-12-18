@@ -56,6 +56,13 @@ function api(
       current = { ...current, enabled: (body as { enabled: boolean }).enabled };
       return Response.json(current);
     }
+    if (input === "/api/computers/end-access") {
+      current = {
+        ...current,
+        computers: current.computers.map((computer) => ({ ...computer, access: [] })),
+      };
+      return Response.json(current);
+    }
     if (input === "/api/computers/pair") {
       return Response.json({
         code: "ABCD-EFGH-JKMN-PQRS-TVWX",
@@ -374,6 +381,29 @@ describe("Settings → Computers", () => {
     expect(document.querySelector<HTMLInputElement>(".computers-typed-path")!.value).toBe("");
     await press("Remove the folder /srv/a");
     expect(computer.roots).toEqual(["/srv/from-chat", "/srv/b"]);
+  });
+
+  it("shows which chats may change files on a PC, and ends that on End now", async () => {
+    const computer = {
+      id: "6e7a6359-0000-4000-8000-000000000000",
+      name: "Desk PC",
+      roots: [],
+      paired: true,
+      online: true,
+      access: [{ conversationId: 2, expiresAt: "2026-12-18T21:15:00.000Z" }],
+    };
+    const sent = api({ enabled: true, computers: [computer] });
+    await show();
+    expect(document.body.textContent).toContain("May change files and run commands");
+    expect(document.body.textContent).toContain("Builder until");
+    const end = document.querySelector('[aria-label="End access to Desk PC now"]');
+    await act(async () => click(end as HTMLElement));
+    await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(sent.at(-1)).toMatchObject({
+      url: "/api/computers/end-access",
+      body: { computer: computer.id },
+    });
+    expect(document.body.textContent).not.toContain("May change files and run commands");
   });
 
   it("shows each PC's id, and warns when two share a name", async () => {

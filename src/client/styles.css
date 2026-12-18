@@ -3117,6 +3117,19 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+.approval-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+/* On a card, the segment's own fill would vanish: it takes the page's. */
+.approval-choice .ui-segmented {
+  background: var(--bg);
+}
+
 .missing-secret-card form > fieldset {
   min-width: 0;
   padding: 0;
@@ -3131,6 +3144,11 @@ kbd {
    room than a yes/no card, so Sign in is in reach on a phone without scrolling inside the card list. */
 .approval-cards--chat:has(.login-request-card) {
   max-block-size: min(38rem, 74dvh);
+}
+
+/* What is picked and the buttons stay in view with the text that explains them. */
+.approval-cards--chat:has(.approval-choice) {
+  max-block-size: min(32rem, 74dvh);
 }
 
 .login-request-card form > fieldset {

@@ -15,6 +15,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import type { SecretRequest } from "../../lib/vault.ts";
+import type { ApprovalChoice } from "../../protocol.ts";
 import type { Context } from "./context.ts";
 
 /** A call's arguments as a policy reads them: a model's call (pi-ai) and a nested call (Pi Durable) alike. */
@@ -25,6 +26,8 @@ export type ApprovalAsk = {
   readonly summary: string;
   readonly reason: string;
   readonly secretRequest?: SecretRequest;
+  /** What the owner picks along with a yes (MIPI-153), such as for how long. The first option is the default. */
+  readonly choice?: ApprovalChoice;
 };
 
 /** Metadata that may be shown to the owner while wording an approval. */
