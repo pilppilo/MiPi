@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { installScript } from "../src/extensions/optional/computers/install.ts";
+import { normalizeCode } from "../src/extensions/optional/computers/tokens.ts";
 import { installCommands } from "../src/lib/computer-install.ts";
 
 if (process.platform !== "win32" || !process.env.CI) {
@@ -43,7 +44,7 @@ const server = createServer(async (request, response) => {
     case "/v1/oauth/token": {
       const form = new URLSearchParams(body);
       if (form.get("grant_type")?.endsWith("enrollment_code")) {
-        redeemed = { code: form.get("code"), serverId: form.get("server_id") };
+        redeemed = { code: normalizeCode(form.get("code")), serverId: form.get("server_id") };
       }
       json(200, {
         access_token: "access",
@@ -125,7 +126,8 @@ try {
 
   const recovered = await oneLiner("ABCD-EFGH-JKMN-PQRS-TVWX");
   assert.equal(recovered.code, 0, recovered.output);
-  assert.deepEqual(redeemed, { code: "ABCD-EFGH-JKMN-PQRS-TVWX", serverId: id });
+  // As MiPi reads it: PowerShell 5.1 can pipe a byte order mark before the code.
+  assert.deepEqual(redeemed, { code: "ABCDEFGHJKMNPQRSTVWX", serverId: id });
   const thirdAgent = await runningAgent("recovery code");
   assert.notEqual(thirdAgent, secondAgent);
   assert.equal(enrollment().serverId, id, "the recovery code changed the computer's id");

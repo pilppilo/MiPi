@@ -401,8 +401,8 @@ describe("pairing", () => {
     expect((await (await enroll("WRONG")).json()) as object).toMatchObject({
       error: "invalid_grant",
     });
-    // Lower case and without dashes, as someone may type it.
-    const first = await enroll(paired.code.toLowerCase().replaceAll("-", ""));
+    // Lower case and without dashes, as someone may type it, after the mark Windows PowerShell 5.1 can pipe first.
+    const first = await enroll(`\uFEFF${paired.code.toLowerCase().replaceAll("-", "")}`);
     expect(first.status).toBe(200);
     const grant = (await first.json()) as Record<string, any>;
     expect(grant).toMatchObject({

@@ -202,7 +202,10 @@ export function newPairingCode(): string {
   return [0, 4, 8, 12, 16].map((start) => characters.slice(start, start + 4).join("")).join("-");
 }
 
-/** A code as typed: upper case, without the dashes and spaces between groups. */
+/**
+ * A code as typed: upper case, without the dashes and spaces between groups. `\s` also drops the byte order mark that
+ * Windows PowerShell 5.1 can put before what it pipes to pi-env (`install.ts`).
+ */
 export const normalizeCode = (code: string): string => code.toUpperCase().replace(/[\s-]/g, "");
 
 /** SHA-256 of a secret, as hex: what is stored in place of a token or code. */
