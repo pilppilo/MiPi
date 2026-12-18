@@ -17,9 +17,15 @@ export function installScript(os: "linux" | "windows", origin: string): Response
   });
 }
 
+/**
+ * Both scripts take an optional pairing code (a revoked PC's recovery code) from a variable, `MIPI_CODE` or `$MipiCode`
+ * (`src/lib/computer-install.ts`), clear it, and hand it to pi-env on stdin: never in a process's arguments.
+ */
 function linux(origin: string): string {
   return String.raw`#!/bin/sh
 set -eu
+code=${"${MIPI_CODE:-}"}
+unset MIPI_CODE
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64) arch=x64 ;;
   Linux:aarch64|Linux:arm64) arch=arm64 ;;
@@ -36,7 +42,12 @@ if ! printf '%s  %s\n' '${sha512}' "$work/pi-env.tgz" | sha512sum -c - >/dev/nul
 fi
 binary="package/bin/pi-env-linux-$arch/pi-env"
 tar -xzf "$work/pi-env.tgz" -C "$work" "$binary"
-"$work/$binary" install --gateway '${origin.replaceAll("'", "'\\''")}'
+gateway='${origin.replaceAll("'", "'\\''")}'
+if [ -n "$code" ]; then
+  printf '%s' "$code" | "$work/$binary" install --gateway "$gateway" --code-stdin
+else
+  "$work/$binary" install --gateway "$gateway"
+fi
 `;
 }
 
@@ -48,6 +59,8 @@ tar -xzf "$work/pi-env.tgz" -C "$work" "$binary"
  */
 function windows(origin: string): string {
   return `$ErrorActionPreference = 'Stop'
+$code = Get-Variable -Name MipiCode -ValueOnly -ErrorAction SilentlyContinue
+$MipiCode = $null
 $processor = $env:PROCESSOR_ARCHITEW6432
 if (!$processor) { $processor = $env:PROCESSOR_ARCHITECTURE }
 $arch = switch ($processor) {
@@ -70,7 +83,7 @@ try {
   tar.exe -xzf $archive -C $work $binary
   if ($LASTEXITCODE -ne 0) { throw 'Could not unpack pi-env.' }
   $piEnv = Join-Path $work $binary
-  $data = (& $piEnv paths --json | ConvertFrom-Json).data
+  $data = (& $piEnv paths --json | Out-String | ConvertFrom-Json).data
   if (!$data) { throw 'Could not find where pi-env keeps its files.' }
   $oldBinary = Join-Path $data 'bin\\pi-env.exe'
   $oldAgents = { Get-Process -Name 'pi-env' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $oldBinary } }
@@ -86,11 +99,13 @@ try {
   $deadline = (Get-Date).AddSeconds(5)
   while (@(& $oldAgents).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
   if (@(& $oldAgents).Count) { throw 'The installed pi-env did not stop.' }
-  & $piEnv install --gateway '${origin.replaceAll("'", "''")}'
+  $gateway = '${origin.replaceAll("'", "''")}'
+  if ($code) { $code | & $piEnv install --gateway $gateway --code-stdin }
+  else { & $piEnv install --gateway $gateway }
   if ($LASTEXITCODE -ne 0) { throw "pi-env install exited with code $LASTEXITCODE." }
   $installed = $true
 } finally {
-  if (!$installed -and $oldTask) { Start-ScheduledTask -TaskName $oldTask -ErrorAction SilentlyContinue }
+  if (!$installed -and $oldTask) { Start-ScheduledTask -TaskName $oldTask -ErrorAction Continue }
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 `;

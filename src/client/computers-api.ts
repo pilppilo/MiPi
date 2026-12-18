@@ -104,26 +104,36 @@ export const computersApi = {
     request<CheckResult>("/check", { method: "POST", body: { computer } }),
   setRoots: (computer: string, roots: readonly string[]) =>
     request<ComputerRecordView>("/roots", { method: "POST", body: { computer, roots } }),
+  /** Folder names in one folder of an online PC; without a path, its home folder. */
+  folders: (computer: string, path?: string) =>
+    request<FolderListing>("/folders", {
+      method: "POST",
+      body: { computer, ...(path === undefined ? {} : { path }) },
+    }),
   revoke: (computer: string) =>
     request<ComputersList>("/revoke", { method: "POST", body: { computer } }),
   remove: (computer: string) =>
     request<ComputersList>("/remove", { method: "POST", body: { computer } }),
 };
 
-/**
- * The install command for each system, as `docs/computers.md` gives them. The code goes in on stdin, never as an
- * argument, and every value is single-quoted, so any name is copy-paste safe: in bash and PowerShell nothing inside
- * single quotes expands, and a quote is written `'\''` (bash) or `''` (PowerShell).
- */
-export function installCommands(
-  pairing: PairingCode,
-  /** None: pi-env names the PC after its host name. */
-  name?: string,
-): { readonly linux: string; readonly windows: string } {
-  const bash = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-  const powershell = (value: string) => `'${value.replaceAll("'", "''")}'`;
-  return {
-    linux: `printf '%s' ${bash(pairing.code)} | ./pi-env install --gateway ${bash(pairing.gateway)} --code-stdin${name === undefined ? "" : ` --name ${bash(name)}`}`,
-    windows: `${powershell(pairing.code)} | .\\pi-env.exe install --gateway ${powershell(pairing.gateway)} --code-stdin${name === undefined ? "" : ` --name ${powershell(name)}`}`,
-  };
+/** One level of folder names on a PC, as `POST /folders` answers: names only, links shown but never entered. */
+export interface FolderListing {
+  readonly path: string;
+  readonly folders: readonly { readonly name: string; readonly link?: true }[];
+  readonly truncated: boolean;
+}
+
+/** The folder `name` in `path`, written as that PC writes paths. */
+export function childPath(path: string, name: string): string {
+  const separator = /^[A-Za-z]:/.test(path) ? "\\" : "/";
+  return path.endsWith(separator) ? `${path}${name}` : `${path}${separator}${name}`;
+}
+
+/** The folder `path` is in; undefined at the top of a drive or of the file system. */
+export function parentPath(path: string): string | undefined {
+  const windows = /^[A-Za-z]:/.test(path);
+  const cut = path.lastIndexOf(windows ? "\\" : "/");
+  if (cut === path.length - 1) return undefined;
+  const top = windows ? 2 : 0;
+  return cut === top ? path.slice(0, top + 1) : path.slice(0, cut);
 }

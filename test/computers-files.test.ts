@@ -15,14 +15,18 @@ import {
 import { defineExtension, Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
+import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { createBot, createCobot, ensureBots, switchToolGroups } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { Bots } from "../src/agent/conversations.ts";
+import { AgentSettings } from "../src/agent/settings.ts";
 import { readOrigins } from "../src/agent/egress-lock.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
+import { MAX_ROOTS } from "../src/extensions/optional/computers/admin.ts";
 import {
   browseFolders,
+  checkNewRoot,
   hello,
   listFolder,
   MAX_READ_BYTES,
@@ -44,14 +48,16 @@ import {
 } from "../src/extensions/optional/computers/paths.ts";
 import { ComputerOffline } from "../src/extensions/optional/computers/relay.ts";
 import { PiEnvError, type Reply } from "../src/extensions/optional/computers/session.ts";
-import type { ComputerRecord } from "../src/extensions/optional/computers/store.ts";
+import type { AddedRoot, ComputerRecord } from "../src/extensions/optional/computers/store.ts";
 import {
   COBOT_REFUSAL,
   type ComputerAccess,
+  COMPUTER_ADD_FOLDER_TOOL,
   COMPUTER_FILES_TOOL,
   COMPUTER_FOLDERS_TOOL,
   COMPUTER_LIST_TOOL,
   COMPUTER_READ_TOOL,
+  COMPUTER_SETUP_TOOL,
   createComputerTools,
   NOT_OWNER_TURN,
   TURNED_OFF,
@@ -463,6 +469,43 @@ describe("reading a computer", () => {
     expect(pc.openHandles).toBe(0);
   });
 
+  it("checks a new folder on the PC: a real folder, not a link, not broad, not secret", async () => {
+    const pc = linuxPc().dir("/srv").dir("/srv/data");
+    await expect(checkNewRoot(pc, LINUX, "/home/me/Music/")).resolves.toBe("/home/me/Music");
+    await expect(checkNewRoot(pc, LINUX, "/srv/data")).resolves.toBe("/srv/data");
+    for (const [asked, why] of [
+      ["/", /whole drive/],
+      ["/home", /whole drive/],
+      ["/home/me", /whole drive/],
+      ["/home/me/projects", /is a link/],
+      ["/home/me/projects/app", /is a link/],
+      ["/home/me/.ssh", /never reads/],
+      ["/home/me/../me/src", /has \. or \.\./],
+    ] as const) {
+      await expect(checkNewRoot(pc, LINUX, asked), asked).rejects.toThrow(why);
+    }
+    await expect(checkNewRoot(pc, LINUX, "/home/me/nothing")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(checkNewRoot(pc, LINUX, "/home/me/src/app/README.md")).rejects.toMatchObject({
+      code: "ENOTDIR",
+    });
+    expect(pc.openHandles).toBe(0);
+
+    const windows = new FakePc("windows", "C:\\Users\\me")
+      .dir("C:\\Users")
+      .dir("C:\\Users\\me")
+      .dir("C:\\Users\\me\\Src")
+      .dir("D:\\work");
+    const info = await hello(windows);
+    // The PC's own spelling of the folder, so the card and the saved path agree with what it lists.
+    await expect(checkNewRoot(windows, info, "c:/users/ME/src")).resolves.toBe(
+      "C:\\Users\\me\\Src",
+    );
+    await expect(checkNewRoot(windows, info, "D:\\work")).resolves.toBe("D:\\work");
+    await expect(checkNewRoot(windows, info, "D:\\")).rejects.toThrow(/whole drive/);
+  });
+
   it("refuses with ReadRefused, which the tools turn into a plain refusal", async () => {
     await expect(listFolder(linuxPc(), LINUX, ROOTS, "/etc")).rejects.toBeInstanceOf(ReadRefused);
   });
@@ -474,6 +517,7 @@ class FakeAccess implements ComputerAccess {
   offline = false;
   readonly pc: FakePc;
   readonly records: ComputerRecord[];
+  readonly revoked = new Set<string>();
   sessions = 0;
 
   constructor(pc: FakePc, records: ComputerRecord[]) {
@@ -491,6 +535,20 @@ class FakeAccess implements ComputerAccess {
 
   online(): unknown {
     return this.offline ? undefined : { connectedAt: 0 };
+  }
+
+  paired(id: string): boolean {
+    return !this.revoked.has(id);
+  }
+
+  addRoot(id: string, root: string): AddedRoot {
+    const index = this.records.findIndex((record) => record.id === id);
+    const record = this.records[index];
+    if (record === undefined) return "gone";
+    if (record.roots.includes(root)) return "present";
+    if (record.roots.length >= MAX_ROOTS) return "full";
+    this.records[index] = { ...record, roots: [...record.roots, root] };
+    return "added";
   }
 
   async withSession<T>(_id: string, work: (session: Requester) => Promise<T>): Promise<T> {
@@ -565,6 +623,8 @@ async function openAgent(access: FakeAccess) {
     tool: string,
     args: Parameters<typeof fauxToolCall>[1],
     door = "web",
+    /** While the call waits on its card: look at it, answer it. */
+    whileAsked?: () => Promise<void>,
   ): Promise<{ text: string; isError: boolean }> => {
     const made = fauxToolCall(tool, args, { id: `pc-${++calls}` });
     let result: { text: string; isError: boolean } | undefined;
@@ -589,13 +649,43 @@ async function openAgent(access: FakeAccess) {
       { type: "input", content: "go", requestId: `${door}:${++sequence}` },
       ctx,
     );
+    await whileAsked?.();
     expect((await submission.wait(ctx)).status).toBe("done");
     return result!;
   };
+  const cardTools = new Map(createComputerTools(() => access).map((tool) => [tool.name, tool]));
+  const graph = async () => {
+    const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+    observation.detach();
+    return observation.value;
+  };
+  /** The card that is waiting, as the owner sees it. */
+  const card = async () => {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      const ref = approvalsIn(await graph())[0];
+      if (ref !== undefined) {
+        return (await describeApproval(harness, ref, cardTools, ctx))!;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("No approval became pending");
+  };
+  const decide = async (decision: "approve" | "deny") => {
+    const { id } = await card();
+    await resolveApproval(
+      harness,
+      await graph(),
+      id,
+      { decision, decidedBy: "web:owner" },
+      Date.now(),
+      ctx,
+    );
+  };
+  const cards = async () => approvalsIn(await graph()).length;
   const origins = (id: ConversationId) => harness.commit((tx) => readOrigins(tx, id), ctx);
   const tools = async (id: ConversationId) =>
     (await (await harness.conversation(id, ctx))!.agent(ctx)).tools.map(({ name }) => name);
-  return { harness, main, bot, cobot, call, origins, tools };
+  return { harness, main, bot, cobot, call, origins, tools, card, decide, cards };
 }
 
 describe("the computer tools (MIPI-153 Milestone 3b)", () => {
@@ -717,13 +807,15 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
         COMPUTER_FILES_TOOL,
         COMPUTER_READ_TOOL,
         COMPUTER_FOLDERS_TOOL,
+        COMPUTER_SETUP_TOOL,
+        COMPUTER_ADD_FOLDER_TOOL,
       ]) {
         const result = await agent.call(
           agent.main,
           tool,
           tool === COMPUTER_READ_TOOL
             ? { path: "/home/me/src/app/README.md" }
-            : tool === COMPUTER_FILES_TOOL
+            : tool === COMPUTER_FILES_TOOL || tool === COMPUTER_ADD_FOLDER_TOOL
               ? { path: "/home/me/src/app" }
               : {},
           door,
@@ -790,6 +882,141 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
         isError: true,
       });
       expect(await agent.origins(agent.main)).toEqual([]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("adds a folder only after the owner approves a card with its exact path (MIPI-164)", async () => {
+    const access = new FakeAccess(linuxPc(), [{ ...DESK }]);
+    const agent = await openAgent(access);
+    const add = (path: string, whileAsked?: () => Promise<void>) =>
+      agent.call(agent.main, COMPUTER_ADD_FOLDER_TOOL, { path }, "web", whileAsked);
+    try {
+      const denied = await add("/home/me/Music", () => agent.decide("deny"));
+      expect(denied).toMatchObject({ isError: true, text: "Denied by the owner." });
+      expect(access.records[0]!.roots).toEqual(ROOTS);
+
+      const added = await add("/home/me/Music/", async () => {
+        const card = await agent.card();
+        expect(card.summary).toBe("Let MiPi use the folder /home/me/Music on Desk PC (0123abcd)");
+        expect(card.reason).not.toContain("outside content");
+        // Nothing is allowed while the card waits.
+        expect(access.records[0]!.roots).toEqual(ROOTS);
+        // Renamed meanwhile: what was approved still goes to the same PC.
+        access.records[0] = { ...access.records[0]!, name: "Renamed" };
+        await agent.decide("approve");
+      });
+      expect(added).toMatchObject({ isError: false });
+      expect(added.text).toContain("Allowed: /home/me/Music on Desk PC");
+      expect(access.records[0]!.roots).toEqual([...ROOTS, "/home/me/Music"]);
+
+      // Already allowed, or inside an allowed folder: no card.
+      for (const path of ["/home/me/Music", "/home/me/src/app/docs"]) {
+        expect((await add(path)).text, path).toContain("is already allowed");
+      }
+      // Refused before any card.
+      for (const path of ["/home/me", "/home/me/projects", "/home/me/nothing", "/srv/\u202Egnp"]) {
+        expect(await add(path), path).toMatchObject({ isError: true });
+      }
+      expect(await agent.cards()).toBe(0);
+      expect(access.records[0]!.roots).toHaveLength(2);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("warns on the card once the chat read something from outside, and still asks", async () => {
+    const access = new FakeAccess(linuxPc(), [{ ...DESK }]);
+    const agent = await openAgent(access);
+    try {
+      await agent.call(agent.main, COMPUTER_FOLDERS_TOOL, {});
+      const added = await agent.call(
+        agent.main,
+        COMPUTER_ADD_FOLDER_TOOL,
+        { path: "/home/me/Music" },
+        "web",
+        async () => {
+          expect((await agent.card()).reason).toContain("This chat read outside content");
+          await agent.decide("approve");
+        },
+      );
+      expect(added.isError).toBe(false);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("saves nothing when the PC was removed or Computers turned off while the card waited", async () => {
+    const access = new FakeAccess(linuxPc(), [{ ...DESK }]);
+    const agent = await openAgent(access);
+    const add = (meanwhile: () => void) =>
+      agent.call(
+        agent.main,
+        COMPUTER_ADD_FOLDER_TOOL,
+        { path: "/home/me/Music" },
+        "web",
+        async () => {
+          await agent.card();
+          meanwhile();
+          await agent.decide("approve");
+        },
+      );
+    try {
+      expect(await add(() => (access.on = false))).toEqual({ text: TURNED_OFF, isError: true });
+      expect(access.records[0]!.roots).toEqual(ROOTS);
+      access.on = true;
+      const gone = await add(() => access.records.splice(0));
+      expect(gone.text).toContain("was removed from MiPi");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("reports the setup, paused too, and sends a revoked PC to its recovery code", async () => {
+    const laptop = {
+      ...DESK,
+      id: "1123abcd-4567-4890-abcd-ef0123456789",
+      name: "Laptop",
+      roots: [],
+    };
+    const access = new FakeAccess(linuxPc(), [DESK, laptop]);
+    access.revoked.add(laptop.id);
+    const agent = await openAgent(access);
+    try {
+      const unknown = await agent.call(agent.main, COMPUTER_SETUP_TOOL, {});
+      expect(unknown.text).toContain("doesn't know its own web address yet");
+      await agent.harness.commit(async (tx) => {
+        (await tx.doc(AgentSettings)).ownOrigin = "https://mipi.example";
+      }, ctx);
+      const setup = await agent.call(agent.main, COMPUTER_SETUP_TOOL, {});
+      expect(setup.isError).toBe(false);
+      expect(setup.text).toContain("curl -fsSL 'https://mipi.example/v1/pair/install.sh' | sh");
+      expect(setup.text).toContain(
+        "Invoke-Expression (Invoke-RestMethod 'https://mipi.example/v1/pair/install.ps1')",
+      );
+      expect(setup.text).toContain(`Desk PC (${DESK.id}): paired, online; 1 folder allowed`);
+      expect(setup.text).toContain(`Laptop (${laptop.id}): revoked; no folders allowed yet`);
+      expect(setup.text).toContain("Pair again with a recovery code");
+      access.on = false;
+      const paused = await agent.call(agent.main, COMPUTER_SETUP_TOOL, {});
+      expect(paused.isError).toBe(false);
+      expect(paused.text).toContain("Computers is off");
+      expect(paused.text).toContain("paired, paused");
+      for (const tool of [COMPUTER_SETUP_TOOL, COMPUTER_ADD_FOLDER_TOOL]) {
+        expect(
+          await agent.call(
+            agent.cobot,
+            tool,
+            tool === COMPUTER_SETUP_TOOL ? {} : { path: "/home/me/Music" },
+          ),
+        ).toEqual({
+          text: COBOT_REFUSAL,
+          isError: true,
+        });
+      }
+      // Nothing was asked of any PC.
+      expect(access.sessions).toBe(0);
     } finally {
       await agent.harness.close(ctx);
     }

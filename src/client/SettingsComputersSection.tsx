@@ -4,23 +4,29 @@
  * its bot); and each PC is paired, given its project folders, checked, revoked or removed here. Over `/api/computers`,
  * except the bots' switches, which are core's `conversation.configure` (`toolGroups`).
  */
-import { useEffect, useEffectEvent, useId, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { installCommands } from "../lib/computer-install.ts";
 import type { ConversationSummary } from "../protocol.ts";
 import type { ConversationChange, MutationResult } from "./session/session-client.ts";
 import {
+  childPath,
   type ComputersList,
   computersApi,
   ComputersRequestError,
   type ComputerView,
   type DevicePairing,
-  installCommands,
+  type FolderListing,
   type PairingCode,
+  parentPath,
 } from "./computers-api.ts";
 import {
+  ActionRow,
   DeleteRow,
   FieldRow,
+  Footnote,
   Group,
   InfoRow,
+  NavRow,
   Notice,
   Pill,
   PILL_ICONS,
@@ -79,6 +85,20 @@ function status(computer: ComputerView, enabled: boolean): string {
   if (!computer.paired) return "Revoked: pair it again";
   if (!enabled) return "Paused";
   return computer.online ? `Online since ${when(computer.connectedAt)}` : "Offline";
+}
+
+/** Enough of a PC's id to tell two with one name apart; the chat card and `computer_setup` name PCs the same way. */
+const shortId = (id: string): string => id.slice(0, 8);
+
+/** Names more than one PC has. */
+export function duplicateNames(computers: readonly ComputerView[]): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const { name } of computers) {
+    if (seen.has(name)) twice.add(name);
+    seen.add(name);
+  }
+  return twice;
 }
 
 export function SettingsComputersSection({
@@ -159,10 +179,11 @@ export function SettingsComputersSection({
 
   const locked = disabled || busy !== undefined;
   const bots = computerBots(conversations);
+  const duplicates = duplicateNames(view.computers);
 
   const pairAgain = (computer: ComputerView) => {
     void act("pair", async () => {
-      const code = await computersApi.pair({ computer: computer.id });
+      const code = await computersApi.pair({ computer: computer.id, name: computer.name });
       setPairing({ code, name: computer.name });
     });
   };
@@ -242,9 +263,17 @@ export function SettingsComputersSection({
         act={act}
       />
 
+      {duplicates.size === 0 ? null : (
+        <Notice tone="waiting" role="status">
+          More than one computer is called {[...duplicates].join(", ")}. Before you revoke or remove
+          one, compare its ID with the serverId that pi-env status shows on that PC.
+        </Notice>
+      )}
+
       {view.computers.map((computer) => (
         <ComputerGroup
           key={computer.id}
+          duplicate={duplicates.has(computer.name)}
           computer={computer}
           enabled={view.enabled}
           locked={locked}
@@ -260,11 +289,18 @@ export function SettingsComputersSection({
               setChecked((current) => ({ ...current, [computer.id]: text }));
             })
           }
-          onRoots={async (roots) => {
-            let saved: readonly string[] | undefined;
+          onRoots={async (change) => {
+            let saved = false;
             await act(`roots:${computer.id}`, async () => {
-              saved = (await computersApi.setRoots(computer.id, roots)).roots;
+              // From the list as it is now: a folder approved in chat since this page loaded must not be lost.
+              const now = (await computersApi.list()).computers.find(
+                ({ id }) => id === computer.id,
+              );
+              if (now === undefined)
+                throw new Error("That computer was removed. Refresh the list.");
+              await computersApi.setRoots(computer.id, change(now.roots));
               await load();
+              saved = true;
             });
             return saved;
           }}
@@ -306,21 +342,21 @@ function DevicePairingForm({
   const [name, setName] = useState("");
   const [preview, setPreview] = useState<DevicePairing>();
   const [approved, setApproved] = useState(false);
-  const origin = window.location.origin;
+  const commands = installCommands(window.location.origin);
   return (
     <Group
       caption="Pair a computer"
-      footnote="Run the command on the computer you want to pair, then enter the code pi-env shows. Only approve a code from your own computer."
+      footnote="Run the command on the computer you want to pair, then enter the code pi-env shows. Only approve a code from your own computer. Run it again on a paired computer to update or repair pi-env; it doesn't bring back a revoked one."
     >
       <details>
         <summary>Installation commands</summary>
         <p>Linux</p>
         <pre className="computers-command">
-          <code>{`curl -fsSL '${origin}/v1/pair/install.sh' | sh`}</code>
+          <code>{commands.linux}</code>
         </pre>
         <p>Windows (PowerShell)</p>
         <pre className="computers-command">
-          <code>{`Invoke-Expression (Invoke-RestMethod '${origin}/v1/pair/install.ps1')`}</code>
+          <code>{commands.windows}</code>
         </pre>
       </details>
       <form
@@ -428,13 +464,12 @@ function PairingCard({
   readonly name?: string;
   readonly onDone: () => void;
 }) {
-  const commands = installCommands(pairing, name);
-  const version = pairing.piEnvVersion ?? "1.10.0";
+  const commands = installCommands(pairing.gateway, pairing.code);
   return (
     <Group
       caption="Your pairing code"
       plain
-      footnote={`Shown once; it works until ${when(pairing.expiresAt)}. Get pi-env ${version} with npm pack @earendil-works/pi-env@${version}, then run the command for your system in its folder (docs/computers.md). Windows needs Git for Windows.`}
+      footnote={`Shown once; it works until ${when(pairing.expiresAt)}. Run the command for its system on ${name ?? "the computer"}. Windows needs Git for Windows.`}
     >
       <p className="computers-code">
         <code>{pairing.code}</code>
@@ -454,6 +489,7 @@ function PairingCard({
 
 function ComputerGroup({
   computer,
+  duplicate,
   enabled,
   locked,
   busy,
@@ -465,35 +501,39 @@ function ComputerGroup({
   onRemove,
 }: {
   readonly computer: ComputerView;
+  /** Another PC has this name too, so its id is shown with it. */
+  readonly duplicate: boolean;
   readonly enabled: boolean;
   readonly locked: boolean;
   readonly busy: string | undefined;
   readonly checked: string | undefined;
   readonly onCheck: () => void;
-  /** Saves the folders; resolves with the list as the server kept it, or undefined when the save failed. */
-  readonly onRoots: (roots: readonly string[]) => Promise<readonly string[] | undefined>;
+  /** Changes the allowed folders, from the list as the server has it; whether it was saved. */
+  readonly onRoots: (change: (roots: readonly string[]) => readonly string[]) => Promise<boolean>;
   readonly onPairAgain: () => void;
   readonly onRevoke: () => void;
   readonly onRemove: () => Promise<void>;
 }) {
-  const saved = computer.roots.join("\n");
-  const [draft, setDraft] = useState(saved);
-  // The saved list changed (a save, which normalizes it, or a Refresh after another change): the draft follows it.
-  const [seen, setSeen] = useState(saved);
-  if (seen !== saved) {
-    setSeen(saved);
-    setDraft(saved);
-  }
-  const rootsId = useId();
-  const roots = draft
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+  const pathId = useId();
+  const [path, setPath] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [copied, setCopied] = useState<string>();
+  const id = shortId(computer.id);
+  const usable = enabled && computer.online;
+  const add = (root: string) => onRoots((roots) => [...roots, root]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(computer.id);
+      setCopied("Copied");
+    } catch {
+      setCopied("Select the ID and copy it");
+    }
+  };
   return (
     <>
       <Group
-        caption={computer.name}
-        footnote="MiPi may only use these project folders, one per line: never a whole drive or a home folder. A command it runs has your full permissions on this PC."
+        caption={duplicate ? `${computer.name} (${id})` : computer.name}
+        footnote="MiPi may only use the folders you add here: never a whole drive or a home folder. A command it runs has your full permissions on this PC."
       >
         <InfoRow
           title="Status"
@@ -503,36 +543,76 @@ function ComputerGroup({
             : { detail: [checked, idle(computer)].filter(Boolean).join(" · ") })}
           {...((computer.fallbackPings ?? 0) > 0 ? { detailTone: "waiting" as const } : {})}
         />
+        <InfoRow title="ID" detail={copied}>
+          <code className="computers-id" title={computer.id}>
+            {copied === undefined || copied === "Copied" ? id : computer.id}
+          </code>
+          <Pill aria-label={`Copy the ID of ${computer.name}`} onClick={() => void copy()}>
+            Copy
+          </Pill>
+        </InfoRow>
+        {computer.roots.length === 0 ? (
+          <InfoRow title="No folders yet" detail="Bots can't read files here until you add one." />
+        ) : (
+          computer.roots.map((root) => (
+            <InfoRow key={root} title={<span className="computers-path">{root}</span>}>
+              <Pill
+                aria-label={`Remove the folder ${root}`}
+                disabled={locked}
+                onClick={() => void onRoots((roots) => roots.filter((one) => one !== root))}
+              >
+                Remove
+              </Pill>
+            </InfoRow>
+          ))
+        )}
+        {picking ? (
+          <FolderPicker
+            computer={computer}
+            locked={locked || !usable}
+            onUse={async (folder) => {
+              if (await add(folder)) setPicking(false);
+            }}
+            onClose={() => setPicking(false)}
+          />
+        ) : (
+          <ActionRow disabled={locked || !usable} onClick={() => setPicking(true)}>
+            {usable ? "Choose a folder…" : "Choose a folder… (needs it online)"}
+          </ActionRow>
+        )}
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            // The draft becomes what was kept, even when that equals the list saved before (a duplicate or a blank
-            // line dropped), so Save goes away.
-            void onRoots(roots).then((kept) => {
-              if (kept !== undefined) setDraft(kept.join("\n"));
+            if (locked || path.trim() === "") return;
+            void add(path.trim()).then((saved) => {
+              if (saved) setPath("");
             });
           }}
         >
-          <FieldRow label="Folders" htmlFor={rootsId}>
-            <textarea
-              id={rootsId}
-              rows={Math.max(2, roots.length + 1)}
-              placeholder={"/home/me/src/project\nC:\\Users\\me\\src\\project"}
-              value={draft}
+          <FieldRow label="Path" htmlFor={pathId}>
+            <input
+              id={pathId}
+              type="text"
+              className="computers-typed-path"
+              placeholder="Example: /home/me/project or C:\Users\me\project"
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              value={path}
               disabled={locked}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => setPath(event.target.value)}
             />
           </FieldRow>
-          {draft === saved ? null : (
+          {path.trim() === "" ? null : (
             <div className="ui-row ui-row--plain">
               <Pill primary type="submit" disabled={locked}>
-                {busy === `roots:${computer.id}` ? "Saving…" : "Save folders"}
+                {busy === `roots:${computer.id}` ? "Saving…" : "Add folder"}
               </Pill>
             </div>
           )}
         </form>
         <div className="ui-row ui-row--plain computers-actions">
-          <Pill disabled={locked || !enabled || !computer.online} onClick={onCheck}>
+          <Pill disabled={locked || !usable} onClick={onCheck}>
             {busy === `check:${computer.id}` ? "Checking…" : "Check"}
           </Pill>
           {!computer.paired ? (
@@ -548,13 +628,123 @@ function ComputerGroup({
         </div>
       </Group>
       <DeleteRow
-        label={`Remove ${computer.name}`}
-        name={computer.name}
+        label={`Remove ${computer.name}${duplicate ? ` (${id})` : ""}`}
+        name={`${computer.name} (${id})`}
         verb="Remove"
-        note="It is revoked and forgotten, with its folders. Pairing it again starts a new record."
+        note="It is revoked and forgotten, with its folders. Pairing it again takes an extra step (docs/computers.md)."
         disabled={locked}
         onDelete={onRemove}
       />
     </>
+  );
+}
+
+/**
+ * Picks a folder on an online PC (MIPI-164), one level at a time from its home folder: names only, never what is in
+ * them. Links are shown but can't be opened, and secret and system folders are never listed (`files.ts`).
+ */
+function FolderPicker({
+  computer,
+  locked,
+  onUse,
+  onClose,
+}: {
+  readonly computer: ComputerView;
+  readonly locked: boolean;
+  readonly onUse: (path: string) => Promise<void>;
+  readonly onClose: () => void;
+}) {
+  const [listing, setListing] = useState<FolderListing>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
+  // Only the newest listing asked for is shown.
+  const newest = useRef(0);
+  const open = async (path?: string): Promise<void> => {
+    const mine = ++newest.current;
+    setLoading(true);
+    setError(undefined);
+    try {
+      const found = await computersApi.folders(computer.id, path);
+      if (mine === newest.current) setListing(found);
+    } catch (failure) {
+      if (mine === newest.current) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
+    } finally {
+      if (mine === newest.current) setLoading(false);
+    }
+  };
+  const start = useEffectEvent(() => open());
+  useEffect(() => {
+    void start();
+    return () => {
+      newest.current++;
+    };
+  }, []);
+
+  const off = locked || loading;
+  const parent = listing === undefined ? undefined : parentPath(listing.path);
+  return (
+    <div role="group" aria-label={`Choose a folder on ${computer.name}`} aria-busy={loading}>
+      <InfoRow
+        title={
+          loading
+            ? "Opening…"
+            : listing === undefined
+              ? "Couldn't open the home folder"
+              : "Choosing a folder"
+        }
+        detail={
+          listing === undefined ? undefined : <span className="computers-path">{listing.path}</span>
+        }
+      />
+      {error === undefined ? null : (
+        <Footnote tone="danger" role="alert">
+          {error}
+        </Footnote>
+      )}
+      <div className="ui-row ui-row--plain computers-actions">
+        {listing === undefined ? null : (
+          <>
+            <Pill primary disabled={off} onClick={() => void onUse(listing.path)}>
+              Use this folder
+            </Pill>
+            <Pill
+              disabled={off || parent === undefined}
+              onClick={() => void open(parent)}
+              aria-label="Open the folder above"
+            >
+              Up
+            </Pill>
+          </>
+        )}
+        {listing === undefined && !loading ? (
+          <Pill disabled={locked} onClick={() => void open()}>
+            Try again
+          </Pill>
+        ) : null}
+        <Pill onClick={onClose}>Cancel</Pill>
+      </div>
+      {listing === undefined ? null : (
+        <div className="computers-folders">
+          {listing.folders.length === 0 ? <InfoRow title="No folders in here" /> : null}
+          {listing.folders.map(({ name, link }) =>
+            link === true ? (
+              <InfoRow key={name} title={name} detail="A link: MiPi doesn't follow it" />
+            ) : (
+              <NavRow
+                key={name}
+                title={name}
+                disabled={off}
+                onClick={() => void open(childPath(listing.path, name))}
+              />
+            ),
+          )}
+          {listing.truncated ? (
+            <InfoRow title="There are more folders than shown. Type the path instead." />
+          ) : null}
+        </div>
+      )}
+    </div>
   );
 }
