@@ -602,7 +602,8 @@ export class ComputersRuntime implements GatewayRuntime {
     }
     this.store.takeCode(hash);
     const existing = this.store.computer(serverId);
-    const name = code.name ?? cleanName(form.get("name")) ?? existing?.name ?? "Computer";
+    // A PC MiPi knows keeps the name it has here: pi-env sends its own, which may be older or the host's.
+    const name = code.name ?? existing?.name ?? cleanName(form.get("name")) ?? "Computer";
     this.#recordPairing(serverId, name, existing !== undefined, now);
     const reply = await this.#issue(serverId, key, now);
     return json(enrollmentReply(serverId, reply), 200);

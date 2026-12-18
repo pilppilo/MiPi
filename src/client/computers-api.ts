@@ -133,7 +133,7 @@ export function childPath(path: string, name: string): string {
 export function parentPath(path: string): string | undefined {
   const windows = /^[A-Za-z]:/.test(path);
   const cut = path.lastIndexOf(windows ? "\\" : "/");
-  if (cut === path.length - 1) return undefined;
+  if (cut < 0 || cut === path.length - 1) return undefined;
   const top = windows ? 2 : 0;
   return cut === top ? path.slice(0, top + 1) : path.slice(0, cut);
 }

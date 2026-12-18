@@ -926,6 +926,38 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
     }
   });
 
+  it("holds the PC's data once it answered about a path, refusals included (MIPI-119)", async () => {
+    const origin = [`computer:${DESK.id}`];
+    // What the PC says of each: no such folder, a file, a link, already allowed.
+    for (const path of [
+      "/home/me/nothing",
+      "/home/me/private/notes.txt",
+      "/home/me/projects",
+      "/home/me/src/app/docs",
+    ]) {
+      const agent = await openAgent(new FakeAccess(linuxPc(), [{ ...DESK }]));
+      try {
+        await agent.call(agent.main, COMPUTER_ADD_FOLDER_TOOL, { path });
+        expect(await agent.origins(agent.main), path).toEqual(origin);
+        expect(await agent.cards(), path).toBe(0);
+      } finally {
+        await agent.harness.close(ctx);
+      }
+    }
+    // Refused by MiPi's own rules, or with the PC offline: nothing was learned from it.
+    const access = new FakeAccess(linuxPc(), [{ ...DESK }]);
+    const agent = await openAgent(access);
+    try {
+      await agent.call(agent.main, COMPUTER_ADD_FOLDER_TOOL, { path: "/home/me" });
+      expect(access.sessions).toBe(0);
+      access.offline = true;
+      await agent.call(agent.main, COMPUTER_ADD_FOLDER_TOOL, { path: "/home/me/Music" });
+      expect(await agent.origins(agent.main)).toEqual([]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
   it("warns on the card once the chat read something from outside, and still asks", async () => {
     const access = new FakeAccess(linuxPc(), [{ ...DESK }]);
     const agent = await openAgent(access);

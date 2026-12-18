@@ -262,6 +262,7 @@ describe("Settings → Computers", () => {
     expect(parentPath("C:\\Users\\me")).toBe("C:\\Users");
     expect(parentPath("C:\\Users")).toBe("C:\\");
     expect(parentPath("C:\\")).toBeUndefined();
+    expect(parentPath("nowhere")).toBeUndefined();
   });
 
   /** A server with one online PC, its folders and a folder tree; `roots` may change behind the page's back. */
@@ -326,7 +327,9 @@ describe("Settings → Computers", () => {
     expect(picker()?.textContent).toContain("/home/me");
     // A refusal (the home folder) shows, and the picker stays open.
     await press("Use this folder");
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("home folder");
+    // In the picker, not at the top of the page, which may be off screen.
+    expect(picker()?.querySelector('[role="alert"]')?.textContent).toContain("home folder");
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(
       [...picker()!.querySelectorAll("button")].some((one) => one.textContent?.includes("work")),
     ).toBe(false);
@@ -340,6 +343,14 @@ describe("Settings → Computers", () => {
     expect(computer.roots).toEqual(["/home/me/src/app"]);
     expect(picker()).toBeNull();
     expect(document.body.textContent).toContain("/home/me/src/app");
+    // One that is allowed already can't be chosen again.
+    await press("Choose a folder…");
+    await press("src");
+    await press("app");
+    const again = [...picker()!.querySelectorAll("button")].find(
+      (one) => one.textContent?.trim() === "Already allowed",
+    );
+    expect(again?.disabled).toBe(true);
   });
 
   it("adds a typed folder and removes one, keeping a folder approved in chat meanwhile", async () => {
@@ -369,7 +380,7 @@ describe("Settings → Computers", () => {
     pcServer([], {}, [
       {
         id: "7f7a6359-0000-4000-8000-000000000000",
-        name: "Farmland",
+        name: "farmland",
         roots: [],
         paired: false,
         online: false,
@@ -377,12 +388,12 @@ describe("Settings → Computers", () => {
     ]);
     await show();
     const text = document.body.textContent ?? "";
-    expect(text).toContain("More than one computer is called Farmland");
+    expect(text).toContain("More than one computer is called farmland");
     expect(text).toContain("Farmland (6e7a6359)");
-    expect(text).toContain("Farmland (7f7a6359)");
-    await press("Remove Farmland (7f7a6359)");
+    expect(text).toContain("farmland (7f7a6359)");
+    await press("Remove farmland (7f7a6359)");
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
-      "Remove Farmland (7f7a6359)?",
+      "Remove farmland (7f7a6359)?",
     );
   });
 });

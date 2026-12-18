@@ -459,8 +459,13 @@ describe("pairing", () => {
       grant_type: "urn:radius:params:oauth:grant-type:enrollment_code",
       code: again.code,
       server_id: machine.id,
+      name: "DESKTOP-HOST",
     });
     expect(repaired.status).toBe(200);
+    // It keeps the name it has in MiPi, whatever pi-env calls itself.
+    expect((await l.admin("GET", "/computers")).body.computers).toEqual([
+      expect.objectContaining({ id: machine.id, name: "Test PC", paired: true }),
+    ]);
     expect(
       (await l.upgrade(`/v1/servers/${machine.id}/connect`, machine.access, "pi-server.host.v5"))
         .status,

@@ -90,13 +90,17 @@ function status(computer: ComputerView, enabled: boolean): string {
 /** Enough of a PC's id to tell two with one name apart; the chat card and `computer_setup` name PCs the same way. */
 const shortId = (id: string): string => id.slice(0, 8);
 
-/** Names more than one PC has. */
-export function duplicateNames(computers: readonly ComputerView[]): ReadonlySet<string> {
+/**
+ * Names more than one PC has, by their lower-case form: a bot asked for a PC by name compares without case too
+ * (`pick` in `computers/tools.ts`).
+ */
+export function duplicateNames(computers: readonly ComputerView[]): ReadonlyMap<string, string> {
   const seen = new Set<string>();
-  const twice = new Set<string>();
+  const twice = new Map<string, string>();
   for (const { name } of computers) {
-    if (seen.has(name)) twice.add(name);
-    seen.add(name);
+    const key = name.toLowerCase();
+    if (seen.has(key)) twice.set(key, name);
+    seen.add(key);
   }
   return twice;
 }
@@ -265,15 +269,15 @@ export function SettingsComputersSection({
 
       {duplicates.size === 0 ? null : (
         <Notice tone="waiting" role="status">
-          More than one computer is called {[...duplicates].join(", ")}. Before you revoke or remove
-          one, compare its ID with the serverId that pi-env status shows on that PC.
+          More than one computer is called {[...duplicates.values()].join(", ")}. Before you revoke
+          or remove one, compare its ID with the serverId that pi-env status shows on that PC.
         </Notice>
       )}
 
       {view.computers.map((computer) => (
         <ComputerGroup
           key={computer.id}
-          duplicate={duplicates.has(computer.name)}
+          duplicate={duplicates.has(computer.name.toLowerCase())}
           computer={computer}
           enabled={view.enabled}
           locked={locked}
@@ -290,19 +294,23 @@ export function SettingsComputersSection({
             })
           }
           onRoots={async (change) => {
-            let saved = false;
-            await act(`roots:${computer.id}`, async () => {
+            setBusy(`roots:${computer.id}`);
+            setFailure(undefined);
+            try {
               // From the list as it is now: a folder approved in chat since this page loaded must not be lost.
               const now = (await computersApi.list()).computers.find(
                 ({ id }) => id === computer.id,
               );
               if (now === undefined)
                 throw new Error("That computer was removed. Refresh the list.");
-              await computersApi.setRoots(computer.id, change(now.roots));
+              await computersApi.setRoots(computer.id, [...new Set(change(now.roots))]);
               await load();
-              saved = true;
-            });
-            return saved;
+              return undefined;
+            } catch (error) {
+              return error instanceof Error ? error.message : String(error);
+            } finally {
+              setBusy(undefined);
+            }
           }}
           onPairAgain={() => pairAgain(computer)}
           onRevoke={() =>
@@ -508,8 +516,10 @@ function ComputerGroup({
   readonly busy: string | undefined;
   readonly checked: string | undefined;
   readonly onCheck: () => void;
-  /** Changes the allowed folders, from the list as the server has it; whether it was saved. */
-  readonly onRoots: (change: (roots: readonly string[]) => readonly string[]) => Promise<boolean>;
+  /** Changes the allowed folders, from the list as the server has it; why not, when it wasn't saved. */
+  readonly onRoots: (
+    change: (roots: readonly string[]) => readonly string[],
+  ) => Promise<string | undefined>;
   readonly onPairAgain: () => void;
   readonly onRevoke: () => void;
   readonly onRemove: () => Promise<void>;
@@ -517,10 +527,20 @@ function ComputerGroup({
   const pathId = useId();
   const [path, setPath] = useState("");
   const [picking, setPicking] = useState(false);
+  /** Why the last folder change wasn't saved, shown here: the page's top may be far off screen. */
+  const [refusal, setRefusal] = useState<string>();
   const [copied, setCopied] = useState<string>();
   const id = shortId(computer.id);
   const usable = enabled && computer.online;
-  const add = (root: string) => onRoots((roots) => [...roots, root]);
+  const change = async (
+    edit: (roots: readonly string[]) => readonly string[],
+  ): Promise<boolean> => {
+    setRefusal(undefined);
+    const problem = await onRoots(edit);
+    setRefusal(problem);
+    return problem === undefined;
+  };
+  const add = (root: string) => change((roots) => [...roots, root]);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(computer.id);
@@ -559,7 +579,7 @@ function ComputerGroup({
               <Pill
                 aria-label={`Remove the folder ${root}`}
                 disabled={locked}
-                onClick={() => void onRoots((roots) => roots.filter((one) => one !== root))}
+                onClick={() => void change((roots) => roots.filter((one) => one !== root))}
               >
                 Remove
               </Pill>
@@ -570,13 +590,23 @@ function ComputerGroup({
           <FolderPicker
             computer={computer}
             locked={locked || !usable}
+            refusal={refusal}
             onUse={async (folder) => {
               if (await add(folder)) setPicking(false);
             }}
-            onClose={() => setPicking(false)}
+            onClose={() => {
+              setPicking(false);
+              setRefusal(undefined);
+            }}
           />
         ) : (
-          <ActionRow disabled={locked || !usable} onClick={() => setPicking(true)}>
+          <ActionRow
+            disabled={locked || !usable}
+            onClick={() => {
+              setRefusal(undefined);
+              setPicking(true);
+            }}
+          >
             {usable ? "Choose a folder…" : "Choose a folder… (needs it online)"}
           </ActionRow>
         )}
@@ -611,6 +641,11 @@ function ComputerGroup({
             </div>
           )}
         </form>
+        {refusal === undefined || picking ? null : (
+          <Footnote tone="danger" role="alert">
+            {refusal}
+          </Footnote>
+        )}
         <div className="ui-row ui-row--plain computers-actions">
           <Pill disabled={locked || !usable} onClick={onCheck}>
             {busy === `check:${computer.id}` ? "Checking…" : "Check"}
@@ -646,11 +681,14 @@ function ComputerGroup({
 function FolderPicker({
   computer,
   locked,
+  refusal,
   onUse,
   onClose,
 }: {
   readonly computer: ComputerView;
   readonly locked: boolean;
+  /** Why the folder just chosen wasn't saved. */
+  readonly refusal: string | undefined;
   readonly onUse: (path: string) => Promise<void>;
   readonly onClose: () => void;
 }) {
@@ -698,16 +736,20 @@ function FolderPicker({
           listing === undefined ? undefined : <span className="computers-path">{listing.path}</span>
         }
       />
-      {error === undefined ? null : (
+      {error === undefined && refusal === undefined ? null : (
         <Footnote tone="danger" role="alert">
-          {error}
+          {error ?? refusal}
         </Footnote>
       )}
       <div className="ui-row ui-row--plain computers-actions">
         {listing === undefined ? null : (
           <>
-            <Pill primary disabled={off} onClick={() => void onUse(listing.path)}>
-              Use this folder
+            <Pill
+              primary
+              disabled={off || computer.roots.includes(listing.path)}
+              onClick={() => void onUse(listing.path)}
+            >
+              {computer.roots.includes(listing.path) ? "Already allowed" : "Use this folder"}
             </Pill>
             <Pill
               disabled={off || parent === undefined}

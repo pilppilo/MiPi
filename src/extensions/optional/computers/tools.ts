@@ -577,6 +577,13 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
       const problem = rootProblem(path);
       if (problem !== undefined)
         return text(`Not done: the folder ${JSON.stringify(path)} ${problem}.`, true);
+      // What the PC answers says what is on it, outside the allowed folders too: whether a path exists, is a file or a
+      // link. So the chat holds the PC's data from then on, refusals included, as after `computer_folders`.
+      const holdsData = () =>
+        api.commit(
+          (tx) => recordOrigin(tx, api.conversationId, `computer:${computer.id}`),
+          context,
+        );
       let folder: string;
       try {
         folder = await access.withSession(computer.id, async (session) => {
@@ -585,8 +592,10 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
           return covered(pc.flavor, computer.roots, root) ? "" : root;
         });
       } catch (error) {
+        if (error instanceof ReadRefused || error instanceof PiEnvError) await holdsData();
         return failure(error, computer);
       }
+      await holdsData();
       if (folder === "") return text(`${path} is already allowed on ${computer.name}.`);
       // The PC's own spelling of it goes on the card, so it is checked again.
       if (!showable(folder)) return text("Not done: the computer's path can't be shown.", true);
