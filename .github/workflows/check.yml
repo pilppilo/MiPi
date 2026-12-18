@@ -35,3 +35,15 @@ jobs:
       # then a save in one container restored into the next.
       - name: Build and smoke-test the sandbox image
         run: node test/sandbox-image-smoke.mjs
+
+  # MIPI-164: the Windows one-liner against the real pinned pi-env and its scheduled task, which no other job can run.
+  windows-install:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Install, reinstall and fail to reinstall pi-env
+        run: node test/windows-install-smoke.mjs
