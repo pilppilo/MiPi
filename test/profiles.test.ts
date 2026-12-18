@@ -157,8 +157,15 @@ describe("tool profiles", () => {
     expect(call?.approval?.kind).toBe("self");
   });
 
-  it("offers all four computer tools only through its opt-in group (MIPI-153)", () => {
-    const tools = ["computer_list", "computer_files", "computer_read", "computer_folders"];
+  it("offers the computer tools only through their opt-in group (MIPI-153, MIPI-164)", () => {
+    const tools = [
+      "computer_list",
+      "computer_files",
+      "computer_read",
+      "computer_folders",
+      "computer_setup",
+      "computer_add_folder",
+    ];
     for (const [profile, kind] of [
       ["main", "main"],
       ["default", "bot"],

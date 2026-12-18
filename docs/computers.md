@@ -2,7 +2,7 @@
 
 MiPi can reach your own Linux and Windows PCs (MIPI-153). Each PC runs Pi Durable's small helper, `pi-env agent`, which connects out to MiPi over `wss` and keeps that connection open; nothing on the PC is opened to the internet, and MiPi never connects in. While the PC is asleep, off or offline, MiPi says so.
 
-> **Milestone 3b (today): Settings → Computers and the read tools.** You turn computers on, pair a PC, set its folders, check, revoke and remove it in Settings → Computers, or from the command line. Each bot has its own switch there, off for every bot, MiPi included; a bot's cobots follow it. A bot with its switch on can read inside the folders you allow (below, "What bots can do"). Writing and running commands, under a grant you give for 15 minutes or an hour, come in Milestone 4.
+> **Today: Settings → Computers, the read tools and help with setup.** You turn computers on, pair a PC, choose its folders, check, revoke and remove it in Settings → Computers, or from the command line. Each bot has its own switch there, off for every bot, MiPi included; a bot's cobots follow it. A bot with its switch on can read inside the folders you allow (below, "What bots can do"), and MiPi or a purpose bot can ask you to allow another one. Writing and running commands, under a grant you give for 15 minutes or an hour, come in Milestone 4.
 
 What MiPi will and won't do there is in [`AGENTS.md`](../AGENTS.md) ("The owner's own computers"): only folders you set, never the home folder; a command runs with your full permissions on that PC, and what it sends over the network leaves from the PC, where MiPi can't see it.
 
@@ -48,9 +48,19 @@ Invoke-Expression (Invoke-RestMethod 'https://mipi-staging.example.com/v1/pair/i
 
 The installers use `curl` and `tar` to download and unpack the official pi-env 1.10.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows, install Git for Windows first if you use a MiPi feature that runs Git Bash. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
 
-When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code** to see whether it is a new computer or a re-pair. You can name a new computer before approving it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer. Run the same one-liner again to update or repair the installation. On Windows it stops the installed pi-env first and waits for it to exit, and starts it again if the installation fails. The one-liner does not bring back a revoked PC: use its recovery code.
+When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code**, name the computer if you like, then approve it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer. Run the same one-liner again to update or repair the installation. On Windows it stops the installed pi-env first and waits for it to exit, and starts it again if the installation fails.
 
-For headless administration or a revoked PC's recovery code, set the lane's deploy credentials in the environment (`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or `ADMIN_TOKEN` on a lane without Access). Set `MIPI_URL` to the lane's address. An explicit `--url` takes precedence.
+### Bring back a revoked PC
+
+Running the plain one-liner on a revoked PC changes nothing, though it reports success: pi-env keeps its old login. Instead, choose **Pair again with a recovery code** on that PC in Settings → Computers, and run the command it shows on the PC within 15 minutes. It is the same install script with a one-time code for that PC, which keeps its id, name and folders. On Windows it stops and restarts pi-env like any reinstall.
+
+### Pair a PC you removed
+
+A removed PC still has its old login, so the one-liner changes nothing there either. Delete `credentials.json` in pi-env's data folder (Linux: `~/.local/share/pi/env`, Windows: `%LOCALAPPDATA%\Pi\Env`; `pi-env paths` prints it), then run the one-liner. It joins as a new computer, without its old folders.
+
+### From the command line
+
+To pair without Settings, set the lane's deploy credentials in the environment (`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or `ADMIN_TOKEN` on a lane without Access). Set `MIPI_URL` to the lane's address. An explicit `--url` takes precedence.
 
 ```sh
 export MIPI_URL=https://mipi-staging.<you>.workers.dev
@@ -68,30 +78,17 @@ pnpm computers pair --name "Desk PC"
 
 These last for that terminal window only; set them again in a new one.
 
-The headless `pair` command prints a one-time code (15 minutes) and the command for each system. For manual recovery with this code, get `pi-env` 1.10.0 from the npm package `@earendil-works/pi-env@1.10.0`. MiPi is written against that version (ledger L25).
+`pair` prints a one-time code (15 minutes) and the command to run on the PC for each system; with `--computer <id>` the code is for that PC and brings it back. The code goes to the install script in a variable (`MIPI_CODE`, or `$MipiCode` in PowerShell), which hands it to pi-env on stdin, never in a process's arguments.
 
-```sh
-npm pack @earendil-works/pi-env@1.10.0
-tar -xzf earendil-works-pi-env-1.10.0.tgz
-cd package/bin/pi-env-linux-x64
-```
+On Linux pi-env installs a systemd user service that starts at login, and turns on lingering so it runs without a session. On Windows it installs a scheduled task at logon. Upstream marks the Windows task unvalidated; on MiPi's staging test it connected and came back after a reboot, but it runs in a visible console window, and closing that window disconnects the PC. Leave the window open until the windowless fix lands (MIPI-163).
 
-```powershell
-npm pack @earendil-works/pi-env@1.10.0
-tar -xzf earendil-works-pi-env-1.10.0.tgz
-cd package\bin\pi-env-windows-x64
-```
+`pi-env status` on the PC shows `relay: connected` once it is in, and the PC's `serverId`: the ID Settings shows. The installed program is `bin/pi-env` (`bin\pi-env.exe`) in pi-env's data folder.
 
-(`tar` comes with Windows 10 and later.)
+## 5. Folders, check, revoke, remove
 
-- **Linux:** `printf '%s' '<code>' | ./pi-env install --gateway <lane URL> --code-stdin --name "Desk PC"`. It installs a systemd user service that starts at login, and turns on lingering so it runs without a session.
-- **Windows (PowerShell):** `'<code>' | .\pi-env.exe install --gateway <lane URL> --code-stdin --name "Desk PC"`. It installs a scheduled task at logon. Install Git for Windows first: commands run through Git Bash. Upstream marks the Windows task unvalidated; on MiPi's staging test it connected and came back after a reboot, but it runs in a visible console window, and closing that window disconnects the PC. Leave the window open until the windowless fix lands (MIPI-163).
+Settings → Computers does each of these for a PC. **Choose a folder…** walks the PC's folders from its home folder, one level at a time, while it is online; you can also type a path, online or not. Each PC shows a short ID, and a warning when two have the same name: compare it with `serverId` before you remove one.
 
-`pi-env status` on the PC (`.\pi-env.exe status` in PowerShell) shows `relay: connected` once it is in.
-
-## 5. Check, roots, revoke, remove
-
-Settings → Computers does each of these for a PC. From the command line, with `MIPI_URL` set (above); the commands are the same in PowerShell, with a Windows folder in double quotes:
+From the command line, with `MIPI_URL` set (above); the commands are the same in PowerShell, with a Windows folder in double quotes:
 
 ```sh
 pnpm computers on | off                    # the master switch; off pauses every PC and keeps the pairings
@@ -111,20 +108,23 @@ A revoked PC reports `revoked` in `pi-env status` and tries again every 5 minute
 
 Settings → Computers → **Bots that may use them**: one switch per bot, MiPi and each purpose bot (not on "Just chat"). Off for every bot until you turn it on. A bot's cobots follow it, including ones it makes later; a side chat never gets computers. A bot's tools change from its next message.
 
-### What bots can do (Milestone 3b)
+### What bots can do
 
-With its switch on, a bot has four tools. Each works only on your own turns (never from a reminder, a wake, the relay or another bot), only while Computers is on, and only on a PC that is online; otherwise it says why.
+With its switch on, a bot has six tools. Each works only on your own turns (never from a reminder, a wake, the relay or another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
 
-| Tool               | What it does                                                                                                                                             |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `computer_list`    | Your PCs: name, id, online or not, and their folders.                                                                                                    |
-| `computer_files`   | One folder's entries (files with sizes, folders, links), inside an allowed folder.                                                                       |
-| `computer_read`    | A text file, 64 KB at a time, inside an allowed folder. Binary files are refused.                                                                        |
-| `computer_folders` | Folder names anywhere on the PC (default: home), never what is in them, to find a folder to ask you for. MiPi and purpose bots only; a cobot is refused. |
+| Tool                  | What it does                                                                                                                                             |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `computer_list`       | Your PCs: name, id, online or not, and their folders.                                                                                                    |
+| `computer_files`      | One folder's entries (files with sizes, folders, links), inside an allowed folder.                                                                       |
+| `computer_read`       | A text file, 64 KB at a time, inside an allowed folder. Binary files are refused.                                                                        |
+| `computer_folders`    | Folder names anywhere on the PC (default: home), never what is in them, to find a folder to ask you for. MiPi and purpose bots only; a cobot is refused. |
+| `computer_setup`      | How each PC's pairing stands, and the command to pair, update or repair one, for you to run. Never a code. MiPi and purpose bots only.                   |
+| `computer_add_folder` | Asks you, on a card with the exact path and computer, to allow one more folder. MiPi and purpose bots only.                                              |
 
 - **Inside your folders only.** A path must be in one of the PC's folders as asked, and again once the PC has resolved it, so a symbolic link or an NTFS junction can't lead out. Paths are absolute, never with `.` or `..`.
 - **Secrets are never read or listed:** `.env` and its variants, `.dev.vars`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.netrc`, `.npmrc`, key files (`id_rsa`, `*.pem`, `*.key`, …), password databases, `AppData` and the like, in any folder.
 - **Folder discovery** shows one level of names and hides secret and system folders. With no path given, it starts in the PC's resolved home folder. Links can appear in the listing, and selecting one by path is refused. Settings and `pnpm computers folders` use the same listing.
+- **Adding a folder always asks.** The PC confirms it is a real folder, not a link, before the card. If the chat has read anything from outside, the card says so. An approved folder stays until you remove it in Settings.
 - **What a PC says is untrusted.** It reaches the model fenced, as data, and a chat that read it can't write memory in that turn. The chat then holds private data from that PC (`computer:<id>`), so a later web fetch or plug call that could carry it out asks you first.
 
 ## Backups and restores
@@ -133,6 +133,9 @@ The PC records (id, name, roots) and the on/off switch are in backups, and so is
 
 ## Verify (per lane)
 
+- Revoke a PC, then bring it back with **Pair again with a recovery code**: the same ID, name and folders, online again. Do this once on Linux and once on Windows, in a normal (not administrator) PowerShell window.
+- Run the plain one-liner again on a paired Windows PC, in a normal PowerShell window: it finishes without `os error 5`, and the PC comes back online.
+- Ask MiPi on the web to find and add a folder: the card names the path and the computer, and the folder shows in Settings only after you approve.
 - Signed out, these each answer `404` with a JSON body, never `index.html` or an owner route:
 
   ```sh

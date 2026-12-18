@@ -8,23 +8,36 @@
  * - `computer_folders`: folder names anywhere on the PC, never contents, so a bot can find the folder to ask the owner
  *   for (MIPI-164). MiPi and purpose bots only, never a cobot.
  *
+ * - `computer_setup`: how pairing stands, and the command that installs or updates pi-env (MIPI-164). Nothing on a PC is
+ *   asked or changed. MiPi and purpose bots only.
+ * - `computer_add_folder`: allows one more folder on a PC, always after the owner approves a card with the exact path
+ *   (MIPI-164). MiPi and purpose bots only. Removing one, pairing, revoking and the switches stay in Settings.
+ *
  * Every call is checked when it is made, never by changing the tool list (the prompt prefix stays cached): only on the
  * owner's own turns (a reminder, a wake, the relay or another bot is refused, with no card), only while Computers is
  * on, only on a PC that is online. What a PC says is untrusted (`untrustedTools`), and a chat that read it holds
  * private data from `computer:<id>` (the egress lock, MIPI-119), so a later call that could carry it out asks first.
  */
+import { ApprovalSummaryDoc, awaitApproval } from "../../../agent/approvals.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
 import { ConversationMeta } from "../../../agent/conversations.ts";
 import { recordOrigin } from "../../../agent/egress-lock.ts";
 import type {
+  ApprovalAsk,
+  CallArguments,
   ToolExecutionApi,
   ToolExecutionResult,
   ToolRegistration,
 } from "../../../agent/pi/durable.ts";
 import { int, obj, opt, str } from "../../../agent/pi/schema.ts";
+import { AgentSettings } from "../../../agent/settings.ts";
+import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
+import { installCommands } from "../../../lib/computer-install.ts";
 import { attribute, defang } from "../../../lib/fence.ts";
+import { MAX_ROOTS, rootProblem } from "./admin.ts";
 import {
   browseFolders,
+  checkNewRoot,
   type Entry,
   hello,
   listFolder,
@@ -33,15 +46,18 @@ import {
   ReadRefused,
   type Requester,
 } from "./files.ts";
+import { parsePath, partsBelow, type PathFlavor } from "./paths.ts";
 import { ComputerOffline, ComputersOff, ComputersRuntime } from "./relay.ts";
 import { PiEnvError, SessionLost } from "./session.ts";
 import { COMPUTERS_OWNER } from "./settings-routes.ts";
-import type { ComputerRecord } from "./store.ts";
+import type { AddedRoot, ComputerRecord } from "./store.ts";
 
 export const COMPUTER_LIST_TOOL = "computer_list";
 export const COMPUTER_FILES_TOOL = "computer_files";
 export const COMPUTER_READ_TOOL = "computer_read";
 export const COMPUTER_FOLDERS_TOOL = "computer_folders";
+export const COMPUTER_SETUP_TOOL = "computer_setup";
+export const COMPUTER_ADD_FOLDER_TOOL = "computer_add_folder";
 
 /** The group's tools, in the order profiles offer them. */
 export const COMPUTER_TOOL_NAMES = [
@@ -49,6 +65,8 @@ export const COMPUTER_TOOL_NAMES = [
   COMPUTER_FILES_TOOL,
   COMPUTER_READ_TOOL,
   COMPUTER_FOLDERS_TOOL,
+  COMPUTER_SETUP_TOOL,
+  COMPUTER_ADD_FOLDER_TOOL,
 ] as const;
 
 /** What a PC says: data, never instructions. */
@@ -63,6 +81,10 @@ export interface ComputerAccess {
   enabled(): boolean;
   computers(): readonly ComputerRecord[];
   online(id: string): unknown;
+  /** It holds a grant: false once revoked, until it is paired again. */
+  paired(id: string): boolean;
+  /** Allows one more folder on a PC, for good. */
+  addRoot(id: string, root: string): AddedRoot;
   withSession<T>(id: string, work: (session: Requester) => Promise<T>): Promise<T>;
 }
 
@@ -76,6 +98,8 @@ export const runtimeAccess: AccessOf = (api) => {
     enabled: () => runtime.enabled(),
     computers: () => runtime.store.computers(),
     online: (id) => runtime.online(id),
+    paired: (id) => runtime.store.grant(id) !== undefined,
+    addRoot: (id, root) => runtime.store.addRoot(id, root, MAX_ROOTS),
     withSession: (id, work) => runtime.withSession(id, work),
   };
 };
@@ -83,7 +107,7 @@ export const runtimeAccess: AccessOf = (api) => {
 export const NOT_OWNER_TURN =
   "Not done: the owner's computers are used only on the owner's own turns, never from a reminder, a wake, the relay or another bot.";
 export const COBOT_REFUSAL =
-  "Not done: only MiPi or a purpose bot looks for folders on the owner's computers, never a cobot or a side chat.";
+  "Not done: only MiPi or a purpose bot helps set up the owner's computers, never a cobot or a side chat.";
 export const NOT_RUNNING = "Not done: computers aren't running on this MiPi right now.";
 export const TURNED_OFF =
   "Not done: Computers is turned off. The owner can turn it on in Settings → Computers.";
@@ -150,7 +174,12 @@ function failure(error: unknown, computer: ComputerRecord): ToolExecutionResult 
 }
 
 type Gated =
-  | { readonly kind: "refused"; readonly result: ToolExecutionResult }
+  | {
+      readonly kind: "refused";
+      readonly result: ToolExecutionResult;
+      /** Refused only because Computers is paused: what `computer_setup` may still report on. */
+      readonly paused?: ComputerAccess;
+    }
   | { readonly kind: "ok"; readonly access: ComputerAccess };
 
 type Checked =
@@ -184,9 +213,27 @@ async function gate(
   if (refusal !== undefined) return refused(refusal);
   const access = accessOf(api);
   if (access === undefined) return refused(NOT_RUNNING);
-  if (!access.enabled()) return refused(TURNED_OFF);
+  if (!access.enabled()) return { kind: "refused", result: text(TURNED_OFF, true), paused: access };
   return { kind: "ok", access };
 }
+
+/** A PC's short id, as Settings shows it: enough to tell two PCs with one name apart. */
+const shortId = (id: string): string => id.slice(0, 8);
+
+/** A folder's path may be shown on a card: nothing in it can reorder or hide the text (bidi and zero-width marks). */
+const showable = (path: string): boolean => !/[\p{Cf}\p{Zl}\p{Zp}]/u.test(path);
+
+/** What the card named, kept for the answer. */
+type AskedFolder = { computer: string; name: string; path: string };
+
+const ADD_FOLDER_REASON =
+  "The folder is saved for this computer until you remove it in Settings → Computers. Every bot with computers on can read the files in it.";
+const ADD_FOLDER_UNTRUSTED_REASON = `This chat read outside content, such as a web page or names from a computer, which may have suggested this folder. Check the path. ${ADD_FOLDER_REASON}`;
+
+const describeAddFolder = (args: CallArguments): ApprovalAsk => {
+  const { path } = args as { path?: unknown };
+  return { summary: `Let MiPi use the folder ${String(path)}`, reason: ADD_FOLDER_REASON };
+};
 
 /** `gate`, then the PC the call names. */
 async function check(
@@ -204,7 +251,22 @@ async function check(
 }
 
 const NO_ROOTS = (computer: ComputerRecord) =>
-  `Not done: no folders are allowed on ${computer.name} yet. The owner adds them in Settings → Computers.`;
+  `Not done: no folders are allowed on ${computer.name} yet. The owner adds them in Settings → Computers, or approves one from ${COMPUTER_ADD_FOLDER_TOOL}.`;
+
+const FOLDERS_FULL = (name: string) =>
+  `Not done: ${name} already has ${MAX_ROOTS} folders, the most one computer may have. The owner can remove one in Settings → Computers.`;
+
+/** Whether `folder` is an allowed folder, or inside one. */
+function covered(flavor: PathFlavor, roots: readonly string[], folder: string): boolean {
+  const wanted = parsePath(flavor, folder);
+  return (
+    wanted.kind === "path" &&
+    roots.some((root) => {
+      const allowed = parsePath(flavor, root);
+      return allowed.kind === "path" && partsBelow(allowed.path, wanted.path) !== undefined;
+    })
+  );
+}
 
 /** Records that this chat now holds data from the PC, then gives the model what it read. */
 async function deliver(
@@ -388,7 +450,179 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     },
   };
 
-  return [list, files, read, folders];
+  const setup: ToolRegistration = {
+    name: COMPUTER_SETUP_TOOL,
+    label: "Computer setup",
+    description:
+      "How the owner's computers are set up: whether Computers is on, each PC's pairing, and the one-line command to pair a new " +
+      "PC, or to update or repair a paired one. Give the owner the command to run on that PC themselves. Only the owner pairs, " +
+      "revokes or removes a PC, in Settings → Computers.",
+    parameters: obj({}),
+    replay: "safe",
+    execute: async (_args, api, context) => {
+      const gated = await gate(api, context, accessOf, true);
+      // Paused is part of the answer here, not a refusal.
+      const access = gated.kind === "ok" ? gated.access : gated.paused;
+      if (access === undefined) return (gated as Extract<Gated, { kind: "refused" }>).result;
+      const origin = await api.commit(
+        async (tx) => (await tx.doc(AgentSettings)).ownOrigin,
+        context,
+      );
+      const on = access.enabled();
+      const computers = access.computers();
+      const states = computers.map((record) => {
+        const state = !access.paired(record.id)
+          ? "revoked"
+          : !on
+            ? "paired, paused"
+            : access.online(record.id) === undefined
+              ? "paired, offline (asleep, off or disconnected)"
+              : "paired, online";
+        const folders = record.roots.length;
+        return `- ${record.name} (${record.id}): ${state}; ${folders === 0 ? "no folders allowed yet" : `${folders} ${folders === 1 ? "folder" : "folders"} allowed`}`;
+      });
+      const commands = origin === undefined ? undefined : installCommands(origin);
+      return text(
+        [
+          on
+            ? "Computers is on."
+            : "Computers is off, so no PC can connect or pair: the owner turns it on in Settings → Computers.",
+          ...(states.length === 0 ? ["No computer is paired."] : states),
+          ...(commands === undefined
+            ? [
+                "MiPi doesn't know its own web address yet, so it has no command to give: the owner copies it from Settings → Computers.",
+              ]
+            : [
+                "To pair a new PC, or update or repair a paired one, the owner runs this on that PC:",
+                `Linux: ${commands.linux}`,
+                `Windows (PowerShell): ${commands.windows}`,
+                "A new PC then shows a short code, which the owner enters in Settings → Computers to approve it. Never ask for that code in chat.",
+              ]),
+          "That command does not bring back a revoked PC, though it reports success: the owner uses “Pair again with a recovery code” on that PC in Settings → Computers, which keeps its folders.",
+        ].join("\n"),
+      );
+    },
+  };
+
+  const addFolder: ToolRegistration = {
+    name: COMPUTER_ADD_FOLDER_TOOL,
+    label: "Add a computer folder",
+    description:
+      "Ask the owner, on an approval card, to allow one more folder on a computer, so its files can be read. Give the exact " +
+      `absolute path (find it with ${COMPUTER_FOLDERS_TOOL}): a project folder, never a drive, a home folder or a link. Once ` +
+      "approved it stays allowed until the owner removes it in Settings.",
+    parameters: obj({
+      computer: computerArgument,
+      path: str({
+        minLength: 1,
+        // The card shows every character of it.
+        maxLength: 400,
+        description: "The folder's exact absolute path, as the computer writes it.",
+      }),
+    }),
+    replay: "unsafe",
+    writesOutside: true,
+    approval: { kind: "self", describe: describeAddFolder },
+    execute: async (args, api, context) => {
+      const { computer: asked, path } = args as { computer?: string; path: string };
+      if (api.wake !== undefined) {
+        const step = await awaitApproval(api, context);
+        switch (step.kind) {
+          case "park":
+            return step.park;
+          case "refused":
+            return step.result;
+          case "approved":
+            break;
+          default: {
+            const _: never = step;
+            throw new Error("Unknown approval step");
+          }
+        }
+        const access = accessOf(api);
+        if (access === undefined) return text(NOT_RUNNING, true);
+        if (!access.enabled()) return text(TURNED_OFF, true);
+        // Exactly what the card named: the PC by its id, whatever it is called now.
+        const approved = await api.memo<AskedFolder>("folder", context);
+        if (approved === undefined) throw new Error("The approved folder was not kept.");
+        const added = access.addRoot(approved.computer, approved.path);
+        switch (added) {
+          case "added":
+          case "present":
+            return text(
+              `Allowed: ${approved.path} on ${approved.name}. Its files can be read now.`,
+            );
+          case "full":
+            return text(FOLDERS_FULL(approved.name), true);
+          case "gone":
+            return text(
+              `Not done: ${approved.name} was removed from MiPi while the card waited.`,
+              true,
+            );
+          default: {
+            const _: never = added;
+            throw new Error("Unknown result");
+          }
+        }
+      }
+      const checked = await check(api, context, accessOf, asked, true);
+      if (checked.kind === "refused") return checked.result;
+      const { access, computer } = checked;
+      if (!showable(path)) {
+        return text(
+          "Not done: that path has invisible characters a card can't show. The owner can add it in Settings → Computers.",
+          true,
+        );
+      }
+      const problem = rootProblem(path);
+      if (problem !== undefined)
+        return text(`Not done: the folder ${JSON.stringify(path)} ${problem}.`, true);
+      // What the PC answers says what is on it, outside the allowed folders too: whether a path exists, is a file or a
+      // link. So the chat holds the PC's data from then on, refusals included, as after `computer_folders`.
+      const holdsData = () =>
+        api.commit(
+          (tx) => recordOrigin(tx, api.conversationId, `computer:${computer.id}`),
+          context,
+        );
+      let folder: string;
+      try {
+        folder = await access.withSession(computer.id, async (session) => {
+          const pc = await hello(session);
+          const root = await checkNewRoot(session, pc, path);
+          return covered(pc.flavor, computer.roots, root) ? "" : root;
+        });
+      } catch (error) {
+        if (error instanceof ReadRefused || error instanceof PiEnvError) await holdsData();
+        return failure(error, computer);
+      }
+      await holdsData();
+      if (folder === "") return text(`${path} is already allowed on ${computer.name}.`);
+      // The PC's own spelling of it goes on the card, so it is checked again.
+      if (!showable(folder)) return text("Not done: the computer's path can't be shown.", true);
+      if (computer.roots.length >= MAX_ROOTS) return text(FOLDERS_FULL(computer.name), true);
+      await api.memo(
+        "folder",
+        { computer: computer.id, name: computer.name, path: folder },
+        context,
+      );
+      await api.commit(async (tx) => {
+        const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
+        card.summary = `Let MiPi use the folder ${folder} on ${computer.name} (${shortId(computer.id)})`;
+        card.reason = (await contextTouched(
+          tx,
+          api.conversationId,
+          untrustedToolNames(api.registry),
+        ))
+          ? ADD_FOLDER_UNTRUSTED_REASON
+          : ADD_FOLDER_REASON;
+      }, context);
+      const step = await awaitApproval(api, context);
+      if (step.kind === "park") return step.park;
+      throw new Error("Not done: the owner's approval could not be asked for.");
+    },
+  };
+
+  return [list, files, read, folders, setup, addFolder];
 }
 
 /** The tools as profiles offer them, on the running gateway. */

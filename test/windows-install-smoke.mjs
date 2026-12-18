@@ -1,6 +1,7 @@
 // CI only, on Windows: node test/windows-install-smoke.mjs
 // Runs the real one-liner (/v1/pair/install.ps1, the pinned pi-env and its scheduled task) against a local stand-in for
-// MiPi's relay: a first install, a reinstall over the running agent, and a failed one that must leave it running. It
+// MiPi's relay: a first install, a reinstall over the running agent, a recovery code for a revoked PC (the agent still
+// running), and a failed install that must leave it running. It
 // installs pi-env for the current user, so it refuses to run outside CI.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -9,6 +10,8 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { installScript } from "../src/extensions/optional/computers/install.ts";
+import { normalizeCode } from "../src/extensions/optional/computers/tokens.ts";
+import { installCommands } from "../src/lib/computer-install.ts";
 
 if (process.platform !== "win32" || !process.env.CI) {
   throw new Error("This installs pi-env for the current user: it runs only in CI, on Windows.");
@@ -16,6 +19,7 @@ if (process.platform !== "win32" || !process.env.CI) {
 
 const requests = [];
 let serverId;
+let redeemed;
 const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
@@ -37,7 +41,11 @@ const server = createServer(async (request, response) => {
         interval: 1,
       });
       return;
-    case "/v1/oauth/token":
+    case "/v1/oauth/token": {
+      const form = new URLSearchParams(body);
+      if (form.get("grant_type")?.endsWith("enrollment_code")) {
+        redeemed = { code: normalizeCode(form.get("code")), serverId: form.get("server_id") };
+      }
       json(200, {
         access_token: "access",
         refresh_token: "refresh",
@@ -47,6 +55,7 @@ const server = createServer(async (request, response) => {
         principal_id: "owner",
       });
       return;
+    }
     default:
       // The relay's own answer while Computers is off: pi-env stays up and retries.
       json(409, { error: "Computers is turned off" });
@@ -79,8 +88,7 @@ function run(program, args) {
 // Windows PowerShell 5.1, which every Windows has.
 const powershell = (command) =>
   run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]);
-const oneLiner = () =>
-  powershell(`Invoke-Expression (Invoke-RestMethod '${origin}/v1/pair/install.ps1')`);
+const oneLiner = (code) => powershell(installCommands(origin, code).windows);
 
 const data = join(process.env.LOCALAPPDATA, "Pi", "Env");
 const binary = join(data, "bin", "pi-env.exe");
@@ -116,15 +124,23 @@ try {
   assert.equal(enrollment().serverId, id, "the reinstall changed the computer's id");
   assert.ok(!requests.includes("POST /v1/oauth/device"), "the reinstall asked for a new code");
 
+  const recovered = await oneLiner("ABCD-EFGH-JKMN-PQRS-TVWX");
+  assert.equal(recovered.code, 0, recovered.output);
+  // As MiPi reads it: PowerShell 5.1 can pipe a byte order mark before the code.
+  assert.deepEqual(redeemed, { code: "ABCDEFGHJKMNPQRSTVWX", serverId: id });
+  const thirdAgent = await runningAgent("recovery code");
+  assert.notEqual(thirdAgent, secondAgent);
+  assert.equal(enrollment().serverId, id, "the recovery code changed the computer's id");
+
   // A folder where pi-env writes the new binary makes the replacement fail after the old agent has stopped.
   mkdirSync(join(data, "bin", "pi-env.new"));
   const failed = await oneLiner();
   assert.notEqual(failed.code, 0, "the install should have failed");
   assert.match(failed.output, /pi-env install exited with code 1/);
   const restored = await runningAgent("failed install");
-  assert.notEqual(restored, secondAgent);
+  assert.notEqual(restored, thirdAgent);
   assert.equal(enrollment().serverId, id);
-  console.log("Windows install, reinstall and failed reinstall: passed");
+  console.log("Windows install, reinstall, recovery code and failed reinstall: passed");
 } finally {
   if (existsSync(binary)) {
     await powershell("Stop-ScheduledTask -TaskName 'pi-env' -ErrorAction SilentlyContinue");

@@ -401,8 +401,8 @@ describe("pairing", () => {
     expect((await (await enroll("WRONG")).json()) as object).toMatchObject({
       error: "invalid_grant",
     });
-    // Lower case and without dashes, as someone may type it.
-    const first = await enroll(paired.code.toLowerCase().replaceAll("-", ""));
+    // Lower case and without dashes, as someone may type it, after the mark Windows PowerShell 5.1 can pipe first.
+    const first = await enroll(`\uFEFF${paired.code.toLowerCase().replaceAll("-", "")}`);
     expect(first.status).toBe(200);
     const grant = (await first.json()) as Record<string, any>;
     expect(grant).toMatchObject({
@@ -459,8 +459,13 @@ describe("pairing", () => {
       grant_type: "urn:radius:params:oauth:grant-type:enrollment_code",
       code: again.code,
       server_id: machine.id,
+      name: "DESKTOP-HOST",
     });
     expect(repaired.status).toBe(200);
+    // It keeps the name it has in MiPi, whatever pi-env calls itself.
+    expect((await l.admin("GET", "/computers")).body.computers).toEqual([
+      expect.objectContaining({ id: machine.id, name: "Test PC", paired: true }),
+    ]);
     expect(
       (await l.upgrade(`/v1/servers/${machine.id}/connect`, machine.access, "pi-server.host.v5"))
         .status,
@@ -694,6 +699,21 @@ describe("admin", () => {
     }
   });
 
+  it("adds an approved folder to the ones there now, up to the most a PC may have", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    await l.admin("POST", "/roots", { computer: machine.id, roots: ["/srv/a"] });
+    await runInDurableObject(l.stub, (_instance, state) => {
+      const store = new ComputerStore(state.storage.sql);
+      expect(store.addRoot(machine.id, "/srv/b", 2)).toBe("added");
+      expect(store.addRoot(machine.id, "/srv/b", 2)).toBe("present");
+      expect(store.addRoot(machine.id, "/srv/c", 2)).toBe("full");
+      expect(store.addRoot(serverId(), "/srv/b", 2)).toBe("gone");
+    });
+    const { body } = await l.admin("GET", "/computers");
+    expect(body.computers[0].roots).toEqual(["/srv/a", "/srv/b"]);
+  });
+
   it("removes a machine, and refuses an unknown one", async () => {
     const l = lane();
     const machine = await pair(l);
@@ -848,7 +868,10 @@ describe("Settings → Computers (/api/computers)", () => {
       expect(script).toContain(
         "https://registry.npmjs.org/@earendil-works/pi-env/-/pi-env-1.10.0.tgz",
       );
-      expect(script).toContain("install --gateway 'https://mipi.example'");
+      expect(script).toContain("gateway='https://mipi.example'".slice(ext === "ps1" ? 8 : 0));
+      // A pairing code goes to pi-env on stdin, never as an argument.
+      expect(script).toContain("--code-stdin");
+      expect(script).not.toMatch(/--code\s/);
       expect(script).toMatch(/[0-9a-f]{128}/);
     }
   });

@@ -5,7 +5,8 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computerBots, SettingsComputersSection } from "../src/client/SettingsComputersSection.tsx";
-import { type ComputersList, installCommands } from "../src/client/computers-api.ts";
+import { childPath, type ComputersList, parentPath } from "../src/client/computers-api.ts";
+import { installCommands } from "../src/lib/computer-install.ts";
 import { type SettingsNav, SettingsNavContext } from "../src/client/settings-nav.tsx";
 import type { ConversationSummary } from "../src/protocol.ts";
 import { cleanup, click, mount } from "./helpers/dom.tsx";
@@ -211,7 +212,7 @@ describe("Settings → Computers", () => {
   });
 
   it("keeps a one-time recovery code for a revoked PC", async () => {
-    api({
+    const sent = api({
       enabled: true,
       computers: [
         {
@@ -229,111 +230,170 @@ describe("Settings → Computers", () => {
     )!;
     await act(async () => click(get));
     for (let i = 0; i < 4; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+    // Bound to that PC, and keeping the name MiPi has for it.
+    expect(sent.find(({ url }) => url === "/api/computers/pair")?.body).toEqual({
+      computer: "6e7a6359-0000-4000-8000-000000000000",
+      name: "Desk PC",
+    });
     const text = document.body.textContent ?? "";
     expect(text).toContain("ABCD-EFGH-JKMN-PQRS-TVWX");
     expect(text).toContain(
-      "printf '%s' 'ABCD-EFGH-JKMN-PQRS-TVWX' | ./pi-env install --gateway 'https://mipi.example' --code-stdin --name 'Desk PC'",
+      "curl -fsSL 'https://mipi.example/v1/pair/install.sh' | MIPI_CODE='ABCD-EFGH-JKMN-PQRS-TVWX' sh",
     );
     expect(text).toContain(
-      "'ABCD-EFGH-JKMN-PQRS-TVWX' | .\\pi-env.exe install --gateway 'https://mipi.example' --code-stdin",
+      "$MipiCode = 'ABCD-EFGH-JKMN-PQRS-TVWX'; Invoke-Expression (Invoke-RestMethod 'https://mipi.example/v1/pair/install.ps1')",
     );
   });
 
-  it("quotes any PC name so the commands paste safely in bash and PowerShell", () => {
-    const pairing = {
-      code: "ABCD-EFGH-JKMN-PQRS-TVWX",
-      expiresAt: "2026-12-15T12:15:00.000Z",
-      gateway: "https://mipi.example",
-    };
-    const { linux, windows } = installCommands(pairing, `Jo's $(rm -rf ~) \`pc\``);
-    expect(linux.endsWith(`--name 'Jo'\\''s $(rm -rf ~) \`pc\`'`)).toBe(true);
-    expect(windows.endsWith(`--name 'Jo''s $(rm -rf ~) \`pc\`'`)).toBe(true);
+  it("quotes the address and the code so the commands paste safely in bash and PowerShell", () => {
+    const { linux, windows } = installCommands("https://mipi.example", "a'$(x)`y`");
+    expect(linux).toContain("MIPI_CODE='a'\\''$(x)`y`' sh");
+    expect(windows).toContain("$MipiCode = 'a''$(x)`y`'; ");
   });
 
-  it("shows the folders as saved, normalized, and again after a Refresh", async () => {
+  it("walks a PC's folders in its own spelling", () => {
+    expect(childPath("/", "srv")).toBe("/srv");
+    expect(childPath("/home/me", "src")).toBe("/home/me/src");
+    expect(childPath("C:\\", "Users")).toBe("C:\\Users");
+    expect(childPath("C:\\Users", "me")).toBe("C:\\Users\\me");
+    expect(parentPath("/home/me")).toBe("/home");
+    expect(parentPath("/home")).toBe("/");
+    expect(parentPath("/")).toBeUndefined();
+    expect(parentPath("C:\\Users\\me")).toBe("C:\\Users");
+    expect(parentPath("C:\\Users")).toBe("C:\\");
+    expect(parentPath("C:\\")).toBeUndefined();
+    expect(parentPath("nowhere")).toBeUndefined();
+  });
+
+  /** A server with one online PC, its folders and a folder tree; `roots` may change behind the page's back. */
+  function pcServer(
+    roots: string[],
+    tree: Record<string, { name: string; link?: true }[]> = {},
+    others: ComputersList["computers"] = [],
+  ) {
     const computer = {
       id: "6e7a6359-0000-4000-8000-000000000000",
       name: "Farmland",
-      roots: [] as string[],
+      roots,
       paired: true,
       online: true,
       connectedAt: "2026-12-15T12:00:00.000Z",
       lastAutoPongAt: "2026-12-15T12:05:00.000Z",
       fallbackPings: 2,
     };
-    let current: ComputersList = { enabled: true, computers: [computer] };
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
       const body = typeof init?.body === "string" ? (JSON.parse(init.body) as any) : undefined;
-      if (input === "/api/computers/roots") {
-        // The server keeps each folder once.
-        const roots = [...new Set(body.roots as string[])];
-        current = { ...current, computers: [{ ...computer, roots }] };
-        return Response.json(current.computers[0]);
+      if (input === "/api/computers/folders") {
+        const path = (body.path as string | undefined) ?? "/home/me";
+        const folders = tree[path];
+        return folders === undefined
+          ? Response.json({ error: "The computer refused it: ENOENT" }, { status: 404 })
+          : Response.json({ path, folders, truncated: false });
       }
-      return Response.json(current);
+      if (input === "/api/computers/roots") {
+        if ((body.roots as string[]).includes("/home/me"))
+          return Response.json({ error: "That is a home folder" }, { status: 400 });
+        // The server keeps each folder once.
+        computer.roots = [...new Set(body.roots as string[])];
+        return Response.json(computer);
+      }
+      return Response.json({ enabled: true, computers: [computer, ...others] });
+    });
+    return computer;
+  }
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+  };
+  const press = async (label: string) => {
+    const button = [...document.querySelectorAll("button")].find(
+      (one) => (one.getAttribute("aria-label") ?? one.textContent?.trim()) === label,
+    );
+    if (button === undefined) throw new Error(`No button ${label}`);
+    await act(async () => click(button));
+    await settle();
+  };
+
+  it("picks a folder from the PC, one level at a time, and never opens a link", async () => {
+    const computer = pcServer([], {
+      "/home/me": [{ name: "src" }, { name: "work", link: true }],
+      "/home/me/src": [{ name: "app" }],
+      "/home/me/src/app": [],
     });
     await show();
-    // The idle ping shows while online, and the pings that woke MiPi.
+    expect(document.body.textContent).toContain("No folders yet");
     expect(document.body.textContent).toContain("2 pings woke MiPi");
-    const area = document.querySelector("textarea")!;
-    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-    await act(async () => {
-      setValue.call(area, "/home/me/src/a\n  /home/me/src/a  \n\n");
-      area.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const save = () =>
-      [...document.querySelectorAll("button")].find(
-        (one) => one.textContent?.trim() === "Save folders",
-      );
-    await act(async () => click(save()!));
-    for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
-    expect(document.querySelector("textarea")!.value).toBe("/home/me/src/a");
-    expect(save()).toBeUndefined();
-
-    // Changed elsewhere (pnpm computers roots), then Refresh: the field shows it.
-    current = { ...current, computers: [{ ...computer, roots: ["/srv/b"] }] };
-    const refresh = [...document.querySelectorAll("button")].find(
-      (one) => one.textContent?.trim() === "Refresh",
-    )!;
-    await act(async () => click(refresh));
-    for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
-    expect(document.querySelector("textarea")!.value).toBe("/srv/b");
+    await press("Choose a folder…");
+    const picker = () => document.querySelector('[aria-label="Choose a folder on Farmland"]');
+    expect(picker()?.textContent).toContain("/home/me");
+    // A refusal (the home folder) shows, and the picker stays open.
+    await press("Use this folder");
+    // In the picker, not at the top of the page, which may be off screen.
+    expect(picker()?.querySelector('[role="alert"]')?.textContent).toContain("home folder");
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(
+      [...picker()!.querySelectorAll("button")].some((one) => one.textContent?.includes("work")),
+    ).toBe(false);
+    await press("src");
+    await press("app");
+    expect(picker()?.textContent).toContain("No folders in here");
+    await press("Open the folder above");
+    expect(picker()?.textContent).toContain("/home/me/src");
+    await press("app");
+    await press("Use this folder");
+    expect(computer.roots).toEqual(["/home/me/src/app"]);
+    expect(picker()).toBeNull();
+    expect(document.body.textContent).toContain("/home/me/src/app");
+    // One that is allowed already can't be chosen again.
+    await press("Choose a folder…");
+    await press("src");
+    await press("app");
+    const again = [...picker()!.querySelectorAll("button")].find(
+      (one) => one.textContent?.trim() === "Already allowed",
+    );
+    expect(again?.disabled).toBe(true);
   });
 
-  it("clears Save when a save keeps the same folders it had (a duplicate dropped)", async () => {
-    const computer = {
-      id: "6e7a6359-0000-4000-8000-000000000001",
-      name: "Desk",
-      roots: ["/home/me/src/a"],
-      paired: true,
-      online: false,
-    };
-    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
-      if (input === "/api/computers/roots") {
-        const body = JSON.parse(String(init?.body)) as { roots: string[] };
-        return Response.json({
-          id: computer.id,
-          name: "Desk",
-          roots: [...new Set(body.roots)],
-          createdAt: 1,
-        });
-      }
-      return Response.json({ enabled: true, computers: [computer] });
-    });
+  it("adds a typed folder and removes one, keeping a folder approved in chat meanwhile", async () => {
+    const computer = pcServer(["/srv/a"]);
     await show();
-    const area = document.querySelector("textarea")!;
-    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    const input = document.querySelector<HTMLInputElement>(".computers-typed-path")!;
+    // An example, never mistaken for a saved folder.
+    expect(input.placeholder).toBe("Example: /home/me/project or C:\\Users\\me\\project");
+    computer.roots = ["/srv/a", "/srv/from-chat"];
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     await act(async () => {
-      setValue.call(area, "/home/me/src/a\n/home/me/src/a\n");
-      area.dispatchEvent(new Event("input", { bubbles: true }));
+      setValue.call(input, "  /srv/b  ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    const save = () =>
-      [...document.querySelectorAll("button")].find(
-        (one) => one.textContent?.trim() === "Save folders",
-      );
-    await act(async () => click(save()!));
-    for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
-    expect(document.querySelector("textarea")!.value).toBe("/home/me/src/a");
-    expect(save()).toBeUndefined();
+    const submit = [...document.querySelectorAll("button")].find(
+      (one) => one.textContent?.trim() === "Add folder",
+    )!;
+    await act(async () => submit.form!.requestSubmit(submit));
+    await settle();
+    expect(computer.roots).toEqual(["/srv/a", "/srv/from-chat", "/srv/b"]);
+    expect(document.querySelector<HTMLInputElement>(".computers-typed-path")!.value).toBe("");
+    await press("Remove the folder /srv/a");
+    expect(computer.roots).toEqual(["/srv/from-chat", "/srv/b"]);
+  });
+
+  it("shows each PC's id, and warns when two share a name", async () => {
+    pcServer([], {}, [
+      {
+        id: "7f7a6359-0000-4000-8000-000000000000",
+        name: "farmland",
+        roots: [],
+        paired: false,
+        online: false,
+      },
+    ]);
+    await show();
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("More than one computer is called farmland");
+    expect(text).toContain("Farmland (6e7a6359)");
+    expect(text).toContain("farmland (7f7a6359)");
+    await press("Remove farmland (7f7a6359)");
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      "Remove farmland (7f7a6359)?",
+    );
   });
 });

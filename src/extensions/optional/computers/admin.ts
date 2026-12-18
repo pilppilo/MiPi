@@ -34,7 +34,8 @@ import { PI_ENV_VERSION } from "./install.ts";
 /** The command `check` runs: through bash, or Git Bash on Windows, as every string command does. */
 export const CHECK_COMMAND = "echo mipi-check";
 const CHECK_TIMEOUT_MS = 15_000;
-const MAX_ROOTS = 16;
+/** The most folders one PC may have. */
+export const MAX_ROOTS = 16;
 const MAX_CHECK_OUTPUT_CHARACTERS = 4096;
 
 const reply = (status: number, body: unknown): GatewayAdminReply => ({ status, body });

@@ -58,6 +58,9 @@ export interface Grant {
   readonly issuedAt: number;
 }
 
+/** What became of a folder the owner approved: saved, there already, or why not. */
+export type AddedRoot = "added" | "present" | "full" | "gone";
+
 export class ComputerStore {
   readonly #sql: GatewaySql;
   #ready = false;
@@ -149,6 +152,19 @@ export class ComputerStore {
         id,
       ).rowsWritten > 0
     );
+  }
+
+  /**
+   * Allows one more folder, keeping the ones there now: read and written with no await between, so an edit in Settings
+   * while a card waited is never lost.
+   */
+  addRoot(id: string, root: string, max: number): AddedRoot {
+    const record = this.computer(id);
+    if (record === undefined) return "gone";
+    if (record.roots.includes(root)) return "present";
+    if (record.roots.length >= max) return "full";
+    this.setRoots(id, [...record.roots, root]);
+    return "added";
   }
 
   /** Forgets a machine and its grant. */

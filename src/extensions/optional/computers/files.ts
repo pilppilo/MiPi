@@ -83,6 +83,9 @@ async function resolved(session: Requester, flavor: PathFlavor, path: PcPath): P
   return result.path;
 }
 
+const BROAD_ROOT =
+  "An allowed folder cannot be a whole drive, the home folder or one of its parent folders.";
+
 /**
  * `path` resolved on the PC, if it is inside one of `roots` both as asked and as resolved, and nothing on the way is
  * denied. Refuses otherwise.
@@ -105,19 +108,17 @@ export async function resolveInside(
     if (homePath?.kind !== "path") {
       throw new ReadRefused("The computer didn't name a usable home folder.");
     }
-    const broadRoot =
-      "An allowed folder cannot be a whole drive, the home folder or one of its parent folders.";
-    if (partsBelow(root.path, homePath.path) !== undefined) throw new ReadRefused(broadRoot);
+    if (partsBelow(root.path, homePath.path) !== undefined) throw new ReadRefused(BROAD_ROOT);
 
     const realRoot = await resolved(session, flavor, root.path);
     if (deniedParts(realRoot.parts)) {
       throw new ReadRefused("An allowed folder leads to a sensitive path MiPi never reads.");
     }
     if (realRoot.parts.length === 0 || partsBelow(realRoot, homePath.path) !== undefined) {
-      throw new ReadRefused(broadRoot);
+      throw new ReadRefused(BROAD_ROOT);
     }
     const realHome = await resolved(session, flavor, homePath.path);
-    if (partsBelow(realRoot, realHome) !== undefined) throw new ReadRefused(broadRoot);
+    if (partsBelow(realRoot, realHome) !== undefined) throw new ReadRefused(BROAD_ROOT);
 
     const real = await resolved(session, flavor, asked);
     if (partsBelow(realRoot, real) === undefined) {
@@ -135,6 +136,41 @@ export async function resolveInside(
   throw new ReadRefused(
     `${JSON.stringify(path)} isn't inside an allowed folder on this computer (${roots.join(", ")}).`,
   );
+}
+
+/**
+ * A folder the owner is asked to allow, checked on the PC before the card (MIPI-164): the rules every read applies to a
+ * root later, plus that it exists, is a folder, and isn't a link or reached through one. Returns it as the PC writes it.
+ */
+export async function checkNewRoot(
+  session: Requester,
+  { flavor, home }: PcInfo,
+  path: string,
+): Promise<string> {
+  const asked = parsed(flavor, path);
+  if (deniedParts(asked.parts)) {
+    throw new ReadRefused("That folder is one MiPi never reads (secrets and keys are off limits).");
+  }
+  const homePath = home === undefined ? undefined : parsePath(flavor, home);
+  if (homePath?.kind !== "path") {
+    throw new ReadRefused("The computer didn't name a usable home folder.");
+  }
+  const tooBroad = (folder: PcPath, inside: PcPath) =>
+    folder.parts.length === 0 || partsBelow(folder, inside) !== undefined;
+  if (tooBroad(asked, homePath.path)) throw new ReadRefused(BROAD_ROOT);
+  const real = await resolved(session, flavor, asked);
+  if (!samePath(real, asked)) {
+    throw new ReadRefused(
+      "That folder is a link or goes through one. Use the folder's own path instead.",
+    );
+  }
+  if (tooBroad(real, await resolved(session, flavor, homePath.path))) {
+    throw new ReadRefused(BROAD_ROOT);
+  }
+  // Only a folder opens.
+  const { json } = await ask(session, "opendir", { path: formatPath(real) });
+  await ask(session, "close", { handle: json.handle }).catch(() => undefined);
+  return formatPath(real);
 }
 
 /** One entry of a folder, as pi-env's `info` gives it. */

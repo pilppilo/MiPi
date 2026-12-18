@@ -1764,3 +1764,26 @@ button.approval-row:active:not(:disabled) {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+.computers-id,
+.computers-path,
+.computers-typed-path {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+.computers-id {
+  user-select: all;
+  word-break: break-all;
+}
+
+.computers-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* The folder picker's names: a long list scrolls in place, so its buttons stay near. */
+.computers-folders {
+  max-block-size: 320px;
+  overflow-y: auto;
+}
