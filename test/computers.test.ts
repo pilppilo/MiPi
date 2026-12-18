@@ -671,6 +671,78 @@ describe("host socket and sessions", () => {
 });
 
 describe("admin", () => {
+  it("lists which chats may change files and run commands, and ends that on End now, revoke and pause", async () => {
+    const l = lane();
+    const [one, two] = [await pair(l), await pair(l, serverId(), "Other PC")];
+    const now = Date.now();
+    // A chat the agent has, in which nothing was stopped or reset.
+    const [chat] = await runInDurableObject(l.stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ id: number }>("SELECT id FROM conversations ORDER BY id LIMIT 1")
+        .toArray()
+        .map(({ id }) => id),
+    );
+    const give = () =>
+      runInDurableObject(l.stub, (_instance, state) => {
+        const store = new ComputerStore(state.storage.sql);
+        const mark = { count: 0, entry: Number.MAX_SAFE_INTEGER - 1 };
+        for (const { id } of [one, two]) {
+          store.putSessionGrant(
+            { conversationId: chat!, computer: id, expiresAt: now + 60_000, mark },
+            now,
+          );
+        }
+        // Of a chat a restored backup doesn't have: never listed.
+        store.putSessionGrant(
+          { conversationId: 999_999, computer: one.id, expiresAt: now + 60_000, mark },
+          now,
+        );
+        expect(store.sessionGrant(chat!, one.id, now + 59_999)).toBeDefined();
+        expect(store.sessionGrant(chat!, one.id, now + 60_000)).toBeUndefined();
+      });
+    const access = (body: Record<string, any>) =>
+      Object.fromEntries(
+        (body.computers as { id: string; access: unknown[] }[]).map(({ id, access }) => [
+          id,
+          access,
+        ]),
+      );
+    const held = [{ conversationId: chat, expiresAt: new Date(now + 60_000).toISOString() }];
+    // Of a chat stopped since: not listed either.
+    await runInDurableObject(l.stub, (_instance, state) =>
+      new ComputerStore(state.storage.sql).putSessionGrant(
+        {
+          conversationId: chat!,
+          computer: one.id,
+          expiresAt: now + 60_000,
+          mark: { count: 1, entry: 0 },
+        },
+        now,
+      ),
+    );
+    expect(access((await l.admin("GET", "/computers")).body)).toEqual({
+      [one.id]: [],
+      [two.id]: [],
+    });
+    await give();
+    expect(access((await l.admin("GET", "/computers")).body)).toEqual({
+      [one.id]: held,
+      [two.id]: held,
+    });
+    expect(access((await l.admin("POST", "/end-access", { computer: one.id })).body)).toEqual({
+      [one.id]: [],
+      [two.id]: held,
+    });
+    expect(access((await l.admin("POST", "/revoke", { computer: two.id })).body)[two.id]).toEqual(
+      [],
+    );
+    await give();
+    const paused = await l.admin("POST", "/switch", { enabled: false });
+    expect(access(paused.body)).toEqual({ [one.id]: [], [two.id]: [] });
+    // Turning it back on brings none back.
+    expect(access((await l.admin("POST", "/switch", { enabled: true })).body)[one.id]).toEqual([]);
+  });
+
   it("sets roots, and refuses a drive, a home folder, a relative path or a sensitive path", async () => {
     const l = lane();
     const machine = await pair(l);

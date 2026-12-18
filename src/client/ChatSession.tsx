@@ -874,8 +874,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                       const bot = session.conversations.find(({ id }) => id === botId);
                       return bot === undefined ? undefined : conversationLabel(bot);
                     }}
-                    onDecide={(decision, note) =>
-                      session.decideApproval(approval.id, decision, note)
+                    onDecide={(decision, note, choice) =>
+                      session.decideApproval(approval.id, decision, note, choice)
                     }
                     {...(canOpenBrowser ? { onOpenBrowser: openBrowser } : {})}
                   />

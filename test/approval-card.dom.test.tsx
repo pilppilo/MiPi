@@ -27,6 +27,48 @@ const button = (text: string): HTMLButtonElement => {
   return found;
 };
 
+describe("a card with options (MIPI-153)", () => {
+  const card: ApprovalSummary = {
+    id: "42",
+    conversationId: 4,
+    tool: "bash",
+    summary: "Change files and run commands on Desk PC (0123abcd)",
+    reason: "Folders: /home/me/src/app.",
+    arguments: "{}",
+    choice: {
+      label: "For how long",
+      options: [
+        { id: "15m", label: "15 minutes" },
+        { id: "1h", label: "1 hour" },
+      ],
+    },
+  };
+
+  it("starts on the first option, sends the one picked with a yes, and none with a no", () => {
+    const onDecide = vi.fn(async () => ({ ok: true }) as const);
+    mount(<ApprovalCard approval={card} disabled={false} onDecide={onDecide} />);
+    expect(document.querySelector("h3")?.textContent).toBe("A bot wants to run commands");
+    expect(document.querySelector('[role="radiogroup"]')?.getAttribute("aria-label")).toBe(
+      "For how long",
+    );
+    expect(button("15 minutes").getAttribute("aria-checked")).toBe("true");
+    click(button("1 hour"));
+    expect(button("1 hour").getAttribute("aria-checked")).toBe("true");
+    click(button("Approve"));
+    expect(onDecide).toHaveBeenLastCalledWith("approve", "", "1h");
+
+    cleanup();
+    mount(<ApprovalCard approval={card} disabled={false} onDecide={onDecide} />);
+    click(button("Approve"));
+    expect(onDecide).toHaveBeenLastCalledWith("approve", "", "15m");
+
+    cleanup();
+    mount(<ApprovalCard approval={card} disabled={false} onDecide={onDecide} />);
+    click(button("Deny"));
+    expect(onDecide).toHaveBeenLastCalledWith("deny", "");
+  });
+});
+
 describe("the needs-you card in the chat", () => {
   it("answers Done with approve and Cancel with deny", async () => {
     const onDecide = vi.fn(async () => ({ ok: true }) as const);

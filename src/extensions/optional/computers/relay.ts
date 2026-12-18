@@ -22,6 +22,9 @@ import type {
   GatewayContext,
   GatewayRuntime,
 } from "../../../agent/gateways.ts";
+import { haltedSince } from "../../../agent/halts.ts";
+import { BACKGROUND_CONTEXT } from "../../../agent/pi/context.ts";
+import type { ConversationId } from "../../../agent/pi/durable.ts";
 import { matchRoute, SERVER_ID } from "./routes.ts";
 import {
   DEVICE_GRANT,
@@ -31,7 +34,7 @@ import {
   requestedComputer,
 } from "./device.ts";
 import { PiEnvSession } from "./session.ts";
-import { ComputerStore } from "./store.ts";
+import { ComputerStore, type SessionGrant } from "./store.ts";
 import {
   ACCESS_TTL_SECONDS,
   bearer,
@@ -300,6 +303,24 @@ export class ComputersRuntime implements GatewayRuntime {
     if (host === undefined) return undefined;
     const { connectedAt, fallbackPings } = hostAttachment(host);
     return { connectedAt, lastAutoPongAt: this.#context.autoResponseAt(host), fallbackPings };
+  }
+
+  /** The chats that may change files and run commands on a machine now, and until when. */
+  async sessionGrants(now: number): Promise<readonly SessionGrant[]> {
+    const held = this.store.sessionGrants(now);
+    const { harness } = this.#context;
+    const live: SessionGrant[] = [];
+    for (const grant of held) {
+      const id = grant.conversationId as ConversationId;
+      // A backup restored here may not have the chat.
+      if ((await harness.conversation(id, BACKGROUND_CONTEXT)) === undefined) continue;
+      const halted = await harness.commit(
+        (tx) => haltedSince(tx, id, grant.mark),
+        BACKGROUND_CONTEXT,
+      );
+      if (!halted) live.push(grant);
+    }
+    return live;
   }
 
   /** Ends a machine's grant and its sockets: it can't connect again until it is paired again. */

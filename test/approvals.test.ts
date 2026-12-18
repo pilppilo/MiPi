@@ -1024,8 +1024,40 @@ describe("the approval protocol", () => {
     });
   });
 
+  it("takes the option picked with a yes, and reads a card's options forgivingly (MIPI-153)", () => {
+    expect(decide({ decision: "approve", choice: "1h" })).toMatchObject({ choice: "1h" });
+    expect(decide({ decision: "approve" })).not.toHaveProperty("choice");
+    const card = {
+      id: "1",
+      conversationId: 1,
+      tool: "t",
+      summary: "s",
+      reason: "r",
+      arguments: "{}",
+    };
+    const read = (choice: unknown) => {
+      const event = parseServerEventEnvelope(
+        JSON.stringify({ type: "approvals.list", approvals: [{ ...card, choice }] }),
+      ) as { approvals?: { choice?: unknown }[] };
+      return event.approvals?.[0]?.choice;
+    };
+    const choice = { label: "For how long", options: [{ id: "15m", label: "15 minutes" }] };
+    expect(read(choice)).toEqual(choice);
+    // The card still shows, and a yes then means the default.
+    for (const odd of [
+      3,
+      { label: "x" },
+      { label: "x", options: [] },
+      { label: "x", options: [{ id: "A B", label: "y" }] },
+    ]) {
+      expect(read(odd)).toBeUndefined();
+    }
+  });
+
   it.each([
     [{ decision: "maybe" }, /decision must be approve or deny/],
+    [{ decision: "approve", choice: "One hour!" }, /one of the approval's options/],
+    [{ decision: "approve", choice: 1 }, /one of the approval's options/],
     [{ decision: "approve", approvalId: "abc" }, /approvalId must be an approval's id/],
     [{ decision: "approve", approvalId: "" }, /approvalId/],
     [{ decision: "approve", approvalId: "1".repeat(21) }, /approvalId/],

@@ -476,9 +476,19 @@ describe("the wrapped tools on a harness", () => {
     const tools = createPcTools(async () => ({
       kind: "ok",
       workspace: {
-        computer: DESK,
+        computer: { ...DESK, roots: [ROOT] },
         root: ROOT,
         access: {
+          enabled: () => true,
+          paired: () => true,
+          // The owner said yes already: `computers-grant.test.ts` covers the asking.
+          sessionGrant: (conversationId, computer) => ({
+            conversationId,
+            computer,
+            expiresAt: Infinity,
+            mark: { count: 0, entry: 0 },
+          }),
+          putSessionGrant: () => {},
           withSession: async (_id, work) => {
             if (state.offline) throw new ComputerOffline("The computer is offline");
             state.connecting();

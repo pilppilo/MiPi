@@ -3,7 +3,8 @@
  * `read`, `edit`, `write`, `bash` and `powershell`, each run in one allowed folder of one PC (`env.ts`).
  *
  * Not offered to any bot yet: the extension doesn't register them. Whoever does gives `workspaceOf`, which makes the
- * checks a call needs before it may reach a PC (the owner's own turn, the switch, the grant) and names the folder.
+ * checks every call needs before it may reach a PC (the owner's own turn, the switch) and names the folder. A call that
+ * changes something then needs the owner's grant (`session-grant.ts`), which the wrapper itself asks for.
  *
  * What the wrapper adds to Pi's tools:
  *
@@ -40,21 +41,29 @@ import {
 } from "./env.ts";
 import type { Requester } from "./files.ts";
 import { PiEnvError } from "./session.ts";
+import {
+  requireSessionGrant,
+  SESSION_GRANT_APPROVAL,
+  type SessionGrants,
+} from "./session-grant.ts";
 import type { ComputerRecord } from "./store.ts";
 
 /** Where a call works: one PC and one of its allowed folders. */
 export interface Workspace {
-  readonly access: {
+  readonly access: SessionGrants & {
     withSession<T>(id: string, work: (session: Requester) => Promise<T>): Promise<T>;
   };
-  readonly computer: Pick<ComputerRecord, "id" | "name">;
+  readonly computer: Pick<ComputerRecord, "id" | "name" | "roots">;
   readonly root: string;
 }
 
 /** What a call does on the PC: reads a file, changes one, or runs a command. The last two need the owner's grant. */
 export type CallKind = "read" | "change" | "command";
 
-/** The checks a call needs, and its folder; or why it is refused. */
+/**
+ * The checks a call needs, and its folder; or why it is refused. Runs again after the owner answered a card, so a turn
+ * that someone else joined meanwhile is refused then too.
+ */
 export type WorkspaceOf = (
   kind: CallKind,
   api: ToolExecutionApi,
@@ -354,16 +363,40 @@ const wrapped = (
   ...(tool.prepareArguments === undefined
     ? {}
     : { prepareArguments: (args: unknown) => tool.prepareArguments!(args) as never }),
-  ...(kind === "read" ? { replay: "safe" } : { replay: "unsafe", writesOutside: true }),
+  ...(kind === "read"
+    ? { replay: "safe" }
+    : {
+        replay: "unsafe",
+        writesOutside: true,
+        approval: SESSION_GRANT_APPROVAL,
+        // One at a time: a round of several changes asks once, and the rest run on the same yes.
+        executionMode: "sequential",
+      }),
   ...(kind === "change" ? {} : { outputLimits: LIMITS[kind] }),
   execute: async (args, api, context) => {
     const checked = await workspaceOf(kind, api, context);
     if (checked.kind === "refused") return checked.result;
-    return run(tool, kind, args as Record<string, unknown>, api, context, checked.workspace);
+    const { workspace } = checked;
+    if (kind !== "read") {
+      const step = await requireSessionGrant(api, context, workspace.access, workspace.computer);
+      switch (step.kind) {
+        case "park":
+          return step.park;
+        case "refused":
+          return step.result;
+        case "granted":
+          break;
+        default: {
+          const _: never = step;
+          throw new Error("Unknown grant step");
+        }
+      }
+    }
+    return run(tool, kind, args as Record<string, unknown>, api, context, workspace);
   },
 });
 
-/** The five tools, wrapped. One that changes something still needs an `approval` before a profile may offer it. */
+/** The five tools, wrapped. */
 export function createPcTools(workspaceOf: WorkspaceOf): ToolRegistration[] {
   const read: ToolRegistration = {
     name: "read",

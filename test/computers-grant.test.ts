@@ -1,0 +1,367 @@
+/**
+ * The owner's yes to changing files and running commands on a PC (MIPI-153 Milestone 4): one card for 15 minutes or an
+ * hour, for one chat and one PC, over the wrapped tools on a real harness. What ends it: the time, a Stop, an archive, a
+ * reset, the switch and a revoke. A fork has none. No bot is offered these tools yet (`profiles.test.ts`).
+ */
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Message } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import {
+  configure,
+  type ConversationId,
+  defineExtension,
+  Harness,
+} from "@earendil-works/pi-durable";
+import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
+import { describe, expect, it } from "vitest";
+import { answerFromWeb, approvalsIn, describeApproval } from "../src/agent/approvals.ts";
+import { archiveBot, restoreBot } from "../src/agent/archive.ts";
+import { createBot, ensureBots } from "../src/agent/bots.ts";
+import { composeMipi } from "../src/agent/composition.ts";
+import { Origins } from "../src/agent/origin.ts";
+import { RunControl } from "../src/agent/run-control.ts";
+import { webDoor } from "../src/doors/web/index.ts";
+import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
+import { createPcTools } from "../src/extensions/optional/computers/pi-tools.ts";
+import type { SessionGrant } from "../src/extensions/optional/computers/store.ts";
+import { type FakePc, linuxPc } from "./helpers/fake-pc.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const MINUTE = 60_000;
+const ROOT = "/home/me/src/app";
+const DESK = { id: "0123abcd-4567-4890-abcd-ef0123456789", name: "Desk PC", roots: [ROOT] };
+const LAPTOP = { ...DESK, id: "1123abcd-4567-4890-abcd-ef0123456789", name: "Laptop" };
+
+type Call = readonly [tool: string, args: Parameters<typeof fauxToolCall>[1]];
+
+async function open(pc: FakePc = linuxPc()) {
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const clock = { now: Date.UTC(2026, 11, 18, 12) };
+  const state = { on: true, paired: true, ownerTurn: true, computer: DESK };
+  const held = new Map<string, SessionGrant>();
+  const keyOf = (conversationId: number, computer: string) => `${conversationId} ${computer}`;
+  const tools = createPcTools(async () =>
+    state.ownerTurn
+      ? {
+          kind: "ok",
+          workspace: {
+            computer: state.computer,
+            root: ROOT,
+            access: {
+              enabled: () => state.on,
+              paired: () => state.paired,
+              sessionGrant: (conversationId, computer, now) => {
+                const grant = held.get(keyOf(conversationId, computer));
+                return grant !== undefined && grant.expiresAt > now ? grant : undefined;
+              },
+              putSessionGrant: (grant) =>
+                void held.set(keyOf(grant.conversationId, grant.computer), grant),
+              withSession: async (_id, work) => work(pc),
+            },
+          },
+        }
+      : { kind: "refused", result: { output: [{ type: "text", text: "Not an owner turn" }] } },
+  );
+  const composition = composeMipi({
+    models,
+    model: { provider: "faux", modelId: "faux-1" },
+    extensions: [
+      ...BUILT_IN_EXTENSIONS,
+      { name: "pc-test", tier: "optional", pi: defineExtension({ name: "pc-test", tools }) },
+    ],
+  });
+  const harness = await Harness.open(
+    new MemoryStorage(),
+    { ...composition.options, now: () => clock.now, onWake: () => {} },
+    ctx,
+  );
+  const { profiles } = composition;
+  await ensureBots(harness, profiles, 0);
+  const bot = await harness.commit(
+    (tx) =>
+      createBot(
+        tx,
+        { kind: "bot", name: "Builder", purpose: "Build.", profile: "default", createdBy: "owner" },
+        profiles,
+      ),
+    ctx,
+  );
+  await harness.commit((tx) => configure(tx, bot, { tools }), ctx);
+  const graph = async () => {
+    const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+    observation.detach();
+    return observation.value;
+  };
+  const waiting = async () => approvalsIn(await graph());
+  const card = async () => {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      const ref = (await waiting())[0];
+      if (ref !== undefined) {
+        return (await describeApproval(
+          harness,
+          ref,
+          new Map(tools.map((tool) => [tool.name, tool])),
+          ctx,
+        ))!;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("No card");
+  };
+  /** The owner's answer, as the web sends it. */
+  const answer = async (decision: "approve" | "deny", choice?: string) => {
+    const asked = await card();
+    const current = await graph();
+    return answerFromWeb({
+      approvals: {
+        pending: approvalsIn(current),
+        list: [asked],
+        settled: async () => {},
+        answered: () => {},
+      },
+      harness,
+      graph: () => current,
+      archived: async () => undefined,
+      arm: async () => {},
+      releaseTakeover: async () => {},
+      approvalId: asked.id,
+      decision,
+      ...(choice === undefined ? {} : { choice }),
+      now: clock.now,
+      context: ctx,
+    });
+  };
+  let sequence = 0;
+  /** One turn that makes `calls` in one answer; `results` fills once the model gets them. */
+  const turn = async (calls: readonly Call[], id: ConversationId = bot) => {
+    const made = calls.map(([tool, args]) => fauxToolCall(tool, args, { id: `g-${++sequence}` }));
+    const results: string[] = [];
+    faux.setResponses([
+      () => fauxAssistantMessage(made, { stopReason: "toolUse" }),
+      ({ messages }: { messages: Message[] }) => {
+        for (const message of messages) {
+          if (message.role !== "toolResult" || !made.some(({ id }) => id === message.toolCallId))
+            continue;
+          results.push(
+            message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+          );
+        }
+        return fauxAssistantMessage([fauxText("Done.")]);
+      },
+    ]);
+    const chat = (await harness.conversation(id, ctx))!;
+    const submission = await chat.submit(
+      { type: "input", content: "go", requestId: `web:${++sequence}` },
+      ctx,
+    );
+    return {
+      results,
+      done: async () => {
+        expect((await submission.wait(ctx)).status).toBe("done");
+        return results;
+      },
+    };
+  };
+  /** A turn that must run with no card. */
+  const runs = async (call: Call, id?: ConversationId) =>
+    (await (await turn([call], id)).done())[0]!;
+  /** A turn that must ask; the card is then denied. */
+  const asks = async (call: Call, id?: ConversationId) => {
+    const asked = await turn([call], id);
+    await answer("deny");
+    expect((await asked.done())[0]).toContain("Denied by the owner");
+  };
+  const allow = async (choice?: string) => {
+    const asked = await turn([WRITE]);
+    expect((await answer("approve", choice)).kind).toBe("answered");
+    expect((await asked.done())[0]).toContain("Successfully wrote");
+  };
+  return {
+    pc,
+    tools,
+    harness,
+    profiles,
+    bot,
+    clock,
+    state,
+    held,
+    card,
+    answer,
+    turn,
+    runs,
+    asks,
+    allow,
+    waiting,
+  };
+}
+
+const WRITE: Call = ["write", { path: "a.txt", content: "new" }];
+const BASH: Call = ["bash", { command: "ls" }];
+
+describe("the owner's time-limited yes (MIPI-153 Milestone 4)", () => {
+  it("asks on a card that names the PC, its folders and the risk, and touches nothing before the yes", async () => {
+    const agent = await open();
+    try {
+      const asked = await agent.turn([["bash", { command: "rm -rf build" }]]);
+      const card = await agent.card();
+      expect(card.summary).toBe("Change files and run commands on Desk PC (0123abcd)");
+      expect(card.reason).toContain(`Folders: ${ROOT}.`);
+      expect(card.reason).toContain("full permissions");
+      expect(card.reason).toContain("MiPi can't see what they send");
+      expect(card.choice?.options.map(({ id }) => id)).toEqual(["15m", "1h"]);
+      // It approves a stretch of time, not this command.
+      expect(card.arguments).toEqual({});
+      expect(agent.pc.ops).toEqual([]);
+      await agent.answer("deny");
+      expect((await asked.done())[0]).toContain("Denied by the owner");
+      expect(agent.pc.ops).toEqual([]);
+      expect(agent.held.size).toBe(0);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it.each([
+    [undefined, 15],
+    ["15m", 15],
+    ["1h", 60],
+  ])(
+    "lasts as long as was picked (%s), from the answer, and then asks again",
+    async (choice, minutes) => {
+      const agent = await open();
+      try {
+        await agent.allow(choice);
+        agent.clock.now += minutes * MINUTE - 1;
+        expect(await agent.runs(WRITE)).toContain("Successfully wrote");
+        expect(await agent.runs(BASH)).toBe("(no output)");
+        agent.clock.now += 1;
+        await agent.asks(BASH);
+      } finally {
+        await agent.harness.close(ctx);
+      }
+    },
+  );
+
+  it("refuses an option the card didn't offer", async () => {
+    const agent = await open();
+    try {
+      const asked = await agent.turn([WRITE]);
+      expect(await agent.answer("approve", "24h")).toMatchObject({ kind: "refused" });
+      expect(await agent.waiting()).toHaveLength(1);
+      await agent.answer("deny");
+      await asked.done();
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("asks once for several changes in one answer, and never for a read", async () => {
+    const agent = await open();
+    try {
+      const asked = await agent.turn([WRITE, ["write", { path: "b.txt", content: "b" }], BASH]);
+      await agent.card();
+      expect(await agent.waiting()).toHaveLength(1);
+      await agent.answer("approve");
+      const results = await asked.done();
+      expect(results).toHaveLength(3);
+      expect(results.join("\n")).not.toMatch(/Not done|Denied/);
+      expect(agent.pc.text(`${ROOT}/b.txt`)).toBe("b");
+      agent.held.clear();
+      expect(await agent.runs(["read", { path: "README.md" }])).toContain("# App");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("covers one chat on one PC: not a fork, another chat or another PC", async () => {
+    const agent = await open();
+    try {
+      await agent.allow("1h");
+      const chat = (await agent.harness.conversation(agent.bot, ctx))!;
+      const entries = await agent.harness.commit(
+        (tx) => tx.scanEntries({ conversationId: agent.bot, order: "descending" }, 1),
+        ctx,
+      );
+      const fork = await chat.fork(entries.items[0]!.id, { ownership: { kind: "ownerless" } }, ctx);
+      await agent.asks(WRITE, fork.id);
+      agent.state.computer = LAPTOP;
+      await agent.asks(WRITE);
+      agent.state.computer = DESK;
+      expect(await agent.runs(WRITE)).toContain("Successfully wrote");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it.each([
+    [
+      "a Stop",
+      async ({ harness, bot }: Awaited<ReturnType<typeof open>>) => {
+        const control = new RunControl({
+          harness,
+          origins: new Origins(webDoor.origins ?? []),
+          arm: async () => {},
+        });
+        await control.stop((await harness.conversation(bot, ctx))!, "stop-1");
+      },
+    ],
+    [
+      "a reset",
+      async ({ harness, bot }: Awaited<ReturnType<typeof open>>) =>
+        void (await (await harness.conversation(bot, ctx))!.reset(undefined, ctx)),
+    ],
+    [
+      "an archive, also once restored",
+      async ({ harness, bot, profiles }: Awaited<ReturnType<typeof open>>) => {
+        await harness.commit((tx) => archiveBot(tx, bot, 1), ctx);
+        await harness.commit((tx) => restoreBot(tx, bot, profiles), ctx);
+      },
+    ],
+  ])("ends with %s", async (_what, end) => {
+    const agent = await open();
+    try {
+      await agent.allow("1h");
+      expect(await agent.runs(WRITE)).toContain("Successfully wrote");
+      await end(agent);
+      // Restoring gives a bot its profile's tools back, which these aren't part of yet.
+      await agent.harness.commit(
+        async (tx) => configure(tx, agent.bot, { tools: agent.tools }),
+        ctx,
+      );
+      await agent.asks(WRITE);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("gives nothing when what the card asked about changed while it waited", async () => {
+    for (const [change, why] of [
+      [(agent) => void (agent.state.on = false), /turned off while the card waited/],
+      [(agent) => void (agent.state.paired = false), /revoked or removed/],
+      [(agent) => void (agent.state.computer = LAPTOP), /computer changed/],
+      // Someone else joined the turn meanwhile.
+      [(agent) => void (agent.state.ownerTurn = false), /Not an owner turn/],
+    ] as [(agent: Awaited<ReturnType<typeof open>>) => void, RegExp][]) {
+      const agent = await open();
+      try {
+        const asked = await agent.turn([WRITE]);
+        await agent.card();
+        change(agent);
+        await agent.answer("approve", "1h");
+        expect((await asked.done())[0]).toMatch(why);
+        expect(agent.held.size).toBe(0);
+        expect(agent.pc.ops).toEqual([]);
+      } finally {
+        await agent.harness.close(ctx);
+      }
+    }
+  });
+});

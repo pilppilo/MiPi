@@ -4,7 +4,8 @@
  * (`/api/admin/gateways/computers/…`, `scripts/computers.ts`).
  *
  *   GET  /computers                       → { enabled, computers: [{ id, name, roots, paired, online, connectedAt,
- *                                             lastAutoPongAt, fallbackPings }] }: the last three while online
+ *                                             lastAutoPongAt, fallbackPings }] }: the last three while online; `access`
+ *                                             is which chats may change files and run commands there, and until when
  *   POST /switch  { enabled }             → the list: turns computers on, or pauses them (off keeps the pairings)
  *   POST /pair    { name?, computer? }    → { code, expiresAt, gateway, piEnvVersion }: a one-time code for `pi-env install`
  *   POST /check   { computer }            → { hello, exec, milliseconds }: a session with `hello` and one `exec`
@@ -13,6 +14,7 @@
  *
  * While computers are paused, `pair`, `check` and `folders` answer `409`; the list, roots, revoke and remove still work.
  *   POST /roots   { computer, roots }     → the record: the project folders MiPi may use there (from Milestone 3)
+ *   POST /end-access { computer }         → the list: no chat may change files or run commands there without asking again
  *   POST /revoke  { computer }            → its tokens stop working at once; it must be paired again
  *   POST /remove  { computer }            → revoked and forgotten
  */
@@ -54,7 +56,7 @@ export async function handleAdmin(
   const problem = relayKeyProblem(await runtime.key());
   if (problem !== undefined) return refuse(409, problem);
   const route = `${request.method} ${request.subpath}`;
-  if (route === "GET /computers") return list(runtime);
+  if (route === "GET /computers") return await list(runtime);
   if (request.method !== "POST") return refuse(404, "Not found");
   const computer = field(request.body, "computer");
   switch (request.subpath) {
@@ -62,7 +64,7 @@ export async function handleAdmin(
       const enabled = field(request.body, "enabled");
       if (typeof enabled !== "boolean") return refuse(400, "enabled must be true or false");
       runtime.setEnabled(enabled);
-      return list(runtime);
+      return await list(runtime);
     }
     case "/pair":
       if (!runtime.enabled()) return refuse(409, `${COMPUTERS_OFF_MESSAGE}: turn it on first`);
@@ -70,6 +72,7 @@ export async function handleAdmin(
     case "/check":
     case "/folders":
     case "/roots":
+    case "/end-access":
     case "/revoke":
     case "/remove": {
       if (typeof computer !== "string" || !SERVER_ID.test(computer)) {
@@ -89,19 +92,24 @@ export async function handleAdmin(
       }
       if (request.subpath === "/roots")
         return roots(runtime, computer, field(request.body, "roots"));
+      if (request.subpath === "/end-access") {
+        runtime.store.endSessionGrants(computer);
+        return await list(runtime);
+      }
       if (request.subpath === "/revoke") {
         runtime.revoke(computer, "Revoked by the owner");
-        return list(runtime);
+        return await list(runtime);
       }
       runtime.revoke(computer, "Removed by the owner");
       runtime.store.removeComputer(computer);
-      return list(runtime);
+      return await list(runtime);
     }
   }
   return refuse(404, "Not found");
 }
 
-function list(runtime: ComputersRuntime): GatewayAdminReply {
+async function list(runtime: ComputersRuntime): Promise<GatewayAdminReply> {
+  const grants = await runtime.sessionGrants(Date.now());
   return reply(200, {
     enabled: runtime.enabled(),
     computers: runtime.store.computers().map((record) => {
@@ -111,6 +119,12 @@ function list(runtime: ComputersRuntime): GatewayAdminReply {
         name: record.name,
         roots: record.roots,
         paired: runtime.store.grant(record.id) !== undefined,
+        access: grants
+          .filter(({ computer }) => computer === record.id)
+          .map(({ conversationId, expiresAt }) => ({
+            conversationId,
+            expiresAt: new Date(expiresAt).toISOString(),
+          })),
         online: online !== undefined,
         ...(online === undefined
           ? {}

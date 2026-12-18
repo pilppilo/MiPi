@@ -271,7 +271,9 @@ export function Workbench({
                       const requester = conversations.find(({ id }) => id === botId);
                       return requester === undefined ? undefined : label(requester);
                     }}
-                    onDecide={(decision, note) => onDecideApproval(approval.id, decision, note)}
+                    onDecide={(decision, note, choice) =>
+                      onDecideApproval(approval.id, decision, note, choice)
+                    }
                     {...(where === undefined ? {} : { where })}
                     {...(browser === undefined
                       ? {}

@@ -1719,6 +1719,10 @@ button.approval-row:active:not(:disabled) {
     flex: 1;
   }
 
+  .approval-choice .ui-segmented > button {
+    block-size: var(--touch);
+  }
+
   .approval-actions .ui-pill,
   .approval-actions > button:not(.ui-pill) {
     block-size: var(--touch);

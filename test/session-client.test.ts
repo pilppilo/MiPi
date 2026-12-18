@@ -754,6 +754,7 @@ describe("approval decisions", () => {
 
     const next = client.decideApproval(approval.id, "approve", " ");
     expect(transport.sent.at(-1)).not.toHaveProperty("note");
+    expect(transport.sent.at(-1)).not.toHaveProperty("choice");
     transport.receive({
       type: "command.result",
       command: "approval.decide",

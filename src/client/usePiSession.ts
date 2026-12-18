@@ -67,6 +67,7 @@ export interface PiSession {
     approvalId: string,
     decision: ApprovalDecision,
     note?: string,
+    choice?: string,
   ): Promise<DecisionResult>;
   /** The diagnostic events and health Settings → Diagnostics shows (COD-236), kept apart from the transcript's state. */
   readonly diag: DiagState;

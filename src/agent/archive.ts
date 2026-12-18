@@ -37,6 +37,7 @@ import {
 } from "./conversations.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
 import { isPaused } from "./gates.ts";
+import { noteHalt } from "./halts.ts";
 import { DEFAULT_PROFILE, RELAY_PROFILE, type Profiles } from "./profiles.ts";
 import { expectProactive, recentProactiveSends } from "./proactive.ts";
 import { AgentSettings } from "./settings.ts";
@@ -201,6 +202,7 @@ export async function archiveBot(
   for (const conversationId of ids) {
     (await tx.doc(ConversationMeta, conversationId)).archivedAt = now;
     archived[String(conversationId)] = now;
+    await noteHalt(tx, conversationId);
   }
   bots.archived = archived;
   for (const conversationId of ids) {

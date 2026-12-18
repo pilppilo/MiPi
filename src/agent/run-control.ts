@@ -28,6 +28,7 @@ import {
 } from "./pi/durable.ts";
 import { archivedRefusal, isArchived } from "./archive.ts";
 import { isPaused } from "./gates.ts";
+import { noteHalt } from "./halts.ts";
 import type { Origins } from "./origin.ts";
 import { PAUSED_REPLY } from "./spend.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
@@ -129,6 +130,7 @@ export class RunControl {
           ...finished,
           record,
         ].map(copyStop);
+        await noteHalt(tx, conversation.id);
         settleWithdrawn(tx, taken);
         return record;
       }, context);
