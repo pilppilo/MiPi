@@ -1,6 +1,7 @@
 /**
- * Reading the owner's computers (MIPI-153 Milestone 3b): what the read tools and Settings → Computers ask a PC, over
- * one pi-env session, with MiPi's rules applied before anything is read (AGENTS.md, "The owner's own computers").
+ * Files on the owner's computers (MIPI-153): what the read tools and Settings → Computers ask a PC, over one pi-env
+ * session, with MiPi's rules applied before anything is read (AGENTS.md, "The owner's own computers"), and the path
+ * rules the coding tools' environment (`env.ts`) reads and writes under.
  *
  * - Inside an allowed folder only: the path must be in one of the PC's roots by its parts, and again once the PC has
  *   resolved it (`realpath`: symbolic links and NTFS junctions), so a link can't lead out of the folder. Every part
@@ -10,7 +11,7 @@
  *   shown and denylisted and system names hidden. Explicit paths may not traverse links. The default starts in
  *   the resolved home folder reported by the PC.
  *
- * pi-ledger L25: protocol 1's `hello`, `realpath`, `opendir`, `readdir`, `open` and `pread` (pi-env 1.10.0,
+ * pi-ledger L25: protocol 1's `hello`, `realpath`, `lstat`, `opendir`, `readdir`, `open` and `pread` (pi-env 1.10.0,
  * `packages/env/docs/protocol.md`).
  */
 import {
@@ -25,11 +26,20 @@ import {
   samePath,
 } from "./paths.ts";
 import type { FrameJson } from "./frames.ts";
-import type { Reply } from "./session.ts";
+import { PiEnvError, type Reply } from "./session.ts";
 
-/** What these reads need of a session: `PiEnvSession.request`. */
+/** What a PC is asked through: `PiEnvSession.request`. */
 export interface Requester {
-  request(op: string, fields: FrameJson, options?: { readonly timeoutMs?: number }): Promise<Reply>;
+  request(
+    op: string,
+    fields: FrameJson,
+    options?: {
+      readonly payload?: Uint8Array;
+      readonly onEvent?: (event: Reply) => void;
+      readonly timeoutMs?: number;
+      readonly signal?: AbortSignal | undefined;
+    },
+  ): Promise<Reply>;
 }
 
 /** A read MiPi refuses by its own rules, before or after asking the PC: the message says why. */
@@ -86,56 +96,146 @@ async function resolved(session: Requester, flavor: PathFlavor, path: PcPath): P
 const BROAD_ROOT =
   "An allowed folder cannot be a whole drive, the home folder or one of its parent folders.";
 
+const DENIED_PATH = "That path is one MiPi never reads (secrets and keys are off limits).";
+
+const outsideRoots = (path: string, roots: readonly string[]): ReadRefused =>
+  new ReadRefused(
+    `${JSON.stringify(path)} isn't inside an allowed folder on this computer (${roots.join(", ")}).`,
+  );
+
+/** An allowed folder the PC has resolved: as the owner wrote it, and where it really is. */
+export interface ResolvedRoot {
+  readonly text: string;
+  readonly asked: PcPath;
+  readonly real: PcPath;
+}
+
+/** Resolves an allowed folder on the PC. Refuses one that is, or leads to, a broad or a denied place. */
+export async function resolveRoot(
+  session: Requester,
+  { flavor, home }: PcInfo,
+  text: string,
+): Promise<ResolvedRoot> {
+  const asked = parsed(flavor, text);
+  const homePath = home === undefined ? undefined : parsePath(flavor, home);
+  if (homePath?.kind !== "path") {
+    throw new ReadRefused("The computer didn't name a usable home folder.");
+  }
+  if (partsBelow(asked, homePath.path) !== undefined) throw new ReadRefused(BROAD_ROOT);
+  const real = await resolved(session, flavor, asked);
+  if (deniedParts(real.parts)) {
+    throw new ReadRefused("An allowed folder leads to a sensitive path MiPi never reads.");
+  }
+  if (real.parts.length === 0 || partsBelow(real, homePath.path) !== undefined) {
+    throw new ReadRefused(BROAD_ROOT);
+  }
+  const realHome = await resolved(session, flavor, homePath.path);
+  if (partsBelow(real, realHome) !== undefined) throw new ReadRefused(BROAD_ROOT);
+  return { text, asked, real };
+}
+
+/** The parts of `path` below the folder, as written or as resolved. Refuses a path outside it, or a denied one. */
+export function partsInside(root: ResolvedRoot, path: PcPath): readonly string[] {
+  if (deniedParts(path.parts)) throw new ReadRefused(DENIED_PATH);
+  const below = partsBelow(root.asked, path) ?? partsBelow(root.real, path);
+  if (below === undefined) throw outsideRoots(formatPath(path), [root.text]);
+  return below;
+}
+
+/** `path` resolved on the PC (links followed), if it is inside the folder as asked and as resolved. */
+export async function resolveBelow(
+  session: Requester,
+  root: ResolvedRoot,
+  path: PcPath,
+): Promise<PcPath> {
+  partsInside(root, path);
+  const real = await resolved(session, path.flavor, path);
+  if (partsBelow(root.real, real) === undefined) {
+    throw new ReadRefused(
+      `That path leads out of the allowed folder ${root.text} through a link, so MiPi doesn't read it.`,
+    );
+  }
+  if (deniedParts(real.parts)) {
+    throw new ReadRefused(
+      "That path leads to one MiPi never reads (secrets and keys are off limits).",
+    );
+  }
+  return real;
+}
+
 /**
  * `path` resolved on the PC, if it is inside one of `roots` both as asked and as resolved, and nothing on the way is
  * denied. Refuses otherwise.
  */
 export async function resolveInside(
   session: Requester,
-  { flavor, home }: PcInfo,
+  pc: PcInfo,
   roots: readonly string[],
   path: string,
 ): Promise<PcPath> {
-  const asked = parsed(flavor, path);
-  if (deniedParts(asked.parts)) {
-    throw new ReadRefused("That path is one MiPi never reads (secrets and keys are off limits).");
+  const asked = parsed(pc.flavor, path);
+  if (deniedParts(asked.parts)) throw new ReadRefused(DENIED_PATH);
+  for (const text of roots) {
+    const root = parsePath(pc.flavor, text);
+    if (root.kind === "problem" || partsBelow(root.path, asked) === undefined) continue;
+    return resolveBelow(session, await resolveRoot(session, pc, text), asked);
   }
-  for (const rootText of roots) {
-    const root = parsePath(flavor, rootText);
-    if (root.kind === "problem") continue;
-    if (partsBelow(root.path, asked) === undefined) continue;
-    const homePath = home === undefined ? undefined : parsePath(flavor, home);
-    if (homePath?.kind !== "path") {
-      throw new ReadRefused("The computer didn't name a usable home folder.");
-    }
-    if (partsBelow(root.path, homePath.path) !== undefined) throw new ReadRefused(BROAD_ROOT);
+  throw outsideRoots(path, roots);
+}
 
-    const realRoot = await resolved(session, flavor, root.path);
-    if (deniedParts(realRoot.parts)) {
-      throw new ReadRefused("An allowed folder leads to a sensitive path MiPi never reads.");
-    }
-    if (realRoot.parts.length === 0 || partsBelow(realRoot, homePath.path) !== undefined) {
-      throw new ReadRefused(BROAD_ROOT);
-    }
-    const realHome = await resolved(session, flavor, homePath.path);
-    if (partsBelow(realRoot, realHome) !== undefined) throw new ReadRefused(BROAD_ROOT);
+/** What `lstat` says of a path: the path itself, never what a link leads to. */
+export interface PathInfo {
+  readonly kind: Entry["kind"];
+  readonly size: number;
+  readonly mtimeMs: number;
+}
 
-    const real = await resolved(session, flavor, asked);
-    if (partsBelow(realRoot, real) === undefined) {
+/** pi-env's `info`, as `lstat` and `fstat` answer with it. */
+export function pathInfo(json: FrameJson): PathInfo {
+  const { kind, size, mtimeSec, mtimeNsec } = json;
+  // The PC's answer: a trust boundary.
+  if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+    throw new ReadRefused("The computer gave an invalid file size.");
+  }
+  const seconds = typeof mtimeSec === "number" ? mtimeSec : 0;
+  const nanoseconds = typeof mtimeNsec === "number" ? mtimeNsec : 0;
+  return { kind: kindOf(kind), size, mtimeMs: seconds * 1000 + nanoseconds / 1e6 };
+}
+
+/**
+ * Where a file to change really is, with no link anywhere below the allowed folder: a write follows links on the PC, so
+ * one could lead it out, and a link whose target is missing would create the target. The deepest part that exists is
+ * found and checked; what is missing below it is returned as asked, with no `info`.
+ *
+ * pi-ledger L25: protocol 1's `write` has no `noFollow`, so a link put in place between this check and the write is
+ * still followed.
+ */
+export async function resolvePlain(
+  session: Requester,
+  root: ResolvedRoot,
+  path: PcPath,
+): Promise<{ readonly path: PcPath; readonly info: PathInfo | undefined }> {
+  const below = partsInside(root, path);
+  for (let depth = below.length; depth >= 0; depth--) {
+    const at: PcPath = { ...root.real, parts: [...root.real.parts, ...below.slice(0, depth)] };
+    let info: PathInfo;
+    try {
+      info = pathInfo((await ask(session, "lstat", { path: formatPath(at) })).json);
+    } catch (error) {
+      if (error instanceof PiEnvError && error.code === "ENOENT" && depth > 0) continue;
+      throw error;
+    }
+    const real = info.kind === "symlink" ? undefined : await resolved(session, path.flavor, at);
+    if (real === undefined || !samePath(real, at)) {
       throw new ReadRefused(
-        `That path leads out of the allowed folder ${rootText} through a link, so MiPi doesn't read it.`,
+        "That path is a link or goes through one, and MiPi doesn't change files through links. Use the file's own path.",
       );
     }
-    if (deniedParts(real.parts)) {
-      throw new ReadRefused(
-        "That path leads to one MiPi never reads (secrets and keys are off limits).",
-      );
-    }
-    return real;
+    if (depth === below.length) return { path: real, info };
+    if (info.kind !== "directory") throw new PiEnvError("ENOTDIR", formatPath(at));
+    return { path: { ...real, parts: [...real.parts, ...below.slice(depth)] }, info: undefined };
   }
-  throw new ReadRefused(
-    `${JSON.stringify(path)} isn't inside an allowed folder on this computer (${roots.join(", ")}).`,
-  );
+  throw new Error("Unreachable: the allowed folder itself was checked");
 }
 
 /**

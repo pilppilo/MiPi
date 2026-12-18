@@ -46,9 +46,10 @@ import {
   ReadRefused,
   type Requester,
 } from "./files.ts";
+import { COMPUTERS_PAUSED, failureReason } from "./failures.ts";
 import { parsePath, partsBelow, type PathFlavor } from "./paths.ts";
-import { ComputerOffline, ComputersOff, ComputersRuntime } from "./relay.ts";
-import { PiEnvError, SessionLost } from "./session.ts";
+import { ComputersRuntime } from "./relay.ts";
+import { PiEnvError } from "./session.ts";
 import { COMPUTERS_OWNER } from "./settings-routes.ts";
 import type { AddedRoot, ComputerRecord } from "./store.ts";
 
@@ -109,8 +110,7 @@ export const NOT_OWNER_TURN =
 export const COBOT_REFUSAL =
   "Not done: only MiPi or a purpose bot helps set up the owner's computers, never a cobot or a side chat.";
 export const NOT_RUNNING = "Not done: computers aren't running on this MiPi right now.";
-export const TURNED_OFF =
-  "Not done: Computers is turned off. The owner can turn it on in Settings → Computers.";
+export const TURNED_OFF = `Not done: ${COMPUTERS_PAUSED}`;
 
 const text = (body: string, isError = false): ToolExecutionResult => ({
   output: [{ type: "text", text: body }],
@@ -146,31 +146,9 @@ function pick(
 
 /** A PC's refusal or a lost session, as the model reads it. */
 function failure(error: unknown, computer: ComputerRecord): ToolExecutionResult {
-  if (error instanceof ReadRefused) return text(`Not done: ${error.message}`, true);
-  if (error instanceof ComputersOff) return text(TURNED_OFF, true);
-  if (error instanceof ComputerOffline || error instanceof SessionLost) {
-    return text(
-      `Not done: ${computer.name} is offline or didn't answer (${error.message}). It may be asleep, off or disconnected.`,
-      true,
-    );
-  }
-  if (error instanceof PiEnvError) {
-    const reason =
-      {
-        ENOENT: "there is no such file or folder",
-        ENOTDIR: "that is not a folder",
-        EISDIR: "that is a folder, not a file",
-        ERR_FS_EISDIR: "that is a folder, not a file",
-        EACCES: "the computer's permissions don't allow it",
-        EPERM: "the computer's permissions don't allow it",
-        ELOOP: "that is a link, and MiPi doesn't follow it",
-        SYMLINK: "that is a link, and MiPi doesn't follow it",
-        NOT_REGULAR: "that is not a regular file",
-        timeout: "the computer took too long",
-      }[error.code] ?? `the computer refused it (${error.code})`;
-    return text(`Not done: ${reason}.`, true);
-  }
-  throw error;
+  const reason = failureReason(error, computer.name);
+  if (reason === undefined) throw error;
+  return text(`Not done: ${reason}`, true);
 }
 
 type Gated =

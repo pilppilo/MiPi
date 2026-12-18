@@ -31,6 +31,7 @@ import * as context from "../src/agent/pi/context.ts";
 import * as durable from "../src/agent/pi/durable.ts";
 import * as schema from "../src/agent/pi/schema.ts";
 import * as shared from "../src/agent/pi/shared.ts";
+import * as piTools from "../src/agent/pi/tools.ts";
 import {
   BUILTIN_PROVIDERS,
   builtinProviderChoices,
@@ -310,8 +311,85 @@ describe("Pi seam contract", () => {
     expect(runtimeNames(ai)).toEqual(["isRetryableErrorText"]);
     expect(ai.isRetryableErrorText("429 Too Many Requests")).toBe(true);
     expect(ai.isRetryableErrorText("429 GoUsageLimitError")).toBe(false);
+    expect(runtimeNames(piTools)).toEqual([
+      "ExecutionError",
+      "FileError",
+      "createBashTool",
+      "createEditTool",
+      "createPowerShellTool",
+      "createReadTool",
+      "createWriteTool",
+    ]);
     expect(runtimeNames(context)).toEqual(["BACKGROUND_CONTEXT"]);
     expect(shared.BACKGROUND_CONTEXT).toBe(context.BACKGROUND_CONTEXT);
+  });
+
+  it("runs Pi's coding tools over an environment a wrapper gives them (MIPI-153)", async () => {
+    // What MiPi's environment relies on: which operations each tool uses, and with what (`computers/env.ts`).
+    const used: string[] = [];
+    const ok = <T>(value: T) => ({ ok: true as const, value });
+    const methods: Record<string, (...args: any[]) => unknown> = {
+      absolutePath: (path: string) => ok(path),
+      joinPath: (parts: string[]) => {
+        expect(parts).toEqual(["/w/new.txt", ".."]);
+        return { ok: false, error: new piTools.FileError("invalid", "stop here") };
+      },
+      canonicalPath: (path: string) =>
+        path === "/w/new.txt"
+          ? { ok: false, error: new piTools.FileError("not_found", "no") }
+          : ok(path),
+      exists: () => ok(true),
+      fileInfo: () => ok({ name: "a", path: "/w/a", kind: "file", size: 3, mtimeMs: 0 }),
+      readTextFile: () => ok("one"),
+      writeFile: () => ok(undefined),
+      openBinaryReader: (_path: string, options: unknown) => {
+        // Pi never asks for `noFollow`: MiPi's environment adds it.
+        expect(options).toBeUndefined();
+        return { ok: false, error: new piTools.FileError("permission_denied", "not this one") };
+      },
+      exec: (_command: unknown, options: { spill?: unknown; timeout?: number }) => {
+        expect(options.spill).toBeDefined();
+        return { ok: false, error: new piTools.ExecutionError("timeout", "late") };
+      },
+    };
+    const environment = new Proxy({ id: "fake", cwd: "/w" } as Record<string, unknown>, {
+      get: (target, name) =>
+        name in target
+          ? target[name as string]
+          : async (...args: unknown[]) => {
+              used.push(String(name));
+              return methods[String(name)]!(...args);
+            },
+    });
+    const run = async (
+      tool: { execute(...args: any[]): Promise<any> },
+      args: Record<string, unknown>,
+    ) => {
+      used.length = 0;
+      const result = await tool.execute(args, { env: environment }, ctx).catch((error) => error);
+      return { result, used: [...new Set(used)] };
+    };
+    const read = await run(piTools.createReadTool(), { path: "/w/a" });
+    expect(read.used).toEqual(["absolutePath", "exists", "openBinaryReader"]);
+    expect(read.result).toMatchObject({ code: "permission_denied" });
+    const edit = await run(piTools.createEditTool(), {
+      path: "/w/a",
+      edits: [{ oldText: "one", newText: "two" }],
+    });
+    expect(edit.used).toEqual([
+      "absolutePath",
+      "canonicalPath",
+      "fileInfo",
+      "readTextFile",
+      "writeFile",
+    ]);
+    const write = await run(piTools.createWriteTool(), { path: "/w/new.txt", content: "x" });
+    expect(write.used).toEqual(["absolutePath", "canonicalPath", "joinPath"]);
+    for (const tool of [piTools.createBashTool(), piTools.createPowerShellTool()]) {
+      const ran = await run(tool, { command: "x", timeout: 3 });
+      expect(ran.used).toEqual(["exec"]);
+      expect(ran.result.message).toBe("Command timed out after 3 seconds");
+    }
   });
 
   it("builds runtime providers through pi-ai's provider API (COD-270)", async () => {

@@ -59,6 +59,31 @@ export function parsePath(
   return { kind: "path", path: { flavor, root, parts } };
 }
 
+/**
+ * `path` as a tool gives it, made absolute in plain text: relative to `base`, with `.` and `..` worked out by name, as
+ * Node's `path.resolve` does. The result can be outside `base`, so the caller checks it is inside an allowed folder;
+ * having no `..` left is what makes that check by parts sound.
+ */
+export function resolvePath(base: PcPath, path: string): ReturnType<typeof parsePath> {
+  const { flavor } = base;
+  const windows = flavor === "windows";
+  if (path === "") return { kind: "problem", problem: "is empty or too long" };
+  if (/^~(?:$|[\\/])/.test(path))
+    return { kind: "problem", problem: "starts with ~; use a path inside the allowed folder" };
+  const absolute = windows ? /^[A-Za-z]:[\\/]/.test(path) : path.startsWith("/");
+  // `\\server\x`, `/c/Users`, `C:x`: none of them is relative to the folder, whatever they look like.
+  if (windows && !absolute && /^(?:[\\/]|[A-Za-z]:)/.test(path))
+    return { kind: "problem", problem: "is not an absolute Windows path (like C:\\Users\\me)" };
+  const rootLength = windows ? 3 : 1;
+  const root = absolute ? path.slice(0, rootLength) : base.root;
+  const parts = absolute ? [] : [...base.parts];
+  for (const part of path.slice(absolute ? rootLength : 0).split(windows ? /[\\/]/ : "/")) {
+    if (part === "..") parts.pop();
+    else if (part !== "" && part !== ".") parts.push(part);
+  }
+  return parsePath(flavor, `${root}${parts.join(windows ? "\\" : "/")}`);
+}
+
 /** The path as the PC writes it. */
 export function formatPath(path: PcPath): string {
   return path.flavor === "windows"
