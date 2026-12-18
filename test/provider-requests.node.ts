@@ -111,3 +111,127 @@ test("OpenCode Muse requests send the owner identity and the selected reasoning 
     assert.match(reply.errorMessage ?? "", /checked payload/);
   }
 });
+
+test("DeepSeek Flash resolves once with the same picker efforts, compat and body after a catalog collision", async () => {
+  const id = "deepseek-v4.1-flash";
+  const provider = MODEL_PROVIDER;
+  const models = createGoModels(() => "fake-key");
+  const runtime = new ProviderRuntime(models);
+  const saved = {
+    kind: "custom",
+    provider,
+    id,
+    api: "openai-completions",
+    name: "My Flash",
+    reasoning: true,
+    contextWindow: 128000,
+    maxTokens: 16000,
+    input: ["text"],
+  } as const;
+  for (const chosenModels of [[], [id], undefined]) {
+    runtime.apply({
+      providers: [{ kind: "builtin", id: provider, enabled: true, chosenModels }],
+      models: [saved],
+    });
+    assert.equal(runtime.models(provider)?.filter((model) => model.id === id).length, 1);
+    const model = models.getModel(provider, id)!;
+    assert.deepEqual(getSupportedThinkingLevels(model), ["low", "high", "max"]);
+    assert.equal(model.name, saved.name);
+    for (const reasoning of ["low", "high", "max"] as const) {
+      const reply = await models.completeSimple(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        {
+          apiKey: "fake-opencode-key",
+          reasoning,
+          maxRetries: 0,
+          fetch: async (url, init) => {
+            assert.equal(new URL(String(url)).pathname, "/inference/go/openai/v1/chat/completions");
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            assert.equal(body.model, id);
+            assert.equal(body.reasoning_effort, reasoning);
+            assert.deepEqual(body.thinking, { type: "enabled" });
+            assert.equal(body.max_tokens, saved.maxTokens);
+            assert.equal(body.max_completion_tokens, undefined);
+            return Response.json(
+              { error: { message: "checked DeepSeek payload" } },
+              { status: 400 },
+            );
+          },
+        },
+      );
+      assert.match(reply.errorMessage ?? "", /checked DeepSeek payload/);
+    }
+  }
+});
+
+test("a saved custom model retains its default API and endpoint across a catalog collision", () => {
+  const provider = MODEL_PROVIDER;
+  const id = "gpt-5.6-luna";
+  const models = createGoModels(() => "fake-key");
+  const runtime = new ProviderRuntime(models);
+  assert.equal(models.getModel(provider, id)?.api, "openai-responses");
+  runtime.apply({
+    providers: [{ kind: "builtin", id: provider, enabled: true, chosenModels: [id] }],
+    models: [
+      {
+        kind: "custom",
+        provider,
+        id,
+        name: "Saved Luna",
+        reasoning: true,
+        contextWindow: 128000,
+        maxTokens: 16000,
+        input: ["text"],
+      },
+    ],
+  });
+  assert.equal(runtime.models(provider)?.filter((model) => model.id === id).length, 1);
+  const saved = models.getModel(provider, id);
+  assert.equal(saved?.name, "Saved Luna");
+  assert.equal(saved?.api, "anthropic-messages");
+  assert.equal(saved?.baseUrl, "https://opencode.ai/inference/go/anthropic");
+});
+
+test("discovery preserves the provider's literal off/none token in a saved catalog override", async () => {
+  const id = "gpt-5.6-luna";
+  const provider = MODEL_PROVIDER;
+  const models = createGoModels(() => "fake-key");
+  const runtime = new ProviderRuntime(models);
+  for (const off of ["off", "none"] as const) {
+    const [found] = parseDiscoveredModels(
+      {
+        data: [{ id, capabilities: { reasoning: { supported: true, effort: [off, "high"] } } }],
+      },
+      provider,
+    );
+    assert.equal(found?.publishedEfforts?.off, off);
+    runtime.apply({
+      providers: [],
+      models: [
+        {
+          kind: "override",
+          provider,
+          modelId: id,
+          thinkingLevelMap: found?.publishedEfforts,
+        },
+      ],
+    });
+    const model = models.getModel(provider, id)!;
+    assert.deepEqual(getSupportedThinkingLevels(model), ["off", "high"]);
+    const reply = await models.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "fake-opencode-key",
+        maxRetries: 0,
+        fetch: async (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as { reasoning?: { effort: string } };
+          assert.equal(body.reasoning?.effort, off);
+          return Response.json({ error: { message: "checked literal effort" } }, { status: 400 });
+        },
+      },
+    );
+    assert.match(reply.errorMessage ?? "", /checked literal effort/);
+  }
+});

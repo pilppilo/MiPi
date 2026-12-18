@@ -367,7 +367,13 @@ export function saveModel(config: ProviderConfig, setting: ModelSetting): Provid
   const catalog = builtin ? catalogModels(setting.provider) : [];
   switch (setting.kind) {
     case "custom": {
-      if (catalog.some(({ id }) => id === setting.id)) {
+      // Allow edits to an existing custom row after pi-ai adds its ID; still refuse new duplicates.
+      if (
+        catalog.some(({ id }) => id === setting.id) &&
+        !config.models.some(
+          (model) => model.kind === "custom" && sameModel(model, setting.provider, setting.id),
+        )
+      ) {
         throw new Error(
           `${setting.provider}/${setting.id} is in pi-ai's catalog: save an override instead`,
         );
@@ -414,23 +420,46 @@ export function deleteModel(
   config: ProviderConfig,
   ref: ModelRef,
   context: ConfigContext,
+  liveIds?: ReadonlySet<string>,
 ): ProviderConfig {
   const setting = config.providers.find(({ id }) => id === ref.provider);
   const chosen = chosenFor(setting, context.defaultOn);
-  // A chosen catalog model leaves the list (MIPI-93). One of a provider offering its whole catalog (OpenCode Go with
-  // no list) can't: the list it would leave doesn't exist yet. Choose models for it first.
+  const saved = config.models.find((model) => sameModel(model, ref.provider, ref.modelId));
   const inChosen = setting?.kind === "builtin" && chosen?.includes(ref.modelId) === true;
-  if (!inChosen && !config.models.some((model) => sameModel(model, ref.provider, ref.modelId))) {
+  if (!inChosen && saved === undefined) {
     throw new Error(`No model setting for ${ref.provider}/${ref.modelId}`);
   }
+  let keep = chosen;
+  if (keep === undefined && saved?.kind === "custom" && context.defaultOn.has(ref.provider)) {
+    const catalog = catalogModels(ref.provider).map(({ id }) => id);
+    if (catalog.includes(ref.modelId)) {
+      // Keep the models the provider serves when we have its list. If the list could not be read,
+      // retain the other catalog IDs so a temporary outage does not disable the rest of the provider.
+      const keepIds = liveIds === undefined ? undefined : new Set(liveIds);
+      if (keepIds !== undefined) {
+        keepIds.add(ref.modelId);
+        for (const { ref: protectedRef } of context.protectedRefs) {
+          if (protectedRef.provider === ref.provider) keepIds.add(protectedRef.modelId);
+        }
+      }
+      keep = keepIds === undefined ? catalog : catalog.filter((id) => keepIds.has(id));
+    }
+  }
+  let providers = config.providers;
+  if (keep?.includes(ref.modelId)) {
+    const replacement: ProviderSetting = {
+      ...(setting?.kind === "builtin"
+        ? setting
+        : { kind: "builtin", id: ref.provider, enabled: true }),
+      chosenModels: keep.filter((id) => id !== ref.modelId),
+    };
+    providers =
+      setting === undefined
+        ? [...providers, replacement]
+        : providers.map((candidate) => (candidate === setting ? replacement : candidate));
+  }
   const next = {
-    providers: inChosen
-      ? config.providers.map((candidate) =>
-          candidate === setting && candidate.kind === "builtin"
-            ? { ...candidate, chosenModels: chosen!.filter((id) => id !== ref.modelId) }
-            : candidate,
-        )
-      : config.providers,
+    providers,
     models: config.models.filter((model) => !sameModel(model, ref.provider, ref.modelId)),
   };
   const blocked = refusedChange(config, next, context);

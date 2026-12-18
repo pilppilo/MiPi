@@ -835,3 +835,117 @@ describe("provider settings: what a connection test tells the owner", () => {
     ).toEqual({ ok: false, kind: "unavailable", reason: "Could not reach the provider" });
   });
 });
+
+it("keeps a previously saved custom row editable when the provider starts shipping the same ID", async () => {
+  const provider = MODEL_PROVIDER;
+  const id = "deepseek-v4.1-flash";
+  const saved = {
+    ...gatewayModel,
+    provider,
+    id,
+    api: "openai-completions" as const,
+    supportedThinkingLevels: ["high"] as const,
+  };
+  const config = storedProviderConfig(
+    {
+      providers: [{ kind: "builtin", id: provider, enabled: true, chosenModels: [id] }],
+      models: [saved],
+    },
+    [],
+    (error) => {
+      throw error;
+    },
+  );
+  const { providers, models } = runtime();
+  providers.apply(config);
+  const list = new ModelList([goWith(async () => [id])], fetch, undefined, providers);
+  expect((await list.models()).models).toEqual([
+    expect.objectContaining({ id, source: "custom", supportedThinkingLevels: ["high"] }),
+  ]);
+  expect(() => saveModel(EMPTY_PROVIDER_CONFIG, saved)).toThrow("save an override");
+  const updated = saveModel(config, { ...saved, supportedThinkingLevels: ["low", "high", "max"] });
+  providers.apply(updated);
+  expect((await list.models()).models).toEqual([
+    expect.objectContaining({
+      id,
+      source: "custom",
+      supportedThinkingLevels: ["low", "high", "max"],
+    }),
+  ]);
+  expect(models.getModel(provider, id)).toMatchObject({
+    cost: saved.cost,
+    contextWindow: saved.contextWindow,
+    compat: { thinkingFormat: "deepseek" },
+  });
+});
+
+it.each(["explicit", "implicit", "no provider setting"] as const)(
+  "deleting an overlapping custom model really deselects the ID (%s)",
+  (selection) => {
+    const provider = MODEL_PROVIDER;
+    const id = DEFAULT_MODEL_ID;
+    const another = catalogModels(provider).find((model) => model.id !== id)!.id;
+    const config: ProviderConfig = {
+      providers:
+        selection === "no provider setting"
+          ? []
+          : [
+              {
+                kind: "builtin",
+                id: provider,
+                enabled: true,
+                ...(selection === "explicit" ? { chosenModels: [id, another] } : {}),
+              },
+            ],
+      models: [{ ...gatewayModel, provider, id }],
+    };
+    const { providers, models } = runtime();
+    providers.apply(config);
+    expect(models.getModel(provider, id)).toBeDefined();
+    expect(() => deleteModel(config, { provider, modelId: id }, context())).toThrow(
+      "lane's default model",
+    );
+    const removed = deleteModel(
+      config,
+      { provider, modelId: id },
+      context({ protectedRefs: [] }),
+      new Set([id, another, "not-in-the-catalog"]),
+    );
+    expect(removed.models).toEqual([]);
+    expect(removed.providers[0]).toMatchObject({
+      kind: "builtin",
+      id: provider,
+      chosenModels: [another],
+    });
+    providers.apply(
+      storedProviderConfig(storedForm(removed), [], (error) => {
+        throw error;
+      }),
+    );
+    expect(models.getModel(provider, id)).toBeUndefined();
+    expect(models.getModel(provider, another)).toBeDefined();
+  },
+);
+
+it("does not inherit thinking settings or prices that a custom row did not ask for", () => {
+  const { models, providers } = runtime();
+  providers.apply({
+    providers: [],
+    models: [
+      {
+        ...gatewayModel,
+        provider: MODEL_PROVIDER,
+        id: DEFAULT_MODEL_ID,
+        api: "openai-completions",
+        reasoning: false,
+        supportedThinkingLevels: undefined,
+        cost: undefined,
+      },
+    ],
+  });
+  const model = models.getModel(MODEL_PROVIDER, DEFAULT_MODEL_ID)!;
+  expect(model.compat).toMatchObject({ thinkingFormat: "deepseek" });
+  expect(model).not.toHaveProperty("thinkingLevelMap");
+  expect(getSupportedThinkingLevels(model)).toEqual(["off"]);
+  expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});
