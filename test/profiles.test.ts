@@ -224,7 +224,7 @@ describe("tool profiles", () => {
       expect(tools).toEqual([...PROFILE_TABLE[name].tools].sort());
       // Pi Durable's optional extras never come in on their own.
       expect(tools).not.toEqual(expect.arrayContaining(["codemode"]));
-      for (const builtIn of ["read", "write", "edit", "bash", "search_tools"]) {
+      for (const builtIn of ["read", "write", "edit", "bash", "powershell", "search_tools"]) {
         expect(tools).not.toContain(builtIn);
       }
       expect(prompt).not.toMatch(/codemode|searchTools|tool search/i);

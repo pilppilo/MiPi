@@ -6,7 +6,8 @@
  * (`src/extensions/profiles.ts`), so core names no tool. A profile only offers tools an installed extension registers,
  * and a conversation only sees those of the extensions it has selected: Pi Durable drops the rest of the stored names.
  *
- * Never add Pi Durable's coding tools (read, write, edit, bash), codemode or tool search.
+ * Never add codemode, tool search or Pi Durable's `CodingTools` extension. Its single tools may be offered only as the
+ * owner's computers' tools, wrapped, in their opt-in tool group (AGENTS.md, "No default tools").
  */
 import type { BotKind } from "./conversations.ts";
 import type { ToolRegistration } from "./pi/durable.ts";
