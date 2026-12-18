@@ -73,8 +73,12 @@ const OUTPUT_LINES = 2_000;
 const FENCE_BYTES = 2 * 1024;
 const FENCE_LINES = 8;
 
-/** The call's session: opened by the first `connect`, ended by `close`. */
+/**
+ * The call's session: opened by the first `connect`, ended by `close`. `onOpen` runs once the PC has connected and before
+ * anything is asked of it, so a PC that is paused or offline leaves no trace.
+ */
 function callSession({ access, computer }: Workspace, onOpen: () => Promise<void>) {
+  let closed = false;
   let end = () => {};
   const ended = new Promise<void>((resolve) => {
     end = resolve;
@@ -84,19 +88,20 @@ function callSession({ access, computer }: Workspace, onOpen: () => Promise<void
   let session: Promise<Requester> | undefined;
   return {
     connect: (): Promise<Requester> =>
-      (session ??= (async () => {
-        await onOpen();
-        return new Promise<Requester>((resolve, reject) => {
-          running = access.withSession(computer.id, async (opened) => {
-            isOpen = true;
-            resolve(opened);
-            await ended;
-          });
-          running.catch(reject);
+      (session ??= new Promise<Requester>((resolve, reject) => {
+        running = access.withSession(computer.id, async (opened) => {
+          isOpen = true;
+          if (!closed) await onOpen();
+          // The call was stopped meanwhile: nothing is asked of the PC.
+          if (closed) throw new PiEnvError("aborted", "Stopped");
+          resolve(opened);
+          await ended;
         });
-      })()),
+        running.catch(reject);
+      })),
     /** Waits for an open session to close; one still opening closes itself as soon as it opens. */
     close: async (): Promise<void> => {
+      closed = true;
       end();
       if (isOpen) await running?.catch(() => undefined);
     },
@@ -127,9 +132,16 @@ export class SafeStream {
     this.#push = push;
   }
 
-  /** `skipped` is what the PC left out just before `text`: what was held belongs before it. */
+  /**
+   * `skipped` is what the PC left out just before `text`: what was held belongs before it. Its `<` goes, since nobody
+   * knows what followed it, and a skip of nothing would leave it right before `text`.
+   */
   push(text: string, skipped?: ShellOutputSkip): void {
-    if (skipped !== undefined) this.flush();
+    if (skipped !== undefined && this.#held !== "") {
+      const held = this.#held;
+      this.#held = "";
+      this.#push(`‹${safe(held.slice(1))}`);
+    }
     const all = this.#held + text;
     const from = UNDECIDED.exec(all)?.index ?? all.length;
     if (all.length - from > MAX_HELD) {

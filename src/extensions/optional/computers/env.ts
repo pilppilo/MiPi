@@ -70,9 +70,9 @@ export const COMMAND_WINDOW = {
   bytesPerSecond: 256 * 1024,
 } as const;
 
-/** A command's time limit: what was asked for, never more than MiPi's own. */
+/** A command's time limit: what was asked for, never more than MiPi's own, and the default for what is no time at all. */
 export const commandSeconds = (asked: number | undefined): number =>
-  Math.min(asked ?? DEFAULT_COMMAND_SECONDS, MAX_COMMAND_SECONDS);
+  asked !== undefined && asked > 0 ? Math.min(asked, MAX_COMMAND_SECONDS) : DEFAULT_COMMAND_SECONDS;
 
 const FILE_CODES: Readonly<Record<string, FileErrorCode>> = {
   aborted: "aborted",
