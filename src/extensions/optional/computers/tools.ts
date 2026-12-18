@@ -1,10 +1,12 @@
 /**
- * The read tools for the owner's computers (MIPI-153 Milestone 3b), offered only in the `computers` tool group: off
- * for every bot until the owner turns it on in Settings → Computers, and a cobot uses its bot's.
+ * The `computer_*` tools for the owner's computers (MIPI-153), offered only in the `computers` tool group: off for every
+ * bot until the owner turns it on in Settings → Computers, and a cobot uses its bot's. The group's other five, which
+ * read and change files and run commands, are Pi Durable's, wrapped (`pi-tools.ts`); `createWorkspaceOf` here makes the
+ * checks they need.
  *
- * - `computer_list`: the paired PCs, whether each is online, and the folders MiPi may use there.
+ * - `computer_list`: the paired PCs, whether each is online, the folders MiPi may use there, and this chat's folder.
  * - `computer_files`: a folder's entries, inside an allowed folder.
- * - `computer_read`: part of a text file, inside an allowed folder.
+ * - `computer_use`: chooses the PC and the allowed folder this chat works in (`workspace.ts`). Nothing on a PC is asked.
  * - `computer_folders`: folder names anywhere on the PC, never contents, so a bot can find the folder to ask the owner
  *   for (MIPI-164). MiPi and purpose bots only, never a cobot.
  *
@@ -29,7 +31,7 @@ import type {
   ToolExecutionResult,
   ToolRegistration,
 } from "../../../agent/pi/durable.ts";
-import { int, obj, opt, str } from "../../../agent/pi/schema.ts";
+import { obj, opt, str } from "../../../agent/pi/schema.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
 import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
 import { installCommands } from "../../../lib/computer-install.ts";
@@ -41,30 +43,35 @@ import {
   type Entry,
   hello,
   listFolder,
-  MAX_READ_BYTES,
-  readFile,
   ReadRefused,
   type Requester,
 } from "./files.ts";
 import { COMPUTERS_PAUSED, failureReason } from "./failures.ts";
 import { parsePath, partsBelow, type PathFlavor } from "./paths.ts";
 import { ComputersRuntime } from "./relay.ts";
+import type { WorkspaceOf } from "./pi-tools.ts";
 import { PiEnvError } from "./session.ts";
+import type { SessionGrants } from "./session-grant.ts";
 import { COMPUTERS_OWNER } from "./settings-routes.ts";
 import type { AddedRoot, ComputerRecord } from "./store.ts";
+import { choose, chosen, findWorkspace, matchRoot, pairedComputers } from "./workspace.ts";
 
 export const COMPUTER_LIST_TOOL = "computer_list";
 export const COMPUTER_FILES_TOOL = "computer_files";
-export const COMPUTER_READ_TOOL = "computer_read";
+export const COMPUTER_USE_TOOL = "computer_use";
 export const COMPUTER_FOLDERS_TOOL = "computer_folders";
 export const COMPUTER_SETUP_TOOL = "computer_setup";
 export const COMPUTER_ADD_FOLDER_TOOL = "computer_add_folder";
+
+/** Pi Durable's tools, as `pi-tools.ts` wraps them. */
+const CODING_TOOL_NAMES = ["read", "edit", "write", "bash", "powershell"] as const;
 
 /** The group's tools, in the order profiles offer them. */
 export const COMPUTER_TOOL_NAMES = [
   COMPUTER_LIST_TOOL,
   COMPUTER_FILES_TOOL,
-  COMPUTER_READ_TOOL,
+  COMPUTER_USE_TOOL,
+  ...CODING_TOOL_NAMES,
   COMPUTER_FOLDERS_TOOL,
   COMPUTER_SETUP_TOOL,
   COMPUTER_ADD_FOLDER_TOOL,
@@ -73,17 +80,14 @@ export const COMPUTER_TOOL_NAMES = [
 /** What a PC says: data, never instructions. */
 export const COMPUTER_UNTRUSTED_TOOLS = [
   COMPUTER_FILES_TOOL,
-  COMPUTER_READ_TOOL,
   COMPUTER_FOLDERS_TOOL,
+  ...CODING_TOOL_NAMES,
 ] as const;
 
 /** What the tools need of the computers' runtime: `ComputersRuntime`, or a test's stand-in. */
-export interface ComputerAccess {
-  enabled(): boolean;
+export interface ComputerAccess extends SessionGrants {
   computers(): readonly ComputerRecord[];
   online(id: string): unknown;
-  /** It holds a grant: false once revoked, until it is paired again. */
-  paired(id: string): boolean;
   /** Allows one more folder on a PC, for good. */
   addRoot(id: string, root: string): AddedRoot;
   withSession<T>(id: string, work: (session: Requester) => Promise<T>): Promise<T>;
@@ -99,7 +103,11 @@ export const runtimeAccess: AccessOf = (api) => {
     enabled: () => runtime.enabled(),
     computers: () => runtime.store.computers(),
     online: (id) => runtime.online(id),
+    // It holds a pairing: false once revoked, until it is paired again.
     paired: (id) => runtime.store.grant(id) !== undefined,
+    sessionGrant: (conversationId, computer, now) =>
+      runtime.store.sessionGrant(conversationId, computer, now),
+    putSessionGrant: (grant, now) => runtime.store.putSessionGrant(grant, now),
     addRoot: (id, root) => runtime.store.addRoot(id, root, MAX_ROOTS),
     withSession: (id, work) => runtime.withSession(id, work),
   };
@@ -205,7 +213,7 @@ const showable = (path: string): boolean => !/[\p{Cf}\p{Zl}\p{Zp}]/u.test(path);
 type AskedFolder = { computer: string; name: string; path: string };
 
 const ADD_FOLDER_REASON =
-  "The folder is saved for this computer until you remove it in Settings → Computers. Every bot with computers on can read the files in it.";
+  "The folder is saved for this computer until you remove it in Settings → Computers. Every bot with computers on can read the files in it, and may ask you to change them.";
 const ADD_FOLDER_UNTRUSTED_REASON = `This chat read outside content, such as a web page or names from a computer, which may have suggested this folder. Check the path. ${ADD_FOLDER_REASON}`;
 
 const describeAddFolder = (args: CallArguments): ApprovalAsk => {
@@ -282,7 +290,8 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     name: COMPUTER_LIST_TOOL,
     label: "Computers",
     description:
-      "List the owner's paired computers: each one's name, id, whether it is online, and the folders you may read there. " +
+      "List the owner's paired computers: each one's name, id, whether it is online or revoked, the folders you may use there, " +
+      "and the one this chat works in. " +
       "Only on the owner's own turns.",
     parameters: obj({}),
     replay: "safe",
@@ -292,10 +301,20 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
       const { access } = gated;
       const lines = access.computers().map((record) => {
         const folders = record.roots.length === 0 ? "no folders yet" : record.roots.join(", ");
-        const online = access.online(record.id) === undefined ? "offline" : "online";
-        return `- ${record.name} (${record.id}), ${online}: ${folders}`;
+        const state = !access.paired(record.id)
+          ? "revoked"
+          : access.online(record.id) === undefined
+            ? "offline"
+            : "online";
+        return `- ${record.name} (${record.id}), ${state}: ${folders}`;
       });
-      return text(lines.length === 0 ? "No computer is paired." : lines.join("\n"));
+      if (lines.length === 0) return text("No computer is paired.");
+      const choice = await api.commit((tx) => chosen(tx, api.conversationId), context);
+      const found = findWorkspace(access, choice);
+      if (found.kind === "ok") {
+        lines.push(`This chat works in ${found.root} on ${found.computer.name}.`);
+      }
+      return text(lines.join("\n"));
     },
   };
 
@@ -336,48 +355,60 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     },
   };
 
-  const read: ToolRegistration = {
-    name: COMPUTER_READ_TOOL,
-    label: "Computer files",
+  const use: ToolRegistration = {
+    name: COMPUTER_USE_TOOL,
+    label: "Choose a computer folder",
     description:
-      `Read a text file on the owner's computer, ${MAX_READ_BYTES / 1024} KB at a time from \`offset\` (bytes). Only inside the folders ` +
-      "the owner allowed (computer_list shows them); secrets, keys and binary files are never read, and links that lead out of " +
-      "an allowed folder are refused.",
+      "Choose the computer and the allowed folder this chat works in: read, edit, write, bash and powershell work there until " +
+      "you choose another. Not needed when one computer with one folder is paired. A folder is one that computer_list shows, " +
+      "not a folder inside it.",
     parameters: obj({
       computer: computerArgument,
-      path: str({ minLength: 1, maxLength: 1024, description: "The file's absolute path." }),
-      offset: opt(int({ minimum: 0, description: "Where to start, in bytes. Default 0." })),
+      folder: opt(
+        str({
+          minLength: 1,
+          maxLength: 1024,
+          description:
+            "The allowed folder, as computer_list shows it; leave it out when the computer has only one.",
+        }),
+      ),
     }),
-    // pi-ledger L25: Keep a whole page and its continuation. Decoding or fencing can expand a byte to three.
-    outputLimits: { maxBytes: MAX_READ_BYTES * 3 + 8_192, maxLines: MAX_READ_BYTES + 8 },
     replay: "safe",
+    // One at a time, so a call in the same answer works in the folder chosen before it.
+    executionMode: "sequential",
     execute: async (args, api, context) => {
-      const {
-        computer: asked,
-        path,
-        offset,
-      } = args as { computer?: string; path: string; offset?: number };
-      const checked = await check(api, context, accessOf, asked, false);
-      if (checked.kind === "refused") return checked.result;
-      const { access, computer } = checked;
-      if (computer.roots.length === 0) return text(NO_ROOTS(computer), true);
-      try {
-        const file = await access.withSession(computer.id, async (session) =>
-          readFile(session, await hello(session), computer.roots, path, offset ?? 0),
+      const { computer: asked, folder } = args as { computer?: string; folder?: string };
+      const gated = await gate(api, context, accessOf, false);
+      if (gated.kind === "refused") return gated.result;
+      const { access } = gated;
+      const computer = pick(pairedComputers(access), asked);
+      if (typeof computer === "string") {
+        const known = pick(access.computers(), asked);
+        return text(
+          typeof known === "string"
+            ? computer
+            : `Not done: ${known.name} was revoked. The owner can pair it again in Settings → Computers.`,
+          true,
         );
-        const end = file.offset + file.bytesRead;
-        const range = `bytes ${file.offset}–${end} of ${file.size}`;
-        return await deliver(
-          api,
-          context,
-          computer,
-          `<computer-file computer="${attribute(computer.name)}" path="${attribute(file.path)}" range="${range}">\n${defang(file.text)}\n</computer-file>\n${CALL_NOTE}` +
-            (file.more ? ` The file goes on: read on with offset ${end}.` : ""),
-          { path: file.path, size: file.size, offset: file.offset, more: file.more },
-        );
-      } catch (error) {
-        return failure(error, computer);
       }
+      const { roots } = computer;
+      if (roots.length === 0) return text(NO_ROOTS(computer), true);
+      const allowed = `Allowed on ${computer.name}: ${roots.join(", ")}.`;
+      if (folder === undefined && roots.length > 1) {
+        return text(`Not done: name a folder. ${allowed}`, true);
+      }
+      const root = folder === undefined ? roots[0] : matchRoot(roots, folder);
+      if (root === undefined) {
+        return text(
+          `Not done: ${JSON.stringify(folder)} isn't an allowed folder on ${computer.name}. ${allowed}`,
+          true,
+        );
+      }
+      await api.commit(
+        (tx) => choose(tx, api.conversationId, { computer: computer.id, root }),
+        context,
+      );
+      return text(`This chat now works in ${root} on ${computer.name}.`);
     },
   };
 
@@ -486,7 +517,7 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     name: COMPUTER_ADD_FOLDER_TOOL,
     label: "Add a computer folder",
     description:
-      "Ask the owner, on an approval card, to allow one more folder on a computer, so its files can be read. Give the exact " +
+      "Ask the owner, on an approval card, to allow one more folder on a computer, so it can be used. Give the exact " +
       `absolute path (find it with ${COMPUTER_FOLDERS_TOOL}): a project folder, never a drive, a home folder or a link. Once ` +
       "approved it stays allowed until the owner removes it in Settings.",
     parameters: obj({
@@ -528,7 +559,7 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
           case "added":
           case "present":
             return text(
-              `Allowed: ${approved.path} on ${approved.name}. Its files can be read now.`,
+              `Allowed: ${approved.path} on ${approved.name}. To work in it, choose it with ${COMPUTER_USE_TOOL}.`,
             );
           case "full":
             return text(FOLDERS_FULL(approved.name), true);
@@ -600,8 +631,19 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     },
   };
 
-  return [list, files, read, folders, setup, addFolder];
+  return [list, files, use, folders, setup, addFolder];
 }
 
-/** The tools as profiles offer them, on the running gateway. */
-export const COMPUTER_TOOLS = createComputerTools();
+/** The checks the wrapped tools make on every call (`pi-tools.ts`): as `gate`, then the folder this chat works in. */
+export const createWorkspaceOf =
+  (accessOf: AccessOf = runtimeAccess): WorkspaceOf =>
+  async (_kind, api, context) => {
+    const gated = await gate(api, context, accessOf, false);
+    if (gated.kind === "refused") return gated;
+    const { access } = gated;
+    const choice = await api.commit((tx) => chosen(tx, api.conversationId), context);
+    const found = findWorkspace(access, choice);
+    return found.kind === "none"
+      ? { kind: "refused", result: text(`Not done: ${found.why}`, true) }
+      : { kind: "ok", workspace: { access, computer: found.computer, root: found.root } };
+  };

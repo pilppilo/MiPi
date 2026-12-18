@@ -1,7 +1,8 @@
 /**
- * Reading the owner's computers (MIPI-153 Milestone 3b): the path rules, the reads over a pi-env session against a fake
- * PC (links that lead out of an allowed folder, the denylist, binary files, folder names), and the four tools on a
- * real harness, beside the turn rules, the cobot rule and the egress lock.
+ * The `computer_*` tools for the owner's computers (MIPI-153): the path rules, listing over a pi-env session against a
+ * fake PC (links that lead out of an allowed folder, the denylist, folder names), and the group's tools on a real
+ * harness, beside the turn rules, the cobot rule and the egress lock. `computers-workspace.test.ts` has the folder a chat
+ * works in and the whole group together.
  */
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
@@ -23,20 +24,18 @@ import { AgentSettings } from "../src/agent/settings.ts";
 import { readOrigins } from "../src/agent/egress-lock.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
-import { MAX_ROOTS } from "../src/extensions/optional/computers/admin.ts";
 import {
   browseFolders,
   checkNewRoot,
   hello,
   listFolder,
-  MAX_READ_BYTES,
-  readFile,
   ReadRefused,
   type Requester,
 } from "../src/extensions/optional/computers/files.ts";
 import {
   computersExtension,
   computersSection,
+  createAllTools,
 } from "../src/extensions/optional/computers/index.ts";
 import {
   deniedName,
@@ -45,22 +44,20 @@ import {
   partsBelow,
   type PcPath,
 } from "../src/extensions/optional/computers/paths.ts";
-import { ComputerOffline } from "../src/extensions/optional/computers/relay.ts";
-import type { AddedRoot, ComputerRecord } from "../src/extensions/optional/computers/store.ts";
+import type { ComputerRecord } from "../src/extensions/optional/computers/store.ts";
 import {
   COBOT_REFUSAL,
-  type ComputerAccess,
   COMPUTER_ADD_FOLDER_TOOL,
   COMPUTER_FILES_TOOL,
   COMPUTER_FOLDERS_TOOL,
   COMPUTER_LIST_TOOL,
-  COMPUTER_READ_TOOL,
   COMPUTER_SETUP_TOOL,
-  createComputerTools,
+  COMPUTER_USE_TOOL,
   NOT_OWNER_TURN,
   TURNED_OFF,
 } from "../src/extensions/optional/computers/tools.ts";
 
+import { FakeAccess } from "./helpers/fake-access.ts";
 import { FakePc, linuxPc } from "./helpers/fake-pc.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -142,34 +139,23 @@ describe("reading a computer", () => {
     expect(pc.openHandles).toBe(0);
   });
 
-  it("reads a text file, refuses a binary one, and pages a long one", async () => {
-    const pc = linuxPc().file("/home/me/src/app/long.txt", "x".repeat(MAX_READ_BYTES + 10));
-    expect((await readFile(pc, LINUX, ROOTS, "/home/me/src/app/README.md")).text).toBe("# App\n");
-    await expect(readFile(pc, LINUX, ROOTS, "/home/me/src/app/logo.png")).rejects.toThrow(/binary/);
-    const first = await readFile(pc, LINUX, ROOTS, "/home/me/src/app/long.txt");
-    expect(first).toMatchObject({ more: true, offset: 0, size: MAX_READ_BYTES + 10 });
-    const rest = await readFile(pc, LINUX, ROOTS, "/home/me/src/app/long.txt", MAX_READ_BYTES);
-    expect(rest).toMatchObject({ more: false, text: "x".repeat(10) });
-    expect(pc.openHandles).toBe(0);
-  });
-
   it("refuses paths outside the roots, secrets, and links that lead out", async () => {
     const pc = linuxPc();
     for (const [asked, why] of [
       ["/home/me/private/notes.txt", /isn't inside an allowed folder/],
       ["/home/me/src/app/.env", /never reads/],
       ["/home/me/src/app/.ssh", /never reads/],
-      ["/home/me/src/app/escape/notes.txt", /leads out of the allowed folder/],
+      ["/home/me/src/app/escape", /leads out of the allowed folder/],
       ["/home/me/src/app/../../private/notes.txt", /\. or \.\./],
-      ["src/app/README.md", /not an absolute path/],
+      ["src/app", /not an absolute path/],
     ] as const) {
-      await expect(readFile(pc, LINUX, ROOTS, asked), asked).rejects.toThrow(why);
+      await expect(listFolder(pc, LINUX, ROOTS, asked), asked).rejects.toThrow(why);
     }
     // Nothing was opened for any of them.
-    expect(pc.ops.filter(({ op }) => op === "open")).toEqual([]);
-    // A link that stays inside the root is read where it leads.
-    expect((await readFile(pc, LINUX, ROOTS, "/home/me/src/app/inside/a.txt")).path).toBe(
-      "/home/me/src/app/docs/a.txt",
+    expect(pc.ops.filter(({ op }) => op === "opendir")).toEqual([]);
+    // A link that stays inside the root is listed where it leads.
+    expect((await listFolder(pc, LINUX, ROOTS, "/home/me/src/app/inside")).path).toBe(
+      "/home/me/src/app/docs",
     );
   });
 
@@ -211,33 +197,17 @@ describe("reading a computer", () => {
     ).resolves.toMatchObject({ entries: [] });
   });
 
-  it("refuses invalid file sizes and non-finite offsets", async () => {
-    const pc = linuxPc();
-    const file = "/home/me/src/app/README.md";
-    for (const size of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-      pc.reportedSize = size;
-      await expect(readFile(pc, LINUX, ROOTS, file)).rejects.toThrow(/invalid file size/);
-    }
-    await expect(readFile(pc, LINUX, ROOTS, file, Infinity)).rejects.toThrow(
-      /offset must be finite/,
-    );
-    expect(pc.ops.some(({ op }) => op === "pread")).toBe(false);
-    expect(pc.openHandles).toBe(0);
-  });
-
-  it("compares Windows paths without case and reads a root given another way", async () => {
+  it("compares Windows paths without case and lists a root given another way", async () => {
     const pc = new FakePc("windows", "C:\\Users\\me")
       .dir("C:\\Users")
       .dir("C:\\Users\\me")
       .dir("C:\\Users\\me\\src")
       .file("C:\\Users\\me\\src\\a.txt", "hi");
-    const read = await readFile(
-      pc,
-      await hello(pc),
-      ["c:/users/me/SRC"],
-      "C:\\Users\\me\\src\\a.txt",
-    );
-    expect(read.text).toBe("hi");
+    const names = async (session: Requester, root: string) =>
+      (await listFolder(session, await hello(pc), [root], "C:\\Users\\me\\src")).entries.map(
+        ({ name }) => name,
+      );
+    expect(await names(pc, "c:/users/me/SRC")).toEqual(["a.txt"]);
 
     // Windows may answer a resolution in its long form: read as the same path.
     const long: Requester = {
@@ -249,10 +219,7 @@ describe("reading a computer", () => {
             }
           : pc.request(op, json),
     };
-    expect(
-      (await readFile(long, await hello(pc), ["C:\\Users\\me\\src"], "C:\\Users\\me\\src\\a.txt"))
-        .text,
-    ).toBe("hi");
+    expect(await names(long, "C:\\Users\\me\\src")).toEqual(["a.txt"]);
   });
 
   it("lists folder names anywhere, never contents, never through a link, never secrets", async () => {
@@ -360,53 +327,6 @@ describe("reading a computer", () => {
   });
 });
 
-/** A paired PC as the tools see it: the runtime's part, over a fake PC. */
-class FakeAccess implements ComputerAccess {
-  on = true;
-  offline = false;
-  readonly pc: FakePc;
-  readonly records: ComputerRecord[];
-  readonly revoked = new Set<string>();
-  sessions = 0;
-
-  constructor(pc: FakePc, records: ComputerRecord[]) {
-    this.pc = pc;
-    this.records = records;
-  }
-
-  enabled(): boolean {
-    return this.on;
-  }
-
-  computers(): readonly ComputerRecord[] {
-    return this.records;
-  }
-
-  online(): unknown {
-    return this.offline ? undefined : { connectedAt: 0 };
-  }
-
-  paired(id: string): boolean {
-    return !this.revoked.has(id);
-  }
-
-  addRoot(id: string, root: string): AddedRoot {
-    const index = this.records.findIndex((record) => record.id === id);
-    const record = this.records[index];
-    if (record === undefined) return "gone";
-    if (record.roots.includes(root)) return "present";
-    if (record.roots.length >= MAX_ROOTS) return "full";
-    this.records[index] = { ...record, roots: [...record.roots, root] };
-    return "added";
-  }
-
-  async withSession<T>(_id: string, work: (session: Requester) => Promise<T>): Promise<T> {
-    if (this.offline) throw new ComputerOffline("The computer is offline");
-    this.sessions++;
-    return work(this.pc);
-  }
-}
-
 const DESK: ComputerRecord = {
   id: "0123abcd-4567-4890-abcd-ef0123456789",
   name: "Desk PC",
@@ -422,7 +342,7 @@ async function openAgent(access: FakeAccess) {
     ...computersExtension,
     pi: defineExtension({
       name: computersExtension.name,
-      tools: createComputerTools(() => access),
+      tools: createAllTools(() => access),
       sections: [computersSection],
     }),
   };
@@ -502,7 +422,7 @@ async function openAgent(access: FakeAccess) {
     expect((await submission.wait(ctx)).status).toBe("done");
     return result!;
   };
-  const cardTools = new Map(createComputerTools(() => access).map((tool) => [tool.name, tool]));
+  const cardTools = new Map(createAllTools(() => access).map((tool) => [tool.name, tool]));
   const graph = async () => {
     const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
     observation.detach();
@@ -537,7 +457,7 @@ async function openAgent(access: FakeAccess) {
   return { harness, main, bot, cobot, call, origins, tools, card, decide, cards };
 }
 
-describe("the computer tools (MIPI-153 Milestone 3b)", () => {
+describe("the computer tools (MIPI-153)", () => {
   it("are offered with the group, read inside the roots, and hold the chat's data as the PC's", async () => {
     const access = new FakeAccess(linuxPc(), [DESK]);
     const agent = await openAgent(access);
@@ -546,7 +466,8 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
         expect.arrayContaining([
           COMPUTER_LIST_TOOL,
           COMPUTER_FILES_TOOL,
-          COMPUTER_READ_TOOL,
+          COMPUTER_USE_TOOL,
+          "read",
           COMPUTER_FOLDERS_TOOL,
         ]),
       );
@@ -555,7 +476,7 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
       // Listing the PCs reads nothing from them.
       expect(await agent.origins(agent.main)).toEqual([]);
 
-      const read = await agent.call(agent.main, COMPUTER_READ_TOOL, {
+      const read = await agent.call(agent.main, "read", {
         path: "/home/me/src/app/README.md",
       });
       expect(read.isError).toBe(false);
@@ -573,55 +494,11 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
       expect(files.text).toContain("README.md (6 bytes)");
       expect(files.text).not.toContain(".env");
 
-      const outside = await agent.call(agent.main, COMPUTER_READ_TOOL, {
+      const outside = await agent.call(agent.main, "read", {
         path: "/home/me/private/notes.txt",
       });
       expect(outside).toMatchObject({ isError: true });
       expect(outside.text).toMatch(/isn't inside an allowed folder/);
-    } finally {
-      await agent.harness.close(ctx);
-    }
-  });
-
-  it("uses raw byte offsets when paging through a split UTF-8 character", async () => {
-    const path = "/home/me/src/app/utf8.txt";
-    const pc = linuxPc().file(path, "x".repeat(MAX_READ_BYTES - 1) + "€Z");
-    const agent = await openAgent(new FakeAccess(pc, [DESK]));
-    try {
-      const first = await agent.call(agent.main, COMPUTER_READ_TOOL, { path });
-      expect(first.text).toContain('range="bytes 0–65536 of 65539"');
-      expect(first.text).toContain("x".repeat(MAX_READ_BYTES - 1) + "�");
-      expect(first.text).toContain("read on with offset 65536.");
-      const second = await agent.call(agent.main, COMPUTER_READ_TOOL, {
-        path,
-        offset: MAX_READ_BYTES,
-      });
-      expect(second.text).toContain('range="bytes 65536–65539 of 65539"');
-      expect(second.text).toContain("�Z");
-      expect(second.text).not.toContain("read on with offset");
-      expect(pc.ops.filter(({ op }) => op === "pread").map(({ json }) => json.offset)).toEqual([
-        0,
-        MAX_READ_BYTES,
-      ]);
-    } finally {
-      await agent.harness.close(ctx);
-    }
-  });
-
-  it("omits the continuation when a file shrinks and pread returns no bytes", async () => {
-    const path = "/home/me/src/app/shrunk.txt";
-    const pc = linuxPc().file(path, "");
-    pc.reportedSize = 20;
-    const agent = await openAgent(new FakeAccess(pc, [DESK]));
-    try {
-      const result = await agent.call(agent.main, COMPUTER_READ_TOOL, { path, offset: 5 });
-      expect(result.isError).toBe(false);
-      expect(result.text).toContain('range="bytes 5–5 of 20"');
-      expect(result.text).not.toContain("read on with offset");
-      expect(pc.ops.filter(({ op }) => op === "pread")).toEqual([
-        { op: "pread", json: { handle: expect.any(Number), offset: 5, length: 15 } },
-      ]);
-      expect(pc.openHandles).toBe(0);
     } finally {
       await agent.harness.close(ctx);
     }
@@ -636,7 +513,7 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
         ["NOT_REGULAR", /not a regular file/],
       ] as const) {
         pc.openError = code;
-        const result = await agent.call(agent.main, COMPUTER_READ_TOOL, {
+        const result = await agent.call(agent.main, "read", {
           path: "/home/me/src/app/README.md",
         });
         expect(result.isError).toBe(true);
@@ -654,7 +531,8 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
       for (const tool of [
         COMPUTER_LIST_TOOL,
         COMPUTER_FILES_TOOL,
-        COMPUTER_READ_TOOL,
+        COMPUTER_USE_TOOL,
+        "read",
         COMPUTER_FOLDERS_TOOL,
         COMPUTER_SETUP_TOOL,
         COMPUTER_ADD_FOLDER_TOOL,
@@ -662,7 +540,7 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
         const result = await agent.call(
           agent.main,
           tool,
-          tool === COMPUTER_READ_TOOL
+          tool === "read"
             ? { path: "/home/me/src/app/README.md" }
             : tool === COMPUTER_FILES_TOOL || tool === COMPUTER_ADD_FOLDER_TOOL
               ? { path: "/home/me/src/app" }
@@ -695,8 +573,7 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
       });
       // It may still read inside the allowed folders.
       expect(
-        (await agent.call(agent.cobot, COMPUTER_READ_TOOL, { path: "/home/me/src/app/README.md" }))
-          .isError,
+        (await agent.call(agent.cobot, "read", { path: "/home/me/src/app/README.md" })).isError,
       ).toBe(false);
     } finally {
       await agent.harness.close(ctx);
@@ -710,8 +587,8 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
     ]);
     const agent = await openAgent(access);
     try {
-      const unnamed = await agent.call(agent.main, COMPUTER_READ_TOOL, {
-        path: "/home/me/src/app/README.md",
+      const unnamed = await agent.call(agent.main, COMPUTER_FILES_TOOL, {
+        path: "/home/me/src/app",
       });
       expect(unnamed.text).toMatch(/^Not done: name a computer: Desk PC/);
       const noRoots = await agent.call(agent.main, COMPUTER_FILES_TOOL, {
@@ -720,9 +597,9 @@ describe("the computer tools (MIPI-153 Milestone 3b)", () => {
       });
       expect(noRoots.text).toMatch(/no folders are allowed on Laptop yet/);
       access.offline = true;
-      const offline = await agent.call(agent.main, COMPUTER_READ_TOOL, {
+      const offline = await agent.call(agent.main, COMPUTER_FILES_TOOL, {
         computer: "Desk PC",
-        path: "/home/me/src/app/README.md",
+        path: "/home/me/src/app",
       });
       expect(offline.text).toMatch(/Desk PC is offline/);
       access.on = false;

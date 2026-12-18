@@ -318,8 +318,12 @@ describe("input origin", () => {
       "plug_update",
       "web_search",
       "computer_files",
-      "computer_read",
       "computer_folders",
+      "read",
+      "edit",
+      "write",
+      "bash",
+      "powershell",
     ]);
     // Bound per agent: a bare one declares none, and composing it leaves the other as it was.
     const bare = composeMipi({ extensions: [] });
@@ -344,8 +348,12 @@ describe("input origin", () => {
       "plug_update",
       "web_search",
       "computer_files",
-      "computer_read",
       "computer_folders",
+      "read",
+      "edit",
+      "write",
+      "bash",
+      "powershell",
     ]);
   });
 });

@@ -2,7 +2,7 @@
 
 MiPi can reach your own Linux and Windows PCs (MIPI-153). Each PC runs Pi Durable's small helper, `pi-env agent`, which connects out to MiPi over `wss` and keeps that connection open; nothing on the PC is opened to the internet, and MiPi never connects in. While the PC is asleep, off or offline, MiPi says so.
 
-> **Today: Settings → Computers, the read tools and help with setup.** You turn computers on, pair a PC, choose its folders, check, revoke and remove it in Settings → Computers, or from the command line. Each bot has its own switch there, off for every bot, MiPi included; a bot's cobots follow it. A bot with its switch on can read inside the folders you allow (below, "What bots can do"), and MiPi or a purpose bot can ask you to allow another one. Writing and running commands, under a grant you give for 15 minutes or an hour, come in Milestone 4.
+You turn computers on, pair a PC, choose its folders, check, revoke and remove it in Settings → Computers, or from the command line. Each bot has its own switch there, off for every bot, MiPi included; a bot's cobots follow it. A bot with its switch on can read inside the folders you allow, and can change files and run commands there once you say yes on a card, for 15 minutes or an hour (below, "What bots can do"). MiPi or a purpose bot can also ask you to allow another folder.
 
 What MiPi will and won't do there is in [`AGENTS.md`](../AGENTS.md) ("The owner's own computers"): only folders you set, never the home folder; a command runs with your full permissions on that PC, and what it sends over the network leaves from the PC, where MiPi can't see it.
 
@@ -110,26 +110,28 @@ Settings → Computers → **Bots that may use them**: one switch per bot, MiPi 
 
 ### What bots can do
 
-With its switch on, a bot has six tools. Each works only on your own turns (never from a reminder, a wake, the relay or another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
+With its switch on, a bot has eleven tools. Each works only on your own turns (never from a reminder, a wake, the relay or another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
 
 | Tool                  | What it does                                                                                                                                             |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `computer_list`       | Your PCs: name, id, online or not, and their folders.                                                                                                    |
+| `computer_list`       | Your PCs: name, id, online, offline or revoked, their folders, and the folder this chat works in.                                                        |
 | `computer_files`      | One folder's entries (files with sizes, folders, links), inside an allowed folder.                                                                       |
-| `computer_read`       | A text file, 64 KB at a time, inside an allowed folder. Binary files are refused.                                                                        |
+| `computer_use`        | Chooses the PC and the allowed folder this chat works in.                                                                                                |
+| `read`                | A text file in that folder, up to 2,000 lines or 50 KB at a time. Images and other binary files are refused.                                             |
+| `edit`, `write`       | Changes part of a text file there, or writes a whole one. Never through a link. Asks you first (below).                                                  |
+| `bash`, `powershell`  | Runs a command there, 2 minutes unless the bot asks for more, 10 at most. On Windows, `bash` needs Git for Windows. Asks you first (below).              |
 | `computer_folders`    | Folder names anywhere on the PC (default: home), never what is in them, to find a folder to ask you for. MiPi and purpose bots only; a cobot is refused. |
 | `computer_setup`      | How each PC's pairing stands, and the command to pair, update or repair one, for you to run. Never a code. MiPi and purpose bots only.                   |
 | `computer_add_folder` | Asks you, on a card with the exact path and computer, to allow one more folder. MiPi and purpose bots only.                                              |
 
-- **Inside your folders only.** A path must be in one of the PC's folders as asked, and again once the PC has resolved it, so a symbolic link or an NTFS junction can't lead out. Paths are absolute, never with `.` or `..`.
+- **One folder at a time.** With one PC paired and one folder allowed, a chat works there without choosing. With more, the bot chooses with `computer_use`, and the choice stays with that chat until it chooses again or you reset the chat. A fork chooses for itself. If the folder is no longer allowed, or the PC was revoked or removed, the next call is refused and lists what there is; MiPi never moves on to another folder by itself.
+- **Inside your folders only.** A path must be in one of the PC's folders as asked, and again once the PC has resolved it, so a symbolic link or an NTFS junction can't lead out. `computer_files` takes absolute paths without `.` or `..`; the five tools that work in the chosen folder take relative ones too, and what they lead to is checked the same way. This binds the file tools, not commands (below).
 - **Secrets are never read or listed:** `.env` and its variants, `.dev.vars`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.netrc`, `.npmrc`, key files (`id_rsa`, `*.pem`, `*.key`, …), password databases, `AppData` and the like, in any folder.
 - **Folder discovery** shows one level of names and hides secret and system folders. With no path given, it starts in the PC's resolved home folder. Links can appear in the listing, and selecting one by path is refused. Settings and `pnpm computers folders` use the same listing.
 - **Adding a folder always asks.** The PC confirms it is a real folder, not a link, before the card. If the chat has read anything from outside, the card says so. An approved folder stays until you remove it in Settings.
 - **What a PC says is untrusted.** It reaches the model fenced, as data, and a chat that read it can't write memory in that turn. The chat then holds private data from that PC (`computer:<id>`), so a later web fetch or plug call that could carry it out asks you first.
 
 ### Changing files and running commands
-
-> **Not offered to any bot yet.** The approval below is built; the tools that use it come next (MIPI-153, Milestone 4).
 
 The first time a chat wants to change a file or run a command on a PC, it shows you a card with the PC, its folders and the risk, and you pick **15 minutes** (the default) or **1 hour**. For that long, the chat doesn't ask again on that PC. Reading never needs the card.
 
@@ -162,6 +164,14 @@ The PC records (id, name, roots) and the on/off switch are in backups, and so is
   ```
 
 - Signed out, `GET /api/unlock` is still refused by Access.
+- Changing files and running commands, once on Windows and once on Linux, in an allowed folder with nothing in it you need:
+  - Ask MiPi to write a file, edit it and run a command, in one message: one card, on a phone and on a computer, with the PC, its folders, and 15 minutes or 1 hour. After the yes all three run, and the next change doesn't ask.
+  - On Windows, ask for a `powershell` command too.
+  - Start a long command (`sleep 300`) and press **Stop**: it ends on the PC, and the next change asks again.
+  - Approve again, then press **End now** in Settings → Computers: the next change asks again.
+  - Ask it to write through a symbolic link (an NTFS junction on Windows), and to write `.env`: each is refused.
+  - Set a reminder that writes a file there: it is refused, with no card, even while a yes is active.
+- With two folders allowed, ask for a file without saying where: MiPi chooses with `computer_use` first.
 - With a folder set and MiPi's switch on, ask MiPi on the web to read a file there: it answers from the file. Ask it to read `.env` there, or a file outside the folder, or through a link that leads out: each is refused. On Telegram from a reminder, the same ask is refused.
 - `pnpm computers folders --computer <id>` lists the home folder's folder names, without `.ssh`, on Linux and on Windows (where `AppData` is hidden too).
 - Pair a Linux PC and a Windows PC; `check` answers `exec: { exitCode: 0, output: "mipi-check\n" }` on both (on Windows, through Git Bash).

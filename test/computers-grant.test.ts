@@ -1,7 +1,7 @@
 /**
  * The owner's yes to changing files and running commands on a PC (MIPI-153 Milestone 4): one card for 15 minutes or an
  * hour, for one chat and one PC, over the wrapped tools on a real harness. What ends it: the time, a Stop, an archive, a
- * reset, the switch and a revoke. A fork has none. No bot is offered these tools yet (`profiles.test.ts`).
+ * reset, the switch and a revoke. A fork has none.
  */
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
@@ -338,7 +338,7 @@ describe("the owner's time-limited yes (MIPI-153 Milestone 4)", () => {
       await agent.allow("1h");
       expect(await agent.runs(WRITE)).toContain("Successfully wrote");
       await end(agent);
-      // Restoring gives a bot its profile's tools back, which these aren't part of yet.
+      // Restoring gives a bot its profile's tools back, and this one has no computers switch.
       await agent.harness.commit(
         async (tx) => configure(tx, agent.bot, { tools: agent.tools }),
         ctx,

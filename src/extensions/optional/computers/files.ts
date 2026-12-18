@@ -1,12 +1,11 @@
 /**
- * Files on the owner's computers (MIPI-153): what the read tools and Settings → Computers ask a PC, over one pi-env
+ * Files on the owner's computers (MIPI-153): what the `computer_*` tools and Settings → Computers ask a PC, over one pi-env
  * session, with MiPi's rules applied before anything is read (AGENTS.md, "The owner's own computers"), and the path
  * rules the coding tools' environment (`env.ts`) reads and writes under.
  *
  * - Inside an allowed folder only: the path must be in one of the PC's roots by its parts, and again once the PC has
  *   resolved it (`realpath`: symbolic links and NTFS junctions), so a link can't lead out of the folder. Every part
  *   of the path, as asked and as resolved, is checked against the denylist (`paths.ts`).
- * - A file is opened with `noFollow` and read with `pread`, up to a cap; a file with a NUL byte is binary and refused.
  * - Folder names (`browseFolders`) may be listed anywhere on the PC, never contents: one level, folders only, links
  *   shown and denylisted and system names hidden. Explicit paths may not traverse links. The default starts in
  *   the resolved home folder reported by the PC.
@@ -55,8 +54,6 @@ const MAX_SCANNED_ENTRIES = 16_384;
 export const MAX_LIST_ENTRIES = 500;
 /** The most folder names `browseFolders` shows. */
 export const MAX_FOLDER_NAMES = 300;
-/** The most bytes one `readFile` reads. */
-export const MAX_READ_BYTES = 64 * 1024;
 
 const ask = (session: Requester, op: string, fields: FrameJson): Promise<Reply> =>
   session.request(op, fields, { timeoutMs: FILE_OP_TIMEOUT_MS });
@@ -342,64 +339,6 @@ export async function listFolder(
 ): Promise<{ readonly path: string; readonly entries: Entry[]; readonly truncated: boolean }> {
   const folder = await resolveInside(session, pc, roots, path);
   return { path: formatPath(folder), ...(await entries(session, folder, MAX_LIST_ENTRIES)) };
-}
-
-/** Part of a text file inside an allowed folder. */
-export interface FileText {
-  readonly path: string;
-  readonly size: number;
-  readonly offset: number;
-  readonly bytesRead: number;
-  readonly text: string;
-  /** Bytes after what was read. */
-  readonly more: boolean;
-}
-
-/** Reads up to `MAX_READ_BYTES` of a text file inside an allowed folder, from `offset`. */
-export async function readFile(
-  session: Requester,
-  pc: PcInfo,
-  roots: readonly string[],
-  path: string,
-  offset = 0,
-): Promise<FileText> {
-  if (!Number.isFinite(offset)) throw new ReadRefused("The file offset must be finite.");
-  const file = await resolveInside(session, pc, roots, path);
-  const { json: opened } = await ask(session, "open", { path: formatPath(file), noFollow: true });
-  const handle = opened.handle;
-  if (typeof handle !== "number") throw new ReadRefused("The computer didn't open the file.");
-  try {
-    const info = (typeof opened.info === "object" && opened.info !== null ? opened.info : {}) as {
-      size?: unknown;
-    };
-    const { size } = info;
-    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
-      throw new ReadRefused("The computer gave an invalid file size.");
-    }
-    const start = Math.min(Math.max(0, Math.floor(offset)), size);
-    const length = Math.min(MAX_READ_BYTES, size - start);
-    const { payload } =
-      length > 0
-        ? await ask(session, "pread", { handle, offset: start, length })
-        : { payload: new Uint8Array() };
-    if (payload.length > length)
-      throw new ReadRefused("The computer returned too many file bytes.");
-    if (payload.includes(0)) {
-      throw new ReadRefused("That file is binary, not text, so MiPi doesn't read it.");
-    }
-    // A cut in the middle of a character leaves a replacement character, never an error.
-    const text = new TextDecoder().decode(payload);
-    return {
-      path: formatPath(file),
-      size,
-      offset: start,
-      bytesRead: payload.length,
-      text,
-      more: payload.length > 0 && start + payload.length < size,
-    };
-  } finally {
-    await ask(session, "close", { handle }).catch(() => undefined);
-  }
 }
 
 /** A folder's name, for picking folders: `link` when it is a link, shown but never entered. */
