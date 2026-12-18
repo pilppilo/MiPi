@@ -40,6 +40,12 @@ tar -xzf "$work/pi-env.tgz" -C "$work" "$binary"
 `;
 }
 
+/**
+ * pi-ledger L25: on Windows pi-env 1.10.0 ends the old agent's task but never waits for it to exit, so replacing its
+ * running `pi-env.exe` fails (os error 5), and then it leaves the task stopped. So the script stops the installed agent
+ * and waits first, and starts its task again if anything after that fails or is cancelled. It uses the ScheduledTasks
+ * cmdlets because Windows PowerShell 5.1 turns `schtasks`' stderr into an error under `Stop`.
+ */
 function windows(origin: string): string {
   return `$ErrorActionPreference = 'Stop'
 $processor = $env:PROCESSOR_ARCHITEW6432
@@ -51,6 +57,8 @@ $arch = switch ($processor) {
 }
 $work = Join-Path ([IO.Path]::GetTempPath()) ('mipi-pi-env-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
+$oldTask = $null
+$installed = $false
 try {
   $archive = Join-Path $work 'pi-env.tgz'
   curl.exe -fsSL --proto '=https' --proto-redir '=https' '${archiveUrl}' -o $archive
@@ -61,9 +69,28 @@ try {
   $binary = "package/bin/pi-env-windows-$arch/pi-env.exe"
   tar.exe -xzf $archive -C $work $binary
   if ($LASTEXITCODE -ne 0) { throw 'Could not unpack pi-env.' }
-  & (Join-Path $work $binary) install --gateway '${origin.replaceAll("'", "''")}'
+  $piEnv = Join-Path $work $binary
+  $data = (& $piEnv paths --json | ConvertFrom-Json).data
+  if (!$data) { throw 'Could not find where pi-env keeps its files.' }
+  $oldBinary = Join-Path $data 'bin\\pi-env.exe'
+  $oldAgents = { Get-Process -Name 'pi-env' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $oldBinary } }
+  $enrollment = Join-Path $data 'agent.json'
+  if (Test-Path -LiteralPath $enrollment) {
+    $service = (Get-Content -LiteralPath $enrollment -Raw -Encoding UTF8 | ConvertFrom-Json).service
+    if ($service -and $service.kind -eq 'schtasks') { $oldTask = $service.name }
+  }
+  if ($oldTask) { Stop-ScheduledTask -TaskName $oldTask -ErrorAction SilentlyContinue }
+  $deadline = (Get-Date).AddSeconds(10)
+  while (@(& $oldAgents).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  & $oldAgents | Stop-Process -Force -ErrorAction SilentlyContinue
+  $deadline = (Get-Date).AddSeconds(5)
+  while (@(& $oldAgents).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  if (@(& $oldAgents).Count) { throw 'The installed pi-env did not stop.' }
+  & $piEnv install --gateway '${origin.replaceAll("'", "''")}'
   if ($LASTEXITCODE -ne 0) { throw "pi-env install exited with code $LASTEXITCODE." }
+  $installed = $true
 } finally {
+  if (!$installed -and $oldTask) { Start-ScheduledTask -TaskName $oldTask -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 `;
