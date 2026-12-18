@@ -24,6 +24,8 @@ import {
   Profiles,
 } from "../src/agent/profiles.ts";
 import type { ToolRegistration } from "../src/agent/pi/durable.ts";
+import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
+import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
 import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -180,6 +182,29 @@ describe("tool profiles", () => {
     }
     for (const profile of ["empty", "pidu"] as const) {
       expect(PROFILES.groupsOf(profile)).not.toContain("computers");
+    }
+  });
+
+  it("offers none of Pi's coding tools anywhere, under any name a bot could call (MIPI-153)", () => {
+    const coding = ["read", "edit", "write", "bash", "powershell"];
+    // With the group on too: they come in with the owner's grant, in a later change.
+    for (const profile of PROFILE_NAMES) {
+      for (const kind of [undefined, "main", "bot", "cobot", "chat"] as const) {
+        for (const groups of [[], [...PROFILES.groupsOf(profile)]]) {
+          const offered = PROFILES.toolsFor(profile, kind, groups).map(({ name }) => name);
+          expect(
+            offered.filter((name) => coding.includes(name)),
+            `${profile} ${kind}`,
+          ).toEqual([]);
+        }
+      }
+    }
+    for (const extension of [...BUILT_IN_EXTENSIONS, ...OPTIONAL_EXTENSIONS]) {
+      const names = (extension.pi?.tools ?? []).map(({ name }) => name);
+      expect(
+        names.filter((name) => coding.includes(name)),
+        extension.name,
+      ).toEqual([]);
     }
   });
 

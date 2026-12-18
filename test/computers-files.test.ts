@@ -34,7 +34,6 @@ import {
   ReadRefused,
   type Requester,
 } from "../src/extensions/optional/computers/files.ts";
-import type { FrameJson } from "../src/extensions/optional/computers/frames.ts";
 import {
   computersExtension,
   computersSection,
@@ -47,7 +46,6 @@ import {
   type PcPath,
 } from "../src/extensions/optional/computers/paths.ts";
 import { ComputerOffline } from "../src/extensions/optional/computers/relay.ts";
-import { PiEnvError, type Reply } from "../src/extensions/optional/computers/session.ts";
 import type { AddedRoot, ComputerRecord } from "../src/extensions/optional/computers/store.ts";
 import {
   COBOT_REFUSAL,
@@ -62,6 +60,8 @@ import {
   NOT_OWNER_TURN,
   TURNED_OFF,
 } from "../src/extensions/optional/computers/tools.ts";
+
+import { FakePc, linuxPc } from "./helpers/fake-pc.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -124,157 +124,6 @@ describe("computer paths", () => {
     }
   });
 });
-
-/** A fake PC's files: folders, text files and links (by target), answering pi-env's file operations. */
-type Node =
-  | { readonly kind: "directory" }
-  | { readonly kind: "file"; readonly content: Uint8Array }
-  | { readonly kind: "symlink"; readonly target: string };
-
-class FakePc implements Requester {
-  readonly ops: { op: string; json: FrameJson }[] = [];
-  readonly #nodes = new Map<string, Node>();
-  readonly #handles = new Map<number, { path: string; index: number }>();
-  openError: string | undefined;
-  reportedSize: number | undefined;
-  #next = 1;
-  readonly os: string;
-  readonly home: string;
-
-  constructor(os: "linux" | "windows", home: string) {
-    this.os = os;
-    this.home = home;
-  }
-
-  dir(path: string): this {
-    this.#nodes.set(path, { kind: "directory" });
-    return this;
-  }
-
-  file(path: string, content: string | Uint8Array): this {
-    this.#nodes.set(path, {
-      kind: "file",
-      content: typeof content === "string" ? new TextEncoder().encode(content) : content,
-    });
-    return this;
-  }
-
-  link(path: string, target: string): this {
-    this.#nodes.set(path, { kind: "symlink", target });
-    return this;
-  }
-
-  get #sep(): string {
-    return this.os === "windows" ? "\\" : "/";
-  }
-
-  /** Follows links part by part, as `realpath` does. */
-  #resolve(path: string): string {
-    const flavor = this.os === "windows" ? "windows" : "posix";
-    const parsed = path.length > 0 ? parsePath(flavor, path) : undefined;
-    if (parsed === undefined || parsed.kind === "problem") throw new PiEnvError("ENOENT", path);
-    let current = parsed.path.root.replace(/[\\/]$/, "");
-    for (const part of parsed.path.parts) {
-      const wanted = `${current}${this.#sep}${part}`;
-      // NTFS finds a name in any case and answers with the name as it is stored.
-      const found = [...this.#nodes].find(([key]) =>
-        this.os === "windows" ? key.toLowerCase() === wanted.toLowerCase() : key === wanted,
-      );
-      if (found === undefined) throw new PiEnvError("ENOENT", wanted);
-      const [stored, node] = found;
-      current = node.kind === "symlink" ? this.#resolve(node.target) : stored;
-    }
-    return current === "" ? "/" : current;
-  }
-
-  async request(op: string, json: FrameJson): Promise<Reply> {
-    this.ops.push({ op, json });
-    const done = (result: FrameJson, payload = new Uint8Array()): Reply => ({
-      json: result,
-      payload,
-    });
-    switch (op) {
-      case "hello":
-        return done({ protocol: 1, version: "1.10.0", os: this.os, home: this.home });
-      case "realpath":
-        return done({ path: this.#resolve(json.path as string) });
-      case "opendir": {
-        const node = this.#nodes.get(json.path as string);
-        if (node?.kind !== "directory") throw new PiEnvError(node ? "ENOTDIR" : "ENOENT", "no");
-        const handle = this.#next++;
-        this.#handles.set(handle, { path: json.path as string, index: 0 });
-        return done({ handle });
-      }
-      case "readdir": {
-        const open = this.#handles.get(json.handle as number)!;
-        const prefix = `${open.path}${this.#sep}`;
-        const entries = [...this.#nodes]
-          .filter(
-            ([key]) => key.startsWith(prefix) && !key.slice(prefix.length).includes(this.#sep),
-          )
-          .map(([key, node]) => ({
-            name: key.slice(prefix.length),
-            info: {
-              kind: node.kind,
-              size: node.kind === "file" ? node.content.length : 0,
-            },
-          }));
-        const end = open.index + (json.max as number);
-        const batch = entries.slice(open.index, end);
-        open.index = end;
-        return done({ entries: batch, done: end >= entries.length });
-      }
-      case "open": {
-        expect(json.noFollow).toBe(true);
-        if (this.openError !== undefined) throw new PiEnvError(this.openError, "no");
-        const node = this.#nodes.get(json.path as string);
-        if (node?.kind !== "file") throw new PiEnvError(node ? "EISDIR" : "ENOENT", "no");
-        const handle = this.#next++;
-        this.#handles.set(handle, { path: json.path as string, index: 0 });
-        return done({
-          handle,
-          info: { kind: "file", size: this.reportedSize ?? node.content.length },
-        });
-      }
-      case "pread": {
-        const open = this.#handles.get(json.handle as number)!;
-        const node = this.#nodes.get(open.path) as { content: Uint8Array };
-        const start = json.offset as number;
-        return done({}, node.content.slice(start, start + (json.length as number)));
-      }
-      case "close":
-        this.#handles.delete(json.handle as number);
-        return done({});
-      default:
-        throw new PiEnvError("EINVAL", op);
-    }
-  }
-
-  get openHandles(): number {
-    return this.#handles.size;
-  }
-}
-
-function linuxPc(): FakePc {
-  return new FakePc("linux", "/home/me")
-    .dir("/home")
-    .dir("/home/me")
-    .dir("/home/me/src")
-    .dir("/home/me/src/app")
-    .file("/home/me/src/app/README.md", "# App\n")
-    .file("/home/me/src/app/.env", "SECRET=1")
-    .dir("/home/me/src/app/.ssh")
-    .file("/home/me/src/app/logo.png", new Uint8Array([137, 80, 78, 71, 0, 1]))
-    .link("/home/me/src/app/escape", "/home/me/private")
-    .link("/home/me/src/app/inside", "/home/me/src/app/docs")
-    .dir("/home/me/src/app/docs")
-    .file("/home/me/src/app/docs/a.txt", "inside a link")
-    .dir("/home/me/private")
-    .file("/home/me/private/notes.txt", "private")
-    .dir("/home/me/.ssh")
-    .dir("/home/me/Music")
-    .link("/home/me/projects", "/home/me/src");
-}
 
 const ROOTS = ["/home/me/src/app"];
 const LINUX = { flavor: "posix", home: "/home/me" } as const;

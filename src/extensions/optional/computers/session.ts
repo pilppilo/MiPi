@@ -52,7 +52,8 @@ interface Pending {
   readonly resolve: (reply: Reply) => void;
   readonly reject: (error: Error) => void;
   readonly onEvent: ((event: Reply) => void) | undefined;
-  readonly timer: ReturnType<typeof setTimeout> | undefined;
+  /** Ends its timer and its wait for an abort. */
+  readonly release: () => void;
 }
 
 type SessionState =
@@ -165,7 +166,8 @@ export class PiEnvSession {
 
   /**
    * Runs one operation. `onEvent` gets its progress (command output); `timeoutMs` cancels it and fails with code
-   * `timeout`.
+   * `timeout`, and aborting `signal` cancels it and fails with code `aborted`. Only a command and a scan stop on the PC
+   * when cancelled; any other operation runs to its end there, so a write is never given a signal.
    */
   request(
     op: string,
@@ -174,22 +176,32 @@ export class PiEnvSession {
       readonly payload?: Uint8Array;
       readonly onEvent?: (event: Reply) => void;
       readonly timeoutMs?: number;
+      readonly signal?: AbortSignal | undefined;
     } = {},
   ): Promise<Reply> {
+    const { signal } = options;
+    if (signal?.aborted) return Promise.reject(new PiEnvError("aborted", `${op} was stopped`));
     const state = this.#state;
     if (state.kind === "ended") return Promise.reject(state.error);
     if (state.kind === "syncing")
       return Promise.reject(new SessionLost("The session isn't open yet"));
     const id = this.#nextId++;
     return new Promise<Reply>((resolve, reject) => {
+      const cancel = (code: string, message: string) => {
+        this.#send(FRAME.cancel, id, {});
+        this.#settle(id)?.reject(new PiEnvError(code, message));
+      };
+      const onAbort = () => cancel("aborted", `${op} was stopped`);
       const timer =
         options.timeoutMs === undefined
           ? undefined
-          : setTimeout(() => {
-              this.#send(FRAME.cancel, id, {});
-              this.#settle(id)?.reject(new PiEnvError("timeout", `${op} took too long`));
-            }, options.timeoutMs);
-      this.#pending.set(id, { resolve, reject, onEvent: options.onEvent, timer });
+          : setTimeout(() => cancel("timeout", `${op} took too long`), options.timeoutMs);
+      const release = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      this.#pending.set(id, { resolve, reject, onEvent: options.onEvent, release });
+      signal?.addEventListener("abort", onAbort, { once: true });
       this.#send(FRAME.request, id, { ...fields, op }, options.payload);
     });
   }
@@ -203,7 +215,7 @@ export class PiEnvSession {
     const pending = this.#pending.get(id);
     if (pending === undefined) return undefined;
     this.#pending.delete(id);
-    if (pending.timer !== undefined) clearTimeout(pending.timer);
+    pending.release();
     return pending;
   }
 
