@@ -48,6 +48,9 @@ jobs:
       - name: Test the candidate
         id: test
         run: pnpm test
+      - name: Smoke-test the pinned pi-env protocol
+        id: smoke
+        run: node test/pi-env-protocol-smoke.mjs
       - name: Summarize the canary
         if: always()
         env:
@@ -56,12 +59,13 @@ jobs:
           UPGRADE: ${{ steps.upgrade.outcome }}
           CHECK: ${{ steps.check.outcome }}
           TEST: ${{ steps.test.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
         run: |
-          printf '### Pi Durable canary\n\nCurrent `%s` → target `%s`\n\n- Upgrade: %s\n- Check: %s\n- Test: %s\n' \
+          printf '### Pi Durable canary\n\nCurrent `%s` → target `%s`\n\n- Upgrade: %s\n- Check: %s\n- Test: %s\n- Smoke: %s\n' \
             "${CURRENT:-unresolved}" "${TARGET:-unresolved}" "${UPGRADE:-skipped}" \
-            "${CHECK:-skipped}" "${TEST:-skipped}" >> "$GITHUB_STEP_SUMMARY"
+            "${CHECK:-skipped}" "${TEST:-skipped}" "${SMOKE:-skipped}" >> "$GITHUB_STEP_SUMMARY"
       - name: Report a failed candidate
-        if: failure() && (steps.upgrade.outcome == 'failure' || steps.check.outcome == 'failure' || steps.test.outcome == 'failure')
+        if: failure() && (steps.upgrade.outcome == 'failure' || steps.check.outcome == 'failure' || steps.test.outcome == 'failure' || steps.smoke.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           CURRENT: ${{ steps.version.outputs.current }}
@@ -69,4 +73,5 @@ jobs:
           CANARY_UPGRADE_OUTCOME: ${{ steps.upgrade.outcome }}
           CANARY_CHECK_OUTCOME: ${{ steps.check.outcome }}
           CANARY_TEST_OUTCOME: ${{ steps.test.outcome }}
+          CANARY_SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
         run: node scripts/canary.ts report

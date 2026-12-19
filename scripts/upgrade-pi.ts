@@ -8,8 +8,14 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { rewritePackageManifest, rewriteWorkspaceConfig } from "./pi-upgrade.ts";
-import { isPiVersion } from "./pi-version.ts";
+import {
+  parseNpmIntegrity,
+  PI_ENV_INSTALL_PATH,
+  rewritePackageManifest,
+  rewritePiEnvPin,
+  rewriteWorkspaceConfig,
+} from "./pi-upgrade.ts";
+import { isPiVersion, PI_ENV_PACKAGE } from "./pi-version.ts";
 import { upstreamChanges } from "./release-notes.ts";
 
 const target = process.argv[2];
@@ -25,8 +31,19 @@ const run = (command: string, args: string[]) =>
 const manifest = rewritePackageManifest(readFileSync("package.json", "utf8"), target);
 // New lockstep releases need exact exceptions to pnpm's minimum release age.
 const workspace = rewriteWorkspaceConfig(readFileSync("pnpm-workspace.yaml", "utf8"), target);
+const rawIntegrity = execFileSync(
+  "npm",
+  ["view", `${PI_ENV_PACKAGE}@${target}`, "dist.integrity"],
+  { encoding: "utf8", shell: process.platform === "win32" },
+);
+const install = rewritePiEnvPin(
+  readFileSync(PI_ENV_INSTALL_PATH, "utf8"),
+  target,
+  parseNpmIntegrity(rawIntegrity),
+);
 const { current } = manifest;
 console.log(`Pi Durable ${current} → ${target} (${manifest.updated.join(", ")})`);
+console.log(`pi-env ${install.current} → ${target} (${PI_ENV_INSTALL_PATH})`);
 if (manifest.preserved.length > 0) {
   console.log("Preserved package.json pins: " + manifest.preserved.join(", "));
 }
@@ -36,6 +53,7 @@ if (workspace.preserved.length > 0) {
 
 writeFileSync("package.json", manifest.content);
 writeFileSync("pnpm-workspace.yaml", workspace.content);
+writeFileSync(PI_ENV_INSTALL_PATH, install.content);
 
 // The manifest changed on purpose, including when the caller is running in CI.
 run("pnpm", ["install", "--no-frozen-lockfile"]);

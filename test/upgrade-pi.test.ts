@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { rewritePackageManifest, rewriteWorkspaceConfig } from "../scripts/pi-upgrade.ts";
+import {
+  isSha512Base64,
+  parseNpmIntegrity,
+  piEnvPinProblems,
+  readPiEnvPin,
+  rewritePackageManifest,
+  rewritePiEnvPin,
+  rewriteWorkspaceConfig,
+} from "../scripts/pi-upgrade.ts";
 
 const current = "1.7.0";
 const target = "1.8.0-rc.1";
@@ -87,5 +95,68 @@ describe("Pi Durable upgrade rewrites", () => {
         "@earendil-works/pi-durable is not a dependency",
       );
     }
+  });
+});
+
+const oldIntegrity =
+  "fAcnNifV7dR/glxukumXCOtFKEjKH2+ToX66oCZwwZypAuZ9eekLTJnxw5wVOkTN3zk83s2uqRLSoVLJvPV59w==";
+// Valid canonical 64-byte base64 (512 bits): all zero bytes.
+const newIntegrity = "A".repeat(86) + "==";
+
+const installSource = (version: string, integrity: string) =>
+  [
+    "/** pin */",
+    `export const PI_ENV_VERSION = "${version}";`,
+    "const PI_ENV_INTEGRITY =",
+    `  "${integrity}";`,
+    "export const ok = true;",
+    "",
+  ].join("\n");
+
+describe("pi-env lockstep pin helpers", () => {
+  it("parses npm sha512 integrity strings and rejects invalid digests", () => {
+    expect(isSha512Base64(oldIntegrity)).toBe(true);
+    expect(isSha512Base64(newIntegrity)).toBe(true);
+    expect(parseNpmIntegrity(`sha512-${oldIntegrity}\n`)).toBe(oldIntegrity);
+    // Non-canonical trailing bits (index 1 = 'B' has non-zero lower 4 bits).
+    expect(isSha512Base64("A".repeat(85) + "B==")).toBe(false);
+    expect(isSha512Base64("short==")).toBe(false);
+    expect(() => parseNpmIntegrity(`sha256-${oldIntegrity}`)).toThrow(/sha512-/);
+    expect(() => parseNpmIntegrity("sha512-not-valid")).toThrow(/canonical 64-byte/);
+  });
+
+  it("rewrites PI_ENV_VERSION and PI_ENV_INTEGRITY in place and preserves formatting", () => {
+    const raw = installSource(current, oldIntegrity);
+    expect(rewritePiEnvPin(raw, target, newIntegrity)).toEqual({
+      content: installSource(target, newIntegrity),
+      current,
+    });
+    expect(rewritePiEnvPin(raw, current, oldIntegrity).content).toBe(raw);
+    expect(readPiEnvPin(raw)).toEqual({ version: current, integrity: oldIntegrity });
+    expect(() => rewritePiEnvPin(raw, "latest", newIntegrity)).toThrow(/SemVer/);
+    expect(() => rewritePiEnvPin(raw, target, "bad")).toThrow(/canonical 64-byte/);
+    expect(() => rewritePiEnvPin("export const x = 1;", target, newIntegrity)).toThrow(
+      /PI_ENV_VERSION/,
+    );
+    expect(() =>
+      rewritePiEnvPin(
+        `export const PI_ENV_VERSION = "1.7.0";\nexport const PI_ENV_VERSION = "1.7.0";\nconst PI_ENV_INTEGRITY = "${oldIntegrity}";`,
+        target,
+        newIntegrity,
+      ),
+    ).toThrow(/PI_ENV_VERSION/);
+  });
+
+  it("detects offline drift between package.json and install.ts", () => {
+    expect(piEnvPinProblems(manifest(current), installSource(current, oldIntegrity))).toEqual([]);
+    expect(piEnvPinProblems(manifest(target), installSource(current, oldIntegrity))).toEqual([
+      `PI_ENV_VERSION "${current}" does not match ${durable} "${target}".`,
+    ]);
+    expect(piEnvPinProblems(manifest(current), installSource(current, "bad"))).toEqual([
+      "PI_ENV_INTEGRITY is not a canonical 64-byte base64 SHA-512 digest.",
+    ]);
+    expect(piEnvPinProblems("{", installSource(current, oldIntegrity))[0]).toMatch(
+      /could not be parsed/,
+    );
   });
 });

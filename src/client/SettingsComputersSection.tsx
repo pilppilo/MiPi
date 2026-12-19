@@ -135,7 +135,9 @@ export function SettingsComputersSection({
   const [pairing, setPairing] = useState<
     { readonly code: PairingCode; readonly name?: string } | undefined
   >();
-  const [checked, setChecked] = useState<Record<string, string>>({});
+  const [checked, setChecked] = useState<
+    Record<string, { readonly text: string; readonly waiting: boolean }>
+  >({});
 
   const load = async (signal?: AbortSignal): Promise<void> => {
     const loaded = await computersApi.list(signal);
@@ -297,11 +299,24 @@ export function SettingsComputersSection({
           onCheck={() =>
             void act(`check:${computer.id}`, async () => {
               const result = await computersApi.check(computer.id);
-              const text =
+              const base =
                 result.exec.exitCode === 0
                   ? `Works: answered in ${result.milliseconds} ms`
                   : `Answered, but the test command failed (${result.exec.error ?? result.exec.exitCode})`;
-              setChecked((current) => ({ ...current, [computer.id]: text }));
+              const { version, expectedVersion } = result.hello;
+              const mismatch =
+                typeof version === "string" &&
+                typeof expectedVersion === "string" &&
+                version !== expectedVersion
+                  ? `pi-env ${version} differs from expected ${expectedVersion} — re-run the install command to update`
+                  : undefined;
+              setChecked((current) => ({
+                ...current,
+                [computer.id]: {
+                  text: mismatch === undefined ? base : `${base} · ${mismatch}`,
+                  waiting: mismatch !== undefined,
+                },
+              }));
             })
           }
           onRoots={async (change) => {
@@ -536,7 +551,7 @@ function ComputerGroup({
   readonly enabled: boolean;
   readonly locked: boolean;
   readonly busy: string | undefined;
-  readonly checked: string | undefined;
+  readonly checked: { readonly text: string; readonly waiting: boolean } | undefined;
   readonly onCheck: () => void;
   /** Changes the allowed folders, from the list as the server has it; why not, when it wasn't saved. */
   readonly onRoots: (
@@ -585,8 +600,10 @@ function ComputerGroup({
           value={status(computer, enabled)}
           {...(checked === undefined && idle(computer) === undefined
             ? {}
-            : { detail: [checked, idle(computer)].filter(Boolean).join(" · ") })}
-          {...((computer.fallbackPings ?? 0) > 0 ? { detailTone: "waiting" as const } : {})}
+            : { detail: [checked?.text, idle(computer)].filter(Boolean).join(" · ") })}
+          {...((computer.fallbackPings ?? 0) > 0 || checked?.waiting === true
+            ? { detailTone: "waiting" as const }
+            : {})}
         />
         <InfoRow title="ID" detail={copied}>
           <code className="computers-id" title={computer.id}>
