@@ -106,6 +106,13 @@ describe("Pi Durable canary issue report", () => {
     expect(report.body).toContain("docs/pi-durable-ledger.md");
   });
 
+  it("creates an issue when the smoke stage fails", () => {
+    const report = planCanaryReport([[]], { ...failure, stage: "smoke" });
+    expect(report).toMatchObject({ kind: "create", title });
+    expect(report.body).toContain("`smoke` stage failed");
+    expect(report.body).toContain(failure.runUrl);
+  });
+
   it("rejects malformed pages before creating an issue", () => {
     expect(() => planCanaryReport([[{ title }]], failure)).toThrow(/invalid issue/);
     expect(() => planCanaryReport({ message: "forbidden" }, failure)).toThrow(/pages/);

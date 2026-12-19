@@ -43,7 +43,11 @@ export interface ComputerRecordView {
 }
 
 export interface CheckResult {
-  readonly hello: Record<string, unknown>;
+  readonly hello: {
+    readonly version?: unknown;
+    readonly expectedVersion?: unknown;
+    readonly [key: string]: unknown;
+  };
   readonly exec: { readonly exitCode?: number; readonly output?: string; readonly error?: string };
   readonly milliseconds: number;
 }

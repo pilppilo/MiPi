@@ -1,6 +1,6 @@
 import { isPiVersion } from "./pi-version.ts";
 
-export const CANARY_STAGES = ["upgrade", "check", "test"] as const;
+export const CANARY_STAGES = ["upgrade", "check", "test", "smoke"] as const;
 
 type CanaryFailure = {
   readonly current: string;

@@ -126,7 +126,24 @@ try {
       console.log(installHelp(reply));
       break;
     }
-    case "check":
+    case "check": {
+      const result = await call<{
+        hello?: { version?: unknown; expectedVersion?: unknown };
+      }>("POST", `${BASE}/check`, { computer });
+      console.log(JSON.stringify(result, null, 2));
+      const version = result.hello?.version;
+      const expectedVersion = result.hello?.expectedVersion;
+      if (
+        typeof version === "string" &&
+        typeof expectedVersion === "string" &&
+        version !== expectedVersion
+      ) {
+        console.error(
+          `Warning: pi-env ${version} differs from expected ${expectedVersion}. Re-run the install command to update.`,
+        );
+      }
+      break;
+    }
     case "revoke":
     case "remove":
       console.log(JSON.stringify(await call("POST", `${BASE}/${command}`, { computer }), null, 2));
