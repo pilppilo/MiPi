@@ -1,6 +1,5 @@
 import { photo } from "./photo.ts";
 import { MAX_FILES, MAX_UPLOAD, decodedLength } from "../lib/chat-images.ts";
-import { findModel, modelOptions } from "./models-settings.ts";
 import {
   type KeyboardEvent,
   type Ref,
@@ -13,7 +12,9 @@ import {
 import { MAX_PROMPT_CHARACTERS } from "../protocol.ts";
 import { ConversationEffortPicker, ConversationModelPicker } from "./ConversationDetails.tsx";
 import { sendsMessage } from "./keys.ts";
-import { SendIcon, StopIcon } from "./marks.tsx";
+import { PHONE_LAYOUT, PlusIcon, SendIcon, StopIcon } from "./marks.tsx";
+import { effortLevels, effortName, findModel, modelOptions } from "./models-settings.ts";
+import { ModelSheet, runningModel } from "./ModelSheet.tsx";
 import { queuedRows } from "./session/sending.ts";
 import { MessageStamp } from "./Transcript.tsx";
 import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
@@ -30,6 +31,7 @@ interface ComposerProps {
 }
 
 const TYPING_IDLE_MS = 1_500;
+const NO_VISION = "Switch to a model that reads images.";
 
 const typingLabel = (usernames: readonly string[]): string => {
   if (usernames.length === 1) return `${usernames[0]} is typing…`;
@@ -40,12 +42,18 @@ const typingLabel = (usernames: readonly string[]): string => {
 /**
  * The message box (MIPI-129): the conversation's draft, what is queued behind a running reply, its model and thinking,
  * and Send and Stop. While a reply runs, Stop shows alone, and beside Send once there is text, so a phone can queue.
+ *
+ * On a phone (MIPI-168) it is one line at rest, and opens while it is typed in or holds something. Its model and
+ * thinking are one pill, which opens a sheet.
  */
 export function Composer({ session, name, readOnly, showSystem, promptRef }: ComposerProps) {
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const typingConversationRef = useRef<number | undefined>(undefined);
   const { activeConversation, activeConversationId, options } = session;
   const touch = useMedia(TOUCH_INPUT);
+  const phone = useMedia(PHONE_LAYOUT);
+  const [typingHere, setTypingHere] = useState(false);
+  const [choosingModel, setChoosingModel] = useState(false);
   const isConnected = session.status === "connected";
   const draft =
     activeConversationId === undefined ? "" : (session.drafts.get(activeConversationId) ?? "");
@@ -75,7 +83,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const attach = async (files: File[]) => {
     if (!available || activeConversationId === undefined || busy) return;
     if (!vision) {
-      setError("Switch to a model that reads images.");
+      setError(NO_VISION);
       return;
     }
     if (files.length + images.length > MAX_FILES) {
@@ -102,7 +110,10 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
       if (token === generation.current) setEncoding(undefined);
     }
   };
-  useEffect(() => setError(""), [activeConversationId]);
+  // Another conversation, or a model that can now read what was refused.
+  useEffect(() => setError(""), [activeConversationId, vision]);
+  // Another conversation's model, or a screen that has the menus: the sheet goes.
+  useEffect(() => setChoosingModel(false), [activeConversationId, phone]);
   const canControl = session.capabilities.has("run.control");
   const running = activeConversation?.live?.active === true;
   const canStop = running && canControl && !readOnly;
@@ -118,6 +129,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
 
   const updateDraft = (content: string): void => {
     if (activeConversationId === undefined) return;
+    setError("");
     session.setDraft(activeConversationId, content);
     if (!isConnected || content.length === 0) {
       stopTyping();
@@ -154,10 +166,32 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
     ? session.sending.filter(({ conversationId }) => conversationId === activeConversationId)
     : [];
 
+  const now = phone ? runningModel(options, activeConversation) : undefined;
+  const openOnPhone =
+    (typingHere && !readOnly) ||
+    choosingModel ||
+    hasText ||
+    busy ||
+    error !== "" ||
+    queued.length + joining.length > 0;
+
   return (
     <form
-      className="prompt-bar"
+      className={
+        phone ? `prompt-bar prompt-bar--phone${openOnPhone ? " is-open" : ""}` : "prompt-bar"
+      }
       onSubmit={submit}
+      onFocus={(event) => {
+        if (event.target instanceof HTMLTextAreaElement) setTypingHere(true);
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setTypingHere(false);
+      }}
+      onMouseDown={(event) => {
+        // On a phone, pressing one of its buttons mustn't put the keyboard away, or the box closes under the finger.
+        if (phone && event.target instanceof Element && event.target.closest("button") !== null)
+          event.preventDefault();
+      }}
       onDragOver={(e) => {
         if (available && e.dataTransfer.types.includes("Files")) e.preventDefault();
       }}
@@ -195,11 +229,11 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           ))}
         </div>
       )}
-      {available && known && !vision && !error && (
+      {available && known && !vision && !error && (!phone || images.length > 0) && (
         <span className="prompt-image-hint">Switch to a vision model to attach images.</span>
       )}
       {(error || over || busy) && (
-        <span role="status">
+        <span className="prompt-status" role="status">
           {busy ? "Preparing images…" : over ? "Remove images to fit four files and 2 MiB." : error}
         </span>
       )}
@@ -284,16 +318,36 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
             />
             <button
               type="button"
-              disabled={busy || !vision || images.length >= MAX_FILES}
+              className={phone ? "prompt-add" : undefined}
+              // A phone shows no hint beside it, so there it stays pressable and says why.
+              disabled={busy || (!vision && !phone) || images.length >= MAX_FILES}
               aria-label={vision ? "Attach images" : "Switch model to attach images"}
               title={vision ? "Attach up to four images" : "Switch to a model that reads images"}
-              onClick={() => picker.current?.click()}
+              onClick={() => {
+                if (vision) picker.current?.click();
+                else setError(NO_VISION);
+              }}
             >
-              ＋
+              {phone ? <PlusIcon /> : "＋"}
             </button>
           </>
         )}
-        {activeConversation === undefined ? null : (
+        {activeConversation === undefined ? null : now !== undefined ? (
+          <button
+            className="model-pill"
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={`Model, ${now.name}${configurable ? `, thinking ${effortName(now.effort)}` : ""}`}
+            inert={!openOnPhone}
+            disabled={!isConnected || readOnly}
+            onClick={() => setChoosingModel(true)}
+          >
+            <span>{now.name}</span>
+            {configurable && effortLevels(now.model).length > 1 ? (
+              <em>{effortName(now.effort)}</em>
+            ) : null}
+          </button>
+        ) : (
           <>
             <span className="prompt-picker">
               <ConversationModelPicker
@@ -339,7 +393,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
             <StopIcon />
           </button>
         ) : null}
-        {canStop && !hasText ? null : (
+        {(canStop || phone) && !hasText ? null : (
           <button
             className="send-button"
             type="submit"
@@ -353,6 +407,18 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           </button>
         )}
       </div>
+      {choosingModel && phone && now !== undefined && activeConversation !== undefined ? (
+        <ModelSheet
+          key={activeConversation.id}
+          name={name}
+          running={now}
+          configurable={configurable}
+          disabled={!isConnected || readOnly}
+          onConfigure={(change) => session.configureConversation(activeConversation.id, change)}
+          onRefusalSeen={() => session.clearError()}
+          onClose={() => setChoosingModel(false)}
+        />
+      ) : null}
     </form>
   );
 }

@@ -1,0 +1,278 @@
+/**
+ * A phone's model choice (MIPI-168): one pill in the message box, and the sheet it opens, with the models by provider
+ * and how hard the chosen one thinks. Each pick saves at once. A wide screen keeps the two menus.
+ */
+import {
+  type CSSProperties,
+  type PointerEvent,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
+import type {
+  ModelChoice,
+  ModelOptions,
+  ModelRef,
+  ModelThinkingLevel,
+  Options,
+} from "../protocol.ts";
+import {
+  clampEffort,
+  effortLevels,
+  effortName,
+  findModel,
+  groupModels,
+  modelKey,
+  modelOptions,
+  parseModelKey,
+} from "./models-settings.ts";
+import { CheckIcon } from "./marks.tsx";
+import { modelName } from "./names.ts";
+import type { ConversationChange, MutationResult } from "./session/session-client.ts";
+import type { ConversationSnapshot } from "./session/session-state.ts";
+import { Sheet } from "./Sheet.tsx";
+
+/** How long a saved pick shows before what the agent holds wins again, if it never says it changed. */
+const SETTLE_MS = 2_000;
+
+export interface RunningModel {
+  readonly options: ModelOptions;
+  readonly ref: ModelRef;
+  /** Undefined when the conversation's model is no longer offered. */
+  readonly model: ModelChoice | undefined;
+  readonly name: string;
+  /** How hard it thinks: `chosenEffort`, as far as the model goes. */
+  readonly effort: ModelThinkingLevel;
+  /** What was asked for. A new model takes this one, so a weaker model in between, or a gone one, loses nothing. */
+  readonly chosenEffort: ModelThinkingLevel;
+}
+
+/** What a conversation runs on now; undefined with no models to pick, or from an agent that sends them by id alone. */
+export function runningModel(
+  options: Options | undefined,
+  conversation: ConversationSnapshot | undefined,
+): RunningModel | undefined {
+  const known = modelOptions(options);
+  if (known === undefined || known.models.length === 0) return undefined;
+  const agent = conversation?.agent;
+  const ref = agent?.model ?? known.defaultModel;
+  const model = findModel(known, ref);
+  const chosenEffort = agent?.thinkingLevel ?? known.defaultThinkingLevel ?? "off";
+  return {
+    options: known,
+    ref,
+    model,
+    name: model?.name ?? modelName(ref.modelId, options),
+    effort: clampEffort(model, chosenEffort),
+    chosenEffort,
+  };
+}
+
+const tokens = (count: number): string =>
+  count >= 1_000_000 ? `${+(count / 1_000_000).toFixed(1)}M` : `${Math.round(count / 1_000)}K`;
+
+const about = (model: ModelChoice): string =>
+  `${tokens(model.contextWindow)} context${model.input.includes("image") ? ", reads images" : ""}`;
+
+/**
+ * What was just picked, shown at once: until the agent's own value moves, the pick is refused, or it settles unchanged.
+ */
+function usePicked<T extends string>(
+  current: T,
+  send: (value: T) => Promise<MutationResult> | void,
+): readonly [shown: T, pick: (value: T) => void, refusal: string | undefined] {
+  const [picked, setPicked] = useState<T>();
+  const [refusal, setRefusal] = useState<string>();
+  const latest = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    clearTimeout(timer.current);
+    setPicked(undefined);
+  }, [current]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const pick = (value: T): void => {
+    if (value === (picked ?? current)) return;
+    const turn = ++latest.current;
+    clearTimeout(timer.current);
+    setPicked(value);
+    setRefusal(undefined);
+    void Promise.resolve(send(value)).then((result) => {
+      // A later pick answers for itself.
+      if (turn !== latest.current) return;
+      if (result !== undefined && !result.ok) {
+        setPicked(undefined);
+        setRefusal(result.message);
+        return;
+      }
+      timer.current = setTimeout(() => setPicked(undefined), SETTLE_MS);
+    });
+  };
+  return [picked ?? current, pick, refusal];
+}
+
+export function ModelSheet({
+  name,
+  running,
+  configurable,
+  disabled,
+  onConfigure,
+  onRefusalSeen,
+  onClose,
+}: {
+  /** The open conversation's name. */
+  readonly name: string | undefined;
+  readonly running: RunningModel;
+  /** The agent has `models.configure`: effort can be set, and goes with a new model. */
+  readonly configurable: boolean;
+  readonly disabled: boolean;
+  readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
+  /** A refusal showed here, so the app needn't show it again once the sheet is gone. */
+  readonly onRefusalSeen: () => void;
+  readonly onClose: () => void;
+}) {
+  const { options, effort, chosenEffort } = running;
+  const [chosen, pickModel, modelRefusal] = usePicked(modelKey(running.ref), (key) => {
+    const ref = parseModelKey(key);
+    if (ref === undefined) return;
+    return onConfigure(
+      configurable
+        ? { model: ref, thinkingLevel: clampEffort(findModel(options, ref), chosenEffort) }
+        : { model: ref },
+    );
+  });
+  const model = findModel(options, parseModelKey(chosen));
+  const [level, pickLevel, levelRefusal] = usePicked<ModelThinkingLevel>(effort, (thinkingLevel) =>
+    onConfigure({ thinkingLevel }),
+  );
+  const refusal = modelRefusal ?? levelRefusal;
+  const seen = useEffectEvent(onRefusalSeen);
+  useEffect(() => {
+    if (refusal === undefined) return;
+    return () => seen();
+  }, [refusal]);
+  return (
+    <Sheet title="Model" subtitle={name} onClose={onClose}>
+      <div className="phone-sheet-scroll model-list" role="radiogroup" aria-label="Model">
+        {refusal === undefined ? null : (
+          <p className="ui-footnote ui-footnote--danger" role="alert">
+            {refusal}
+          </p>
+        )}
+        {model !== undefined ? null : (
+          <p className="ui-footnote">{running.name} isn't available any more. Pick another.</p>
+        )}
+        {groupModels(options).map((group) => (
+          <section key={group.provider} aria-label={group.name}>
+            <h3 className="ui-caption">{group.name}</h3>
+            <div className="ui-group">
+              {group.models.map((choice) => {
+                const key = modelKey({ provider: choice.provider, modelId: choice.id });
+                const on = key === chosen;
+                return (
+                  <button
+                    key={key}
+                    className="ui-row ui-row--plain ui-row--button"
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    disabled={disabled}
+                    onClick={() => pickModel(key)}
+                  >
+                    <span className="ui-row-text">
+                      <span className="ui-row-title">{choice.name}</span>
+                      <small className="ui-row-detail">{about(choice)}</small>
+                    </span>
+                    {on ? <CheckIcon /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+      {configurable ? (
+        <Thinking
+          levels={effortLevels(model)}
+          value={clampEffort(model, level)}
+          disabled={disabled}
+          onPick={pickLevel}
+        />
+      ) : null}
+    </Sheet>
+  );
+}
+
+/**
+ * Thinking as one slider with a stop for each level the model takes, so two levels and seven fit the same space. A
+ * drag shows each stop it passes and saves where it is let go; the keyboard and screen readers get a range input.
+ */
+function Thinking({
+  levels,
+  value,
+  disabled,
+  onPick,
+}: {
+  readonly levels: readonly ModelThinkingLevel[];
+  readonly value: ModelThinkingLevel;
+  readonly disabled: boolean;
+  readonly onPick: (level: ModelThinkingLevel) => void;
+}) {
+  const [held, setHeld] = useState<ModelThinkingLevel>();
+  const shown = held !== undefined && levels.includes(held) ? held : value;
+  const at = levels.indexOf(shown);
+  const last = levels.length - 1;
+  const under = (event: PointerEvent<HTMLElement>): ModelThinkingLevel => {
+    const box = event.currentTarget.getBoundingClientRect();
+    // The thumb's middle travels between half its width from either end.
+    const part = (event.clientX - box.left - 14) / Math.max(1, box.width - 28);
+    return levels[Math.round(Math.max(0, Math.min(1, part)) * last)]!;
+  };
+  return (
+    <div className="thinking-choice">
+      <div className="thinking-choice-head">
+        <span>Thinking</span>
+        <span className="ui-value">{last < 1 ? "Not adjustable" : effortName(shown)}</span>
+      </div>
+      {last < 1 ? null : (
+        <div
+          className="thinking-slider"
+          data-own-drag="true"
+          style={{ "--at": at / last } as CSSProperties}
+          onPointerDown={(event) => {
+            if (disabled) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setHeld(under(event));
+          }}
+          onPointerMove={(event) => {
+            if (held !== undefined) setHeld(under(event));
+          }}
+          onPointerUp={(event) => {
+            if (held === undefined) return;
+            onPick(under(event));
+            setHeld(undefined);
+          }}
+          onPointerCancel={() => setHeld(undefined)}
+        >
+          <span className="thinking-track" aria-hidden="true">
+            {levels.map((level, index) => (
+              <i key={level} className={index <= at ? "is-on" : undefined} />
+            ))}
+          </span>
+          <span className="thinking-thumb" aria-hidden="true" />
+          <input
+            type="range"
+            min={0}
+            max={last}
+            step={1}
+            value={at}
+            disabled={disabled}
+            aria-label="Thinking"
+            aria-valuetext={effortName(shown)}
+            onChange={(event) => onPick(levels[Number(event.currentTarget.value)]!)}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

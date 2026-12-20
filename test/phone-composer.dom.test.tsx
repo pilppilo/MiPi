@@ -1,0 +1,321 @@
+/** The message box, its model pill and the sheet it opens, on a phone (MIPI-168). */
+import { act, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Composer } from "../src/client/Composer.tsx";
+import { PHONE_LAYOUT } from "../src/client/marks.tsx";
+import { Sheet } from "../src/client/Sheet.tsx";
+import type { MutationResult } from "../src/client/session/session-client.ts";
+import type { PiSession } from "../src/client/usePiSession.ts";
+import type { ModelOptions, QueuedInput } from "../src/protocol.ts";
+import { cleanup, click, mount, press } from "./helpers/dom.tsx";
+import { modelOptionsFixture } from "./helpers/model-options.ts";
+
+let phone = true;
+
+beforeEach(() => {
+  phone = true;
+  vi.useFakeTimers();
+  vi.spyOn(window, "matchMedia").mockImplementation(
+    (query) =>
+      ({
+        matches: query === PHONE_LAYOUT && phone,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }) as unknown as MediaQueryList,
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+interface Given {
+  readonly draft?: string;
+  readonly running?: boolean;
+  readonly readOnly?: boolean;
+  readonly capabilities?: readonly string[];
+  readonly queued?: readonly QueuedInput[];
+  readonly agent?: object;
+  readonly options?: ModelOptions;
+  readonly configure?: (id: number, change: object) => Promise<MutationResult>;
+  readonly clearError?: () => void;
+}
+const saved = (): Promise<MutationResult> => Promise.resolve({ ok: true });
+
+function composer({
+  draft = "",
+  running = false,
+  readOnly = false,
+  capabilities = ["run.control", "models.configure", "chat.images"],
+  queued = [],
+  agent,
+  options = modelOptionsFixture,
+  configure = saved,
+  clearError = () => undefined,
+}: Given = {}): ReactNode {
+  const session = {
+    status: "connected",
+    capabilities: new Set(capabilities),
+    activeConversationId: 1,
+    activeConversation: {
+      id: 1,
+      entries: [],
+      earlier: false,
+      gaps: [],
+      live: running ? { active: true, text: "" } : null,
+      tools: [],
+      compactions: [],
+      queued,
+      typing: [],
+      agent,
+    },
+    drafts: new Map([[1, draft]]),
+    pictures: new Map(),
+    sending: [],
+    options,
+    configureConversation: configure,
+    clearError,
+  } as unknown as PiSession;
+  return (
+    <Composer
+      session={session}
+      name="Scout"
+      readOnly={readOnly}
+      showSystem={false}
+      promptRef={null}
+    />
+  );
+}
+
+/** Mounts into the app's own root, which a sheet makes inert. */
+function open(given: Given = {}): ReturnType<typeof mount> {
+  const ui = mount(composer(given));
+  ui.host.id = "root";
+  return ui;
+}
+const button = (name: string): HTMLButtonElement | null =>
+  document.querySelector(`button[aria-label="${name}"]`);
+const pill = (): HTMLButtonElement => document.querySelector(".model-pill")!;
+const sheet = (): HTMLElement | null => document.querySelector('[role="dialog"]');
+const radio = (name: string): HTMLButtonElement =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((row) =>
+    row.textContent?.startsWith(name),
+  )!;
+const isOpen = (ui: { host: HTMLElement }): boolean =>
+  ui.host.querySelector("form")!.classList.contains("is-open");
+const passes = (ms: number): void => act(() => vi.advanceTimersByTime(ms));
+
+describe("the message box on a phone", () => {
+  it("is one line at rest and opens while it is typed in or holds something", () => {
+    const ui = open();
+    expect(isOpen(ui)).toBe(false);
+    expect(pill().hasAttribute("inert")).toBe(true);
+    const text = ui.host.querySelector("textarea")!;
+    act(() => text.focus());
+    expect(isOpen(ui)).toBe(true);
+    act(() => text.blur());
+    expect(isOpen(ui)).toBe(false);
+    ui.rerender(composer({ draft: "Hi" }));
+    expect(isOpen(ui)).toBe(true);
+    ui.rerender(
+      composer({
+        queued: [{ submissionId: 7, mode: "followUp", text: "Later", withdrawable: true }],
+      }),
+    );
+    expect(isOpen(ui)).toBe(true);
+    expect(ui.host.textContent).toContain("Later");
+  });
+
+  it("shows Send only with something to send, Stop while a reply runs, and both when both apply", () => {
+    const shown = () => [button("Send") !== null, button("Stop") !== null];
+    const ui = open();
+    expect(shown()).toEqual([false, false]);
+    ui.rerender(composer({ draft: "Hi" }));
+    expect(shown()).toEqual([true, false]);
+    ui.rerender(composer({ running: true }));
+    expect(shown()).toEqual([false, true]);
+    ui.rerender(composer({ running: true, draft: "Hi" }));
+    expect(shown()).toEqual([true, true]);
+    ui.rerender(composer({ running: true, capabilities: [] }));
+    expect(shown()).toEqual([false, false]);
+  });
+
+  it("keeps + pressable on a model that can't read images, and says why", () => {
+    const ui = open();
+    const add = button("Switch model to attach images")!;
+    expect(add.disabled).toBe(false);
+    click(add);
+    expect(ui.host.querySelector('[role="status"]')?.textContent).toContain(
+      "Switch to a model that reads images",
+    );
+    // The refusal goes with the model it was about.
+    ui.rerender(
+      composer({ agent: { model: { provider: "gateway", modelId: "big/model" } }, draft: "" }),
+    );
+    expect(ui.host.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("keeps the two menus and an always-present Send on a wide screen", () => {
+    phone = false;
+    const ui = open();
+    expect(ui.host.querySelector("form")!.className).toBe("prompt-bar");
+    expect(document.querySelector(".model-pill")).toBeNull();
+    expect(document.querySelectorAll('button[aria-haspopup="listbox"]')).toHaveLength(2);
+    expect(button("Send")).not.toBeNull();
+  });
+
+  it("keeps the old pickers for an agent that sends models without their provider", () => {
+    const ui = open({
+      options: {
+        defaultModel: "a/b",
+        models: [{ id: "a/b", name: "B" }],
+      } as unknown as ModelOptions,
+    });
+    expect(document.querySelector(".model-pill")).toBeNull();
+    expect(ui.host.querySelector(".prompt-picker")).not.toBeNull();
+  });
+});
+
+describe("the model sheet", () => {
+  it("names the model and its effort, and leaves out an effort with no choice or no capability", () => {
+    const ui = open({ draft: "Hi" });
+    expect(pill().textContent).toBe("DeepSeekHigh");
+    ui.rerender(
+      composer({ draft: "Hi", agent: { model: { provider: "gateway", modelId: "big/model" } } }),
+    );
+    expect(pill().textContent).toBe("Big Model");
+    ui.rerender(composer({ draft: "Hi", capabilities: [] }));
+    expect(pill().textContent).toBe("DeepSeek");
+  });
+
+  it("lists models by provider, saves a pick at once and stays open", async () => {
+    const configure = vi.fn(saved);
+    open({ draft: "Hi", configure });
+    click(pill());
+    expect(sheet()!.getAttribute("aria-label")).toBe("Model, Scout");
+    expect([...sheet()!.querySelectorAll("h3")].map((h) => h.textContent)).toEqual([
+      "OpenCode Go",
+      "Gateway",
+    ]);
+    expect(radio("Big Model").textContent).toBe("Big Model200K context, reads images");
+    expect(radio("DeepSeek").getAttribute("aria-checked")).toBe("true");
+    await act(async () => click(radio("Big Model")));
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, {
+      model: { provider: "gateway", modelId: "big/model" },
+      thinkingLevel: "off",
+    });
+    expect(radio("Big Model").getAttribute("aria-checked")).toBe("true");
+    expect(sheet()!.textContent).toContain("Not adjustable");
+    expect(sheet()).not.toBeNull();
+  });
+
+  it("has a thinking stop for each level the model takes", async () => {
+    const configure = vi.fn(saved);
+    open({ draft: "Hi", configure });
+    click(pill());
+    const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+    expect([range.max, range.value, range.getAttribute("aria-valuetext")]).toEqual([
+      "2",
+      "2",
+      "High",
+    ]);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "1");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
+    expect(range.getAttribute("aria-valuetext")).toBe("Low");
+  });
+
+  it("picks a model without an effort, and shows no slider, without models.configure", async () => {
+    const configure = vi.fn(saved);
+    open({ draft: "Hi", configure, capabilities: [] });
+    click(pill());
+    expect(sheet()!.querySelector('input[type="range"]')).toBeNull();
+    await act(async () => click(radio("Big Model")));
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, {
+      model: { provider: "gateway", modelId: "big/model" },
+    });
+  });
+
+  it("keeps the effort asked for when the old model is gone", async () => {
+    const configure = vi.fn(saved);
+    open({
+      draft: "Hi",
+      configure,
+      agent: { model: { provider: "gone", modelId: "old/one" }, thinkingLevel: "high" },
+    });
+    expect(pill().textContent).toBe("one");
+    click(pill());
+    expect(sheet()!.textContent).toContain("one isn't available any more");
+    await act(async () => click(radio("DeepSeek")));
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, {
+      model: { provider: "opencode-go", modelId: "deepseek" },
+      thinkingLevel: "high",
+    });
+  });
+
+  it("shows no pill with no models to pick", () => {
+    open({ draft: "Hi", options: { ...modelOptionsFixture, models: [] } });
+    expect(document.querySelector(".model-pill")).toBeNull();
+  });
+
+  it("puts a refused pick back, says why, and doesn't leave the error behind it", async () => {
+    const clearError = vi.fn();
+    const ui = open({
+      draft: "Hi",
+      clearError,
+      configure: () => Promise.resolve({ ok: false, message: "Not offered" }),
+    });
+    click(pill());
+    await act(async () => click(radio("Big Model")));
+    expect(radio("DeepSeek").getAttribute("aria-checked")).toBe("true");
+    expect(sheet()!.querySelector('[role="alert"]')?.textContent).toBe("Not offered");
+    expect(clearError).not.toHaveBeenCalled();
+    ui.unmount();
+    expect(clearError).toHaveBeenCalledOnce();
+  });
+
+  it("makes the app inert, closes on Esc without stopping the reply, and gives focus back", () => {
+    const ui = open({ draft: "Hi", running: true });
+    const onWindow = vi.fn();
+    window.addEventListener("keydown", onWindow);
+    act(() => pill().focus());
+    click(pill());
+    expect(ui.host.inert).toBe(true);
+    expect(document.activeElement).toBe(sheet());
+    expect(press("Escape")).toBe(false);
+    passes(300);
+    expect(sheet()).toBeNull();
+    expect(ui.host.inert).toBe(false);
+    expect(document.activeElement).toBe(pill());
+    expect(onWindow).not.toHaveBeenCalled();
+    window.removeEventListener("keydown", onWindow);
+  });
+});
+
+it("closes the topmost sheet first, and frees the app with the last", () => {
+  const closed: string[] = [];
+  const both = (second: boolean) => (
+    <>
+      <Sheet title="First" onClose={() => closed.push("first")}>
+        one
+      </Sheet>
+      {second ? (
+        <Sheet title="Second" onClose={() => closed.push("second")}>
+          two
+        </Sheet>
+      ) : null}
+    </>
+  );
+  const ui = mount(both(true));
+  ui.host.id = "root";
+  press("Escape");
+  passes(300);
+  expect(closed).toEqual(["second"]);
+  ui.rerender(both(false));
+  press("Escape");
+  passes(300);
+  expect(closed).toEqual(["second", "first"]);
+});

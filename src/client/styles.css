@@ -1043,6 +1043,142 @@ textarea {
   block-size: 1rem;
 }
 
+/*
+ * A phone's message box (MIPI-168): one line at rest, two once it is typed in or holds something. The buttons sit on
+ * its bottom edge either way, so opening it is only padding, and that can move.
+ */
+.prompt-bar--phone {
+  position: relative;
+  inline-size: calc(100% - 24px - var(--safe-left) - var(--safe-right));
+  padding: 13px 16px 13px 56px;
+  border-color: var(--line);
+  border-radius: 27px;
+  transition: padding 0.42s var(--spring);
+}
+
+/* Without + at its start. */
+.prompt-bar--phone:not(:has(.prompt-add)) {
+  padding-inline-start: 20px;
+}
+
+.prompt-bar--phone.is-open {
+  padding: 13px 18px 55px;
+}
+
+.prompt-bar--phone:focus-within {
+  border-color: var(--line);
+}
+
+.prompt-bar--phone textarea {
+  max-block-size: min(32dvh, 10rem);
+  font-size: 17px;
+  line-height: 26px;
+}
+
+.prompt-bar--phone .prompt-controls {
+  position: absolute;
+  inset: auto 7px 7px;
+  gap: 8px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.prompt-bar--phone .prompt-controls > button {
+  pointer-events: auto;
+}
+
+.prompt-bar--phone :is(.prompt-add, .send-button, .stop-button) {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 38px;
+  block-size: 38px;
+  min-block-size: 0;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.prompt-bar--phone :is(.send-button, .stop-button) {
+  animation: prompt-button-in 0.4s var(--spring);
+}
+
+/* A finger needs more than what is drawn. */
+.prompt-bar--phone :is(.prompt-add, .send-button, .stop-button, .model-pill) {
+  position: relative;
+}
+
+.prompt-bar--phone :is(.prompt-add, .send-button, .stop-button, .model-pill)::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.prompt-add {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.prompt-add svg {
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+/* The model leads, its effort follows quietly. */
+.prompt-bar--phone .model-pill {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-inline-size: 0;
+  block-size: 38px;
+  min-block-size: 0;
+  padding: 0 15px;
+  border-radius: 19px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    opacity 0.2s,
+    translate 0.42s var(--spring);
+}
+
+.prompt-bar--phone .model-pill[inert] {
+  opacity: 0;
+  translate: -10px 0;
+}
+
+.model-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-pill em {
+  color: var(--muted);
+  font-style: normal;
+  font-weight: 400;
+}
+
+/* At rest the line is the placeholder's. */
+.prompt-bar--phone:not(.is-open) .typing-indicator {
+  opacity: 0;
+}
+
+.prompt-bar--phone .prompt-status {
+  display: block;
+  padding-block-end: 8px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+@keyframes prompt-button-in {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
 .queued-inputs {
   display: grid;
   gap: 0.25rem;
