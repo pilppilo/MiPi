@@ -8,7 +8,7 @@ After `pnpm install`:
 
     node docs/mockups/native-and-modern/build.mjs
 
-Then open `dist/index.html` (git-ignored) and switch between PC and Phone at the top. On the phone, drag with the mouse as you would a finger and hold a message for its menu. Settings → Appearance switches between MiPi and Modern. On a PC only Modern is drawn: MiPi there stays the app as it is.
+Then open `docs/mockups/native-and-modern/dist/index.html` (git-ignored; not the `dist/` at the repo root, which is the real client) and switch between PC and Phone at the top. On the phone, drag with the mouse as you would a finger and hold a message for its menu. Settings → Appearance switches between MiPi and Modern. On a PC only Modern is drawn: MiPi there stays the app as it is.
 
 It builds the real client with the files in `src/` standing in for their namesakes in `src/client/`. They were copied at `d1b8758`; if the client has moved on and the build breaks, check out that commit.
 
@@ -27,4 +27,6 @@ It builds the real client with the files in `src/` standing in for their namesak
 
 - The stand-ins replace components for every screen size. The real ones must keep today's desktop layout.
 - The sample data never exercises hold alerts, queued messages, **Send now**, the read-only banner or partial capabilities.
+- `BotSheet.tsx` has a made-up Calendar page under Plugs (`PLUG_ACTIONS`, `plugs`). Leave it out, as MIPI-168 says.
+- `touch.ts` copies with `document.execCommand` and builds its menu with `innerHTML`, and `NewSideChat` in `Modern.tsx` ignores `Esc` and leaves the app behind it live. The spec says how the real ones work.
 - `BotSheet.tsx` leaves out the "It can use" tool list that `ConversationDetails.tsx` has.

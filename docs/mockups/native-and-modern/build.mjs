@@ -20,13 +20,10 @@ await build({
       name: "mockup",
       enforce: "pre",
       resolveId(source, importer) {
-        const name = path.basename(source);
-        const from = importer?.replaceAll("\\", "/");
-        if (
-          source.startsWith("./") &&
-          ours.has(name) &&
-          path.posix.dirname(from ?? "") + "/" === client
-        )
+        // Only a file beside its importer in src/client/: "./session/style.ts" is the app's own.
+        const name = source.slice(2);
+        if (source !== `./${name}` || !ours.has(name) || importer === undefined) return;
+        if (`${path.posix.dirname(importer.replaceAll("\\", "/"))}/` === client)
           return client + name;
       },
       load(id) {

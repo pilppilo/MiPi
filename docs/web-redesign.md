@@ -325,6 +325,17 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 - **Menus** (`ChoiceMenu`): pop out of their control with the tick on the left; same keys and roles as today.
 - **New side chat** asks its name in an alert. **New bot**, **search** and **Settings** use the same sheets and rows; search gets a ✕.
 
+**Must keep.** None of this is in the mockup's sample data, so check each one by hand and by test:
+
+- approval cards, hold alerts above the chat, and the read-only banner with Restore
+- queued messages, **Send now**, and a stopped message coming back to its draft
+- every capability gate, with empty and partial sets (`test/chat-session-capabilities.test.tsx`)
+
+**Not as the mockup does it:**
+
+- Copy uses `navigator.clipboard.writeText` from the press itself, and says so when the browser refuses. Menus are React elements, never `innerHTML`.
+- Every layer (sheet, alert, menu, held message) joins the one topmost-first `Esc` order, makes what is behind it `inert`, and gives focus back. The mockup's side chat alert does neither.
+
 #### Colours of the phone look (light / dark)
 
 | Token                            | Light                 | Dark                  |
@@ -370,6 +381,15 @@ Pure `#ffffff` or `#000000` pages on a phone, neutral greys, no tint; filled con
 - **Right, `344px`:** the open bot's controls beside its chat, shown and hidden from a button in the header. From `68rem`; below that they lie over the chat and start hidden. Approvals show in the chat only.
 - Hold alerts keep their place in the sidebar. The mockup leaves them out.
 - The model list hangs from its pill; other sheets are centred windows. No tabs, swipes or held-message menu.
+
+Its greys as drawn, to settle with the review. In the dark, `--bg` differs from the phone's and from MiPi's, so `THEME_COLORS` and the theme-color metas follow design, theme and screen together.
+
+| Token (PC)            | Light                 | Dark                  |
+| --------------------- | --------------------- | --------------------- |
+| `--side` / `--bg`     | `#f7f7f8` / `#ffffff` | `#0c0c0d` / `#141415` |
+| `--soft` / `--bubble` | `#f0f0f1` / `#f0f0f2` | `#242426` / `#28282b` |
+| `--box` (message box) | `#f4f4f5`             | `#212123`             |
+| `--group` / `--sheet` | `#f4f4f5` / `#ffffff` | `#1e1e20` / `#1b1b1d` |
 
 #### Modern: a bot's page
 
