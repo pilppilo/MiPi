@@ -7,6 +7,7 @@
 import {
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
+  type MouseEvent,
   type ReactNode,
   useId,
   useState,
@@ -232,7 +233,7 @@ export function NavRow({
   readonly disabled?: boolean;
   /** The section shown, in a list of sections. */
   readonly current?: boolean;
-  readonly onClick: () => void;
+  readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   return (
     <button

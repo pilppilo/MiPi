@@ -292,6 +292,50 @@ describe("the model sheet", () => {
     await act(async () => pending.resolve({ ok: true }));
   });
 
+  it("keeps an earlier effort refusal from replacing the result of a later model pick", async () => {
+    const pending = Promise.withResolvers<MutationResult>();
+    const configure = vi.fn(saved).mockImplementationOnce(() => pending.promise);
+    const other = { ...modelOptionsFixture.models[0]!, id: "other", name: "Other Model" };
+    const clearError = vi.fn();
+    open({
+      draft: "Hi",
+      configure,
+      clearError,
+      options: {
+        ...modelOptionsFixture,
+        models: [...modelOptionsFixture.models, other],
+      },
+    });
+    click(pill());
+    const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "1");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => click(radio("Other Model")));
+    await act(async () => pending.resolve({ ok: false, message: "Older effort refused" }));
+    expect(sheet()!.querySelector('[role="alert"]')).toBeNull();
+    expect(clearError).not.toHaveBeenCalled();
+    expect(radio("Other Model").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("guards synchronous repeated model picks and recovers after a rejected promise", async () => {
+    const pending = Promise.withResolvers<MutationResult>();
+    const configure = vi.fn(saved).mockImplementationOnce(() => pending.promise);
+    open({ draft: "Hi", configure });
+    click(pill());
+    act(() => {
+      radio("Big Model").click();
+      radio("Big Model").click();
+    });
+    expect(configure).toHaveBeenCalledOnce();
+    await act(async () => pending.reject(new Error("Connection lost")));
+    expect(sheet()!.querySelector('[role="alert"]')?.textContent).toBe("Connection lost");
+    await act(async () => click(radio("Big Model")));
+    expect(configure).toHaveBeenCalledTimes(2);
+    expect(sheet()!.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("picks a model without an effort, and shows no slider, without models.configure", async () => {
     const configure = vi.fn(saved);
     open({ draft: "Hi", configure, capabilities: [] });
@@ -336,7 +380,7 @@ describe("the model sheet", () => {
     await act(async () => click(radio("Big Model")));
     expect(radio("DeepSeek").getAttribute("aria-checked")).toBe("true");
     expect(sheet()!.querySelector('[role="alert"]')?.textContent).toBe("Not offered");
-    expect(clearError).not.toHaveBeenCalled();
+    expect(clearError).toHaveBeenCalledExactlyOnceWith("Not offered");
     ui.unmount();
     expect(clearError).toHaveBeenCalledOnce();
   });

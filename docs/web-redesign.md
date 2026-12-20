@@ -345,6 +345,15 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 
 **As built, second part** (header, drawer, bot settings, held messages and Settings gestures): the native layout uses the shared phone sheet and gesture helper, with a single modal stack for the portaled dialogs. Bot settings reuse the real model chooser, personality, context and tool list. The drawer and Settings swipe gestures use the existing drawer reducer and guarded Settings navigation. The phone's theme colour follows the theme and viewport media. The desktop components keep their existing layout. Real iPhone Safari and installed PWA acceptance remains the closing gate.
 
+**As built, third part** (motion and the rest of the mockup): the second part left several screens in their desktop form and broke two movements.
+
+- **Focus never scrolls the shell.** Focus moves while the drawer, Settings or a page is still sliding, so every call in `ChatSession.tsx` passes `preventScroll`, and what slides is cut with `overflow: clip`. `overflow: hidden` isn't enough: a browser still scrolls it to show a focused element, and the chat jumps into place instead of sliding.
+- **A chat opens on its latest message.** The agent sends the last exchange first and older messages after it. Neither glides; only what is said after does. Until the older ones arrive, a short page stands at the bottom (`transcript--earlier`), so nothing on it moves. This holds on a wide screen too.
+- **Nothing that slid in just vanishes.** `Sheet` gives its content a `close(then)`, and the bot settings pages (`.phone-pages`) move together, under the finger and on their own.
+- **Phone pages of their own** (`BotSheetPages.tsx`, `SideChatAlert.tsx`) for Personality, Context, Toolkit and New side chat. Context keeps an explicit Save: numbers saved on leaving a field would be lost to a swipe back.
+- **Hover styles need a mouse** (`@media (hover: hover)`), or a tap leaves them lit on a touch screen.
+- **Differs from the mockup:** the drawer has no Chat row (every bot below opens in Chat), "It can use" stays, and the model page keeps "Use the agent's model and effort".
+
 #### Colours of the phone look (light / dark)
 
 | Token                            | Light                 | Dark                  |

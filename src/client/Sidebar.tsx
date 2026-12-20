@@ -12,7 +12,7 @@ import {
   SpaceIcon,
   PHONE_LAYOUT,
 } from "./marks.tsx";
-import { Sheet } from "./Sheet.tsx";
+import { SideChatAlert } from "./SideChatAlert.tsx";
 import { useMedia } from "./useMedia.ts";
 import { switcherShortcut } from "./keys.ts";
 import { conversationLabel } from "./names.ts";
@@ -95,8 +95,38 @@ export function Sidebar({
   onToggleSettings,
   onOpenSwitcher,
 }: SidebarProps) {
-  const [naming, setNaming] = useState(false);
+  const [naming, setNaming] = useState<"phone" | "desktop">();
   const phone = useMedia(PHONE_LAYOUT);
+  const sideChatPending = useRef(false);
+  const phoneRef = useRef(phone);
+  const sideChatCreatedRef = useRef(onSideChatCreated);
+  useLayoutEffect(() => {
+    phoneRef.current = phone;
+    sideChatCreatedRef.current = onSideChatCreated;
+  }, [phone, onSideChatCreated]);
+  useLayoutEffect(() => {
+    if (
+      naming !== undefined &&
+      naming !== (phone ? "phone" : "desktop") &&
+      !sideChatPending.current
+    )
+      setNaming(undefined);
+  }, [phone, naming]);
+  const createSideChat = async (
+    name: string,
+    onRefusal?: Parameters<PiSession["createSideChat"]>[1],
+  ): Promise<boolean> => {
+    if (sideChatPending.current) return false;
+    sideChatPending.current = true;
+    let made = false;
+    try {
+      made = await session.createSideChat(name, onRefusal);
+      return made;
+    } finally {
+      // A phone alert that has succeeded must finish leaving even if the layout changes.
+      if (!made || naming !== "phone") sideChatPending.current = false;
+    }
+  };
   const [newMenu, setNewMenu] = useState(false);
   const menuAllowed = phone && drawerOpen && !switcherOpen && !settingsOpen && !newBotOpen;
   const menuOpen = newMenu && menuAllowed;
@@ -105,10 +135,10 @@ export function Sidebar({
   useLayoutEffect(() => {
     if (!menuOpen) return;
     const menu = menuRef.current;
-    menu?.querySelector("button")?.focus();
+    menu?.querySelector("button")?.focus({ preventScroll: true });
     const dismiss = () => {
       setNewMenu(false);
-      newTrigger.current?.focus();
+      newTrigger.current?.focus({ preventScroll: true });
     };
     const outside = (event: PointerEvent) => {
       if (
@@ -191,43 +221,33 @@ export function Sidebar({
     </ul>
   );
 
-  return (
-    <aside
-      ref={drawerRef}
-      id="spaces-drawer"
-      className="session-sidebar"
-      aria-label="Bots and settings"
-      tabIndex={-1}
-      inert={newBotOpen || switcherOpen || (phone && settingsOpen && !drawerOpen)}
-      onKeyDown={(event) => {
-        if (
-          event.key === "Escape" &&
-          drawerOpen &&
-          !event.nativeEvent.isComposing &&
-          event.keyCode !== 229
-        ) {
-          event.stopPropagation();
-          onCloseDrawer();
-        }
-      }}
-    >
+  const connection = (
+    <p className="connection-status" role="status">
+      <span className={`connection-dot connection-dot--${session.status}`} aria-hidden="true" />
+      {statusLabel[session.status]}
+    </p>
+  );
+
+  const lists = (
+    <>
       <header className="session-header">
         <h1>
           <a className="product-link" href="/">
-            <MiPiLogo />
+            {phone ? null : <MiPiLogo />}
             MiPi
           </a>
         </h1>
         <button
-          className="icon-button sidebar-hide"
+          className={phone ? "visually-hidden" : "icon-button sidebar-hide"}
           type="button"
-          aria-label="Hide sidebar"
-          title="Hide sidebar"
+          aria-label={phone ? "Close menu" : "Hide sidebar"}
+          title={phone ? "Close menu" : "Hide sidebar"}
           onClick={onHide}
         >
           <SidebarIcon />
         </button>
       </header>
+      {phone && !isConnected ? connection : null}
 
       <nav className="space-navigation" aria-label="Spaces">
         {/* The quick switcher's way in on a touch screen, where there is no Ctrl/Cmd+K (decision 6: here only). */}
@@ -247,17 +267,17 @@ export function Sidebar({
           </button>
         ) : null}
         {!phone &&
-          (naming ? (
+          (naming === "desktop" ? (
             <NameForm
               label="New side chat"
               disabled={!isConnected}
               onSave={async (name) => {
-                if (await session.createSideChat(name)) {
-                  setNaming(false);
-                  onSideChatCreated();
-                }
+                if (await createSideChat(name)) {
+                  setNaming(undefined);
+                  sideChatCreatedRef.current();
+                } else if (phoneRef.current) setNaming(undefined);
               }}
-              onCancel={() => setNaming(false)}
+              onCancel={() => setNaming(undefined)}
             />
           ) : (
             <button
@@ -265,7 +285,9 @@ export function Sidebar({
               type="button"
               title="A chat of your own, under no bot"
               disabled={!isConnected}
-              onClick={() => onStartSideChat(() => setNaming(true))}
+              onClick={() => {
+                if (!sideChatPending.current) onStartSideChat(() => setNaming("desktop"));
+              }}
             >
               <PlusIcon />
               New side chat
@@ -312,7 +334,11 @@ export function Sidebar({
         </div>
       )}
 
-      <nav className="conversation-list" aria-labelledby="conversations-heading" tabIndex={0}>
+      <nav
+        className="conversation-list"
+        aria-labelledby="conversations-heading"
+        tabIndex={phone ? undefined : 0}
+      >
         <div className="side-heading">
           <h2 id="conversations-heading">Bots</h2>
           {!phone ? (
@@ -349,6 +375,31 @@ export function Sidebar({
           </>
         )}
       </nav>
+    </>
+  );
+
+  return (
+    <aside
+      ref={drawerRef}
+      id="spaces-drawer"
+      className="session-sidebar"
+      aria-label="Bots and settings"
+      tabIndex={-1}
+      inert={newBotOpen || switcherOpen || (phone && settingsOpen && !drawerOpen)}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          drawerOpen &&
+          !event.nativeEvent.isComposing &&
+          event.keyCode !== 229
+        ) {
+          event.stopPropagation();
+          onCloseDrawer();
+        }
+      }}
+    >
+      {/* A phone's list scrolls away under the dock; a wide screen keeps its header and spaces in place. */}
+      {phone ? <div className="drawer-scroll">{lists}</div> : lists}
 
       <div className="drawer-footer">
         {/* What holds MiPi, from the session's snapshot: shown whether or not the agent has usage (MIPI-82). */}
@@ -387,7 +438,7 @@ export function Sidebar({
             {menuOpen ? (
               <div
                 ref={menuRef}
-                className="dock-menu n-glass"
+                className="dock-menu phone-menu"
                 role="menu"
                 aria-label="New"
                 onKeyDown={(event) => {
@@ -402,7 +453,7 @@ export function Sidebar({
                   const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
                   buttons[
                     (at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length
-                  ]?.focus();
+                  ]?.focus({ preventScroll: true });
                 }}
               >
                 <button
@@ -410,22 +461,28 @@ export function Sidebar({
                   role="menuitem"
                   onClick={() => {
                     setNewMenu(false);
-                    newTrigger.current?.focus();
-                    onStartSideChat(() => setNaming(true));
+                    newTrigger.current?.focus({ preventScroll: true });
+                    if (!sideChatPending.current) onStartSideChat(() => setNaming("phone"));
                   }}
                 >
-                  Side chat
+                  <span>
+                    Side chat<small>A chat of your own, under no bot</small>
+                  </span>
+                  <SpaceIcon id="chat" />
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => {
                     setNewMenu(false);
-                    newTrigger.current?.focus();
+                    newTrigger.current?.focus({ preventScroll: true });
                     onToggleNewBot();
                   }}
                 >
-                  Bot
+                  <span>
+                    Bot<small>With a job and a memory of its own</small>
+                  </span>
+                  <PlusIcon />
                 </button>
               </div>
             ) : null}
@@ -443,33 +500,18 @@ export function Sidebar({
             Settings
           </button>
         )}
-        {!phone || !isConnected ? (
-          <p className="connection-status" role="status">
-            <span
-              className={`connection-dot connection-dot--${session.status}`}
-              aria-hidden="true"
-            />
-            {statusLabel[session.status]}
-          </p>
-        ) : null}
+        {phone ? null : connection}
       </div>
-      {phone && naming ? (
-        <Sheet title="New side chat" onClose={() => setNaming(false)}>
-          <div className="phone-sheet-scroll">
-            <NameForm
-              label="New side chat"
-              autoFocus={false}
-              disabled={!isConnected}
-              onSave={async (name) => {
-                if (await session.createSideChat(name)) {
-                  setNaming(false);
-                  onSideChatCreated();
-                }
-              }}
-              onCancel={() => setNaming(false)}
-            />
-          </div>
-        </Sheet>
+      {naming === "phone" ? (
+        <SideChatAlert
+          disabled={!isConnected}
+          onCreate={createSideChat}
+          onCreated={onSideChatCreated}
+          onClose={() => {
+            sideChatPending.current = false;
+            setNaming(undefined);
+          }}
+        />
       ) : null}
     </aside>
   );

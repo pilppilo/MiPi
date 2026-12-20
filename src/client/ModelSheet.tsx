@@ -6,7 +6,7 @@ import {
   type CSSProperties,
   type PointerEvent,
   useEffect,
-  useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -81,38 +81,57 @@ const about = (model: ModelChoice): string =>
 function usePicked<T extends string>(
   current: T,
   send: (value: T) => Promise<MutationResult> | void,
-  onRefusal: (message: string | undefined) => void,
+  onRefusal: (pick: number, message: string | undefined, reported?: boolean) => void,
+  beginPick: () => number,
+  canPick: () => boolean,
+  isVisible: () => boolean,
+  active: boolean,
 ): readonly [shown: T, pick: (value: T) => void] {
   const [picked, setPicked] = useState<T>();
+  const requested = useRef<T | undefined>(undefined);
   const latest = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const reset = () => {
+    requested.current = undefined;
+    setPicked(undefined);
+  };
   useEffect(() => {
     clearTimeout(timer.current);
+    requested.current = undefined;
     setPicked(undefined);
-  }, [current]);
-  useEffect(
+  }, [current, active]);
+  useLayoutEffect(
     () => () => {
       latest.current++;
       clearTimeout(timer.current);
     },
-    [],
+    [active],
   );
   const pick = (value: T): void => {
-    if (value === (picked ?? current)) return;
+    if (!canPick() || value === (requested.current ?? picked ?? current)) return;
     const turn = ++latest.current;
+    const request = beginPick();
     clearTimeout(timer.current);
+    requested.current = value;
     setPicked(value);
-    onRefusal(undefined);
-    void Promise.resolve(send(value)).then((result) => {
-      // A later pick answers for itself.
-      if (turn !== latest.current) return;
-      if (result !== undefined && !result.ok) {
-        setPicked(undefined);
-        onRefusal(result.message);
-        return;
+    onRefusal(request, undefined);
+    const settle = async () => {
+      try {
+        const result = await send(value);
+        if (turn !== latest.current || !isVisible()) return;
+        if (result !== undefined && !result.ok) {
+          reset();
+          onRefusal(request, result.message, true);
+          return;
+        }
+        timer.current = setTimeout(reset, SETTLE_MS);
+      } catch (error) {
+        if (turn !== latest.current || !isVisible()) return;
+        reset();
+        onRefusal(request, error instanceof Error ? error.message : String(error));
       }
-      timer.current = setTimeout(() => setPicked(undefined), SETTLE_MS);
-    });
+    };
+    void settle();
   };
   return [picked ?? current, pick];
 }
@@ -122,7 +141,9 @@ interface ModelPaneProps {
   readonly configurable: boolean;
   readonly disabled: boolean;
   readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
-  readonly onRefusalSeen: () => void;
+  readonly onRefusalSeen: (message: string) => void;
+  readonly active?: boolean;
+  readonly canPick?: () => boolean;
 }
 
 export function ModelSheet({
@@ -143,14 +164,33 @@ export function ModelPane({
   disabled,
   onConfigure,
   onRefusalSeen,
+  active = true,
+  canPick: canConfigure,
 }: ModelPaneProps) {
   const { options, chosenEffort } = running;
   // One for both picks: the latest says whether it was taken.
   const [refusal, setRefusal] = useState<string>();
+  const listRef = useRef<HTMLDivElement>(null);
+  const latestPick = useRef(0);
+  const beginPick = () => ++latestPick.current;
+  const visible = () => active && listRef.current?.closest("[inert]") === null;
+  const canPick = () => visible() && !disabled && (canConfigure?.() ?? true);
+  const showRefusal = (pick: number, message: string | undefined, reported = false) => {
+    if (pick !== latestPick.current) return;
+    setRefusal(message);
+    if (reported && message !== undefined && visible()) onRefusalSeen(message);
+  };
+  useLayoutEffect(() => {
+    if (!active) setRefusal(undefined);
+  }, [active]);
   const [level, pickLevel] = usePicked<ModelThinkingLevel>(
     chosenEffort,
     (thinkingLevel) => onConfigure({ thinkingLevel }),
-    setRefusal,
+    showRefusal,
+    beginPick,
+    canPick,
+    visible,
+    active,
   );
   const [chosen, pickModel] = usePicked(
     modelKey(running.ref),
@@ -163,18 +203,18 @@ export function ModelPane({
           : { model: ref },
       );
     },
-    setRefusal,
+    showRefusal,
+    beginPick,
+    canPick,
+    visible,
+    active,
   );
   const model = findModel(options, parseModelKey(chosen));
   const groups = groupModels(options);
-  const seen = useEffectEvent(onRefusalSeen);
-  useEffect(() => {
-    if (refusal === undefined) return;
-    return () => seen();
-  }, [refusal]);
   return (
     <>
       <div
+        ref={listRef}
         className="phone-sheet-scroll model-list"
         role="radiogroup"
         aria-label="Model"
@@ -185,7 +225,7 @@ export function ModelPane({
               : event.key === "ArrowUp" || event.key === "ArrowLeft"
                 ? -1
                 : 0;
-          if (direction === 0 || disabled) return;
+          if (direction === 0 || !canPick()) return;
           const rows = [
             ...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
           ];
@@ -193,7 +233,7 @@ export function ModelPane({
           if (at === -1) return;
           event.preventDefault();
           const next = rows[(at + direction + rows.length) % rows.length]!;
-          next.focus();
+          next.focus({ preventScroll: true });
           next.click();
         }}
       >
@@ -222,7 +262,7 @@ export function ModelPane({
                     tabIndex={
                       on || (model === undefined && choice === groups[0]?.models[0]) ? 0 : -1
                     }
-                    disabled={disabled}
+                    disabled={disabled || !active}
                     onClick={() => pickModel(key)}
                   >
                     <span className="ui-row-text">
@@ -241,7 +281,7 @@ export function ModelPane({
         <Thinking
           levels={effortLevels(model)}
           value={clampEffort(model, level)}
-          disabled={disabled}
+          disabled={disabled || !active}
           onPick={pickLevel}
         />
       ) : null}

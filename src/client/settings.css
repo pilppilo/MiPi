@@ -78,8 +78,10 @@
   border-block-start: 1px solid var(--line);
 }
 
-button.ui-row:hover:not(:disabled, [aria-disabled="true"]) {
-  background: var(--hover);
+@media (hover: hover) {
+  button.ui-row:hover:not(:disabled, [aria-disabled="true"]) {
+    background: var(--hover);
+  }
 }
 
 button.ui-row:active:not(:disabled, [aria-disabled="true"]) {
@@ -317,8 +319,10 @@ button.ui-row:disabled {
     opacity 0.12s;
 }
 
-.ui-pill:hover:not(:disabled) {
-  background: var(--hover);
+@media (hover: hover) {
+  .ui-pill:hover:not(:disabled) {
+    background: var(--hover);
+  }
 }
 
 .ui-pill:active:not(:disabled) {
@@ -365,8 +369,10 @@ button.ui-row:disabled {
   font-size: 13.5px;
 }
 
-.ui-segmented > button:hover:not(:disabled) {
-  background: var(--hover);
+@media (hover: hover) {
+  .ui-segmented > button:hover:not(:disabled) {
+    background: var(--hover);
+  }
 }
 
 .ui-segmented > [aria-checked="true"],
@@ -582,9 +588,11 @@ button.ui-row:disabled {
   color: var(--muted);
 }
 
-.settings-close:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink);
+@media (hover: hover) {
+  .settings-close:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--ink);
+  }
 }
 
 .settings-close svg {
@@ -692,9 +700,11 @@ button.ui-row:disabled {
   font-size: 14px;
 }
 
-.ui-back:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--ink);
+@media (hover: hover) {
+  .ui-back:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--ink);
+  }
 }
 
 .ui-back-icon {
@@ -1131,8 +1141,10 @@ button.ui-row:disabled {
   cursor: pointer;
 }
 
-.ui-row--check:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .ui-row--check:hover {
+    background: var(--hover);
+  }
 }
 
 .ui-check-input {
@@ -1519,16 +1531,20 @@ button.ui-row:disabled {
   text-align: start;
 }
 
-.archived-open:hover:not(:disabled) {
-  background: none;
+@media (hover: hover) {
+  .archived-open:hover:not(:disabled) {
+    background: none;
+  }
 }
 
 .archived-open:active:not(:disabled) {
   transform: none;
 }
 
-.archived-entry:has(.archived-open:hover) {
-  background: var(--hover);
+@media (hover: hover) {
+  .archived-entry:has(.archived-open:hover) {
+    background: var(--hover);
+  }
 }
 
 .archived-open:focus-visible {
@@ -1611,8 +1627,10 @@ button.ui-row:disabled {
   text-align: start;
 }
 
-button.approval-row:hover:not(:disabled) {
-  background: var(--hover);
+@media (hover: hover) {
+  button.approval-row:hover:not(:disabled) {
+    background: var(--hover);
+  }
 }
 
 button.approval-row:active:not(:disabled) {

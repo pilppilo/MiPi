@@ -306,8 +306,151 @@
   .phone-sheet--tall .phone-sheet-scroll:last-child {
     padding-block-end: calc(18px + var(--safe-bottom));
   }
-  .phone-sheet-bar .phone-round:last-child:not(:first-child) {
-    background: var(--accent-fill);
-    color: var(--accent-ink);
+}
+
+/* The round ✓: quiet until there is something to make. */
+.phone-done:not(:disabled),
+.phone-done:hover:not(:disabled) {
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+}
+
+/* A question in a small sheet: what it asks, then two wide buttons. */
+.phone-ask {
+  display: grid;
+  gap: 10px;
+  padding: 34px 20px 20px;
+  text-align: center;
+}
+
+.phone-ask h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.phone-ask p {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.phone-big,
+.phone-big:hover:not(:disabled) {
+  min-block-size: 54px;
+  border-radius: 27px;
+  background: var(--sheet-group);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.phone-big--danger,
+.phone-big--danger:hover:not(:disabled) {
+  background: light-dark(#d92d24, #d9382f);
+  color: #ffffff;
+}
+
+/* Asking for one thing: an alert, in what the keyboard leaves of the screen. */
+.phone-alert-layer {
+  position: fixed;
+  inset: var(--top, 0px) 0 auto;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  block-size: var(--vh, 100dvh);
+  outline: none;
+  background: rgb(0 0 0 / 40%);
+  animation: phone-alert-dim 0.2s;
+  transition: opacity 0.18s;
+}
+
+.phone-alert-layer.is-leaving {
+  opacity: 0;
+}
+
+.phone-alert {
+  inline-size: min(320px, 100% - 48px);
+  padding: 22px 18px 18px;
+  border-radius: 34px;
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: 17px;
+  animation: phone-alert-in 0.42s var(--spring);
+}
+
+.phone-alert h2 {
+  margin: 0 8px 12px;
+  font-size: 18px;
+}
+
+@keyframes phone-alert-dim {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes phone-alert-in {
+  from {
+    opacity: 0;
+    scale: 1.14;
+  }
+}
+
+.new-bot-form.phone-name-form {
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.phone-name-form label {
+  gap: 7px;
+  color: var(--muted);
+  font-size: 14px;
+  text-indent: 8px;
+}
+
+.phone-name-form label input {
+  min-block-size: 50px;
+  padding-inline: 18px;
+  border: 0;
+  border-radius: 25px;
+  outline: none;
+  background: var(--sheet-group);
+  color: var(--ink);
+  font-size: 17px;
+  text-indent: 0;
+}
+
+.phone-name-form label input:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.phone-name-form .new-bot-actions {
+  display: flex;
+  flex-direction: row-reverse;
+  gap: 10px;
+}
+
+.phone-name-form .new-bot-actions button {
+  flex: 1;
+  min-block-size: 50px;
+  border-radius: 25px;
+  background: var(--sheet-group);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.phone-name-form .new-bot-actions [type="submit"] {
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-alert-layer,
+  .phone-alert {
+    animation: none;
+    transition: none;
   }
 }

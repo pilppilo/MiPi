@@ -108,8 +108,11 @@ button {
     background 0.12s;
 }
 
-button:hover:not(:disabled) {
-  background: var(--sel);
+/* Hover is for a mouse: on a touch screen it would stay lit after a tap. */
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    background: var(--sel);
+  }
 }
 
 button:active:not(:disabled) {
@@ -389,8 +392,10 @@ textarea {
   font-weight: 500;
 }
 
-.bot-link:hover {
-  background: var(--sel);
+@media (hover: hover) {
+  .bot-link:hover {
+    background: var(--sel);
+  }
 }
 
 .side-row[aria-current="page"],
@@ -917,6 +922,42 @@ textarea {
   text-align: center;
 }
 
+/* Most conversations open faster than this shows: no word flashes by on the way. */
+.transcript-empty--loading {
+  animation: transcript-loading 0.2s 0.4s both;
+}
+
+@keyframes transcript-loading {
+  from {
+    opacity: 0;
+  }
+}
+
+/*
+ * The newest messages came first and older ones follow. A page too short to scroll stands at the bottom, so what is
+ * there doesn't move when the rest fills in above it.
+ */
+.transcript--earlier {
+  display: flex;
+  flex-direction: column;
+}
+
+.transcript--earlier > * {
+  flex: none;
+  inline-size: 100%;
+}
+
+.transcript--earlier > .transcript-load {
+  align-self: start;
+  inline-size: auto;
+  /* At the start of the reading column, which is centred on a wide screen. */
+  margin-inline: max(0px, (100% - 45rem) / 2) 0;
+}
+
+.transcript--earlier > :first-child {
+  margin-block-start: auto;
+}
+
 .transcript-empty--start {
   margin-block-start: min(20dvh, 8rem);
   color: var(--ink);
@@ -1050,10 +1091,17 @@ textarea {
 .prompt-bar--phone {
   position: relative;
   inline-size: calc(100% - 24px - var(--safe-left) - var(--safe-right));
-  padding: 13px 16px 13px 56px;
-  border-color: var(--line);
+  margin-block-end: max(12px, var(--safe-bottom));
+  padding: 14px 16px 14px 56px;
+  border: 0;
   border-radius: 27px;
-  transition: padding 0.42s var(--spring);
+  background: var(--box);
+  box-shadow:
+    inset 0 0 0 0.5px var(--glass-line),
+    0 6px 26px rgb(0 0 0 / 9%);
+  transition:
+    padding 0.42s var(--spring),
+    margin 0.3s;
 }
 
 /* Without + at its start. */
@@ -1067,22 +1115,20 @@ textarea {
 }
 
 .prompt-bar--phone.is-open {
-  padding: 13px 18px 55px;
-}
-
-.prompt-bar--phone:focus-within {
-  border-color: var(--line);
+  padding: 15px 18px 58px;
 }
 
 .prompt-bar.prompt-bar--phone textarea {
   max-block-size: min(32dvh, 10rem);
   font-size: 17px;
   line-height: 26px;
+  caret-color: var(--accent);
+  scrollbar-width: none;
 }
 
 .prompt-bar--phone .prompt-controls {
   position: absolute;
-  inset: auto 7px 7px;
+  inset: auto 8px 8px;
   gap: 8px;
   margin: 0;
   pointer-events: none;
@@ -1101,6 +1147,10 @@ textarea {
   min-block-size: 0;
   padding: 0;
   border-radius: 50%;
+}
+
+.prompt-bar.prompt-bar--phone :is(.prompt-add, .model-pill) {
+  background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 8%));
 }
 
 .prompt-bar--phone :is(.send-button, .stop-button) {
@@ -2985,8 +3035,10 @@ kbd {
   cursor: pointer;
 }
 
-.browser-line:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .browser-line:hover {
+    background: var(--hover);
+  }
 }
 
 .browser-line:focus-visible {
@@ -3061,8 +3113,10 @@ kbd {
   background: var(--bg);
 }
 
-.workbench-stop.ui-pill:hover:not(:disabled) {
-  background: var(--hover);
+@media (hover: hover) {
+  .workbench-stop.ui-pill:hover:not(:disabled) {
+    background: var(--hover);
+  }
 }
 
 .workbench-stopping {
@@ -3159,9 +3213,11 @@ kbd {
   transition: background 0.12s;
 }
 
-.workbench-bot:hover {
-  background: var(--hover);
-  color: inherit;
+@media (hover: hover) {
+  .workbench-bot:hover {
+    background: var(--hover);
+    color: inherit;
+  }
 }
 
 .workbench-bot-text {
