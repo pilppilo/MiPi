@@ -336,6 +336,13 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 - Copy uses `navigator.clipboard.writeText` from the press itself, and says so when the browser refuses. Menus are React elements, never `innerHTML`.
 - Every layer (sheet, alert, menu, held message) joins the one topmost-first `Esc` order, makes what is behind it `inert`, and gives focus back. The mockup's side chat alert does neither.
 
+**As built, first part** (the sheet, the message box, the model pill and its sheet): `src/client/Sheet.tsx`, `pan.ts`, `ModelSheet.tsx`, `sheet.css`, and a phone branch in `Composer.tsx` behind `PHONE_LAYOUT`.
+
+- `Sheet` is the `fit` size only. The `tall` size, pushed pages and the ✓ come with the first screen that needs them, as do the phone's page colours and type.
+- A sheet is drawn outside `#root` and takes `Esc` before the window's own listener, so a closing sheet never stops a reply.
+- A pick shows at once and goes back if the agent refuses it, with the reason in the sheet.
+- A new model gets the effort the conversation has, as far as it goes, as on desktop: a model that is gone doesn't turn it off.
+
 #### Colours of the phone look (light / dark)
 
 | Token                            | Light                 | Dark                  |

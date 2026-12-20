@@ -11,6 +11,9 @@ import type { BotActivity } from "./session/bots-list.ts";
 /** Wide enough for the sidebar beside the chat: below it, the drawer slides in from the left. */
 export const WIDE_LAYOUT = "(width >= 44rem)";
 
+/** A phone, or a window as narrow as one: the native look of MIPI-168. */
+export const PHONE_LAYOUT = "(width < 44rem)";
+
 /** MiPi's own hue, the indigo of the mock; any other bot's comes from its id, so it stays the same everywhere. */
 export const MAIN_HUE = 246;
 
