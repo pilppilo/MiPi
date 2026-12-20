@@ -184,9 +184,18 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   );
   // The spaces drawer on narrow screens (COD-244); on wide ones it is the sidebar, always shown.
   const [drawer, dispatchDrawer] = useReducer(drawerReducer, DRAWER_CLOSED);
+  const hasActivity = session.capabilities.has("activity");
   useEffect(() => {
     const workspace = workspaceRef.current;
-    if (!phone || workspace === null || settingsOpen || newBotOpen || switcherOpen) return;
+    if (
+      !phone ||
+      workspace === null ||
+      settingsOpen ||
+      newBotOpen ||
+      switcherOpen ||
+      (hasActivity && activityOpen)
+    )
+      return;
     const reset = () => {
       workspace.classList.remove("is-dragging");
       workspace.style.removeProperty("--drawer");
@@ -219,7 +228,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       },
       cancel: reset,
     });
-  }, [phone, drawer.open, settingsOpen, newBotOpen, switcherOpen]);
+  }, [phone, drawer.open, settingsOpen, newBotOpen, switcherOpen, hasActivity, activityOpen]);
   const drawerToggleRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const newBotToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -237,7 +246,6 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   // Optional panels follow what the agent advertises (COD-246): one it doesn't is simply not there.
   const hasUsage = session.capabilities.has("usage");
   const hasApprovals = session.capabilities.has("approvals");
-  const hasActivity = session.capabilities.has("activity");
   const hasDiagnostics = session.capabilities.has("diagnostics");
   const hasModels = session.capabilities.has("models.configure");
   const hasVault = session.capabilities.has("vault");

@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useModalLayer } from "./modal-layer.ts";
 import { useMedia } from "./useMedia.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -130,7 +130,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
           transcriptRef.current?.focus({ preventScroll: true });
         setHeld({
           conversationId: activeConversationId,
-          text: text || "[Image]",
+          text,
           assistant,
           images: entry?.images,
         });
@@ -471,13 +471,17 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
           onClose={() => setHeld(undefined)}
           onQuote={() => {
             const draft = session.drafts.get(held.conversationId) ?? "";
-            const quote = held.text
+            const quote = (held.text || "[Image]")
               .split("\n")
               .map((line) => "> " + line)
               .join("\n");
-            session.setDraft(held.conversationId, quote + "\n\n" + draft);
-            setHeld(undefined);
-            requestAnimationFrame(() => document.getElementById("prompt")?.focus());
+            // iOS opens its keyboard only while focus is still part of the owner's press.
+            // Commit the draft and release the modal's inert lock before focusing the composer.
+            flushSync(() => {
+              session.setDraft(held.conversationId, quote + "\n\n" + draft);
+              setHeld(undefined);
+            });
+            document.getElementById("prompt")?.focus();
           }}
         />
       ) : null}
@@ -534,14 +538,18 @@ function HeldMessage({
               alt={"Attachment " + (index + 1)}
             />
           ))}
-          {assistant ? <Markdown text={text} /> : <MessageText text={text} />}
+          {text.length === 0 ? null : assistant ? (
+            <Markdown text={text} />
+          ) : (
+            <MessageText text={text} />
+          )}
         </article>
         <div className="held-message-menu n-glass">
           <button
             type="button"
             onClick={async () => {
               try {
-                await navigator.clipboard.writeText(text);
+                await navigator.clipboard.writeText(text || "[Image]");
                 setNotice("Copied");
               } catch {
                 setNotice("Couldn't copy");

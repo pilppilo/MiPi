@@ -11,7 +11,6 @@
     --sheet: light-dark(#f2f2f5, #1b1b1e);
     --glass: light-dark(rgb(255 255 255 / 86%), rgb(42 42 47 / 86%));
     --glass-line: light-dark(rgb(0 0 0 / 7%), rgb(255 255 255 / 11%));
-    --group: light-dark(#ffffff, #28282c);
   }
   body {
     font-size: 17px;
@@ -94,10 +93,6 @@
   .session-workspace--settings-open .session-sidebar,
   .has-tall-sheet .session-sidebar {
     opacity: 0;
-  }
-  .session-panels {
-    position: relative;
-    z-index: 9;
   }
   .session-header h1 {
     font-size: 28px;
@@ -362,8 +357,21 @@
     animation: none;
     transition: none;
   }
-  .bot-sheet-page .model-list {
+  .bot-sheet-page--model {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .bot-sheet-page--model .model-list {
+    flex: 1;
+    min-block-size: 0;
     padding: 0;
+  }
+  .bot-sheet-page--model > :not(.model-list) {
+    flex: none;
+  }
+  .bot-sheet-page--model .bot-model-reset {
+    margin-block-start: 12px;
   }
   .bot-sheet-page .bot-context > summary {
     display: none;
@@ -464,6 +472,9 @@
       background: var(--sheet);
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
+    }
+    .held-message-backdrop {
+      background: rgb(0 0 0 / 60%);
     }
   }
   @media (prefers-reduced-motion: reduce) {

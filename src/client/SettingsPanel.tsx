@@ -3,6 +3,7 @@ import {
   useEffect,
   useEffectEvent,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -256,7 +257,20 @@ export function SettingsPanel({
     close,
   };
 
-  const gestureClose = useEffectEvent(() => nav.close());
+  const gestureClose = useEffectEvent(() => {
+    const immediate = dirty.current === undefined;
+    nav.close();
+    return immediate;
+  });
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel === null) return;
+    if (leaving) {
+      // The exit animation starts at the held offset as the drag's inline translation comes off.
+      panel.classList.remove("is-held");
+      panel.style.removeProperty("translate");
+    } else panel.style.removeProperty("--settings-exit-from");
+  }, [leaving]);
   const gestureBack = useEffectEvent(() => nav.back());
   useEffect(() => {
     const panel = panelRef.current;
@@ -264,6 +278,7 @@ export function SettingsPanel({
     const reset = () => {
       panel.classList.remove("is-held");
       panel.style.removeProperty("translate");
+      panel.style.removeProperty("--settings-exit-from");
     };
     const begin = (target: Element) =>
       target.closest("input, textarea, pre, table, [data-own-drag]") === null;
@@ -280,8 +295,11 @@ export function SettingsPanel({
           panel.style.translate = "0 " + Math.max(0, distance) + "px";
         },
         end: (distance, speed) => {
+          if (distance > panel.offsetHeight * 0.3 || (distance > 20 && speed > 0.5)) {
+            panel.style.setProperty("--settings-exit-from", Math.max(0, distance) + "px");
+            if (gestureClose()) return;
+          }
           reset();
-          if (distance > panel.offsetHeight * 0.3 || (distance > 20 && speed > 0.5)) gestureClose();
         },
         cancel: reset,
       });
@@ -297,7 +315,18 @@ export function SettingsPanel({
       begin: (target, x) => x > 16 && begin(target) && !window.getSelection()?.toString(),
       accept: (distance, target) => {
         if (distance <= 0) return false;
-        const current = target.closest<HTMLElement>(".settings-page.is-top");
+        // An inner root page (including the base of SubPages) has nothing behind it.
+        // The first stack with a page beneath its top is the one nav.back() will pop.
+        let current = target.closest<HTMLElement>(".settings-page.is-top");
+        while (current !== null) {
+          const stack = current.parentElement;
+          if (
+            stack?.matches(".settings-stack") &&
+            [...stack.children].some((child) => child.matches(".settings-page.is-under"))
+          )
+            break;
+          current = stack?.closest<HTMLElement>(".settings-page.is-top") ?? null;
+        }
         if (current === null) return false;
         moving = current;
         moving.classList.add("is-held");

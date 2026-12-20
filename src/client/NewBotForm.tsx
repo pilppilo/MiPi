@@ -48,7 +48,7 @@ export function NewBotForm({
         : { role: "dialog", "aria-modal": true, "aria-labelledby": "new-bot-heading" })}
       onSubmit={submit}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
           event.stopPropagation();
           onCancel();
         }

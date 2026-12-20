@@ -15,6 +15,7 @@ import { conversationLabel, profileName, profileSummary } from "./names.ts";
 import { pan } from "./pan.ts";
 import { archivePrompt } from "./session/bots-list.ts";
 import { Sheet } from "./Sheet.tsx";
+import { Pill } from "./settings-ui.tsx";
 import type { PiSession } from "./usePiSession.ts";
 
 type Page = "Model" | "Toolkit" | "Context" | "Personality" | "Appearance" | "Rename";
@@ -39,6 +40,9 @@ export function BotSheet({
 }) {
   const [requestedPage, setPage] = useState<Page>();
   const [archive, setArchive] = useState(false);
+  const [actionError, setActionError] = useState<string>();
+  const [actionPending, setActionPending] = useState(false);
+  const actionVersion = useRef(0);
   const pageRef = useRef<HTMLDivElement>(null);
   const returnRef = useRef<HTMLElement | null>(null);
   const back = () => {
@@ -67,9 +71,30 @@ export function BotSheet({
   const page = requestedPage !== undefined && available[requestedPage] ? requestedPage : undefined;
   if (page !== requestedPage) setPage(page);
   useLayoutEffect(() => {
+    setActionError(undefined);
+    setActionPending(false);
     if (page !== undefined) pageRef.current?.focus({ preventScroll: true });
     else returnRef.current?.focus({ preventScroll: true });
+    return () => {
+      actionVersion.current++;
+    };
   }, [page]);
+
+  const configureStandalone = async (
+    change: Parameters<PiSession["configureConversation"]>[1],
+  ): Promise<void> => {
+    if (disabled || actionPending) return;
+    const version = ++actionVersion.current;
+    setActionPending(true);
+    setActionError(undefined);
+    const result = await onConfigure(change);
+    if (version !== actionVersion.current) return;
+    setActionPending(false);
+    if (!result.ok) {
+      setActionError(result.message);
+      session.clearError();
+    }
+  };
 
   useEffect(() => {
     const el = pageRef.current;
@@ -120,7 +145,7 @@ export function BotSheet({
               <ModelPane
                 running={running}
                 configurable={configurable}
-                disabled={disabled}
+                disabled={disabled || actionPending}
                 onConfigure={onConfigure}
                 onRefusalSeen={session.clearError}
               />
@@ -131,19 +156,21 @@ export function BotSheet({
                 conversation={conversation}
                 options={options}
                 configurable={configurable}
-                disabled={disabled}
+                disabled={disabled || actionPending}
                 onConfigure={onConfigure}
               />
             )}
             {configurable && providerAware !== undefined ? (
-              <button
-                type="button"
-                className="ui-row ui-row--button"
-                disabled={disabled}
-                onClick={() => void onConfigure({ model: null, thinkingLevel: null })}
-              >
-                Use the agent&apos;s model and effort
-              </button>
+              <div className="ui-group bot-model-reset">
+                <button
+                  type="button"
+                  className="ui-row ui-row--button"
+                  disabled={disabled || actionPending}
+                  onClick={() => void configureStandalone({ model: null, thinkingLevel: null })}
+                >
+                  Use the agent&apos;s model and effort
+                </button>
+              </div>
             ) : null}
           </>
         );
@@ -158,8 +185,8 @@ export function BotSheet({
                 type="button"
                 className="ui-row ui-row--button"
                 key={id}
-                disabled={disabled || id === profile}
-                onClick={() => void onConfigure({ profile: id })}
+                disabled={disabled || actionPending || id === profile}
+                onClick={() => void configureStandalone({ profile: id })}
               >
                 <span className="ui-row-text">
                   <span className="ui-row-title">{profileName(id, options)}</span>
@@ -305,18 +332,33 @@ export function BotSheet({
             <BotTools conversation={conversation} options={options} />
           )}
           {question === undefined ? null : (
-            <button
-              type="button"
-              className="ui-row ui-row--button ui-footnote--danger"
-              disabled={disabled}
-              onClick={() => setArchive(true)}
-            >
-              Archive {summary.kind === "chat" ? "side chat" : summary.kind}
-            </button>
+            <div className="ui-group ui-group--danger">
+              <button
+                type="button"
+                className="ui-row ui-row--button ui-row--danger"
+                disabled={disabled}
+                onClick={() => setArchive(true)}
+              >
+                Archive {summary.kind === "chat" ? "side chat" : summary.kind}
+              </button>
+            </div>
           )}
         </div>
         {page === undefined ? null : (
-          <div key={page} ref={pageRef} tabIndex={-1} className="bot-sheet-page phone-sheet-scroll">
+          <div
+            key={page}
+            ref={pageRef}
+            tabIndex={-1}
+            className={
+              "bot-sheet-page phone-sheet-scroll" +
+              (page === "Model" ? " bot-sheet-page--model" : "")
+            }
+          >
+            {actionError === undefined ? null : (
+              <p className="ui-footnote ui-footnote--danger" role="alert">
+                {actionError}
+              </p>
+            )}
             {content()}
           </div>
         )}
@@ -325,17 +367,20 @@ export function BotSheet({
         <Sheet title="Archive" onClose={() => setArchive(false)}>
           <div className="phone-sheet-scroll">
             <p>{question}</p>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => {
-                session.archiveBot(summary.id);
-                setArchive(false);
-                onClose();
-              }}
-            >
-              Archive
-            </button>
+            <div className="ui-row-pills">
+              <Pill onClick={() => setArchive(false)}>Cancel</Pill>
+              <Pill
+                tone="danger"
+                disabled={disabled}
+                onClick={() => {
+                  session.archiveBot(summary.id);
+                  setArchive(false);
+                  onClose();
+                }}
+              >
+                Archive
+              </Pill>
+            </div>
           </div>
         </Sheet>
       ) : null}
