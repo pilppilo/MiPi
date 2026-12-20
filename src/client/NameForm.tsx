@@ -1,4 +1,4 @@
-import { type SubmitEvent, useState } from "react";
+import { type SubmitEvent, useRef, useState } from "react";
 import { MAX_BOT_NAME_CHARACTERS } from "../protocol.ts";
 
 /** A side chat's or cobot's name: a new side chat's, or an open one's renamed. */
@@ -22,14 +22,17 @@ export function NameForm({
 }) {
   const [draft, setDraft] = useState(name ?? "");
   const [saving, setSaving] = useState(false);
+  const pending = useRef(false);
   const ready = !disabled && !saving && draft.trim().length > 0;
   const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!ready) return;
+    if (!ready || pending.current) return;
+    pending.current = true;
     setSaving(true);
     try {
       await onSave(draft.trim());
     } finally {
+      pending.current = false;
       setSaving(false);
     }
   };
@@ -50,7 +53,13 @@ export function NameForm({
         <button type="submit" disabled={!ready}>
           {name === undefined ? "Create" : "Save"}
         </button>
-        <button type="button" disabled={saving} onClick={onCancel}>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => {
+            if (!pending.current) onCancel();
+          }}
+        >
           Cancel
         </button>
       </div>

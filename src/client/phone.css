@@ -314,7 +314,7 @@
   /* A menu that pops out of what opened it: glass, the words on the left, the icon on the right. */
   .phone-menu {
     position: absolute;
-    min-inline-size: 250px;
+    min-inline-size: min(250px, 100%);
     padding: 6px;
     border-radius: 26px;
     background: var(--menu);
@@ -681,6 +681,11 @@
     text-align: center;
     caret-color: var(--accent);
   }
+  .phone-identity input:focus-visible,
+  .switcher-head .switcher-input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .phone-sheet .ui-group--plain {
     padding: 15px 18px;
   }
@@ -880,6 +885,9 @@
     color: var(--ink);
     font-size: 17px;
   }
+  .held-message-layer:not(.is-open) {
+    pointer-events: none;
+  }
   .held-message-backdrop,
   .held-message-backdrop:hover:not(:disabled),
   .held-message-backdrop:active:not(:disabled) {
@@ -944,6 +952,10 @@
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
     }
+    .phone-menu,
+    .choice-list {
+      background: var(--box);
+    }
     .held-message-backdrop,
     .held-message-backdrop:hover:not(:disabled),
     .held-message-backdrop:active:not(:disabled) {
@@ -953,6 +965,27 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    :is(
+      .n-round,
+      .title-pill,
+      .dock-search,
+      .phone-round,
+      .phone-big,
+      .prompt-bar--phone :is(.prompt-add, .model-pill, .send-button, .stop-button)
+    ),
+    :is(
+        .n-round,
+        .title-pill,
+        .dock-search,
+        .phone-round,
+        .phone-big,
+        .prompt-bar--phone :is(.prompt-add, .model-pill, .send-button, .stop-button)
+      ):active:not(:disabled) {
+      scale: 1;
+      transform: none;
+      transition: none;
+      animation: none;
+    }
     .session-main,
     .session-sidebar,
     .drawer-scrim,

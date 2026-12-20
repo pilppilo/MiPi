@@ -128,6 +128,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const [showSystem, setShowSystem] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
+  const newBotPending = useRef(false);
   // Back from an OAuth sign-in (MIPI-139): Settings opens on the plug, once.
   const [plugsLink, setPlugsLink] = useState(() => plugsLinkFromLocation(window.location.search));
   const [computersLink, setComputersLink] = useState(() =>
@@ -225,7 +226,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         const motion = drawer.open ? -distance : distance;
         const velocity = drawer.open ? -speed : speed;
         const moves = motion > width() * 0.35 || (motion > 20 && velocity > 0.5);
-        // Nothing measures between these two, so it carries on from the finger to where it is going.
+        // Point to the destination before restoring the transition, as for a sheet's subpage.
+        if (moves) workspace.classList.toggle("session-workspace--drawer-open", !drawer.open);
         reset();
         if (moves) dispatchDrawer({ type: "toggle" });
       },
@@ -539,6 +541,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
   /** New bot cancelled: the sheet goes, and focus returns to the button that opened it. */
   const closeNewBot = (): void => {
+    if (newBotPending.current) return;
     setNewBotOpen(false);
     requestAnimationFrame(() => newBotToggleRef.current?.focus({ preventScroll: true }));
   };
@@ -829,7 +832,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         onFollowLink={followConversationLink}
         onToggleNewBot={() => {
           // Opening New bot over a Settings page with changes asks first: creating the bot closes Settings.
-          if (newBotOpen) setNewBotOpen(false);
+          if (newBotOpen) closeNewBot();
           else settleSettings(() => setNewBotOpen(true));
         }}
         onToggleSettings={toggleSettings}
@@ -995,7 +998,15 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             )}
             options={session.options}
             disabled={!isConnected}
-            onCreate={session.createBot}
+            error={session.error}
+            onCreate={async (bot) => {
+              newBotPending.current = true;
+              try {
+                return await session.createBot(bot);
+              } finally {
+                newBotPending.current = false;
+              }
+            }}
             onCreated={() => {
               setNewBotOpen(false);
               leaveSettings(() => exitSettings());

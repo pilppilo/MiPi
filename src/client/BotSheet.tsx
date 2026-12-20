@@ -249,6 +249,8 @@ export function BotSheet({
                 ?.contextWindow
             }
             modelName={running?.name}
+            active={page === "Context"}
+            isVisible={() => pageRef.current?.closest("[inert]") === null}
             disabled={disabled}
             onConfigure={onConfigure}
             onRefusalSeen={session.clearError}
@@ -258,6 +260,8 @@ export function BotSheet({
         return (
           <PersonalityPage
             value={summary.personality}
+            active={page === "Personality"}
+            isVisible={() => pageRef.current?.closest("[inert]") === null}
             disabled={disabled}
             onConfigure={onConfigure}
             onRefusalSeen={session.clearError}
@@ -338,7 +342,7 @@ export function BotSheet({
     available.Rename ? row("Rename", ICONS.general) : null,
   ];
   // "Archive Scout? It stops working…": what it asks, then what happens.
-  const [, ask = question, after] = /^(.*?\?) (.*)$/s.exec(question ?? "") ?? [];
+  const [, ask = question, after] = /^(.*\?) (.*)$/s.exec(question ?? "") ?? [];
 
   return (
     <Sheet

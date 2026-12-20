@@ -572,13 +572,20 @@ function HeldMessage({
   const menuRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState<string>();
   const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [born] = useState(() => performance.now());
+  const backdropPressed = useRef(false);
   const noticed = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
   const close = (): void => {
-    if (leaving.current !== undefined) return;
-    ref.current?.classList.remove("is-open");
+    const layer = ref.current;
+    if (layer === null || leaving.current !== undefined) return;
+    layer.inert = true;
+    layer.classList.remove("is-open");
+    clearTimeout(noticed.current);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    leaving.current = setTimeout(onClose, reduced ? 0 : HELD_LEAVE_MS);
+    leaving.current = setTimeout(() => closeRef.current(), reduced ? 0 : HELD_LEAVE_MS);
   };
   useModalLayer(ref, close);
   useLayoutEffect(
@@ -645,15 +652,25 @@ function HeldMessage({
       aria-modal="true"
       aria-label="Message actions"
       tabIndex={-1}
+      onPointerDownCapture={() => {
+        backdropPressed.current = false;
+      }}
     >
       <button
         type="button"
         className="held-message-backdrop"
         tabIndex={-1}
         aria-label="Close message actions"
+        onPointerDown={() => {
+          // Only a new press on the backdrop dismisses it, even after a long hold.
+          backdropPressed.current = true;
+        }}
+        onPointerCancel={() => {
+          backdropPressed.current = false;
+        }}
         onClick={() => {
-          // The finger that lifted the message goes up over this: that isn't a tap outside.
-          if (performance.now() - born > 450) close();
+          if (backdropPressed.current) close();
+          backdropPressed.current = false;
         }}
       />
       <article
@@ -679,14 +696,16 @@ function HeldMessage({
         <button
           type="button"
           onClick={async () => {
+            if (leaving.current !== undefined) return;
             try {
               await navigator.clipboard.writeText(text || "[Image]");
+              if (leaving.current !== undefined || ref.current === null) return;
               setNotice("Copied");
               // A tap outside or Esc still puts it away sooner.
               clearTimeout(noticed.current);
               noticed.current = setTimeout(close, HELD_NOTICE_MS);
             } catch {
-              setNotice("Couldn't copy");
+              if (leaving.current === undefined && ref.current !== null) setNotice("Couldn't copy");
             }
           }}
         >
@@ -694,7 +713,12 @@ function HeldMessage({
           {notice === "Copied" ? <CheckIcon /> : <CopyIcon />}
         </button>
         {readOnly ? null : (
-          <button type="button" onClick={onQuote}>
+          <button
+            type="button"
+            onClick={() => {
+              if (leaving.current === undefined) onQuote();
+            }}
+          >
             Quote in reply
             <QuoteIcon />
           </button>
