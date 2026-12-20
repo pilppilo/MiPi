@@ -22,9 +22,12 @@ export function SideChatAlert({
   const layerRef = useRef<HTMLDivElement>(null);
   const fieldRef = useRef<HTMLElement | null>(null);
   const [leaving, setLeaving] = useState(false);
+  const pending = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const close = (then?: () => void): void => {
-    if (timer.current !== undefined) return;
+    const layer = layerRef.current;
+    if (layer === null || timer.current !== undefined || pending.current) return;
+    layer.inert = true;
     setLeaving(true);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     timer.current = setTimeout(
@@ -59,7 +62,15 @@ export function SideChatAlert({
           autoFocus={false}
           disabled={disabled || leaving}
           onSave={async (name) => {
-            if (await onCreate(name)) close(onCreated);
+            if (pending.current || timer.current !== undefined) return;
+            pending.current = true;
+            let made: boolean;
+            try {
+              made = await onCreate(name);
+            } finally {
+              pending.current = false;
+            }
+            if (made) close(onCreated);
           }}
           onCancel={() => close()}
         />

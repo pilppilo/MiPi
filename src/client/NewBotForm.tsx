@@ -35,14 +35,17 @@ export function NewBotForm({
   const [creating, setCreating] = useState(false);
   // The bot is made: nothing more is sent while a phone's sheet slides away, and that isn't a cancel.
   const made = useRef(false);
+  const pending = useRef(false);
   const ready = name.trim().length > 0 && purpose.trim().length > 0 && !creating && !disabled;
   /** True once the bot is made. `creating` then stays on, so it can't be made twice. */
   const create = async (): Promise<boolean> => {
-    if (!ready || made.current) return false;
+    if (!ready || pending.current || made.current) return false;
+    pending.current = true;
     setCreating(true);
     try {
       made.current = await onCreate({ name: name.trim(), purpose: purpose.trim(), profile });
     } finally {
+      pending.current = false;
       if (!made.current) setCreating(false);
     }
     return made.current;
@@ -58,6 +61,7 @@ export function NewBotForm({
         title="New bot"
         size="tall"
         bar={false}
+        canDismiss={() => !pending.current}
         onClose={() => {
           if (!made.current) onCancel();
         }}
@@ -75,6 +79,7 @@ export function NewBotForm({
           >
             <SheetBar
               title="New bot"
+              closeDisabled={creating}
               onClose={() => close()}
               action={
                 <button
@@ -96,6 +101,7 @@ export function NewBotForm({
                 />
                 <input
                   value={name}
+                  disabled={creating || disabled}
                   maxLength={MAX_BOT_NAME_CHARACTERS}
                   placeholder="Name"
                   aria-label="Name"
@@ -110,6 +116,7 @@ export function NewBotForm({
                 <textarea
                   className="phone-note"
                   value={purpose}
+                  disabled={creating || disabled}
                   maxLength={MAX_BOT_PURPOSE_CHARACTERS}
                   rows={4}
                   aria-label="What it's for"
@@ -124,6 +131,7 @@ export function NewBotForm({
                     title={profileName(id, options)}
                     detail={profileSummary(id, options)}
                     on={id === profile}
+                    disabled={creating || disabled}
                     onPick={() => setProfile(id)}
                   />
                 ))}

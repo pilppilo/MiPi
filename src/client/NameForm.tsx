@@ -39,6 +39,7 @@ export function NameForm({
         Name
         <input
           value={draft}
+          disabled={saving}
           maxLength={MAX_BOT_NAME_CHARACTERS}
           onChange={(event) => setDraft(event.currentTarget.value)}
           required
@@ -49,7 +50,7 @@ export function NameForm({
         <button type="submit" disabled={!ready}>
           {name === undefined ? "Create" : "Save"}
         </button>
-        <button type="button" onClick={onCancel}>
+        <button type="button" disabled={saving} onClick={onCancel}>
           Cancel
         </button>
       </div>

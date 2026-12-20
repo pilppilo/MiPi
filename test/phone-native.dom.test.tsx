@@ -14,6 +14,7 @@ import { applyTheme } from "../src/client/theme.ts";
 import { archivePrompt, listedBots } from "../src/client/session/bots-list.ts";
 import type { ConversationSnapshot } from "../src/client/session/session-state.ts";
 import { Sheet } from "../src/client/Sheet.tsx";
+import { SideChatAlert } from "../src/client/SideChatAlert.tsx";
 import { Transcript } from "../src/client/Transcript.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
 import type { ConversationSummary } from "../src/protocol.ts";
@@ -103,6 +104,26 @@ const mouse = (target: EventTarget, type: string, x: number, y: number) =>
   });
 
 describe("native phone layers", () => {
+  it("makes a departing sheet inert and calls the current close handler", () => {
+    const before = vi.fn();
+    const after = vi.fn();
+    const ui = rootMount(
+      <Sheet title="Sheet" onClose={before}>
+        Content
+      </Sheet>,
+    );
+    click(button("Close"));
+    expect(document.querySelector<HTMLElement>(".phone-sheet")?.inert).toBe(true);
+    ui.rerender(
+      <Sheet title="Sheet" onClose={after}>
+        Content
+      </Sheet>,
+    );
+    passes(260);
+    expect(before).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledOnce();
+  });
+
   it("cleans up the persistent element halfway through a drag", () => {
     const element = document.createElement("div");
     document.body.append(element);
@@ -940,6 +961,19 @@ describe("where a held message and its menu stand", () => {
     expect(at.menuBottom).toBe(200 - 46);
   });
 
+  it("moves the preview and menu inside the viewport when it shrinks", () => {
+    lift("assistant", new DOMRect(18, 600, 357, 200), { text: 200 });
+    const layer = document.querySelector<HTMLElement>(".held-message-layer")!;
+    const menu = document.querySelector<HTMLElement>(".held-message-menu")!;
+    const preview = document.querySelector<HTMLElement>(".held-message-preview")!;
+    vi.spyOn(layer, "clientHeight", "get").mockReturnValue(350);
+    vi.spyOn(layer, "clientWidth", "get").mockReturnValue(320);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(Number.parseFloat(menu.style.insetBlockStart) + MENU.height).toBe(304);
+    expect(Number.parseFloat(preview.style.insetInlineStart)).toBe(0);
+    expect(Number.parseFloat(preview.style.inlineSize)).toBe(320);
+  });
+
   it("keeps the menu 12px off either side", () => {
     expect(lift("user", new DOMRect(60, 200, 80, 44), { width: 320 }).menuLeft).toBe(12);
     cleanup();
@@ -1001,6 +1035,32 @@ describe("making a new bot on a phone", () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
+  it("cannot be dismissed or submitted twice while creation is awaiting the agent", async () => {
+    let finish!: (value: boolean) => void;
+    const request = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    const create = vi.fn(() => request);
+    const created = vi.fn();
+    const cancel = vi.fn();
+    rootMount(form(create, created, cancel));
+    fill();
+    await submit();
+    await submit();
+    expect(create).toHaveBeenCalledOnce();
+    expect(button("Close").disabled).toBe(true);
+    press("Escape");
+    click(document.querySelector(".phone-sheet-dim")!);
+    passes(260);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(created).not.toHaveBeenCalled();
+
+    await act(async () => finish(true));
+    passes(260);
+    expect(created).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
   it("can be sent again after a refusal", async () => {
     const create = vi.fn().mockResolvedValue(false);
     rootMount(form(create, vi.fn(), vi.fn()));
@@ -1009,6 +1069,37 @@ describe("making a new bot on a phone", () => {
     expect(button("Create bot").disabled).toBe(false);
     await submit();
     expect(create).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("making a new side chat on a phone", () => {
+  it("waits for creation before allowing the alert to leave", async () => {
+    let finish!: (value: boolean) => void;
+    const request = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    const create = vi.fn(() => request);
+    const created = vi.fn();
+    const close = vi.fn();
+    rootMount(
+      <SideChatAlert disabled={false} onCreate={create} onCreated={created} onClose={close} />,
+    );
+    const alert = document.querySelector<HTMLElement>(".phone-alert-layer")!;
+    type(alert.querySelector("input")!, "Notes");
+    const form = alert.querySelector("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(button("Cancel", alert).disabled).toBe(true);
+    press("Escape");
+    passes(180);
+    expect(close).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledExactlyOnceWith("Notes");
+
+    await act(async () => finish(true));
+    passes(180);
+    expect(close).toHaveBeenCalledOnce();
+    expect(created).toHaveBeenCalledOnce();
   });
 });
 
