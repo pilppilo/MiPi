@@ -137,9 +137,14 @@ export function ModelSheet({
   readonly onRefusalSeen: () => void;
   readonly onClose: () => void;
 }) {
-  const { options, effort, chosenEffort } = running;
+  const { options, chosenEffort } = running;
   // One for both picks: the latest says whether it was taken.
   const [refusal, setRefusal] = useState<string>();
+  const [level, pickLevel] = usePicked<ModelThinkingLevel>(
+    chosenEffort,
+    (thinkingLevel) => onConfigure({ thinkingLevel }),
+    setRefusal,
+  );
   const [chosen, pickModel] = usePicked(
     modelKey(running.ref),
     (key) => {
@@ -147,7 +152,7 @@ export function ModelSheet({
       if (ref === undefined) return;
       return onConfigure(
         configurable
-          ? { model: ref, thinkingLevel: clampEffort(findModel(options, ref), chosenEffort) }
+          ? { model: ref, thinkingLevel: clampEffort(findModel(options, ref), level) }
           : { model: ref },
       );
     },
@@ -155,11 +160,6 @@ export function ModelSheet({
   );
   const model = findModel(options, parseModelKey(chosen));
   const groups = groupModels(options);
-  const [level, pickLevel] = usePicked<ModelThinkingLevel>(
-    effort,
-    (thinkingLevel) => onConfigure({ thinkingLevel }),
-    setRefusal,
-  );
   const seen = useEffectEvent(onRefusalSeen);
   useEffect(() => {
     if (refusal === undefined) return;
@@ -262,6 +262,16 @@ function Thinking({
   const shown = held !== undefined && levels.includes(held) ? held : value;
   const at = levels.indexOf(shown);
   const last = levels.length - 1;
+  useEffect(() => {
+    if (last >= 1 && !disabled) return;
+    pointer.current = undefined;
+    setHeld(undefined);
+  }, [last, disabled]);
+  const cancelDrag = (event: PointerEvent<HTMLElement>): void => {
+    if (pointer.current !== event.pointerId) return;
+    pointer.current = undefined;
+    setHeld(undefined);
+  };
   const under = (event: PointerEvent<HTMLElement>): ModelThinkingLevel => {
     const box = event.currentTarget.getBoundingClientRect();
     // The thumb's middle travels between half its width from either end.
@@ -295,11 +305,8 @@ function Thinking({
             // The connection may have gone while it was held.
             if (!disabled) onPick(under(event));
           }}
-          onPointerCancel={(event) => {
-            if (pointer.current !== event.pointerId) return;
-            pointer.current = undefined;
-            setHeld(undefined);
-          }}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
         >
           <span className="thinking-track" aria-hidden="true">
             {levels.map((level, index) => (

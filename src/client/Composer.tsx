@@ -53,7 +53,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const touch = useMedia(TOUCH_INPUT);
   const phone = useMedia(PHONE_LAYOUT);
   const [typingHere, setTypingHere] = useState(false);
-  const [choosingModel, setChoosingModel] = useState(false);
+  const [choosingFor, setChoosingFor] = useState<number>();
   const formRef = useRef<HTMLFormElement>(null);
   /** The box had focus as the sheet opened, and gets it back: it must be open then, or the pill can't take it. */
   const focusReturns = useRef(false);
@@ -169,19 +169,26 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
 
   const now = phone ? runningModel(options, activeConversation) : undefined;
   const canChooseModel = now !== undefined && activeConversation !== undefined;
-  // Another conversation's model, or no sheet to show: the sheet goes.
-  useEffect(() => setChoosingModel(false), [activeConversationId, phone, canChooseModel]);
+  const sheetOpen =
+    choosingFor !== undefined &&
+    choosingFor === activeConversationId &&
+    choosingFor === activeConversation?.id &&
+    phone &&
+    canChooseModel;
   useLayoutEffect(() => {
-    if (choosingModel || !focusReturns.current) return;
+    if (sheetOpen) return;
+    // Forget the choice when the conversation changes or a sheet can no longer be shown.
+    if (choosingFor !== undefined) setChoosingFor(undefined);
+    if (!focusReturns.current) return;
     // Sheet has tried to return focus during its cleanup. The trigger may now be disabled or gone.
     focusReturns.current = false;
     setTypingHere(formRef.current?.contains(document.activeElement) === true);
-  }, [choosingModel]);
+  }, [sheetOpen, choosingFor]);
   // A current agent with none to pick: a lone thinking menu would say nothing.
   const noModels = phone && known?.models.length === 0;
   const openOnPhone =
     (typingHere && !readOnly) ||
-    choosingModel ||
+    sheetOpen ||
     hasText ||
     busy ||
     error !== "" ||
@@ -356,7 +363,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
             onClick={(event) => {
               focusReturns.current =
                 event.currentTarget.form?.contains(document.activeElement) === true;
-              setChoosingModel(true);
+              setChoosingFor(activeConversation.id);
             }}
           >
             <span>{now.name}</span>
@@ -424,7 +431,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           </button>
         )}
       </div>
-      {choosingModel && phone && now !== undefined && activeConversation !== undefined ? (
+      {sheetOpen && now !== undefined && activeConversation !== undefined ? (
         <ModelSheet
           key={activeConversation.id}
           name={name}
@@ -434,7 +441,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           onConfigure={(change) => session.configureConversation(activeConversation.id, change)}
           onRefusalSeen={() => session.clearError()}
           onClose={() => {
-            setChoosingModel(false);
+            setChoosingFor(undefined);
             setTypingHere(focusReturns.current);
           }}
         />

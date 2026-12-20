@@ -31,6 +31,7 @@ afterEach(() => {
 });
 
 interface Given {
+  readonly conversationId?: number;
   readonly status?: PiSession["status"];
   readonly draft?: string;
   readonly running?: boolean;
@@ -45,6 +46,7 @@ interface Given {
 const saved = (): Promise<MutationResult> => Promise.resolve({ ok: true });
 
 function composer({
+  conversationId = 1,
   status = "connected",
   draft = "",
   running = false,
@@ -59,9 +61,9 @@ function composer({
   const session = {
     status,
     capabilities: new Set(capabilities),
-    activeConversationId: 1,
+    activeConversationId: conversationId,
     activeConversation: {
-      id: 1,
+      id: conversationId,
       entries: [],
       earlier: false,
       gaps: [],
@@ -72,7 +74,7 @@ function composer({
       typing: [],
       agent,
     },
-    drafts: new Map([[1, draft]]),
+    drafts: new Map([[conversationId, draft]]),
     pictures: new Map(),
     sending: [],
     options,
@@ -265,6 +267,31 @@ describe("the model sheet", () => {
     expect(range.getAttribute("aria-valuetext")).toBe("Low");
   });
 
+  it("carries a pending thinking pick into a new model before the snapshot arrives", async () => {
+    const pending = Promise.withResolvers<MutationResult>();
+    const configure = vi.fn(saved).mockImplementationOnce(() => pending.promise);
+    const other = { ...modelOptionsFixture.models[0]!, id: "other", name: "Other Model" };
+    open({
+      draft: "Hi",
+      configure,
+      options: { ...modelOptionsFixture, models: [...modelOptionsFixture.models, other] },
+    });
+    click(pill());
+    const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "1");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(configure).toHaveBeenNthCalledWith(1, 1, { thinkingLevel: "low" });
+    expect(range.getAttribute("aria-valuetext")).toBe("Low");
+    await act(async () => click(radio("Other Model")));
+    expect(configure).toHaveBeenNthCalledWith(2, 1, {
+      model: { provider: "opencode-go", modelId: "other" },
+      thinkingLevel: "low",
+    });
+    await act(async () => pending.resolve({ ok: true }));
+  });
+
   it("picks a model without an effort, and shows no slider, without models.configure", async () => {
     const configure = vi.fn(saved);
     open({ draft: "Hi", configure, capabilities: [] });
@@ -384,6 +411,19 @@ it("puts the sheet away when its models disappear and does not reopen it", () =>
   expect(isOpen(ui)).toBe(false);
 });
 
+it("does not mount a new sheet when the conversation changes", () => {
+  const ui = open({ draft: "Hi" });
+  click(pill());
+  expect(sheet()).not.toBeNull();
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
+  ui.rerender(composer({ conversationId: 2, draft: "Still here" }));
+  expect(sheet()).toBeNull();
+  expect(focus.mock.contexts.some((node) => node.getAttribute("role") === "dialog")).toBe(false);
+  ui.rerender(composer({ draft: "Hi" }));
+  expect(sheet()).toBeNull();
+  expect(ui.host.inert).toBe(false);
+});
+
 it("says why the latest pick was refused, and nothing once one is taken", async () => {
   const answers: MutationResult[] = [
     { ok: false, message: "No model" },
@@ -486,6 +526,64 @@ describe("dragging", () => {
     await point("pointerup", 14);
     expect(configure).toHaveBeenCalledOnce();
   });
+
+  it("allows a new thinking drag after capture is lost", async () => {
+    const configure = vi.fn(saved);
+    open({ draft: "Hi", configure });
+    click(pill());
+    const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
+    slider.setPointerCapture = () => undefined;
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 0, width: 228 } as DOMRect);
+    const point = (type: string, clientX: number, pointerId: number) =>
+      act(async () => {
+        slider.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId }));
+      });
+    await point("pointerdown", 14, 1);
+    await point("lostpointercapture", 14, 2);
+    expect(slider.querySelector("input")!.getAttribute("aria-valuetext")).toBe("Off");
+    await point("lostpointercapture", 14, 1);
+    expect(slider.querySelector("input")!.getAttribute("aria-valuetext")).toBe("High");
+    expect(configure).not.toHaveBeenCalled();
+    await point("pointerdown", 114, 2);
+    await point("pointerup", 114, 2);
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
+  });
+
+  it.each(["unadjustable model", "disabled"])(
+    "allows a new thinking drag after becoming unavailable: %s",
+    async (reason) => {
+      const configure = vi.fn(saved);
+      const ui = open({ draft: "Hi", configure });
+      click(pill());
+      const point = (type: string, clientX: number, pointerId: number) => {
+        const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
+        slider.setPointerCapture = () => undefined;
+        vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({
+          left: 0,
+          width: 228,
+        } as DOMRect);
+        return act(async () => {
+          slider.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId }));
+        });
+      };
+      await point("pointerdown", 14, 1);
+      ui.rerender(
+        composer({
+          draft: "Hi",
+          configure,
+          ...(reason === "disabled"
+            ? { status: "connecting" }
+            : { agent: { model: { provider: "gateway", modelId: "big/model" } } }),
+        }),
+      );
+      ui.rerender(composer({ draft: "Hi", configure }));
+      expect(sheet()!.querySelector("input")!.getAttribute("aria-valuetext")).toBe("High");
+      expect(configure).not.toHaveBeenCalled();
+      await point("pointerdown", 114, 2);
+      await point("pointerup", 114, 2);
+      expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
+    },
+  );
 });
 
 it("closes the topmost sheet first, and frees the app with the last", () => {
