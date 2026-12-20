@@ -166,11 +166,6 @@ export function ConversationDetails({
     (typeof defaultModel === "string" ? defaultModel : defaultModel?.modelId);
   const shownProfile = profile ?? (fixedProfile ? "main" : "default");
   const summary = profileSummary(shownProfile, options);
-  // What the bot can use right now, by plain name (`names.ts`); the ids stay in each chip's title.
-  const tools =
-    agent?.tools === undefined ? undefined : Array.isArray(agent.tools) ? agent.tools : undefined;
-  const removed =
-    agent?.tools !== undefined && !Array.isArray(agent.tools) ? agent.tools.remove : undefined;
   // A current agent's models carry their provider: the picker groups by it and the bot can set its effort.
   const providerAware = modelOptions(options);
   const ref = agent?.model ?? providerAware?.defaultModel;
@@ -257,7 +252,7 @@ export function ConversationDetails({
       {personality === undefined ? null : (
         <BotPersonalitySettings
           // Another bot starts over; this bot's own changes refill the note in place (`useResetOn`).
-          key={conversation.id}
+          key={"personality-" + conversation.id}
           value={personality.value}
           disabled={disabled}
           onConfigure={onConfigure}
@@ -267,7 +262,7 @@ export function ConversationDetails({
       {configurable && providerAware !== undefined ? (
         <BotContextOptions
           // Another bot starts over; this bot's own changes refill the form in place (`useResetOn`).
-          key={conversation.id}
+          key={"context-" + conversation.id}
           own={agent?.compaction}
           defaults={providerAware.compaction}
           contextWindow={model?.contextWindow}
@@ -277,26 +272,7 @@ export function ConversationDetails({
         />
       ) : null}
 
-      <div className="detail-tools">
-        <h3 className="section-label">It can use</h3>
-        {tools === undefined ? (
-          <p className="detail-note">
-            {removed === undefined
-              ? "The usual tools"
-              : `The usual tools, except ${removed.map((id) => toolName(id, options)).join(", ")}`}
-          </p>
-        ) : tools.length === 0 ? (
-          <p className="detail-note">Nothing but chat</p>
-        ) : (
-          <ul className="tool-chips">
-            {tools.map((id) => (
-              <li key={id} title={toolSummary(id, options) ?? id}>
-                {toolName(id, options)}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <BotTools conversation={conversation} options={options} />
 
       {/* An agent without effort settings: its effort as text, since there is no picker for it above. */}
       {configurable && providerAware !== undefined ? null : (
@@ -310,7 +286,7 @@ export function ConversationDetails({
  * How a bot sounds (MIPI-147): a preset, saved as soon as it's picked, and an optional style note with its own Save
  * and Clear. Picking a preset keeps the saved note; clearing the note keeps the preset.
  */
-function BotPersonalitySettings({
+export function BotPersonalitySettings({
   value,
   disabled,
   onConfigure,
@@ -452,20 +428,22 @@ function BotPersonalitySettings({
  * A bot's own compaction (COD-273), under Context options: the agent's defaults until it sets its own. Saving sends
  * the whole policy; going back to the defaults clears it.
  */
-function BotContextOptions({
+export function BotContextOptions({
   own,
   defaults,
   contextWindow,
   disabled,
   onConfigure,
   onReset,
+  expanded = false,
 }: {
   readonly own: Readonly<Partial<CompactionPolicy>> | undefined;
   readonly defaults: CompactionPolicy;
   readonly contextWindow: number | undefined;
   readonly disabled: boolean;
   readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
-  readonly onReset: () => void;
+  readonly onReset?: () => void;
+  readonly expanded?: boolean;
 }) {
   const fields = ownCompaction(own);
   const hasOwn = Object.keys(fields).length > 0;
@@ -489,7 +467,7 @@ function BotContextOptions({
     else setNotice(done);
   };
   return (
-    <details className="bot-context">
+    <details className="bot-context" open={expanded || undefined}>
       <summary className="section-label">Context options</summary>
       <fieldset className="vault-fields bot-context-fields" disabled={disabled || busy}>
         <label className="vault-check">
@@ -552,11 +530,13 @@ function BotContextOptions({
             {error}
           </p>
         )}
-        <div className="vault-actions">
-          <button type="button" className="text-button" onClick={onReset}>
-            Use the agent's model and effort
-          </button>
-        </div>
+        {onReset === undefined ? null : (
+          <div className="vault-actions">
+            <button type="button" className="text-button" onClick={onReset}>
+              Use the agent's model and effort
+            </button>
+          </div>
+        )}
       </fieldset>
     </details>
   );
@@ -574,4 +554,41 @@ function ownCompaction(
     ...(keepRecentTokens === undefined ? {} : { keepRecentTokens }),
     ...(backgroundTokens === undefined ? {} : { backgroundTokens }),
   };
+}
+
+export function BotTools({
+  conversation,
+  options,
+}: {
+  readonly conversation: ConversationSnapshot;
+  readonly options: Options | undefined;
+}) {
+  const agent = conversation.agent;
+  // What the bot can use right now, by plain name (`names.ts`); the ids stay in each chip's title.
+  const tools =
+    agent?.tools === undefined ? undefined : Array.isArray(agent.tools) ? agent.tools : undefined;
+  const removed =
+    agent?.tools !== undefined && !Array.isArray(agent.tools) ? agent.tools.remove : undefined;
+  return (
+    <div className="detail-tools">
+      <h3 className="section-label">It can use</h3>
+      {tools === undefined ? (
+        <p className="detail-note">
+          {removed === undefined
+            ? "The usual tools"
+            : `The usual tools, except ${removed.map((id) => toolName(id, options)).join(", ")}`}
+        </p>
+      ) : tools.length === 0 ? (
+        <p className="detail-note">Nothing but chat</p>
+      ) : (
+        <ul className="tool-chips">
+          {tools.map((id) => (
+            <li key={id} title={toolSummary(id, options) ?? id}>
+              {toolName(id, options)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }

@@ -1,4 +1,11 @@
-import { type RefObject, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import type {
   ConnectionStatus,
   ConversationSummary,
@@ -12,6 +19,7 @@ import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from "./session/theme.t
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon, MiPiLogo, WIDE_LAYOUT } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
+import { pan } from "./pan.ts";
 import { settingsHistory, skippedEntries } from "./settings-history.ts";
 import { NotificationsGroup } from "./SettingsNotifications.tsx";
 import {
@@ -190,6 +198,7 @@ export function SettingsPanel({
 }) {
   const wide = useMedia(WIDE_LAYOUT);
   const phone = !wide;
+  const panelRef = useRef<HTMLElement>(null);
   const [chosen, setChosen] = useState<SettingsSection | undefined>(initialSection);
   const [asking, setAsking] = useState<(() => void) | undefined>();
   const [vaultCount, setVaultCount] = useState<number>();
@@ -246,6 +255,64 @@ export function SettingsPanel({
     },
     close,
   };
+
+  const gestureClose = useEffectEvent(() => nav.close());
+  const gestureBack = useEffectEvent(() => nav.back());
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!phone || panel === null || leaving || asking !== undefined) return;
+    const reset = () => {
+      panel.classList.remove("is-held");
+      panel.style.removeProperty("translate");
+    };
+    const begin = (target: Element) =>
+      target.closest("input, textarea, pre, table, [data-own-drag]") === null;
+    if (open === undefined) {
+      return pan(panel, {
+        axis: "y",
+        begin: (target) => begin(target) && target.closest(".ui-page-head") !== null,
+        accept: (distance) => {
+          if (distance <= 0) return false;
+          panel.classList.add("is-held");
+          return true;
+        },
+        move: (distance) => {
+          panel.style.translate = "0 " + Math.max(0, distance) + "px";
+        },
+        end: (distance, speed) => {
+          reset();
+          if (distance > panel.offsetHeight * 0.3 || (distance > 20 && speed > 0.5)) gestureClose();
+        },
+        cancel: reset,
+      });
+    }
+    let moving: HTMLElement | undefined;
+    const resetPage = () => {
+      moving?.classList.remove("is-held");
+      moving?.style.removeProperty("translate");
+      moving = undefined;
+    };
+    return pan(panel, {
+      axis: "x",
+      begin: (target, x) => x > 16 && begin(target) && !window.getSelection()?.toString(),
+      accept: (distance, target) => {
+        if (distance <= 0) return false;
+        const current = target.closest<HTMLElement>(".settings-page.is-top");
+        if (current === null) return false;
+        moving = current;
+        moving.classList.add("is-held");
+        return true;
+      },
+      move: (distance) => {
+        moving?.style.setProperty("translate", Math.max(0, distance) + "px 0");
+      },
+      end: (distance, speed) => {
+        resetPage();
+        if (distance > panel.offsetWidth * 0.35 || (distance > 20 && speed > 0.5)) gestureBack();
+      },
+      cancel: resetPage,
+    });
+  }, [phone, open, leaving, asking]);
 
   useImperativeHandle(handleRef, () => ({
     back: () => (asking === undefined ? nav.back() : setAsking(undefined)),
@@ -337,6 +404,7 @@ export function SettingsPanel({
   return (
     <SettingsNavContext value={nav}>
       <section
+        ref={panelRef}
         id="settings-panel"
         className={leaving ? "settings-panel settings-panel--leaving" : "settings-panel"}
         role={phone ? "dialog" : undefined}
@@ -356,7 +424,7 @@ export function SettingsPanel({
             <CloseIcon />
           </button>
         </header>
-        <div className="settings-body">
+        <div className="settings-body" inert={phone && asking !== undefined}>
           <nav className="settings-sections" aria-label="Settings sections">
             {sections.map(({ id, label: name, icon }) => (
               <button

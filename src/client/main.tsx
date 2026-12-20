@@ -7,6 +7,7 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/manrope";
 import "./styles.css";
 import "./settings.css";
+import "./phone.css";
 
 // The theme chosen on this device (MIPI-130), before the first paint.
 applyTheme();

@@ -12,6 +12,8 @@ export interface Pan {
   readonly move: (distance: number) => void;
   /** `speed` is in px per ms, positive to the right or down; 0 once the finger rested, or the system took the touch. */
   readonly end: (distance: number, speed: number) => void;
+  /** Clears a drag without committing its action when the caller is removed. */
+  readonly cancel?: () => void;
 }
 
 /** How far a press moves before it is a drag. */
@@ -27,8 +29,17 @@ export function pan(element: HTMLElement, gesture: Pan): () => void {
   let speed = 0;
   let last = 0;
 
-  const down = (target: EventTarget | null, x: number, y: number): void => {
+  const finishCancelled = () => {
+    const wasDragging = dragging;
+    start = undefined;
     dragging = false;
+    if (!wasDragging) return;
+    if (gesture.cancel !== undefined) gesture.cancel();
+    else gesture.end(distance, 0);
+  };
+
+  const down = (target: EventTarget | null, x: number, y: number): void => {
+    if (dragging) finishCancelled();
     // Safari can name the text under the finger instead of its element.
     const element =
       target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
@@ -63,6 +74,10 @@ export function pan(element: HTMLElement, gesture: Pan): () => void {
     start = undefined;
     dragging = false;
     if (!wasDragging) return;
+    if (cancelled && gesture.cancel !== undefined) {
+      gesture.cancel();
+      return;
+    }
     // The click a mouse makes as it lets go of a drag isn't a press on what is under it.
     const swallow = (event: Event): void => {
       event.preventDefault();
@@ -107,5 +122,8 @@ export function pan(element: HTMLElement, gesture: Pan): () => void {
     signal,
   });
   window.addEventListener("mouseup", () => up(false), { signal });
-  return () => listeners.abort();
+  return () => {
+    listeners.abort();
+    finishCancelled();
+  };
 }

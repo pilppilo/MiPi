@@ -1,4 +1,4 @@
-import { type MouseEvent, type Ref, useState } from "react";
+import { type MouseEvent, type Ref, useEffect, useRef, useState } from "react";
 import type { ApprovalSummary, ConversationSummary } from "../protocol.ts";
 import { NameForm } from "./NameForm.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
@@ -10,7 +10,10 @@ import {
   SettingsIcon,
   SidebarIcon,
   SpaceIcon,
+  PHONE_LAYOUT,
 } from "./marks.tsx";
+import { Sheet } from "./Sheet.tsx";
+import { useMedia } from "./useMedia.ts";
 import { switcherShortcut } from "./keys.ts";
 import { conversationLabel } from "./names.ts";
 import { type BotActivity, type listedBots } from "./session/bots-list.ts";
@@ -93,6 +96,42 @@ export function Sidebar({
   onOpenSwitcher,
 }: SidebarProps) {
   const [naming, setNaming] = useState(false);
+  const phone = useMedia(PHONE_LAYOUT);
+  const [newMenu, setNewMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const newTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!newMenu) return;
+    const menu = menuRef.current;
+    menu?.querySelector("button")?.focus();
+    const dismiss = () => {
+      setNewMenu(false);
+      newTrigger.current?.focus();
+    };
+    const outside = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !menu?.contains(event.target) &&
+        !newTrigger.current?.contains(event.target)
+      )
+        dismiss();
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      dismiss();
+    };
+    document.addEventListener("pointerdown", outside);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, [newMenu]);
+  useEffect(() => {
+    if (!drawerOpen || !phone) setNewMenu(false);
+  }, [drawerOpen, phone]);
   const { activeConversationId } = session;
   const isConnected = session.status === "connected";
   const byId = new Map(session.conversations.map((summary) => [summary.id, summary]));
@@ -157,7 +196,7 @@ export function Sidebar({
       className="session-sidebar"
       aria-label="Bots and settings"
       tabIndex={-1}
-      inert={newBotOpen || switcherOpen}
+      inert={newBotOpen || switcherOpen || (phone && settingsOpen && !drawerOpen)}
       onKeyDown={(event) => {
         if (event.key === "Escape" && drawerOpen) {
           event.stopPropagation();
@@ -185,43 +224,46 @@ export function Sidebar({
 
       <nav className="space-navigation" aria-label="Spaces">
         {/* The quick switcher's way in on a touch screen, where there is no Ctrl/Cmd+K (decision 6: here only). */}
-        <button
-          className="side-row search-row"
-          type="button"
-          aria-haspopup="dialog"
-          aria-keyshortcuts="Control+K Meta+K"
-          onClick={onOpenSwitcher}
-        >
-          <SearchIcon />
-          <span className="bot-name">Search</span>
-          <kbd className="side-row-hint" aria-hidden="true">
-            {switcherShortcut(typeof navigator === "undefined" ? "" : navigator.userAgent)}
-          </kbd>
-        </button>
-        {naming ? (
-          <NameForm
-            label="New side chat"
-            disabled={!isConnected}
-            onSave={async (name) => {
-              if (await session.createSideChat(name)) {
-                setNaming(false);
-                onSideChatCreated();
-              }
-            }}
-            onCancel={() => setNaming(false)}
-          />
-        ) : (
+        {!phone ? (
           <button
-            className="side-row side-row--outlined"
+            className="side-row search-row"
             type="button"
-            title="A chat of your own, under no bot"
-            disabled={!isConnected}
-            onClick={() => onStartSideChat(() => setNaming(true))}
+            aria-haspopup="dialog"
+            aria-keyshortcuts="Control+K Meta+K"
+            onClick={onOpenSwitcher}
           >
-            <PlusIcon />
-            New side chat
+            <SearchIcon />
+            <span className="bot-name">Search</span>
+            <kbd className="side-row-hint" aria-hidden="true">
+              {switcherShortcut(typeof navigator === "undefined" ? "" : navigator.userAgent)}
+            </kbd>
           </button>
-        )}
+        ) : null}
+        {!phone &&
+          (naming ? (
+            <NameForm
+              label="New side chat"
+              disabled={!isConnected}
+              onSave={async (name) => {
+                if (await session.createSideChat(name)) {
+                  setNaming(false);
+                  onSideChatCreated();
+                }
+              }}
+              onCancel={() => setNaming(false)}
+            />
+          ) : (
+            <button
+              className="side-row side-row--outlined"
+              type="button"
+              title="A chat of your own, under no bot"
+              disabled={!isConnected}
+              onClick={() => onStartSideChat(() => setNaming(true))}
+            >
+              <PlusIcon />
+              New side chat
+            </button>
+          ))}
         {/* Chat is where every bot below opens, so only the other spaces need a row. */}
         {spaces
           .filter(({ id }) => id !== "chat")
@@ -266,20 +308,22 @@ export function Sidebar({
       <nav className="conversation-list" aria-labelledby="conversations-heading" tabIndex={0}>
         <div className="side-heading">
           <h2 id="conversations-heading">Bots</h2>
-          <button
-            ref={newBotToggleRef}
-            className="icon-button new-bot-toggle"
-            type="button"
-            aria-label="New bot"
-            title="New bot"
-            aria-expanded={newBotOpen}
-            aria-controls="new-bot-form"
-            aria-haspopup="dialog"
-            onClick={onToggleNewBot}
-            disabled={!isConnected}
-          >
-            <PlusIcon />
-          </button>
+          {!phone ? (
+            <button
+              ref={newBotToggleRef}
+              className="icon-button new-bot-toggle"
+              type="button"
+              aria-label="New bot"
+              title="New bot"
+              aria-expanded={newBotOpen}
+              aria-controls="new-bot-form"
+              aria-haspopup="dialog"
+              onClick={onToggleNewBot}
+              disabled={!isConnected}
+            >
+              <PlusIcon />
+            </button>
+          ) : null}
         </div>
         {topBots.length === 0 ? (
           <p className="conversation-list-empty">No bots yet.</p>
@@ -302,22 +346,119 @@ export function Sidebar({
       <div className="drawer-footer">
         {/* What holds MiPi, from the session's snapshot: shown whether or not the agent has usage (MIPI-82). */}
         <HoldAlerts holds={session.holds} place="sidebar" />
-        <button
-          ref={settingsToggleRef}
-          className="side-row settings-toggle"
-          type="button"
-          aria-controls="settings-panel"
-          aria-expanded={settingsOpen}
-          onClick={onToggleSettings}
-        >
-          <SettingsIcon />
-          Settings
-        </button>
-        <p className="connection-status" role="status">
-          <span className={`connection-dot connection-dot--${session.status}`} aria-hidden="true" />
-          {statusLabel[session.status]}
-        </p>
+        {phone ? (
+          <div className="drawer-dock">
+            <button
+              ref={settingsToggleRef}
+              type="button"
+              className="n-glass n-round"
+              aria-label="Settings"
+              aria-controls="settings-panel"
+              onClick={onToggleSettings}
+            >
+              <SettingsIcon />
+            </button>
+            <button className="n-glass dock-search" type="button" onClick={onOpenSwitcher}>
+              <SearchIcon /> Search
+            </button>
+            <button
+              ref={(element) => {
+                newTrigger.current = element;
+                if (typeof newBotToggleRef === "function") newBotToggleRef(element);
+                else if (newBotToggleRef !== null) newBotToggleRef.current = element;
+              }}
+              type="button"
+              className="n-round dock-new"
+              aria-label="New"
+              aria-haspopup="menu"
+              aria-expanded={newMenu}
+              disabled={!isConnected}
+              onClick={() => setNewMenu(!newMenu)}
+            >
+              <PlusIcon />
+            </button>
+            {newMenu ? (
+              <div
+                ref={menuRef}
+                className="dock-menu n-glass"
+                role="menu"
+                aria-label="New"
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                  event.preventDefault();
+                  const buttons = [...event.currentTarget.querySelectorAll("button")];
+                  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  buttons[
+                    (at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length
+                  ]?.focus();
+                }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setNewMenu(false);
+                    newTrigger.current?.focus();
+                    onStartSideChat(() => setNaming(true));
+                  }}
+                >
+                  Side chat
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setNewMenu(false);
+                    newTrigger.current?.focus();
+                    onToggleNewBot();
+                  }}
+                >
+                  Bot
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <button
+            ref={settingsToggleRef}
+            className="side-row settings-toggle"
+            type="button"
+            aria-controls="settings-panel"
+            aria-expanded={settingsOpen}
+            onClick={onToggleSettings}
+          >
+            <SettingsIcon />
+            Settings
+          </button>
+        )}
+        {!phone || !isConnected ? (
+          <p className="connection-status" role="status">
+            <span
+              className={`connection-dot connection-dot--${session.status}`}
+              aria-hidden="true"
+            />
+            {statusLabel[session.status]}
+          </p>
+        ) : null}
       </div>
+      {phone && naming ? (
+        <Sheet title="New side chat" onClose={() => setNaming(false)}>
+          <div className="phone-sheet-scroll">
+            <NameForm
+              label="New side chat"
+              autoFocus={false}
+              disabled={!isConnected}
+              onSave={async (name) => {
+                if (await session.createSideChat(name)) {
+                  setNaming(false);
+                  onSideChatCreated();
+                }
+              }}
+              onCancel={() => setNaming(false)}
+            />
+          </div>
+        </Sheet>
+      ) : null}
     </aside>
   );
 }

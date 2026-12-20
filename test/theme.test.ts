@@ -45,6 +45,9 @@ describe("theme choice", () => {
   });
 
   it("gives the title bar the page's own background", () => {
-    expect(THEME_COLORS).toEqual({ light: "#ffffff", dark: "#1d1d21" });
+    expect(THEME_COLORS).toEqual({
+      phone: { light: "#ffffff", dark: "#151517" },
+      desktop: { light: "#ffffff", dark: "#1d1d21" },
+    });
   });
 });

@@ -27,7 +27,9 @@ export function applyTheme(theme: ThemeChoice = choice()): void {
   // Each meta keeps its `media`: for System it answers for its own scheme, otherwise both say the chosen colour.
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
     const own = meta.getAttribute("media")?.includes("dark") === true ? "dark" : "light";
-    meta.setAttribute("content", THEME_COLORS[theme === "system" ? own : theme]);
+    const layout =
+      meta.getAttribute("media")?.includes("width < 44rem") === true ? "phone" : "desktop";
+    meta.setAttribute("content", THEME_COLORS[layout][theme === "system" ? own : theme]);
   }
 }
 
