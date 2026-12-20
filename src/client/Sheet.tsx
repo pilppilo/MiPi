@@ -43,6 +43,7 @@ export function Sheet({
   back,
   action,
   bar = true,
+  canDismiss,
   children,
 }: {
   readonly title: string;
@@ -50,6 +51,8 @@ export function Sheet({
   readonly bar?: boolean;
   readonly size?: "fit" | "tall";
   readonly onEscape?: () => boolean;
+  /** A request already sent must settle before the owner can dismiss its sheet. */
+  readonly canDismiss?: () => boolean;
   readonly back?: () => void;
   readonly action?: ReactNode;
   /** What the sheet is about: the bot's name. */
@@ -63,12 +66,18 @@ export function Sheet({
   const panelRef = useRef<HTMLElement>(null);
   const dimRef = useRef<HTMLDivElement>(null);
   const [risen, setRisen] = useState(false);
+  const onCloseRef = useRef(onClose);
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
   const leavingRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const releaseTall = useRef<(() => void) | undefined>(undefined);
 
   const close: CloseSheet = (then) => {
-    if (leavingRef.current !== undefined) return;
+    const panel = panelRef.current;
+    if (panel === null || leavingRef.current !== undefined || canDismiss?.() === false) return;
+    panel.inert = true;
     setRisen(false);
     // The app behind comes forward as the sheet goes down, not after it.
     releaseTall.current?.();
@@ -76,16 +85,18 @@ export function Sheet({
     dimRef.current?.style.removeProperty("opacity");
     leavingRef.current = setTimeout(
       () => {
-        onClose();
+        onCloseRef.current();
         then?.();
       },
       reducedMotion() ? 0 : LEAVE_MS,
     );
   };
   const letGo = useEffectEvent(() => close());
+  const mayDismiss = useEffectEvent(() => canDismiss?.() !== false);
 
   const escape = useEffectEvent(() => {
-    if (leavingRef.current === undefined && onEscape?.() !== true) close();
+    if (leavingRef.current === undefined && canDismiss?.() !== false && onEscape?.() !== true)
+      close();
   });
   useModalLayer(layerRef, escape, { focus: panelRef });
 
@@ -113,7 +124,7 @@ export function Sheet({
       axis: "y",
       begin: (target) => target.closest("input, textarea, [data-own-drag]") === null,
       accept: (distance, target) => {
-        if (leavingRef.current !== undefined) return false;
+        if (leavingRef.current !== undefined || !mayDismiss()) return false;
         if (distance < 0 || scrolledInside(target, panel)) return false;
         panel.classList.add("is-held");
         return true;
@@ -134,7 +145,10 @@ export function Sheet({
       end: (distance, speed) => {
         panel.classList.remove("is-held");
         if (leavingRef.current !== undefined) return;
-        if (distance > panel.offsetHeight * 0.4 || (speed > 0.5 && distance > 20)) {
+        if (
+          mayDismiss() &&
+          (distance > panel.offsetHeight * 0.4 || (speed > 0.5 && distance > 20))
+        ) {
           letGo();
           return;
         }
@@ -175,12 +189,14 @@ export function SheetBar({
   title,
   subtitle,
   back = false,
+  closeDisabled = false,
   onClose,
   action,
 }: {
   readonly title: string;
   readonly subtitle?: string | undefined;
   readonly back?: boolean;
+  readonly closeDisabled?: boolean;
   readonly onClose: () => void;
   readonly action?: ReactNode;
 }) {
@@ -190,6 +206,7 @@ export function SheetBar({
         className="phone-round"
         type="button"
         aria-label={back ? "Back" : "Close"}
+        disabled={closeDisabled}
         onClick={onClose}
       >
         {back ? <ChevronBackIcon /> : <CloseIcon />}

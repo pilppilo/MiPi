@@ -439,7 +439,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           configurable={configurable}
           disabled={!isConnected || readOnly}
           onConfigure={(change) => session.configureConversation(activeConversation.id, change)}
-          onRefusalSeen={() => session.clearError()}
+          onRefusalSeen={session.clearError}
           onClose={() => {
             setChoosingFor(undefined);
             setTypingHere(focusReturns.current);

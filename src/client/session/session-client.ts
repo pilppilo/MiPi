@@ -68,6 +68,9 @@ export type MutationResult =
   | { readonly ok: true; readonly providerSetting?: ProviderSetting }
   | Extract<DecisionResult, { readonly ok: false }>;
 
+/** A creation form reports whether it accepted this request's refusal for inline display. */
+export type CreationRefusal = (message: string) => boolean;
+
 /** How a Stop ended (MIPI-71): the queued web messages it withdrew, oldest first, to put back in a draft. */
 export type StopResult =
   | { readonly ok: true; readonly withdrawn: readonly string[] }
@@ -1214,34 +1217,53 @@ export class SessionClient {
     });
   }
 
-  readonly createBot = (bot: {
-    readonly name: string;
-    readonly purpose: string;
-    readonly profile: string;
-  }): Promise<boolean> =>
-    new Promise<boolean>((resolve) => {
-      if (
-        !this.#sendRetriable(
-          { type: "bot.create", requestId: this.#platform.randomId(), ...bot },
-          resolve,
-        )
-      ) {
+  #createConversation(
+    command: Extract<RetriableCommand, { type: "bot.create" | "chat.create" }>,
+    onRefusal?: CreationRefusal,
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      try {
+        if (
+          !this.#sendRetriable(command, (accepted, result) => {
+            // The session reducer has already reported this exact refusal. Consume it only when a form accepts it.
+            if (result?.ok === false && onRefusal?.(result.error.message)) {
+              this.clearError(result.error.message);
+            }
+            resolve(accepted);
+          })
+        ) {
+          const message = "The session is not connected";
+          if (onRefusal?.(message)) this.clearError(message);
+          resolve(false);
+        }
+      } catch (error) {
+        this.#outbox.cancel(command.requestId);
+        const message = error instanceof Error ? error.message : String(error);
+        if (!onRefusal?.(message)) this.#dispatch({ type: "error", message });
         resolve(false);
       }
     });
+  }
+
+  readonly createBot = (
+    bot: {
+      readonly name: string;
+      readonly purpose: string;
+      readonly profile: string;
+    },
+    onRefusal?: CreationRefusal,
+  ): Promise<boolean> =>
+    this.#createConversation(
+      { type: "bot.create", requestId: this.#platform.randomId(), ...bot },
+      onRefusal,
+    );
 
   /** Opens a side chat of the owner's own, under no bot (MIPI-136). */
-  readonly createSideChat = (name: string): Promise<boolean> =>
-    new Promise<boolean>((resolve) => {
-      if (
-        !this.#sendRetriable(
-          { type: "chat.create", requestId: this.#platform.randomId(), name },
-          resolve,
-        )
-      ) {
-        resolve(false);
-      }
-    });
+  readonly createSideChat = (name: string, onRefusal?: CreationRefusal): Promise<boolean> =>
+    this.#createConversation(
+      { type: "chat.create", requestId: this.#platform.randomId(), name },
+      onRefusal,
+    );
 
   readonly renameBot = (conversationId: number, name: string): void => {
     this.#send({ type: "bot.rename", requestId: this.#platform.randomId(), conversationId, name });
@@ -1275,7 +1297,10 @@ export class SessionClient {
     });
   };
 
-  readonly clearError = (): void => this.#dispatch({ type: "clear-error" });
+  readonly clearError = (message?: string): void => {
+    if (message === undefined || this.#state.session.error === message)
+      this.#dispatch({ type: "clear-error" });
+  };
 
   // Drafts and sending (MIPI-129).
 

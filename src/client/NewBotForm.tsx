@@ -1,9 +1,10 @@
-import { type SubmitEvent, useRef, useState } from "react";
+import { type SubmitEvent, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { MAX_BOT_NAME_CHARACTERS, MAX_BOT_PURPOSE_CHARACTERS, type Options } from "../protocol.ts";
 import { BotMark, CheckIcon, CloseIcon, PHONE_LAYOUT } from "./marks.tsx";
 import { PickRow } from "./BotSheetPages.tsx";
 import { Sheet, SheetBar } from "./Sheet.tsx";
-import { Group } from "./settings-ui.tsx";
+import { Footnote, Group } from "./settings-ui.tsx";
+import type { CreationRefusal } from "./session/session-client.ts";
 import { useMedia } from "./useMedia.ts";
 import { profileName, profileSummary } from "./names.ts";
 
@@ -19,13 +20,16 @@ export function NewBotForm({
   readonly profiles: readonly string[];
   readonly options: Options | undefined;
   readonly disabled: boolean;
-  readonly onCreate: (bot: {
-    readonly name: string;
-    readonly purpose: string;
-    readonly profile: string;
-  }) => Promise<boolean>;
+  readonly onCreate: (
+    bot: {
+      readonly name: string;
+      readonly purpose: string;
+      readonly profile: string;
+    },
+    onRefusal: CreationRefusal,
+  ) => Promise<boolean>;
   /** The bot was made, and a phone's sheet is off the screen. */
-  readonly onCreated?: () => void;
+  readonly onCreated: () => void;
   readonly onCancel: () => void;
 }) {
   const phone = useMedia(PHONE_LAYOUT);
@@ -33,23 +37,53 @@ export function NewBotForm({
   const [purpose, setPurpose] = useState("");
   const [profile, setProfile] = useState(profiles[0] ?? "default");
   const [creating, setCreating] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
+  const createdRef = useRef(onCreated);
+  const formRef = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    createdRef.current = onCreated;
+  }, [onCreated]);
   // The bot is made: nothing more is sent while a phone's sheet slides away, and that isn't a cancel.
   const made = useRef(false);
+  const pending = useRef(false);
+  const completed = useRef(false);
+  const finish = useCallback(() => {
+    if (completed.current) return;
+    completed.current = true;
+    createdRef.current();
+  }, []);
+  useLayoutEffect(() => {
+    // A breakpoint change can unmount the departing sheet before its close timer runs.
+    if (made.current) finish();
+  }, [phone, finish]);
   const ready = name.trim().length > 0 && purpose.trim().length > 0 && !creating && !disabled;
   /** True once the bot is made. `creating` then stays on, so it can't be made twice. */
   const create = async (): Promise<boolean> => {
-    if (!ready || made.current) return false;
+    if (!ready || pending.current || made.current) return false;
+    pending.current = true;
     setCreating(true);
+    setRefusal(undefined);
+    let reported = false;
+    const show = (message: string): boolean => {
+      if (formRef.current?.closest("[inert]") !== null) return false;
+      reported = true;
+      setRefusal(message);
+      return true;
+    };
     try {
-      made.current = await onCreate({ name: name.trim(), purpose: purpose.trim(), profile });
+      made.current = await onCreate({ name: name.trim(), purpose: purpose.trim(), profile }, show);
+      if (!made.current && !reported) show("Couldn't create the bot. Try again.");
+    } catch (error) {
+      show(error instanceof Error ? error.message : String(error));
     } finally {
+      pending.current = false;
       if (!made.current) setCreating(false);
     }
     return made.current;
   };
   const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (await create()) onCreated?.();
+    if ((await create()) && formRef.current !== null) finish();
   };
 
   if (phone) {
@@ -58,23 +92,30 @@ export function NewBotForm({
         title="New bot"
         size="tall"
         bar={false}
+        canDismiss={() => !pending.current}
         onClose={() => {
-          if (!made.current) onCancel();
+          if (made.current) finish();
+          else onCancel();
         }}
       >
         {(close) => (
           <form
+            ref={formRef}
             id="new-bot-form"
             className="phone-new-bot"
             onSubmit={(event) => {
               event.preventDefault();
+              const submitted = event.currentTarget;
               void create().then((done) => {
-                if (done) close(onCreated);
+                if (!done || formRef.current === null) return;
+                if (formRef.current === submitted) close();
+                else finish();
               });
             }}
           >
             <SheetBar
               title="New bot"
+              closeDisabled={creating}
               onClose={() => close()}
               action={
                 <button
@@ -88,6 +129,11 @@ export function NewBotForm({
               }
             />
             <div className="phone-sheet-scroll">
+              {refusal !== undefined ? (
+                <Footnote tone="danger" role="alert">
+                  {refusal}
+                </Footnote>
+              ) : null}
               <div className="phone-identity phone-identity--new">
                 <BotMark
                   summary={{ id: 0, kind: "bot", name: name.trim() || " " }}
@@ -96,6 +142,7 @@ export function NewBotForm({
                 />
                 <input
                   value={name}
+                  disabled={creating || disabled}
                   maxLength={MAX_BOT_NAME_CHARACTERS}
                   placeholder="Name"
                   aria-label="Name"
@@ -110,6 +157,7 @@ export function NewBotForm({
                 <textarea
                   className="phone-note"
                   value={purpose}
+                  disabled={creating || disabled}
                   maxLength={MAX_BOT_PURPOSE_CHARACTERS}
                   rows={4}
                   aria-label="What it's for"
@@ -124,6 +172,7 @@ export function NewBotForm({
                     title={profileName(id, options)}
                     detail={profileSummary(id, options)}
                     on={id === profile}
+                    disabled={creating || disabled}
                     onPick={() => setProfile(id)}
                   />
                 ))}
@@ -136,6 +185,7 @@ export function NewBotForm({
   }
   return (
     <form
+      ref={formRef}
       id="new-bot-form"
       className="new-bot-form sheet"
       role="dialog"
@@ -145,20 +195,34 @@ export function NewBotForm({
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
           event.stopPropagation();
-          onCancel();
+          if (!pending.current && !made.current) onCancel();
         }
       }}
     >
       <header className="sheet-header">
         <h2 id="new-bot-heading">New bot</h2>
-        <button className="round-button" type="button" aria-label="Cancel" onClick={onCancel}>
+        <button
+          className="round-button"
+          type="button"
+          aria-label="Cancel"
+          disabled={creating}
+          onClick={() => {
+            if (!pending.current && !made.current) onCancel();
+          }}
+        >
           <CloseIcon />
         </button>
       </header>
+      {refusal === undefined ? null : (
+        <Footnote tone="danger" role="alert">
+          {refusal}
+        </Footnote>
+      )}
       <label className="field">
         <span className="field-label">Name</span>
         <input
           value={name}
+          disabled={creating}
           maxLength={MAX_BOT_NAME_CHARACTERS}
           placeholder="Planner"
           onChange={(event) => setName(event.currentTarget.value)}
@@ -170,6 +234,7 @@ export function NewBotForm({
         <span className="field-label">What it's for</span>
         <textarea
           value={purpose}
+          disabled={creating}
           maxLength={MAX_BOT_PURPOSE_CHARACTERS}
           rows={3}
           placeholder="Plan my week and keep my Linear issues tidy."
@@ -180,7 +245,7 @@ export function NewBotForm({
           This becomes its standing instructions. It can't be changed later.
         </span>
       </label>
-      <fieldset className="toolkit-choices">
+      <fieldset className="toolkit-choices" disabled={creating}>
         <legend className="field-label">What it can use</legend>
         {profiles.map((id) => {
           const summary = profileSummary(id, options);

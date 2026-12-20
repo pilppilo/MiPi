@@ -572,13 +572,20 @@ function HeldMessage({
   const menuRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState<string>();
   const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [born] = useState(() => performance.now());
+  const backdropPressed = useRef(false);
   const noticed = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
   const close = (): void => {
-    if (leaving.current !== undefined) return;
-    ref.current?.classList.remove("is-open");
+    const layer = ref.current;
+    if (layer === null || leaving.current !== undefined) return;
+    layer.inert = true;
+    layer.classList.remove("is-open");
+    clearTimeout(noticed.current);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    leaving.current = setTimeout(onClose, reduced ? 0 : HELD_LEAVE_MS);
+    leaving.current = setTimeout(() => closeRef.current(), reduced ? 0 : HELD_LEAVE_MS);
   };
   useModalLayer(ref, close);
   useLayoutEffect(
@@ -593,28 +600,49 @@ function HeldMessage({
     const layer = ref.current!;
     const preview = previewRef.current!;
     const menu = menuRef.current!;
-    // The layer starts below the top while an iPhone's keyboard has pushed the page.
-    const spread = assistant ? HELD_BUBBLE : 0;
-    const start = from.top - layer.getBoundingClientRect().top - spread;
-    // The layer's padding is what the status bar and the home indicator take (`phone.css`).
-    const { paddingTop, paddingBottom } = getComputedStyle(layer);
-    const first = Number.parseFloat(paddingTop) || 0;
-    const menuLast =
-      layer.clientHeight - (Number.parseFloat(paddingBottom) || 0) - menu.offsetHeight;
-    preview.style.maxBlockSize = `${Math.max(0, menuLast - HELD_GAP - first)}px`;
-    preview.style.insetInlineStart = `${from.left - spread}px`;
-    preview.style.inlineSize = `${from.width + 2 * spread}px`;
-    const height = preview.offsetHeight;
-    const top = Math.max(first, Math.min(start, menuLast - HELD_GAP - height));
-    preview.style.insetBlockStart = `${top}px`;
-    preview.style.setProperty("--from", `${start - top}px`);
-    // With hardly any room, the menu covers the message's end rather than leave the screen.
-    menu.style.insetBlockStart = `${Math.max(0, Math.min(top + height + HELD_GAP, menuLast))}px`;
-    const left = assistant ? from.left : from.right - menu.offsetWidth;
-    const widest = layer.clientWidth - menu.offsetWidth - HELD_SIDE;
-    menu.style.insetInlineStart = `${Math.max(HELD_SIDE, Math.min(left, widest))}px`;
+    const place = () => {
+      if (leaving.current !== undefined) return;
+      // The layer starts below the top while an iPhone's keyboard has pushed the page.
+      const spread = assistant ? HELD_BUBBLE : 0;
+      const start = from.top - layer.getBoundingClientRect().top - spread;
+      // The layer's padding is what the status bar and the home indicator take (`phone.css`).
+      const { paddingTop, paddingBottom } = getComputedStyle(layer);
+      const first = Number.parseFloat(paddingTop) || 0;
+      const menuLast =
+        layer.clientHeight - (Number.parseFloat(paddingBottom) || 0) - menu.offsetHeight;
+      const width = Math.min(from.width + 2 * spread, layer.clientWidth);
+      preview.style.maxBlockSize = `${Math.max(0, menuLast - HELD_GAP - first)}px`;
+      const previewLeft = Math.max(0, Math.min(from.left - spread, layer.clientWidth - width));
+      preview.style.insetInlineStart = `${previewLeft}px`;
+      preview.style.inlineSize = `${width}px`;
+      const height = preview.offsetHeight;
+      const top = Math.max(first, Math.min(start, menuLast - HELD_GAP - height));
+      preview.style.insetBlockStart = `${top}px`;
+      preview.style.setProperty("--from", `${start - top}px`);
+      // With hardly any room, the menu covers the message's end rather than leave the screen.
+      menu.style.insetBlockStart = `${Math.max(0, Math.min(top + height + HELD_GAP, menuLast))}px`;
+      const left = assistant ? from.left : from.right - menu.offsetWidth;
+      const widest = layer.clientWidth - menu.offsetWidth - HELD_SIDE;
+      menu.style.insetInlineStart = `${Math.max(HELD_SIDE, Math.min(left, widest))}px`;
+    };
+    place();
     void layer.offsetHeight;
     layer.classList.add("is-open");
+    // Late image loads, a changed menu, or the iPhone keyboard moving the viewport can all move the safe bounds.
+    const observer = new ResizeObserver(place);
+    observer.observe(layer);
+    observer.observe(preview);
+    observer.observe(menu);
+    window.addEventListener("resize", place);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", place);
+    viewport?.addEventListener("scroll", place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+      viewport?.removeEventListener("resize", place);
+      viewport?.removeEventListener("scroll", place);
+    };
   }, [assistant, from]);
   return createPortal(
     <div
@@ -624,15 +652,25 @@ function HeldMessage({
       aria-modal="true"
       aria-label="Message actions"
       tabIndex={-1}
+      onPointerDownCapture={() => {
+        backdropPressed.current = false;
+      }}
     >
       <button
         type="button"
         className="held-message-backdrop"
         tabIndex={-1}
         aria-label="Close message actions"
-        onClick={() => {
-          // The finger that lifted the message goes up over this: that isn't a tap outside.
-          if (performance.now() - born > 450) close();
+        onPointerDown={() => {
+          // Only a new press on the backdrop dismisses it, even after a long hold.
+          backdropPressed.current = true;
+        }}
+        onPointerCancel={() => {
+          backdropPressed.current = false;
+        }}
+        onClick={(event) => {
+          if (backdropPressed.current || event.detail === 0) close();
+          backdropPressed.current = false;
         }}
       />
       <article
@@ -658,14 +696,16 @@ function HeldMessage({
         <button
           type="button"
           onClick={async () => {
+            if (leaving.current !== undefined) return;
             try {
               await navigator.clipboard.writeText(text || "[Image]");
+              if (leaving.current !== undefined || ref.current === null) return;
               setNotice("Copied");
               // A tap outside or Esc still puts it away sooner.
               clearTimeout(noticed.current);
               noticed.current = setTimeout(close, HELD_NOTICE_MS);
             } catch {
-              setNotice("Couldn't copy");
+              if (leaving.current === undefined && ref.current !== null) setNotice("Couldn't copy");
             }
           }}
         >
@@ -673,7 +713,12 @@ function HeldMessage({
           {notice === "Copied" ? <CheckIcon /> : <CopyIcon />}
         </button>
         {readOnly ? null : (
-          <button type="button" onClick={onQuote}>
+          <button
+            type="button"
+            onClick={() => {
+              if (leaving.current === undefined) onQuote();
+            }}
+          >
             Quote in reply
             <QuoteIcon />
           </button>

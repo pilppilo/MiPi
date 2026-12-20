@@ -65,6 +65,7 @@ export function BotSheet({
   const [actionError, setActionError] = useState<string>();
   const [actionPending, setActionPending] = useState(false);
   const actionVersion = useRef(0);
+  const pending = useRef(false);
   // A page going away stays drawn until it has slid off.
   const [drawn, setDrawn] = useState<Page>();
   const stackRef = useRef<HTMLDivElement>(null);
@@ -110,7 +111,6 @@ export function BotSheet({
   }, [page]);
   useLayoutEffect(() => {
     setActionError(undefined);
-    setActionPending(false);
     if (page !== undefined) pageRef.current?.focus({ preventScroll: true });
     else returnRef.current?.focus({ preventScroll: true });
     return () => {
@@ -118,19 +118,29 @@ export function BotSheet({
     };
   }, [page]);
 
+  const isPageVisible = () => pageRef.current?.closest("[inert]") === null;
+  const canConfigure = () => !disabled && !pending.current && isPageVisible();
   const configureStandalone = async (
     change: Parameters<PiSession["configureConversation"]>[1],
   ): Promise<void> => {
-    if (disabled || actionPending) return;
-    const version = ++actionVersion.current;
+    if (!canConfigure()) return;
+    const version = actionVersion.current;
+    pending.current = true;
     setActionPending(true);
     setActionError(undefined);
-    const result = await onConfigure(change);
-    if (version !== actionVersion.current) return;
-    setActionPending(false);
-    if (!result.ok) {
-      setActionError(result.message);
-      session.clearError();
+    const visible = () => version === actionVersion.current && isPageVisible();
+    try {
+      const result = await onConfigure(change);
+      if (visible() && !result.ok) {
+        setActionError(result.message);
+        session.clearError(result.message);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (visible()) setActionError(message);
+    } finally {
+      pending.current = false;
+      if (stackRef.current !== null) setActionPending(false);
     }
   };
 
@@ -193,7 +203,13 @@ export function BotSheet({
                 running={running}
                 configurable={configurable}
                 disabled={disabled || actionPending}
-                onConfigure={onConfigure}
+                active={page === "Model" && !actionPending}
+                canPick={canConfigure}
+                onConfigure={(change) => {
+                  // A pick shows its own refusal, so a failed reset's goes.
+                  setActionError(undefined);
+                  return onConfigure(change);
+                }}
                 onRefusalSeen={session.clearError}
               />
             ) : conversation === undefined ? null : (
@@ -204,7 +220,7 @@ export function BotSheet({
                 options={options}
                 configurable={configurable}
                 disabled={disabled || actionPending}
-                onConfigure={onConfigure}
+                onConfigure={(change) => void configureStandalone(change)}
               />
             )}
             {configurable && providerAware !== undefined ? (
@@ -249,6 +265,8 @@ export function BotSheet({
                 ?.contextWindow
             }
             modelName={running?.name}
+            active={page === "Context"}
+            isVisible={() => pageRef.current?.closest("[inert]") === null}
             disabled={disabled}
             onConfigure={onConfigure}
             onRefusalSeen={session.clearError}
@@ -258,6 +276,8 @@ export function BotSheet({
         return (
           <PersonalityPage
             value={summary.personality}
+            active={page === "Personality"}
+            isVisible={() => pageRef.current?.closest("[inert]") === null}
             disabled={disabled}
             onConfigure={onConfigure}
             onRefusalSeen={session.clearError}
@@ -338,7 +358,7 @@ export function BotSheet({
     available.Rename ? row("Rename", ICONS.general) : null,
   ];
   // "Archive Scout? It stops working…": what it asks, then what happens.
-  const [, ask = question, after] = /^(.*?\?) (.*)$/s.exec(question ?? "") ?? [];
+  const [, ask = question, after] = /^(.*\?) (.*)$/s.exec(question ?? "") ?? [];
 
   return (
     <Sheet

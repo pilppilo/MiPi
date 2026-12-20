@@ -1,5 +1,5 @@
 /** The pages of a phone's bot settings (MIPI-168) that a wide screen draws as menus and forms in its bot panel. */
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
   type BotPersonality,
   type CompactionPolicy,
@@ -16,10 +16,12 @@ import type { ConversationChange, MutationResult } from "./session/session-clien
 import { ActionRow, FieldRow, Footnote, Group, SwitchRow } from "./settings-ui.tsx";
 
 interface PageProps {
+  readonly active: boolean;
+  readonly isVisible: () => boolean;
   readonly disabled: boolean;
   readonly onConfigure: (change: ConversationChange) => Promise<MutationResult>;
   /** A refusal was shown here, so it isn't shown again over the chat. */
-  readonly onRefusalSeen: () => void;
+  readonly onRefusalSeen: (message: string) => void;
 }
 
 /** One of a few, with a tick on the chosen one. */
@@ -56,27 +58,58 @@ export function PickRow({
 }
 
 /** Sends a change, and keeps what to say about it. */
-function useSend({ onConfigure, onRefusalSeen }: PageProps) {
+function useSend({ active, isVisible, disabled, onConfigure, onRefusalSeen }: PageProps) {
   const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const mounted = useRef(false);
+  const version = useRef(0);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useLayoutEffect(
+    () => () => {
+      version.current++;
+    },
+    [active],
+  );
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const say = (next: { readonly error?: string; readonly notice?: string }): void => {
     setError(next.error);
     setNotice(next.notice);
   };
+  // The page stays mounted while it slides away: opened again before it has gone, it starts clean.
+  useLayoutEffect(() => {
+    if (!active) say({});
+  }, [active]);
   /** True once the agent took it. */
   const send = async (change: ConversationChange, done: string): Promise<boolean> => {
+    if (!active || disabled || pending.current) return false;
+    const sent = version.current;
+    pending.current = true;
     setBusy(true);
     say({});
-    const result = await onConfigure(change);
-    setBusy(false);
-    if (!result.ok) {
-      say({ error: result.message });
-      onRefusalSeen();
+    try {
+      const result = await onConfigure(change);
+      if (sent !== version.current || !mounted.current || !isVisible()) return false;
+      if (!result.ok) {
+        say({ error: result.message });
+        onRefusalSeen(result.message);
+        return false;
+      }
+      say({ notice: done });
+      return true;
+    } catch (error) {
+      if (sent === version.current && mounted.current && isVisible())
+        say({ error: error instanceof Error ? error.message : String(error) });
       return false;
+    } finally {
+      pending.current = false;
+      if (mounted.current) setBusy(false);
     }
-    say({ notice: done });
-    return true;
   };
   const status =
     error !== undefined ? (

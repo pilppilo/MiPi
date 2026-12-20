@@ -4,7 +4,8 @@ import { BotSheet } from "../src/client/BotSheet.tsx";
 import { ChatSession } from "../src/client/ChatSession.tsx";
 import { ChatHeader } from "../src/client/ChatHeader.tsx";
 import { NewBotForm } from "../src/client/NewBotForm.tsx";
-import { PHONE_LAYOUT } from "../src/client/marks.tsx";
+import { NameForm } from "../src/client/NameForm.tsx";
+import { PHONE_LAYOUT, WIDE_LAYOUT } from "../src/client/marks.tsx";
 import { pan } from "../src/client/pan.ts";
 import { QuickSwitcher } from "../src/client/QuickSwitcher.tsx";
 import { Sidebar } from "../src/client/Sidebar.tsx";
@@ -14,6 +15,7 @@ import { applyTheme } from "../src/client/theme.ts";
 import { archivePrompt, listedBots } from "../src/client/session/bots-list.ts";
 import type { ConversationSnapshot } from "../src/client/session/session-state.ts";
 import { Sheet } from "../src/client/Sheet.tsx";
+import { SideChatAlert } from "../src/client/SideChatAlert.tsx";
 import { Transcript } from "../src/client/Transcript.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
 import type { ConversationSummary } from "../src/protocol.ts";
@@ -103,6 +105,26 @@ const mouse = (target: EventTarget, type: string, x: number, y: number) =>
   });
 
 describe("native phone layers", () => {
+  it("makes a departing sheet inert and calls the current close handler", () => {
+    const before = vi.fn();
+    const after = vi.fn();
+    const ui = rootMount(
+      <Sheet title="Sheet" onClose={before}>
+        Content
+      </Sheet>,
+    );
+    click(button("Close"));
+    expect(document.querySelector<HTMLElement>(".phone-sheet")?.inert).toBe(true);
+    ui.rerender(
+      <Sheet title="Sheet" onClose={after}>
+        Content
+      </Sheet>,
+    );
+    passes(260);
+    expect(before).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledOnce();
+  });
+
   it("cleans up the persistent element halfway through a drag", () => {
     const element = document.createElement("div");
     document.body.append(element);
@@ -285,6 +307,7 @@ describe("native phone layers", () => {
         options={modelOptionsFixture}
         disabled={false}
         onCreate={async () => true}
+        onCreated={vi.fn()}
         onCancel={vi.fn()}
       />,
     );
@@ -355,6 +378,32 @@ describe("native phone layers", () => {
     passes(260);
     expect(ui.host.inert).toBe(false);
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("does not reopen an idle side chat alert after crossing the phone breakpoint", () => {
+    let phone = true;
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query === PHONE_LAYOUT ? phone : query === WIDE_LAYOUT && !phone,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    mockedSession.current = session({ createSideChat: vi.fn().mockResolvedValue(true) });
+    const view = () => <ChatSession sessionId="resize-naming" />;
+    const ui = rootMount(view());
+    click(button("Bots and settings"));
+    click(button("New"));
+    click(button("Side chat"));
+    expect(document.querySelector(".phone-alert-layer")).not.toBeNull();
+    phone = false;
+    ui.rerender(view());
+    expect(document.querySelector(".phone-alert-layer")).toBeNull();
+    phone = true;
+    ui.rerender(view());
+    expect(document.querySelector(".phone-alert-layer")).toBeNull();
+    expect(ui.host.inert).toBe(false);
   });
 
   it("routes the root Settings pull-down through the existing close callback", () => {
@@ -489,6 +538,7 @@ describe("native phone layers", () => {
         options={modelOptionsFixture}
         disabled={false}
         onCreate={async () => true}
+        onCreated={vi.fn()}
         onCancel={close}
       />,
     );
@@ -665,7 +715,9 @@ describe("native phone layers", () => {
       </>
     );
     const ui = rootMount(view());
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
     click(button("New", ui.host));
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
     const menu = ui.host.querySelector('[role="menu"]')!;
     const item = button("Side chat", menu);
     act(() =>
@@ -694,6 +746,7 @@ describe("native phone layers", () => {
       expect(ui.host.querySelector('[role="menu"]')).not.toBeNull();
     }
     press("Escape", button("Side chat", ui.host));
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
     expect(ui.host.querySelector('[role="menu"]')).toBeNull();
     expect(props.onCloseDrawer).not.toHaveBeenCalled();
   });
@@ -835,6 +888,52 @@ describe("held messages", () => {
     expect(ui.host.inert).toBe(false);
   });
 
+  it("ignores a lifting finger's click, accepts a fresh tap, and stops actions during exit", async () => {
+    const s = session();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(navigator, "clipboard", "get").mockReturnValue({ writeText } as unknown as Clipboard);
+    const ui = rootMount(<Transcript session={s} showSystem={false} readOnly={false} />);
+    const message = ui.host.querySelector(".transcript-message")!;
+    down(message);
+    passes(900);
+    const layer = document.querySelector<HTMLElement>(".held-message-layer")!;
+    const backdrop = layer.querySelector(".held-message-backdrop")!;
+    act(() => backdrop.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    expect(layer.classList.contains("is-open")).toBe(true);
+    down(backdrop);
+    click(backdrop);
+    expect(layer.inert).toBe(true);
+    click(button("Quote in reply", layer));
+    await act(async () => button("Copy", layer).click());
+    expect(s.setDraft).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+    passes(200);
+    expect(ui.host.inert).toBe(false);
+
+    down(message);
+    passes(380);
+    const fresh = document.querySelector(".held-message-backdrop")!;
+    // VoiceOver and keyboard activation can deliver a click without a preceding pointerdown.
+    click(fresh);
+    passes(200);
+    expect(document.querySelector(".held-message-layer")).toBeNull();
+  });
+
+  it("ignores a clipboard completion after a message starts leaving", async () => {
+    const clipboard = Promise.withResolvers<void>();
+    const writeText = vi.fn(() => clipboard.promise);
+    vi.spyOn(navigator, "clipboard", "get").mockReturnValue({ writeText } as unknown as Clipboard);
+    const ui = rootMount(<Transcript session={session()} showSystem={false} readOnly={false} />);
+    down(ui.host.querySelector(".transcript-message")!);
+    passes(380);
+    click(button("Copy"));
+    press("Escape");
+    await act(async () => clipboard.resolve());
+    expect(document.body.textContent).not.toContain("Copied");
+    passes(200);
+    expect(document.querySelector(".held-message-layer")).toBeNull();
+  });
+
   it("goes by itself once the message is copied", async () => {
     vi.spyOn(navigator, "clipboard", "get").mockReturnValue({
       writeText: vi.fn().mockResolvedValue(undefined),
@@ -940,6 +1039,19 @@ describe("where a held message and its menu stand", () => {
     expect(at.menuBottom).toBe(200 - 46);
   });
 
+  it("moves the preview and menu inside the viewport when it shrinks", () => {
+    lift("assistant", new DOMRect(18, 600, 357, 200), { text: 200 });
+    const layer = document.querySelector<HTMLElement>(".held-message-layer")!;
+    const menu = document.querySelector<HTMLElement>(".held-message-menu")!;
+    const preview = document.querySelector<HTMLElement>(".held-message-preview")!;
+    vi.spyOn(layer, "clientHeight", "get").mockReturnValue(350);
+    vi.spyOn(layer, "clientWidth", "get").mockReturnValue(320);
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(Number.parseFloat(menu.style.insetBlockStart) + MENU.height).toBe(304);
+    expect(Number.parseFloat(preview.style.insetInlineStart)).toBe(0);
+    expect(Number.parseFloat(preview.style.inlineSize)).toBe(320);
+  });
+
   it("keeps the menu 12px off either side", () => {
     expect(lift("user", new DOMRect(60, 200, 80, 44), { width: 320 }).menuLeft).toBe(12);
     cleanup();
@@ -974,7 +1086,11 @@ describe("making a new bot on a phone", () => {
         .querySelector("#new-bot-form")!
         .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
-  const form = (onCreate: () => Promise<boolean>, onCreated: () => void, onCancel: () => void) => (
+  const form = (
+    onCreate: Parameters<typeof NewBotForm>[0]["onCreate"],
+    onCreated: () => void,
+    onCancel: () => void,
+  ) => (
     <NewBotForm
       profiles={["default"]}
       options={modelOptionsFixture}
@@ -1001,14 +1117,248 @@ describe("making a new bot on a phone", () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
-  it("can be sent again after a refusal", async () => {
-    const create = vi.fn().mockResolvedValue(false);
+  it("cannot be dismissed or submitted twice while creation is awaiting the agent", async () => {
+    let finish!: (value: boolean) => void;
+    const request = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    const create = vi.fn(() => request);
+    const created = vi.fn();
+    const cancel = vi.fn();
+    rootMount(form(create, created, cancel));
+    fill();
+    await submit();
+    await submit();
+    expect(create).toHaveBeenCalledOnce();
+    expect(button("Close").disabled).toBe(true);
+    press("Escape");
+    click(document.querySelector(".phone-sheet-dim")!);
+    passes(260);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(created).not.toHaveBeenCalled();
+
+    await act(async () => finish(true));
+    passes(260);
+    expect(created).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("finishes with the latest callback after the agent updates the session", async () => {
+    const request = Promise.withResolvers<boolean>();
+    const create = vi.fn(() => request.promise);
+    const before = vi.fn();
+    const after = vi.fn();
+    const cancel = vi.fn();
+    const ui = rootMount(form(create, before, cancel));
+    fill();
+    await submit();
+    ui.rerender(form(create, after, cancel));
+    await act(async () => request.resolve(true));
+    passes(260);
+    expect(before).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("settles creation if the layout changes during the phone exit animation", async () => {
+    let phone = true;
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query === PHONE_LAYOUT && phone,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    const create = vi.fn().mockResolvedValue(true);
+    const created = vi.fn();
+    const cancel = vi.fn();
+    const ui = rootMount(form(create, created, cancel));
+    fill();
+    await submit();
+    expect(created).not.toHaveBeenCalled();
+    phone = false;
+    ui.rerender(form(create, created, cancel));
+    expect(created).toHaveBeenCalledOnce();
+    passes(260);
+    expect(created).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("displays the agent's refusal and can be sent again", async () => {
+    const create = vi.fn<Parameters<typeof NewBotForm>[0]["onCreate"]>(async (_bot, onRefusal) => {
+      onRefusal("A bot already has that name.");
+      return false;
+    });
     rootMount(form(create, vi.fn(), vi.fn()));
     fill();
     await submit();
+    expect(document.querySelector(".phone-new-bot [role=alert]")?.textContent).toContain(
+      "A bot already has that name.",
+    );
     expect(button("Create bot").disabled).toBe(false);
     await submit();
     expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps only the current attempt's refusal and lets a rejected creation be retried", async () => {
+    const create = vi
+      .fn<Parameters<typeof NewBotForm>[0]["onCreate"]>()
+      .mockImplementationOnce(async (_bot, onRefusal) => {
+        onRefusal("Previous refusal");
+        return false;
+      })
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("Request lost"));
+    rootMount(form(create, vi.fn(), vi.fn()));
+    fill();
+    await submit();
+    const alert = () => document.querySelector(".phone-new-bot [role=alert]")?.textContent;
+    expect(alert()).toBe("Previous refusal");
+    await submit();
+    expect(alert()).toBe("Couldn't create the bot. Try again.");
+    await submit();
+    expect(alert()).toBe("Request lost");
+    expect(button("Create bot").disabled).toBe(false);
+  });
+
+  it("keeps the desktop New bot form open through Escape and backdrop clicks", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query === WIDE_LAYOUT,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    const request = Promise.withResolvers<boolean>();
+    const createBot = vi.fn(() => request.promise);
+    mockedSession.current = session({ createBot });
+    const ui = rootMount(<ChatSession sessionId="desktop-create" />);
+    click(button("New bot"));
+    fill();
+    await submit();
+    expect(button("Cancel", ui.host).disabled).toBe(true);
+    press("Escape");
+    click(ui.host.querySelector(".sheet-backdrop")!);
+    expect(ui.host.querySelector("#new-bot-form")).not.toBeNull();
+    await act(async () => request.resolve(true));
+    expect(createBot).toHaveBeenCalledOnce();
+    expect(ui.host.querySelector("#new-bot-form")).toBeNull();
+  });
+});
+
+describe("making a new side chat on a phone", () => {
+  it("waits for creation before allowing the alert to leave", async () => {
+    let finish!: (value: boolean) => void;
+    const request = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    const create = vi.fn(() => request);
+    const created = vi.fn();
+    const close = vi.fn();
+    const ui = rootMount(
+      <SideChatAlert disabled={false} onCreate={create} onCreated={created} onClose={close} />,
+    );
+    const latestCreated = vi.fn();
+    const latestClose = vi.fn();
+    const alert = document.querySelector<HTMLElement>(".phone-alert-layer")!;
+    type(alert.querySelector("input")!, "Notes");
+    const form = alert.querySelector("form")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(button("Cancel", alert).disabled).toBe(true);
+    press("Escape");
+    passes(180);
+    expect(close).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledExactlyOnceWith("Notes", expect.any(Function));
+
+    ui.rerender(
+      <SideChatAlert
+        disabled={false}
+        onCreate={create}
+        onCreated={latestCreated}
+        onClose={latestClose}
+      />,
+    );
+    await act(async () => finish(true));
+    expect(alert.querySelector<HTMLElement>(".phone-alert")?.inert).toBe(true);
+    passes(180);
+    expect(close).not.toHaveBeenCalled();
+    expect(created).not.toHaveBeenCalled();
+    expect(latestClose).toHaveBeenCalledOnce();
+    expect(latestCreated).toHaveBeenCalledOnce();
+  });
+
+  it("recovers from a rejected request and does not reuse an earlier refusal", async () => {
+    const create = vi
+      .fn<Parameters<typeof SideChatAlert>[0]["onCreate"]>()
+      .mockImplementationOnce(async (_name, onRefusal) => {
+        onRefusal("Previous refusal");
+        return false;
+      })
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("Request lost"));
+    rootMount(
+      <SideChatAlert disabled={false} onCreate={create} onCreated={vi.fn()} onClose={vi.fn()} />,
+    );
+    const alert = document.querySelector<HTMLElement>(".phone-alert-layer")!;
+    type(alert.querySelector("input")!, "Notes");
+    const submit = () =>
+      act(async () =>
+        alert
+          .querySelector("form")!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+      );
+    await submit();
+    expect(alert.querySelector("[role=alert]")?.textContent).toBe("Previous refusal");
+    await submit();
+    expect(alert.querySelector("[role=alert]")?.textContent).toBe(
+      "Couldn't create the side chat. Try again.",
+    );
+    await submit();
+    expect(alert.querySelector("[role=alert]")?.textContent).toBe("Request lost");
+    expect(button("Create", alert).disabled).toBe(false);
+  });
+
+  it("shows the refusal within the alert", async () => {
+    const create = vi.fn<Parameters<typeof SideChatAlert>[0]["onCreate"]>(
+      async (_name, onRefusal) => {
+        onRefusal("That name is already taken.");
+        return false;
+      },
+    );
+    rootMount(
+      <SideChatAlert disabled={false} onCreate={create} onCreated={vi.fn()} onClose={vi.fn()} />,
+    );
+    const alert = document.querySelector<HTMLElement>(".phone-alert")!;
+    type(alert.querySelector("input")!, "Notes");
+    await act(async () =>
+      alert.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true })),
+    );
+    expect(alert.querySelector("[role=alert]")?.textContent).toContain(
+      "That name is already taken.",
+    );
+    expect(button("Create", alert).disabled).toBe(false);
+  });
+});
+
+describe("name forms", () => {
+  it("guards two synchronous submissions before React can disable the form", async () => {
+    const request = Promise.withResolvers<void>();
+    const save = vi.fn(() => request.promise);
+    const ui = rootMount(
+      <NameForm label="Rename" disabled={false} onSave={save} onCancel={vi.fn()} />,
+    );
+    type(ui.host.querySelector("input")!, "Notes");
+    const form = ui.host.querySelector("form")!;
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(save).toHaveBeenCalledExactlyOnceWith("Notes");
+    await act(async () => request.resolve());
   });
 });
 
@@ -1160,6 +1510,161 @@ describe("bot settings pages on a phone", () => {
     });
   });
 
+  it("does not clear a refusal after its page has been popped", async () => {
+    const pending = Promise.withResolvers<{ ok: false; message: string }>();
+    const configure = vi.fn(() => pending.promise);
+    const s = session({ configureConversation: configure });
+    rootMount(sheet(s));
+    click(button("Personality"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    act(() => {
+      button("Warm", page).click();
+      button("Warm", page).click();
+    });
+    expect(configure).toHaveBeenCalledOnce();
+    click(button("Back", page));
+    await act(async () => pending.resolve({ ok: false, message: "Refused." }));
+    expect(s.clearError).not.toHaveBeenCalled();
+    passes(460);
+    expect(document.querySelector(".bot-sheet-page")).toBeNull();
+  });
+
+  it.each([
+    ["Toolkit", "Just chat"],
+    ["Model", "Use the agent's model and effort"],
+  ] as const)(
+    "guards duplicate %s requests and preserves refusals during sheet exit",
+    async (title, choice) => {
+      const pending = Promise.withResolvers<{ ok: false; message: string }>();
+      const configure = vi.fn(() => pending.promise);
+      const s = session({
+        options: {
+          ...modelOptionsFixture,
+          profiles: [
+            { id: "default", name: "Everyday" },
+            { id: "empty", name: "Just chat" },
+          ],
+        },
+        configureConversation: configure,
+      });
+      rootMount(sheet(s));
+      click(button(title));
+      const page = document.querySelector(".bot-sheet-page")!;
+      act(() => {
+        button(choice, page).click();
+        button(choice, page).click();
+      });
+      expect(configure).toHaveBeenCalledOnce();
+      click(document.querySelector(".phone-sheet-dim")!);
+      expect(document.querySelector<HTMLElement>(".phone-sheet")?.inert).toBe(true);
+      await act(async () => pending.resolve({ ok: false, message: "Refused while closing" }));
+      expect(s.clearError).not.toHaveBeenCalled();
+      expect(page.querySelector("[role=alert]")).toBeNull();
+    },
+  );
+
+  it.each(["Back", "sheet exit"] as const)(
+    "preserves a model pick refusal during %s",
+    async (exit) => {
+      const pending = Promise.withResolvers<{ ok: false; message: string }>();
+      const s = session({ configureConversation: vi.fn(() => pending.promise) });
+      rootMount(sheet(s));
+      click(button("Model"));
+      const page = document.querySelector(".bot-sheet-page")!;
+      click(button("Big Model", page));
+      if (exit === "Back") click(button("Back", page));
+      else click(document.querySelector(".phone-sheet-dim")!);
+      await act(async () => pending.resolve({ ok: false, message: "Hidden refusal" }));
+      expect(s.clearError).not.toHaveBeenCalled();
+      expect(page.querySelector("[role=alert]")).toBeNull();
+    },
+  );
+
+  it("allows a model reset to be retried after a rejected promise", async () => {
+    const configure = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce({ ok: true });
+    const s = session({ configureConversation: configure });
+    rootMount(sheet(s));
+    click(button("Model"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    const reset = button("Use the agent's model and effort", page);
+    await act(async () => reset.click());
+    expect(page.querySelector("[role=alert]")?.textContent).toBe("Connection lost");
+    expect(reset.disabled).toBe(false);
+    await act(async () => reset.click());
+    expect(configure).toHaveBeenCalledTimes(2);
+    expect(page.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("drops a failed reset's refusal once a model is picked", async () => {
+    const configure = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, message: "Reset refused" })
+      .mockResolvedValueOnce({ ok: false, message: "Pick refused" })
+      .mockResolvedValueOnce({ ok: true });
+    const s = session({ configureConversation: configure });
+    rootMount(sheet(s));
+    click(button("Model"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    const alerts = () => [...page.querySelectorAll("[role=alert]")].map((each) => each.textContent);
+    await act(async () => button("Use the agent's model and effort", page).click());
+    expect(alerts()).toEqual(["Reset refused"]);
+    await act(async () => button("Big Model", page).click());
+    expect(alerts()).toEqual(["Pick refused"]);
+    await act(async () => button("Big Model", page).click());
+    expect(configure).toHaveBeenCalledTimes(3);
+    expect(alerts()).toEqual([]);
+  });
+
+  it.each([
+    ["refusal", { ok: false, message: "Refused." }, "[role=alert]"],
+    ["notice", { ok: true }, "[role=status]"],
+  ] as const)(
+    "opens Personality without its last %s before it has slid away",
+    async (_, result, line) => {
+      const s = session({ configureConversation: vi.fn().mockResolvedValue(result) });
+      rootMount(sheet(s));
+      click(button("Personality"));
+      const page = document.querySelector(".bot-sheet-page")!;
+      await act(async () => button("Warm", page).click());
+      expect(page.querySelector(line)).not.toBeNull();
+      click(button("Back", page));
+      passes(100);
+      click(button("Personality"));
+      // The same page, not a new one.
+      expect(document.querySelector(".bot-sheet-page")).toBe(page);
+      expect(page.querySelector(line)).toBeNull();
+    },
+  );
+
+  it("opens Context without its last error before it has slid away", async () => {
+    rootMount(sheet(session()));
+    click(button("Context"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    click(button("Custom for this bot", page));
+    type(page.querySelector("input")!, "lots");
+    await act(async () => button("Save", page).click());
+    expect(page.querySelector("[role=alert]")).not.toBeNull();
+    click(button("Back", page));
+    passes(100);
+    click(button("Context"));
+    expect(document.querySelector(".bot-sheet-page")).toBe(page);
+    expect(page.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("re-enables a page after an unexpected configuration failure", async () => {
+    const configureConversation = vi.fn().mockRejectedValue(new Error("Connection lost"));
+    const s = session({ configureConversation });
+    rootMount(sheet(s));
+    click(button("Personality"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    await act(async () => button("Warm", page).click());
+    expect(page.querySelector("[role=alert]")?.textContent).toBe("Connection lost");
+    expect(button("Warm", page).disabled).toBe(false);
+  });
+
   it("gives a bot its own context numbers only once they are saved", async () => {
     const s = session();
     rootMount(sheet(s));
@@ -1176,6 +1681,15 @@ describe("bot settings pages on a phone", () => {
     expect(s.configureConversation).toHaveBeenCalledWith(2, {
       compaction: { ...modelOptionsFixture.compaction, reserveTokens: 9000 },
     });
+  });
+
+  it("keeps the whole bot name in the archive question", () => {
+    const named = { ...bot, name: "Why? Later" };
+    const s = session({ conversations: [named] });
+    rootMount(sheet(s, named));
+    click(button("Archive bot"));
+    const confirm = document.querySelector('[role="dialog"][aria-label="Archive"]')!;
+    expect(confirm.querySelector("h2")?.textContent).toBe("Archive Why? Later?");
   });
 
   it("archives after both sheets are down", () => {

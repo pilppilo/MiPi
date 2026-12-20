@@ -26,6 +26,7 @@ import type { Drafts } from "./session/drafts.ts";
 import type { Platform } from "./session/platform.ts";
 import {
   type ConversationChange,
+  type CreationRefusal,
   type DecisionResult,
   type HistorySearchOutcome,
   type JumpTarget,
@@ -94,13 +95,16 @@ export interface PiSession {
   deleteModel(provider: string, modelId: string): Promise<MutationResult>;
   openConversation(conversationId: number): void;
   /** Makes a purpose bot and opens it. Resolves with whether the agent accepted it (a name may be taken). */
-  createBot(bot: {
-    readonly name: string;
-    readonly purpose: string;
-    readonly profile: string;
-  }): Promise<boolean>;
+  createBot(
+    bot: {
+      readonly name: string;
+      readonly purpose: string;
+      readonly profile: string;
+    },
+    onRefusal?: CreationRefusal,
+  ): Promise<boolean>;
   /** Opens a side chat of the owner's own, under no bot (MIPI-136). */
-  createSideChat(name: string): Promise<boolean>;
+  createSideChat(name: string, onRefusal?: CreationRefusal): Promise<boolean>;
   renameBot(conversationId: number, name: string): void;
   /** Archives a purpose bot with its cobots, or one cobot (COD-233) or side chat (MIPI-136) alone. Never MiPi. */
   archiveBot(conversationId: number): void;
@@ -127,7 +131,7 @@ export interface PiSession {
   /** Stop and Send now (MIPI-71), behind `run.control`. Failures show on the error line. */
   stopRun(conversationId: number): Promise<boolean>;
   sendNow(conversationId: number, submissionId: number): Promise<void>;
-  clearError(): void;
+  clearError(message?: string): void;
   /** Loads the page of the transcript before the oldest entry loaded. */
   loadEarlier(conversationId: number): void;
   /** Loads the next page of entries missing in `gap`. */
