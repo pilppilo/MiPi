@@ -1,7 +1,9 @@
 import { type SubmitEvent, useState } from "react";
 import { MAX_BOT_NAME_CHARACTERS, MAX_BOT_PURPOSE_CHARACTERS, type Options } from "../protocol.ts";
 import { BotMark, CheckIcon, CloseIcon, PHONE_LAYOUT } from "./marks.tsx";
-import { Sheet } from "./Sheet.tsx";
+import { PickRow } from "./BotSheetPages.tsx";
+import { Sheet, SheetBar } from "./Sheet.tsx";
+import { Group } from "./settings-ui.tsx";
 import { useMedia } from "./useMedia.ts";
 import { profileName, profileSummary } from "./names.ts";
 
@@ -11,6 +13,7 @@ export function NewBotForm({
   options,
   disabled,
   onCreate,
+  onCreated,
   onCancel,
 }: {
   readonly profiles: readonly string[];
@@ -21,6 +24,8 @@ export function NewBotForm({
     readonly purpose: string;
     readonly profile: string;
   }) => Promise<boolean>;
+  /** The bot was made, and a phone's sheet is off the screen. */
+  readonly onCreated?: () => void;
   readonly onCancel: () => void;
 }) {
   const phone = useMedia(PHONE_LAYOUT);
@@ -29,23 +34,103 @@ export function NewBotForm({
   const [profile, setProfile] = useState(profiles[0] ?? "default");
   const [creating, setCreating] = useState(false);
   const ready = name.trim().length > 0 && purpose.trim().length > 0 && !creating && !disabled;
-  const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (!ready) return;
+  /** True once the bot is made. */
+  const create = async (): Promise<boolean> => {
+    if (!ready) return false;
     setCreating(true);
     try {
-      await onCreate({ name: name.trim(), purpose: purpose.trim(), profile });
+      return await onCreate({ name: name.trim(), purpose: purpose.trim(), profile });
     } finally {
       setCreating(false);
     }
   };
-  const form = (
+  const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (await create()) onCreated?.();
+  };
+
+  if (phone) {
+    return (
+      <Sheet title="New bot" size="tall" bar={false} onClose={onCancel}>
+        {(close) => (
+          <form
+            id="new-bot-form"
+            className="phone-new-bot"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void create().then((made) => {
+                if (made) close(onCreated);
+              });
+            }}
+          >
+            <SheetBar
+              title="New bot"
+              onClose={() => close()}
+              action={
+                <button
+                  className="phone-round phone-done"
+                  type="submit"
+                  disabled={!ready}
+                  aria-label="Create bot"
+                >
+                  <CheckIcon />
+                </button>
+              }
+            />
+            <div className="phone-sheet-scroll">
+              <div className="phone-identity phone-identity--new">
+                <BotMark
+                  summary={{ id: 0, kind: "bot", name: name.trim() || " " }}
+                  activity={undefined}
+                  size="preview"
+                />
+                <input
+                  value={name}
+                  maxLength={MAX_BOT_NAME_CHARACTERS}
+                  placeholder="Name"
+                  aria-label="Name"
+                  autoComplete="off"
+                  onChange={(event) => setName(event.currentTarget.value)}
+                />
+              </div>
+              <Group
+                caption="What it's for"
+                footnote="This becomes its standing instructions. It can't be changed later."
+              >
+                <textarea
+                  className="phone-note"
+                  value={purpose}
+                  maxLength={MAX_BOT_PURPOSE_CHARACTERS}
+                  rows={4}
+                  aria-label="What it's for"
+                  placeholder="Plan my week and keep my Linear issues tidy."
+                  onChange={(event) => setPurpose(event.currentTarget.value)}
+                />
+              </Group>
+              <Group caption="What it can use">
+                {profiles.map((id) => (
+                  <PickRow
+                    key={id}
+                    title={profileName(id, options)}
+                    detail={profileSummary(id, options)}
+                    on={id === profile}
+                    onPick={() => setProfile(id)}
+                  />
+                ))}
+              </Group>
+            </div>
+          </form>
+        )}
+      </Sheet>
+    );
+  }
+  return (
     <form
       id="new-bot-form"
-      className={phone ? "new-bot-form phone-sheet-scroll" : "new-bot-form sheet"}
-      {...(phone
-        ? {}
-        : { role: "dialog", "aria-modal": true, "aria-labelledby": "new-bot-heading" })}
+      className="new-bot-form sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="new-bot-heading"
       onSubmit={submit}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -54,23 +139,12 @@ export function NewBotForm({
         }
       }}
     >
-      {phone ? (
-        <div className="bot-sheet-identity">
-          <BotMark
-            summary={{ id: 0, kind: "bot", name: name || "New bot" }}
-            activity={undefined}
-            size="preview"
-          />
-          <h2>{name || "New bot"}</h2>
-        </div>
-      ) : (
-        <header className="sheet-header">
-          <h2 id="new-bot-heading">New bot</h2>
-          <button className="round-button" type="button" aria-label="Cancel" onClick={onCancel}>
-            <CloseIcon />
-          </button>
-        </header>
-      )}
+      <header className="sheet-header">
+        <h2 id="new-bot-heading">New bot</h2>
+        <button className="round-button" type="button" aria-label="Cancel" onClick={onCancel}>
+          <CloseIcon />
+        </button>
+      </header>
       <label className="field">
         <span className="field-label">Name</span>
         <input
@@ -79,7 +153,7 @@ export function NewBotForm({
           placeholder="Planner"
           onChange={(event) => setName(event.currentTarget.value)}
           required
-          autoFocus={!phone}
+          autoFocus
         />
       </label>
       <label className="field">
@@ -117,35 +191,11 @@ export function NewBotForm({
           );
         })}
       </fieldset>
-      {!phone ? (
-        <div className="new-bot-actions">
-          <button className="primary-button" type="submit" disabled={!ready}>
-            {creating ? "Creating…" : "Create bot"}
-          </button>
-        </div>
-      ) : null}
-    </form>
-  );
-  return phone ? (
-    <Sheet
-      title="New bot"
-      size="tall"
-      onClose={onCancel}
-      action={
-        <button
-          className="phone-round"
-          type="submit"
-          form="new-bot-form"
-          disabled={!ready}
-          aria-label="Create bot"
-        >
-          <CheckIcon />
+      <div className="new-bot-actions">
+        <button className="primary-button" type="submit" disabled={!ready}>
+          {creating ? "Creating…" : "Create bot"}
         </button>
-      }
-    >
-      {form}
-    </Sheet>
-  ) : (
-    form
+      </div>
+    </form>
   );
 }

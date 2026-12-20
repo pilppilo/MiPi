@@ -210,6 +210,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         !window.getSelection()?.toString(),
       accept: (distance) => {
         if (drawer.open ? distance >= 0 : distance <= 0) return false;
+        // A message was lifted under this finger: the chat behind it stays still.
+        if (document.getElementById("root")?.inert === true) return false;
         workspace.classList.add("is-dragging");
         return true;
       },
@@ -348,12 +350,15 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
+  // Focus moves while the drawer, Settings or a page is still sliding in or out. Everywhere in this file it keeps the
+  // scroll where it is: a browser brings a focused element into view, and scrolling the shell sideways to do that shows
+  // the chat in its final place at once, instead of sliding there.
   // The drawer's focus: into it as it opens, back to its toggle as it closes.
   useEffect(() => {
     if (drawer.focus === "drawer") {
-      requestAnimationFrame(() => drawerRef.current?.focus());
+      requestAnimationFrame(() => drawerRef.current?.focus({ preventScroll: true }));
     } else if (drawer.focus === "toggle") {
-      requestAnimationFrame(() => drawerToggleRef.current?.focus());
+      requestAnimationFrame(() => drawerToggleRef.current?.focus({ preventScroll: true }));
     }
   }, [drawer]);
 
@@ -392,14 +397,15 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     });
     // With a real keyboard, the next thing typed is a message. A screen keyboard would cover the chat.
     if (!fromDrawer && !window.matchMedia(TOUCH_INPUT).matches) {
-      requestAnimationFrame(() => promptRef.current?.focus());
+      requestAnimationFrame(() => promptRef.current?.focus({ preventScroll: true }));
     }
   };
 
   const changeSidebar = (next: "shown" | "hidden"): void => {
     setSidebar(next);
     webPlatform.storage.set(SIDEBAR_KEY, next);
-    if (next === "hidden") requestAnimationFrame(() => drawerToggleRef.current?.focus());
+    if (next === "hidden")
+      requestAnimationFrame(() => drawerToggleRef.current?.focus({ preventScroll: true }));
   };
 
   /** The header's menu button: the drawer on a narrow screen, the hidden sidebar on a wide one. */
@@ -419,7 +425,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     const opening = !activityOpen;
     setActivityOpen(opening);
     if (opening && compactActivityLayout()) {
-      requestAnimationFrame(() => activityCloseRef.current?.focus());
+      requestAnimationFrame(() => activityCloseRef.current?.focus({ preventScroll: true }));
     }
   };
 
@@ -430,7 +436,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       (window.matchMedia(WIDE_LAYOUT).matches
         ? activityToggleRef
         : conversationHeadingRef
-      ).current?.focus(),
+      ).current?.focus({ preventScroll: true }),
     );
   };
 
@@ -467,7 +473,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     settingsHistory.after(openSettingsEntry);
     setSettingsOpen(true);
     dispatchDrawer({ type: "settings" });
-    requestAnimationFrame(() => settingsCloseRef.current?.focus());
+    requestAnimationFrame(() => settingsCloseRef.current?.focus({ preventScroll: true }));
   };
 
   /**
@@ -487,10 +493,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     exitSettings();
     // Settings was opened from the drawer: on a narrow screen its toggle is hidden with it, so the drawer's goes.
     requestAnimationFrame(() =>
-      (window.matchMedia(WIDE_LAYOUT).matches
-        ? settingsToggleRef
-        : drawerToggleRef
-      ).current?.focus(),
+      (window.matchMedia(WIDE_LAYOUT).matches ? settingsToggleRef : drawerToggleRef).current?.focus(
+        { preventScroll: true },
+      ),
     );
   };
 
@@ -534,14 +539,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   /** New bot cancelled: the sheet goes, and focus returns to the button that opened it. */
   const closeNewBot = (): void => {
     setNewBotOpen(false);
-    requestAnimationFrame(() => newBotToggleRef.current?.focus());
+    requestAnimationFrame(() => newBotToggleRef.current?.focus({ preventScroll: true }));
   };
 
   /** A bot picked in the drawer: it closes, and the conversation takes focus. */
   const pickedFromDrawer = (): void => {
     if (!drawer.open) return;
     dispatchDrawer({ type: "picked" });
-    requestAnimationFrame(() => conversationHeadingRef.current?.focus());
+    requestAnimationFrame(() => conversationHeadingRef.current?.focus({ preventScroll: true }));
   };
 
   const openFromSettings = (conversationId: number): void => {
@@ -551,7 +556,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         session.openConversation(conversationId);
       }
     });
-    requestAnimationFrame(() => conversationHeadingRef.current?.focus());
+    requestAnimationFrame(() => conversationHeadingRef.current?.focus({ preventScroll: true }));
   };
 
   /** Ask MiPi (COD-236): MiPi opens with the diagnostics in its composer. Nothing is sent until the owner sends it. */
@@ -579,7 +584,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       // Closed already, with its history entries (`askMiPiFromSettings`).
       closeSettings: () => undefined,
       // After the render that shows the conversation (and enables the composer).
-      focusComposer: () => requestAnimationFrame(() => promptRef.current?.focus()),
+      focusComposer: () =>
+        requestAnimationFrame(() => promptRef.current?.focus({ preventScroll: true })),
     });
   };
 
@@ -643,7 +649,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     const back = switcherReturnRef.current;
     switcherReturnRef.current = null;
     requestAnimationFrame(() => {
-      if (back?.isConnected === true) back.focus();
+      if (back?.isConnected === true) back.focus({ preventScroll: true });
     });
   };
 
@@ -665,7 +671,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         }
         void session.openEntry(conversationId, entryId);
       });
-      requestAnimationFrame(() => conversationHeadingRef.current?.focus());
+      requestAnimationFrame(() => conversationHeadingRef.current?.focus({ preventScroll: true }));
     });
   };
 
@@ -691,9 +697,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       requestAnimationFrame(() => {
         const prompt = promptRef.current;
         if (!window.matchMedia(TOUCH_INPUT).matches && prompt !== null && !prompt.disabled) {
-          prompt.focus();
+          prompt.focus({ preventScroll: true });
         } else {
-          conversationHeadingRef.current?.focus();
+          conversationHeadingRef.current?.focus({ preventScroll: true });
         }
       });
     });
@@ -753,7 +759,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         return;
       case "details":
         if (detailsRef.current !== null) detailsRef.current.open = false;
-        conversationHeadingRef.current?.focus();
+        conversationHeadingRef.current?.focus({ preventScroll: true });
         return;
       case "stop":
         if (
@@ -988,14 +994,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             )}
             options={session.options}
             disabled={!isConnected}
-            onCreate={async (bot) => {
-              const created = await session.createBot(bot);
-              if (created) {
-                setNewBotOpen(false);
-                leaveSettings(() => exitSettings());
-                pickedFromDrawer();
-              }
-              return created;
+            onCreate={session.createBot}
+            onCreated={() => {
+              setNewBotOpen(false);
+              leaveSettings(() => exitSettings());
+              pickedFromDrawer();
             }}
             onCancel={closeNewBot}
           />
@@ -1049,7 +1052,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               );
               if (compactActivityLayout()) {
                 setActivityOpen(false);
-                requestAnimationFrame(() => conversationHeadingRef.current?.focus());
+                requestAnimationFrame(() =>
+                  conversationHeadingRef.current?.focus({ preventScroll: true }),
+                );
               }
             }}
           />

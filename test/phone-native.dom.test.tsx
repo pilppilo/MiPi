@@ -472,8 +472,11 @@ describe("native phone layers", () => {
     expect(archive.classList.contains("ui-row--danger")).toBe(true);
     click(archive);
     const confirm = document.querySelector('[role="dialog"][aria-label="Archive"]')!;
-    expect(button("Archive", confirm).classList.contains("ui-pill--danger")).toBe(true);
+    expect(button("Archive", confirm).classList.contains("phone-big--danger")).toBe(true);
     click(button("Cancel", confirm));
+    // It slides away before it goes.
+    expect(document.querySelector('[role="dialog"][aria-label="Archive"]')).not.toBeNull();
+    passes(260);
     expect(s.archiveBot).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"][aria-label="Archive"]')).toBeNull();
   });
@@ -516,6 +519,7 @@ describe("native phone layers", () => {
     const ui = rootMount(<ChatSession sessionId="phone-review" />);
     click(button("Bot details"));
     click(button("Activity", document.querySelector(".phone-sheet")!));
+    passes(260);
     const workspace = ui.host.querySelector(".session-workspace")!;
     const activity = ui.host.querySelector("#activity-panel")!;
     expect(workspace.classList.contains("session-workspace--activity-open")).toBe(true);
@@ -709,23 +713,30 @@ describe("native phone layers", () => {
     );
     click(button("Model"));
     const page = document.querySelector<HTMLElement>(".bot-sheet-page")!;
+    const pages = document.querySelector<HTMLElement>(".phone-pages")!;
     mouse(page, "mousedown", 16, 50);
     mouse(window, "mousemove", 180, 50);
-    expect(page.classList.contains("is-held")).toBe(false);
+    expect(pages.classList.contains("is-held")).toBe(false);
     mouse(window, "mouseup", 180, 50);
     const selection = vi
       .spyOn(window, "getSelection")
       .mockReturnValue({ toString: () => "selected text" } as unknown as Selection);
     mouse(page, "mousedown", 40, 50);
     mouse(window, "mousemove", 180, 50);
-    expect(page.classList.contains("is-held")).toBe(false);
+    expect(pages.classList.contains("is-held")).toBe(false);
     mouse(window, "mouseup", 180, 50);
     selection.mockRestore();
     mouse(page, "mousedown", 40, 50);
     mouse(window, "mousemove", 180, 50);
-    expect(page.classList.contains("is-held")).toBe(true);
+    expect(pages.classList.contains("is-held")).toBe(true);
+    // Both pages are under the finger.
+    expect(Number(pages.style.getPropertyValue("--push"))).toBeLessThan(1);
     mouse(window, "mouseup", 180, 50);
-    passes(50);
+    // It slides off from where it was let go, taking no presses, and then goes.
+    expect(pages.classList.contains("is-pushed")).toBe(false);
+    expect(pages.style.getPropertyValue("--push")).toBe("");
+    expect(document.querySelector<HTMLElement>(".bot-sheet-page")?.inert).toBe(true);
+    passes(460);
     expect(document.querySelector(".bot-sheet-page")).toBeNull();
   });
 
@@ -820,6 +831,168 @@ describe("held messages", () => {
     await act(async () => button("Copy").click());
     expect(document.body.textContent).toContain("Couldn't copy");
     press("Escape");
+    passes(200);
     expect(ui.host.inert).toBe(false);
+  });
+
+  it("goes by itself once the message is copied", async () => {
+    vi.spyOn(navigator, "clipboard", "get").mockReturnValue({
+      writeText: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Clipboard);
+    const ui = rootMount(<Transcript session={session()} showSystem={false} readOnly={false} />);
+    down(ui.host.querySelector(".transcript-message")!);
+    passes(380);
+    expect(document.querySelector(".held-message-layer.is-open")).not.toBeNull();
+    await act(async () => button("Copy").click());
+    passes(700);
+    passes(200);
+    expect(document.querySelector(".held-message-layer")).toBeNull();
+    expect(ui.host.inert).toBe(false);
+  });
+});
+
+describe("moving between chats", () => {
+  // A browser scrolls the shell sideways to show a focused element that is still off the screen, and the chat then
+  // jumps to its place instead of sliding there.
+  it("never lets focus scroll the shell while the drawer moves", () => {
+    mockedSession.current = session({
+      capabilities: new Set(),
+      openConversation: vi.fn(),
+      setTyping: vi.fn(),
+    });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const ui = rootMount(<ChatSession sessionId="phone-focus" />);
+    const workspace = ui.host.querySelector(".session-workspace")!;
+    const toggle = button("Bots and settings");
+    const opens = () => {
+      click(toggle);
+      passes(50);
+      expect(workspace.classList.contains("session-workspace--drawer-open")).toBe(true);
+    };
+    focus.mockClear();
+    opens();
+    click(ui.host.querySelector('.bot-link[aria-current="page"]')!);
+    passes(50);
+    expect(workspace.classList.contains("session-workspace--drawer-open")).toBe(false);
+    expect(document.activeElement).toBe(ui.host.querySelector("#transcript-heading"));
+    opens();
+    click(ui.host.querySelector(".drawer-scrim")!);
+    passes(50);
+    expect(document.activeElement).toBe(toggle);
+    expect(focus.mock.calls.length).toBeGreaterThanOrEqual(4);
+    for (const [options] of focus.mock.calls) expect(options).toEqual({ preventScroll: true });
+  });
+
+  it("opens a chat on its latest message and glides only to what is said after", () => {
+    const entry = (id: number) => ({ ...snapshot.entries[0]!, id });
+    const loaded = (ids: readonly number[], earlier: boolean): ConversationSnapshot => ({
+      ...snapshot,
+      entries: ids.map(entry),
+      earlier,
+    });
+    const view = (activeConversation: ConversationSnapshot | undefined) => (
+      <Transcript
+        session={session({ activeConversation } as Partial<PiSession>)}
+        showSystem={false}
+        readOnly={false}
+      />
+    );
+    const ui = rootMount(view(undefined));
+    const transcript = ui.host.querySelector<HTMLElement>(".transcript")!;
+    let height = 500;
+    vi.spyOn(transcript, "scrollHeight", "get").mockImplementation(() => height);
+    vi.spyOn(transcript, "clientHeight", "get").mockReturnValue(500);
+    const frame = vi.spyOn(window, "requestAnimationFrame");
+    const placed: number[] = [];
+    let top = 0;
+    vi.spyOn(transcript, "scrollTop", "get").mockImplementation(() => top);
+    vi.spyOn(transcript, "scrollTop", "set").mockImplementation((next) => {
+      top = Math.min(next, height - 500);
+      placed.push(top);
+    });
+
+    // The last exchange first, as the agent sends it: it stands at the bottom, where it will stay.
+    ui.rerender(view(loaded([40, 41], true)));
+    expect(transcript.classList.contains("transcript--earlier")).toBe(true);
+    // Then the older messages, above it.
+    height = 5000;
+    ui.rerender(view(loaded([1, 2, 3, 40, 41], false)));
+    expect(top).toBe(4500);
+    expect(new Set(placed.filter((at) => at > 0))).toEqual(new Set([4500]));
+    expect(frame).not.toHaveBeenCalled();
+
+    // A new message glides in.
+    height = 5200;
+    ui.rerender(view(loaded([1, 2, 3, 40, 41, 42], false)));
+    expect(top).toBe(4500);
+    expect(frame).toHaveBeenCalled();
+  });
+});
+
+describe("bot settings pages on a phone", () => {
+  const sheet = (s: PiSession, summary: ConversationSummary = bot) => (
+    <BotSheet
+      session={s}
+      summary={summary}
+      showSystem={false}
+      onShowSystem={vi.fn()}
+      hasActivity={false}
+      activityCount={0}
+      onActivity={vi.fn()}
+      onClose={vi.fn()}
+    />
+  );
+
+  it("saves a personality as it is picked, and notes with Save", async () => {
+    const s = session();
+    rootMount(sheet(s));
+    click(button("Personality"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    await act(async () => button("Warm", page).click());
+    expect(s.configureConversation).toHaveBeenLastCalledWith(2, {
+      personality: { preset: "warm" },
+    });
+    expect(button("Save notes", page)).toBeUndefined();
+    const note = page.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        note,
+        "Keep it short",
+      );
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button("Save notes", page).click());
+    expect(s.configureConversation).toHaveBeenLastCalledWith(2, {
+      personality: { preset: "default", note: "Keep it short" },
+    });
+  });
+
+  it("gives a bot its own context numbers only once they are saved", async () => {
+    const s = session();
+    rootMount(sheet(s));
+    click(button("Context"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    click(button("Custom for this bot", page));
+    expect(s.configureConversation).not.toHaveBeenCalled();
+    type(page.querySelector("input")!, "lots");
+    await act(async () => button("Save", page).click());
+    expect(page.querySelector('[role="alert"]')).not.toBeNull();
+    expect(s.configureConversation).not.toHaveBeenCalled();
+    type(page.querySelector("input")!, "9000");
+    await act(async () => button("Save", page).click());
+    expect(s.configureConversation).toHaveBeenCalledWith(2, {
+      compaction: { ...modelOptionsFixture.compaction, reserveTokens: 9000 },
+    });
+  });
+
+  it("archives after both sheets are down", () => {
+    const s = session();
+    rootMount(sheet(s));
+    click(button("Archive bot"));
+    click(button("Archive", document.querySelector('[role="dialog"][aria-label="Archive"]')!));
+    expect(s.archiveBot).not.toHaveBeenCalled();
+    passes(260);
+    passes(260);
+    expect(s.archiveBot).toHaveBeenCalledExactlyOnceWith(2);
   });
 });

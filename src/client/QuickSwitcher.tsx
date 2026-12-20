@@ -119,7 +119,7 @@ export function QuickSwitcher({
   }, [search, firstMessage]);
 
   // Opened to be typed into.
-  useEffect(() => inputRef.current?.focus(), []);
+  useEffect(() => inputRef.current?.focus({ preventScroll: true }), []);
 
   // The chosen row stays in sight as the arrows walk past the list's edge.
   useEffect(() => {
@@ -166,6 +166,34 @@ export function QuickSwitcher({
     }
   };
 
+  const field = (
+    <input
+      className="switcher-input"
+      type="text"
+      role="combobox"
+      aria-label={
+        messages === undefined ? "Bot or chat name" : "Bot or chat name, or words to find"
+      }
+      aria-expanded={items.length > 0}
+      aria-controls={listId}
+      aria-autocomplete="list"
+      aria-activedescendant={activeId}
+      placeholder={
+        messages === undefined ? "Go to a bot or chat…" : "Go to a bot or chat, or search messages…"
+      }
+      autoComplete="off"
+      autoCapitalize="off"
+      spellCheck={false}
+      enterKeyHint="go"
+      ref={inputRef}
+      value={text}
+      onChange={(event) => {
+        setText(event.target.value);
+        setSelected(0);
+      }}
+    />
+  );
+
   let index = 0;
   const overlay = (
     <div ref={layerRef} className="switcher-layer">
@@ -184,42 +212,20 @@ export function QuickSwitcher({
         onKeyDown={onKeyDown}
       >
         {phone ? (
-          <button
-            className="phone-round switcher-close"
-            type="button"
-            aria-label="Close search"
-            onClick={onClose}
-          >
-            <CloseIcon />
-          </button>
-        ) : null}
-        <input
-          className="switcher-input"
-          type="text"
-          role="combobox"
-          aria-label={
-            messages === undefined ? "Bot or chat name" : "Bot or chat name, or words to find"
-          }
-          aria-expanded={items.length > 0}
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-activedescendant={activeId}
-          placeholder={
-            messages === undefined
-              ? "Go to a bot or chat…"
-              : "Go to a bot or chat, or search messages…"
-          }
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          enterKeyHint="go"
-          ref={inputRef}
-          value={text}
-          onChange={(event) => {
-            setText(event.target.value);
-            setSelected(0);
-          }}
-        />
+          <div className="switcher-head">
+            {field}
+            <button
+              className="phone-round switcher-close"
+              type="button"
+              aria-label="Close search"
+              onClick={onClose}
+            >
+              <CloseIcon />
+            </button>
+          </div>
+        ) : (
+          field
+        )}
         <div
           id={listId}
           className="switcher-list"

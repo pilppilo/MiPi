@@ -1,0 +1,26 @@
+---
+"mipi": patch
+---
+
+MIPI-168, third part: the phone's movements fixed, and its screens finished to the approved design.
+
+**Changed**
+
+- Phone: the drawer, bot settings, New bot, New side chat, Search, Archive, Settings, menus and held messages now match the approved mockup. Personality, Context and Toolkit are native pages instead of desktop forms.
+- Phone: sheets, pages and held messages slide away instead of vanishing, and both pages of bot settings follow the finger on a swipe back.
+- Phone: an empty chat shows its bot's mark. A copied message says so and goes by itself.
+
+**Fixed**
+
+- Phone: picking a chat in the drawer made the screen jump to it in one frame. It slides, as closing the drawer does.
+- Opening a chat showed its top and then raced through the whole conversation. It opens on the latest message, on every screen size.
+- Phone: holding a message could turn the screen solid grey instead of blurring the chat.
+- Touch screens: a button no longer stays lit after a tap.
+
+**Pi Durable**
+
+- No version or ledger change.
+
+**Migration**
+
+- None. Not one-way.

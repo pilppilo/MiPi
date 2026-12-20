@@ -9,6 +9,7 @@ export function NameForm({
   onSave,
   onCancel,
   autoFocus = true,
+  className = "",
 }: {
   readonly label: string;
   readonly name?: string;
@@ -16,6 +17,8 @@ export function NameForm({
   readonly onSave: (name: string) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly autoFocus?: boolean;
+  /** Beside the form's own. */
+  readonly className?: string;
 }) {
   const [draft, setDraft] = useState(name ?? "");
   const [saving, setSaving] = useState(false);
@@ -31,7 +34,7 @@ export function NameForm({
     }
   };
   return (
-    <form className="new-bot-form" aria-label={label} onSubmit={submit}>
+    <form className={`new-bot-form ${className}`.trimEnd()} aria-label={label} onSubmit={submit}>
       <label>
         Name
         <input

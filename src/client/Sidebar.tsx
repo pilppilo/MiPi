@@ -12,7 +12,7 @@ import {
   SpaceIcon,
   PHONE_LAYOUT,
 } from "./marks.tsx";
-import { Sheet } from "./Sheet.tsx";
+import { SideChatAlert } from "./SideChatAlert.tsx";
 import { useMedia } from "./useMedia.ts";
 import { switcherShortcut } from "./keys.ts";
 import { conversationLabel } from "./names.ts";
@@ -191,35 +191,24 @@ export function Sidebar({
     </ul>
   );
 
-  return (
-    <aside
-      ref={drawerRef}
-      id="spaces-drawer"
-      className="session-sidebar"
-      aria-label="Bots and settings"
-      tabIndex={-1}
-      inert={newBotOpen || switcherOpen || (phone && settingsOpen && !drawerOpen)}
-      onKeyDown={(event) => {
-        if (
-          event.key === "Escape" &&
-          drawerOpen &&
-          !event.nativeEvent.isComposing &&
-          event.keyCode !== 229
-        ) {
-          event.stopPropagation();
-          onCloseDrawer();
-        }
-      }}
-    >
+  const connection = (
+    <p className="connection-status" role="status">
+      <span className={`connection-dot connection-dot--${session.status}`} aria-hidden="true" />
+      {statusLabel[session.status]}
+    </p>
+  );
+
+  const lists = (
+    <>
       <header className="session-header">
         <h1>
           <a className="product-link" href="/">
-            <MiPiLogo />
+            {phone ? null : <MiPiLogo />}
             MiPi
           </a>
         </h1>
         <button
-          className="icon-button sidebar-hide"
+          className={phone ? "visually-hidden" : "icon-button sidebar-hide"}
           type="button"
           aria-label="Hide sidebar"
           title="Hide sidebar"
@@ -228,6 +217,7 @@ export function Sidebar({
           <SidebarIcon />
         </button>
       </header>
+      {phone && !isConnected ? connection : null}
 
       <nav className="space-navigation" aria-label="Spaces">
         {/* The quick switcher's way in on a touch screen, where there is no Ctrl/Cmd+K (decision 6: here only). */}
@@ -312,7 +302,11 @@ export function Sidebar({
         </div>
       )}
 
-      <nav className="conversation-list" aria-labelledby="conversations-heading" tabIndex={0}>
+      <nav
+        className="conversation-list"
+        aria-labelledby="conversations-heading"
+        tabIndex={phone ? undefined : 0}
+      >
         <div className="side-heading">
           <h2 id="conversations-heading">Bots</h2>
           {!phone ? (
@@ -349,6 +343,31 @@ export function Sidebar({
           </>
         )}
       </nav>
+    </>
+  );
+
+  return (
+    <aside
+      ref={drawerRef}
+      id="spaces-drawer"
+      className="session-sidebar"
+      aria-label="Bots and settings"
+      tabIndex={-1}
+      inert={newBotOpen || switcherOpen || (phone && settingsOpen && !drawerOpen)}
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          drawerOpen &&
+          !event.nativeEvent.isComposing &&
+          event.keyCode !== 229
+        ) {
+          event.stopPropagation();
+          onCloseDrawer();
+        }
+      }}
+    >
+      {/* A phone's list scrolls away under the dock; a wide screen keeps its header and spaces in place. */}
+      {phone ? <div className="drawer-scroll">{lists}</div> : lists}
 
       <div className="drawer-footer">
         {/* What holds MiPi, from the session's snapshot: shown whether or not the agent has usage (MIPI-82). */}
@@ -387,7 +406,7 @@ export function Sidebar({
             {menuOpen ? (
               <div
                 ref={menuRef}
-                className="dock-menu n-glass"
+                className="dock-menu phone-menu"
                 role="menu"
                 aria-label="New"
                 onKeyDown={(event) => {
@@ -414,7 +433,10 @@ export function Sidebar({
                     onStartSideChat(() => setNaming(true));
                   }}
                 >
-                  Side chat
+                  <span>
+                    Side chat<small>A chat of your own, under no bot</small>
+                  </span>
+                  <SpaceIcon id="chat" />
                 </button>
                 <button
                   type="button"
@@ -425,7 +447,10 @@ export function Sidebar({
                     onToggleNewBot();
                   }}
                 >
-                  Bot
+                  <span>
+                    Bot<small>With a job and a memory of its own</small>
+                  </span>
+                  <PlusIcon />
                 </button>
               </div>
             ) : null}
@@ -443,33 +468,15 @@ export function Sidebar({
             Settings
           </button>
         )}
-        {!phone || !isConnected ? (
-          <p className="connection-status" role="status">
-            <span
-              className={`connection-dot connection-dot--${session.status}`}
-              aria-hidden="true"
-            />
-            {statusLabel[session.status]}
-          </p>
-        ) : null}
+        {phone ? null : connection}
       </div>
       {phone && naming ? (
-        <Sheet title="New side chat" onClose={() => setNaming(false)}>
-          <div className="phone-sheet-scroll">
-            <NameForm
-              label="New side chat"
-              autoFocus={false}
-              disabled={!isConnected}
-              onSave={async (name) => {
-                if (await session.createSideChat(name)) {
-                  setNaming(false);
-                  onSideChatCreated();
-                }
-              }}
-              onCancel={() => setNaming(false)}
-            />
-          </div>
-        </Sheet>
+        <SideChatAlert
+          disabled={!isConnected}
+          onCreate={session.createSideChat}
+          onCreated={onSideChatCreated}
+          onClose={() => setNaming(false)}
+        />
       ) : null}
     </aside>
   );

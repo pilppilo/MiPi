@@ -286,7 +286,7 @@ export function ConversationDetails({
  * How a bot sounds (MIPI-147): a preset, saved as soon as it's picked, and an optional style note with its own Save
  * and Clear. Picking a preset keeps the saved note; clearing the note keeps the preset.
  */
-export function BotPersonalitySettings({
+function BotPersonalitySettings({
   value,
   disabled,
   onConfigure,
@@ -428,22 +428,20 @@ export function BotPersonalitySettings({
  * A bot's own compaction (COD-273), under Context options: the agent's defaults until it sets its own. Saving sends
  * the whole policy; going back to the defaults clears it.
  */
-export function BotContextOptions({
+function BotContextOptions({
   own,
   defaults,
   contextWindow,
   disabled,
   onConfigure,
   onReset,
-  expanded = false,
 }: {
   readonly own: Readonly<Partial<CompactionPolicy>> | undefined;
   readonly defaults: CompactionPolicy;
   readonly contextWindow: number | undefined;
   readonly disabled: boolean;
   readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
-  readonly onReset?: () => void;
-  readonly expanded?: boolean;
+  readonly onReset: () => void;
 }) {
   const fields = ownCompaction(own);
   const hasOwn = Object.keys(fields).length > 0;
@@ -467,7 +465,7 @@ export function BotContextOptions({
     else setNotice(done);
   };
   return (
-    <details className="bot-context" open={expanded || undefined}>
+    <details className="bot-context">
       <summary className="section-label">Context options</summary>
       <fieldset className="vault-fields bot-context-fields" disabled={disabled || busy}>
         <label className="vault-check">
@@ -530,20 +528,18 @@ export function BotContextOptions({
             {error}
           </p>
         )}
-        {onReset === undefined ? null : (
-          <div className="vault-actions">
-            <button type="button" className="text-button" onClick={onReset}>
-              Use the agent's model and effort
-            </button>
-          </div>
-        )}
+        <div className="vault-actions">
+          <button type="button" className="text-button" onClick={onReset}>
+            Use the agent's model and effort
+          </button>
+        </div>
       </fieldset>
     </details>
   );
 }
 
 /** The compaction fields a bot set itself, without its per-model overrides. */
-function ownCompaction(
+export function ownCompaction(
   own: Readonly<Partial<CompactionPolicy>> | undefined,
 ): Partial<CompactionPolicy> {
   if (own === undefined) return {};
@@ -559,9 +555,12 @@ function ownCompaction(
 export function BotTools({
   conversation,
   options,
+  heading = true,
 }: {
   readonly conversation: ConversationSnapshot;
   readonly options: Options | undefined;
+  /** False under a heading of its own. */
+  readonly heading?: boolean;
 }) {
   const agent = conversation.agent;
   // What the bot can use right now, by plain name (`names.ts`); the ids stay in each chip's title.
@@ -571,7 +570,7 @@ export function BotTools({
     agent?.tools !== undefined && !Array.isArray(agent.tools) ? agent.tools.remove : undefined;
   return (
     <div className="detail-tools">
-      <h3 className="section-label">It can use</h3>
+      {heading ? <h3 className="section-label">It can use</h3> : null}
       {tools === undefined ? (
         <p className="detail-note">
           {removed === undefined

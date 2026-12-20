@@ -12,7 +12,15 @@ import { useModalLayer } from "./modal-layer.ts";
 import { useMedia } from "./useMedia.ts";
 import { Markdown } from "./Markdown.tsx";
 import type { Options, Stamp, ToolDiagnostic } from "../protocol.ts";
-import { CheckIcon, ChevronIcon, CloseIcon, CopyIcon, PHONE_LAYOUT } from "./marks.tsx";
+import {
+  CheckIcon,
+  ChevronIcon,
+  CloseIcon,
+  CopyIcon,
+  BotMark,
+  PHONE_LAYOUT,
+  QuoteIcon,
+} from "./marks.tsx";
 import { toolName } from "./names.ts";
 import { isNoSend } from "../lib/proactive-text.ts";
 import {
@@ -46,6 +54,8 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     text: string;
     assistant: boolean;
     images: readonly string[] | undefined;
+    /** Where the message stands on the screen: it lifts from there. */
+    from: DOMRect;
   }>();
   const pending = useRef<
     { pointer: number; x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined
@@ -84,12 +94,24 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const autoScrollTargetRef = useRef(0);
   const autoScrollStartedAtRef = useRef(0);
   const firstEntryRef = useRef<number | undefined>(undefined);
+  const lastEntryRef = useRef<number | undefined>(undefined);
   const lastSendingRef = useRef<string | undefined>(undefined);
   // A jump to a search hit (MIPI-132): scrolling to it, so position tracking mustn't pin to the latest meanwhile; and the
   // row marked, with the timer that unmarks it.
   const jumpScrollCleanupRef = useRef<(() => void) | undefined>(undefined);
   const markedRef = useRef<{ row: HTMLElement; timer: number } | undefined>(undefined);
   const { activeConversation, activeConversationId } = session;
+  // The finger is still down as a message lifts: moving it must not scroll the chat behind.
+  const lifted = held !== undefined;
+  useEffect(() => {
+    const transcript = transcriptRef.current;
+    if (!lifted || transcript === null) return;
+    const still = (event: TouchEvent): void => {
+      if (event.cancelable) event.preventDefault();
+    };
+    transcript.addEventListener("touchmove", still, { passive: false });
+    return () => transcript.removeEventListener("touchmove", still);
+  }, [lifted]);
   useEffect(() => {
     cancelHold();
     setHeld(undefined);
@@ -133,11 +155,15 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
           text,
           assistant,
           images: entry?.images,
+          from: message.getBoundingClientRect(),
         });
       }
     }, 380);
     pending.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, timer };
   };
+  const here = phone
+    ? session.conversations.find(({ id }) => id === activeConversationId)
+    : undefined;
   const jump = session.jump;
   const jumpReady =
     jump !== undefined && jump.status === "ready" && jump.conversationId === activeConversationId;
@@ -246,6 +272,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     if (jumpReady && jump !== undefined) {
       renderedConversationRef.current = activeConversationId;
       firstEntryRef.current = activeConversation?.entries[0]?.id;
+      lastEntryRef.current = activeConversation?.entries.at(-1)?.id;
       transcriptHeightRef.current = transcript.scrollHeight;
       scrollToJump(transcript, jump.entryId);
       session.clearJump();
@@ -254,6 +281,9 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
     const firstEntry = activeConversation?.entries[0]?.id;
     const previousFirst = firstEntryRef.current;
+    const lastEntry = activeConversation?.entries.at(-1)?.id;
+    const previousLast = lastEntryRef.current;
+    lastEntryRef.current = lastEntry;
     firstEntryRef.current = firstEntry;
     // Sending goes back to the latest message, wherever the owner had scrolled.
     const lastSending = session.sending.findLast(
@@ -283,7 +313,17 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     }
     if (transcript.scrollHeight === previousHeight && atLatest(transcript)) return;
 
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    // Only what was said since glides in. A conversation that just loaded, or older messages filled in above, opens on
+    // the latest message: there is nothing to scroll past.
+    const loaded =
+      previousLast === undefined && lastEntry !== undefined && lastSending === undefined;
+    const filledAbove =
+      firstEntry !== undefined && previousFirst !== undefined && firstEntry < previousFirst;
+    if (
+      loaded ||
+      (filledAbove && lastEntry === previousLast) ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
       stopAutoScroll();
       transcript.scrollTop = transcript.scrollHeight;
       return;
@@ -348,7 +388,14 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   return (
     <section
       ref={transcriptRef}
-      className="transcript"
+      className={[
+        "transcript",
+        // Older messages are on their way above a short page: what is there stands at the bottom, where it will stay.
+        activeConversation?.earlier === true ? "transcript--earlier" : "",
+        held === undefined ? "" : "transcript--lifted",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       aria-labelledby="transcript-heading"
       role="log"
       tabIndex={0}
@@ -373,11 +420,18 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
         </p>
       ) : null}
       {activeConversation === undefined ? (
-        <p className="transcript-empty">Loading conversation…</p>
+        <p className="transcript-empty transcript-empty--loading">Loading conversation…</p>
       ) : activeConversation.entries.length === 0 && live === null && sending.length === 0 ? (
-        <p className="transcript-empty transcript-empty--start">
-          {readOnly ? "Nothing was said here." : "What should we work on?"}
-        </p>
+        <>
+          {phone && here !== undefined && (here.kind === "main" || here.kind === "bot") ? (
+            <div className="transcript-start-mark">
+              <BotMark summary={here} activity="running" size="preview" />
+            </div>
+          ) : null}
+          <p className="transcript-empty transcript-empty--start">
+            {readOnly ? "Nothing was said here." : "What should we work on?"}
+          </p>
+        </>
       ) : (
         <>
           {activeConversation.earlier ? (
@@ -467,6 +521,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
           text={held.text}
           assistant={held.assistant}
           images={held.images}
+          from={held.from}
           readOnly={readOnly}
           onClose={() => setHeld(undefined)}
           onQuote={() => {
@@ -489,10 +544,17 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   );
 }
 
+/** As long as its way out in `phone.css`. */
+const HELD_LEAVE_MS = 200;
+/** Room kept over a lifted message for the status bar, and under its menu. */
+const HELD_TOP = 60;
+const HELD_BOTTOM = 40;
+
 function HeldMessage({
   text,
   assistant,
   images,
+  from,
   readOnly,
   onClose,
   onQuote,
@@ -500,13 +562,53 @@ function HeldMessage({
   readonly text: string;
   readonly assistant: boolean;
   readonly images: readonly string[] | undefined;
+  readonly from: DOMRect;
   readonly readOnly: boolean;
   readonly onClose: () => void;
   readonly onQuote: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState<string>();
-  useModalLayer(ref, onClose);
+  const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [born] = useState(() => performance.now());
+  const close = (after = 0): void => {
+    if (leaving.current !== undefined) return;
+    const layer = ref.current;
+    const leave = (): void => {
+      layer?.classList.remove("is-open");
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      leaving.current = setTimeout(onClose, reduced ? 0 : HELD_LEAVE_MS);
+    };
+    if (after === 0) leave();
+    else leaving.current = setTimeout(leave, after);
+  };
+  useModalLayer(ref, () => close());
+  useLayoutEffect(() => () => clearTimeout(leaving.current), []);
+  // It stays where it is, moved only as far as its menu needs to fit under it.
+  useLayoutEffect(() => {
+    const layer = ref.current!;
+    const preview = previewRef.current!;
+    const menu = menuRef.current!;
+    // The layer starts below the top while an iPhone's keyboard has pushed the page.
+    const start = from.top - layer.getBoundingClientRect().top;
+    const room = layer.clientHeight - menu.offsetHeight - HELD_TOP - HELD_BOTTOM;
+    preview.style.maxBlockSize = `${Math.max(80, room)}px`;
+    preview.style.insetInlineStart = `${from.left}px`;
+    preview.style.inlineSize = `${from.width}px`;
+    const height = preview.offsetHeight;
+    const top = Math.max(
+      HELD_TOP,
+      Math.min(start, layer.clientHeight - height - menu.offsetHeight - HELD_BOTTOM),
+    );
+    preview.style.insetBlockStart = `${top}px`;
+    preview.style.setProperty("--from", `${start - top}px`);
+    menu.style.insetBlockStart = `${top + height + 10}px`;
+    menu.style.insetInlineStart = `${Math.max(12, assistant ? from.left : from.right - menu.offsetWidth)}px`;
+    void layer.offsetHeight;
+    layer.classList.add("is-open");
+  }, [assistant, from]);
   return createPortal(
     <div
       ref={ref}
@@ -521,50 +623,52 @@ function HeldMessage({
         className="held-message-backdrop"
         tabIndex={-1}
         aria-label="Close message actions"
-        onClick={onClose}
+        onClick={() => {
+          // The finger that lifted the message goes up over this: that isn't a tap outside.
+          if (performance.now() - born > 450) close();
+        }}
       />
-      <div className="held-message-content">
-        <article
-          className={
-            "held-message-preview transcript-message transcript-message--" +
-            (assistant ? "assistant" : "user")
-          }
+      <article
+        ref={previewRef}
+        className={
+          "held-message-preview transcript-message transcript-message--" +
+          (assistant ? "assistant" : "user")
+        }
+      >
+        {images?.map((src, index) => (
+          <img key={index} className="chat-thumbnail" src={src} alt={"Attachment " + (index + 1)} />
+        ))}
+        {text.length === 0 ? null : assistant ? (
+          <Markdown text={text} />
+        ) : (
+          <MessageText text={text} />
+        )}
+      </article>
+      <div
+        ref={menuRef}
+        className={"held-message-menu phone-menu" + (assistant ? "" : " held-message-menu--end")}
+      >
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(text || "[Image]");
+              setNotice("Copied");
+              close(700);
+            } catch {
+              setNotice("Couldn't copy");
+            }
+          }}
         >
-          {images?.map((src, index) => (
-            <img
-              key={index}
-              className="chat-thumbnail"
-              src={src}
-              alt={"Attachment " + (index + 1)}
-            />
-          ))}
-          {text.length === 0 ? null : assistant ? (
-            <Markdown text={text} />
-          ) : (
-            <MessageText text={text} />
-          )}
-        </article>
-        <div className="held-message-menu n-glass">
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(text || "[Image]");
-                setNotice("Copied");
-              } catch {
-                setNotice("Couldn't copy");
-              }
-            }}
-          >
-            Copy
+          <span role="status">{notice ?? "Copy"}</span>
+          {notice === "Copied" ? <CheckIcon /> : <CopyIcon />}
+        </button>
+        {readOnly ? null : (
+          <button type="button" onClick={onQuote}>
+            Quote in reply
+            <QuoteIcon />
           </button>
-          {readOnly ? null : (
-            <button type="button" onClick={onQuote}>
-              Quote in reply
-            </button>
-          )}
-          {notice === undefined ? null : <p role="status">{notice}</p>}
-        </div>
+        )}
       </div>
     </div>,
     document.body,

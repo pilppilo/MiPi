@@ -228,6 +228,13 @@ export const CopyIcon = () => (
   </svg>
 );
 
+/** Back along the line: a message quoted in the reply. */
+export const QuoteIcon = () => (
+  <svg {...icon} width={16} height={16}>
+    <path d="M9 7L4 12l5 5M4 12h10a6 6 0 0 1 6 6" />
+  </svg>
+);
+
 export const CheckIcon = () => (
   <svg {...icon} width={15} height={15}>
     <path d="M5 12l5 5 9-10" />
