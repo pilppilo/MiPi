@@ -848,6 +848,167 @@ describe("held messages", () => {
     passes(200);
     expect(document.querySelector(".held-message-layer")).toBeNull();
     expect(ui.host.inert).toBe(false);
+
+    // Esc doesn't wait for the notice.
+    down(ui.host.querySelector(".transcript-message")!);
+    passes(380);
+    await act(async () => button("Copy").click());
+    press("Escape");
+    passes(200);
+    expect(document.querySelector(".held-message-layer")).toBeNull();
+  });
+});
+
+describe("where a held message and its menu stand", () => {
+  const HEIGHT = 800;
+  const MENU = { width: 250, height: 108 };
+  /** Lifts a message standing at `from`, whose text needs `text` px, on a phone with a 59px notch and a 34px bar. */
+  const lift = (
+    role: "user" | "assistant",
+    from: DOMRect,
+    { text = 60, height = HEIGHT, width = 393 } = {},
+  ) => {
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) =>
+      element.classList.contains("held-message-layer")
+        ? ({ paddingTop: "71px", paddingBottom: "46px" } as CSSStyleDeclaration)
+        : real(element, pseudo),
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(height);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(MENU.width);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (!this.classList.contains("held-message-preview")) return MENU.height;
+      const padding = role === "assistant" ? 24 : 0;
+      return Math.min(text + padding, Number.parseFloat(this.style.maxBlockSize));
+    });
+    const ui = rootMount(
+      <Transcript
+        session={session({
+          activeConversation: { ...snapshot, entries: [{ ...snapshot.entries[0]!, role }] },
+        })}
+        showSystem={false}
+        readOnly={false}
+      />,
+    );
+    const message = ui.host.querySelector(".transcript-message")!;
+    vi.spyOn(message, "getBoundingClientRect").mockReturnValue(from);
+    act(() => {
+      message.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          isPrimary: true,
+          clientX: 40,
+          clientY: 300,
+        }),
+      );
+    });
+    passes(380);
+    const preview = document.querySelector<HTMLElement>(".held-message-preview")!;
+    const menu = document.querySelector<HTMLElement>(".held-message-menu")!;
+    const px = (value: string) => Number.parseFloat(value);
+    const top = px(preview.style.insetBlockStart);
+    return {
+      top,
+      bottom: top + preview.offsetHeight,
+      left: px(preview.style.insetInlineStart),
+      width: px(preview.style.inlineSize),
+      menuTop: px(menu.style.insetBlockStart),
+      menuBottom: px(menu.style.insetBlockStart) + MENU.height,
+      menuLeft: px(menu.style.insetInlineStart),
+    };
+  };
+
+  it("spreads an answer's bubble round its text, with the menu 10px under it", () => {
+    const at = lift("assistant", new DOMRect(18, 200, 357, 60));
+    expect(at).toMatchObject({ top: 188, bottom: 272, left: 6, width: 381, menuTop: 282 });
+  });
+
+  it("keeps a long answer and its menu clear of the notch and the home indicator", () => {
+    const at = lift("assistant", new DOMRect(18, -900, 357, 2000), { text: 2000 });
+    expect(at.top).toBe(71);
+    expect(at.menuTop - at.bottom).toBe(10);
+    expect(at.menuBottom).toBe(HEIGHT - 46);
+  });
+
+  it("keeps the menu on the screen when there is hardly any room", () => {
+    const at = lift("assistant", new DOMRect(18, 0, 357, 2000), { text: 2000, height: 200 });
+    expect(at.menuBottom).toBe(200 - 46);
+  });
+
+  it("keeps the menu 12px off either side", () => {
+    expect(lift("user", new DOMRect(60, 200, 80, 44), { width: 320 }).menuLeft).toBe(12);
+    cleanup();
+    vi.restoreAllMocks();
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query === PHONE_LAYOUT,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    expect(lift("assistant", new DOMRect(100, 200, 200, 44), { width: 320 }).menuLeft).toBe(58);
+  });
+});
+
+describe("making a new bot on a phone", () => {
+  const fill = () => {
+    type(document.querySelector<HTMLInputElement>("#new-bot-form input")!, "Planner");
+    const purpose = document.querySelector("#new-bot-form textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+        purpose,
+        "Plan my week",
+      );
+      purpose.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const submit = () =>
+    act(async () => {
+      document
+        .querySelector("#new-bot-form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+  const form = (onCreate: () => Promise<boolean>, onCreated: () => void, onCancel: () => void) => (
+    <NewBotForm
+      profiles={["default"]}
+      options={modelOptionsFixture}
+      disabled={false}
+      onCreate={onCreate}
+      onCreated={onCreated}
+      onCancel={onCancel}
+    />
+  );
+
+  it("makes it once while the sheet slides away, and never as a cancel", async () => {
+    const create = vi.fn().mockResolvedValue(true);
+    const created = vi.fn();
+    const cancel = vi.fn();
+    rootMount(form(create, created, cancel));
+    fill();
+    await submit();
+    expect(button("Create bot").disabled).toBe(true);
+    await submit();
+    expect(create).toHaveBeenCalledOnce();
+    expect(created).not.toHaveBeenCalled();
+    passes(260);
+    expect(created).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it("can be sent again after a refusal", async () => {
+    const create = vi.fn().mockResolvedValue(false);
+    rootMount(form(create, vi.fn(), vi.fn()));
+    fill();
+    await submit();
+    expect(button("Create bot").disabled).toBe(false);
+    await submit();
+    expect(create).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -921,11 +1082,43 @@ describe("moving between chats", () => {
     expect(new Set(placed.filter((at) => at > 0))).toEqual(new Set([4500]));
     expect(frame).not.toHaveBeenCalled();
 
+    // Older messages and a new one in the same update: still nothing to scroll past.
+    height = 8000;
+    ui.rerender(view(loaded([-1, 0, 1, 2, 3, 40, 41, 42], false)));
+    expect(top).toBe(7500);
+    expect(frame).not.toHaveBeenCalled();
+
     // A new message glides in.
-    height = 5200;
-    ui.rerender(view(loaded([1, 2, 3, 40, 41, 42], false)));
-    expect(top).toBe(4500);
+    height = 8200;
+    ui.rerender(view(loaded([-1, 0, 1, 2, 3, 40, 41, 42, 43], false)));
+    expect(top).toBe(7500);
     expect(frame).toHaveBeenCalled();
+  });
+
+  it("opens on the latest message with one of the owner's still on its way", () => {
+    const view = (activeConversation: ConversationSnapshot | undefined) => (
+      <Transcript
+        session={session({
+          activeConversation,
+          sending: [{ id: "web:1", conversationId: 2, text: "On its way", state: "sent" }],
+        } as unknown as Partial<PiSession>)}
+        showSystem={false}
+        readOnly={false}
+      />
+    );
+    const ui = rootMount(view(undefined));
+    const transcript = ui.host.querySelector<HTMLElement>(".transcript")!;
+    vi.spyOn(transcript, "scrollHeight", "get").mockReturnValue(5000);
+    vi.spyOn(transcript, "clientHeight", "get").mockReturnValue(500);
+    let top = 0;
+    vi.spyOn(transcript, "scrollTop", "get").mockImplementation(() => top);
+    vi.spyOn(transcript, "scrollTop", "set").mockImplementation((next) => {
+      top = Math.min(next, 4500);
+    });
+    const frame = vi.spyOn(window, "requestAnimationFrame");
+    ui.rerender(view(snapshot));
+    expect(top).toBe(4500);
+    expect(frame).not.toHaveBeenCalled();
   });
 });
 

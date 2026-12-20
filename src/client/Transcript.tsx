@@ -315,15 +315,10 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
     // Only what was said since glides in. A conversation that just loaded, or older messages filled in above, opens on
     // the latest message: there is nothing to scroll past.
-    const loaded =
-      previousLast === undefined && lastEntry !== undefined && lastSending === undefined;
+    const loaded = previousLast === undefined && lastEntry !== undefined;
     const filledAbove =
       firstEntry !== undefined && previousFirst !== undefined && firstEntry < previousFirst;
-    if (
-      loaded ||
-      (filledAbove && lastEntry === previousLast) ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
+    if (loaded || filledAbove || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       stopAutoScroll();
       transcript.scrollTop = transcript.scrollHeight;
       return;
@@ -546,9 +541,14 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
 
 /** As long as its way out in `phone.css`. */
 const HELD_LEAVE_MS = 200;
-/** Room kept over a lifted message for the status bar, and under its menu. */
-const HELD_TOP = 60;
-const HELD_BOTTOM = 40;
+/** How long "Copied" shows before the message goes by itself. */
+const HELD_NOTICE_MS = 700;
+/** Between a lifted message and its menu. */
+const HELD_GAP = 10;
+/** How far an answer's bubble spreads past its text: it has none in the chat. */
+const HELD_BUBBLE = 12;
+/** Between the menu and the sides of the screen. */
+const HELD_SIDE = 12;
 
 function HeldMessage({
   text,
@@ -573,39 +573,46 @@ function HeldMessage({
   const [notice, setNotice] = useState<string>();
   const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [born] = useState(() => performance.now());
-  const close = (after = 0): void => {
+  const noticed = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const close = (): void => {
     if (leaving.current !== undefined) return;
-    const layer = ref.current;
-    const leave = (): void => {
-      layer?.classList.remove("is-open");
-      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      leaving.current = setTimeout(onClose, reduced ? 0 : HELD_LEAVE_MS);
-    };
-    if (after === 0) leave();
-    else leaving.current = setTimeout(leave, after);
+    ref.current?.classList.remove("is-open");
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    leaving.current = setTimeout(onClose, reduced ? 0 : HELD_LEAVE_MS);
   };
-  useModalLayer(ref, () => close());
-  useLayoutEffect(() => () => clearTimeout(leaving.current), []);
+  useModalLayer(ref, close);
+  useLayoutEffect(
+    () => () => {
+      clearTimeout(noticed.current);
+      clearTimeout(leaving.current);
+    },
+    [],
+  );
   // It stays where it is, moved only as far as its menu needs to fit under it.
   useLayoutEffect(() => {
     const layer = ref.current!;
     const preview = previewRef.current!;
     const menu = menuRef.current!;
     // The layer starts below the top while an iPhone's keyboard has pushed the page.
-    const start = from.top - layer.getBoundingClientRect().top;
-    const room = layer.clientHeight - menu.offsetHeight - HELD_TOP - HELD_BOTTOM;
-    preview.style.maxBlockSize = `${Math.max(80, room)}px`;
-    preview.style.insetInlineStart = `${from.left}px`;
-    preview.style.inlineSize = `${from.width}px`;
+    const spread = assistant ? HELD_BUBBLE : 0;
+    const start = from.top - layer.getBoundingClientRect().top - spread;
+    // The layer's padding is what the status bar and the home indicator take (`phone.css`).
+    const { paddingTop, paddingBottom } = getComputedStyle(layer);
+    const first = Number.parseFloat(paddingTop) || 0;
+    const menuLast =
+      layer.clientHeight - (Number.parseFloat(paddingBottom) || 0) - menu.offsetHeight;
+    preview.style.maxBlockSize = `${Math.max(0, menuLast - HELD_GAP - first)}px`;
+    preview.style.insetInlineStart = `${from.left - spread}px`;
+    preview.style.inlineSize = `${from.width + 2 * spread}px`;
     const height = preview.offsetHeight;
-    const top = Math.max(
-      HELD_TOP,
-      Math.min(start, layer.clientHeight - height - menu.offsetHeight - HELD_BOTTOM),
-    );
+    const top = Math.max(first, Math.min(start, menuLast - HELD_GAP - height));
     preview.style.insetBlockStart = `${top}px`;
     preview.style.setProperty("--from", `${start - top}px`);
-    menu.style.insetBlockStart = `${top + height + 10}px`;
-    menu.style.insetInlineStart = `${Math.max(12, assistant ? from.left : from.right - menu.offsetWidth)}px`;
+    // With hardly any room, the menu covers the message's end rather than leave the screen.
+    menu.style.insetBlockStart = `${Math.max(0, Math.min(top + height + HELD_GAP, menuLast))}px`;
+    const left = assistant ? from.left : from.right - menu.offsetWidth;
+    const widest = layer.clientWidth - menu.offsetWidth - HELD_SIDE;
+    menu.style.insetInlineStart = `${Math.max(HELD_SIDE, Math.min(left, widest))}px`;
     void layer.offsetHeight;
     layer.classList.add("is-open");
   }, [assistant, from]);
@@ -654,7 +661,9 @@ function HeldMessage({
             try {
               await navigator.clipboard.writeText(text || "[Image]");
               setNotice("Copied");
-              close(700);
+              // A tap outside or Esc still puts it away sooner.
+              clearTimeout(noticed.current);
+              noticed.current = setTimeout(close, HELD_NOTICE_MS);
             } catch {
               setNotice("Couldn't copy");
             }

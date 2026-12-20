@@ -26,10 +26,14 @@ export function SideChatAlert({
   const close = (then?: () => void): void => {
     if (timer.current !== undefined) return;
     setLeaving(true);
-    timer.current = setTimeout(() => {
-      onClose();
-      then?.();
-    }, LEAVE_MS);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    timer.current = setTimeout(
+      () => {
+        onClose();
+        then?.();
+      },
+      reduced ? 0 : LEAVE_MS,
+    );
   };
   useModalLayer(layerRef, () => close(), { focus: fieldRef });
   useLayoutEffect(() => () => clearTimeout(timer.current), []);

@@ -100,8 +100,8 @@ export function BotSheet({
   const shown = page ?? (drawn !== undefined && available[drawn] ? drawn : undefined);
   useLayoutEffect(() => {
     const stack = stackRef.current!;
-    // Read once, so the browser starts the page from off the screen.
-    void stack.offsetHeight;
+    // Read once, so the browser starts a new page from off the screen. One going off starts from where it is.
+    if (page !== undefined) void stack.offsetHeight;
     stack.classList.toggle("is-pushed", page !== undefined);
     if (page !== undefined) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -161,8 +161,11 @@ export function BotSheet({
         );
       },
       end: (x, speed) => {
+        const off = x > stack.offsetWidth * 0.35 || (x > 20 && speed > 0.5);
+        // Pointed at where it is going before its transition comes back: it carries on from the finger.
+        if (off) stack.classList.remove("is-pushed");
         reset();
-        if (x > stack.offsetWidth * 0.35 || (x > 20 && speed > 0.5)) setPage(undefined);
+        if (off) setPage(undefined);
       },
       cancel: reset,
     });

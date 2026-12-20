@@ -222,11 +222,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
         );
       },
       end: (distance, speed) => {
-        reset();
         const motion = drawer.open ? -distance : distance;
         const velocity = drawer.open ? -speed : speed;
-        if (motion > width() * 0.35 || (motion > 20 && velocity > 0.5))
-          dispatchDrawer({ type: "toggle" });
+        const moves = motion > width() * 0.35 || (motion > 20 && velocity > 0.5);
+        // Nothing measures between these two, so it carries on from the finger to where it is going.
+        reset();
+        if (moves) dispatchDrawer({ type: "toggle" });
       },
       cancel: reset,
     });

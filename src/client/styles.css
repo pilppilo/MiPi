@@ -950,7 +950,8 @@ textarea {
 .transcript--earlier > .transcript-load {
   align-self: start;
   inline-size: auto;
-  margin-inline: 0;
+  /* At the start of the reading column, which is centred on a wide screen. */
+  margin-inline: max(0px, (100% - 45rem) / 2) 0;
 }
 
 .transcript--earlier > :first-child {

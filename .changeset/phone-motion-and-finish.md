@@ -16,6 +16,7 @@ MIPI-168, third part: the phone's movements fixed, and its screens finished to t
 - Opening a chat showed its top and then raced through the whole conversation. It opens on the latest message, on every screen size.
 - Phone: holding a message could turn the screen solid grey instead of blurring the chat.
 - Touch screens: a button no longer stays lit after a tap.
+- Wide screens: "Load earlier messages" lines up with the messages under it.
 
 **Pi Durable**
 

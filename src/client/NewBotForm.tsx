@@ -1,4 +1,4 @@
-import { type SubmitEvent, useState } from "react";
+import { type SubmitEvent, useRef, useState } from "react";
 import { MAX_BOT_NAME_CHARACTERS, MAX_BOT_PURPOSE_CHARACTERS, type Options } from "../protocol.ts";
 import { BotMark, CheckIcon, CloseIcon, PHONE_LAYOUT } from "./marks.tsx";
 import { PickRow } from "./BotSheetPages.tsx";
@@ -33,16 +33,19 @@ export function NewBotForm({
   const [purpose, setPurpose] = useState("");
   const [profile, setProfile] = useState(profiles[0] ?? "default");
   const [creating, setCreating] = useState(false);
+  // The bot is made: nothing more is sent while a phone's sheet slides away, and that isn't a cancel.
+  const made = useRef(false);
   const ready = name.trim().length > 0 && purpose.trim().length > 0 && !creating && !disabled;
-  /** True once the bot is made. */
+  /** True once the bot is made. `creating` then stays on, so it can't be made twice. */
   const create = async (): Promise<boolean> => {
-    if (!ready) return false;
+    if (!ready || made.current) return false;
     setCreating(true);
     try {
-      return await onCreate({ name: name.trim(), purpose: purpose.trim(), profile });
+      made.current = await onCreate({ name: name.trim(), purpose: purpose.trim(), profile });
     } finally {
-      setCreating(false);
+      if (!made.current) setCreating(false);
     }
+    return made.current;
   };
   const submit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -51,15 +54,22 @@ export function NewBotForm({
 
   if (phone) {
     return (
-      <Sheet title="New bot" size="tall" bar={false} onClose={onCancel}>
+      <Sheet
+        title="New bot"
+        size="tall"
+        bar={false}
+        onClose={() => {
+          if (!made.current) onCancel();
+        }}
+      >
         {(close) => (
           <form
             id="new-bot-form"
             className="phone-new-bot"
             onSubmit={(event) => {
               event.preventDefault();
-              void create().then((made) => {
-                if (made) close(onCreated);
+              void create().then((done) => {
+                if (done) close(onCreated);
               });
             }}
           >

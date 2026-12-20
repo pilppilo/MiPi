@@ -873,6 +873,8 @@
     inset: var(--top, 0px) 0 auto;
     z-index: 41;
     block-size: var(--vh, 100dvh);
+    /* Where the message and its menu may stand: `HeldMessage` reads it. */
+    padding-block: calc(var(--safe-top) + 12px) calc(var(--safe-bottom) + 12px);
     overflow: clip;
     outline: none;
     color: var(--ink);
@@ -906,8 +908,6 @@
   }
   /* An answer has no bubble in the chat: one spreads under it here. */
   .held-message-preview.transcript-message--assistant {
-    box-sizing: content-box;
-    margin: -12px;
     padding: 12px;
     border-radius: 24px;
   }
@@ -945,8 +945,11 @@
       backdrop-filter: none;
     }
     .held-message-backdrop,
-    .held-message-backdrop:hover:not(:disabled) {
+    .held-message-backdrop:hover:not(:disabled),
+    .held-message-backdrop:active:not(:disabled) {
       background: var(--side);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
     }
   }
   @media (prefers-reduced-motion: reduce) {
