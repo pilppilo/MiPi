@@ -81,6 +81,10 @@ function useSend({ active, isVisible, disabled, onConfigure, onRefusalSeen }: Pa
     setError(next.error);
     setNotice(next.notice);
   };
+  // The page stays mounted while it slides away: opened again before it has gone, it starts clean.
+  useLayoutEffect(() => {
+    if (!active) say({});
+  }, [active]);
   /** True once the agent took it. */
   const send = async (change: ConversationChange, done: string): Promise<boolean> => {
     if (!active || disabled || pending.current) return false;

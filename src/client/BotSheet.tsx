@@ -205,7 +205,11 @@ export function BotSheet({
                 disabled={disabled || actionPending}
                 active={page === "Model" && !actionPending}
                 canPick={canConfigure}
-                onConfigure={onConfigure}
+                onConfigure={(change) => {
+                  // A pick shows its own refusal, so a failed reset's goes.
+                  setActionError(undefined);
+                  return onConfigure(change);
+                }}
                 onRefusalSeen={session.clearError}
               />
             ) : conversation === undefined ? null : (

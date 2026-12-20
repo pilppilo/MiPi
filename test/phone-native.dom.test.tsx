@@ -1598,6 +1598,62 @@ describe("bot settings pages on a phone", () => {
     expect(page.querySelector("[role=alert]")).toBeNull();
   });
 
+  it("drops a failed reset's refusal once a model is picked", async () => {
+    const configure = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, message: "Reset refused" })
+      .mockResolvedValueOnce({ ok: false, message: "Pick refused" })
+      .mockResolvedValueOnce({ ok: true });
+    const s = session({ configureConversation: configure });
+    rootMount(sheet(s));
+    click(button("Model"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    const alerts = () => [...page.querySelectorAll("[role=alert]")].map((each) => each.textContent);
+    await act(async () => button("Use the agent's model and effort", page).click());
+    expect(alerts()).toEqual(["Reset refused"]);
+    await act(async () => button("Big Model", page).click());
+    expect(alerts()).toEqual(["Pick refused"]);
+    await act(async () => button("Big Model", page).click());
+    expect(configure).toHaveBeenCalledTimes(3);
+    expect(alerts()).toEqual([]);
+  });
+
+  it.each([
+    ["refusal", { ok: false, message: "Refused." }, "[role=alert]"],
+    ["notice", { ok: true }, "[role=status]"],
+  ] as const)(
+    "opens Personality without its last %s before it has slid away",
+    async (_, result, line) => {
+      const s = session({ configureConversation: vi.fn().mockResolvedValue(result) });
+      rootMount(sheet(s));
+      click(button("Personality"));
+      const page = document.querySelector(".bot-sheet-page")!;
+      await act(async () => button("Warm", page).click());
+      expect(page.querySelector(line)).not.toBeNull();
+      click(button("Back", page));
+      passes(100);
+      click(button("Personality"));
+      // The same page, not a new one.
+      expect(document.querySelector(".bot-sheet-page")).toBe(page);
+      expect(page.querySelector(line)).toBeNull();
+    },
+  );
+
+  it("opens Context without its last error before it has slid away", async () => {
+    rootMount(sheet(session()));
+    click(button("Context"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    click(button("Custom for this bot", page));
+    type(page.querySelector("input")!, "lots");
+    await act(async () => button("Save", page).click());
+    expect(page.querySelector("[role=alert]")).not.toBeNull();
+    click(button("Back", page));
+    passes(100);
+    click(button("Context"));
+    expect(document.querySelector(".bot-sheet-page")).toBe(page);
+    expect(page.querySelector("[role=alert]")).toBeNull();
+  });
+
   it("re-enables a page after an unexpected configuration failure", async () => {
     const configureConversation = vi.fn().mockRejectedValue(new Error("Connection lost"));
     const s = session({ configureConversation });
