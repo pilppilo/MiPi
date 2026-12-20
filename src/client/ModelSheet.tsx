@@ -117,26 +117,33 @@ function usePicked<T extends string>(
   return [picked ?? current, pick];
 }
 
+interface ModelPaneProps {
+  readonly running: RunningModel;
+  readonly configurable: boolean;
+  readonly disabled: boolean;
+  readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
+  readonly onRefusalSeen: () => void;
+}
+
 export function ModelSheet({
   name,
+  onClose,
+  ...props
+}: ModelPaneProps & { readonly name: string | undefined; readonly onClose: () => void }) {
+  return (
+    <Sheet title="Model" subtitle={name} onClose={onClose}>
+      <ModelPane {...props} />
+    </Sheet>
+  );
+}
+
+export function ModelPane({
   running,
   configurable,
   disabled,
   onConfigure,
   onRefusalSeen,
-  onClose,
-}: {
-  /** The open conversation's name. */
-  readonly name: string | undefined;
-  readonly running: RunningModel;
-  /** The agent has `models.configure`: effort can be set, and goes with a new model. */
-  readonly configurable: boolean;
-  readonly disabled: boolean;
-  readonly onConfigure: (change: ConversationChange) => Promise<MutationResult> | void;
-  /** A refusal showed here, so the app needn't show it again once the sheet is gone. */
-  readonly onRefusalSeen: () => void;
-  readonly onClose: () => void;
-}) {
+}: ModelPaneProps) {
   const { options, chosenEffort } = running;
   // One for both picks: the latest says whether it was taken.
   const [refusal, setRefusal] = useState<string>();
@@ -166,7 +173,7 @@ export function ModelSheet({
     return () => seen();
   }, [refusal]);
   return (
-    <Sheet title="Model" subtitle={name} onClose={onClose}>
+    <>
       <div
         className="phone-sheet-scroll model-list"
         role="radiogroup"
@@ -238,7 +245,7 @@ export function ModelSheet({
           onPick={pickLevel}
         />
       ) : null}
-    </Sheet>
+    </>
   );
 }
 

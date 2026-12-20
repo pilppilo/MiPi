@@ -4,6 +4,9 @@ import {
   type ConversationSummary,
   type CoreCapability,
 } from "../protocol.ts";
+import { BotSheet } from "./BotSheet.tsx";
+import { useMedia } from "./useMedia.ts";
+import { PHONE_LAYOUT } from "./marks.tsx";
 import { NameForm } from "./NameForm.tsx";
 import { ConversationDetails } from "./ConversationDetails.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
@@ -76,9 +79,14 @@ export function ChatHeader({
   onPickSpace,
   detailsRef,
 }: ChatHeaderProps) {
+  const phone = useMedia(PHONE_LAYOUT);
+  const [sheetFor, setSheetFor] = useState<number>();
   const [renaming, setRenaming] = useState<number>();
   const [confirmingArchive, setConfirmingArchive] = useState<number>();
   const [lookFor, setLookFor] = useState<number>();
+  useEffect(() => {
+    if (!phone || sheetFor !== activeSummary?.id) setSheetFor(undefined);
+  }, [phone, sheetFor, activeSummary?.id]);
   const { activeConversation } = session;
   const isConnected = session.status === "connected";
   const hasMarks = session.capabilities.has(BOT_MARKS_CAPABILITY);
@@ -103,6 +111,11 @@ export function ChatHeader({
   const botActivity =
     (activeSummary === undefined ? undefined : activity.get(activeSummary.id)) ??
     (activeConversation?.live?.active === true ? "running" : undefined);
+  const state = isConnected
+    ? readOnly
+      ? "Archived"
+      : botStatusLabel(botActivity)
+    : statusLabel[session.status];
   // Where the space button leads: the next space, round to Chat again.
   const nextSpace = spaces[(spaces.findIndex(({ id }) => id === space) + 1) % spaces.length];
 
@@ -121,7 +134,7 @@ export function ChatHeader({
       <div className="conversation-titlebar">
         <button
           ref={drawerToggleRef}
-          className="icon-button drawer-toggle"
+          className={`icon-button drawer-toggle${phone ? " n-glass n-round" : ""}`}
           type="button"
           aria-label={
             approvalElsewhere ? "Bots and settings, approval waiting" : "Bots and settings"
@@ -135,185 +148,233 @@ export function ChatHeader({
             <span className="bot-dot bot-dot--approval drawer-approval-dot" aria-hidden="true" />
           )}
         </button>
-        <details
-          ref={detailsRef}
-          className="bot-profile"
-          // Closed, it opens on Details again next time (MIPI-39).
-          onToggle={(event) => {
-            if (!event.currentTarget.open) setLookFor(undefined);
-          }}
-        >
-          <summary aria-label="Bot details">
-            {activeSummary === undefined ? null : (
-              <BotMark summary={activeSummary} activity={botActivity} />
-            )}
-            <h2 ref={headingRef} id="transcript-heading" tabIndex={-1}>
-              {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
-            </h2>
-          </summary>
-          <div className="bot-profile-panel">
-            {!canLook ? null : (
-              <div className="bot-profile-tabs" role="tablist" aria-label="Bot panel">
-                <button
-                  id="bot-profile-details-tab"
-                  type="button"
-                  role="tab"
-                  aria-selected={!showLook}
-                  aria-controls="bot-profile-details"
-                  onClick={() => setLookFor(undefined)}
-                >
-                  Details
-                </button>
-                <button
-                  id="bot-profile-look-tab"
-                  type="button"
-                  role="tab"
-                  aria-selected={showLook}
-                  aria-controls="bot-profile-look"
-                  onClick={() => setLookFor(activeSummary.id)}
-                >
-                  <BotMark summary={activeSummary} activity="waiting" />
-                  Look
-                </button>
-              </div>
-            )}
-            {!showLook ? null : (
-              <div id="bot-profile-look" role="tabpanel" aria-labelledby="bot-profile-look-tab">
-                <LookEditor
-                  key={activeSummary.id}
-                  summary={activeSummary}
-                  disabled={!isConnected}
-                  onSave={(look) => session.setBotMark(activeSummary.id, look)}
-                />
-              </div>
-            )}
-            <div
-              className="bot-profile-details"
-              id="bot-profile-details"
-              hidden={showLook}
-              {...(canLook
-                ? { role: "tabpanel", "aria-labelledby": "bot-profile-details-tab" }
-                : {})}
+        {phone ? (
+          <>
+            <h2
+              className="phone-title"
+              ref={headingRef}
+              id="transcript-heading"
+              tabIndex={-1}
+              aria-label={
+                activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)
+              }
             >
-              {/* A purpose bot's purpose, or the one a bot gave its cobot (MIPI-136). */}
-              {(activeSummary?.kind !== "bot" && activeSummary?.kind !== "cobot") ||
-              activeSummary.purpose === undefined ? null : (
-                <p className="bot-purpose">
-                  {/* The space keeps the label and the purpose apart for screen readers and copy and paste. */}
-                  <span className="bot-purpose-label">Purpose</span>
-                  {` ${activeSummary.purpose}`}
-                </p>
-              )}
-              {activeConversation === undefined ? null : (
-                <ConversationDetails
-                  conversation={activeConversation}
-                  profile={activeSummary?.profile}
-                  fixedProfile={activeSummary?.kind === "main"}
-                  {...(session.capabilities.has(PERSONALITY_CAPABILITY) &&
-                  (activeSummary?.kind === "main" || activeSummary?.kind === "bot")
-                    ? { personality: { value: activeSummary.personality } }
-                    : {})}
-                  options={session.options}
-                  configurable={session.capabilities.has("models.configure")}
-                  disabled={!isConnected || readOnly}
-                  onConfigure={(change) =>
-                    session.configureConversation(activeConversation.id, change)
-                  }
-                />
-              )}
-              <div className="bot-profile-links">
-                {renameLabel === undefined ||
-                activeSummary === undefined ||
-                activeSummary.archivedAt !== undefined ? null : renaming === activeSummary.id ? (
-                  <NameForm
-                    key={activeSummary.id}
-                    label={renameLabel}
-                    name={activeSummary.name ?? ""}
-                    disabled={!isConnected}
-                    onSave={(name) => {
-                      session.renameBot(activeSummary.id, name);
-                      setRenaming(undefined);
-                    }}
-                    onCancel={() => setRenaming(undefined)}
-                  />
-                ) : (
-                  <button
-                    className="text-button"
-                    type="button"
-                    disabled={!isConnected}
-                    onClick={() => setRenaming(activeSummary.id)}
-                  >
-                    {renameLabel}
-                  </button>
+              <button
+                className="n-glass title-pill"
+                type="button"
+                aria-label="Bot details"
+                aria-haspopup="dialog"
+                aria-expanded={activeSummary !== undefined && sheetFor === activeSummary.id}
+                disabled={activeSummary === undefined}
+                onClick={() => setSheetFor(activeSummary?.id)}
+              >
+                {activeSummary === undefined ? null : (
+                  <BotMark summary={activeSummary} activity={botActivity} />
                 )}
-                {archiveQuestion === undefined ||
-                activeSummary === undefined ? null : confirmingArchive === activeSummary.id ? (
-                  <div className="archive-confirm" role="group" aria-label="Archive">
-                    <p>{archiveQuestion}</p>
+                <span className="title-name">
+                  {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
+                </span>
+                <span className="conversation-state title-state" role="status">
+                  {state === "Asleep" ? "" : state}
+                </span>
+              </button>
+            </h2>
+            {activeSummary !== undefined && sheetFor === activeSummary.id ? (
+              <BotSheet
+                key={activeSummary.id}
+                session={session}
+                summary={activeSummary}
+                showSystem={showSystem}
+                onShowSystem={onShowSystem}
+                hasActivity={hasActivity}
+                activityCount={activityCount}
+                onActivity={() => {
+                  setSheetFor(undefined);
+                  if (!activityOpen) onToggleActivity();
+                }}
+                onClose={() => setSheetFor(undefined)}
+              />
+            ) : null}
+          </>
+        ) : (
+          <details
+            ref={detailsRef}
+            className="bot-profile"
+            // Closed, it opens on Details again next time (MIPI-39).
+            onToggle={(event) => {
+              if (!event.currentTarget.open) setLookFor(undefined);
+            }}
+          >
+            <summary aria-label="Bot details">
+              {activeSummary === undefined ? null : (
+                <BotMark summary={activeSummary} activity={botActivity} />
+              )}
+              <h2 ref={headingRef} id="transcript-heading" tabIndex={-1}>
+                {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
+              </h2>
+            </summary>
+            <div className="bot-profile-panel">
+              {!canLook ? null : (
+                <div className="bot-profile-tabs" role="tablist" aria-label="Bot panel">
+                  <button
+                    id="bot-profile-details-tab"
+                    type="button"
+                    role="tab"
+                    aria-selected={!showLook}
+                    aria-controls="bot-profile-details"
+                    onClick={() => setLookFor(undefined)}
+                  >
+                    Details
+                  </button>
+                  <button
+                    id="bot-profile-look-tab"
+                    type="button"
+                    role="tab"
+                    aria-selected={showLook}
+                    aria-controls="bot-profile-look"
+                    onClick={() => setLookFor(activeSummary.id)}
+                  >
+                    <BotMark summary={activeSummary} activity="waiting" />
+                    Look
+                  </button>
+                </div>
+              )}
+              {!showLook ? null : (
+                <div id="bot-profile-look" role="tabpanel" aria-labelledby="bot-profile-look-tab">
+                  <LookEditor
+                    key={activeSummary.id}
+                    summary={activeSummary}
+                    disabled={!isConnected}
+                    onSave={(look) => session.setBotMark(activeSummary.id, look)}
+                  />
+                </div>
+              )}
+              <div
+                className="bot-profile-details"
+                id="bot-profile-details"
+                hidden={showLook}
+                {...(canLook
+                  ? { role: "tabpanel", "aria-labelledby": "bot-profile-details-tab" }
+                  : {})}
+              >
+                {/* A purpose bot's purpose, or the one a bot gave its cobot (MIPI-136). */}
+                {(activeSummary?.kind !== "bot" && activeSummary?.kind !== "cobot") ||
+                activeSummary.purpose === undefined ? null : (
+                  <p className="bot-purpose">
+                    {/* The space keeps the label and the purpose apart for screen readers and copy and paste. */}
+                    <span className="bot-purpose-label">Purpose</span>
+                    {` ${activeSummary.purpose}`}
+                  </p>
+                )}
+                {activeConversation === undefined ? null : (
+                  <ConversationDetails
+                    conversation={activeConversation}
+                    profile={activeSummary?.profile}
+                    fixedProfile={activeSummary?.kind === "main"}
+                    {...(session.capabilities.has(PERSONALITY_CAPABILITY) &&
+                    (activeSummary?.kind === "main" || activeSummary?.kind === "bot")
+                      ? { personality: { value: activeSummary.personality } }
+                      : {})}
+                    options={session.options}
+                    configurable={session.capabilities.has("models.configure")}
+                    disabled={!isConnected || readOnly}
+                    onConfigure={(change) =>
+                      session.configureConversation(activeConversation.id, change)
+                    }
+                  />
+                )}
+                <div className="bot-profile-links">
+                  {renameLabel === undefined ||
+                  activeSummary === undefined ||
+                  activeSummary.archivedAt !== undefined ? null : renaming === activeSummary.id ? (
+                    <NameForm
+                      key={activeSummary.id}
+                      label={renameLabel}
+                      name={activeSummary.name ?? ""}
+                      disabled={!isConnected}
+                      onSave={(name) => {
+                        session.renameBot(activeSummary.id, name);
+                        setRenaming(undefined);
+                      }}
+                      onCancel={() => setRenaming(undefined)}
+                    />
+                  ) : (
                     <button
+                      className="text-button"
                       type="button"
                       disabled={!isConnected}
-                      onClick={() => {
-                        session.archiveBot(activeSummary.id);
-                        setConfirmingArchive(undefined);
-                      }}
+                      onClick={() => setRenaming(activeSummary.id)}
                     >
-                      Archive
+                      {renameLabel}
                     </button>
-                    <button type="button" onClick={() => setConfirmingArchive(undefined)}>
-                      Cancel
+                  )}
+                  {archiveQuestion === undefined ||
+                  activeSummary === undefined ? null : confirmingArchive === activeSummary.id ? (
+                    <div className="archive-confirm" role="group" aria-label="Archive">
+                      <p>{archiveQuestion}</p>
+                      <button
+                        type="button"
+                        disabled={!isConnected}
+                        onClick={() => {
+                          session.archiveBot(activeSummary.id);
+                          setConfirmingArchive(undefined);
+                        }}
+                      >
+                        Archive
+                      </button>
+                      <button type="button" onClick={() => setConfirmingArchive(undefined)}>
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      className="text-button"
+                      type="button"
+                      disabled={!isConnected}
+                      onClick={() => setConfirmingArchive(activeSummary.id)}
+                    >
+                      {activeSummary.kind === "cobot"
+                        ? "Archive cobot"
+                        : activeSummary.kind === "chat"
+                          ? "Archive side chat"
+                          : "Archive bot"}
                     </button>
-                  </div>
-                ) : (
-                  <button
-                    className="text-button"
-                    type="button"
-                    disabled={!isConnected}
-                    onClick={() => setConfirmingArchive(activeSummary.id)}
-                  >
-                    {activeSummary.kind === "cobot"
-                      ? "Archive cobot"
-                      : activeSummary.kind === "chat"
-                        ? "Archive side chat"
-                        : "Archive bot"}
-                  </button>
-                )}
-              </div>
-              <div className="bot-profile-actions">
-                <label className="system-toggle">
-                  <input
-                    type="checkbox"
-                    checked={showSystem}
-                    onChange={(event) => onShowSystem(event.currentTarget.checked)}
-                  />{" "}
-                  Show system entries
-                </label>
-                {hasActivity ? (
-                  <button
-                    className="pill-button activity-toggle"
-                    type="button"
-                    aria-controls="activity-panel"
-                    aria-expanded={activityOpen}
-                    onClick={onToggleActivity}
-                  >
-                    Activity <span aria-hidden="true">{activityCount}</span>
-                  </button>
-                ) : null}
+                  )}
+                </div>
+                <div className="bot-profile-actions">
+                  <label className="system-toggle">
+                    <input
+                      type="checkbox"
+                      checked={showSystem}
+                      onChange={(event) => onShowSystem(event.currentTarget.checked)}
+                    />{" "}
+                    Show system entries
+                  </label>
+                  {hasActivity ? (
+                    <button
+                      className="pill-button activity-toggle"
+                      type="button"
+                      aria-controls="activity-panel"
+                      aria-expanded={activityOpen}
+                      onClick={onToggleActivity}
+                    >
+                      Activity <span aria-hidden="true">{activityCount}</span>
+                    </button>
+                  ) : null}
+                </div>
               </div>
             </div>
-          </div>
-        </details>
-        <span className="conversation-state" role="status">
-          {isConnected
-            ? readOnly
-              ? "Archived"
-              : botStatusLabel(botActivity)
-            : statusLabel[session.status]}
-        </span>
+          </details>
+        )}
+        {!phone ? (
+          <span className="conversation-state" role="status">
+            {state}
+          </span>
+        ) : null}
         <div className="conversation-tools">
           {nextSpace === undefined || nextSpace.id === space ? null : (
             <button
-              className="icon-button space-switch"
+              className={`icon-button space-switch${phone ? " n-glass n-round" : ""}`}
               type="button"
               aria-label={`Open ${nextSpace.label}`}
               title={nextSpace.label}
@@ -322,7 +383,7 @@ export function ChatHeader({
               <SpaceIcon id={nextSpace.id} />
             </button>
           )}
-          {hasActivity ? (
+          {hasActivity && !phone ? (
             <button
               ref={activityToggleRef}
               className="icon-button activity-panel-toggle"

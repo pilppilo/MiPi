@@ -8,12 +8,14 @@ export function NameForm({
   disabled,
   onSave,
   onCancel,
+  autoFocus = true,
 }: {
   readonly label: string;
   readonly name?: string;
   readonly disabled: boolean;
   readonly onSave: (name: string) => void | Promise<void>;
   readonly onCancel: () => void;
+  readonly autoFocus?: boolean;
 }) {
   const [draft, setDraft] = useState(name ?? "");
   const [saving, setSaving] = useState(false);
@@ -37,7 +39,7 @@ export function NameForm({
           maxLength={MAX_BOT_NAME_CHARACTERS}
           onChange={(event) => setDraft(event.currentTarget.value)}
           required
-          autoFocus
+          autoFocus={autoFocus}
         />
       </label>
       <div className="new-bot-actions">

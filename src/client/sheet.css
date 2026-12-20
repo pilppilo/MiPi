@@ -292,3 +292,22 @@
 .thinking-slider:has(input:disabled) {
   opacity: 0.5;
 }
+
+@media (width < 44rem) {
+  .phone-sheet-layer {
+    inset: var(--top, 0px) 0 auto;
+    block-size: var(--vh, 100dvh);
+  }
+  .phone-sheet--tall {
+    inset: calc(var(--safe-top) + 12px) 0 0;
+    max-block-size: none;
+    border-radius: 38px 38px 0 0;
+  }
+  .phone-sheet--tall .phone-sheet-scroll:last-child {
+    padding-block-end: calc(18px + var(--safe-bottom));
+  }
+  .phone-sheet-bar .phone-round:last-child:not(:first-child) {
+    background: var(--accent-fill);
+    color: var(--accent-ink);
+  }
+}

@@ -343,6 +343,8 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 - A pick shows at once and goes back if the agent refuses it, with the reason in the sheet.
 - A new model gets the effort the conversation has, as far as it goes, as on desktop: a model that is gone doesn't turn it off.
 
+**As built, second part** (header, drawer, bot settings, held messages and Settings gestures): the native layout uses the shared phone sheet and gesture helper, with a single modal stack for the portaled dialogs. Bot settings reuse the real model chooser, personality, context and tool list. The drawer and Settings swipe gestures use the existing drawer reducer and guarded Settings navigation. The phone's theme colour follows the theme and viewport media. The desktop components keep their existing layout. Real iPhone Safari and installed PWA acceptance remains the closing gate.
+
 #### Colours of the phone look (light / dark)
 
 | Token                            | Light                 | Dark                  |

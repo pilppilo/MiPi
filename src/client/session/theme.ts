@@ -14,9 +14,11 @@ export type ResolvedTheme = "light" | "dark";
 export const THEME_KEY = "mipi:theme";
 
 /** `--bg` in each theme: the installed app's title bar (MIPI-133) and the browser's chrome take it. */
-export const THEME_COLORS: Readonly<Record<ResolvedTheme, string>> = {
-  light: "#ffffff",
-  dark: "#1d1d21",
+export const THEME_COLORS: Readonly<
+  Record<"phone" | "desktop", Readonly<Record<ResolvedTheme, string>>>
+> = {
+  phone: { light: "#ffffff", dark: "#151517" },
+  desktop: { light: "#ffffff", dark: "#1d1d21" },
 };
 
 export const THEME_LABELS: Readonly<Record<ThemeChoice, string>> = {

@@ -14,7 +14,7 @@ import { ChatHeader } from "./ChatHeader.tsx";
 import { Composer } from "./Composer.tsx";
 import { askMiPi } from "./diagnostics.ts";
 import { DRAWER_CLOSED, drawerReducer } from "./drawer.ts";
-import { BotMarksContext, CloseIcon, WIDE_LAYOUT } from "./marks.tsx";
+import { BotMarksContext, CloseIcon, PHONE_LAYOUT, WIDE_LAYOUT } from "./marks.tsx";
 import { escapeTarget, togglesSwitcher } from "./keys.ts";
 import { modelOptions } from "./models-settings.ts";
 import { conversationLabel } from "./names.ts";
@@ -57,7 +57,9 @@ import {
   workbenchViewFromSearch,
 } from "./spaces.ts";
 import { Transcript } from "./Transcript.tsx";
-import { TOUCH_INPUT } from "./useMedia.ts";
+import { pan } from "./pan.ts";
+import { usePhoneViewport } from "./phone-viewport.ts";
+import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
 import { usePiSession } from "./usePiSession.ts";
 import { Workbench } from "./Workbench.tsx";
 import { WorkbenchBrowser } from "./WorkbenchBrowser.tsx";
@@ -120,6 +122,9 @@ const conversationIdFromLocation = (): number | undefined => {
 export function ChatSession({ sessionId }: ChatSessionProps) {
   const [initialConversationId] = useState(conversationIdFromLocation);
   const session = usePiSession(sessionId, initialConversationId);
+  const phone = useMedia(PHONE_LAYOUT);
+  usePhoneViewport(phone);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const [showSystem, setShowSystem] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
@@ -179,6 +184,51 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   );
   // The spaces drawer on narrow screens (COD-244); on wide ones it is the sidebar, always shown.
   const [drawer, dispatchDrawer] = useReducer(drawerReducer, DRAWER_CLOSED);
+  const hasActivity = session.capabilities.has("activity");
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (
+      !phone ||
+      workspace === null ||
+      settingsOpen ||
+      newBotOpen ||
+      switcherOpen ||
+      (hasActivity && activityOpen)
+    )
+      return;
+    const reset = () => {
+      workspace.classList.remove("is-dragging");
+      workspace.style.removeProperty("--drawer");
+    };
+    const width = () => Math.min(workspace.clientWidth * 0.84, 340);
+    return pan(workspace, {
+      axis: "x",
+      begin: (target, x) =>
+        (drawer.open || x > 16) &&
+        target.closest("textarea, input, pre, table, [data-own-drag], [data-choice-menu]") ===
+          null &&
+        !window.getSelection()?.toString(),
+      accept: (distance) => {
+        if (drawer.open ? distance >= 0 : distance <= 0) return false;
+        workspace.classList.add("is-dragging");
+        return true;
+      },
+      move: (distance) => {
+        workspace.style.setProperty(
+          "--drawer",
+          String(Math.max(0, Math.min(1, (drawer.open ? 1 : 0) + distance / Math.max(1, width())))),
+        );
+      },
+      end: (distance, speed) => {
+        reset();
+        const motion = drawer.open ? -distance : distance;
+        const velocity = drawer.open ? -speed : speed;
+        if (motion > width() * 0.35 || (motion > 20 && velocity > 0.5))
+          dispatchDrawer({ type: "toggle" });
+      },
+      cancel: reset,
+    });
+  }, [phone, drawer.open, settingsOpen, newBotOpen, switcherOpen, hasActivity, activityOpen]);
   const drawerToggleRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const newBotToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -196,7 +246,6 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   // Optional panels follow what the agent advertises (COD-246): one it doesn't is simply not there.
   const hasUsage = session.capabilities.has("usage");
   const hasApprovals = session.capabilities.has("approvals");
-  const hasActivity = session.capabilities.has("activity");
   const hasDiagnostics = session.capabilities.has("diagnostics");
   const hasModels = session.capabilities.has("models.configure");
   const hasVault = session.capabilities.has("vault");
@@ -654,7 +703,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const onShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
     if (!togglesSwitcher(event)) return;
     event.preventDefault();
-    if (newBotOpen) return;
+    if (newBotOpen || (phone && settingsOpen)) return;
     if (switcherOpen) closeSwitcher();
     else openSwitcher();
   });
@@ -742,7 +791,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     .join(" ");
 
   const view = (
-    <div className={workspaceClass}>
+    <div ref={workspaceRef} className={workspaceClass}>
       <Sidebar
         session={session}
         space={space}
@@ -782,7 +831,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
       <div className="session-main">
         {/* Behind the open drawer, only the scrim takes a tap: the conversation is inert. */}
-        <main className="conversation-view" inert={drawer.open || newBotOpen || switcherOpen}>
+        <main
+          className="conversation-view"
+          inert={drawer.open || newBotOpen || switcherOpen || (phone && settingsOpen)}
+        >
           <ChatHeader
             session={session}
             activeSummary={activeSummary}
@@ -920,14 +972,16 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
       {/* New bot (COD-244): a sheet over everything; nothing behind it takes input meanwhile. */}
       {newBotOpen ? (
-        <div className="sheet-layer">
-          <button
-            className="sheet-backdrop"
-            type="button"
-            tabIndex={-1}
-            aria-hidden="true"
-            onClick={closeNewBot}
-          />
+        <div className={phone ? "phone-new-bot-host" : "sheet-layer"}>
+          {!phone ? (
+            <button
+              className="sheet-backdrop"
+              type="button"
+              tabIndex={-1}
+              aria-hidden="true"
+              onClick={closeNewBot}
+            />
+          ) : null}
           <NewBotForm
             profiles={(session.options?.profiles ?? [{ id: "default", name: "" }]).map(
               ({ id }) => id,

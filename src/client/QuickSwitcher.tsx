@@ -6,7 +6,9 @@
  */
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import type { ConversationSummary } from "../protocol.ts";
-import { BotMark } from "./marks.tsx";
+import { BotMark, CloseIcon, PHONE_LAYOUT } from "./marks.tsx";
+import { createPortal } from "react-dom";
+import { useModalLayer } from "./modal-layer.ts";
 import type { BotActivity } from "./session/bots-list.ts";
 import type { HistorySearchOutcome } from "./session/session-client.ts";
 import {
@@ -66,8 +68,11 @@ export function QuickSwitcher({
   const [includeArchived, setIncludeArchived] = useState(false);
   const [selected, setSelected] = useState(0);
   const touch = useMedia(TOUCH_INPUT);
+  const phone = useMedia(PHONE_LAYOUT);
+  const layerRef = useRef<HTMLDivElement>(null);
   const id = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  useModalLayer(layerRef, onClose, { enabled: phone, focus: inputRef });
   const listId = `${id}-list`;
   const all =
     messages === undefined
@@ -162,8 +167,8 @@ export function QuickSwitcher({
   };
 
   let index = 0;
-  return (
-    <div className="switcher-layer">
+  const overlay = (
+    <div ref={layerRef} className="switcher-layer">
       <button
         className="switcher-backdrop"
         type="button"
@@ -178,6 +183,16 @@ export function QuickSwitcher({
         aria-label={messages === undefined ? "Go to a bot or chat" : "Go to a bot, chat or message"}
         onKeyDown={onKeyDown}
       >
+        {phone ? (
+          <button
+            className="phone-round switcher-close"
+            type="button"
+            aria-label="Close search"
+            onClick={onClose}
+          >
+            <CloseIcon />
+          </button>
+        ) : null}
         <input
           className="switcher-input"
           type="text"
@@ -295,6 +310,7 @@ export function QuickSwitcher({
       </div>
     </div>
   );
+  return phone ? createPortal(overlay, document.body) : overlay;
 }
 
 /** The row that searches messages for what is typed. */

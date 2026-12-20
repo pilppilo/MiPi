@@ -1,0 +1,825 @@
+import { act, createRef, useState, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BotSheet } from "../src/client/BotSheet.tsx";
+import { ChatSession } from "../src/client/ChatSession.tsx";
+import { ChatHeader } from "../src/client/ChatHeader.tsx";
+import { NewBotForm } from "../src/client/NewBotForm.tsx";
+import { PHONE_LAYOUT } from "../src/client/marks.tsx";
+import { pan } from "../src/client/pan.ts";
+import { QuickSwitcher } from "../src/client/QuickSwitcher.tsx";
+import { Sidebar } from "../src/client/Sidebar.tsx";
+import { SettingsPanel, openSettingsEntry, settingsDepth } from "../src/client/SettingsPanel.tsx";
+import { availableSpaces } from "../src/client/spaces.ts";
+import { applyTheme } from "../src/client/theme.ts";
+import { archivePrompt, listedBots } from "../src/client/session/bots-list.ts";
+import type { ConversationSnapshot } from "../src/client/session/session-state.ts";
+import { Sheet } from "../src/client/Sheet.tsx";
+import { Transcript } from "../src/client/Transcript.tsx";
+import type { PiSession } from "../src/client/usePiSession.ts";
+import type { ConversationSummary } from "../src/protocol.ts";
+import { cleanup, click, mount, press, type } from "./helpers/dom.tsx";
+import { modelOptionsFixture } from "./helpers/model-options.ts";
+
+const mockedSession = vi.hoisted(() => ({ current: undefined as PiSession | undefined }));
+vi.mock("../src/client/usePiSession.ts", () => ({ usePiSession: () => mockedSession.current }));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(window, "matchMedia").mockImplementation(
+    (query) =>
+      ({
+        matches: query === PHONE_LAYOUT,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }) as unknown as MediaQueryList,
+  );
+});
+afterEach(() => {
+  cleanup();
+  mockedSession.current = undefined;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const bot: ConversationSummary = { id: 2, kind: "bot", name: "Scout", purpose: "Find things" };
+const cobot: ConversationSummary = { id: 3, kind: "cobot", bot: 2, name: "Reader" };
+const snapshot: ConversationSnapshot = {
+  id: 2,
+  entries: [
+    {
+      id: 11,
+      conversationId: 2,
+      kind: "pi.user",
+      role: "user",
+      text: "Hello\nWorld",
+      canFork: false,
+    },
+  ],
+  earlier: false,
+  gaps: [],
+  live: null,
+  tools: [],
+  compactions: [],
+  queued: [],
+  typing: [],
+  agent: { model: { provider: "opencode-go", modelId: "deepseek" }, tools: ["remember"] },
+};
+const session = (overrides: Partial<PiSession> = {}): PiSession =>
+  ({
+    status: "connected",
+    marks: new Map(),
+    capabilities: new Set(["models.configure", "bot.personality", "bot.marks"]),
+    activeConversationId: 2,
+    activeConversation: snapshot,
+    conversations: [bot, cobot],
+    drafts: new Map([[2, "Existing draft"]]),
+    sending: [],
+    options: modelOptionsFixture,
+    clearError: vi.fn(),
+    setDraft: vi.fn(),
+    configureConversation: vi.fn().mockResolvedValue({ ok: true }),
+    archiveBot: vi.fn(),
+    restoreBot: vi.fn(),
+    holds: { held: "paused" },
+    ...overrides,
+  }) as unknown as PiSession;
+const rootMount = (node: ReactNode) => {
+  const ui = mount(null);
+  ui.host.id = "root";
+  ui.rerender(node);
+  return ui;
+};
+const button = (name: string, within: ParentNode = document) =>
+  [...within.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.getAttribute("aria-label") === name || b.textContent?.trim().startsWith(name),
+  )!;
+const passes = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+const mouse = (target: EventTarget, type: string, x: number, y: number) =>
+  act(() => {
+    target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }),
+    );
+  });
+
+describe("native phone layers", () => {
+  it("cleans up the persistent element halfway through a drag", () => {
+    const element = document.createElement("div");
+    document.body.append(element);
+    const end = vi.fn();
+    const stop = pan(element, {
+      axis: "x",
+      begin: () => true,
+      accept: () => true,
+      move: (x) => {
+        element.style.translate = x + "px";
+        element.classList.add("is-held");
+      },
+      end,
+      cancel: () => {
+        element.style.removeProperty("translate");
+        element.classList.remove("is-held");
+      },
+    });
+    mouse(element, "mousedown", 20, 20);
+    mouse(window, "mousemove", 70, 20);
+    expect(element.classList.contains("is-held")).toBe(true);
+    stop();
+    expect(element.classList.contains("is-held")).toBe(false);
+    expect(element.style.translate).toBe("");
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it("keeps tall sheets counted while stacked and pops a subpage before closing", () => {
+    function Example() {
+      const [outer, setOuter] = useState(false);
+      const [inner, setInner] = useState(false);
+      const [page, setPage] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOuter(true)}>Open</button>
+          {outer ? (
+            <Sheet
+              title={page ? "Page" : "Outer"}
+              size="tall"
+              onClose={() => setOuter(false)}
+              onEscape={() => {
+                if (!page) return false;
+                setPage(false);
+                return true;
+              }}
+            >
+              <button onClick={() => setPage(true)}>Page</button>
+              <button onClick={() => setInner(true)}>Nested</button>
+              {inner ? (
+                <Sheet title="Inner" size="tall" onClose={() => setInner(false)}>
+                  Inner content
+                </Sheet>
+              ) : null}
+            </Sheet>
+          ) : null}
+        </>
+      );
+    }
+    const ui = rootMount(<Example />);
+    const trigger = button("Open");
+    act(() => trigger.focus());
+    click(trigger);
+    expect(document.documentElement.classList.contains("has-tall-sheet")).toBe(true);
+    click(button("Page"));
+    click(button("Nested"));
+    expect(document.querySelectorAll(".phone-sheet-layer")[0]?.hasAttribute("inert")).toBe(true);
+    expect(press("Escape")).toBe(false);
+    passes(260);
+    expect(document.documentElement.classList.contains("has-tall-sheet")).toBe(true);
+    expect(document.querySelector('[aria-label="Page"]')).not.toBeNull();
+    press("Escape");
+    expect(document.querySelector('[aria-label="Outer"]')).not.toBeNull();
+    press("Escape");
+    passes(260);
+    expect(document.documentElement.classList.contains("has-tall-sheet")).toBe(false);
+    expect(ui.host.inert).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("shows bot capabilities and the real archive confirmation, with Escape returning to the first page", () => {
+    const s = session();
+    rootMount(
+      <BotSheet
+        session={s}
+        summary={bot}
+        showSystem={false}
+        onShowSystem={vi.fn()}
+        hasActivity
+        activityCount={2}
+        onActivity={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(document.body.textContent).toContain("It can use");
+    expect(document.body.textContent).toContain("Find things");
+    expect(button("Appearance")).toBeDefined();
+    expect(button("Personality")).toBeDefined();
+    expect(button("Activity")).toBeDefined();
+    expect(document.body.textContent).not.toContain("Plugs");
+    click(button("Model"));
+    expect(document.querySelector('[role="radiogroup"]')).not.toBeNull();
+    click(button("Use the agent's model and effort"));
+    expect(s.configureConversation).toHaveBeenCalledWith(2, { model: null, thinkingLevel: null });
+    press("Escape");
+    expect(document.querySelector('[aria-label="Bot settings, Scout"]')).not.toBeNull();
+    click(button("Archive bot"));
+    expect(document.body.textContent).toContain(archivePrompt(bot, s.conversations));
+    press("Escape");
+    passes(260);
+    expect(s.archiveBot).not.toHaveBeenCalled();
+    expect(document.querySelectorAll(".phone-sheet-layer")).toHaveLength(1);
+  });
+
+  it("honours missing capabilities and disables disconnected choices", () => {
+    const s = session({ status: "failed", capabilities: new Set() });
+    rootMount(
+      <BotSheet
+        session={s}
+        summary={bot}
+        showSystem={false}
+        onShowSystem={vi.fn()}
+        hasActivity={false}
+        activityCount={0}
+        onActivity={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(button("Personality")).toBeUndefined();
+    expect(button("Appearance")).toBeUndefined();
+    expect(button("Context")).toBeUndefined();
+    expect(button("Activity")).toBeUndefined();
+    expect(button("Archive bot").disabled).toBe(true);
+    click(button("Model"));
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].every((b) => b.disabled),
+    ).toBe(true);
+  });
+
+  it("keeps the phone approval and hold indicators and archived restore", () => {
+    const header = (s: PiSession, summary: ConversationSummary, activity = new Map()) => (
+      <ChatHeader
+        session={s}
+        activeSummary={summary}
+        activity={activity}
+        approvalElsewhere
+        drawerOpen={false}
+        space="chat"
+        spaces={[]}
+        showSystem={false}
+        hasActivity={false}
+        activityOpen={false}
+        activityCount={0}
+        drawerToggleRef={null}
+        headingRef={null}
+        activityToggleRef={null}
+        detailsRef={createRef()}
+        onToggleDrawer={vi.fn()}
+        onShowSystem={vi.fn()}
+        onToggleActivity={vi.fn()}
+        onPickSpace={vi.fn()}
+      />
+    );
+    const ui = rootMount(header(session(), bot));
+    expect(ui.host.textContent).not.toContain("Asleep");
+    expect(ui.host.textContent).toContain("MiPi is paused.");
+    expect(button("Bots and settings, approval waiting")).toBeDefined();
+    expect(ui.host.querySelector("details.bot-profile")).toBeNull();
+    ui.rerender(header(session(), bot, new Map([[2, "running"]])));
+    expect(ui.host.querySelector(".conversation-state")?.textContent).toBe("Working");
+    const archived = { ...bot, archivedAt: 1 };
+    ui.rerender(header(session(), archived));
+    expect(ui.host.textContent).toContain("Archived: read-only");
+    expect(button("Restore").disabled).toBe(false);
+  });
+
+  it("shows the tall New bot form and the search close action", () => {
+    const ui = rootMount(
+      <NewBotForm
+        profiles={["default"]}
+        options={modelOptionsFixture}
+        disabled={false}
+        onCreate={async () => true}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(document.querySelector(".phone-sheet--tall")).not.toBeNull();
+    expect(button("Create bot").disabled).toBe(true);
+    const close = vi.fn();
+    ui.rerender(
+      <QuickSwitcher
+        providers={[]}
+        activity={new Map()}
+        unread={new Set()}
+        needsApproval={new Set()}
+        onPick={vi.fn()}
+        onClose={close}
+      />,
+    );
+    expect(button("Close search")).toBeDefined();
+    expect(ui.host.inert).toBe(true);
+    press("Escape");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the Settings guard before opening New side chat and returns focus on Escape", () => {
+    const s = session({ createSideChat: vi.fn().mockResolvedValue(true) });
+    let allowed: (() => void) | undefined;
+    const guard = vi.fn((then: () => void) => {
+      allowed = then;
+    });
+    const ui = rootMount(
+      <Sidebar
+        session={s}
+        space="chat"
+        workbenchView="activity"
+        spaces={availableSpaces(s.capabilities)}
+        listed={listedBots(s.conversations)}
+        topBots={[bot]}
+        activity={new Map()}
+        unread={new Set()}
+        needsApproval={new Set()}
+        approvalsElsewhere={[]}
+        drawerOpen
+        newBotOpen={false}
+        switcherOpen={false}
+        settingsOpen={false}
+        drawerRef={null}
+        newBotToggleRef={null}
+        settingsToggleRef={null}
+        onCloseDrawer={vi.fn()}
+        onHide={vi.fn()}
+        onStartSideChat={guard}
+        onSideChatCreated={vi.fn()}
+        onPickSpace={vi.fn()}
+        onFollowLink={vi.fn()}
+        onToggleNewBot={vi.fn()}
+        onToggleSettings={vi.fn()}
+        onOpenSwitcher={vi.fn()}
+      />,
+    );
+    const trigger = button("New");
+    click(trigger);
+    click(button("Side chat"));
+    expect(guard).toHaveBeenCalledOnce();
+    expect(document.querySelector('[aria-label="New side chat"][role="dialog"]')).toBeNull();
+    act(() => allowed?.());
+    expect(document.querySelector('[aria-label="New side chat"][role="dialog"]')).not.toBeNull();
+    expect(ui.host.inert).toBe(true);
+    press("Escape");
+    passes(260);
+    expect(ui.host.inert).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("routes the root Settings pull-down through the existing close callback", () => {
+    const close = vi.fn();
+    function ClosingSettings() {
+      const [leaving, setLeaving] = useState(false);
+      return (
+        <SettingsPanel
+          conversations={[]}
+          disabled={false}
+          onOpen={vi.fn()}
+          onRestore={vi.fn()}
+          leaving={leaving}
+          onClose={() => {
+            close();
+            setLeaving(true);
+          }}
+        />
+      );
+    }
+    const ui = rootMount(<ClosingSettings />);
+    const header = ui.host.querySelector(".ui-page-head")!;
+    mouse(header, "mousedown", 100, 20);
+    mouse(window, "mousemove", 100, 110);
+    mouse(window, "mouseup", 100, 110);
+    passes(50);
+    expect(close).toHaveBeenCalledOnce();
+    const panel = ui.host.querySelector<HTMLElement>("#settings-panel")!;
+    expect(panel.classList.contains("settings-panel--leaving")).toBe(true);
+    expect(panel.style.getPropertyValue("--settings-exit-from")).toBe("90px");
+    expect(panel.style.translate).toBe("");
+  });
+
+  it("updates both phone and desktop theme-colour metas on an explicit theme choice", () => {
+    const metas = [
+      "(width < 44rem) and (prefers-color-scheme: light)",
+      "(width < 44rem) and (prefers-color-scheme: dark)",
+      "(width >= 44rem) and (prefers-color-scheme: light)",
+      "(width >= 44rem) and (prefers-color-scheme: dark)",
+    ].map((media) => {
+      const meta = document.createElement("meta");
+      meta.name = "theme-color";
+      meta.setAttribute("media", media);
+      document.head.append(meta);
+      return meta;
+    });
+    try {
+      applyTheme("dark");
+      expect(metas.map((meta) => meta.content)).toEqual([
+        "#151517",
+        "#151517",
+        "#1d1d21",
+        "#1d1d21",
+      ]);
+      applyTheme("system");
+      expect(metas.map((meta) => meta.content)).toEqual([
+        "#ffffff",
+        "#151517",
+        "#ffffff",
+        "#1d1d21",
+      ]);
+    } finally {
+      metas.forEach((meta) => meta.remove());
+    }
+  });
+
+  it("reports reset and toolkit refusals in the visible BotSheet and groups archive actions", async () => {
+    const s = session({
+      options: {
+        ...modelOptionsFixture,
+        profiles: [
+          { id: "default", name: "Everyday" },
+          { id: "empty", name: "Just chat" },
+        ],
+      },
+      configureConversation: vi
+        .fn()
+        .mockResolvedValue({ ok: false, message: "The agent refused this change" }),
+    });
+    rootMount(
+      <BotSheet
+        session={s}
+        summary={bot}
+        showSystem={false}
+        onShowSystem={vi.fn()}
+        hasActivity={false}
+        activityCount={0}
+        onActivity={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    click(button("Model"));
+    const page = document.querySelector(".bot-sheet-page--model")!;
+    expect(page.querySelector(":scope > .model-list")).not.toBeNull();
+    expect(page.querySelector(":scope > .thinking-choice")).not.toBeNull();
+    const reset = button("Use the agent's model and effort", page);
+    expect(reset.closest(".ui-group")).not.toBeNull();
+    await act(async () => reset.click());
+    expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+      "The agent refused this change",
+    );
+    expect(s.clearError).toHaveBeenCalled();
+    press("Escape");
+    click(button("Toolkit"));
+    const toolkit = document.querySelector(".bot-sheet-page")!;
+    expect(toolkit.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => button("Just chat", toolkit).click());
+    expect(s.configureConversation).toHaveBeenLastCalledWith(2, { profile: "empty" });
+    expect(toolkit.querySelector('[role="alert"]')?.textContent).toContain(
+      "The agent refused this change",
+    );
+    press("Escape");
+    const archive = button("Archive bot");
+    expect(archive.closest(".ui-group")).not.toBeNull();
+    expect(archive.classList.contains("ui-row--danger")).toBe(true);
+    click(archive);
+    const confirm = document.querySelector('[role="dialog"][aria-label="Archive"]')!;
+    expect(button("Archive", confirm).classList.contains("ui-pill--danger")).toBe(true);
+    click(button("Cancel", confirm));
+    expect(s.archiveBot).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="dialog"][aria-label="Archive"]')).toBeNull();
+  });
+
+  it("leaves New bot open while Escape is part of IME composition", () => {
+    const close = vi.fn();
+    rootMount(
+      <NewBotForm
+        profiles={["default"]}
+        options={modelOptionsFixture}
+        disabled={false}
+        onCreate={async () => true}
+        onCancel={close}
+      />,
+    );
+    const field = document.querySelector("#new-bot-form input")!;
+    act(() =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+      ),
+    );
+    act(() =>
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }),
+      ),
+    );
+    expect(close).not.toHaveBeenCalled();
+    press("Escape", field);
+    passes(260);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("disables drawer dragging while the Activity panel is open and resumes it after Escape", () => {
+    mockedSession.current = session({
+      capabilities: new Set(["activity"]),
+      activity: { tasks: {} },
+      openConversation: vi.fn(),
+      setTyping: vi.fn(),
+    });
+    const ui = rootMount(<ChatSession sessionId="phone-review" />);
+    click(button("Bot details"));
+    click(button("Activity", document.querySelector(".phone-sheet")!));
+    const workspace = ui.host.querySelector(".session-workspace")!;
+    const activity = ui.host.querySelector("#activity-panel")!;
+    expect(workspace.classList.contains("session-workspace--activity-open")).toBe(true);
+    mouse(activity, "mousedown", 40, 50);
+    mouse(window, "mousemove", 180, 50);
+    expect(workspace.classList.contains("is-dragging")).toBe(false);
+    mouse(window, "mouseup", 180, 50);
+    expect(workspace.classList.contains("session-workspace--drawer-open")).toBe(false);
+    press("Escape", activity);
+    expect(workspace.classList.contains("session-workspace--activity-open")).toBe(false);
+    mouse(workspace, "mousedown", 40, 50);
+    mouse(window, "mousemove", 180, 50);
+    expect(workspace.classList.contains("is-dragging")).toBe(true);
+    mouse(window, "mouseup", 180, 50);
+    passes(50);
+    expect(workspace.classList.contains("session-workspace--drawer-open")).toBe(true);
+  });
+
+  const settingsWithModels = () => {
+    act(() => openSettingsEntry());
+    const actions = {
+      updateSettings: vi.fn(async () => ({ ok: true as const })),
+      saveProvider: vi.fn(async () => ({ ok: true as const })),
+      deleteProvider: vi.fn(async () => ({ ok: true as const })),
+      saveModel: vi.fn(async () => ({ ok: true as const })),
+      deleteModel: vi.fn(async () => ({ ok: true as const })),
+    };
+    const ui = rootMount(
+      <SettingsPanel
+        conversations={[]}
+        disabled={false}
+        models={{ options: modelOptionsFixture, actions }}
+        onOpen={vi.fn()}
+        onRestore={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    click(button("Models & Providers", ui.host));
+    expect(settingsDepth(window.history.state)).toBe(1);
+    vi.spyOn(window.history, "back").mockImplementation(() => {
+      const depth = settingsDepth(window.history.state)! - 1;
+      window.history.replaceState({ mipiSettings: depth }, "", window.location.href);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+    });
+    return ui;
+  };
+
+  it("drags the outer page when the Models list has a nested stack with no back page", () => {
+    const ui = settingsWithModels();
+    const list = ui.host.querySelector(".models-settings")!;
+    const inner = list.closest<HTMLElement>(".settings-page.is-top")!;
+    const outer = inner.parentElement!.closest<HTMLElement>(".settings-page.is-top")!;
+    mouse(list, "mousedown", 40, 50);
+    mouse(window, "mousemove", 170, 50);
+    expect(inner.classList.contains("is-held")).toBe(false);
+    expect(outer.classList.contains("is-held")).toBe(true);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("130px");
+    // History finishes asynchronously; hold the released position until the pop actually arrives.
+    const pop = vi.mocked(window.history.back).getMockImplementation()!;
+    vi.mocked(window.history.back).mockImplementation(() => {});
+    mouse(window, "mouseup", 170, 50);
+    expect(outer.classList.contains("is-held")).toBe(true);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("130px");
+    act(() => pop());
+    expect(outer.classList.contains("is-leaving")).toBe(true);
+    expect(outer.classList.contains("is-held")).toBe(false);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("130px");
+    passes(350);
+    expect(settingsDepth(window.history.state)).toBe(0);
+    expect(ui.host.querySelector(".models-settings")).toBeNull();
+    window.history.replaceState(null, "", window.location.href);
+  });
+
+  it("swipes back over the correct nested dirty page and asks before discarding", () => {
+    const ui = settingsWithModels();
+    click(button("Fine-tune", ui.host.querySelector(".models-settings")!));
+    const input = ui.host.querySelector<HTMLInputElement>("#models-compaction-reserveTokens")!;
+    type(input, "15000");
+    expect(settingsDepth(window.history.state)).toBe(2);
+    const inner = input.closest<HTMLElement>(".settings-page.is-top")!;
+    const header = inner.querySelector(".ui-page-head")!;
+    mouse(header, "mousedown", 40, 50);
+    mouse(window, "mousemove", 170, 50);
+    expect(inner.classList.contains("is-held")).toBe(true);
+    mouse(window, "mouseup", 170, 50);
+    passes(50);
+    expect(ui.host.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      "Discard changes?",
+    );
+    expect(inner.classList.contains("is-held")).toBe(false);
+    expect(inner.style.getPropertyValue("--settings-page-exit-from")).toBe("");
+    expect(settingsDepth(window.history.state)).toBe(2);
+    click(button("Keep editing", ui.host));
+    expect(input.value).toBe("15000");
+    expect(ui.host.querySelector('[role="alertdialog"]')).toBeNull();
+    window.history.replaceState(null, "", window.location.href);
+  });
+
+  it("drops the New menu before a modal takes Escape and ignores composing Escape", () => {
+    const s = session();
+    const props: Parameters<typeof Sidebar>[0] = {
+      session: s,
+      space: "chat",
+      workbenchView: "activity",
+      spaces: availableSpaces(s.capabilities),
+      listed: listedBots(s.conversations),
+      topBots: [bot],
+      activity: new Map(),
+      unread: new Set(),
+      needsApproval: new Set(),
+      approvalsElsewhere: [],
+      drawerOpen: true,
+      newBotOpen: false,
+      switcherOpen: false,
+      settingsOpen: false,
+      drawerRef: null,
+      newBotToggleRef: null,
+      settingsToggleRef: null,
+      onCloseDrawer: vi.fn(),
+      onHide: vi.fn(),
+      onStartSideChat: vi.fn(),
+      onSideChatCreated: vi.fn(),
+      onPickSpace: vi.fn(),
+      onFollowLink: vi.fn(),
+      onToggleNewBot: vi.fn(),
+      onToggleSettings: vi.fn(),
+      onOpenSwitcher: vi.fn(),
+    };
+    const closeSearch = vi.fn();
+    const view = (overlay?: "switcherOpen" | "settingsOpen" | "newBotOpen") => (
+      <>
+        <Sidebar {...props} {...(overlay === undefined ? {} : { [overlay]: true })} />
+        {overlay === "switcherOpen" ? (
+          <QuickSwitcher
+            providers={[]}
+            activity={new Map()}
+            unread={new Set()}
+            needsApproval={new Set()}
+            onPick={vi.fn()}
+            onClose={closeSearch}
+          />
+        ) : null}
+      </>
+    );
+    const ui = rootMount(view());
+    click(button("New", ui.host));
+    const menu = ui.host.querySelector('[role="menu"]')!;
+    const item = button("Side chat", menu);
+    act(() =>
+      item.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+      ),
+    );
+    act(() =>
+      item.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }),
+      ),
+    );
+    expect(ui.host.querySelector('[role="menu"]')).not.toBeNull();
+    expect(props.onCloseDrawer).not.toHaveBeenCalled();
+    for (const overlay of ["switcherOpen", "settingsOpen", "newBotOpen"] as const) {
+      ui.rerender(view(overlay));
+      expect(ui.host.querySelector('[role="menu"]')).toBeNull();
+      expect(button("New", ui.host).getAttribute("aria-expanded")).toBe("false");
+      if (overlay === "switcherOpen") {
+        press("Escape", document.querySelector(".switcher-input"));
+        expect(closeSearch).toHaveBeenCalledOnce();
+      }
+      ui.rerender(view());
+      expect(ui.host.querySelector('[role="menu"]')).toBeNull();
+      click(button("New", ui.host));
+      expect(ui.host.querySelector('[role="menu"]')).not.toBeNull();
+    }
+    press("Escape", button("Side chat", ui.host));
+    expect(ui.host.querySelector('[role="menu"]')).toBeNull();
+    expect(props.onCloseDrawer).not.toHaveBeenCalled();
+  });
+
+  it("reserves the Safari edge and selection gestures on a BotSheet subpage", () => {
+    rootMount(
+      <BotSheet
+        session={session()}
+        summary={bot}
+        showSystem={false}
+        onShowSystem={vi.fn()}
+        hasActivity={false}
+        activityCount={0}
+        onActivity={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    click(button("Model"));
+    const page = document.querySelector<HTMLElement>(".bot-sheet-page")!;
+    mouse(page, "mousedown", 16, 50);
+    mouse(window, "mousemove", 180, 50);
+    expect(page.classList.contains("is-held")).toBe(false);
+    mouse(window, "mouseup", 180, 50);
+    const selection = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "selected text" } as unknown as Selection);
+    mouse(page, "mousedown", 40, 50);
+    mouse(window, "mousemove", 180, 50);
+    expect(page.classList.contains("is-held")).toBe(false);
+    mouse(window, "mouseup", 180, 50);
+    selection.mockRestore();
+    mouse(page, "mousedown", 40, 50);
+    mouse(window, "mousemove", 180, 50);
+    expect(page.classList.contains("is-held")).toBe(true);
+    mouse(window, "mouseup", 180, 50);
+    passes(50);
+    expect(document.querySelector(".bot-sheet-page")).toBeNull();
+  });
+
+  it("releases the held Settings offset if history never responds", () => {
+    const ui = settingsWithModels();
+    vi.mocked(window.history.back).mockImplementation(() => {});
+    const list = ui.host.querySelector(".models-settings")!;
+    const inner = list.closest<HTMLElement>(".settings-page.is-top")!;
+    const outer = inner.parentElement!.closest<HTMLElement>(".settings-page.is-top")!;
+    mouse(list, "mousedown", 40, 50);
+    mouse(window, "mousemove", 170, 50);
+    mouse(window, "mouseup", 170, 50);
+    expect(outer.classList.contains("is-held")).toBe(true);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("130px");
+    passes(1000);
+    expect(outer.classList.contains("is-held")).toBe(false);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("");
+    expect(settingsDepth(window.history.state)).toBe(1);
+    window.history.replaceState(null, "", window.location.href);
+  });
+});
+
+describe("held messages", () => {
+  const down = (element: Element) =>
+    act(() => {
+      element.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          isPrimary: true,
+          clientX: 40,
+          clientY: 50,
+        }),
+      );
+    });
+  it("lifts after 380ms and uses the clipboard and the session draft", async () => {
+    const s = session();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(navigator, "clipboard", "get").mockReturnValue({ writeText } as unknown as Clipboard);
+    const ui = rootMount(
+      <>
+        <Transcript session={s} showSystem={false} readOnly={false} />
+        <textarea id="prompt" />
+      </>,
+    );
+    down(ui.host.querySelector(".transcript-message")!);
+    passes(379);
+    expect(document.querySelector(".held-message-layer")).toBeNull();
+    passes(1);
+    expect(ui.host.inert).toBe(true);
+    await act(async () => button("Copy").click());
+    expect(writeText).toHaveBeenCalledWith("Hello\nWorld");
+    expect(document.body.textContent).toContain("Copied");
+    click(button("Quote in reply"));
+    expect(s.setDraft).toHaveBeenCalledWith(2, "> Hello\n> World\n\nExisting draft");
+    expect(ui.host.inert).toBe(false);
+    expect(document.activeElement).toBe(ui.host.querySelector("#prompt"));
+  });
+
+  it("renders the original image-only preview without adding a visible placeholder", () => {
+    const s = session({
+      activeConversation: {
+        ...snapshot,
+        entries: [{ ...snapshot.entries[0]!, text: "", images: ["data:image/png;base64,AA=="] }],
+      },
+    });
+    const ui = rootMount(<Transcript session={s} showSystem={false} readOnly={false} />);
+    down(ui.host.querySelector(".transcript-message")!);
+    passes(380);
+    const preview = document.querySelector(".held-message-preview")!;
+    expect(preview.querySelector("img")).not.toBeNull();
+    expect(preview.textContent).not.toContain("[Image]");
+  });
+  it("cancels a moving hold, reports clipboard refusal and hides quote on archived chats", async () => {
+    const s = session();
+    const writeText = vi.fn().mockRejectedValue(new Error("Denied"));
+    vi.spyOn(navigator, "clipboard", "get").mockReturnValue({ writeText } as unknown as Clipboard);
+    const ui = rootMount(<Transcript session={s} showSystem={false} readOnly />);
+    const message = ui.host.querySelector(".transcript-message")!;
+    down(message);
+    act(() =>
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { pointerId: 1, clientX: 60, clientY: 50 }),
+      ),
+    );
+    passes(380);
+    expect(document.querySelector(".held-message-layer")).toBeNull();
+    down(message);
+    passes(380);
+    expect(button("Quote in reply")).toBeUndefined();
+    await act(async () => button("Copy").click());
+    expect(document.body.textContent).toContain("Couldn't copy");
+    press("Escape");
+    expect(ui.host.inert).toBe(false);
+  });
+});

@@ -12,16 +12,16 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { togglesSwitcher } from "./keys.ts";
 import { CloseIcon } from "./marks.tsx";
+import { ChevronBackIcon } from "./settings-ui.tsx";
+import { useModalLayer } from "./modal-layer.ts";
 import { pan } from "./pan.ts";
 import "./sheet.css";
 
 /** As long as the way down in `sheet.css`. */
 const LEAVE_MS = 260;
 
-/** The open sheets, topmost last. */
-const open: { layer: HTMLElement; from: Element | null }[] = [];
+let tallCount = 0;
 
 const reducedMotion = (): boolean => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -36,9 +36,17 @@ export function Sheet({
   title,
   subtitle,
   onClose,
+  onEscape,
+  size = "fit",
+  back,
+  action,
   children,
 }: {
   readonly title: string;
+  readonly size?: "fit" | "tall";
+  readonly onEscape?: () => boolean;
+  readonly back?: () => void;
+  readonly action?: ReactNode;
   /** What the sheet is about: the bot's name. */
   readonly subtitle?: string | undefined;
   /** Called once the sheet is off the screen. */
@@ -59,54 +67,26 @@ export function Sheet({
     leavingRef.current = setTimeout(() => onClose(), reducedMotion() ? 0 : LEAVE_MS);
   });
 
+  const escape = useEffectEvent(() => {
+    if (leavingRef.current === undefined && onEscape?.() !== true) close();
+  });
+  useModalLayer(layerRef, escape, { focus: panelRef });
+
   useLayoutEffect(() => {
-    const app = document.getElementById("root");
-    const from = document.activeElement;
-    const entry = { layer: layerRef.current!, from };
-    // Puts a screen keyboard away before the sheet rises over it.
-    if (from instanceof HTMLElement) from.blur();
-    const behind = open.at(-1);
-    if (behind !== undefined) behind.layer.inert = true;
-    open.push(entry);
-    if (app !== null) app.inert = true;
     const panel = panelRef.current!;
-    // Laid out once below the screen, so the rise has somewhere to start.
     void panel.offsetHeight;
     setRisen(true);
-    panel.focus({ preventScroll: true });
-
-    // Before the app's own listener, and a choice menu in the sheet takes the first Esc for itself.
-    const onKey = (event: KeyboardEvent): void => {
-      if (open.at(-1) !== entry) return;
-      if (togglesSwitcher(event)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        return;
-      }
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
-      if (document.querySelector("[data-choice-menu]") !== null) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (!event.repeat) close();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      clearTimeout(leavingRef.current);
-      const index = open.indexOf(entry);
-      const above = open[index + 1];
-      open.splice(index, 1);
-      if (above !== undefined) {
-        if (entry.layer.contains(above.from)) above.from = entry.from;
-        return;
-      }
-      const top = open.at(-1);
-      if (top !== undefined) top.layer.inert = false;
-      else if (app !== null) app.inert = false;
-      if (entry.from instanceof HTMLElement && entry.from.isConnected)
-        entry.from.focus({ preventScroll: true });
-    };
+    return () => clearTimeout(leavingRef.current);
   }, []);
+
+  useLayoutEffect(() => {
+    if (size !== "tall") return;
+    tallCount++;
+    document.documentElement.classList.add("has-tall-sheet");
+    return () => {
+      if (--tallCount === 0) document.documentElement.classList.remove("has-tall-sheet");
+    };
+  }, [size]);
 
   useEffect(() => {
     const panel = panelRef.current!;
@@ -127,6 +107,11 @@ export function Sheet({
         if (dimRef.current !== null)
           dimRef.current.style.opacity = String(1 - down / Math.max(1, panel.offsetHeight));
       },
+      cancel: () => {
+        panel.classList.remove("is-held");
+        panel.style.removeProperty("translate");
+        dimRef.current?.style.removeProperty("opacity");
+      },
       end: (distance, speed) => {
         panel.classList.remove("is-held");
         if (leavingRef.current !== undefined) return;
@@ -145,24 +130,54 @@ export function Sheet({
       <div ref={dimRef} className="phone-sheet-dim" onClick={() => close()} />
       <section
         ref={panelRef}
-        className="phone-sheet"
+        className={`phone-sheet phone-sheet--${size}`}
         role="dialog"
         aria-modal="true"
         aria-label={subtitle === undefined ? title : `${title}, ${subtitle}`}
         tabIndex={-1}
       >
-        <header className="phone-sheet-bar">
-          <button className="phone-round" type="button" aria-label="Close" onClick={() => close()}>
-            <CloseIcon />
-          </button>
-          <div className="phone-sheet-title">
-            <h2>{title}</h2>
-            {subtitle === undefined ? null : <p>{subtitle}</p>}
-          </div>
-        </header>
+        <SheetBar
+          title={title}
+          subtitle={subtitle}
+          back={back !== undefined}
+          onClose={back ?? (() => close())}
+          action={action}
+        />
         {children}
       </section>
     </div>,
     document.body,
+  );
+}
+
+export function SheetBar({
+  title,
+  subtitle,
+  back = false,
+  onClose,
+  action,
+}: {
+  readonly title: string;
+  readonly subtitle?: string | undefined;
+  readonly back?: boolean;
+  readonly onClose: () => void;
+  readonly action?: ReactNode;
+}) {
+  return (
+    <header className="phone-sheet-bar">
+      <button
+        className="phone-round"
+        type="button"
+        aria-label={back ? "Back" : "Close"}
+        onClick={onClose}
+      >
+        {back ? <ChevronBackIcon /> : <CloseIcon />}
+      </button>
+      <div className="phone-sheet-title">
+        <h2>{title}</h2>
+        {subtitle === undefined ? null : <p>{subtitle}</p>}
+      </div>
+      {action}
+    </header>
   );
 }

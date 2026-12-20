@@ -1,4 +1,12 @@
-import { type RefObject, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type {
   ConnectionStatus,
   ConversationSummary,
@@ -12,7 +20,8 @@ import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from "./session/theme.t
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon, MiPiLogo, WIDE_LAYOUT } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
-import { settingsHistory, skippedEntries } from "./settings-history.ts";
+import { pan } from "./pan.ts";
+import { settingsHistory, skippedEntries, UNWIND_TIMEOUT_MS } from "./settings-history.ts";
 import { NotificationsGroup } from "./SettingsNotifications.tsx";
 import {
   dirtyAfter,
@@ -190,6 +199,8 @@ export function SettingsPanel({
 }) {
   const wide = useMedia(WIDE_LAYOUT);
   const phone = !wide;
+  const panelRef = useRef<HTMLElement>(null);
+  const pendingSwipe = useRef<{ page: HTMLElement; timeout: number } | undefined>(undefined);
   const [chosen, setChosen] = useState<SettingsSection | undefined>(initialSection);
   const [asking, setAsking] = useState<(() => void) | undefined>();
   const [vaultCount, setVaultCount] = useState<number>();
@@ -247,6 +258,124 @@ export function SettingsPanel({
     close,
   };
 
+  const gestureClose = useEffectEvent(() => {
+    const immediate = dirty.current === undefined;
+    nav.close();
+    return immediate;
+  });
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel === null) return;
+    if (leaving) {
+      // The exit animation starts at the held offset as the drag's inline translation comes off.
+      panel.classList.remove("is-held");
+      panel.style.removeProperty("translate");
+    } else panel.style.removeProperty("--settings-exit-from");
+  }, [leaving]);
+  const resetPageDrag = (page: HTMLElement): void => {
+    page.classList.remove("is-held");
+    page.style.removeProperty("--settings-page-exit-from");
+  };
+  // A Back can arrive asynchronously or be refused by the dirty-page guard. Only a confirmed pop keeps the starting offset.
+  const finishSwipe = (popped = false): void => {
+    const swipe = pendingSwipe.current;
+    if (swipe === undefined) return;
+    window.clearTimeout(swipe.timeout);
+    pendingSwipe.current = undefined;
+    if (!popped) resetPageDrag(swipe.page);
+  };
+  const gestureBack = useEffectEvent(() => {
+    const immediate = levels.current.length === 0;
+    if (immediate) finishSwipe(true);
+    nav.back();
+  });
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!phone || panel === null || leaving || asking !== undefined) return;
+    const reset = () => {
+      panel.classList.remove("is-held");
+      panel.style.removeProperty("translate");
+      panel.style.removeProperty("--settings-exit-from");
+    };
+    const begin = (target: Element) =>
+      target.closest("input, textarea, pre, table, [data-own-drag]") === null;
+    if (open === undefined) {
+      return pan(panel, {
+        axis: "y",
+        begin: (target) => begin(target) && target.closest(".ui-page-head") !== null,
+        accept: (distance) => {
+          if (distance <= 0) return false;
+          panel.classList.add("is-held");
+          return true;
+        },
+        move: (distance) => {
+          panel.style.translate = "0 " + Math.max(0, distance) + "px";
+        },
+        end: (distance, speed) => {
+          if (distance > panel.offsetHeight * 0.3 || (distance > 20 && speed > 0.5)) {
+            panel.style.setProperty("--settings-exit-from", Math.max(0, distance) + "px");
+            if (gestureClose()) return;
+          }
+          reset();
+        },
+        cancel: reset,
+      });
+    }
+    let moving: HTMLElement | undefined;
+    const resetPage = () => {
+      if (moving !== undefined) resetPageDrag(moving);
+      moving = undefined;
+    };
+    const unpan = pan(panel, {
+      axis: "x",
+      begin: (target, x) =>
+        pendingSwipe.current === undefined &&
+        x > 16 &&
+        begin(target) &&
+        !window.getSelection()?.toString(),
+      accept: (distance, target) => {
+        if (distance <= 0) return false;
+        // An inner root page (including the base of SubPages) has nothing behind it.
+        // The first stack with a page beneath its top is the one nav.back() will pop.
+        let current = target.closest<HTMLElement>(".settings-page.is-top");
+        while (current !== null) {
+          const stack = current.parentElement;
+          if (
+            stack?.matches(".settings-stack") &&
+            [...stack.children].some((child) => child.matches(".settings-page.is-under"))
+          )
+            break;
+          current = stack?.closest<HTMLElement>(".settings-page.is-top") ?? null;
+        }
+        if (current === null) return false;
+        moving = current;
+        moving.classList.add("is-held");
+        return true;
+      },
+      move: (distance) => {
+        moving?.style.setProperty("--settings-page-exit-from", Math.max(0, distance) + "px");
+      },
+      end: (distance, speed) => {
+        if (
+          moving !== undefined &&
+          (distance > panel.offsetWidth * 0.35 || (distance > 20 && speed > 0.5))
+        ) {
+          pendingSwipe.current = {
+            page: moving,
+            timeout: window.setTimeout(() => finishSwipe(), UNWIND_TIMEOUT_MS),
+          };
+          moving = undefined;
+          gestureBack();
+        } else resetPage();
+      },
+      cancel: resetPage,
+    });
+    return () => {
+      unpan();
+      finishSwipe();
+    };
+  }, [phone, open, leaving, asking]);
+
   useImperativeHandle(handleRef, () => ({
     back: () => (asking === undefined ? nav.back() : setAsking(undefined)),
     guard,
@@ -259,12 +388,16 @@ export function SettingsPanel({
       if (settingsHistory.unwinding) return;
       const depth = settingsDepth(window.history.state);
       // Off Settings' entries altogether: the chat screen closes it.
-      if (depth === undefined || depth >= levels.current.length) return;
+      if (depth === undefined || depth >= levels.current.length) {
+        finishSwipe();
+        return;
+      }
       // Only leaving the edit page itself asks; its own pages (Bots, Connection) share its changes.
       if (
         dirty.current !== undefined &&
         levels.current.slice(depth).some(({ within }) => !within)
       ) {
+        finishSwipe();
         // Put back every entry the Back skipped, not just the page's (MIPI-130 review).
         for (const level of skippedEntries(depth, levels.current.length)) pushSettingsEntry(level);
         setAsking(() => () => {
@@ -276,6 +409,7 @@ export function SettingsPanel({
         });
         return;
       }
+      finishSwipe(true);
       while (levels.current.length > depth) levels.current.pop()?.pop();
     };
     window.addEventListener("popstate", onPopState);
@@ -337,6 +471,7 @@ export function SettingsPanel({
   return (
     <SettingsNavContext value={nav}>
       <section
+        ref={panelRef}
         id="settings-panel"
         className={leaving ? "settings-panel settings-panel--leaving" : "settings-panel"}
         role={phone ? "dialog" : undefined}
@@ -356,7 +491,7 @@ export function SettingsPanel({
             <CloseIcon />
           </button>
         </header>
-        <div className="settings-body">
+        <div className="settings-body" inert={phone && asking !== undefined}>
           <nav className="settings-sections" aria-label="Settings sections">
             {sections.map(({ id, label: name, icon }) => (
               <button

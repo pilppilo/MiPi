@@ -1,14 +1,18 @@
 import {
   type KeyboardEvent,
+  type PointerEvent,
   type WheelEvent,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { createPortal, flushSync } from "react-dom";
+import { useModalLayer } from "./modal-layer.ts";
+import { useMedia } from "./useMedia.ts";
 import { Markdown } from "./Markdown.tsx";
 import type { Options, Stamp, ToolDiagnostic } from "../protocol.ts";
-import { CheckIcon, ChevronIcon, CloseIcon, CopyIcon } from "./marks.tsx";
+import { CheckIcon, ChevronIcon, CloseIcon, CopyIcon, PHONE_LAYOUT } from "./marks.tsx";
 import { toolName } from "./names.ts";
 import { isNoSend } from "../lib/proactive-text.ts";
 import {
@@ -36,6 +40,40 @@ const atLatest = (transcript: HTMLElement): boolean =>
  * (unmounts it), so coming back lands on the latest message like opening the conversation fresh.
  */
 export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
+  const phone = useMedia(PHONE_LAYOUT);
+  const [held, setHeld] = useState<{
+    conversationId: number;
+    text: string;
+    assistant: boolean;
+    images: readonly string[] | undefined;
+  }>();
+  const pending = useRef<
+    { pointer: number; x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined
+  >(undefined);
+  const cancelHold = () => {
+    clearTimeout(pending.current?.timer);
+    pending.current = undefined;
+  };
+  useEffect(() => {
+    const move = (event: globalThis.PointerEvent) => {
+      const press = pending.current;
+      if (
+        press !== undefined &&
+        event.pointerId === press.pointer &&
+        Math.hypot(event.clientX - press.x, event.clientY - press.y) > 8
+      )
+        cancelHold();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", cancelHold);
+    window.addEventListener("pointercancel", cancelHold);
+    return () => {
+      cancelHold();
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", cancelHold);
+      window.removeEventListener("pointercancel", cancelHold);
+    };
+  }, []);
   const transcriptRef = useRef<HTMLElement | null>(null);
   const pinToLatestRef = useRef(true);
   const renderedConversationRef = useRef<number | undefined>(undefined);
@@ -52,6 +90,54 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const jumpScrollCleanupRef = useRef<(() => void) | undefined>(undefined);
   const markedRef = useRef<{ row: HTMLElement; timer: number } | undefined>(undefined);
   const { activeConversation, activeConversationId } = session;
+  useEffect(() => {
+    cancelHold();
+    setHeld(undefined);
+  }, [phone, activeConversationId]);
+  const messageTarget = (target: EventTarget | null): Element | null => {
+    const el =
+      target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    return el !== null && el.closest("button, a, summary, pre") === null
+      ? el.closest(".transcript-message")
+      : null;
+  };
+  const hold = (event: PointerEvent<HTMLElement>): void => {
+    cancelHold();
+    if (
+      !phone ||
+      event.button !== 0 ||
+      event.isPrimary === false ||
+      activeConversationId === undefined
+    )
+      return;
+    const message = messageTarget(event.target);
+    if (message === null) return;
+    const entry = activeConversation?.entries.find(
+      ({ id }) => String(id) === message.closest("[data-entry-id]")?.getAttribute("data-entry-id"),
+    );
+    const text =
+      entry?.caption ??
+      entry?.text ??
+      (message.classList.contains("transcript-message--live")
+        ? activeConversation?.live?.text
+        : session.sending.find(({ id }) => id === message.getAttribute("data-sending-id"))?.text);
+    if (text === undefined || (text.length === 0 && !entry?.images?.length)) return;
+    const assistant = message.classList.contains("transcript-message--assistant");
+    const timer = setTimeout(() => {
+      pending.current = undefined;
+      if (message.isConnected) {
+        if (document.activeElement === document.body)
+          transcriptRef.current?.focus({ preventScroll: true });
+        setHeld({
+          conversationId: activeConversationId,
+          text,
+          assistant,
+          images: entry?.images,
+        });
+      }
+    }, 380);
+    pending.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, timer };
+  };
   const jump = session.jump;
   const jumpReady =
     jump !== undefined && jump.status === "ready" && jump.conversationId === activeConversationId;
@@ -270,7 +356,13 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
       onWheel={onWheel}
       onKeyDown={onKeyDown}
       onTouchStart={interruptAutoScroll}
-      onPointerDown={interruptAutoScroll}
+      onPointerDown={(event) => {
+        interruptAutoScroll();
+        hold(event);
+      }}
+      onContextMenu={(event) => {
+        if (phone && messageTarget(event.target) !== null) event.preventDefault();
+      }}
     >
       {jumpMissing ? (
         <p className="transcript-notice" role="status">
@@ -317,7 +409,10 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
         <ol className="transcript-list transcript-sending">
           {sending.map(({ id, text, images }) => (
             <li key={id}>
-              <article className="transcript-message transcript-message--user transcript-message--sending">
+              <article
+                className="transcript-message transcript-message--user transcript-message--sending"
+                data-sending-id={id}
+              >
                 <span className="visually-hidden">You</span>
                 <MessageText
                   text={images ? (text + " [Image]".repeat(images.length)).trimStart() : text}
@@ -367,7 +462,112 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
           {activeConversation.failure.kind} failed: {activeConversation.failure.message}
         </p>
       )}
+      {phone && held !== undefined && held.conversationId === activeConversationId ? (
+        <HeldMessage
+          text={held.text}
+          assistant={held.assistant}
+          images={held.images}
+          readOnly={readOnly}
+          onClose={() => setHeld(undefined)}
+          onQuote={() => {
+            const draft = session.drafts.get(held.conversationId) ?? "";
+            const quote = (held.text || "[Image]")
+              .split("\n")
+              .map((line) => "> " + line)
+              .join("\n");
+            // iOS opens its keyboard only while focus is still part of the owner's press.
+            // Commit the draft and release the modal's inert lock before focusing the composer.
+            flushSync(() => {
+              session.setDraft(held.conversationId, quote + "\n\n" + draft);
+              setHeld(undefined);
+            });
+            document.getElementById("prompt")?.focus();
+          }}
+        />
+      ) : null}
     </section>
+  );
+}
+
+function HeldMessage({
+  text,
+  assistant,
+  images,
+  readOnly,
+  onClose,
+  onQuote,
+}: {
+  readonly text: string;
+  readonly assistant: boolean;
+  readonly images: readonly string[] | undefined;
+  readonly readOnly: boolean;
+  readonly onClose: () => void;
+  readonly onQuote: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [notice, setNotice] = useState<string>();
+  useModalLayer(ref, onClose);
+  return createPortal(
+    <div
+      ref={ref}
+      className="held-message-layer"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Message actions"
+      tabIndex={-1}
+    >
+      <button
+        type="button"
+        className="held-message-backdrop"
+        tabIndex={-1}
+        aria-label="Close message actions"
+        onClick={onClose}
+      />
+      <div className="held-message-content">
+        <article
+          className={
+            "held-message-preview transcript-message transcript-message--" +
+            (assistant ? "assistant" : "user")
+          }
+        >
+          {images?.map((src, index) => (
+            <img
+              key={index}
+              className="chat-thumbnail"
+              src={src}
+              alt={"Attachment " + (index + 1)}
+            />
+          ))}
+          {text.length === 0 ? null : assistant ? (
+            <Markdown text={text} />
+          ) : (
+            <MessageText text={text} />
+          )}
+        </article>
+        <div className="held-message-menu n-glass">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(text || "[Image]");
+                setNotice("Copied");
+              } catch {
+                setNotice("Couldn't copy");
+              }
+            }}
+          >
+            Copy
+          </button>
+          {readOnly ? null : (
+            <button type="button" onClick={onQuote}>
+              Quote in reply
+            </button>
+          )}
+          {notice === undefined ? null : <p role="status">{notice}</p>}
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -786,6 +986,7 @@ function QuietMessage({
   readonly last?: boolean;
   readonly onFork?: () => void;
 }) {
+  const phone = useMedia(PHONE_LAYOUT);
   const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
   const time = timestamp === undefined ? undefined : formatAbsoluteTime(timestamp);
   switch (entry.role) {
@@ -809,7 +1010,7 @@ function QuietMessage({
           <span className="visually-hidden">Assistant</span>
           <Markdown text={entry.text} />
           {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
-          {isReply(entry) ? (
+          {isReply(entry) && (!phone || last) ? (
             <MessageActions
               text={entry.text}
               timestamp={timestamp}
