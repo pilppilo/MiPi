@@ -668,8 +668,8 @@ function HeldMessage({
         onPointerCancel={() => {
           backdropPressed.current = false;
         }}
-        onClick={() => {
-          if (backdropPressed.current) close();
+        onClick={(event) => {
+          if (backdropPressed.current || event.detail === 0) close();
           backdropPressed.current = false;
         }}
       />

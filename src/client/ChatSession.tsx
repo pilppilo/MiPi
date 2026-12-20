@@ -973,7 +973,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             className="icon-button"
             type="button"
             aria-label="Dismiss"
-            onClick={session.clearError}
+            onClick={() => session.clearError()}
           >
             <CloseIcon />
           </button>
@@ -998,11 +998,10 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             )}
             options={session.options}
             disabled={!isConnected}
-            error={session.error}
-            onCreate={async (bot) => {
+            onCreate={async (bot, onRefusal) => {
               newBotPending.current = true;
               try {
-                return await session.createBot(bot);
+                return await session.createBot(bot, onRefusal);
               } finally {
                 newBotPending.current = false;
               }

@@ -4,6 +4,7 @@ import { BotMark, CheckIcon, CloseIcon, PHONE_LAYOUT } from "./marks.tsx";
 import { PickRow } from "./BotSheetPages.tsx";
 import { Sheet, SheetBar } from "./Sheet.tsx";
 import { Footnote, Group } from "./settings-ui.tsx";
+import type { CreationRefusal } from "./session/session-client.ts";
 import { useMedia } from "./useMedia.ts";
 import { profileName, profileSummary } from "./names.ts";
 
@@ -12,7 +13,6 @@ export function NewBotForm({
   profiles,
   options,
   disabled,
-  error,
   onCreate,
   onCreated,
   onCancel,
@@ -20,12 +20,14 @@ export function NewBotForm({
   readonly profiles: readonly string[];
   readonly options: Options | undefined;
   readonly disabled: boolean;
-  readonly error?: string | undefined;
-  readonly onCreate: (bot: {
-    readonly name: string;
-    readonly purpose: string;
-    readonly profile: string;
-  }) => Promise<boolean>;
+  readonly onCreate: (
+    bot: {
+      readonly name: string;
+      readonly purpose: string;
+      readonly profile: string;
+    },
+    onRefusal: CreationRefusal,
+  ) => Promise<boolean>;
   /** The bot was made, and a phone's sheet is off the screen. */
   readonly onCreated: () => void;
   readonly onCancel: () => void;
@@ -35,7 +37,7 @@ export function NewBotForm({
   const [purpose, setPurpose] = useState("");
   const [profile, setProfile] = useState(profiles[0] ?? "default");
   const [creating, setCreating] = useState(false);
-  const [refused, setRefused] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
   const createdRef = useRef(onCreated);
   const formRef = useRef<HTMLFormElement>(null);
   useLayoutEffect(() => {
@@ -60,10 +62,19 @@ export function NewBotForm({
     if (!ready || pending.current || made.current) return false;
     pending.current = true;
     setCreating(true);
-    setRefused(false);
+    setRefusal(undefined);
+    let reported = false;
+    const show = (message: string): boolean => {
+      if (formRef.current?.closest("[inert]") !== null) return false;
+      reported = true;
+      setRefusal(message);
+      return true;
+    };
     try {
-      made.current = await onCreate({ name: name.trim(), purpose: purpose.trim(), profile });
-      setRefused(!made.current);
+      made.current = await onCreate({ name: name.trim(), purpose: purpose.trim(), profile }, show);
+      if (!made.current && !reported) show("Couldn't create the bot. Try again.");
+    } catch (error) {
+      show(error instanceof Error ? error.message : String(error));
     } finally {
       pending.current = false;
       if (!made.current) setCreating(false);
@@ -118,9 +129,9 @@ export function NewBotForm({
               }
             />
             <div className="phone-sheet-scroll">
-              {refused ? (
+              {refusal !== undefined ? (
                 <Footnote tone="danger" role="alert">
-                  {error ?? "Couldn't create the bot. Try again."}
+                  {refusal}
                 </Footnote>
               ) : null}
               <div className="phone-identity phone-identity--new">
@@ -202,6 +213,11 @@ export function NewBotForm({
           <CloseIcon />
         </button>
       </header>
+      {refusal === undefined ? null : (
+        <Footnote tone="danger" role="alert">
+          {refusal}
+        </Footnote>
+      )}
       <label className="field">
         <span className="field-label">Name</span>
         <input

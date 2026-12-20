@@ -112,12 +112,15 @@ export function Sidebar({
     )
       setNaming(undefined);
   }, [phone, naming]);
-  const createSideChat = async (name: string): Promise<boolean> => {
+  const createSideChat = async (
+    name: string,
+    onRefusal?: Parameters<PiSession["createSideChat"]>[1],
+  ): Promise<boolean> => {
     if (sideChatPending.current) return false;
     sideChatPending.current = true;
     let made = false;
     try {
-      made = await session.createSideChat(name);
+      made = await session.createSideChat(name, onRefusal);
       return made;
     } finally {
       // A phone alert that has succeeded must finish leaving even if the layout changes.
@@ -132,10 +135,10 @@ export function Sidebar({
   useLayoutEffect(() => {
     if (!menuOpen) return;
     const menu = menuRef.current;
-    menu?.querySelector("button")?.focus();
+    menu?.querySelector("button")?.focus({ preventScroll: true });
     const dismiss = () => {
       setNewMenu(false);
-      newTrigger.current?.focus();
+      newTrigger.current?.focus({ preventScroll: true });
     };
     const outside = (event: PointerEvent) => {
       if (
@@ -450,7 +453,7 @@ export function Sidebar({
                   const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
                   buttons[
                     (at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length
-                  ]?.focus();
+                  ]?.focus({ preventScroll: true });
                 }}
               >
                 <button
@@ -458,7 +461,7 @@ export function Sidebar({
                   role="menuitem"
                   onClick={() => {
                     setNewMenu(false);
-                    newTrigger.current?.focus();
+                    newTrigger.current?.focus({ preventScroll: true });
                     if (!sideChatPending.current) onStartSideChat(() => setNaming("phone"));
                   }}
                 >
@@ -472,7 +475,7 @@ export function Sidebar({
                   role="menuitem"
                   onClick={() => {
                     setNewMenu(false);
-                    newTrigger.current?.focus();
+                    newTrigger.current?.focus({ preventScroll: true });
                     onToggleNewBot();
                   }}
                 >
@@ -502,7 +505,6 @@ export function Sidebar({
       {naming === "phone" ? (
         <SideChatAlert
           disabled={!isConnected}
-          error={session.error}
           onCreate={createSideChat}
           onCreated={onSideChatCreated}
           onClose={() => {

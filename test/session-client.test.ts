@@ -268,6 +268,38 @@ describe("the session client's connection", () => {
     expect(client.getState().session.status).toBe("connected");
   });
 
+  it("routes only the creation request's refusal to the form and preserves an unclaimed error", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(ALL));
+    const form = vi.fn(() => true);
+    const declined = client.createBot({ name: "Bot", purpose: "Work", profile: "default" }, form);
+    transport.receive({
+      type: "command.result",
+      command: "bot.create",
+      requestId: "id-2",
+      ok: false,
+      error: { code: "command_failed", message: "That name is taken." },
+    });
+    await expect(declined).resolves.toBe(false);
+    expect(form).toHaveBeenCalledExactlyOnceWith("That name is taken.");
+    expect(client.getState().session.error).toBeUndefined();
+
+    const left = vi.fn(() => false);
+    const declinedChat = client.createSideChat("Notes", left);
+    transport.receive({
+      type: "command.result",
+      command: "chat.create",
+      requestId: "id-3",
+      ok: false,
+      error: { code: "command_failed", message: "The chat name is taken." },
+    });
+    await expect(declinedChat).resolves.toBe(false);
+    expect(left).toHaveBeenCalledExactlyOnceWith("The chat name is taken.");
+    client.clearError("That name is taken.");
+    expect(client.getState().session.error).toBe("The chat name is taken.");
+  });
+
   it("fails for good on a protocol error, with the agent's reason, and never reconnects", () => {
     const { client, host, transport } = setup();
     transport.connected();

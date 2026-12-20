@@ -715,7 +715,9 @@ describe("native phone layers", () => {
       </>
     );
     const ui = rootMount(view());
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
     click(button("New", ui.host));
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
     const menu = ui.host.querySelector('[role="menu"]')!;
     const item = button("Side chat", menu);
     act(() =>
@@ -744,6 +746,7 @@ describe("native phone layers", () => {
       expect(ui.host.querySelector('[role="menu"]')).not.toBeNull();
     }
     press("Escape", button("Side chat", ui.host));
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
     expect(ui.host.querySelector('[role="menu"]')).toBeNull();
     expect(props.onCloseDrawer).not.toHaveBeenCalled();
   });
@@ -895,7 +898,7 @@ describe("held messages", () => {
     passes(900);
     const layer = document.querySelector<HTMLElement>(".held-message-layer")!;
     const backdrop = layer.querySelector(".held-message-backdrop")!;
-    click(backdrop);
+    act(() => backdrop.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
     expect(layer.classList.contains("is-open")).toBe(true);
     down(backdrop);
     click(backdrop);
@@ -910,7 +913,7 @@ describe("held messages", () => {
     down(message);
     passes(380);
     const fresh = document.querySelector(".held-message-backdrop")!;
-    down(fresh);
+    // VoiceOver and keyboard activation can deliver a click without a preceding pointerdown.
     click(fresh);
     passes(200);
     expect(document.querySelector(".held-message-layer")).toBeNull();
@@ -1084,16 +1087,14 @@ describe("making a new bot on a phone", () => {
         .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
   const form = (
-    onCreate: () => Promise<boolean>,
+    onCreate: Parameters<typeof NewBotForm>[0]["onCreate"],
     onCreated: () => void,
     onCancel: () => void,
-    error?: string,
   ) => (
     <NewBotForm
       profiles={["default"]}
       options={modelOptionsFixture}
       disabled={false}
-      error={error}
       onCreate={onCreate}
       onCreated={onCreated}
       onCancel={onCancel}
@@ -1185,8 +1186,11 @@ describe("making a new bot on a phone", () => {
   });
 
   it("displays the agent's refusal and can be sent again", async () => {
-    const create = vi.fn().mockResolvedValue(false);
-    rootMount(form(create, vi.fn(), vi.fn(), "A bot already has that name."));
+    const create = vi.fn<Parameters<typeof NewBotForm>[0]["onCreate"]>(async (_bot, onRefusal) => {
+      onRefusal("A bot already has that name.");
+      return false;
+    });
+    rootMount(form(create, vi.fn(), vi.fn()));
     fill();
     await submit();
     expect(document.querySelector(".phone-new-bot [role=alert]")?.textContent).toContain(
@@ -1195,6 +1199,27 @@ describe("making a new bot on a phone", () => {
     expect(button("Create bot").disabled).toBe(false);
     await submit();
     expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps only the current attempt's refusal and lets a rejected creation be retried", async () => {
+    const create = vi
+      .fn<Parameters<typeof NewBotForm>[0]["onCreate"]>()
+      .mockImplementationOnce(async (_bot, onRefusal) => {
+        onRefusal("Previous refusal");
+        return false;
+      })
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("Request lost"));
+    rootMount(form(create, vi.fn(), vi.fn()));
+    fill();
+    await submit();
+    const alert = () => document.querySelector(".phone-new-bot [role=alert]")?.textContent;
+    expect(alert()).toBe("Previous refusal");
+    await submit();
+    expect(alert()).toBe("Couldn't create the bot. Try again.");
+    await submit();
+    expect(alert()).toBe("Request lost");
+    expect(button("Create bot").disabled).toBe(false);
   });
 
   it("keeps the desktop New bot form open through Escape and backdrop clicks", async () => {
@@ -1247,7 +1272,7 @@ describe("making a new side chat on a phone", () => {
     press("Escape");
     passes(180);
     expect(close).not.toHaveBeenCalled();
-    expect(create).toHaveBeenCalledExactlyOnceWith("Notes");
+    expect(create).toHaveBeenCalledExactlyOnceWith("Notes", expect.any(Function));
 
     ui.rerender(
       <SideChatAlert
@@ -1266,16 +1291,46 @@ describe("making a new side chat on a phone", () => {
     expect(latestCreated).toHaveBeenCalledOnce();
   });
 
-  it("shows the refusal within the alert", async () => {
-    const create = vi.fn().mockResolvedValue(false);
+  it("recovers from a rejected request and does not reuse an earlier refusal", async () => {
+    const create = vi
+      .fn<Parameters<typeof SideChatAlert>[0]["onCreate"]>()
+      .mockImplementationOnce(async (_name, onRefusal) => {
+        onRefusal("Previous refusal");
+        return false;
+      })
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("Request lost"));
     rootMount(
-      <SideChatAlert
-        disabled={false}
-        error="That name is already taken."
-        onCreate={create}
-        onCreated={vi.fn()}
-        onClose={vi.fn()}
-      />,
+      <SideChatAlert disabled={false} onCreate={create} onCreated={vi.fn()} onClose={vi.fn()} />,
+    );
+    const alert = document.querySelector<HTMLElement>(".phone-alert-layer")!;
+    type(alert.querySelector("input")!, "Notes");
+    const submit = () =>
+      act(async () =>
+        alert
+          .querySelector("form")!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+      );
+    await submit();
+    expect(alert.querySelector("[role=alert]")?.textContent).toBe("Previous refusal");
+    await submit();
+    expect(alert.querySelector("[role=alert]")?.textContent).toBe(
+      "Couldn't create the side chat. Try again.",
+    );
+    await submit();
+    expect(alert.querySelector("[role=alert]")?.textContent).toBe("Request lost");
+    expect(button("Create", alert).disabled).toBe(false);
+  });
+
+  it("shows the refusal within the alert", async () => {
+    const create = vi.fn<Parameters<typeof SideChatAlert>[0]["onCreate"]>(
+      async (_name, onRefusal) => {
+        onRefusal("That name is already taken.");
+        return false;
+      },
+    );
+    rootMount(
+      <SideChatAlert disabled={false} onCreate={create} onCreated={vi.fn()} onClose={vi.fn()} />,
     );
     const alert = document.querySelector<HTMLElement>(".phone-alert")!;
     type(alert.querySelector("input")!, "Notes");
@@ -1472,6 +1527,75 @@ describe("bot settings pages on a phone", () => {
     expect(s.clearError).not.toHaveBeenCalled();
     passes(460);
     expect(document.querySelector(".bot-sheet-page")).toBeNull();
+  });
+
+  it.each([
+    ["Toolkit", "Just chat"],
+    ["Model", "Use the agent's model and effort"],
+  ] as const)(
+    "guards duplicate %s requests and preserves refusals during sheet exit",
+    async (title, choice) => {
+      const pending = Promise.withResolvers<{ ok: false; message: string }>();
+      const configure = vi.fn(() => pending.promise);
+      const s = session({
+        options: {
+          ...modelOptionsFixture,
+          profiles: [
+            { id: "default", name: "Everyday" },
+            { id: "empty", name: "Just chat" },
+          ],
+        },
+        configureConversation: configure,
+      });
+      rootMount(sheet(s));
+      click(button(title));
+      const page = document.querySelector(".bot-sheet-page")!;
+      act(() => {
+        button(choice, page).click();
+        button(choice, page).click();
+      });
+      expect(configure).toHaveBeenCalledOnce();
+      click(document.querySelector(".phone-sheet-dim")!);
+      expect(document.querySelector<HTMLElement>(".phone-sheet")?.inert).toBe(true);
+      await act(async () => pending.resolve({ ok: false, message: "Refused while closing" }));
+      expect(s.clearError).not.toHaveBeenCalled();
+      expect(page.querySelector("[role=alert]")).toBeNull();
+    },
+  );
+
+  it.each(["Back", "sheet exit"] as const)(
+    "preserves a model pick refusal during %s",
+    async (exit) => {
+      const pending = Promise.withResolvers<{ ok: false; message: string }>();
+      const s = session({ configureConversation: vi.fn(() => pending.promise) });
+      rootMount(sheet(s));
+      click(button("Model"));
+      const page = document.querySelector(".bot-sheet-page")!;
+      click(button("Big Model", page));
+      if (exit === "Back") click(button("Back", page));
+      else click(document.querySelector(".phone-sheet-dim")!);
+      await act(async () => pending.resolve({ ok: false, message: "Hidden refusal" }));
+      expect(s.clearError).not.toHaveBeenCalled();
+      expect(page.querySelector("[role=alert]")).toBeNull();
+    },
+  );
+
+  it("allows a model reset to be retried after a rejected promise", async () => {
+    const configure = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce({ ok: true });
+    const s = session({ configureConversation: configure });
+    rootMount(sheet(s));
+    click(button("Model"));
+    const page = document.querySelector(".bot-sheet-page")!;
+    const reset = button("Use the agent's model and effort", page);
+    await act(async () => reset.click());
+    expect(page.querySelector("[role=alert]")?.textContent).toBe("Connection lost");
+    expect(reset.disabled).toBe(false);
+    await act(async () => reset.click());
+    expect(configure).toHaveBeenCalledTimes(2);
+    expect(page.querySelector("[role=alert]")).toBeNull();
   });
 
   it("re-enables a page after an unexpected configuration failure", async () => {

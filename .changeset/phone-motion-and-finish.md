@@ -12,6 +12,8 @@ MIPI-168, third part: the phone's movements fixed, and its screens finished to t
 
 **Fixed**
 
+- Bot settings preserve refusals after a page or sheet closes, guard duplicate configuration submissions, and recover from rejected requests. Creation forms show only the current request's refusal and allow retries. Message actions accept assistive-technology dismissal, and New menu focus avoids scrolling.
+
 - Phone: picking a chat in the drawer made the screen jump to it in one frame. It slides, as closing the drawer does.
 - Opening a chat showed its top and then raced through the whole conversation. It opens on the latest message, on every screen size.
 - Phone: holding a message could turn the screen solid grey instead of blurring the chat.

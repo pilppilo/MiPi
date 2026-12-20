@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useModalLayer } from "./modal-layer.ts";
 import { NameForm } from "./NameForm.tsx";
+import type { CreationRefusal } from "./session/session-client.ts";
 import { Footnote } from "./settings-ui.tsx";
 import "./sheet.css";
 
@@ -11,14 +12,12 @@ const LEAVE_MS = 180;
 /** A phone asks for a new side chat's name in an alert (MIPI-168), with the keyboard up at once. */
 export function SideChatAlert({
   disabled,
-  error,
   onCreate,
   onCreated,
   onClose,
 }: {
   readonly disabled: boolean;
-  readonly error?: string | undefined;
-  readonly onCreate: (name: string) => Promise<boolean>;
+  readonly onCreate: (name: string, onRefusal: CreationRefusal) => Promise<boolean>;
   readonly onCreated: () => void;
   readonly onClose: () => void;
 }) {
@@ -26,7 +25,7 @@ export function SideChatAlert({
   const alertRef = useRef<HTMLDivElement | null>(null);
   const fieldRef = useRef<HTMLElement | null>(null);
   const [leaving, setLeaving] = useState(false);
-  const [refused, setRefused] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
   const pending = useRef(false);
   const made = useRef(false);
   const callbacks = useRef({ onClose, onCreated });
@@ -67,9 +66,9 @@ export function SideChatAlert({
         }}
       >
         <h2>New side chat</h2>
-        {refused ? (
+        {refusal !== undefined ? (
           <Footnote tone="danger" role="alert">
-            {error ?? "Couldn't create the side chat. Try again."}
+            {refusal}
           </Footnote>
         ) : null}
         <NameForm
@@ -80,10 +79,19 @@ export function SideChatAlert({
           onSave={async (name) => {
             if (pending.current || timer.current !== undefined) return;
             pending.current = true;
-            setRefused(false);
+            setRefusal(undefined);
+            let reported = false;
+            const show = (message: string): boolean => {
+              if (alertRef.current?.closest("[inert]") !== null) return false;
+              reported = true;
+              setRefusal(message);
+              return true;
+            };
             try {
-              made.current = await onCreate(name);
-              setRefused(!made.current);
+              made.current = await onCreate(name, show);
+              if (!made.current && !reported) show("Couldn't create the side chat. Try again.");
+            } catch (error) {
+              show(error instanceof Error ? error.message : String(error));
             } finally {
               pending.current = false;
             }

@@ -21,7 +21,7 @@ interface PageProps {
   readonly disabled: boolean;
   readonly onConfigure: (change: ConversationChange) => Promise<MutationResult>;
   /** A refusal was shown here, so it isn't shown again over the chat. */
-  readonly onRefusalSeen: () => void;
+  readonly onRefusalSeen: (message: string) => void;
 }
 
 /** One of a few, with a tick on the chosen one. */
@@ -93,7 +93,7 @@ function useSend({ active, isVisible, disabled, onConfigure, onRefusalSeen }: Pa
       if (sent !== version.current || !mounted.current || !isVisible()) return false;
       if (!result.ok) {
         say({ error: result.message });
-        onRefusalSeen();
+        onRefusalSeen(result.message);
         return false;
       }
       say({ notice: done });
