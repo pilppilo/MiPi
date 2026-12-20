@@ -16,6 +16,8 @@ MIPI-168, first part: a phone's message box and model choice feel like a native 
 **Fixed**
 
 - A note about a refused picture goes once you type, or once the model can read it.
+- The phone message box keeps its 17px text and closes when focus cannot return from the model sheet. A sheet closes when its models disappear, and stacked sheets keep lower layers inert.
+- Model choices support arrow keys, and the thinking slider follows the finger that started the drag.
 
 **Pi Durable**
 

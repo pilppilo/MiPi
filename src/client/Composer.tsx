@@ -54,6 +54,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const phone = useMedia(PHONE_LAYOUT);
   const [typingHere, setTypingHere] = useState(false);
   const [choosingModel, setChoosingModel] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   /** The box had focus as the sheet opened, and gets it back: it must be open then, or the pill can't take it. */
   const focusReturns = useRef(false);
   const isConnected = session.status === "connected";
@@ -114,8 +115,6 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   };
   // Another conversation, or a model that can now read what was refused.
   useEffect(() => setError(""), [activeConversationId, vision]);
-  // Another conversation's model, or a screen that has the menus: the sheet goes.
-  useEffect(() => setChoosingModel(false), [activeConversationId, phone]);
   const canControl = session.capabilities.has("run.control");
   const running = activeConversation?.live?.active === true;
   const canStop = running && canControl && !readOnly;
@@ -169,6 +168,15 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
     : [];
 
   const now = phone ? runningModel(options, activeConversation) : undefined;
+  const canChooseModel = now !== undefined && activeConversation !== undefined;
+  // Another conversation's model, or no sheet to show: the sheet goes.
+  useEffect(() => setChoosingModel(false), [activeConversationId, phone, canChooseModel]);
+  useLayoutEffect(() => {
+    if (choosingModel || !focusReturns.current) return;
+    // Sheet has tried to return focus during its cleanup. The trigger may now be disabled or gone.
+    focusReturns.current = false;
+    setTypingHere(formRef.current?.contains(document.activeElement) === true);
+  }, [choosingModel]);
   // A current agent with none to pick: a lone thinking menu would say nothing.
   const noModels = phone && known?.models.length === 0;
   const openOnPhone =
@@ -181,6 +189,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
 
   return (
     <form
+      ref={formRef}
       className={
         phone ? `prompt-bar prompt-bar--phone${openOnPhone ? " is-open" : ""}` : "prompt-bar"
       }

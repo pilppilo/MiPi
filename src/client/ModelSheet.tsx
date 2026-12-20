@@ -90,7 +90,13 @@ function usePicked<T extends string>(
     clearTimeout(timer.current);
     setPicked(undefined);
   }, [current]);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(
+    () => () => {
+      latest.current++;
+      clearTimeout(timer.current);
+    },
+    [],
+  );
   const pick = (value: T): void => {
     if (value === (picked ?? current)) return;
     const turn = ++latest.current;
@@ -148,6 +154,7 @@ export function ModelSheet({
     setRefusal,
   );
   const model = findModel(options, parseModelKey(chosen));
+  const groups = groupModels(options);
   const [level, pickLevel] = usePicked<ModelThinkingLevel>(
     effort,
     (thinkingLevel) => onConfigure({ thinkingLevel }),
@@ -160,7 +167,29 @@ export function ModelSheet({
   }, [refusal]);
   return (
     <Sheet title="Model" subtitle={name} onClose={onClose}>
-      <div className="phone-sheet-scroll model-list" role="radiogroup" aria-label="Model">
+      <div
+        className="phone-sheet-scroll model-list"
+        role="radiogroup"
+        aria-label="Model"
+        onKeyDown={(event) => {
+          const direction =
+            event.key === "ArrowDown" || event.key === "ArrowRight"
+              ? 1
+              : event.key === "ArrowUp" || event.key === "ArrowLeft"
+                ? -1
+                : 0;
+          if (direction === 0 || disabled) return;
+          const rows = [
+            ...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+          ];
+          const at = rows.findIndex((row) => row === document.activeElement);
+          if (at === -1) return;
+          event.preventDefault();
+          const next = rows[(at + direction + rows.length) % rows.length]!;
+          next.focus();
+          next.click();
+        }}
+      >
         {refusal === undefined ? null : (
           <p className="ui-footnote ui-footnote--danger" role="alert">
             {refusal}
@@ -169,7 +198,7 @@ export function ModelSheet({
         {model !== undefined ? null : (
           <p className="ui-footnote">{running.name} isn't available any more. Pick another.</p>
         )}
-        {groupModels(options).map((group) => (
+        {groups.map((group) => (
           <section key={group.provider} aria-label={group.name}>
             <h3 className="ui-caption">{group.name}</h3>
             <div className="ui-group">
@@ -183,6 +212,9 @@ export function ModelSheet({
                     type="button"
                     role="radio"
                     aria-checked={on}
+                    tabIndex={
+                      on || (model === undefined && choice === groups[0]?.models[0]) ? 0 : -1
+                    }
                     disabled={disabled}
                     onClick={() => pickModel(key)}
                   >
@@ -226,6 +258,7 @@ function Thinking({
   readonly onPick: (level: ModelThinkingLevel) => void;
 }) {
   const [held, setHeld] = useState<ModelThinkingLevel>();
+  const pointer = useRef<number | undefined>(undefined);
   const shown = held !== undefined && levels.includes(held) ? held : value;
   const at = levels.indexOf(shown);
   const last = levels.length - 1;
@@ -247,20 +280,26 @@ function Thinking({
           data-own-drag="true"
           style={{ "--at": at / last } as CSSProperties}
           onPointerDown={(event) => {
-            if (disabled || event.button !== 0) return;
+            if (disabled || event.button !== 0 || pointer.current !== undefined) return;
             event.currentTarget.setPointerCapture(event.pointerId);
+            pointer.current = event.pointerId;
             setHeld(under(event));
           }}
           onPointerMove={(event) => {
-            if (held !== undefined) setHeld(under(event));
+            if (pointer.current === event.pointerId) setHeld(under(event));
           }}
           onPointerUp={(event) => {
-            if (held === undefined) return;
+            if (pointer.current !== event.pointerId) return;
+            pointer.current = undefined;
             setHeld(undefined);
             // The connection may have gone while it was held.
             if (!disabled) onPick(under(event));
           }}
-          onPointerCancel={() => setHeld(undefined)}
+          onPointerCancel={(event) => {
+            if (pointer.current !== event.pointerId) return;
+            pointer.current = undefined;
+            setHeld(undefined);
+          }}
         >
           <span className="thinking-track" aria-hidden="true">
             {levels.map((level, index) => (
