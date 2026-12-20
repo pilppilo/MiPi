@@ -3,7 +3,7 @@
 Engineering, boundary, and behavioural specification for replacing MiPi's `D · Spaces` web shell (MIPI-35) with the calmer, professional app layout approved in **MIPI-128**.
 
 - **Reference design:** [MiPi web UI redesign](https://claude.ai/artifact/713ZJSkQph9kE8Ami9xYTY) (artifact source `1796779742-c1bb`, `"Try it"` artboard for chat/sidebar). MIPI-130 screens are on its "Settings & Workbench (MIPI-130)" page (source `1796803988-36e5`); this file carries everything needed from them.
-- **Why this file exists:** coding agents run in headless VMs and cannot open `claude.ai` artifacts. Every architectural rule, interaction contract, locked decision, and visual token needed to implement MIPI-128 through MIPI-134 lives here before code starts.
+- **Why this file exists:** coding agents run in headless VMs and cannot open `claude.ai` artifacts. Every architectural rule, interaction contract, locked decision, and visual token needed to implement MIPI-128 through MIPI-134, MIPI-168 and MIPI-169 lives here before code starts.
 
 ## Scope and implementation order
 
@@ -19,6 +19,8 @@ Land in this order so core contracts, extensions, the DOM-free session core, and
 | 5     | **MIPI-130** + **MIPI-71 (Workbench Stop)**                           | `src/client/`, `Platform.storage`                                                                         | Restyle Settings, Workbench, and forms (drawn; see "MIPI-130: Settings, Workbench and forms" below), add light/dark/system switch, preserve all capability gates, and add Stop to running Workbench tasks.                                    |
 | 6     | **MIPI-132**                                                          | `src/agent/`, `src/extensions/builtin/history-search/`, `src/protocol.ts`, `src/client/`                  | Extract pure read-only entry scanner into core, keep `history-search` extension as a thin model/subagent wrapper, add archived visibility scope and jump-to-entry loading, and plug submit-only search into `Ctrl/Cmd+K` behind a capability. |
 | 7     | **MIPI-134**                                                          | `src/agent/delivery.ts`, `src/doors/`, `public/sw.js`, Worker secrets, DB fixture                         | Multi-door `Delivery.tellOwner` fan-out, VAPID secrets, SSRF-checked subscription storage (`pnpm fixture:capture`), `WakeSource` outbox, and `sw.js` push listeners with no fetch/cache handler.                                              |
+| 8     | **MIPI-168**                                                          | `src/client/`                                                                                             | Native phone look for the MiPi design: message box, model sheet, drawer, bot settings, gestures. Desktop unchanged (see "MIPI-168 and MIPI-169" below).                                                                                       |
+| 9     | **MIPI-169**                                                          | `src/client/`, `src/client/session/`, `Platform.storage`                                                  | The Modern design for phone and PC, and the picker to switch from MiPi. After MIPI-168.                                                                                                                                                       |
 
 ## Architectural invariants
 
@@ -301,6 +303,114 @@ Decided during the build, where the drawings or this section left a choice:
 - **Workbench**: a card's time counts from when the screen first saw the task (the graph carries no start time).
 - **Not rebuilt into rows**: the personal-vault move box and the login and missing-secret cards in chat take the new look (group fill, soft fields, pills) by style alone.
 
+### MIPI-168 and MIPI-169: the native phone look, and Modern
+
+Approved by the owner from a mockup on 19 December 2026 (MIPI-168, and Modern on a phone; Modern on a PC waits for review). The mockup runs from this repo: `docs/mockups/native-and-modern/`. It has sample data and shortcuts, so this section wins where they differ.
+
+Two terms. **MiPi** is the design this file has described so far. **Modern** is a second, whole design laid out like the AI apps of late 2026. MIPI-168 changes MiPi on a phone and builds the parts both share; MIPI-169 adds Modern and the choice between them.
+
+#### Shared parts (MIPI-168)
+
+Below `44rem` only. Desktop keeps its layout, components and look.
+
+- **Sheet:** rises from the bottom over a dimmed screen. `fit` is as tall as its content, floats `8px` clear of the edges, radius `38px`; `tall` reaches `12px` under the status bar and pushes the app back (scale `0.92`). It follows the finger; a drag past 40% or a flick closes it; a list inside scrolls first and only hands over at its top. `Esc` takes the topmost sheet only. Opening one blurs the field, makes the app `inert`, and gives focus back on close.
+- **Sheet bar:** a `44px` round button on the left (✕, or ‹ on a pushed page), the title centred with the bot's name under it, an optional round ✓ on the right.
+- **Pages in a tall sheet:** the second slides in from the right while the first steps back 28%; a swipe right takes it back.
+- **Message box:** one line at rest (`54px`, radius `27px`): + and the placeholder. Focused, or holding text, pictures, an error or queued messages, it opens to two lines with the model pill under the text. Send shows only when there is something to send; Stop while a reply runs; both when both apply (the running-composer rule above still holds). Pressing its buttons keeps the keyboard up. The + stays pressable on a model that can't read images and then says so.
+- **Model pill and sheet:** one pill with the model's name, then its effort in `--muted`; no effort for a model with one level. It opens a `fit` sheet: models grouped by provider, each with its context size and whether it reads images, a tick on the chosen one, and Thinking pinned below as a slider with one stop per level the model takes. Each pick saves at once and the sheet stays open. Without `models.configure` the sheet has no slider.
+- **Header:** no bar and no border. Menu, the bot's mark and name, and the space button float over the transcript, which fades out under them. "Asleep" isn't shown; Working, Waiting, Archived and connection problems are.
+- **Drawer:** the chat slides aside with rounded corners and follows the finger from anywhere but the first `16px`, which is Safari's own back swipe. Settings, Search and New sit in a row at the bottom; New offers Side chat or Bot. The connection shows only when it isn't connected.
+- **Bot settings:** pressing the name opens a `tall` sheet in place of the details panel: purpose, Model, Toolkit, Context, Personality, Appearance, Activity, Show system entries, and Archive, which asks in a small sheet. Everything in `ConversationDetails.tsx` keeps a home here, the "It can use" list included. A cobot or side chat has Rename instead of Personality and Appearance.
+- **Held message:** holding one for `380ms` lifts it over the blurred chat with Copy and Quote in reply. Only the last reply shows its actions in the transcript.
+- **Menus** (`ChoiceMenu`): pop out of their control with the tick on the left; same keys and roles as today.
+- **New side chat** asks its name in an alert. **New bot**, **search** and **Settings** use the same sheets and rows; search gets a ✕.
+
+**Must keep.** None of this is in the mockup's sample data, so check each one by hand and by test:
+
+- approval cards, hold alerts above the chat, and the read-only banner with Restore
+- queued messages, **Send now**, and a stopped message coming back to its draft
+- every capability gate, with empty and partial sets (`test/chat-session-capabilities.test.tsx`)
+
+**Not as the mockup does it:**
+
+- Copy uses `navigator.clipboard.writeText` from the press itself, and says so when the browser refuses. Menus are React elements, never `innerHTML`.
+- Every layer (sheet, alert, menu, held message) joins the one topmost-first `Esc` order, makes what is behind it `inert`, and gives focus back. The mockup's side chat alert does neither.
+
+#### Colours of the phone look (light / dark)
+
+| Token                            | Light                 | Dark                  |
+| -------------------------------- | --------------------- | --------------------- |
+| `--bg`                           | `#ffffff`             | `#151517`             |
+| `--side`                         | `#f2f2f4`             | `#0b0b0c`             |
+| `--ink` / `--muted`              | `#17171a` / `#6c6c74` | `#f2f2f4` / `#9a9aa2` |
+| `--soft` (bubble) / `--sel`      | `#f1f1f4` / `#e6e6ea` | `#26262a` / `#323237` |
+| `--sheet` / `--group` on a sheet | `#f2f2f5` / `#ffffff` | `#1b1b1e` / `#28282c` |
+
+The violet accents, `--danger` and the warning colours stay as they are, used for what acts. `--bg` differs from desktop's in the dark, so `THEME_COLORS` and the theme-color metas must answer for the screen shown. Text is `17px`, in the device's own font first (`-apple-system`), then Inter; names keep Manrope.
+
+#### Motion
+
+Springs, as a CSS `linear()` curve in one token. Sheets `520ms`, the drawer `500ms`, pushed pages `460ms`, menus and small parts `400ms` or so. This goes past the `200ms` and `450ms` limits above, on a phone only: the curve covers most of the way in the first third, and everything that moves can be caught by a finger. `prefers-reduced-motion` turns it all off; `prefers-reduced-transparency` makes glass solid.
+
+A blur on a small element fades near its edges in Chrome. The CSS minifier also dropped the unprefixed `backdrop-filter` in the mockup's build when both spellings were written: check the built file.
+
+#### Modern: places (MIPI-169)
+
+Chats and bots are never in one list.
+
+- **Chat** holds MiPi and side chats.
+- **Bots** holds every bot, MiPi included, with one live line each, the most pressing first: what it asks, paused, working, its next reminder, its purpose. A red count shows on Bots while any waits for a yes. A bot's chat and its cobots' chats belong to Bots.
+- **Workbench** shows with `activity`, as today.
+
+#### Modern: look
+
+Pure `#ffffff` or `#000000` pages on a phone, neutral greys, no tint; filled controls are `--ink` on `--bg`. Only bot marks carry colour, flat instead of shaded. The model shows as plain text. An empty chat is a greeting by time of day and "What should we work on?", with no mark.
+
+#### Modern on a phone
+
+- **Tabs** under the message box: Chat, Bots, Workbench. The open one is filled, in a pill. They tuck away while the box is open.
+- **Message box:** the placeholder is centred until it opens.
+- **Menu:** the page blurs and the menu lies over it: MiPi, Bots and Workbench as large links, then side chats. New chat bottom left; Search and Settings share a capsule bottom right.
+- **Bots** is a list; a bot opens its page, which swipes back. "Message <bot>" at its bottom opens the chat, and Back from that chat returns to the page.
+- **Top right in Chat:** New side chat and settings in one capsule. In a bot's chat: its settings.
+
+#### Modern on a PC (waits for the owner's review)
+
+- **Left, `268px`:** MiPi, Bots, Workbench, then one list that follows the place: side chats, or bots with their cobots. Hide, Search and New on top, Settings at the bottom.
+- **Middle:** the conversation, in the `45rem` column. In an empty chat the message box sits mid-page under its question.
+- **Right, `344px`:** the open bot's controls beside its chat, shown and hidden from a button in the header. From `68rem`; below that they lie over the chat and start hidden. Approvals show in the chat only.
+- Hold alerts keep their place in the sidebar. The mockup leaves them out.
+- The model list hangs from its pill; other sheets are centred windows. No tabs, swipes or held-message menu.
+
+Its greys as drawn, to settle with the review. In the dark, `--bg` differs from the phone's and from MiPi's, so `THEME_COLORS` and the theme-color metas follow design, theme and screen together.
+
+| Token (PC)            | Light                 | Dark                  |
+| --------------------- | --------------------- | --------------------- |
+| `--side` / `--bg`     | `#f7f7f8` / `#ffffff` | `#0c0c0d` / `#141415` |
+| `--soft` / `--bubble` | `#f0f0f1` / `#f0f0f2` | `#242426` / `#28282b` |
+| `--box` (message box) | `#f4f4f5`             | `#212123`             |
+| `--group` / `--sheet` | `#f4f4f5` / `#ffffff` | `#1e1e20` / `#1b1b1d` |
+
+#### Modern: a bot's page
+
+| Section                                                    | Needs                                                |
+| ---------------------------------------------------------- | ---------------------------------------------------- |
+| Approve or deny, Stop, cobots, all of today's bot settings | Nothing new: `approvals`, `run.control` and the rest |
+| Computers switch                                           | Nothing new: `bot.toolGroups`                        |
+| Reminders                                                  | MIPI-170                                             |
+| Pause one bot                                              | MIPI-171                                             |
+| Plugs and web search                                       | MIPI-172                                             |
+| Browser                                                    | MIPI-158                                             |
+| Rules                                                      | MIPI-156 (a brainstorm)                              |
+
+Each section shows only once its feature exists and is advertised. The mockup's values for the last five are made up and must never ship.
+
+#### Choosing the design
+
+Settings → Appearance: a small drawing of each design; a tap switches at once. Kept per device through `Platform.storage` (the pure part in `src/client/session/`, as the theme has), set as `data-style` on `<html>` before the first paint. Unknown or unset is MiPi. It is called **design** on screen: "look" already means a bot's icon. Light, Dark and System stay a separate choice.
+
+Open before MIPI-169 is built: whether the Bots list and page go in the URL and Back history; where the Activity panel goes beside a bot's controls on a PC; the picker in the PC's Settings.
+
 ### Baseline `D · Spaces` reference (`src/client/styles.css` before MIPI-129)
 
 Kept for diffing MIPI-129 against the existing tokens:
@@ -321,7 +431,7 @@ Kept for diffing MIPI-129 against the existing tokens:
 
 ## Locked decisions
 
-Decisions 1–9 were approved on MIPI-128; 10–12 on MIPI-130 (9 December 2026):
+Decisions 1–9 were approved on MIPI-128; 10–12 on MIPI-130 (9 December 2026); 13–16 on MIPI-168 and MIPI-169 (19 December 2026):
 
 | #   | Issue    | Decision                                       | Locked choice                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | --- | -------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -337,3 +447,7 @@ Decisions 1–9 were approved on MIPI-128; 10–12 on MIPI-130 (9 December 2026)
 | 10  | MIPI-130 | Look and feel of Settings, Workbench and forms | Follow the Claude app's own Settings: soft filled groups with no outline, one-line rows with the value on the right, editing on its own page (Save, or ✓ on a phone, disabled until something changes), destructive actions as a red row at the bottom, and real motion (sheet up, push in, under `450ms`). No outlined boxes or web-style forms.                                                                                               |
 | 11  | MIPI-130 | Where the theme switch lives                   | Settings → General (Appearance) on desktop; a Theme row on the phone's Settings root. Kept per device in `Platform.storage`, default `system`.                                                                                                                                                                                                                                                                                                  |
 | 12  | MIPI-130 | Settings sections                              | General (new, first and default), Models & Providers, Vault, Usage, Diagnostics, Archived (moves last). Add actions are rows at the end of their group, not header buttons. Delete provider moves into the provider's page.                                                                                                                                                                                                                     |
+| 13  | MIPI-168 | Native phone look                              | Approved from the mockup. Phone only, below `44rem`; desktop unchanged. Springs past the earlier motion limits.                                                                                                                                                                                                                                                                                                                                 |
+| 14  | MIPI-168 | Model and thinking on a phone                  | One pill and one sheet, replacing the two pickers under the message box. Saves on each pick.                                                                                                                                                                                                                                                                                                                                                    |
+| 15  | MIPI-169 | Two designs, not themes                        | MiPi and Modern differ in layout. No tints, wallpapers or colour themes.                                                                                                                                                                                                                                                                                                                                                                        |
+| 16  | MIPI-169 | Chats and bots                                 | Separate places in Modern, never one mixed list.                                                                                                                                                                                                                                                                                                                                                                                                |
