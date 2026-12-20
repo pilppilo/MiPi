@@ -54,6 +54,8 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const phone = useMedia(PHONE_LAYOUT);
   const [typingHere, setTypingHere] = useState(false);
   const [choosingModel, setChoosingModel] = useState(false);
+  /** The box had focus as the sheet opened, and gets it back: it must be open then, or the pill can't take it. */
+  const focusReturns = useRef(false);
   const isConnected = session.status === "connected";
   const draft =
     activeConversationId === undefined ? "" : (session.drafts.get(activeConversationId) ?? "");
@@ -167,6 +169,8 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
     : [];
 
   const now = phone ? runningModel(options, activeConversation) : undefined;
+  // A current agent with none to pick: a lone thinking menu would say nothing.
+  const noModels = phone && known?.models.length === 0;
   const openOnPhone =
     (typingHere && !readOnly) ||
     choosingModel ||
@@ -332,7 +336,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
             </button>
           </>
         )}
-        {activeConversation === undefined ? null : now !== undefined ? (
+        {activeConversation === undefined || noModels ? null : now !== undefined ? (
           <button
             className="model-pill"
             type="button"
@@ -340,7 +344,11 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
             aria-label={`Model, ${now.name}${configurable ? `, thinking ${effortName(now.effort)}` : ""}`}
             inert={!openOnPhone}
             disabled={!isConnected || readOnly}
-            onClick={() => setChoosingModel(true)}
+            onClick={(event) => {
+              focusReturns.current =
+                event.currentTarget.form?.contains(document.activeElement) === true;
+              setChoosingModel(true);
+            }}
           >
             <span>{now.name}</span>
             {configurable && effortLevels(now.model).length > 1 ? (
@@ -349,7 +357,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           </button>
         ) : (
           <>
-            <span className="prompt-picker">
+            <span className="prompt-picker" inert={phone && !openOnPhone}>
               <ConversationModelPicker
                 id="prompt-model"
                 label="Model"
@@ -363,7 +371,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
               />
             </span>
             {configurable ? (
-              <span className="prompt-picker">
+              <span className="prompt-picker" inert={phone && !openOnPhone}>
                 <ConversationEffortPicker
                   id="prompt-effort"
                   label="Thinking"
@@ -416,7 +424,10 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           disabled={!isConnected || readOnly}
           onConfigure={(change) => session.configureConversation(activeConversation.id, change)}
           onRefusalSeen={() => session.clearError()}
-          onClose={() => setChoosingModel(false)}
+          onClose={() => {
+            setChoosingModel(false);
+            setTypingHere(focusReturns.current);
+          }}
         />
       ) : null}
     </form>

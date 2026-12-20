@@ -29,7 +29,10 @@ export function pan(element: HTMLElement, gesture: Pan): () => void {
 
   const down = (target: EventTarget | null, x: number, y: number): void => {
     dragging = false;
-    start = target instanceof Element && gesture.begin(target, x) ? { x, y, target } : undefined;
+    // Safari can name the text under the finger instead of its element.
+    const element =
+      target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    start = element !== null && gesture.begin(element, x) ? { x, y, target: element } : undefined;
   };
 
   const move = (event: Event, x: number, y: number): void => {

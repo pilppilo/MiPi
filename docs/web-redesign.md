@@ -341,7 +341,7 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 - `Sheet` is the `fit` size only. The `tall` size, pushed pages and the ✓ come with the first screen that needs them, as do the phone's page colours and type.
 - A sheet is drawn outside `#root` and takes `Esc` before the window's own listener, so a closing sheet never stops a reply.
 - A pick shows at once and goes back if the agent refuses it, with the reason in the sheet.
-- A new model gets the effort that was asked for, not what the last model could do.
+- A new model gets the effort the conversation has, as far as it goes, as on desktop: a model that is gone doesn't turn it off.
 
 #### Colours of the phone look (light / dark)
 

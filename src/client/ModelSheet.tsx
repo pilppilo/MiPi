@@ -44,7 +44,7 @@ export interface RunningModel {
   readonly name: string;
   /** How hard it thinks: `chosenEffort`, as far as the model goes. */
   readonly effort: ModelThinkingLevel;
-  /** What was asked for. A new model takes this one, so a weaker model in between, or a gone one, loses nothing. */
+  /** What was asked for. A new model takes this one, so a model that is gone doesn't turn it off. */
   readonly chosenEffort: ModelThinkingLevel;
 }
 
@@ -81,9 +81,9 @@ const about = (model: ModelChoice): string =>
 function usePicked<T extends string>(
   current: T,
   send: (value: T) => Promise<MutationResult> | void,
-): readonly [shown: T, pick: (value: T) => void, refusal: string | undefined] {
+  onRefusal: (message: string | undefined) => void,
+): readonly [shown: T, pick: (value: T) => void] {
   const [picked, setPicked] = useState<T>();
-  const [refusal, setRefusal] = useState<string>();
   const latest = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -96,19 +96,19 @@ function usePicked<T extends string>(
     const turn = ++latest.current;
     clearTimeout(timer.current);
     setPicked(value);
-    setRefusal(undefined);
+    onRefusal(undefined);
     void Promise.resolve(send(value)).then((result) => {
       // A later pick answers for itself.
       if (turn !== latest.current) return;
       if (result !== undefined && !result.ok) {
         setPicked(undefined);
-        setRefusal(result.message);
+        onRefusal(result.message);
         return;
       }
       timer.current = setTimeout(() => setPicked(undefined), SETTLE_MS);
     });
   };
-  return [picked ?? current, pick, refusal];
+  return [picked ?? current, pick];
 }
 
 export function ModelSheet({
@@ -132,20 +132,27 @@ export function ModelSheet({
   readonly onClose: () => void;
 }) {
   const { options, effort, chosenEffort } = running;
-  const [chosen, pickModel, modelRefusal] = usePicked(modelKey(running.ref), (key) => {
-    const ref = parseModelKey(key);
-    if (ref === undefined) return;
-    return onConfigure(
-      configurable
-        ? { model: ref, thinkingLevel: clampEffort(findModel(options, ref), chosenEffort) }
-        : { model: ref },
-    );
-  });
-  const model = findModel(options, parseModelKey(chosen));
-  const [level, pickLevel, levelRefusal] = usePicked<ModelThinkingLevel>(effort, (thinkingLevel) =>
-    onConfigure({ thinkingLevel }),
+  // One for both picks: the latest says whether it was taken.
+  const [refusal, setRefusal] = useState<string>();
+  const [chosen, pickModel] = usePicked(
+    modelKey(running.ref),
+    (key) => {
+      const ref = parseModelKey(key);
+      if (ref === undefined) return;
+      return onConfigure(
+        configurable
+          ? { model: ref, thinkingLevel: clampEffort(findModel(options, ref), chosenEffort) }
+          : { model: ref },
+      );
+    },
+    setRefusal,
   );
-  const refusal = modelRefusal ?? levelRefusal;
+  const model = findModel(options, parseModelKey(chosen));
+  const [level, pickLevel] = usePicked<ModelThinkingLevel>(
+    effort,
+    (thinkingLevel) => onConfigure({ thinkingLevel }),
+    setRefusal,
+  );
   const seen = useEffectEvent(onRefusalSeen);
   useEffect(() => {
     if (refusal === undefined) return;
@@ -240,7 +247,7 @@ function Thinking({
           data-own-drag="true"
           style={{ "--at": at / last } as CSSProperties}
           onPointerDown={(event) => {
-            if (disabled) return;
+            if (disabled || event.button !== 0) return;
             event.currentTarget.setPointerCapture(event.pointerId);
             setHeld(under(event));
           }}
@@ -249,8 +256,9 @@ function Thinking({
           }}
           onPointerUp={(event) => {
             if (held === undefined) return;
-            onPick(under(event));
             setHeld(undefined);
+            // The connection may have gone while it was held.
+            if (!disabled) onPick(under(event));
           }}
           onPointerCancel={() => setHeld(undefined)}
         >

@@ -173,7 +173,23 @@ describe("the message box on a phone", () => {
       } as unknown as ModelOptions,
     });
     expect(document.querySelector(".model-pill")).toBeNull();
-    expect(ui.host.querySelector(".prompt-picker")).not.toBeNull();
+    // Out of the way of the one line at rest, like the pill.
+    expect(ui.host.querySelector(".prompt-picker")!.hasAttribute("inert")).toBe(true);
+    ui.rerender(
+      composer({
+        draft: "Hi",
+        options: {
+          defaultModel: "a/b",
+          models: [{ id: "a/b", name: "B" }],
+        } as unknown as ModelOptions,
+      }),
+    );
+    expect(ui.host.querySelector(".prompt-picker")!.hasAttribute("inert")).toBe(false);
+  });
+
+  it("has no + without chat.images", () => {
+    open({ draft: "Hi", capabilities: ["models.configure"] });
+    expect(document.querySelector(".prompt-add")).toBeNull();
   });
 });
 
@@ -258,7 +274,7 @@ describe("the model sheet", () => {
 
   it("shows no pill with no models to pick", () => {
     open({ draft: "Hi", options: { ...modelOptionsFixture, models: [] } });
-    expect(document.querySelector(".model-pill")).toBeNull();
+    expect(document.querySelector(".model-pill, .prompt-picker")).toBeNull();
   });
 
   it("puts a refused pick back, says why, and doesn't leave the error behind it", async () => {
@@ -292,6 +308,120 @@ describe("the model sheet", () => {
     expect(document.activeElement).toBe(pill());
     expect(onWindow).not.toHaveBeenCalled();
     window.removeEventListener("keydown", onWindow);
+  });
+});
+
+it("gives focus back to the pill of an empty box, which stays open for it", () => {
+  const ui = open();
+  act(() => ui.host.querySelector("textarea")!.focus());
+  act(() => pill().focus());
+  click(pill());
+  press("Escape");
+  passes(300);
+  expect(document.activeElement).toBe(pill());
+  expect(pill().hasAttribute("inert")).toBe(false);
+  act(() => pill().blur());
+  expect(isOpen(ui)).toBe(false);
+});
+
+it("says why the latest pick was refused, and nothing once one is taken", async () => {
+  const answers: MutationResult[] = [
+    { ok: false, message: "No model" },
+    { ok: false, message: "No effort" },
+    { ok: true },
+  ];
+  open({ draft: "Hi", configure: () => Promise.resolve(answers.shift()!) });
+  click(pill());
+  const why = () => sheet()!.querySelector('[role="alert"]')?.textContent;
+  const slide = (value: string) =>
+    act(async () => {
+      const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, value);
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await act(async () => click(radio("Big Model")));
+  expect(why()).toBe("No model");
+  await slide("1");
+  expect(why()).toBe("No effort");
+  await slide("0");
+  expect(why()).toBeUndefined();
+});
+
+describe("dragging", () => {
+  const touch = (target: Node, type: string, clientY: number): void => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "touches", {
+      value: type === "touchend" ? [] : [{ clientX: 50, clientY }],
+    });
+    act(() => void target.dispatchEvent(event));
+  };
+  /** Drags down by `distance` in ten moves, `ms` apart. */
+  const drag = (target: Node, distance: number, ms: number): void => {
+    touch(target, "touchstart", 100);
+    for (let step = 1; step <= 10; step += 1) {
+      passes(ms);
+      touch(target, "touchmove", 100 + (distance * step) / 10);
+    }
+    touch(target, "touchend", 0);
+  };
+  let onClose: ReturnType<typeof vi.fn>;
+  const openSheet = (): Node => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+    onClose = vi.fn();
+    mount(
+      <Sheet title="Model" onClose={onClose as () => void}>
+        one
+      </Sheet>,
+    );
+    // Safari can name the text itself as what was touched.
+    return sheet()!.querySelector("h2")!.firstChild!;
+  };
+
+  it("closes a sheet on a long drag or a flick, and puts a short slow one back", () => {
+    const text = openSheet();
+    drag(text, 100, 40);
+    passes(300);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(sheet()!.style.translate).toBe("");
+    drag(text, 100, 10);
+    passes(300);
+    expect(onClose).toHaveBeenCalledOnce();
+    cleanup();
+    drag(openSheet(), 300, 40);
+    passes(300);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a drag once the sheet is leaving", () => {
+    const text = openSheet();
+    press("Escape");
+    drag(text, 60, 5);
+    expect(sheet()!.style.translate).toBe("");
+  });
+
+  it("saves thinking where a drag lets go, and not for the right button or once disconnected", async () => {
+    const configure = vi.fn(saved);
+    const ui = open({ draft: "Hi", configure });
+    click(pill());
+    const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
+    slider.setPointerCapture = () => undefined;
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 0, width: 228 } as DOMRect);
+    const point = (type: string, clientX: number, button = 0) =>
+      act(async () => {
+        slider.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, button }));
+      });
+    await point("pointerdown", 14, 2);
+    await point("pointerup", 14, 2);
+    expect(configure).not.toHaveBeenCalled();
+    await point("pointerdown", 214);
+    await point("pointermove", 114);
+    expect(configure).not.toHaveBeenCalled();
+    await point("pointerup", 114);
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
+    await point("pointerdown", 14);
+    ui.rerender(composer({ draft: "Hi", configure, readOnly: true }));
+    await point("pointerup", 14);
+    expect(configure).toHaveBeenCalledOnce();
   });
 });
 

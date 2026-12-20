@@ -102,11 +102,14 @@ export function Sheet({
       axis: "y",
       begin: (target) => target.closest("input, textarea, [data-own-drag]") === null,
       accept: (distance, target) => {
+        if (leavingRef.current !== undefined) return false;
         if (distance < 0 || scrolledInside(target, panel)) return false;
         panel.classList.add("is-held");
         return true;
       },
       move: (distance) => {
+        // Esc may close it under the finger.
+        if (leavingRef.current !== undefined) return;
         const down = Math.max(0, distance);
         panel.style.translate = `0 ${down}px`;
         if (dimRef.current !== null)
@@ -114,6 +117,7 @@ export function Sheet({
       },
       end: (distance, speed) => {
         panel.classList.remove("is-held");
+        if (leavingRef.current !== undefined) return;
         if (distance > panel.offsetHeight * 0.4 || (speed > 0.5 && distance > 20)) {
           close();
           return;

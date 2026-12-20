@@ -55,6 +55,11 @@
   transition: opacity 0.26s;
 }
 
+/* On its way out it takes no more presses. */
+.phone-sheet-layer:not(.is-risen) {
+  pointer-events: none;
+}
+
 .is-risen > .phone-sheet-dim {
   opacity: 1;
 }
@@ -166,6 +171,11 @@
   padding: 0 16px 18px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* With nothing pinned under it, the last row clears the home indicator itself. */
+.phone-sheet-scroll:last-child {
+  padding-block-end: calc(18px + var(--safe-bottom) * 0.4);
 }
 
 .phone-sheet :is(.ui-caption, .ui-footnote) {

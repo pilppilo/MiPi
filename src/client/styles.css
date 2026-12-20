@@ -1061,6 +1061,11 @@ textarea {
   padding-inline-start: 20px;
 }
 
+/* Stop sits on the line too. */
+.prompt-bar--phone:has(.stop-button) {
+  padding-inline-end: 56px;
+}
+
 .prompt-bar--phone.is-open {
   padding: 13px 18px 55px;
 }
@@ -1083,7 +1088,7 @@ textarea {
   pointer-events: none;
 }
 
-.prompt-bar--phone .prompt-controls > button {
+.prompt-bar--phone .prompt-controls > :is(button, .prompt-picker):not([inert]) {
   pointer-events: auto;
 }
 
@@ -1100,6 +1105,11 @@ textarea {
 
 .prompt-bar--phone :is(.send-button, .stop-button) {
   animation: prompt-button-in 0.4s var(--spring);
+}
+
+/* An older agent's model menu, out of the way of the one line at rest. */
+.prompt-bar--phone .prompt-picker[inert] {
+  opacity: 0;
 }
 
 /* A finger needs more than what is drawn. */
