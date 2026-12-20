@@ -1,0 +1,1216 @@
+import {
+  type KeyboardEvent,
+  type WheelEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { Markdown } from "./Markdown.tsx";
+import type { Options, Stamp, ToolDiagnostic } from "../protocol.ts";
+import { greeting } from "./Modern.tsx";
+import { useModern } from "./style.ts";
+import { BotMark, CheckIcon, ChevronIcon, CloseIcon, CopyIcon } from "./marks.tsx";
+import { toolName } from "./names.ts";
+import { isNoSend } from "../lib/proactive-text.ts";
+import {
+  type ConversationSnapshot,
+  readableError,
+  type TranscriptEntry,
+  type TranscriptGap,
+  type TranscriptToolCall,
+  type ToolProgress,
+} from "./session/session-state.ts";
+import type { PiSession } from "./usePiSession.ts";
+
+interface TranscriptProps {
+  readonly session: PiSession;
+  readonly showSystem: boolean;
+  readonly readOnly: boolean;
+}
+
+/** Close enough to the end to keep following it. */
+const atLatest = (transcript: HTMLElement): boolean =>
+  transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 48;
+
+/**
+ * The open conversation, kept on its latest message until the owner scrolls up. Another space takes its place
+ * (unmounts it), so coming back lands on the latest message like opening the conversation fresh.
+ */
+export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
+  const transcriptRef = useRef<HTMLElement | null>(null);
+  const pinToLatestRef = useRef(true);
+  const renderedConversationRef = useRef<number | undefined>(undefined);
+  const transcriptHeightRef = useRef(0);
+  const autoScrollingRef = useRef(false);
+  const autoScrollFrameRef = useRef<number | undefined>(undefined);
+  const autoScrollStartRef = useRef(0);
+  const autoScrollTargetRef = useRef(0);
+  const autoScrollStartedAtRef = useRef(0);
+  const firstEntryRef = useRef<number | undefined>(undefined);
+  const lastSendingRef = useRef<string | undefined>(undefined);
+  // A jump to a search hit (MIPI-132): scrolling to it, so position tracking mustn't pin to the latest meanwhile; and the
+  // row marked, with the timer that unmarks it.
+  const jumpScrollCleanupRef = useRef<(() => void) | undefined>(undefined);
+  const markedRef = useRef<{ row: HTMLElement; timer: number } | undefined>(undefined);
+  const { activeConversation, activeConversationId } = session;
+  const modern = useModern();
+  const here = session.conversations.find(({ id }) => id === session.activeConversationId);
+  const jump = session.jump;
+  const jumpReady =
+    jump !== undefined && jump.status === "ready" && jump.conversationId === activeConversationId;
+  const live = activeConversation?.live ?? null;
+  // Behind a running reply, a message on its way shows in the composer's queue instead.
+  const sending =
+    live?.active === true
+      ? []
+      : session.sending.filter(({ conversationId }) => conversationId === activeConversationId);
+  // The failed reply's own line already says why, in the quiet chat.
+  const failureInChat = !showSystem && activeConversation?.entries.at(-1)?.ended === "failed";
+  const toolRunning = activeConversation?.tools.some(({ status }) => status !== "done") === true;
+  const thinking =
+    sending.length > 0 || (live?.active === true && live.text.length === 0 && !toolRunning);
+
+  const stopAutoScroll = (): void => {
+    if (autoScrollFrameRef.current !== undefined) cancelAnimationFrame(autoScrollFrameRef.current);
+    autoScrollFrameRef.current = undefined;
+    autoScrollingRef.current = false;
+  };
+
+  const followLatest = (transcript: HTMLElement): void => {
+    const target = Math.max(0, transcript.scrollHeight - transcript.clientHeight);
+    if (Math.abs(target - transcript.scrollTop) <= 1) {
+      transcript.scrollTop = target;
+      stopAutoScroll();
+      return;
+    }
+    autoScrollStartRef.current = transcript.scrollTop;
+    autoScrollTargetRef.current = target;
+    autoScrollStartedAtRef.current = performance.now();
+    if (autoScrollFrameRef.current !== undefined) return;
+    autoScrollingRef.current = true;
+    const step = (time: number): void => {
+      const elapsed = time - autoScrollStartedAtRef.current;
+      const progress = Math.min(elapsed / 180, 1);
+      const eased = progress * progress * (3 - 2 * progress);
+      const start = autoScrollStartRef.current;
+      const target = autoScrollTargetRef.current;
+      transcript.scrollTop = start + (target - start) * eased;
+      if (progress >= 1 || Math.abs(target - transcript.scrollTop) <= 1) {
+        transcript.scrollTop = target;
+        autoScrollFrameRef.current = undefined;
+        autoScrollingRef.current = false;
+        return;
+      }
+      autoScrollFrameRef.current = requestAnimationFrame(step);
+    };
+    autoScrollFrameRef.current = requestAnimationFrame(step);
+  };
+
+  /** Takes the mark off the row a jump marked, and stops its timer. */
+  const unmark = (): void => {
+    const marked = markedRef.current;
+    if (marked === undefined) return;
+    window.clearTimeout(marked.timer);
+    marked.row.classList.remove("transcript-jumped", "transcript-jumped--still");
+    markedRef.current = undefined;
+  };
+
+  /** A jump's scroll is over, or the owner took over: position tracking counts again. */
+  const endJumpScroll = (): void => {
+    jumpScrollCleanupRef.current?.();
+    jumpScrollCleanupRef.current = undefined;
+  };
+
+  /**
+   * A message a search found (MIPI-132): to the middle of the view, which stops following the latest message, and
+   * marked for a moment. A row the quiet chat folded or hid has no place of its own: the next row shown stands in for
+   * it, else the one before. Runs before the bottom-pinning below, so nothing scrolls to the latest first.
+   */
+  const scrollToJump = (transcript: HTMLElement, entryId: number): void => {
+    const rows = [...transcript.querySelectorAll<HTMLElement>("[data-entry-id]")];
+    const idOf = (row: HTMLElement): number => Number(row.dataset["entryId"]);
+    const row =
+      rows.find((each) => idOf(each) === entryId) ??
+      rows.find((each) => idOf(each) > entryId) ??
+      rows.findLast((each) => idOf(each) < entryId);
+    if (row === undefined) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    pinToLatestRef.current = false;
+    stopAutoScroll();
+    unmark();
+    endJumpScroll();
+    if (!reduced) {
+      // Smooth scrolling passes near the latest message on its way up: tracking waits until it ends.
+      transcript.addEventListener("scrollend", endJumpScroll, { once: true });
+      const timer = window.setTimeout(endJumpScroll, 1_000);
+      jumpScrollCleanupRef.current = () => {
+        transcript.removeEventListener("scrollend", endJumpScroll);
+        window.clearTimeout(timer);
+      };
+    }
+    row.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+    const mark = reduced ? "transcript-jumped--still" : "transcript-jumped";
+    // Restarts the animation when the same row is marked again.
+    void row.offsetWidth;
+    row.classList.add(mark);
+    markedRef.current = { row, timer: window.setTimeout(unmark, 1_500) };
+  };
+
+  useLayoutEffect(() => {
+    const transcript = transcriptRef.current;
+    if (transcript === null) return;
+
+    if (jumpReady && jump !== undefined) {
+      renderedConversationRef.current = activeConversationId;
+      firstEntryRef.current = activeConversation?.entries[0]?.id;
+      transcriptHeightRef.current = transcript.scrollHeight;
+      scrollToJump(transcript, jump.entryId);
+      session.clearJump();
+      return;
+    }
+
+    const firstEntry = activeConversation?.entries[0]?.id;
+    const previousFirst = firstEntryRef.current;
+    firstEntryRef.current = firstEntry;
+    // Sending goes back to the latest message, wherever the owner had scrolled.
+    const lastSending = session.sending.findLast(
+      ({ conversationId }) => conversationId === activeConversationId,
+    )?.id;
+    if (lastSending !== undefined && lastSending !== lastSendingRef.current) {
+      pinToLatestRef.current = true;
+    }
+    lastSendingRef.current = lastSending;
+    const conversationChanged = renderedConversationRef.current !== activeConversationId;
+    const previousHeight = transcriptHeightRef.current;
+    transcriptHeightRef.current = transcript.scrollHeight;
+    if (conversationChanged) {
+      renderedConversationRef.current = activeConversationId;
+      pinToLatestRef.current = true;
+      endJumpScroll();
+      stopAutoScroll();
+      transcript.scrollTop = transcript.scrollHeight;
+      return;
+    }
+    if (!pinToLatestRef.current) {
+      // Earlier messages loaded above: what the owner is reading stays where it is.
+      if (firstEntry !== undefined && previousFirst !== undefined && firstEntry < previousFirst) {
+        transcript.scrollTop += transcript.scrollHeight - previousHeight;
+      }
+      return;
+    }
+    if (transcript.scrollHeight === previousHeight && atLatest(transcript)) return;
+
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      stopAutoScroll();
+      transcript.scrollTop = transcript.scrollHeight;
+      return;
+    }
+
+    followLatest(transcript);
+  });
+
+  useEffect(
+    () => () => {
+      stopAutoScroll();
+      endJumpScroll();
+      unmark();
+    },
+    [],
+  );
+
+  const jumpMissing =
+    jump !== undefined && jump.status === "missing" && jump.conversationId === activeConversationId;
+
+  // The composer growing, or the window resizing, takes room from the transcript: the latest message stays in view.
+  useEffect(() => {
+    const transcript = transcriptRef.current;
+    if (transcript === null) return;
+    const observer = new ResizeObserver(() => {
+      if (!pinToLatestRef.current) return;
+      stopAutoScroll();
+      transcript.scrollTop = transcript.scrollHeight;
+    });
+    observer.observe(transcript);
+    return () => observer.disconnect();
+  }, []);
+
+  const trackTranscriptPosition = (): void => {
+    const transcript = transcriptRef.current;
+    if (transcript === null || autoScrollingRef.current || jumpScrollCleanupRef.current) return;
+    pinToLatestRef.current = atLatest(transcript);
+  };
+
+  const interruptAutoScroll = (): void => {
+    if (autoScrollingRef.current) stopAutoScroll();
+    // The owner scrolls or touches: where they go is theirs to track.
+    endJumpScroll();
+  };
+
+  /** Scrolling up stops following at once: the next word of a reply can't pull the view back down first. */
+  const scrollUp = (): void => {
+    interruptAutoScroll();
+    if ((transcriptRef.current?.scrollTop ?? 0) > 0) pinToLatestRef.current = false;
+  };
+
+  const onWheel = (event: WheelEvent): void => {
+    if (event.deltaY < 0) scrollUp();
+    else interruptAutoScroll();
+  };
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.target !== transcriptRef.current) return;
+    if (event.key === "PageUp" || event.key === "Home" || event.key === "ArrowUp") scrollUp();
+  };
+
+  return (
+    <section
+      ref={transcriptRef}
+      className="transcript"
+      aria-labelledby="transcript-heading"
+      role="log"
+      tabIndex={0}
+      onScroll={trackTranscriptPosition}
+      onWheel={onWheel}
+      onKeyDown={onKeyDown}
+      onTouchStart={interruptAutoScroll}
+      onPointerDown={interruptAutoScroll}
+    >
+      {jumpMissing ? (
+        <p className="transcript-notice" role="status">
+          That message is no longer in this conversation.{" "}
+          <button className="text-button" type="button" onClick={session.clearJump}>
+            Dismiss
+          </button>
+        </p>
+      ) : null}
+      {activeConversation === undefined ? (
+        <p className="transcript-empty">Loading conversation…</p>
+      ) : activeConversation.entries.length === 0 && live === null && sending.length === 0 ? (
+        <div className="n-start">
+          {here === undefined ? null : <BotMark summary={here} activity="running" size="preview" />}
+          {modern && !readOnly ? <p className="start-hello">{greeting()}</p> : null}
+          <p className="transcript-empty transcript-empty--start">
+            {readOnly ? "Nothing was said here." : "What should we work on?"}
+          </p>
+        </div>
+      ) : (
+        <>
+          {activeConversation.earlier ? (
+            <button
+              className="text-button transcript-load"
+              type="button"
+              onClick={() => session.loadEarlier(activeConversation.id)}
+            >
+              Load earlier messages
+            </button>
+          ) : null}
+          <TranscriptList
+            hideSystem={!showSystem}
+            entries={activeConversation.entries}
+            gaps={activeConversation.gaps}
+            tools={activeConversation.tools}
+            runActive={live !== null}
+            settled={live === null && sending.length === 0}
+            options={session.options}
+            // No forking from the web until forks are cobots (COD-200): a fork is a plain chat, which the bots
+            // list doesn't show, so it would strand the owner in a chat they can't find again.
+            onFork={undefined}
+            onFillGap={(gap) => session.fillGap(activeConversation.id, gap)}
+          />
+        </>
+      )}
+
+      {sending.length === 0 ? null : (
+        <ol className="transcript-list transcript-sending">
+          {sending.map(({ id, text, images }) => (
+            <li key={id}>
+              <article className="transcript-message transcript-message--user transcript-message--sending">
+                <span className="visually-hidden">You</span>
+                <MessageText
+                  text={images ? (text + " [Image]".repeat(images.length)).trimStart() : text}
+                />
+              </article>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {live === null || (live.text.length === 0 && live.retry === undefined) ? null : (
+        <article
+          className="transcript-message transcript-message--assistant transcript-message--live"
+          aria-busy={live.active}
+        >
+          <span className="visually-hidden">Assistant</span>
+          <Markdown text={live.text} />
+          {live.retry === undefined ? null : (
+            <p className="transcript-note" role="status">
+              Trying again: {live.retry.error}
+            </p>
+          )}
+        </article>
+      )}
+
+      {thinking && live?.retry === undefined ? (
+        <p className="thinking" role="status">
+          <span className="thinking-dot" aria-hidden="true" />
+          Thinking
+        </p>
+      ) : null}
+
+      {activeConversation === undefined || activeConversation.compactions.length === 0 ? null : (
+        <p className="compaction-status" role="status">
+          {compactionStatusText(activeConversation.compactions)}
+        </p>
+      )}
+
+      {activeConversation?.failure === undefined ||
+      sending.length > 0 ||
+      failureInChat ? null : activeConversation.failure.stopped === true ? (
+        <p className="transcript-note" role="status">
+          Stopped
+        </p>
+      ) : (
+        <p className="transcript-error" role="alert">
+          {activeConversation.failure.kind} failed: {activeConversation.failure.message}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function compactionStatusText(compactions: ConversationSnapshot["compactions"]): string {
+  return compactions.some(({ blocking }) => blocking)
+    ? "Compacting context before responding…"
+    : "Compacting context in the background…";
+}
+
+interface TranscriptListProps {
+  readonly entries: readonly TranscriptEntry[];
+  /** Missing ranges, each shown after the entry it follows. */
+  readonly gaps?: readonly TranscriptGap[];
+  readonly tools: readonly ToolProgress[];
+  readonly runActive: boolean;
+  readonly onFork?: (entryId: number) => void;
+  readonly onFillGap?: (gap: TranscriptGap) => void;
+  /** Nothing is running or on its way: the last reply's actions show without a hover. */
+  readonly settled?: boolean;
+  /** The agent's own names for its tools. */
+  readonly options?: Options;
+  /**
+   * The quiet chat (MIPI-129): leaves out system entries (prompt sections, tool changes), folds tool calls into one line
+   * and drops the labels. Off, every entry shows as it is.
+   */
+  readonly hideSystem?: boolean;
+}
+
+export function TranscriptList({
+  entries: allEntries,
+  gaps = [],
+  tools,
+  runActive,
+  onFork,
+  onFillGap,
+  hideSystem = false,
+  settled = false,
+  options,
+}: TranscriptListProps) {
+  const entries = hideSystem ? allEntries.filter((entry) => entry.role !== "system") : allEntries;
+  const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
+  const progress = new Map(tools.map((tool) => [tool.callId, tool]));
+  const gapsAfter = new Map<number, TranscriptGap>(gaps.map((gap) => [gap.after, gap]));
+  const quiet = quietAnswers(entries);
+  const lastReply = settled ? entries.findLast(isReply)?.id : undefined;
+  const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter) : undefined;
+
+  return (
+    <ol className="transcript-list">
+      {entries.flatMap((entry) => {
+        const gap = gapsAfter.get(entry.id);
+        const row = transcriptRow(entry);
+        return gap === undefined
+          ? [row]
+          : [
+              row,
+              <li key={`gap-${gap.after}`}>
+                <button
+                  className="text-button transcript-load"
+                  type="button"
+                  onClick={() => onFillGap?.(gap)}
+                >
+                  Load missing messages
+                </button>
+              </li>,
+            ];
+      })}
+    </ol>
+  );
+
+  function transcriptRow(entry: TranscriptEntry) {
+    if (groupedResultIds.has(entry.id)) return null;
+
+    const fold = folds?.get(entry.id);
+    if (fold === "folded") return null;
+    if (fold !== undefined) {
+      return (
+        <li className="transcript-turn" key={entry.id} data-entry-id={entry.id}>
+          {entry.toolCalls !== undefined && entry.text.length > 0 ? (
+            <QuietMessage entry={entry} />
+          ) : null}
+          <ToolFold
+            options={options}
+            steps={fold.flatMap((turn) => {
+              if (turn.toolResult !== undefined) {
+                const { name } = turn.toolResult;
+                return [
+                  {
+                    key: `${turn.id}`,
+                    name,
+                    status: toolStatus(turn, undefined, false),
+                    output: turn.text,
+                    result: turn,
+                  },
+                ];
+              }
+              return (turn.toolCalls ?? []).map((call) => {
+                const result = resultsByRequest.get(turn.id)?.get(call.callId);
+                const running = progress.get(call.callId);
+                return {
+                  key: `${turn.id}-${call.callId}`,
+                  name: call.name,
+                  status: toolStatus(result, running, runActive),
+                  output: result?.text ?? running?.output,
+                  result,
+                };
+              });
+            })}
+          />
+        </li>
+      );
+    }
+
+    if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) {
+      const results = resultsByRequest.get(entry.id);
+      return (
+        <li className="transcript-turn" key={entry.id} data-entry-id={entry.id}>
+          {entry.text.length > 0 ? (
+            <TranscriptMessage
+              entry={entry}
+              showStamp={!hideSystem}
+              onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
+            />
+          ) : (
+            <ToolRequest
+              entry={entry}
+              onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
+            />
+          )}
+          <ol className="tool-executions" aria-label="Tool calls">
+            {entry.toolCalls.map((call) => (
+              <li key={call.callId}>
+                <ToolExecution
+                  call={call}
+                  progress={progress.get(call.callId)}
+                  result={results?.get(call.callId)}
+                  runActive={runActive}
+                />
+              </li>
+            ))}
+          </ol>
+        </li>
+      );
+    }
+
+    if (quiet.has(entry.id)) {
+      return (
+        <li key={entry.id} data-entry-id={entry.id}>
+          <p className="transcript-quiet" title={`Entry (id: ${entry.id}): NO_SEND`}>
+            Nothing to report
+          </p>
+        </li>
+      );
+    }
+
+    if (entry.toolResult !== undefined) {
+      return (
+        <li key={entry.id} data-entry-id={entry.id}>
+          <ToolExecution
+            call={{
+              callId: entry.toolResult.callId,
+              name: entry.toolResult.name,
+              args: {},
+            }}
+            result={entry}
+            runActive={false}
+            showArguments={false}
+          />
+        </li>
+      );
+    }
+
+    // Stopped before it said anything: "Stopped" under the chat is enough.
+    if (hideSystem && entry.ended === "stopped") return null;
+
+    if (hideSystem) {
+      return (
+        <li key={entry.id} data-entry-id={entry.id}>
+          <QuietMessage
+            entry={entry}
+            last={entry.id === lastReply}
+            onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
+          />
+        </li>
+      );
+    }
+
+    return (
+      <li key={entry.id} data-entry-id={entry.id}>
+        <TranscriptMessage
+          entry={entry}
+          showStamp={!hideSystem}
+          onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
+        />
+      </li>
+    );
+  }
+}
+
+/**
+ * Answers a scheduled check gave as `NO_SEND` (M6): shown muted, as the Telegram door sends nothing for them. Only
+ * when every input since the last answer was scheduled and no tool failed; otherwise the raw answer stays visible.
+ */
+export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<number> {
+  const quiet = new Set<number>();
+  let inputs: Array<TranscriptEntry["role"]> = [];
+  let failed = false;
+  for (const entry of entries) {
+    switch (entry.role) {
+      case "user":
+      case "scheduled":
+        inputs.push(entry.role);
+        break;
+      case "tool":
+        if (entry.toolResult?.isError === true) failed = true;
+        break;
+      case "assistant":
+        if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) break;
+        if (
+          isNoSend(entry.text) &&
+          !failed &&
+          inputs.length > 0 &&
+          inputs.every((role) => role === "scheduled")
+        ) {
+          quiet.add(entry.id);
+        }
+        inputs = [];
+        failed = false;
+        break;
+      case "compaction":
+      case "reset":
+        // What came before is summarised or gone; judge only what follows.
+        inputs = [];
+        failed = false;
+        break;
+      case "system":
+      case "event":
+        break;
+      default: {
+        const _: never = entry.role;
+        return _;
+      }
+    }
+  }
+  return quiet;
+}
+
+function correlateToolResults(entries: readonly TranscriptEntry[]): {
+  readonly resultsByRequest: ReadonlyMap<number, ReadonlyMap<string, TranscriptEntry>>;
+  readonly groupedResultIds: ReadonlySet<number>;
+} {
+  const pending = new Map<string, number[]>();
+  const resultsByRequest = new Map<number, Map<string, TranscriptEntry>>();
+  const groupedResultIds = new Set<number>();
+
+  for (const entry of entries) {
+    for (const call of entry.toolCalls ?? []) {
+      const requests = pending.get(call.callId) ?? [];
+      requests.push(entry.id);
+      pending.set(call.callId, requests);
+    }
+    if (entry.toolResult === undefined) continue;
+
+    const requests = pending.get(entry.toolResult.callId);
+    const requestId = requests?.shift();
+    if (requestId === undefined) continue;
+    const results = resultsByRequest.get(requestId) ?? new Map<string, TranscriptEntry>();
+    results.set(entry.toolResult.callId, entry);
+    resultsByRequest.set(requestId, results);
+    groupedResultIds.add(entry.id);
+    if (requests?.length === 0) pending.delete(entry.toolResult.callId);
+  }
+
+  return { resultsByRequest, groupedResultIds };
+}
+
+interface ToolExecutionProps {
+  readonly call: TranscriptToolCall;
+  readonly progress?: ToolProgress;
+  readonly result?: TranscriptEntry;
+  readonly runActive: boolean;
+  readonly showArguments?: boolean;
+}
+
+type ToolDisplayStatus = "waiting" | "running" | "completed" | "failed" | "missing";
+
+function toolStatus(
+  result: TranscriptEntry | undefined,
+  progress: ToolProgress | undefined,
+  runActive: boolean,
+): ToolDisplayStatus {
+  if (result?.toolResult !== undefined) return result.toolResult.isError ? "failed" : "completed";
+  const state = progress?.status;
+  switch (state) {
+    case "running":
+    case "waiting":
+    case "sleeping":
+      return "running";
+    case "done":
+      return "completed";
+    case "pending":
+    case undefined:
+      return runActive ? "waiting" : "missing";
+    default: {
+      const _: never = state;
+      return _;
+    }
+  }
+}
+
+/** A reply to the owner, as opposed to what the model says on the way to a tool. */
+const isReply = ({ role, text, toolCalls, ended }: TranscriptEntry): boolean =>
+  role === "assistant" && ended === undefined && text.length > 0 && (toolCalls ?? []).length === 0;
+
+/**
+ * Which entries' tool calls share a line in the quiet chat: a turn with calls, then every turn after it that only calls
+ * more tools. The first maps to them all, the rest to `folded`. A gap in the transcript ends a line.
+ */
+function foldTools(
+  entries: readonly TranscriptEntry[],
+  groupedResultIds: ReadonlySet<number>,
+  gapsAfter: ReadonlyMap<number, TranscriptGap>,
+): ReadonlyMap<number, readonly TranscriptEntry[] | "folded"> {
+  const folds = new Map<number, TranscriptEntry[] | "folded">();
+  let open: TranscriptEntry[] | undefined;
+  for (const entry of entries) {
+    if (!groupedResultIds.has(entry.id)) {
+      const calls = (entry.toolCalls ?? []).length > 0;
+      if (!calls && entry.toolResult === undefined) open = undefined;
+      else if (open !== undefined && (!calls || entry.text.length === 0)) {
+        open.push(entry);
+        folds.set(entry.id, "folded");
+      } else {
+        open = [entry];
+        folds.set(entry.id, open);
+      }
+    }
+    if (gapsAfter.has(entry.id)) open = undefined;
+  }
+  return folds;
+}
+
+interface ToolStep {
+  readonly key: string;
+  readonly name: string;
+  readonly status: ToolDisplayStatus;
+  readonly output: string | undefined;
+  readonly result: TranscriptEntry | undefined;
+}
+
+/** Tool calls as one quiet line: what was used, by plain name, and whether it worked. Open, each call's result. */
+function ToolFold({
+  steps,
+  options,
+}: {
+  readonly steps: readonly ToolStep[];
+  readonly options: Options | undefined;
+}) {
+  const counts = new Map<string, number>();
+  for (const { name } of steps) {
+    const label = toolName(name, options);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const has = (...statuses: ToolDisplayStatus[]) =>
+    steps.some(({ status }) => statuses.includes(status));
+  const running = has("running", "waiting");
+  const problem = running
+    ? undefined
+    : has("failed")
+      ? steps.length === 1
+        ? "failed"
+        : "some failed"
+      : has("missing")
+        ? "stopped"
+        : undefined;
+  return (
+    <details className="tool-fold">
+      <summary aria-busy={running}>
+        {running ? (
+          <span className="thinking-dot" aria-hidden="true" />
+        ) : problem === undefined ? (
+          <CheckIcon />
+        ) : (
+          <CloseIcon />
+        )}
+        <span>
+          {[...counts]
+            .map(([label, count]) => (count === 1 ? label : `${label} (${count})`))
+            .join(", ")}
+          {problem === undefined ? "" : ` · ${problem}`}
+        </span>
+        <ChevronIcon />
+      </summary>
+      <ul>
+        {steps.map(({ key, name, status, output, result }) => (
+          <li key={key}>
+            <strong>{toolName(name, options)}</strong> {toolStatusLabel[status]}
+            {result === undefined ? null : <Pictures entry={result} />}
+            {output === undefined || output.trim().length === 0 ? null : (
+              <ToolOutput text={output} open={false} />
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** A message in the quiet chat: the owner's in a bubble, a reply as plain text with its actions under it. */
+function QuietMessage({
+  entry,
+  last = false,
+  onFork,
+}: {
+  readonly entry: TranscriptEntry;
+  readonly last?: boolean;
+  readonly onFork?: () => void;
+}) {
+  const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
+  const time = timestamp === undefined ? undefined : formatAbsoluteTime(timestamp);
+  switch (entry.role) {
+    case "user":
+      return (
+        <article className="transcript-message transcript-message--user" title={time}>
+          <span className="visually-hidden">You</span>
+          <Pictures entry={entry} /> <EntryText entry={entry} />
+        </article>
+      );
+    case "assistant":
+      if (entry.ended === "failed") {
+        return (
+          <p className="transcript-error" role="alert" title={entry.text}>
+            The reply failed: {readableError(entry.text)}
+          </p>
+        );
+      }
+      return (
+        <article className="transcript-message transcript-message--assistant">
+          <span className="visually-hidden">Assistant</span>
+          <Markdown text={entry.text} />
+          {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
+          {isReply(entry) ? (
+            <MessageActions
+              text={entry.text}
+              timestamp={timestamp}
+              last={last}
+              onFork={entry.canFork ? onFork : undefined}
+            />
+          ) : null}
+        </article>
+      );
+    case "compaction":
+      return (
+        <details className="tool-fold">
+          <summary>
+            <span>Earlier messages were summarised</span>
+            <ChevronIcon />
+          </summary>
+          <Markdown text={entry.text} />
+        </details>
+      );
+    case "system":
+    case "tool":
+    case "scheduled":
+    case "reset":
+    case "event":
+      return <TranscriptMessage entry={entry} />;
+    default: {
+      const _: never = entry.role;
+      return _;
+    }
+  }
+}
+
+/** Copy (and fork), with the time. Always there on the last reply; on an older one, on hover or focus. */
+function MessageActions({
+  text,
+  timestamp,
+  last,
+  onFork,
+}: {
+  readonly text: string;
+  readonly timestamp: Date | undefined;
+  readonly last: boolean;
+  readonly onFork: (() => void) | undefined;
+}) {
+  const [copied, setCopied] = useState<string>();
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied("Copied");
+    } catch {
+      setCopied("Couldn't copy");
+    }
+  };
+  return (
+    <footer className={last ? "message-actions message-actions--last" : "message-actions"}>
+      <button
+        className="icon-button"
+        type="button"
+        aria-label="Copy reply"
+        title="Copy"
+        onClick={() => void copy()}
+        onBlur={() => setCopied(undefined)}
+      >
+        <CopyIcon />
+      </button>
+      {onFork === undefined ? null : <ForkAction onFork={onFork} />}
+      {timestamp === undefined ? null : <MessageTime timestamp={timestamp} />}
+      <span role="status">{copied}</span>
+    </footer>
+  );
+}
+
+function ToolExecution({
+  call,
+  progress,
+  result,
+  runActive,
+  showArguments = true,
+}: ToolExecutionProps) {
+  const committed = result?.toolResult;
+  const status = toolStatus(result, progress, runActive);
+  const output = result?.text ?? progress?.output;
+  const details = committed?.details ?? progress?.details;
+  const diagnostics = result?.diagnostics ?? progress?.diagnostics;
+  const timestamp = result?.timestamp === undefined ? undefined : new Date(result.timestamp);
+
+  return (
+    <article
+      className={`tool-execution tool-execution--${status}`}
+      aria-busy={status === "waiting" || status === "running"}
+    >
+      <header>
+        <strong>{call.name}</strong>
+        <span className="tool-status">{toolStatusLabel[status]}</span>
+        {timestamp === undefined ? null : <MessageTime timestamp={timestamp} />}
+      </header>
+      {showArguments ? (
+        <details>
+          <summary>Arguments</summary>
+          <pre>{JSON.stringify(call.args, null, 2)}</pre>
+        </details>
+      ) : null}
+      {result === undefined ? null : <Pictures entry={result} />}
+      {output === undefined || output.length === 0 ? null : (
+        <ToolOutput text={output} details={details} open={status === "failed"} />
+      )}
+      {details === undefined ? null : (
+        <details>
+          <summary>Details</summary>
+          <pre>{JSON.stringify(details, null, 2)}</pre>
+        </details>
+      )}
+      {committed?.nestedCalls === undefined ? null : (
+        <details>
+          <summary>Nested tool calls</summary>
+          <pre>{JSON.stringify(committed.nestedCalls, null, 2)}</pre>
+        </details>
+      )}
+      {diagnostics === undefined || diagnostics.length === 0 ? null : (
+        <Diagnostics diagnostics={diagnostics} />
+      )}
+    </article>
+  );
+}
+
+const toolStatusLabel: Record<ToolDisplayStatus, string> = {
+  waiting: "Waiting",
+  running: "Running",
+  completed: "Completed",
+  failed: "Failed",
+  missing: "No result",
+};
+
+/** Roles whose text is the model's own markdown, shown formatted; everything else is shown as written. */
+const formattedRoles: ReadonlySet<TranscriptEntry["role"]> = new Set(["assistant", "compaction"]);
+
+/** Past these, a tool's output starts collapsed: a fetched page can be 50,000 characters. */
+export const TOOL_OUTPUT_OPEN_CHARS = 600;
+export const TOOL_OUTPUT_OPEN_LINES = 12;
+
+/**
+ * A tool's output: shown as written, and collapsed behind a one-line summary when it is long, unless `open` (a
+ * failure, so it shows at once). The summary names what the output is about (a fetched page's URL from the tool's
+ * details) and how long it is.
+ */
+export function ToolOutput({
+  text,
+  details,
+  open,
+}: {
+  readonly text: string;
+  readonly details?: unknown;
+  readonly open: boolean;
+}) {
+  const long =
+    text.length > TOOL_OUTPUT_OPEN_CHARS || text.split("\n").length > TOOL_OUTPUT_OPEN_LINES;
+  if (!long || open) return <MessageText text={text} />;
+  // `in` on the tool's own `details` (unknown on the wire): `web_fetch` puts the page's URL there.
+  const url =
+    typeof details === "object" &&
+    details !== null &&
+    "url" in details &&
+    typeof details.url === "string" &&
+    details.url.trim().length > 0
+      ? details.url.trim()
+      : undefined;
+  const firstLine = (text.split("\n").find((line) => line.trim().length > 0) ?? "").trim();
+  const subject = url ?? (firstLine.length > 80 ? `${firstLine.slice(0, 79)}…` : firstLine);
+  return (
+    <details className="tool-output">
+      <summary>
+        {/* Blank output (all whitespace) has no line to name it by. */}
+        {subject.length === 0 ? "Output" : subject} · {text.length.toLocaleString("en-US")}{" "}
+        characters
+      </summary>
+      <MessageText text={text} />
+    </details>
+  );
+}
+
+const roleLabel: Record<TranscriptEntry["role"], string> = {
+  user: "User",
+  assistant: "Assistant",
+  system: "System",
+  tool: "Tool",
+  scheduled: "Scheduled",
+  compaction: "Context summary",
+  reset: "Context reset",
+  event: "Event",
+};
+
+function ToolRequest({
+  entry,
+  onFork,
+}: {
+  readonly entry: TranscriptEntry;
+  readonly onFork?: () => void;
+}) {
+  const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
+
+  return (
+    <article className="transcript-message transcript-message--assistant transcript-message--tool-request">
+      <header>
+        <EntryTitle
+          entryId={entry.id}
+          label="Assistant"
+          detail="Tool request"
+          timestamp={timestamp}
+        />
+        {onFork === undefined ? null : <ForkAction onFork={onFork} />}
+      </header>
+    </article>
+  );
+}
+
+export function TranscriptMessage({
+  entry,
+  onFork,
+  showStamp = false,
+}: {
+  readonly entry: TranscriptEntry;
+  readonly onFork?: () => void;
+  /** With the system entries shown: who sent a user message and when, as the model read it (COD-248). */
+  readonly showStamp?: boolean;
+}) {
+  const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
+
+  return (
+    <article className={`transcript-message transcript-message--${entry.role}`}>
+      <header>
+        <EntryTitle entryId={entry.id} label={roleLabel[entry.role]} timestamp={timestamp} />
+        {!entry.canFork || onFork === undefined ? null : <ForkAction onFork={onFork} />}
+      </header>
+      {showStamp && entry.stamp !== undefined ? <MessageStamp stamp={entry.stamp} /> : null}
+      <Pictures entry={entry} />
+      {formattedRoles.has(entry.role) ? (
+        <Markdown text={entry.text} />
+      ) : (
+        <EntryText entry={entry} />
+      )}
+      {entry.diagnostics === undefined ? null : <Diagnostics diagnostics={entry.diagnostics} />}
+    </article>
+  );
+}
+
+function EntryTitle({
+  entryId,
+  label,
+  detail,
+  timestamp,
+}: {
+  readonly entryId: number;
+  readonly label: string;
+  readonly detail?: string;
+  readonly timestamp?: Date;
+}) {
+  return (
+    <div className="transcript-message-title" title={`Entry (id: ${entryId})`}>
+      <strong>{label}</strong>
+      {detail === undefined ? null : <span>{detail}</span>}
+      {timestamp === undefined ? null : <MessageTime timestamp={timestamp} />}
+    </div>
+  );
+}
+
+function ForkAction({ onFork }: { readonly onFork: () => void }) {
+  return (
+    <button
+      className="text-button transcript-fork"
+      type="button"
+      aria-label="Fork from this entry"
+      onClick={onFork}
+    >
+      Fork
+    </button>
+  );
+}
+
+function MessageTime({ timestamp }: { readonly timestamp: Date }) {
+  return (
+    <time dateTime={timestamp.toISOString()} title={formatAbsoluteTime(timestamp)}>
+      {formatMessageTime(timestamp)}
+    </time>
+  );
+}
+
+export function Diagnostics({ diagnostics }: { readonly diagnostics: readonly ToolDiagnostic[] }) {
+  return (
+    <ul className="diagnostics">
+      {diagnostics.map((diagnostic, index) => (
+        <li key={`${diagnostic.code ?? "diagnostic"}-${index}`}>
+          <strong>{capitalize(diagnostic.severity)}</strong>: {diagnostic.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** `jerome · Fri, Nov 27, 2026, 16:32 CST`: the stamp the model read, shown as a quiet line above the message. */
+export function MessageStamp({ stamp }: { readonly stamp: Stamp }) {
+  return (
+    <p className="message-stamp">
+      {stamp.speaker} · {stamp.time}
+    </p>
+  );
+}
+
+export function MessageText({ text }: { readonly text: string }) {
+  const paragraphs = text.split(/\n{2,}/);
+  return (
+    <>
+      {paragraphs.map((paragraph, index) => (
+        <p key={index}>{paragraph}</p>
+      ))}
+    </>
+  );
+}
+
+const formatMessageTime = (timestamp: Date): string => {
+  const now = new Date();
+  const isToday =
+    timestamp.getDate() === now.getDate() &&
+    timestamp.getMonth() === now.getMonth() &&
+    timestamp.getFullYear() === now.getFullYear();
+  return timestamp.toLocaleString(undefined, {
+    ...(isToday ? {} : { month: "short", day: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  });
+};
+
+const formatAbsoluteTime = (timestamp: Date): string =>
+  timestamp.toLocaleString(undefined, {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+
+const capitalize = (value: string): string =>
+  value.length === 0 ? value : value[0].toUpperCase() + value.slice(1);
+
+function EntryText({ entry }: { entry: TranscriptEntry }) {
+  const text = entry.caption ?? entry.text;
+  return text ? <MessageText text={text} /> : null;
+}
+
+function Pictures({ entry }: { entry: TranscriptEntry }) {
+  return entry.images?.map((src, index) => (
+    <span key={src}>
+      <button
+        type="button"
+        aria-label={"Open image " + (index + 1)}
+        onClick={(event) => {
+          const dialog = event.currentTarget.nextElementSibling as HTMLDialogElement;
+          const image = dialog.querySelector("img")!;
+          image.src = src;
+          dialog.showModal();
+        }}
+      >
+        <img
+          loading="lazy"
+          src={src}
+          alt={"Attachment " + (index + 1)}
+          className="chat-thumbnail"
+        />
+      </button>
+      <dialog
+        className="chat-viewer"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            event.preventDefault();
+            event.currentTarget.close();
+          }
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+        onClose={(event) => event.currentTarget.querySelector("img")?.removeAttribute("src")}
+      >
+        <button
+          type="button"
+          autoFocus
+          onClick={(event) => event.currentTarget.closest("dialog")?.close()}
+        >
+          Close
+        </button>
+        <img alt={"Attachment " + (index + 1)} />
+      </dialog>
+    </span>
+  ));
+}
