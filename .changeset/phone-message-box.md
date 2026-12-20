@@ -7,6 +7,7 @@ MIPI-168, first part: a phone's message box and model choice feel like a native 
 **Added**
 
 - Phone: one pill with the model and its thinking effort, which opens a sheet with the models by provider, what each can do, and thinking as a slider. Picks save at once. The sheet follows the finger, and a flick puts it away.
+- The model choices support arrow keys as well as touch.
 
 **Changed**
 

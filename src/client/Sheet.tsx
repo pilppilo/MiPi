@@ -21,7 +21,7 @@ import "./sheet.css";
 const LEAVE_MS = 260;
 
 /** The open sheets, topmost last. */
-const open: symbol[] = [];
+const open: { layer: HTMLElement; from: Element | null }[] = [];
 
 const reducedMotion = (): boolean => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -45,6 +45,7 @@ export function Sheet({
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
+  const layerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const dimRef = useRef<HTMLDivElement>(null);
   const [risen, setRisen] = useState(false);
@@ -59,12 +60,14 @@ export function Sheet({
   });
 
   useLayoutEffect(() => {
-    const id = Symbol("sheet");
-    open.push(id);
     const app = document.getElementById("root");
     const from = document.activeElement;
+    const entry = { layer: layerRef.current!, from };
     // Puts a screen keyboard away before the sheet rises over it.
     if (from instanceof HTMLElement) from.blur();
+    const behind = open.at(-1);
+    if (behind !== undefined) behind.layer.inert = true;
+    open.push(entry);
     if (app !== null) app.inert = true;
     const panel = panelRef.current!;
     // Laid out once below the screen, so the rise has somewhere to start.
@@ -74,7 +77,7 @@ export function Sheet({
 
     // Before the app's own listener, and a choice menu in the sheet takes the first Esc for itself.
     const onKey = (event: KeyboardEvent): void => {
-      if (open.at(-1) !== id) return;
+      if (open.at(-1) !== entry) return;
       if (togglesSwitcher(event)) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -90,9 +93,18 @@ export function Sheet({
     return () => {
       window.removeEventListener("keydown", onKey, true);
       clearTimeout(leavingRef.current);
-      open.splice(open.indexOf(id), 1);
-      if (open.length === 0 && app !== null) app.inert = false;
-      if (from instanceof HTMLElement && from.isConnected) from.focus({ preventScroll: true });
+      const index = open.indexOf(entry);
+      const above = open[index + 1];
+      open.splice(index, 1);
+      if (above !== undefined) {
+        if (entry.layer.contains(above.from)) above.from = entry.from;
+        return;
+      }
+      const top = open.at(-1);
+      if (top !== undefined) top.layer.inert = false;
+      else if (app !== null) app.inert = false;
+      if (entry.from instanceof HTMLElement && entry.from.isConnected)
+        entry.from.focus({ preventScroll: true });
     };
   }, []);
 
@@ -129,7 +141,7 @@ export function Sheet({
   }, []);
 
   return createPortal(
-    <div className={risen ? "phone-sheet-layer is-risen" : "phone-sheet-layer"}>
+    <div ref={layerRef} className={risen ? "phone-sheet-layer is-risen" : "phone-sheet-layer"}>
       <div ref={dimRef} className="phone-sheet-dim" onClick={() => close()} />
       <section
         ref={panelRef}

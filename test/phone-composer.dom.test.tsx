@@ -31,6 +31,8 @@ afterEach(() => {
 });
 
 interface Given {
+  readonly conversationId?: number;
+  readonly status?: PiSession["status"];
   readonly draft?: string;
   readonly running?: boolean;
   readonly readOnly?: boolean;
@@ -44,6 +46,8 @@ interface Given {
 const saved = (): Promise<MutationResult> => Promise.resolve({ ok: true });
 
 function composer({
+  conversationId = 1,
+  status = "connected",
   draft = "",
   running = false,
   readOnly = false,
@@ -55,11 +59,11 @@ function composer({
   clearError = () => undefined,
 }: Given = {}): ReactNode {
   const session = {
-    status: "connected",
+    status,
     capabilities: new Set(capabilities),
-    activeConversationId: 1,
+    activeConversationId: conversationId,
     activeConversation: {
-      id: 1,
+      id: conversationId,
       entries: [],
       earlier: false,
       gaps: [],
@@ -70,7 +74,7 @@ function composer({
       typing: [],
       agent,
     },
-    drafts: new Map([[1, draft]]),
+    drafts: new Map([[conversationId, draft]]),
     pictures: new Map(),
     sending: [],
     options,
@@ -226,6 +230,25 @@ describe("the model sheet", () => {
     expect(sheet()).not.toBeNull();
   });
 
+  it("moves focus and picks a model with arrow keys across providers", async () => {
+    const configure = vi.fn(saved);
+    open({ draft: "Hi", configure });
+    click(pill());
+    const deepSeek = radio("DeepSeek");
+    const big = radio("Big Model");
+    expect(deepSeek.tabIndex).toBe(0);
+    expect(big.tabIndex).toBe(-1);
+    act(() => deepSeek.focus());
+    await act(async () => press("ArrowRight"));
+    expect(document.activeElement).toBe(big);
+    expect(big.tabIndex).toBe(0);
+    expect(deepSeek.tabIndex).toBe(-1);
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, {
+      model: { provider: "gateway", modelId: "big/model" },
+      thinkingLevel: "off",
+    });
+  });
+
   it("has a thinking stop for each level the model takes", async () => {
     const configure = vi.fn(saved);
     open({ draft: "Hi", configure });
@@ -242,6 +265,31 @@ describe("the model sheet", () => {
     });
     expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
     expect(range.getAttribute("aria-valuetext")).toBe("Low");
+  });
+
+  it("carries a pending thinking pick into a new model before the snapshot arrives", async () => {
+    const pending = Promise.withResolvers<MutationResult>();
+    const configure = vi.fn(saved).mockImplementationOnce(() => pending.promise);
+    const other = { ...modelOptionsFixture.models[0]!, id: "other", name: "Other Model" };
+    open({
+      draft: "Hi",
+      configure,
+      options: { ...modelOptionsFixture, models: [...modelOptionsFixture.models, other] },
+    });
+    click(pill());
+    const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "1");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(configure).toHaveBeenNthCalledWith(1, 1, { thinkingLevel: "low" });
+    expect(range.getAttribute("aria-valuetext")).toBe("Low");
+    await act(async () => click(radio("Other Model")));
+    expect(configure).toHaveBeenNthCalledWith(2, 1, {
+      model: { provider: "opencode-go", modelId: "other" },
+      thinkingLevel: "low",
+    });
+    await act(async () => pending.resolve({ ok: true }));
   });
 
   it("picks a model without an effort, and shows no slider, without models.configure", async () => {
@@ -293,6 +341,19 @@ describe("the model sheet", () => {
     expect(clearError).toHaveBeenCalledOnce();
   });
 
+  it("does not schedule a settle timer if a pick finishes after the sheet closes", async () => {
+    const pending = Promise.withResolvers<MutationResult>();
+    open({ draft: "Hi", configure: () => pending.promise });
+    click(pill());
+    click(radio("Big Model"));
+    press("Escape");
+    passes(300);
+    expect(sheet()).toBeNull();
+    const timers = vi.getTimerCount();
+    await act(async () => pending.resolve({ ok: true }));
+    expect(vi.getTimerCount()).toBe(timers);
+  });
+
   it("makes the app inert, closes on Esc without stopping the reply, and gives focus back", () => {
     const ui = open({ draft: "Hi", running: true });
     const onWindow = vi.fn();
@@ -322,6 +383,45 @@ it("gives focus back to the pill of an empty box, which stays open for it", () =
   expect(pill().hasAttribute("inert")).toBe(false);
   act(() => pill().blur());
   expect(isOpen(ui)).toBe(false);
+});
+
+it("closes the empty box if the sheet's trigger becomes disabled", () => {
+  const ui = open();
+  act(() => ui.host.querySelector("textarea")!.focus());
+  act(() => pill().focus());
+  click(pill());
+  ui.rerender(composer({ status: "connecting" }));
+  expect(pill().disabled).toBe(true);
+  press("Escape");
+  passes(300);
+  expect(sheet()).toBeNull();
+  expect(isOpen(ui)).toBe(false);
+});
+
+it("puts the sheet away when its models disappear and does not reopen it", () => {
+  const ui = open();
+  act(() => ui.host.querySelector("textarea")!.focus());
+  act(() => pill().focus());
+  click(pill());
+  ui.rerender(composer({ options: { ...modelOptionsFixture, models: [] } }));
+  expect(sheet()).toBeNull();
+  expect(isOpen(ui)).toBe(false);
+  ui.rerender(composer());
+  expect(sheet()).toBeNull();
+  expect(isOpen(ui)).toBe(false);
+});
+
+it("does not mount a new sheet when the conversation changes", () => {
+  const ui = open({ draft: "Hi" });
+  click(pill());
+  expect(sheet()).not.toBeNull();
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
+  ui.rerender(composer({ conversationId: 2, draft: "Still here" }));
+  expect(sheet()).toBeNull();
+  expect(focus.mock.contexts.some((node) => node.getAttribute("role") === "dialog")).toBe(false);
+  ui.rerender(composer({ draft: "Hi" }));
+  expect(sheet()).toBeNull();
+  expect(ui.host.inert).toBe(false);
 });
 
 it("says why the latest pick was refused, and nothing once one is taken", async () => {
@@ -406,14 +506,17 @@ describe("dragging", () => {
     const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
     slider.setPointerCapture = () => undefined;
     vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 0, width: 228 } as DOMRect);
-    const point = (type: string, clientX: number, button = 0) =>
+    const point = (type: string, clientX: number, button = 0, pointerId = 1) =>
       act(async () => {
-        slider.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, button }));
+        slider.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, button, pointerId }));
       });
     await point("pointerdown", 14, 2);
     await point("pointerup", 14, 2);
     expect(configure).not.toHaveBeenCalled();
     await point("pointerdown", 214);
+    await point("pointerdown", 14, 0, 2);
+    await point("pointerup", 14, 0, 2);
+    expect(configure).not.toHaveBeenCalled();
     await point("pointermove", 114);
     expect(configure).not.toHaveBeenCalled();
     await point("pointerup", 114);
@@ -423,15 +526,75 @@ describe("dragging", () => {
     await point("pointerup", 14);
     expect(configure).toHaveBeenCalledOnce();
   });
+
+  it("allows a new thinking drag after capture is lost", async () => {
+    const configure = vi.fn(saved);
+    open({ draft: "Hi", configure });
+    click(pill());
+    const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
+    slider.setPointerCapture = () => undefined;
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 0, width: 228 } as DOMRect);
+    const point = (type: string, clientX: number, pointerId: number) =>
+      act(async () => {
+        slider.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId }));
+      });
+    await point("pointerdown", 14, 1);
+    await point("lostpointercapture", 14, 2);
+    expect(slider.querySelector("input")!.getAttribute("aria-valuetext")).toBe("Off");
+    await point("lostpointercapture", 14, 1);
+    expect(slider.querySelector("input")!.getAttribute("aria-valuetext")).toBe("High");
+    expect(configure).not.toHaveBeenCalled();
+    await point("pointerdown", 114, 2);
+    await point("pointerup", 114, 2);
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
+  });
+
+  it.each(["unadjustable model", "disabled"])(
+    "allows a new thinking drag after becoming unavailable: %s",
+    async (reason) => {
+      const configure = vi.fn(saved);
+      const ui = open({ draft: "Hi", configure });
+      click(pill());
+      const point = (type: string, clientX: number, pointerId: number) => {
+        const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
+        slider.setPointerCapture = () => undefined;
+        vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({
+          left: 0,
+          width: 228,
+        } as DOMRect);
+        return act(async () => {
+          slider.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId }));
+        });
+      };
+      await point("pointerdown", 14, 1);
+      ui.rerender(
+        composer({
+          draft: "Hi",
+          configure,
+          ...(reason === "disabled"
+            ? { status: "connecting" }
+            : { agent: { model: { provider: "gateway", modelId: "big/model" } } }),
+        }),
+      );
+      ui.rerender(composer({ draft: "Hi", configure }));
+      expect(sheet()!.querySelector("input")!.getAttribute("aria-valuetext")).toBe("High");
+      expect(configure).not.toHaveBeenCalled();
+      await point("pointerdown", 114, 2);
+      await point("pointerup", 114, 2);
+      expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
+    },
+  );
 });
 
 it("closes the topmost sheet first, and frees the app with the last", () => {
   const closed: string[] = [];
-  const both = (second: boolean) => (
+  const both = (first: boolean, second: boolean) => (
     <>
-      <Sheet title="First" onClose={() => closed.push("first")}>
-        one
-      </Sheet>
+      {first ? (
+        <Sheet title="First" onClose={() => closed.push("first")}>
+          one
+        </Sheet>
+      ) : null}
       {second ? (
         <Sheet title="Second" onClose={() => closed.push("second")}>
           two
@@ -439,13 +602,25 @@ it("closes the topmost sheet first, and frees the app with the last", () => {
       ) : null}
     </>
   );
-  const ui = mount(both(true));
+  const ui = mount(both(false, false));
   ui.host.id = "root";
+  ui.rerender(both(true, false));
+  const first = sheet()!;
+  expect(ui.host.inert).toBe(true);
+  ui.rerender(both(true, true));
+  const layers = document.querySelectorAll<HTMLElement>(".phone-sheet-layer");
+  expect(layers[0]!.inert).toBe(true);
+  expect(layers[1]!.inert).toBe(false);
   press("Escape");
   passes(300);
   expect(closed).toEqual(["second"]);
-  ui.rerender(both(false));
+  ui.rerender(both(true, false));
+  expect(layers[0]!.inert).toBe(false);
+  expect(document.activeElement).toBe(first);
+  expect(ui.host.inert).toBe(true);
   press("Escape");
   passes(300);
   expect(closed).toEqual(["second", "first"]);
+  ui.rerender(both(false, false));
+  expect(ui.host.inert).toBe(false);
 });

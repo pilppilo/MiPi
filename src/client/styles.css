@@ -1074,7 +1074,7 @@ textarea {
   border-color: var(--line);
 }
 
-.prompt-bar--phone textarea {
+.prompt-bar.prompt-bar--phone textarea {
   max-block-size: min(32dvh, 10rem);
   font-size: 17px;
   line-height: 26px;
