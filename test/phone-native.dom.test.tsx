@@ -328,7 +328,7 @@ describe("native phone layers", () => {
         drawerOpen
         newBotOpen={false}
         switcherOpen={false}
-        settingsOpen
+        settingsOpen={false}
         drawerRef={null}
         newBotToggleRef={null}
         settingsToggleRef={null}
@@ -572,8 +572,17 @@ describe("native phone layers", () => {
     mouse(window, "mousemove", 170, 50);
     expect(inner.classList.contains("is-held")).toBe(false);
     expect(outer.classList.contains("is-held")).toBe(true);
-    expect(outer.style.translate).toBe("130px 0");
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("130px");
+    // History finishes asynchronously; hold the released position until the pop actually arrives.
+    const pop = vi.mocked(window.history.back).getMockImplementation()!;
+    vi.mocked(window.history.back).mockImplementation(() => {});
     mouse(window, "mouseup", 170, 50);
+    expect(outer.classList.contains("is-held")).toBe(true);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("130px");
+    act(() => pop());
+    expect(outer.classList.contains("is-leaving")).toBe(true);
+    expect(outer.classList.contains("is-held")).toBe(false);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("130px");
     passes(350);
     expect(settingsDepth(window.history.state)).toBe(0);
     expect(ui.host.querySelector(".models-settings")).toBeNull();
@@ -596,10 +605,145 @@ describe("native phone layers", () => {
     expect(ui.host.querySelector('[role="alertdialog"]')?.textContent).toContain(
       "Discard changes?",
     );
+    expect(inner.classList.contains("is-held")).toBe(false);
+    expect(inner.style.getPropertyValue("--settings-page-exit-from")).toBe("");
     expect(settingsDepth(window.history.state)).toBe(2);
     click(button("Keep editing", ui.host));
     expect(input.value).toBe("15000");
     expect(ui.host.querySelector('[role="alertdialog"]')).toBeNull();
+    window.history.replaceState(null, "", window.location.href);
+  });
+
+  it("drops the New menu before a modal takes Escape and ignores composing Escape", () => {
+    const s = session();
+    const props: Parameters<typeof Sidebar>[0] = {
+      session: s,
+      space: "chat",
+      workbenchView: "activity",
+      spaces: availableSpaces(s.capabilities),
+      listed: listedBots(s.conversations),
+      topBots: [bot],
+      activity: new Map(),
+      unread: new Set(),
+      needsApproval: new Set(),
+      approvalsElsewhere: [],
+      drawerOpen: true,
+      newBotOpen: false,
+      switcherOpen: false,
+      settingsOpen: false,
+      drawerRef: null,
+      newBotToggleRef: null,
+      settingsToggleRef: null,
+      onCloseDrawer: vi.fn(),
+      onHide: vi.fn(),
+      onStartSideChat: vi.fn(),
+      onSideChatCreated: vi.fn(),
+      onPickSpace: vi.fn(),
+      onFollowLink: vi.fn(),
+      onToggleNewBot: vi.fn(),
+      onToggleSettings: vi.fn(),
+      onOpenSwitcher: vi.fn(),
+    };
+    const closeSearch = vi.fn();
+    const view = (overlay?: "switcherOpen" | "settingsOpen" | "newBotOpen") => (
+      <>
+        <Sidebar {...props} {...(overlay === undefined ? {} : { [overlay]: true })} />
+        {overlay === "switcherOpen" ? (
+          <QuickSwitcher
+            providers={[]}
+            activity={new Map()}
+            unread={new Set()}
+            needsApproval={new Set()}
+            onPick={vi.fn()}
+            onClose={closeSearch}
+          />
+        ) : null}
+      </>
+    );
+    const ui = rootMount(view());
+    click(button("New", ui.host));
+    const menu = ui.host.querySelector('[role="menu"]')!;
+    const item = button("Side chat", menu);
+    act(() =>
+      item.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+      ),
+    );
+    act(() =>
+      item.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }),
+      ),
+    );
+    expect(ui.host.querySelector('[role="menu"]')).not.toBeNull();
+    expect(props.onCloseDrawer).not.toHaveBeenCalled();
+    for (const overlay of ["switcherOpen", "settingsOpen", "newBotOpen"] as const) {
+      ui.rerender(view(overlay));
+      expect(ui.host.querySelector('[role="menu"]')).toBeNull();
+      expect(button("New", ui.host).getAttribute("aria-expanded")).toBe("false");
+      if (overlay === "switcherOpen") {
+        press("Escape", document.querySelector(".switcher-input"));
+        expect(closeSearch).toHaveBeenCalledOnce();
+      }
+      ui.rerender(view());
+      expect(ui.host.querySelector('[role="menu"]')).toBeNull();
+      click(button("New", ui.host));
+      expect(ui.host.querySelector('[role="menu"]')).not.toBeNull();
+    }
+    press("Escape", button("Side chat", ui.host));
+    expect(ui.host.querySelector('[role="menu"]')).toBeNull();
+    expect(props.onCloseDrawer).not.toHaveBeenCalled();
+  });
+
+  it("reserves the Safari edge and selection gestures on a BotSheet subpage", () => {
+    rootMount(
+      <BotSheet
+        session={session()}
+        summary={bot}
+        showSystem={false}
+        onShowSystem={vi.fn()}
+        hasActivity={false}
+        activityCount={0}
+        onActivity={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    click(button("Model"));
+    const page = document.querySelector<HTMLElement>(".bot-sheet-page")!;
+    mouse(page, "mousedown", 16, 50);
+    mouse(window, "mousemove", 180, 50);
+    expect(page.classList.contains("is-held")).toBe(false);
+    mouse(window, "mouseup", 180, 50);
+    const selection = vi
+      .spyOn(window, "getSelection")
+      .mockReturnValue({ toString: () => "selected text" } as unknown as Selection);
+    mouse(page, "mousedown", 40, 50);
+    mouse(window, "mousemove", 180, 50);
+    expect(page.classList.contains("is-held")).toBe(false);
+    mouse(window, "mouseup", 180, 50);
+    selection.mockRestore();
+    mouse(page, "mousedown", 40, 50);
+    mouse(window, "mousemove", 180, 50);
+    expect(page.classList.contains("is-held")).toBe(true);
+    mouse(window, "mouseup", 180, 50);
+    passes(50);
+    expect(document.querySelector(".bot-sheet-page")).toBeNull();
+  });
+
+  it("releases the held Settings offset if history never responds", () => {
+    const ui = settingsWithModels();
+    vi.mocked(window.history.back).mockImplementation(() => {});
+    const list = ui.host.querySelector(".models-settings")!;
+    const inner = list.closest<HTMLElement>(".settings-page.is-top")!;
+    const outer = inner.parentElement!.closest<HTMLElement>(".settings-page.is-top")!;
+    mouse(list, "mousedown", 40, 50);
+    mouse(window, "mousemove", 170, 50);
+    mouse(window, "mouseup", 170, 50);
+    expect(outer.classList.contains("is-held")).toBe(true);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("130px");
+    passes(1000);
+    expect(outer.classList.contains("is-held")).toBe(false);
+    expect(outer.style.getPropertyValue("--settings-page-exit-from")).toBe("");
+    expect(settingsDepth(window.history.state)).toBe(1);
     window.history.replaceState(null, "", window.location.href);
   });
 });

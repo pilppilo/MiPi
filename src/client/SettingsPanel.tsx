@@ -21,7 +21,7 @@ import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
 import { CloseIcon, MiPiLogo, WIDE_LAYOUT } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
 import { pan } from "./pan.ts";
-import { settingsHistory, skippedEntries } from "./settings-history.ts";
+import { settingsHistory, skippedEntries, UNWIND_TIMEOUT_MS } from "./settings-history.ts";
 import { NotificationsGroup } from "./SettingsNotifications.tsx";
 import {
   dirtyAfter,
@@ -200,6 +200,7 @@ export function SettingsPanel({
   const wide = useMedia(WIDE_LAYOUT);
   const phone = !wide;
   const panelRef = useRef<HTMLElement>(null);
+  const pendingSwipe = useRef<{ page: HTMLElement; timeout: number } | undefined>(undefined);
   const [chosen, setChosen] = useState<SettingsSection | undefined>(initialSection);
   const [asking, setAsking] = useState<(() => void) | undefined>();
   const [vaultCount, setVaultCount] = useState<number>();
@@ -271,7 +272,23 @@ export function SettingsPanel({
       panel.style.removeProperty("translate");
     } else panel.style.removeProperty("--settings-exit-from");
   }, [leaving]);
-  const gestureBack = useEffectEvent(() => nav.back());
+  const resetPageDrag = (page: HTMLElement): void => {
+    page.classList.remove("is-held");
+    page.style.removeProperty("--settings-page-exit-from");
+  };
+  // A Back can arrive asynchronously or be refused by the dirty-page guard. Only a confirmed pop keeps the starting offset.
+  const finishSwipe = (popped = false): void => {
+    const swipe = pendingSwipe.current;
+    if (swipe === undefined) return;
+    window.clearTimeout(swipe.timeout);
+    pendingSwipe.current = undefined;
+    if (!popped) resetPageDrag(swipe.page);
+  };
+  const gestureBack = useEffectEvent(() => {
+    const immediate = levels.current.length === 0;
+    if (immediate) finishSwipe(true);
+    nav.back();
+  });
   useEffect(() => {
     const panel = panelRef.current;
     if (!phone || panel === null || leaving || asking !== undefined) return;
@@ -306,13 +323,16 @@ export function SettingsPanel({
     }
     let moving: HTMLElement | undefined;
     const resetPage = () => {
-      moving?.classList.remove("is-held");
-      moving?.style.removeProperty("translate");
+      if (moving !== undefined) resetPageDrag(moving);
       moving = undefined;
     };
-    return pan(panel, {
+    const unpan = pan(panel, {
       axis: "x",
-      begin: (target, x) => x > 16 && begin(target) && !window.getSelection()?.toString(),
+      begin: (target, x) =>
+        pendingSwipe.current === undefined &&
+        x > 16 &&
+        begin(target) &&
+        !window.getSelection()?.toString(),
       accept: (distance, target) => {
         if (distance <= 0) return false;
         // An inner root page (including the base of SubPages) has nothing behind it.
@@ -333,14 +353,27 @@ export function SettingsPanel({
         return true;
       },
       move: (distance) => {
-        moving?.style.setProperty("translate", Math.max(0, distance) + "px 0");
+        moving?.style.setProperty("--settings-page-exit-from", Math.max(0, distance) + "px");
       },
       end: (distance, speed) => {
-        resetPage();
-        if (distance > panel.offsetWidth * 0.35 || (distance > 20 && speed > 0.5)) gestureBack();
+        if (
+          moving !== undefined &&
+          (distance > panel.offsetWidth * 0.35 || (distance > 20 && speed > 0.5))
+        ) {
+          pendingSwipe.current = {
+            page: moving,
+            timeout: window.setTimeout(() => finishSwipe(), UNWIND_TIMEOUT_MS),
+          };
+          moving = undefined;
+          gestureBack();
+        } else resetPage();
       },
       cancel: resetPage,
     });
+    return () => {
+      unpan();
+      finishSwipe();
+    };
   }, [phone, open, leaving, asking]);
 
   useImperativeHandle(handleRef, () => ({
@@ -355,12 +388,16 @@ export function SettingsPanel({
       if (settingsHistory.unwinding) return;
       const depth = settingsDepth(window.history.state);
       // Off Settings' entries altogether: the chat screen closes it.
-      if (depth === undefined || depth >= levels.current.length) return;
+      if (depth === undefined || depth >= levels.current.length) {
+        finishSwipe();
+        return;
+      }
       // Only leaving the edit page itself asks; its own pages (Bots, Connection) share its changes.
       if (
         dirty.current !== undefined &&
         levels.current.slice(depth).some(({ within }) => !within)
       ) {
+        finishSwipe();
         // Put back every entry the Back skipped, not just the page's (MIPI-130 review).
         for (const level of skippedEntries(depth, levels.current.length)) pushSettingsEntry(level);
         setAsking(() => () => {
@@ -372,6 +409,7 @@ export function SettingsPanel({
         });
         return;
       }
+      finishSwipe(true);
       while (levels.current.length > depth) levels.current.pop()?.pop();
     };
     window.addEventListener("popstate", onPopState);

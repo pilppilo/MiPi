@@ -1099,6 +1099,9 @@ button.ui-row:disabled {
 }
 
 @keyframes settings-phone-leave {
+  from {
+    transform: translateX(var(--settings-page-exit-from, 0px));
+  }
   to {
     transform: translateX(100%);
   }

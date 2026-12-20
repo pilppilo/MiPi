@@ -1,4 +1,4 @@
-import { type MouseEvent, type Ref, useEffect, useRef, useState } from "react";
+import { type MouseEvent, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ApprovalSummary, ConversationSummary } from "../protocol.ts";
 import { NameForm } from "./NameForm.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
@@ -98,10 +98,12 @@ export function Sidebar({
   const [naming, setNaming] = useState(false);
   const phone = useMedia(PHONE_LAYOUT);
   const [newMenu, setNewMenu] = useState(false);
+  const menuAllowed = phone && drawerOpen && !switcherOpen && !settingsOpen && !newBotOpen;
+  const menuOpen = newMenu && menuAllowed;
   const menuRef = useRef<HTMLDivElement>(null);
   const newTrigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!newMenu) return;
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
     const menu = menuRef.current;
     menu?.querySelector("button")?.focus();
     const dismiss = () => {
@@ -117,7 +119,7 @@ export function Sidebar({
         dismiss();
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       dismiss();
@@ -128,10 +130,10 @@ export function Sidebar({
       document.removeEventListener("pointerdown", outside);
       window.removeEventListener("keydown", key, true);
     };
-  }, [newMenu]);
+  }, [menuOpen]);
   useEffect(() => {
-    if (!drawerOpen || !phone) setNewMenu(false);
-  }, [drawerOpen, phone]);
+    if (!menuAllowed) setNewMenu(false);
+  }, [menuAllowed]);
   const { activeConversationId } = session;
   const isConnected = session.status === "connected";
   const byId = new Map(session.conversations.map((summary) => [summary.id, summary]));
@@ -198,7 +200,12 @@ export function Sidebar({
       tabIndex={-1}
       inert={newBotOpen || switcherOpen || (phone && settingsOpen && !drawerOpen)}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && drawerOpen) {
+        if (
+          event.key === "Escape" &&
+          drawerOpen &&
+          !event.nativeEvent.isComposing &&
+          event.keyCode !== 229
+        ) {
           event.stopPropagation();
           onCloseDrawer();
         }
@@ -371,20 +378,25 @@ export function Sidebar({
               className="n-round dock-new"
               aria-label="New"
               aria-haspopup="menu"
-              aria-expanded={newMenu}
+              aria-expanded={menuOpen}
               disabled={!isConnected}
-              onClick={() => setNewMenu(!newMenu)}
+              onClick={() => setNewMenu(!menuOpen)}
             >
               <PlusIcon />
             </button>
-            {newMenu ? (
+            {menuOpen ? (
               <div
                 ref={menuRef}
                 className="dock-menu n-glass"
                 role="menu"
                 aria-label="New"
                 onKeyDown={(event) => {
-                  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                  if (
+                    event.nativeEvent.isComposing ||
+                    event.keyCode === 229 ||
+                    (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+                  )
+                    return;
                   event.preventDefault();
                   const buttons = [...event.currentTarget.querySelectorAll("button")];
                   const at = buttons.indexOf(document.activeElement as HTMLButtonElement);

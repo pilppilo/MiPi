@@ -105,7 +105,10 @@ export function BotSheet({
     };
     return pan(el, {
       axis: "x",
-      begin: (target) => target.closest("input, textarea, [data-own-drag], .look-shapes") === null,
+      begin: (target, x) =>
+        x > 16 &&
+        target.closest("input, textarea, [data-own-drag], .look-shapes") === null &&
+        !window.getSelection()?.toString(),
       accept: (x) => {
         if (x <= 0) return false;
         el.classList.add("is-held");
