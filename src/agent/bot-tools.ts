@@ -385,7 +385,14 @@ async function staleTarget(
       if (assignmentId === undefined) return result(staleAssignment);
       const parent = api.conversationId;
       const askedIn = await answerOfCall(tx, parent, api.callId);
-      const refusal = await workerTargetRefusal(tx, target, parent, assignmentId, askedIn);
+      const refusal = await workerTargetRefusal(
+        tx,
+        target,
+        parent,
+        assignmentId,
+        askedIn,
+        api.now(),
+      );
       return refusal === undefined ? undefined : result(refusalText(refusal, name));
     }
     case "followUp":

@@ -6,7 +6,7 @@ MIPI-157 PR 3b: A worker leaves cancelled work alone, and stopping everything ne
 
 **Changed**
 
-- `stop_cobot_run` and `stop_bot_run` refuse `all` when the worker has several assignments from the caller, until the caller was given the list of them in an earlier answer. The refusal gives that list and says when to ask the owner. Work added since the list means a new list; work that ended since then doesn't. With one assignment, `all` stops it at once, as before.
+- `stop_cobot_run` and `stop_bot_run` refuse `all` when the worker has several assignments from the caller, until the caller was given the list of them in an earlier answer. The refusal gives that list and says when to ask the owner. Work added since the list means a new list; work that ended since then doesn't. A list counts for an hour, and not after the caller's chat was reset or compacted past it. With one assignment, `all` stops it at once, as before.
 
 **Fixed**
 

@@ -44,6 +44,7 @@ import {
   finishWorkerControl,
   replacementOf,
   replacementSkip,
+  workerTargetRefusal,
   type WorkerControlRequest,
   WorkerControlDoc,
 } from "../src/agent/worker-control.ts";
@@ -1292,6 +1293,7 @@ async function scout(answer: FauxResponseStep, storage?: MemoryStorage) {
       call: string,
       target: Pick<WorkerControlRequest, "expectedAssignmentId" | "all" | "askedIn">,
       replacement?: string,
+      now = Date.now(),
     ) =>
       harness.commit(
         (tx) =>
@@ -1314,7 +1316,7 @@ async function scout(answer: FauxResponseStep, storage?: MemoryStorage) {
                     }),
                   }),
             },
-            Date.now(),
+            now,
           ),
         ctx,
       ),
@@ -1983,6 +1985,23 @@ describe("telling the worker its work was cancelled (MIPI-157 PR 3b)", () => {
     },
   );
 
+  it("puts the note between the cancelled request and a replacement that nothing else waits beside", async () => {
+    const run = recording("railways");
+    const agent = await scout(run.step);
+    try {
+      await agent.assign("A", "history of railways");
+      await run.started;
+      await agent.begin("redirect", { expectedAssignmentId: "A" }, "R");
+      const record = await agent.finish("redirect");
+      expect(await settled(agent.harness, record!.submission!)).toMatchObject({ status: "done" });
+      const places = order(run.asked[0]!, "R work");
+      expect(places).not.toContain(-1);
+      expect(places).toEqual([...places].sort((x, y) => x - y));
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
   it("places the note at once when nothing else waits, so the chat isn't left busy, and new work sees it", async () => {
     const run = recording("railways");
     const agent = await scout(run.step);
@@ -2232,6 +2251,101 @@ describe("stopping everything only after the list was shown (MIPI-157 PR 3b)", (
       await agent.assign("Z", "work A again");
       expect(await agent.begin("only", { all: true })).toMatchObject({ kind: "begun" });
       await agent.finish("only");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("lists again after the caller's chat was reset, which took the list out of its context", async () => {
+    const run = hangsOn("work A");
+    const agent = await scout(run.step);
+    try {
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      const newest = async () =>
+        Number((await agent.main.entries({}, 1, undefined, ctx)).items[0]!.id);
+      await send(agent.main, "web:one", "hello");
+      const before = await newest();
+      await agent.begin("list", { all: true, askedIn: before });
+      await agent.main.submit({ type: "write", entry: { kind: "pi.reset", head: "self" } }, ctx);
+      await send(agent.main, "web:two", "hello again");
+      const after = await newest();
+      expect(after).toBeGreaterThan(before);
+      expect(await agent.begin("unseen", { all: true, askedIn: after })).toMatchObject({
+        kind: "confirm",
+      });
+      // Listed in the new context, it counts.
+      expect(await agent.begin("seen", { all: true, askedIn: after + 1 })).toMatchObject({
+        kind: "begun",
+      });
+      await agent.finish("seen");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("forgets a list nobody answered: it no longer counts, and other lists don't pile up", async () => {
+    const run = hangsOn("work A");
+    const agent = await scout(run.step);
+    const hour = 60 * 60_000;
+    const lists = async () =>
+      Object.keys((await agent.harness.snapshot(WorkerControlDoc, ctx))?.listed ?? {});
+    try {
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      const now = Date.now();
+      // Another worker's, never answered, from before.
+      await agent.harness.commit(async (tx) => {
+        (await tx.doc(WorkerControlDoc)).listed = {
+          "999:1": { ids: ["X", "Y"], at: now - 2 * hour, askedIn: 1 },
+        };
+      }, ctx);
+      await agent.begin("list", { all: true, askedIn: 1 }, undefined, now);
+      expect(await lists()).toEqual([`${agent.workerId}:${agent.main.id}`]);
+      expect(
+        await agent.begin("late", { all: true, askedIn: 2 }, undefined, now + hour),
+      ).toMatchObject({ kind: "confirm" });
+      expect(
+        await agent.begin("soon", { all: true, askedIn: 3 }, undefined, now + hour + 60_000),
+      ).toMatchObject({ kind: "begun" });
+      await agent.finish("soon");
+      expect(await lists()).toEqual([]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("counts the list a Redirect was refused with before any approval card", async () => {
+    const run = hangsOn("work A");
+    const second = Promise.withResolvers<void>();
+    const agent = await scout((request, options, ...rest) => {
+      if (lastText(request.messages).includes("work C")) {
+        second.resolve();
+        return untilAborted(options?.signal);
+      }
+      return typeof run.step === "function" ? run.step(request, options, ...rest) : run.step;
+    });
+    try {
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      await agent.assign("C", "work C");
+      await agent.begin("stop-a", { expectedAssignmentId: "A" });
+      await agent.finish("stop-a");
+      await second.promise;
+      expect(
+        await agent.harness.commit(
+          (tx) => workerTargetRefusal(tx, agent.workerId, agent.main.id, "B", 1, Date.now()),
+          ctx,
+        ),
+      ).toMatchObject({ kind: "merged", assignments: [{ id: "B" }, { id: "C" }] });
+      expect(await agent.begin("all", { all: true, askedIn: 2 })).toMatchObject({
+        kind: "begun",
+        record: { superseded: ["B", "C"] },
+      });
+      await agent.finish("all");
     } finally {
       await agent.harness.close(ctx);
     }
