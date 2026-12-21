@@ -38,6 +38,7 @@ import { contextTouched, untrustedToolNames } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 import {
+  answerOfCall,
   beginWorkerControl,
   finishWorkerControl,
   replacementOf,
@@ -291,7 +292,9 @@ function refusalText(refusal: WorkerTargetRefusal, name: string): string {
     .join("\n");
   switch (refusal.kind) {
     case "choose":
-      return `Nothing was stopped: ${name} has ${refusal.assignments.length} assignments from you. Unless the conversation already makes clear which one is meant, ask the owner which to stop. Then call this again with its expectedAssignmentId, or with all set to true for everything. Ones answered together can't be stopped one at a time.\n${list}`;
+      return `Nothing was stopped: ${name} has ${refusal.assignments.length} assignments from you. Unless the conversation already makes clear which one is meant, ask the owner which to stop. Then call this again with its expectedAssignmentId, or with all set to true only if the owner wants every one stopped. Ones answered together can't be stopped one at a time.\n${list}`;
+    case "confirm":
+      return `Nothing was stopped: all would cancel ${refusal.assignments.length} assignments ${name} has from you. If the owner asked in so many words to stop everything, call this again with all set to true. If they only said to stop ${name}, or it, that doesn't say which: ask the owner which of these to stop, or all of them, and wait for the answer.\n${list}`;
     case "merged":
       return `Nothing was stopped: ${name} is answering these together, so one can't be cancelled alone. Ask the owner whether to stop all of ${name}'s work from you (the stop tool with all set to true) or leave it running.\n${list}`;
     default: {
@@ -367,7 +370,7 @@ async function staleTarget(
   tx: Tx,
   target: ConversationId | undefined,
   name: string,
-  parent: ConversationId,
+  api: ToolExecutionApi,
   mode: WorkerMessage["mode"],
   assignmentId: string | undefined,
 ) {
@@ -380,7 +383,9 @@ async function staleTarget(
         : undefined;
     case "redirect": {
       if (assignmentId === undefined) return result(staleAssignment);
-      const refusal = await workerTargetRefusal(tx, target, parent, assignmentId);
+      const parent = api.conversationId;
+      const askedIn = await answerOfCall(tx, parent, api.callId);
+      const refusal = await workerTargetRefusal(tx, target, parent, assignmentId, askedIn);
       return refusal === undefined ? undefined : result(refusalText(refusal, name));
     }
     case "followUp":
@@ -488,6 +493,7 @@ async function sendBotWork(
             parent: api.conversationId,
             worker: to.id,
             expectedAssignmentId: work.expectedAssignmentId,
+            askedIn: await answerOfCall(tx, api.conversationId, api.callId),
             replacement: replacementOf(assignmentId!, input),
           },
           now,
@@ -559,7 +565,8 @@ async function sendBotWork(
 /**
  * Stops one assignment this chat handed a worker, or `all` of them (MIPI-157), and leaves the worker live: running work
  * is aborted, queued work withdrawn, and an answer not yet delivered dropped (`worker-control.ts`). With several and none
- * named it stops nothing and says to ask. Never gated: a Stop sends nothing anywhere, and a gate would refuse it on a
+ * named it stops nothing and says to ask; `all` of several stops nothing either until the caller was given their list in
+ * an earlier answer. Core can't judge the owner's words, so the list says when to ask. Never gated: a Stop sends nothing anywhere, and a gate would refuse it on a
  * turn with a bot's reply, when a runaway worker most needs one. Once per call: a replay finishes the same control and never begins another.
  */
 async function stopWorkerRun(
@@ -592,6 +599,7 @@ async function stopWorkerRun(
         worker,
         expectedAssignmentId: expected,
         all,
+        askedIn: await answerOfCall(tx, api.conversationId, api.callId),
       },
       api.now(),
     );
@@ -635,11 +643,14 @@ const stopTarget = opt(
   }),
 );
 const stopAll = opt(
-  bool({ description: "Stop everything you handed it. Not together with expectedAssignmentId." }),
+  bool({
+    description:
+      'Stop everything you handed it. Only when the owner asked for everything to stop, never for just "stop" and its name. Not together with expectedAssignmentId.',
+  }),
 );
 /** What both stop tools say about their target. */
 const STOP_TARGETING =
-  "With one assignment there, that one stops. With several, name it with expectedAssignmentId or set all; otherwise nothing stops and you get the list to ask the owner about.";
+  "With one assignment there, that one stops. With several, name it with expectedAssignmentId; otherwise nothing stops and you get the list to ask the owner about. Stopping all of several works only after you got that list.";
 
 /** The caller's name, when it is MiPi or a live purpose bot: only one of those makes and messages cobots (MIPI-136). */
 async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
@@ -804,7 +815,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
                 tx,
                 checked as ConversationId | undefined,
                 name,
-                api.conversationId,
+                api,
                 mode,
                 targetAssignment,
               ),
@@ -1066,8 +1077,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           const gate = await untrustedGate(api, context, {
             external: "allow",
             arguments: args,
-            stopBeforeAsking: (tx) =>
-              staleTarget(tx, checked, name, api.conversationId, mode, targetAssignment),
+            stopBeforeAsking: (tx) => staleTarget(tx, checked, name, api, mode, targetAssignment),
             summary: async () =>
               mode === "steer" || mode === "redirect"
                 ? messageSummary(

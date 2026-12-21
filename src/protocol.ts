@@ -238,6 +238,12 @@ export function userInputText(content: unknown): string {
  */
 export const QUEUE_RESUMED_KIND = "app.queue-resumed";
 
+/**
+ * The note a worker's transcript gets when a parent's Stop or Redirect cancels work it had started (MIPI-157): the model
+ * reads it, so its next run leaves that work alone. A view shows it only with the system entries.
+ */
+export const WORK_CANCELLED_KIND = "app.work-cancelled";
+
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
 export interface QueuedInput {
   readonly imageCount?: number;

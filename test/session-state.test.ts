@@ -390,6 +390,27 @@ describe("session state", () => {
     expect(state.snapshots[1]?.entries[0]).toMatchObject({ role: "system" });
   });
 
+  it("shows the note about cancelled work as a system entry, never as the owner's message (MIPI-157)", () => {
+    const note = {
+      id: 9,
+      conversationId: 1,
+      kind: "app.work-cancelled",
+      model: [
+        {
+          role: "user",
+          content: "[system · Mon, Dec 21, 2026, 12:00 CST]\nThe work below was cancelled.",
+          timestamp: 1,
+        },
+      ],
+    };
+    const state = show(initialSessionState, viewOf([note as never]));
+    expect(state.snapshots[1]?.entries[0]).toMatchObject({
+      role: "system",
+      text: "The work below was cancelled.",
+      canFork: false,
+    });
+  });
+
   it("lists queued inputs from the inbox document, without passive writes", () => {
     const state = show(
       initialSessionState,

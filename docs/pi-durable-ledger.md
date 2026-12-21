@@ -167,7 +167,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** workaround
 - **Since:** 0.2.0-alpha.1
 - **Upstream:** inputs kept through `Conversation.abort()` wait for the next input, queued write or continue (Pi Durable 1.8.0). A continue joins the run's inputs (`pi.live.run.inputs`), so a run of kept reminders would no longer be only reminders: it would escape the daily run cap, and `NO_SEND` would be answered aloud.
-- **MiPi:** after a Stop, `RunControl` (`src/agent/run-control.ts`, MIPI-71) admits an `app.queue-resumed` write with `edits: []`. Pi Durable counts an empty `edits` as affecting the context, so the write runs the queue; it adds nothing to the prompt. A worker Stop (MIPI-157, `worker-control.ts`) does the same; a worker Redirect skips it, because admitting its replacement starts the queue.
+- **MiPi:** after a Stop, `RunControl` (`src/agent/run-control.ts`, MIPI-71) admits an `app.queue-resumed` write with `edits: []`. Pi Durable counts an empty `edits` as affecting the context, so the write runs the queue; it adds nothing to the prompt. A worker Stop (MIPI-157, `worker-control.ts`) does the same; a worker Redirect skips it, because admitting its replacement starts the queue. Both first queue an `app.work-cancelled` write, a note that the model reads, in the commit just before the abort. They rely on an abort leaving queued writes in place and on a boundary placing writes before inputs, so the note comes before whatever runs next. With only that note queued, the empty write places it and starts nothing.
 - **Remove when:** Pi Durable can start a conversation's queued inputs without adding an input of its own.
 
 ### L20 · Model defaults can come from another provider's catalog
