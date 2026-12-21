@@ -193,13 +193,17 @@ const messageParameters = obj({
     str({
       minLength: 1,
       maxLength: 128,
-      description: "Required for steer: the active assignment ID to amend.",
+      description: "Required for steer, and only for steer: the active assignment ID to amend.",
     }),
   ),
 });
 
 const staleAssignment =
   "The targeted assignment already finished or changed, or no expectedAssignmentId was supplied. Check its reply or send an explicit followUp.";
+
+/** An ID without `mode: "steer"` would queue new work beside the assignment it names: refused, never guessed. */
+const unusedAssignment =
+  'Nothing was sent: expectedAssignmentId only goes with mode "steer". Set mode to "steer" to amend that assignment, or leave the ID out to queue new work.';
 
 const assignmentLabel = (id: string | undefined) =>
   id === undefined ? "" : ` Assignment ID: ${id}.`;
@@ -480,6 +484,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A bot message needs text.");
         if (mode === "steer" && targetAssignment === undefined) return result(staleAssignment);
+        if (mode !== "steer" && targetAssignment !== undefined) return result(unusedAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -721,6 +726,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A cobot message needs text.");
         if (mode === "steer" && targetAssignment === undefined) return result(staleAssignment);
+        if (mode !== "steer" && targetAssignment !== undefined) return result(unusedAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
