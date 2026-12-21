@@ -7,6 +7,7 @@ import { heldUntil, measureToday, proactiveHold, runsOff } from "./gates.ts";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
   defineDoc,
+  LiveDoc,
   type Conversation,
   type ConversationId,
   type Harness,
@@ -53,6 +54,34 @@ export const BotReplies = defineDoc<{ pending: BotReply[] }>({
   initial: () => ({ pending: [] }),
   checkpointWhen: () => true,
 });
+
+/** All assignments being answered by the current run. Queued work does not count until it joins. */
+export async function activeAssignmentIds(
+  tx: Tx,
+  conversationId: ConversationId,
+): Promise<string[]> {
+  const inputs = new Set<number>((await tx.doc(LiveDoc, conversationId)).run?.inputs ?? []);
+  return [
+    ...new Set(
+      (await tx.doc(Proactive)).pending.flatMap((input) =>
+        input.conversationId === conversationId &&
+        inputs.has(input.submissionId) &&
+        typeof input.assignmentId === "string"
+          ? [input.assignmentId]
+          : [],
+      ),
+    ),
+  ];
+}
+
+export class AssignmentChanged extends Error {
+  constructor() {
+    super(
+      "The targeted assignment already finished or changed. Check its reply or send an explicit followUp.",
+    );
+    this.name = "AssignmentChanged";
+  }
+}
 
 /** Inherit the original owner route when a follow-up delegates again. */
 export async function inheritedBotReply(tx: Tx, inputs: readonly RunInput[]) {
@@ -110,6 +139,9 @@ export async function admitBotInput(
     readonly text: string;
     readonly destination: DeliveryDestination;
     readonly hop: number;
+    readonly mode?: "followUp" | "steer" | undefined;
+    readonly expectedAssignmentId?: string | undefined;
+    readonly assignmentId?: string | undefined;
     readonly ownerReply?: DeliveryDestination | undefined;
     /**
      * What the text may carry (MIPI-119): the hosts the sender holds private data from, which the target then holds
@@ -123,6 +155,19 @@ export async function admitBotInput(
   now: number,
 ) {
   const { requestId, sender, text, destination, hop } = input;
+  const steering = input.mode === "steer";
+  let assignmentId = input.assignmentId ?? crypto.randomUUID();
+  if (steering) {
+    if (!input.expectedAssignmentId) throw new AssignmentChanged();
+    // Pi Durable rejects an idle admission below. If busy, the target must be among the live inputs.
+    if (
+      (await tx.doc(LiveDoc, conversation.id)).run !== undefined &&
+      !(await activeAssignmentIds(tx, conversation.id)).includes(input.expectedAssignmentId)
+    ) {
+      throw new AssignmentChanged();
+    }
+    assignmentId = input.expectedAssignmentId;
+  }
   const zone = (await tx.doc(AgentSettings)).timeZone;
   // Before the admission: a transaction reads entries only before its first table write.
   await mergeOriginEntries(
@@ -135,7 +180,8 @@ export async function admitBotInput(
     type: "input",
     requestId,
     content: botInput(sender, text, zone, now),
-    whenBusy: "followUp",
+    whenBusy: steering ? "steer" : "followUp",
+    ...(steering ? { whenIdle: "reject" as const } : {}),
     // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
     onAbort: "keep",
   });
@@ -144,6 +190,7 @@ export async function admitBotInput(
     tx,
     {
       submissionId,
+      assignmentId,
       sourceId: requestId,
       instruction: text,
       conversationId: conversation.id,

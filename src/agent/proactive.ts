@@ -87,6 +87,8 @@ export type ProactiveState = {
     conversationId: number;
     destination: DeliveryDestination;
     ownerReply?: DeliveryDestination;
+    /** The bot assignment this input belongs to, including its steering amendments. */
+    assignmentId?: string;
     repeating?: true;
     /**
      * What a notice about this input calls it, when it isn't a reminder (an extension's own wake): "The sign-in to
@@ -208,6 +210,7 @@ export async function expectProactive(
     readonly conversationId: number;
     readonly destination: DeliveryDestination;
     readonly ownerReply?: DeliveryDestination;
+    readonly assignmentId?: string;
     readonly repeating?: true;
     /** What notices call it, when it isn't a reminder (`ProactiveState["pending"][number].label`). */
     readonly label?: string;
@@ -228,6 +231,7 @@ export async function expectProactive(
         ? {}
         : { ownerReply: { ...expectation.ownerReply } }),
       ...(expectation.repeating ? { repeating: true } : {}),
+      ...(expectation.assignmentId === undefined ? {} : { assignmentId: expectation.assignmentId }),
       ...(expectation.label === undefined ? {} : { label: expectation.label }),
     },
   ];

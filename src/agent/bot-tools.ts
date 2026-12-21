@@ -1,7 +1,12 @@
 import { MAX_BOT_PURPOSE_CHARACTERS, MAX_PROMPT_CHARACTERS } from "../protocol.ts";
 import { archiveBot, isArchived } from "./archive.ts";
 import { BOT_HOP_LIMIT, BOT_REPLY_KIND, maxBotHop } from "./bot-hops.ts";
-import { admitBotInput, inheritedBotReply } from "./bot-messages.ts";
+import {
+  activeAssignmentIds,
+  admitBotInput,
+  AssignmentChanged,
+  inheritedBotReply,
+} from "./bot-messages.ts";
 import {
   BOT_NAME_MAX,
   COBOT_LIMIT,
@@ -19,6 +24,7 @@ import { bindChannel, ConversationMeta } from "./conversations.ts";
 import { measureToday, proactiveHold } from "./gates.ts";
 import {
   abortConversation,
+  ConversationIdle,
   defineDoc,
   type ConversationId,
   type ToolExecutionApi,
@@ -26,7 +32,7 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { type Context } from "./pi/context.ts";
-import { obj, opt, str } from "./pi/schema.ts";
+import { obj, oneOf, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
 import { contextTouched, untrustedToolNames } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
@@ -39,7 +45,13 @@ const result = (text: string) => ({ output: [{ type: "text" as const, text }] })
  * The tool's receipt for one call: what it made (`id`) or sent work to (`id`, or `sent` once a cobot made by the same
  * call has its task), and what it archived, so a replay does nothing twice.
  */
-type BotToolReceiptState = { id?: number; archived?: number[]; at?: number; sent?: true };
+type BotToolReceiptState = {
+  id?: number;
+  archived?: number[];
+  at?: number;
+  sent?: true;
+  assignmentId?: string;
+};
 
 const BotToolReceipt = defineDoc<BotToolReceiptState>({
   kind: "app.bot-tool-receipt",
@@ -157,7 +169,45 @@ export async function bindBotDoor(
 }
 
 /** What `sendBotWork` did: admitted the work, or found bot work held today by a gate (spend, pause). */
-type SentWork = { readonly kind: "sent" } | { readonly kind: "held"; readonly gate: string };
+type SentWork =
+  | { readonly kind: "sent"; readonly assignmentId?: string }
+  | { readonly kind: "held"; readonly gate: string }
+  | { readonly kind: "stale" };
+
+type WorkerMessage = {
+  name: string;
+  text: string;
+  mode?: "followUp" | "steer";
+  expectedAssignmentId?: string;
+};
+const messageParameters = obj({
+  name: nameField,
+  text: str({ minLength: 1, maxLength: MAX_PROMPT_CHARACTERS }),
+  mode: opt(
+    oneOf(["followUp", "steer"], {
+      description:
+        "Queue new work (default), or amend an active assignment at the next turn boundary.",
+    }),
+  ),
+  expectedAssignmentId: opt(
+    str({
+      minLength: 1,
+      maxLength: 128,
+      description: "Required for steer: the active assignment ID to amend.",
+    }),
+  ),
+});
+
+const staleAssignment =
+  "The targeted assignment already finished or changed, or no expectedAssignmentId was supplied. Check its reply or send an explicit followUp.";
+
+const assignmentLabel = (id: string | undefined) =>
+  id === undefined ? "" : ` Assignment ID: ${id}.`;
+
+async function activeLabel(tx: Tx, id: ConversationId): Promise<string> {
+  const assignments = await activeAssignmentIds(tx, id);
+  return assignments.length === 0 ? "" : ` (active assignment IDs: ${assignments.join(", ")})`;
+}
 
 /**
  * Hands `text` to the bot or cobot `to` as work (MIPI-136 widened it from `message_bot`): admitted there with its hop,
@@ -174,6 +224,8 @@ async function sendBotWork(
     /** The refusal when the target is gone or archived by the time the work is admitted. */
     readonly gone: string;
     readonly text: string;
+    readonly mode?: WorkerMessage["mode"];
+    readonly expectedAssignmentId?: string | undefined;
     /** The sending bot's name, checked in the admitting commit. */
     readonly sender: (tx: Tx) => Promise<string>;
     readonly isSent: (receipt: BotToolReceiptState) => boolean;
@@ -191,50 +243,72 @@ async function sendBotWork(
   const now = api.now();
   await api.commit((tx) => measureToday(tx, now), context);
   // A hold ends the commit without a write; it is recorded and refused after the commit returns.
-  const held = await api.commit(async (tx) => {
-    const receipt = await tx.doc(BotToolReceipt, api.taskId);
-    if (work.isSent(receipt)) return undefined;
-    if ((await tx.submissionByRequest(to.id, requestId)) !== undefined) {
-      work.markSent(receipt, to.id);
-      return undefined;
-    }
-    const sender = await work.sender(tx);
-    const receiver = await tx.doc(ConversationMeta, to.id);
-    if (receiver.name === undefined || (await isArchived(tx, to.id))) throw new Error(work.gone);
-    const inputs = await origins.runInputs(tx, api.conversationId);
-    const hop = 1 + (await maxBotHop(tx, inputs));
-    if (hop > BOT_HOP_LIMIT) throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
-    const hold = await proactiveHold(tx, now);
-    if (hold !== undefined) return hold;
-    const tainted =
-      work.tainted &&
-      (await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry), api.callId));
-    await admitBotInput(
-      tx,
-      to,
-      {
-        requestId,
-        sender,
-        text: work.text,
-        hop,
-        ownerReply:
-          (await origins.replyTo(tx, api.conversationId)) ?? (await inheritedBotReply(tx, inputs)),
-        destination: {
-          kind: BOT_REPLY_KIND,
-          conversationId: api.conversationId,
-          name: receiver.name,
+  const outcome = await api
+    .commit(async (tx): Promise<SentWork> => {
+      const receipt = await tx.doc(BotToolReceipt, api.taskId);
+      const sent = (): SentWork => ({
+        kind: "sent",
+        ...(receipt.assignmentId === undefined ? {} : { assignmentId: receipt.assignmentId }),
+      });
+      if (work.isSent(receipt)) return sent();
+      if ((await tx.submissionByRequest(to.id, requestId)) !== undefined) {
+        work.markSent(receipt, to.id);
+        return sent();
+      }
+      const sender = await work.sender(tx);
+      const receiver = await tx.doc(ConversationMeta, to.id);
+      if (receiver.name === undefined || (await isArchived(tx, to.id))) throw new Error(work.gone);
+      const inputs = await origins.runInputs(tx, api.conversationId);
+      const hop = 1 + (await maxBotHop(tx, inputs));
+      if (hop > BOT_HOP_LIMIT) throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
+      const hold = await proactiveHold(tx, now);
+      if (hold !== undefined) return { kind: "held", gate: hold };
+      const tainted =
+        work.tainted &&
+        (await contextTouched(
+          tx,
+          api.conversationId,
+          untrustedToolNames(api.registry),
+          api.callId,
+        ));
+      const assignmentId = work.mode === "steer" ? work.expectedAssignmentId : crypto.randomUUID();
+      await admitBotInput(
+        tx,
+        to,
+        {
+          requestId,
+          sender,
+          text: work.text,
+          mode: work.mode,
+          expectedAssignmentId: work.expectedAssignmentId,
+          assignmentId,
           hop,
+          ownerReply:
+            (await origins.replyTo(tx, api.conversationId)) ??
+            (await inheritedBotReply(tx, inputs)),
+          destination: {
+            kind: BOT_REPLY_KIND,
+            conversationId: api.conversationId,
+            name: receiver.name,
+            hop,
+          },
+          // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
+          ...(await originsToCarry(tx, api.conversationId)),
+          ...(tainted ? { tainted: true } : {}),
         },
-        // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
-        ...(await originsToCarry(tx, api.conversationId)),
-        ...(tainted ? { tainted: true } : {}),
-      },
-      now,
-    );
-    work.markSent(receipt, to.id);
-    return undefined;
-  }, context);
-  if (held === undefined) return { kind: "sent" };
+        now,
+      );
+      work.markSent(receipt, to.id);
+      if (assignmentId !== undefined) receipt.assignmentId = assignmentId;
+      return sent();
+    }, context)
+    .catch((error: unknown): SentWork => {
+      if (error instanceof AssignmentChanged || error instanceof ConversationIdle)
+        return { kind: "stale" };
+      throw error;
+    });
+  if (outcome.kind !== "held") return outcome;
+  const held = outcome.gate;
   diag.emit({
     level: "info",
     source: "gate",
@@ -244,7 +318,7 @@ async function sendBotWork(
     convId: api.conversationId,
     detail: { gate: held, at: work.at },
   });
-  return { kind: "held", gate: held };
+  return outcome;
 }
 
 /** The caller's name, when it is MiPi or a live purpose bot: only one of those makes and messages cobots (MIPI-136). */
@@ -261,6 +335,12 @@ async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
 /** The cobot tools' card line (MIPI-120): what a page would be asking for, in full. */
 const cobotSummary = (args: Readonly<Record<string, unknown>>, verb: string): string =>
   `${verb} ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? args["task"] ?? args["purpose"] ?? "")))}`;
+
+/** A steer also names the assignment the owner is being asked to amend. */
+const messageSummary = (args: Readonly<Record<string, unknown>>, verb: string): string =>
+  args["mode"] === "steer"
+    ? `${cobotSummary(args, "Steer")} (assignment ${clipForCard(String(args["expectedAssignmentId"] ?? ""))})`
+    : cobotSummary(args, verb);
 
 export function botTools(profiles: () => Profiles): readonly ToolRegistration[] {
   return [
@@ -334,37 +414,37 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         api.commit(async (tx) => {
           await mainName(tx, api.conversationId);
           const cobots = await liveCobots(tx);
-          return result(
-            (await liveBots(tx))
-              .flatMap(({ id, name, purpose }) => [
-                purpose === undefined ? name : `${name} — ${purpose}`,
-                ...cobots.filter(({ bot }) => bot === id).map((cobot) => `  cobot: ${cobot.name}`),
-              ])
-              .join("\n"),
-          );
+          const lines: string[] = [];
+          for (const { id, name, purpose } of await liveBots(tx)) {
+            lines.push(
+              (purpose === undefined ? name : `${name} — ${purpose}`) + (await activeLabel(tx, id)),
+            );
+            for (const cobot of cobots.filter(({ bot }) => bot === id)) {
+              lines.push(`  cobot: ${cobot.name}${await activeLabel(tx, cobot.id)}`);
+            }
+          }
+          return result(lines.join("\n"));
         }, context),
     },
     {
       name: "message_bot",
       description:
         "Send work to a purpose bot. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
-      parameters: obj({
-        name: nameField,
-        text: str({ minLength: 1, maxLength: MAX_PROMPT_CHARACTERS }),
-      }),
+      parameters: messageParameters,
       replay: "safe",
       // MIPI-120: a turn that read outside content asks before handing work on, so a
       // page can't pass its instructions to another bot, which would carry them out in a conversation of its own.
       approval: {
         kind: "self",
         describe: (args) => ({
-          summary: `Message ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? "")))}`,
+          summary: messageSummary(args, "Message"),
           reason: UNTRUSTED_GATE_REASON,
         }),
       },
       execute: async (args, api, context) => {
-        const { name, text } = args as { name: string; text: string };
+        const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         if (text.trim().length === 0) throw new Error("A bot message needs text.");
+        if (mode === "steer" && !expectedAssignmentId) return result(staleAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -389,7 +469,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           const gate = await untrustedGate(api, context, {
             external: "allow",
             arguments: args,
-            baseSummary: () => `Message ${clipForCard(name)}: ${JSON.stringify(clipForCard(text))}`,
+            baseSummary: () =>
+              messageSummary({ name, text, mode, expectedAssignmentId }, "Message"),
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -398,6 +479,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           to: target as ConversationId,
           gone: `The bot ${name} is no longer active.`,
           text,
+          mode,
+          expectedAssignmentId,
           sender: (tx) => mainName(tx, api.conversationId),
           isSent: (receipt) => receipt.id !== undefined,
           markSent: (receipt, id) => {
@@ -408,7 +491,10 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           at: "message_bot",
         });
         if (sentNow.kind === "held") throw new Error(`Bot work is on hold (${sentNow.gate}).`);
-        return result(`Sent work to ${name}. Its reply will follow.`);
+        if (sentNow.kind === "stale") return result(staleAssignment);
+        return result(
+          `Sent work to ${name}. Its reply will follow.${assignmentLabel(sentNow.assignmentId)}`,
+        );
       },
     },
     {
@@ -560,28 +646,30 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           ? result(
               `Made the cobot ${name}, but its task wasn't sent: bot work is on hold (${sent.gate}). Send it later with message_cobot.`,
             )
-          : result(`Made the cobot ${name} and sent it the task. Its reply will follow.`);
+          : sent.kind === "stale"
+            ? result(staleAssignment)
+            : result(
+                `Made the cobot ${name} and sent it the task. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
+              );
       },
     },
     {
       name: "message_cobot",
       description:
         "Send work to one of your live cobots, by name. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
-      parameters: obj({
-        name: nameField,
-        text: str({ minLength: 1, maxLength: MAX_PROMPT_CHARACTERS }),
-      }),
+      parameters: messageParameters,
       replay: "safe",
       approval: {
         kind: "self",
         describe: (args) => ({
-          summary: cobotSummary(args, "Message the cobot"),
+          summary: messageSummary(args, "Message the cobot"),
           reason: UNTRUSTED_GATE_REASON,
         }),
       },
       execute: async (args, api, context) => {
-        const { name, text } = args as { name: string; text: string };
+        const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         if (text.trim().length === 0) throw new Error("A cobot message needs text.");
+        if (mode === "steer" && !expectedAssignmentId) return result(staleAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -599,7 +687,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           const gate = await untrustedGate(api, context, {
             external: "allow",
             arguments: args,
-            baseSummary: () => cobotSummary({ name, text }, "Message the cobot"),
+            baseSummary: () =>
+              messageSummary({ name, text, mode, expectedAssignmentId }, "Message the cobot"),
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -608,6 +697,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           to: target,
           gone: `The cobot ${name} is no longer active.`,
           text,
+          mode,
+          expectedAssignmentId,
           sender: (tx) => cobotParentName(tx, api.conversationId),
           isSent: (receipt) => receipt.id !== undefined,
           markSent: (receipt, id) => {
@@ -617,7 +708,10 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           at: "message_cobot",
         });
         if (sentNow.kind === "held") throw new Error(`Bot work is on hold (${sentNow.gate}).`);
-        return result(`Sent work to ${name}. Its reply will follow.`);
+        if (sentNow.kind === "stale") return result(staleAssignment);
+        return result(
+          `Sent work to ${name}. Its reply will follow.${assignmentLabel(sentNow.assignmentId)}`,
+        );
       },
     },
     {
@@ -630,7 +724,13 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           await purposeBotName(tx, api.conversationId);
           const cobots = await liveCobots(tx, api.conversationId);
           return result(
-            cobots.length === 0 ? "No active cobots." : cobots.map(({ name }) => name).join("\n"),
+            cobots.length === 0
+              ? "No active cobots."
+              : (
+                  await Promise.all(
+                    cobots.map(async ({ id, name }) => name + (await activeLabel(tx, id))),
+                  )
+                ).join("\n"),
           );
         }, context),
     },

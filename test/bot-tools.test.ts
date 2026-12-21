@@ -30,7 +30,7 @@ import {
 } from "../src/agent/egress-lock.ts";
 import { ApprovalSummaryDoc } from "../src/agent/approvals.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
-import { BotReplies, admitBotInput } from "../src/agent/bot-messages.ts";
+import { BotReplies, admitBotInput, activeAssignmentIds } from "../src/agent/bot-messages.ts";
 import {
   archiveBot,
   holdReminder,
@@ -120,6 +120,234 @@ function settlement(harness: Harness, connectors: Awaited<ReturnType<typeof open
 }
 
 describe("main bot tools", () => {
+  it("recovers the live assignment ID across a harness restart and carries a targeted steer's provenance", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { harness, main, options, storage, connectors } = await open(
+      async ({ messages }, options) => {
+        if (JSON.stringify(messages.at(-1)?.content).includes("Original task")) {
+          entered.resolve();
+          await new Promise<void>((resolve, reject) => {
+            const signal = options?.signal;
+            const abort = () => reject(new DOMException("Closed", "AbortError"));
+            if (signal?.aborted) abort();
+            else signal?.addEventListener("abort", abort, { once: true });
+            void release.promise.then(resolve);
+          });
+        }
+        return say("Done.");
+      },
+      true,
+      new ReopenableMemoryStorage(),
+    );
+    const destination = connectors.delivery.transcriptOf(main.id);
+    try {
+      await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            main,
+            {
+              requestId: "bot:restart:original",
+              sender: "Scout",
+              text: "Original task",
+              hop: 1,
+              destination,
+              assignmentId: "queued-assignment-id",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await entered.promise;
+      expect(await harness.commit((tx) => activeAssignmentIds(tx, main.id), ctx)).toEqual([
+        "queued-assignment-id",
+      ]);
+    } finally {
+      await harness.close(ctx);
+    }
+    const reopened = await Harness.open(storage, options, ctx);
+    try {
+      await reopened.resume();
+      const conversation = (await reopened.conversation(main.id, ctx))!;
+      expect(await reopened.commit((tx) => activeAssignmentIds(tx, main.id), ctx)).toEqual([
+        "queued-assignment-id",
+      ]);
+      const steer = (expectedAssignmentId: string) =>
+        reopened.commit(
+          (tx) =>
+            admitBotInput(
+              tx,
+              conversation,
+              {
+                requestId: `bot:restart:${expectedAssignmentId}`,
+                sender: "Scout",
+                text: "Corrected task",
+                hop: 2,
+                destination,
+                mode: "steer",
+                expectedAssignmentId,
+                privateOrigins: ["example.test"],
+                privateOriginSources: [
+                  { host: "example.test", sourceId: "plg_test", shareGroup: "owner-service" },
+                ],
+                tainted: true,
+              },
+              Date.now(),
+            ),
+          ctx,
+        );
+      await expect(steer("old-assignment")).rejects.toThrow("already finished or changed");
+      expect(await reopened.commit((tx) => readOrigins(tx, main.id), ctx)).toEqual([]);
+      const submission = await steer("queued-assignment-id");
+      expect((await reopened.snapshot(Proactive, ctx))!.pending).toContainEqual(
+        expect.objectContaining({ submissionId: submission, assignmentId: "queued-assignment-id" }),
+      );
+      expect(await reopened.snapshot(BotHops, ctx)).toMatchObject({ [submission]: 2 });
+      expect(await reopened.commit((tx) => readOrigins(tx, main.id), ctx)).toContain(
+        "example.test",
+      );
+      expect(await reopened.commit((tx) => readOriginEntries(tx, main.id), ctx)).toEqual([
+        { host: "example.test", sourceId: "plg_test", shareGroup: "owner-service" },
+      ]);
+      expect((await reopened.snapshot(UntrustedMark, main.id, ctx))?.taintRequests).toContain(
+        "bot:restart:queued-assignment-id",
+      );
+      release.resolve();
+      await reopened.waitForIdle(ctx);
+    } finally {
+      release.resolve();
+      await reopened.close(ctx);
+    }
+  });
+
+  it.each(["bot", "cobot"] as const)(
+    "steers a live %s assignment and rejects missing, idle and reassigned targets",
+    async (kind) => {
+      const firstStarted = Promise.withResolvers<void>();
+      const firstRelease = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      const secondRelease = Promise.withResolvers<void>();
+      const results: string[] = [];
+      let target = "";
+      const { harness, main, profiles } = await open(async ({ messages }) => {
+        const last = messages.at(-1)!;
+        const text = JSON.stringify(last.content);
+        const worker = messages.some(
+          (message) =>
+            message.role === "user" && JSON.stringify(message.content).includes("[bot:MiPi"),
+        );
+        if (text.includes("[bot:MiPi") && text.includes("assignment A")) {
+          firstStarted.resolve();
+          await firstRelease.promise;
+          return tool("schedule");
+        }
+        if (text.includes("[bot:MiPi") && text.includes("assignment B")) {
+          secondStarted.resolve();
+          await secondRelease.promise;
+          return say("B done.");
+        }
+        if (worker) return say("A done.");
+        if (last.role === "toolResult") {
+          results.push(text);
+          return say("Acknowledged.");
+        }
+        const name = "Scout";
+        const message = `message_${kind}`;
+        if (text === '"list"') return tool("list_bots");
+        if (text === '"start A"') return tool(message, { name, text: "assignment A" });
+        if (text === '"start B"')
+          return tool(message, { name, text: "assignment B", mode: "followUp" });
+        if (text === '"missing"')
+          return tool(message, { name, text: "missing correction", mode: "steer" });
+        return tool(message, {
+          name,
+          text: `correction ${text}`,
+          mode: "steer",
+          expectedAssignmentId: target,
+        });
+      });
+      try {
+        const workerId = await harness.commit(
+          (tx) =>
+            kind === "bot"
+              ? createBot(
+                  tx,
+                  {
+                    kind: "bot",
+                    name: "Scout",
+                    purpose: "Study notes",
+                    profile: "default",
+                    createdBy: "owner",
+                  },
+                  profiles,
+                )
+              : createCobot(
+                  tx,
+                  main.id,
+                  { name: "Scout", purpose: "Study notes", profile: "default" },
+                  profiles,
+                ),
+          ctx,
+        );
+        const active = () => harness.commit((tx) => activeAssignmentIds(tx, workerId), ctx);
+        const pending = async () =>
+          (await harness.snapshot(Proactive, ctx))!.pending.filter(
+            (input) => input.conversationId === workerId,
+          );
+        await send(main, "web:start-a", "start A");
+        await firstStarted.promise;
+        const [first] = await pending();
+        target = first!.assignmentId!;
+        expect(target).toBeTruthy();
+        expect(results.at(-1)).toContain(target);
+        expect(await active()).toEqual([target]);
+        await send(main, "web:list-active", "list");
+        expect(results.at(-1)).toContain(`active assignment IDs: ${target}`);
+        await send(main, "web:missing", "missing");
+        expect(results.at(-1)).toContain("expectedAssignmentId");
+        await send(main, "web:steer-one", "one");
+        await send(main, "web:steer-two", "two");
+        expect(results.at(-1)).toContain(target);
+        const assigned = await pending();
+        expect(assigned.map((input) => input.assignmentId)).toEqual([target, target, target]);
+        firstRelease.resolve();
+        const settled = await Promise.all(
+          assigned.map(async ({ submissionId }) =>
+            (await harness.submission(submissionId as SubmissionId, ctx))!.wait(ctx),
+          ),
+        );
+        expect(settled[0]).toMatchObject({ status: "done" });
+        expect(settled[1]).toMatchObject({
+          status: "done",
+          answer: settled[0]!.status === "done" ? settled[0]!.answer : undefined,
+        });
+        expect(settled[2]).toMatchObject({
+          status: "done",
+          answer: settled[0]!.status === "done" ? settled[0]!.answer : undefined,
+        });
+        expect(await active()).toEqual([]);
+        await send(main, "web:late-idle", "late idle");
+        expect(results.at(-1)).toContain("already finished or changed");
+        await send(main, "web:start-b", "start B");
+        await secondStarted.promise;
+        const [next] = await active();
+        expect(next).toBeTruthy();
+        expect(next).not.toBe(target);
+        await send(main, "web:late-busy", "late busy");
+        expect(results.at(-1)).toContain("already finished or changed");
+        expect(await active()).toEqual([next]);
+        expect(await pending()).toHaveLength(4);
+        secondRelease.resolve();
+        await harness.waitForIdle(ctx);
+      } finally {
+        firstRelease.resolve();
+        secondRelease.resolve();
+        await harness.close(ctx);
+      }
+    },
+  );
+
   it("waits for the recovery alarm before admitting a queued bot reply", async () => {
     const arming = Promise.withResolvers<void>();
     const armed = Promise.withResolvers<void>();
@@ -162,6 +390,7 @@ describe("main bot tools", () => {
   it("replays the same message_bot task after admission without delegating twice", async () => {
     const admitted = Promise.withResolvers<void>();
     const calls: string[] = [];
+    const receipts: string[] = [];
     const extension: MipiExtension = {
       name: "test-admission-checkpoint",
       tier: "optional",
@@ -176,6 +405,7 @@ describe("main bot tools", () => {
               execute: async (args, api, context) => {
                 calls.push(`${api.taskId}/${api.callId}`);
                 const outcome = await tool.execute(args, api, context);
+                receipts.push(JSON.stringify(outcome));
                 if (calls.length === 1) {
                   admitted.resolve();
                   // The harness closes the interrupted invocation after admission and before it returns.
@@ -236,6 +466,8 @@ describe("main bot tools", () => {
       await reopened.waitForIdle(ctx);
       expect(calls).toHaveLength(2);
       expect(calls[0]).toBe(calls[1]);
+      expect(receipts[0]).toBe(receipts[1]);
+      expect(receipts[0]).toContain("Assignment ID:");
       expect(delegated).toBe(1);
       expect((await reopened.snapshot(Proactive, ctx))?.pending).toHaveLength(1);
       expect((await reopened.snapshot(Proactive, ctx))?.cap?.count).toBe(1);
@@ -1828,6 +2060,7 @@ describe("cobot tools (MIPI-136)", () => {
       );
       await send(main, "web:make", "make");
       expect(toolResults[0]).toContain("Made the cobot Seeds and sent it the task.");
+      expect(toolResults[0]).toContain("Assignment ID:");
       const seeds = (await cobotNamed(harness, main.id, "Seeds"))!;
       expect(await harness.snapshot(ConversationMeta, seeds.id, ctx)).toMatchObject({
         kind: "cobot",
