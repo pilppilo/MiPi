@@ -461,6 +461,8 @@ describe("main bot tools", () => {
           return tool(message, { name, text: "missing correction", mode: "steer" });
         if (text === '"no mode"')
           return tool(message, { name, text: "correction", expectedAssignmentId: target });
+        if (text === '"blank ID"')
+          return tool(message, { name, text: "correction", expectedAssignmentId: "   " });
         if (text === '"queued with ID"')
           return tool(message, {
             name,
@@ -515,7 +517,7 @@ describe("main bot tools", () => {
         await send(main, "web:missing", "missing");
         expect(results.at(-1)).toContain("expectedAssignmentId");
         // An ID without "steer" is a steer gone wrong: it never queues new work beside the assignment it names.
-        for (const refused of ["no mode", "queued with ID"]) {
+        for (const refused of ["no mode", "blank ID", "queued with ID"]) {
           await send(main, `web:${refused}`, refused);
           expect(results.at(-1)).toContain("Nothing was sent");
           expect(await pending()).toHaveLength(1);

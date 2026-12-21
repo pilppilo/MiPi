@@ -484,7 +484,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A bot message needs text.");
         if (mode === "steer" && targetAssignment === undefined) return result(staleAssignment);
-        if (mode !== "steer" && targetAssignment !== undefined) return result(unusedAssignment);
+        // As the model gave it: a blank ID is a steer gone wrong too.
+        if (mode !== "steer" && expectedAssignmentId !== undefined) return result(unusedAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -726,7 +727,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A cobot message needs text.");
         if (mode === "steer" && targetAssignment === undefined) return result(staleAssignment);
-        if (mode !== "steer" && targetAssignment !== undefined) return result(unusedAssignment);
+        // As the model gave it: a blank ID is a steer gone wrong too.
+        if (mode !== "steer" && expectedAssignmentId !== undefined) return result(unusedAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
