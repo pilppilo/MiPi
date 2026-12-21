@@ -1588,6 +1588,7 @@ export class SessionClient {
 
   /** A queued message's Send now. A failure shows on the session's error line. */
   readonly sendNow = async (conversationId: number, submissionId: number): Promise<void> => {
+    if (this.#state.stopping.has(conversationId)) return;
     const result = await this.steerQueued(conversationId, submissionId);
     if (!result.ok) this.#dispatch({ type: "error", message: result.message });
   };

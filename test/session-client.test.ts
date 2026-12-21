@@ -1121,6 +1121,8 @@ describe("drafts and instant send (MIPI-129)", () => {
       made.client.setPictures(1, [picture]);
       expect(made.client.sendDraft(1)).toBe(false);
       expect(made.client.sendDraft(1, { mode: "followUp" })).toBe(false);
+      await made.client.sendNow(1, 7);
+      expect(made.transport.sent.filter(({ type }) => type === "queued.steer")).toEqual([]);
       expect(submits(made)).toEqual([]);
       // A retained input may start before the original Stop receipt.
       made.transport.receive(live(true));
@@ -1138,6 +1140,18 @@ describe("drafts and instant send (MIPI-129)", () => {
       });
       await stopped;
       expect(made.client.getState().stopping.has(1)).toBe(false);
+      const steered = made.client.sendNow(1, 7);
+      const steer = made.transport.sent.find(({ type }) => type === "queued.steer")!;
+      expect(steer).toMatchObject({ conversationId: 1, submissionId: 7 });
+      made.transport.receive({
+        type: "command.result",
+        command: "queued.steer",
+        requestId: steer.requestId,
+        ok: true,
+        conversationId: 1,
+        submissionId: 7,
+      });
+      await steered;
       expect(draft(made)).toBe("next");
       expect(made.client.getState().pictures.get(1)).toEqual([picture]);
       made.transport.receive(live(false));
