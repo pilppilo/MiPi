@@ -17,6 +17,7 @@ function render({
   draft = "",
   running = true,
   control = true,
+  stopping = false,
   readOnly = false,
   inbox = [] as readonly QueuedInput[],
 } = {}): string {
@@ -37,6 +38,7 @@ function render({
     },
     drafts: new Map([[1, draft]]),
     sending: [],
+    stopping: new Set(stopping ? [1] : []),
   };
   return renderToStaticMarkup(
     createElement(Composer, {
@@ -71,11 +73,19 @@ describe("the composer while a reply runs (MIPI-129)", () => {
     }
   });
 
+  it("offers Queue for later while busy and shows Stopping until settlement", () => {
+    expect(render({ draft: "next" })).toContain("Queue for later");
+    expect(render({ draft: "next", running: false })).not.toContain("Queue for later");
+    const html = render({ draft: "next", stopping: true });
+    expect(html).toContain('role="status">Stopping');
+    expect(html).not.toContain("Queue for later");
+  });
+
   it("offers Send now only on the owner's own web messages still waiting", () => {
     const html = render({
       inbox: [queued(7), queued(8, { withdrawable: false }), queued(9, { mode: "steer" })],
     });
     expect(html.match(/>Send now</g)).toHaveLength(1);
-    expect(html).toMatch(/Message 7.*Send now.*Message 8.*Queued.*Message 9.*Joining the reply/);
+    expect(html).toMatch(/Message 7.*Queued.*Send now.*Message 8.*Queued.*Message 9.*Steering/);
   });
 });

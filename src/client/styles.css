@@ -1276,6 +1276,12 @@ textarea {
   font-size: 0.75rem;
 }
 
+.prompt-queue-action {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-start: 0.25rem;
+}
+
 .queued-send {
   flex: none;
   min-block-size: 1.75rem;

@@ -15,6 +15,7 @@ import type {
   ModelSetting,
   Options,
   ProviderSetting,
+  PromptMode,
   SessionHolds,
   TaskGraph,
   UsageReadout,
@@ -127,7 +128,8 @@ export interface PiSession {
   /** Adds text to a conversation's draft, keeping what is typed there. */
   addToDraft(conversationId: number, text: string): void;
   /** Sends the conversation's draft; false when there is nothing to send or it can't be sent. */
-  sendDraft(conversationId: number): boolean;
+  sendDraft(conversationId: number, options?: { readonly mode?: PromptMode }): boolean;
+  readonly stopping: ReadonlySet<number>;
   /** Stop and Send now (MIPI-71), behind `run.control`. Failures show on the error line. */
   stopRun(conversationId: number): Promise<boolean>;
   sendNow(conversationId: number, submissionId: number): Promise<void>;
@@ -179,6 +181,7 @@ export function usePiSession(
     drafts,
     pictures,
     sending,
+    stopping,
     jump,
   } = useSyncExternalStore(client.subscribe, client.getState, client.getState);
 
@@ -224,6 +227,7 @@ export function usePiSession(
     drafts,
     pictures,
     sending,
+    stopping,
     setDraft: client.setDraft,
     addToDraft: client.addToDraft,
     sendDraft: client.sendDraft,

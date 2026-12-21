@@ -180,6 +180,7 @@ export interface SessionClientState {
   readonly pictures: ReadonlyMap<number, readonly Attachment[]>;
   /** Messages on their way, oldest first (`sending.ts`). */
   readonly sending: readonly SendingMessage[];
+  readonly stopping: ReadonlySet<number>;
   /** The message a search hit is opening (MIPI-132), until the transcript scrolled to it. */
   readonly jump: JumpTarget | undefined;
 }
@@ -223,6 +224,7 @@ export class SessionClient {
     drafts: NO_DRAFTS,
     pictures: new Map(),
     sending: [],
+    stopping: new Set(),
     jump: undefined,
   };
   // Whether a message is being submitted: the next one waits for its answer, so they arrive in order.
@@ -392,7 +394,9 @@ export class SessionClient {
   }
 
   #sendOn(transport: Transport, command: ClientCommand): void {
-    transport.send(JSON.stringify(command));
+    if (command.type === "prompt.submit" && !this.#capabilities.has("run.control")) {
+      transport.send(JSON.stringify({ ...command, mode: undefined }));
+    } else transport.send(JSON.stringify(command));
   }
 
   #onEvent(connection: Connection, event: TransportEvent): void {
@@ -875,6 +879,10 @@ export class SessionClient {
       ...this.#state,
       session,
       sending: snapshot ? stillSending(sending, snapshot) : sending,
+      stopping:
+        snapshot?.live?.active === true || !this.#state.stopping.has(conversationId)
+          ? this.#state.stopping
+          : new Set([...this.#state.stopping].filter((id) => id !== conversationId)),
     });
     // A reconnect snapshot may have been held until the receipt arrived.
     if (
@@ -1361,7 +1369,10 @@ export class SessionClient {
    * Sends a conversation's draft: it leaves the composer and shows in the chat at once, and comes back to the draft if
    * the agent refuses it. Returns false, changing nothing, when there is nothing to send or it can't be sent.
    */
-  readonly sendDraft = (conversationId: number): boolean => {
+  readonly sendDraft = (
+    conversationId: number,
+    options: { readonly mode?: PromptMode } = {},
+  ): boolean => {
     const text = (this.#state.drafts.get(conversationId) ?? "").trim();
     const images = this.#state.pictures.get(conversationId);
     if (
@@ -1379,17 +1390,16 @@ export class SessionClient {
       });
       return false;
     }
-    const message = sendingMessage(
-      this.#platform.randomId(),
-      conversationId,
-      text,
-      this.#state.session.snapshots[conversationId],
-    );
+    const snapshot = this.#state.session.snapshots[conversationId];
+    const mode = this.#capabilities.has("run.control")
+      ? (options.mode ?? (snapshot?.live?.active === true ? "steer" : undefined))
+      : undefined;
+    const message = sendingMessage(this.#platform.randomId(), conversationId, text, snapshot);
     this.#update({
       ...this.#state,
       drafts: withDraft(this.#state.drafts, conversationId, ""),
       pictures: new Map([...this.#state.pictures].filter(([id]) => id !== conversationId)),
-      sending: [...this.#state.sending, images ? { ...message, images } : message],
+      sending: [...this.#state.sending, { ...message, mode, ...(images ? { images } : {}) }],
     });
     void this.#submitNext();
     return true;
@@ -1414,6 +1424,9 @@ export class SessionClient {
                   conversationId: next.conversationId,
                   content: next.text,
                   images: next.images,
+                  ...(next.mode !== undefined && this.#capabilities.has("run.control")
+                    ? { mode: next.mode }
+                    : {}),
                 },
                 (ok, result) => {
                   if (
@@ -1445,7 +1458,7 @@ export class SessionClient {
           }
           continue;
         }
-        if (!(await this.submitPrompt(next.conversationId, next.text))) {
+        if (!(await this.submitPrompt(next.conversationId, next.text, { mode: next.mode }))) {
           // Refused, or given up with the connection: it goes back, with what was to follow it there.
           this.#returnUnsent(next.conversationId, next.id);
           continue;
@@ -1470,7 +1483,7 @@ export class SessionClient {
   readonly submitPrompt = (
     conversationId: number,
     content: string,
-    { mode = "followUp" }: { readonly mode?: PromptMode } = {},
+    { mode }: { readonly mode?: PromptMode } = {},
   ): Promise<boolean> => {
     if (content.trim().length === 0) {
       this.#dispatch({ type: "error", message: "A prompt must contain text" });
@@ -1492,7 +1505,7 @@ export class SessionClient {
       conversationId,
       content,
       // An agent without run control would queue it anyway: send it the frame it knows.
-      ...(mode === "steer" && this.#capabilities.has("run.control") ? { mode } : {}),
+      ...(mode !== undefined && this.#capabilities.has("run.control") ? { mode } : {}),
     } satisfies Extract<ClientCommand, { readonly type: "prompt.submit" }>;
     return new Promise((resolve) => {
       this.#sendRetriable(command, (accepted) => resolve(accepted));
@@ -1532,6 +1545,12 @@ export class SessionClient {
    * A failure shows on the session's error line. True once the agent took the stop.
    */
   readonly stopRun = async (conversationId: number): Promise<boolean> => {
+    if (this.#state.stopping.has(conversationId)) return false;
+    if (this.#state.session.snapshots[conversationId]?.live?.active === true)
+      this.#update({
+        ...this.#state,
+        stopping: new Set([...this.#state.stopping, conversationId]),
+      });
     this.#returnUnsent(conversationId);
     const hadImages =
       [...this.#pendingImages.values()].some((p) => p.conversationId === conversationId) ||
@@ -1542,6 +1561,13 @@ export class SessionClient {
         (q) => q.withdrawable && q.imageCount,
       );
     const result = await this.stopConversation(conversationId);
+    // The server acknowledges only after aborting the old run. A retained input may already
+    // have started another run, or the owner may be watching a different conversation.
+    if (this.#state.stopping.has(conversationId))
+      this.#update({
+        ...this.#state,
+        stopping: new Set([...this.#state.stopping].filter((id) => id !== conversationId)),
+      });
     if (!result.ok) {
       this.#dispatch({ type: "error", message: result.message });
       return false;

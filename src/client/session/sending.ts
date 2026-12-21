@@ -3,10 +3,11 @@ import type { Attachment } from "../../lib/chat-images.ts";
  * Messages on their way (MIPI-129): shown at once, and until the agent's own copy arrives, as an entry or in the queue.
  * Images use the durable submission and placement IDs (pi-ledger L8). Only text sends use the legacy caption match.
  */
-import type { QueuedInput } from "../../protocol.ts";
+import type { PromptMode, QueuedInput } from "../../protocol.ts";
 import type { ConversationSnapshot } from "./session-state.ts";
 
 export interface SendingMessage {
+  readonly mode?: PromptMode;
   readonly images?: readonly Attachment[];
   readonly submissionId?: number;
   readonly entryId?: number;

@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { MAX_PROMPT_CHARACTERS } from "../protocol.ts";
+import { MAX_PROMPT_CHARACTERS, type PromptMode } from "../protocol.ts";
 import { ConversationEffortPicker, ConversationModelPicker } from "./ConversationDetails.tsx";
 import { sendsMessage } from "./keys.ts";
 import { PHONE_LAYOUT, PlusIcon, SendIcon, StopIcon } from "./marks.tsx";
@@ -118,6 +118,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const canControl = session.capabilities.has("run.control");
   const running = activeConversation?.live?.active === true;
   const canStop = running && canControl && !readOnly;
+  const stopping = canStop && session.stopping?.has(activeConversation.id) === true;
   const configurable = session.capabilities.has("models.configure");
 
   const stopTyping = (): void => {
@@ -147,10 +148,15 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
 
   useEffect(() => () => stopTyping(), [activeConversationId, isConnected]);
 
+  const send = (mode?: PromptMode): void => {
+    if (activeConversationId === undefined || readOnly || disabled || stopping) return;
+    if (session.sendDraft(activeConversationId, mode === undefined ? undefined : { mode }))
+      stopTyping();
+  };
+
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (activeConversationId === undefined || readOnly || disabled) return;
-    if (session.sendDraft(activeConversationId)) stopTyping();
+    send();
   };
 
   const sendWithKeyboard = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -192,6 +198,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
     hasText ||
     busy ||
     error !== "" ||
+    stopping ||
     queued.length + joining.length > 0;
 
   return (
@@ -257,6 +264,11 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           {busy ? "Preparing images…" : over ? "Remove images to fit four files and 2 MiB." : error}
         </span>
       )}
+      {stopping && (
+        <span className="prompt-status" role="status">
+          Stopping
+        </span>
+      )}
       {queued.length + joining.length === 0 ? null : (
         <ol className="queued-inputs" aria-label="Queued messages">
           {queued.map((input) => (
@@ -270,21 +282,18 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
                   ? (input.text ? " " : "") + "[Image] ".repeat(input.imageCount).trimEnd()
                   : null}
               </div>
-              {input.mode === "steer" ? (
-                <span className="queued-state">Joining the reply</span>
-              ) : running && canControl && input.withdrawable && !readOnly ? (
+              <span className="queued-state">{input.mode === "steer" ? "Steering" : "Queued"}</span>
+              {input.mode !== "steer" && canStop && !stopping && input.withdrawable ? (
                 <button
                   className="queued-send"
                   type="button"
                   disabled={!isConnected}
-                  title="Add it to the reply being written, instead of after it"
+                  title="Steer at the next turn boundary"
                   onClick={() => void session.sendNow(activeConversation!.id, input.submissionId)}
                 >
                   Send now
                 </button>
-              ) : (
-                <span className="queued-state">Queued</span>
-              )}
+              ) : null}
             </li>
           ))}
           {joining.map((message) => (
@@ -295,7 +304,13 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
                   ? (message.text ? " " : "") + "[Image] ".repeat(message.images.length).trimEnd()
                   : null}
               </div>
-              <span className="queued-state">Sending</span>
+              <span className="queued-state">
+                {message.mode === "steer"
+                  ? "Steering"
+                  : message.mode === "followUp"
+                    ? "Queued"
+                    : "Sending"}
+              </span>
             </li>
           ))}
         </ol>
@@ -322,6 +337,18 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
         aria-keyshortcuts={touch ? "Meta+Enter Control+Enter" : "Enter Meta+Enter Control+Enter"}
         disabled={activeConversationId === undefined || readOnly}
       />
+      {canStop && hasText && !stopping && (
+        <div className="prompt-queue-action">
+          <button
+            className="queued-send"
+            type="button"
+            disabled={!isConnected || disabled}
+            onClick={() => send("followUp")}
+          >
+            Queue for later
+          </button>
+        </div>
+      )}
       <div className="prompt-controls">
         {available && (
           <>
@@ -409,9 +436,9 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           <button
             className="stop-button"
             type="button"
-            aria-label="Stop"
-            title="Stop (Esc)"
-            disabled={!isConnected}
+            aria-label={stopping ? "Stopping" : "Stop"}
+            title={stopping ? "Stopping" : "Stop (Esc)"}
+            disabled={!isConnected || stopping}
             onClick={() => void session.stopRun(activeConversation.id)}
           >
             <StopIcon />
@@ -422,10 +449,17 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
             className="send-button"
             type="submit"
             disabled={
-              !isConnected || activeConversationId === undefined || readOnly || disabled || !hasText
+              !isConnected ||
+              activeConversationId === undefined ||
+              readOnly ||
+              disabled ||
+              !hasText ||
+              stopping
             }
             aria-label="Send"
-            title={running ? "Send after this reply" : "Send"}
+            title={
+              canStop ? "Steer at the next turn boundary" : running ? "Queue for later" : "Send"
+            }
           >
             <SendIcon />
           </button>
