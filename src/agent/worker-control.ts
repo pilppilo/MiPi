@@ -259,21 +259,28 @@ export type FinishOptions = {
   readonly now?: () => number;
 };
 
-/** One driver per control at a time: a replaying tool and `resume()` may both pick up the same record. */
-const drivers = new KeyedSerialQueue<string>();
+/**
+ * One driver per worker at a time (as `RunControl` keys its queue by conversation): a replaying tool and `resume()` may
+ * pick up the same record, and two controls of one worker (parallel calls in one turn) must not interleave, or an older
+ * one's abort, checked before a newer one admitted its replacement, could land after it and cancel that replacement.
+ */
+const drivers = new KeyedSerialQueue<number>();
 
 /**
  * Steps 2 and 3. Returns the record as it ends (`done`, or `admitting`/`restarting` while MiPi is paused, which the
  * next start finishes), or undefined once it has been pruned.
  */
-export function finishWorkerControl(
+export async function finishWorkerControl(
   host: WorkerControlHost,
   requestId: string,
   context: Context,
   options: FinishOptions = {},
 ): Promise<WorkerControlRecord | undefined> {
   const now = options.now ?? Date.now;
-  return drivers.run(requestId, async () => {
+  const queued = await host.commit((tx) => findRecord(tx, requestId), context);
+  if (queued === undefined || queued.phase === "done") return queued;
+  return drivers.run(queued.worker, async () => {
+    // Read again in turn: another driver may have finished it meanwhile.
     let record = await host.commit((tx) => findRecord(tx, requestId), context);
     if (record === undefined || record.phase === "done") return record;
     const worker = await host.conversation(record.worker as ConversationId, context);

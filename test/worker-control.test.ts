@@ -1021,6 +1021,146 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
     }
   });
 
+  it("purges a failed assignment's notice queued for the parent when the parent stops the worker (PR 3 review)", async () => {
+    const { harness, main, profiles, connectors } = await open(() => {
+      throw new Error("provider exploded");
+    });
+    try {
+      const workerId = await harness.commit(
+        (tx) =>
+          createCobot(
+            tx,
+            main.id,
+            { name: "Scout", purpose: "Study notes", profile: "empty" },
+            profiles,
+          ),
+        ctx,
+      );
+      const worker = (await harness.conversation(workerId, ctx))!;
+      const failing = await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${main.id}:failing`,
+              sender: "MiPi",
+              text: "failing work",
+              hop: 1,
+              destination: { kind: BOT_REPLY_KIND, conversationId: main.id, name: "Scout", hop: 1 },
+              assignmentId: "failing-assignment",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      expect(await settled(harness, failing)).toMatchObject({ status: "unanswered" });
+      await harness.commit((tx) => reconcileAnswers(tx, Date.now(), connectors), ctx);
+      expect((await harness.snapshot(BotReplies, ctx))!.pending).toEqual([
+        expect.objectContaining({
+          text: expect.stringContaining("couldn't answer"),
+          from: workerId,
+          assignmentId: "failing-assignment",
+          assignmentEpoch: 0,
+        }),
+      ]);
+      await harness.commit(
+        (tx) =>
+          beginWorkerControl(
+            tx,
+            { requestId: `bot:${main.id}:stop`, kind: "stop", parent: main.id, worker: workerId },
+            Date.now(),
+          ),
+        ctx,
+      );
+      expect((await harness.snapshot(BotReplies, ctx))!.pending).toEqual([]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("runs two controls of one worker one after the other, so the older never cancels the newer's replacement (PR 3 review)", async () => {
+    const started = Promise.withResolvers<void>();
+    const { harness, main, profiles } = await open(async ({ messages }, options) => {
+      if (lastText(messages).includes("original work")) started.resolve();
+      return untilAborted(options?.signal);
+    });
+    try {
+      const workerId = await harness.commit(
+        (tx) =>
+          createCobot(
+            tx,
+            main.id,
+            { name: "Scout", purpose: "Study notes", profile: "empty" },
+            profiles,
+          ),
+        ctx,
+      );
+      const worker = (await harness.conversation(workerId, ctx))!;
+      const destination = { kind: BOT_REPLY_KIND, conversationId: main.id, name: "Scout", hop: 1 };
+      const original = await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${main.id}:original`,
+              sender: "MiPi",
+              text: "original work",
+              hop: 1,
+              destination,
+              assignmentId: "original-assignment",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await started.promise;
+      // Two calls of one turn, begun while the original still runs: both name it among their aborts.
+      const begin = (requestId: string, kind: "stop" | "redirect") =>
+        harness.commit(
+          (tx) =>
+            beginWorkerControl(
+              tx,
+              {
+                requestId,
+                kind,
+                parent: main.id,
+                worker: workerId,
+                ...(kind === "redirect"
+                  ? {
+                      replacement: replacementOf("replacement-assignment", {
+                        sender: "MiPi",
+                        text: "replacement work",
+                        hop: 1,
+                        destination,
+                      }),
+                    }
+                  : {}),
+              },
+              Date.now(),
+            ),
+          ctx,
+        );
+      await begin(`bot:${main.id}:stop`, "stop");
+      await begin(`bot:${main.id}:redirect`, "redirect");
+      const [stop, redirect] = await Promise.all([
+        finishWorkerControl(harness, `bot:${main.id}:stop`, ctx),
+        finishWorkerControl(harness, `bot:${main.id}:redirect`, ctx),
+      ]);
+      expect(stop).toMatchObject({ phase: "done", aborts: [original] });
+      expect(redirect).toMatchObject({ phase: "done", aborts: [original] });
+      expect(await settled(harness, original)).toMatchObject({ reason: "aborted" });
+      // The Stop came first in turn; the Redirect's replacement, admitted after it, still runs.
+      expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs).toEqual([
+        redirect!.submission,
+      ]);
+    } finally {
+      started.resolve();
+      await harness.close(ctx);
+    }
+  });
+
   it("trims a caller-supplied assignment ID, as it trims a steer's target (PR 2 review)", async () => {
     const { harness, main, profiles, connectors } = await open(() => say("Done."));
     try {

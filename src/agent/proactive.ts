@@ -645,6 +645,22 @@ export async function reconcileAnswers(
           epoch: input.assignmentEpoch,
         })
       : Promise.resolve(false);
+  /**
+   * Which worker, assignment and epoch a message to the parent comes from (MIPI-157): on every message a worker's
+   * assignment sends back, its answer or a notice, so a later Stop or Redirect purges or drops it like an answer.
+   */
+  const botAssignmentOf = (
+    input: ProactiveState["pending"][number],
+  ): Pick<DeliveryMessage, "botAssignment"> =>
+    input.destination.kind !== BOT_REPLY_KIND || input.assignmentEpoch === undefined
+      ? {}
+      : {
+          botAssignment: {
+            from: input.conversationId,
+            epoch: input.assignmentEpoch,
+            ...(input.assignmentId === undefined ? {} : { assignmentId: input.assignmentId }),
+          },
+        };
   const stopNotice = async (input: ProactiveState["pending"][number], reason: StopReason) => {
     const prefer = ownerReply(input);
     switch (reason) {
@@ -670,7 +686,7 @@ export async function reconcileAnswers(
             !(await delivery.tellOwner(tx, notice, now, prefer)) &&
             input.destination.kind === BOT_REPLY_KIND
           ) {
-            await send(input.destination, notice);
+            await send(input.destination, { ...notice, ...botAssignmentOf(input) });
           }
           return;
         }
@@ -785,15 +801,7 @@ export async function reconcileAnswers(
             ? { tainted: true as const }
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
-          ...(input.assignmentEpoch === undefined
-            ? {}
-            : {
-                botAssignment: {
-                  from: input.conversationId,
-                  epoch: input.assignmentEpoch,
-                  ...(input.assignmentId === undefined ? {} : { assignmentId: input.assignmentId }),
-                },
-              }),
+          ...botAssignmentOf(input),
         });
         continue;
       }
@@ -895,6 +903,7 @@ export async function reconcileAnswers(
         await send(destination, {
           ...message,
           ...(prefer === undefined ? {} : { ownerReply: prefer }),
+          ...botAssignmentOf(input),
         });
       }
       continue;
