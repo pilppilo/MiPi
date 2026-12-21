@@ -121,7 +121,8 @@ export type WorkerControlRecord = {
   readonly skipped?: WorkerSkip;
   readonly reason?: string;
   /**
-   * `stopping`: the run is still to abort. `restarting`: what stayed queued is still to start (Stop). `admitting`: the
+   * `stopping`: the run is still to abort. `restarting`: what stayed queued is still to start (a Stop, or a Redirect
+   * whose replacement was `skipped`). `admitting`: the
    * replacement is still to admit (Redirect).
    */
   readonly phase: "stopping" | "restarting" | "admitting" | "done";
@@ -165,6 +166,8 @@ type ParentWork = {
   readonly queued: Map<number, string>;
   /** Inputs of the worker's live run that aren't the parent's. */
   readonly others: number;
+  /** Finished, its answer not settled into a reply yet: the assignments each answer covers, by its entry. */
+  readonly answers: ReadonlyMap<number, readonly string[]>;
   /** Undelivered answers: in the reply queue (by reply id), and admitted to the parent but still in its inbox. */
   readonly replies: Map<string, readonly string[]>;
   readonly inbox: Map<number, readonly string[]>;
@@ -192,6 +195,8 @@ async function parentWork(tx: Tx, worker: ConversationId, parent: number): Promi
       others++;
       continue;
     }
+    // Cancelled already, its abort still to land: that control ends it, and nothing is left of it to stop.
+    if (await isSuperseded(tx, { worker, parent, epoch: inputOf(id)?.assignmentEpoch })) continue;
     running.set(id, assignmentOf(id));
     note(assignmentOf(id), "running", inputOf(id)?.instruction);
   }
@@ -204,19 +209,30 @@ async function parentWork(tx: Tx, worker: ConversationId, parent: number): Promi
   const epoch = await workerEpoch(tx, worker, parent);
   for (const record of (await tx.doc(WorkerControlDoc)).records) {
     if (record.phase === "done" || record.worker !== worker || record.parent !== parent) continue;
-    // A replacement a newer control superseded never starts: nothing is left of it to stop.
-    if (record.replacement === undefined || record.epoch < epoch) continue;
+    // A replacement refused, or superseded by a newer control, never starts: nothing is left of it to stop.
+    if (record.replacement === undefined || record.skipped !== undefined) continue;
+    if (record.epoch < epoch) continue;
     note(record.replacement.assignmentId, "queued", record.replacement.input.text);
   }
 
+  const answers = new Map<number, string[]>();
   for (const input of pending) {
     if (input.conversationId !== worker || !input.reminderId.startsWith(prefix)) continue;
     if (running.has(input.submissionId) || queued.has(input.submissionId)) continue;
     if (await isSuperseded(tx, { worker, parent, epoch: input.assignmentEpoch })) continue;
     const settled = await tx.submission(input.submissionId as SubmissionId);
-    // Stopped by the owner: it goes quietly, so there is no answer to drop.
-    if (settled?.status === "unanswered" && settled.reason === "aborted") continue;
-    note(assignmentOf(input.submissionId), "finished", input.instruction);
+    // Taken back or stopped by the owner: it goes quietly, so there is no answer to drop (as `reconcileAnswers`).
+    if (
+      settled?.status === "unanswered" &&
+      (settled.reason === "aborted" || settled.reason === "withdrawn")
+    ) {
+      continue;
+    }
+    const id = assignmentOf(input.submissionId);
+    note(id, "finished", input.instruction);
+    if (settled?.type === "input" && settled.status === "done") {
+      answers.set(settled.answer, [...(answers.get(settled.answer) ?? []), id]);
+    }
   }
   const replies = new Map<string, readonly string[]>();
   for (const reply of (await tx.doc(BotReplies)).pending) {
@@ -238,7 +254,7 @@ async function parentWork(tx: Tx, worker: ConversationId, parent: number): Promi
   for (const ids of [...replies.values(), ...inbox.values()]) {
     for (const id of ids) note(id, "finished");
   }
-  return { assignments, running, queued, others, replies, inbox };
+  return { assignments, running, queued, others, answers, replies, inbox };
 }
 
 /** Which of the parent's assignments a control cancels, or why it cancels none. */
@@ -263,7 +279,7 @@ function selectTarget(
   const target = id;
   const run = [...work.running.values()];
   const together = new Set(
-    [run, ...work.replies.values(), ...work.inbox.values()]
+    [run, ...work.answers.values(), ...work.replies.values(), ...work.inbox.values()]
       .filter((ids) => ids.includes(target))
       .flat(),
   );
@@ -463,7 +479,8 @@ export async function finishWorkerControl(
     const finish = async (tx: Tx) => {
       const current = await findRecord(tx, requestId);
       if (current === undefined || current.phase === "done") return current;
-      const { replacement } = current;
+      // Skipped already (refused, or superseded while paused): only what stayed queued is still to start.
+      const replacement = current.skipped === undefined ? current.replacement : undefined;
       if (worker === undefined || (await isArchived(tx, worker.id))) {
         return setPhase(
           tx,
@@ -478,8 +495,11 @@ export async function finishWorkerControl(
         replacement !== undefined &&
         current.epoch < (await workerEpoch(tx, worker.id, current.parent))
       ) {
-        if (!(await isPaused(tx))) await startQueue(tx, worker);
-        return setPhase(tx, requestId, "done", { skipped: "superseded" });
+        const skip = { skipped: "superseded" } as const;
+        // Paused, the queue is still to start: left to the next start, as a Stop's.
+        if (await isPaused(tx)) return setPhase(tx, requestId, "restarting", skip);
+        await startQueue(tx, worker);
+        return setPhase(tx, requestId, "done", skip);
       }
       // Paused holds every model call: the next start without the pause goes on from here.
       if (await isPaused(tx)) return current;
@@ -504,12 +524,16 @@ export async function finishWorkerControl(
     };
     return host.commit(finish, context).catch((error: unknown) => {
       if (!(error instanceof ReplacementRefused) || worker === undefined) throw error;
-      // The refused commit rolled back. The control ends here, told as it is: left open, a later start would admit the
-      // replacement after the caller was told it failed, beside whatever it sent since.
-      return host.commit(async (tx) => {
-        await startQueue(tx, worker);
-        return setPhase(tx, requestId, "done", { skipped: "refused", reason: error.message });
-      }, context);
+      // The refused commit rolled back. The replacement is given up for good, told as it is: left to admit, a later start
+      // would run it after the caller was told it failed, beside whatever it sent since. The control goes on as a Stop's:
+      // the queue starts unless the worker was archived, and once MiPi isn't paused.
+      return host
+        .commit(
+          (tx) =>
+            setPhase(tx, requestId, "restarting", { skipped: "refused", reason: error.message }),
+          context,
+        )
+        .then(() => host.commit(finish, context));
     });
   });
 }

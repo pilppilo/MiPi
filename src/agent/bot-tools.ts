@@ -613,7 +613,7 @@ async function stopWorkerRun(
     return result(
       stopped?.dropped === undefined
         ? `${name} had no work from you running, queued or waiting to be delivered, so nothing was stopped. ${name} stays available.`
-        : `${name} had already finished, so nothing was running to stop. Its answer won't arrive (${stopped.dropped.join(", ")}). ${name} stays available.`,
+        : `That work had already finished, so there was nothing of it to stop.${cancelledLabel(stopped)} ${name} stays available.`,
     );
   }
   return result(
