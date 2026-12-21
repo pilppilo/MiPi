@@ -141,7 +141,8 @@ export async function admitBotInput(
     readonly hop: number;
     readonly mode?: "followUp" | "steer" | undefined;
     readonly expectedAssignmentId?: string | undefined;
-    readonly assignmentId?: string | undefined;
+    /** Pass null only for a reply delivery, which does not start a new assignment. */
+    readonly assignmentId?: string | null | undefined;
     readonly ownerReply?: DeliveryDestination | undefined;
     /**
      * What the text may carry (MIPI-119): the hosts the sender holds private data from, which the target then holds
@@ -156,20 +157,23 @@ export async function admitBotInput(
 ) {
   const { requestId, sender, text, destination, hop } = input;
   const steering = input.mode === "steer";
-  let assignmentId = input.assignmentId ?? crypto.randomUUID();
+  let assignmentId =
+    input.assignmentId === null ? undefined : (input.assignmentId ?? crypto.randomUUID());
   if (steering) {
-    if (!input.expectedAssignmentId) throw new AssignmentChanged();
+    const targetAssignment = input.expectedAssignmentId?.trim() || undefined;
+    if (targetAssignment === undefined) throw new AssignmentChanged();
     // Pi Durable rejects an idle admission below. If busy, the target must be among the live inputs.
     if (
       (await tx.doc(LiveDoc, conversation.id)).run !== undefined &&
-      !(await activeAssignmentIds(tx, conversation.id)).includes(input.expectedAssignmentId)
+      !(await activeAssignmentIds(tx, conversation.id)).includes(targetAssignment)
     ) {
       throw new AssignmentChanged();
     }
-    assignmentId = input.expectedAssignmentId;
+    assignmentId = targetAssignment;
   }
   const zone = (await tx.doc(AgentSettings)).timeZone;
   // Before the admission: a transaction reads entries only before its first table write.
+  // If whenIdle rejects, let ConversationIdle escape the commit so these provenance writes roll back too.
   await mergeOriginEntries(
     tx,
     conversation.id,
@@ -190,7 +194,7 @@ export async function admitBotInput(
     tx,
     {
       submissionId,
-      assignmentId,
+      ...(assignmentId === undefined ? {} : { assignmentId }),
       sourceId: requestId,
       instruction: text,
       conversationId: conversation.id,
@@ -240,6 +244,7 @@ export async function deliverBotReplies(
             destination: reply.ownerReply ?? delivery.transcriptOf(conversation.id),
             ownerReply: reply.ownerReply,
             hop: Math.min(reply.hop, BOT_HOP_LIMIT),
+            assignmentId: null,
             // Stored data an older build may have written: read as data.
             privateOrigins: Array.isArray(reply.privateOrigins)
               ? reply.privateOrigins.filter((host): host is string => typeof host === "string")

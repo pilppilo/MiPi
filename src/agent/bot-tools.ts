@@ -204,6 +204,40 @@ const staleAssignment =
 const assignmentLabel = (id: string | undefined) =>
   id === undefined ? "" : ` Assignment ID: ${id}.`;
 
+function messageWorkResult(sent: SentWork, name: string) {
+  switch (sent.kind) {
+    case "held":
+      throw new Error(`Bot work is on hold (${sent.gate}).`);
+    case "stale":
+      return result(staleAssignment);
+    case "sent":
+      return result(
+        `Sent work to ${name}. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
+      );
+    default: {
+      const _: never = sent;
+      throw new Error("Unknown bot work result");
+    }
+  }
+}
+
+/** Recheck before asking for approval, after the untrusted gate's egress refusal. */
+async function staleSteer(
+  tx: Tx,
+  target: ConversationId | undefined,
+  mode: WorkerMessage["mode"],
+  assignmentId: string | undefined,
+) {
+  if (
+    mode === "steer" &&
+    target !== undefined &&
+    (assignmentId === undefined || !(await activeAssignmentIds(tx, target)).includes(assignmentId))
+  ) {
+    return result(staleAssignment);
+  }
+  return undefined;
+}
+
 async function activeLabel(tx: Tx, id: ConversationId): Promise<string> {
   const assignments = await activeAssignmentIds(tx, id);
   return assignments.length === 0 ? "" : ` (active assignment IDs: ${assignments.join(", ")})`;
@@ -339,7 +373,7 @@ const cobotSummary = (args: Readonly<Record<string, unknown>>, verb: string): st
 /** A steer also names the assignment the owner is being asked to amend. */
 const messageSummary = (args: Readonly<Record<string, unknown>>, verb: string): string =>
   args["mode"] === "steer"
-    ? `${cobotSummary(args, "Steer")} (assignment ${clipForCard(String(args["expectedAssignmentId"] ?? ""))})`
+    ? `${cobotSummary(args, "Steer")} (assignment ${clipForCard(String(args["expectedAssignmentId"] ?? "").trim())})`
     : cobotSummary(args, verb);
 
 export function botTools(profiles: () => Profiles): readonly ToolRegistration[] {
@@ -407,7 +441,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "list_bots",
       description:
-        "List active bots with their names and purposes, each with its active cobots indented under it.",
+        "List active bots with their names, purposes and running assignment IDs, each with its active cobots indented under it.",
       parameters: obj({}),
       replay: "safe",
       execute: async (_args, api, context) =>
@@ -429,7 +463,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_bot",
       description:
-        "Send work to a purpose bot. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
+        "Send work to a purpose bot, or steer a running assignment using its ID. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
       parameters: messageParameters,
       replay: "safe",
       // MIPI-120: a turn that read outside content asks before handing work on, so a
@@ -443,8 +477,9 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       },
       execute: async (args, api, context) => {
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
+        const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A bot message needs text.");
-        if (mode === "steer" && !expectedAssignmentId) return result(staleAssignment);
+        if (mode === "steer" && targetAssignment === undefined) return result(staleAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -469,8 +504,20 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           const gate = await untrustedGate(api, context, {
             external: "allow",
             arguments: args,
+            stopBeforeAsking: (tx) =>
+              staleSteer(tx, checked as ConversationId | undefined, mode, targetAssignment),
+            summary: async () =>
+              mode === "steer"
+                ? messageSummary(
+                    { name, text, mode, expectedAssignmentId: targetAssignment },
+                    "Message",
+                  )
+                : undefined,
             baseSummary: () =>
-              messageSummary({ name, text, mode, expectedAssignmentId }, "Message"),
+              messageSummary(
+                { name, text, mode, expectedAssignmentId: targetAssignment },
+                "Message",
+              ),
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -480,7 +527,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           gone: `The bot ${name} is no longer active.`,
           text,
           mode,
-          expectedAssignmentId,
+          expectedAssignmentId: targetAssignment,
           sender: (tx) => mainName(tx, api.conversationId),
           isSent: (receipt) => receipt.id !== undefined,
           markSent: (receipt, id) => {
@@ -490,11 +537,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           tainted: false,
           at: "message_bot",
         });
-        if (sentNow.kind === "held") throw new Error(`Bot work is on hold (${sentNow.gate}).`);
-        if (sentNow.kind === "stale") return result(staleAssignment);
-        return result(
-          `Sent work to ${name}. Its reply will follow.${assignmentLabel(sentNow.assignmentId)}`,
-        );
+        return messageWorkResult(sentNow, name);
       },
     },
     {
@@ -642,21 +685,28 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           tainted: true,
           at: "create_cobot",
         });
-        return sent.kind === "held"
-          ? result(
+        switch (sent.kind) {
+          case "held":
+            return result(
               `Made the cobot ${name}, but its task wasn't sent: bot work is on hold (${sent.gate}). Send it later with message_cobot.`,
-            )
-          : sent.kind === "stale"
-            ? result(staleAssignment)
-            : result(
-                `Made the cobot ${name} and sent it the task. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
-              );
+            );
+          case "sent":
+            return result(
+              `Made the cobot ${name} and sent it the task. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
+            );
+          case "stale":
+            throw new Error("A new cobot's task cannot be a stale steer.");
+          default: {
+            const _: never = sent;
+            throw new Error("Unknown bot work result");
+          }
+        }
       },
     },
     {
       name: "message_cobot",
       description:
-        "Send work to one of your live cobots, by name. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
+        "Send work to one of your live cobots by name, or steer a running assignment using its ID. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
       parameters: messageParameters,
       replay: "safe",
       approval: {
@@ -668,8 +718,9 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       },
       execute: async (args, api, context) => {
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
+        const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A cobot message needs text.");
-        if (mode === "steer" && !expectedAssignmentId) return result(staleAssignment);
+        if (mode === "steer" && targetAssignment === undefined) return result(staleAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -687,8 +738,19 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           const gate = await untrustedGate(api, context, {
             external: "allow",
             arguments: args,
+            stopBeforeAsking: (tx) => staleSteer(tx, checked, mode, targetAssignment),
+            summary: async () =>
+              mode === "steer"
+                ? messageSummary(
+                    { name, text, mode, expectedAssignmentId: targetAssignment },
+                    "Message the cobot",
+                  )
+                : undefined,
             baseSummary: () =>
-              messageSummary({ name, text, mode, expectedAssignmentId }, "Message the cobot"),
+              messageSummary(
+                { name, text, mode, expectedAssignmentId: targetAssignment },
+                "Message the cobot",
+              ),
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -698,7 +760,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           gone: `The cobot ${name} is no longer active.`,
           text,
           mode,
-          expectedAssignmentId,
+          expectedAssignmentId: targetAssignment,
           sender: (tx) => cobotParentName(tx, api.conversationId),
           isSent: (receipt) => receipt.id !== undefined,
           markSent: (receipt, id) => {
@@ -707,16 +769,13 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           tainted: true,
           at: "message_cobot",
         });
-        if (sentNow.kind === "held") throw new Error(`Bot work is on hold (${sentNow.gate}).`);
-        if (sentNow.kind === "stale") return result(staleAssignment);
-        return result(
-          `Sent work to ${name}. Its reply will follow.${assignmentLabel(sentNow.assignmentId)}`,
-        );
+        return messageWorkResult(sentNow, name);
       },
     },
     {
       name: "list_cobots",
-      description: "For a purpose bot: list the cobots you made that are still active, by name.",
+      description:
+        "For a purpose bot: list the cobots you made that are still active, by name and running assignment IDs.",
       parameters: obj({}),
       replay: "safe",
       execute: async (_args, api, context) =>

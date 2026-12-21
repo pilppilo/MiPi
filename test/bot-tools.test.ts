@@ -21,7 +21,7 @@ import { AnswerSettlement } from "../src/agent/answers.ts";
 import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
 import { webFetchExtension } from "../src/extensions/builtin/web-fetch/index.ts";
-import { contextTouched, UntrustedMark } from "../src/agent/untrusted.ts";
+import { contextTouched, markInputUntrusted, UntrustedMark } from "../src/agent/untrusted.ts";
 import {
   mergeOriginEntries,
   mergeOrigins,
@@ -120,6 +120,204 @@ function settlement(harness: Harness, connectors: Awaited<ReturnType<typeof open
 }
 
 describe("main bot tools", () => {
+  it.each([
+    { kind: "bot", locked: false },
+    { kind: "bot", locked: true },
+    { kind: "cobot", locked: false },
+    { kind: "cobot", locked: true },
+  ] as const)(
+    "checks $kind steering before approval (egress locked: $locked) and rechecks after it",
+    async ({ kind, locked }) => {
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const results: string[] = [];
+      const assignmentId = "live-assignment";
+      const { harness, main, profiles, connectors, extensions } = await open(
+        async ({ messages }) => {
+          const last = messages.at(-1)!;
+          const text = JSON.stringify(last.content);
+          if (text.includes("[bot:Parent") && text.includes("Original task")) {
+            started.resolve();
+            await release.promise;
+            return say("Original done.");
+          }
+          if (text.includes("[bot:Parent")) return say("Correction done.");
+          if (last.role === "toolResult") {
+            results.push(text);
+            return say("Acknowledged.");
+          }
+          if (text === '"taint"') return say("Read.");
+          if (text === '"list"') return tool("list_cobots");
+          return tool(`message_${kind}`, {
+            name: "Scout",
+            text: "Correct the task",
+            mode: "steer",
+            expectedAssignmentId:
+              text === '"stale"'
+                ? "old-assignment"
+                : text === '"blank"'
+                  ? "   "
+                  : `  ${assignmentId}  `,
+          });
+        },
+        true,
+      );
+      try {
+        const parentId =
+          kind === "bot"
+            ? main.id
+            : await harness.commit(
+                (tx) =>
+                  createBot(
+                    tx,
+                    {
+                      kind: "bot",
+                      name: "Parent",
+                      purpose: "Manage worker",
+                      profile: "default",
+                      createdBy: "owner",
+                    },
+                    profiles,
+                  ),
+                ctx,
+              );
+        const parent = (await harness.conversation(parentId, ctx))!;
+        const workerId = await harness.commit(
+          (tx) =>
+            kind === "bot"
+              ? createBot(
+                  tx,
+                  {
+                    kind: "bot",
+                    name: "Scout",
+                    purpose: "Study notes",
+                    profile: "empty",
+                    createdBy: "owner",
+                  },
+                  profiles,
+                )
+              : createCobot(
+                  tx,
+                  parentId,
+                  { name: "Scout", purpose: "Study notes", profile: "empty" },
+                  profiles,
+                ),
+          ctx,
+        );
+        const worker = (await harness.conversation(workerId, ctx))!;
+        const source = { host: "mail.example", sourceId: "plg_mail", shareGroup: "owner-service" };
+        if (locked) await harness.commit((tx) => mergeOriginEntries(tx, parentId, [source]), ctx);
+        else {
+          await harness.commit((tx) => markInputUntrusted(tx, parentId, "web:taint"), ctx);
+          await send(parent, "web:taint", "taint");
+        }
+        const original = await harness.commit(
+          (tx) =>
+            admitBotInput(
+              tx,
+              worker,
+              {
+                requestId: "bot:worker:original",
+                sender: "Parent",
+                text: "Original task",
+                hop: 1,
+                destination: connectors.delivery.transcriptOf(parentId),
+                assignmentId,
+              },
+              Date.now(),
+            ),
+          ctx,
+        );
+        await started.promise;
+        const pending = async () => {
+          const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+          observation.detach();
+          return { graph: observation.value, refs: approvalsIn(observation.value) };
+        };
+        const ask = async (requestId: string) => {
+          const submission = await parent.submit(
+            { type: "input", requestId, content: "valid" },
+            ctx,
+          );
+          let asked = await pending();
+          for (let attempt = 0; attempt < 400 && asked.refs.length === 0; attempt++) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            asked = await pending();
+          }
+          expect(asked.refs).toHaveLength(1);
+          const ref = asked.refs[0]!;
+          const summary = `Steer Scout: "Correct the task" (assignment ${assignmentId})`;
+          expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.summary).toContain(
+            summary,
+          );
+          const card = await describeApproval(harness, ref, extensions.tools, ctx);
+          expect(card?.summary).toContain(summary);
+          if (locked) expect(card?.summary).toContain("mail.example");
+          return { submission, ...asked, ref };
+        };
+        const approve = async (asked: Awaited<ReturnType<typeof ask>>) => {
+          await resolveApproval(
+            harness,
+            asked.graph,
+            asked.ref.id,
+            { decision: "approve", decidedBy: "web" },
+            Date.now(),
+            ctx,
+          );
+          expect((await asked.submission.wait(ctx)).status).toBe("done");
+        };
+        if (kind === "cobot") {
+          await send(parent, "web:list", "list");
+          expect(results.at(-1)).toContain(`Scout (active assignment IDs: ${assignmentId})`);
+        }
+        if (locked) {
+          await send(parent, "relay:stale", "stale");
+          expect(results.at(-1)).toContain("this chat holds private data from mail.example");
+        }
+        for (const invalid of ["blank", "stale"]) {
+          await send(parent, `web:${invalid}`, invalid);
+          expect(results.at(-1)).toContain("already finished or changed");
+          expect((await pending()).refs).toEqual([]);
+        }
+        const valid = await ask("web:valid");
+        await approve(valid);
+        expect(results.at(-1)).toContain(assignmentId);
+        const workerInputs = (await harness.snapshot(Proactive, ctx))!.pending.filter(
+          (input) => input.conversationId === workerId,
+        );
+        expect(workerInputs.map((input) => input.assignmentId)).toEqual([
+          assignmentId,
+          assignmentId,
+        ]);
+        expect(await harness.commit((tx) => readOriginEntries(tx, workerId), ctx)).toEqual(
+          locked ? [source] : [],
+        );
+        // Approved message_bot deliberately treats the exact text as trusted. Cobot work carries the parent's taint.
+        const marks = (await harness.snapshot(UntrustedMark, workerId, ctx))?.taintRequests ?? [];
+        expect(marks.includes(workerInputs[1]!.reminderId)).toBe(kind === "cobot" && !locked);
+        const racing = await ask("web:racing");
+        release.resolve();
+        await (await harness.submission(original, ctx))!.wait(ctx);
+        await (await harness.submission(workerInputs[1]!.submissionId as SubmissionId, ctx))!.wait(
+          ctx,
+        );
+        await approve(racing);
+        expect(results.at(-1)).toContain("already finished or changed");
+        await send(parent, "web:idle", "idle");
+        expect(results.at(-1)).toContain("already finished or changed");
+        expect((await pending()).refs).toEqual([]);
+        expect(
+          (await harness.snapshot(Proactive, ctx))!.pending.filter(
+            (input) => input.conversationId === workerId,
+          ),
+        ).toHaveLength(2);
+      } finally {
+        release.resolve();
+        await harness.close(ctx);
+      }
+    },
+  );
+
   it("recovers the live assignment ID across a harness restart and carries a targeted steer's provenance", async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -198,6 +396,7 @@ describe("main bot tools", () => {
           ctx,
         );
       await expect(steer("old-assignment")).rejects.toThrow("already finished or changed");
+      await expect(steer("   ")).rejects.toThrow("already finished or changed");
       expect(await reopened.commit((tx) => readOrigins(tx, main.id), ctx)).toEqual([]);
       const submission = await steer("queued-assignment-id");
       expect((await reopened.snapshot(Proactive, ctx))!.pending).toContainEqual(
@@ -381,6 +580,7 @@ describe("main bot tools", () => {
       }
       expect((await harness.snapshot(BotReplies, ctx))?.pending).toEqual([]);
       expect((await harness.snapshot(Proactive, ctx))?.pending).toHaveLength(1);
+      expect((await harness.snapshot(Proactive, ctx))?.pending[0]?.assignmentId).toBeUndefined();
     } finally {
       answers.close();
       await harness.close(ctx);
