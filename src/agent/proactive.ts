@@ -95,6 +95,11 @@ export type ProactiveState = {
      * or Redirect moves it on, the answer is dropped. An older build ignores it.
      */
     assignmentEpoch?: number;
+    /**
+     * For a worker's answer admitted to its parent (MIPI-157): the worker and the assignments it answers, so a Stop
+     * can still take it out of the parent's queue. An older build ignores it.
+     */
+    answerFrom?: { worker: number; assignments: string[] };
     repeating?: true;
     /**
      * What a notice about this input calls it, when it isn't a reminder (an extension's own wake): "The sign-in to
@@ -218,6 +223,7 @@ export async function expectProactive(
     readonly ownerReply?: DeliveryDestination;
     readonly assignmentId?: string;
     readonly assignmentEpoch?: number;
+    readonly answerFrom?: { readonly worker: number; readonly assignments: readonly string[] };
     readonly repeating?: true;
     /** What notices call it, when it isn't a reminder (`ProactiveState["pending"][number].label`). */
     readonly label?: string;
@@ -242,6 +248,14 @@ export async function expectProactive(
       ...(expectation.assignmentEpoch === undefined
         ? {}
         : { assignmentEpoch: expectation.assignmentEpoch }),
+      ...(expectation.answerFrom === undefined
+        ? {}
+        : {
+            answerFrom: {
+              worker: expectation.answerFrom.worker,
+              assignments: [...expectation.answerFrom.assignments],
+            },
+          }),
       ...(expectation.label === undefined ? {} : { label: expectation.label }),
     },
   ];
@@ -651,6 +665,7 @@ export async function reconcileAnswers(
    */
   const botAssignmentOf = (
     input: ProactiveState["pending"][number],
+    alsoAnswers: readonly string[] = [],
   ): Pick<DeliveryMessage, "botAssignment"> =>
     input.destination.kind !== BOT_REPLY_KIND || input.assignmentEpoch === undefined
       ? {}
@@ -659,8 +674,25 @@ export async function reconcileAnswers(
             from: input.conversationId,
             epoch: input.assignmentEpoch,
             ...(input.assignmentId === undefined ? {} : { assignmentId: input.assignmentId }),
+            ...(alsoAnswers.length === 0 ? {} : { alsoAnswers }),
           },
         };
+  /** The other live assignments of the same parent that one answer covers: a run can answer several together. */
+  const alsoAnswered = async (
+    input: ProactiveState["pending"][number],
+    group: readonly Settled[],
+  ): Promise<string[]> => {
+    const ids = new Set<string>();
+    for (const item of group) {
+      if (item.source !== "proactive") continue;
+      const { assignmentId, destination } = item.input;
+      if (assignmentId === undefined || assignmentId === input.assignmentId) continue;
+      if (destination.kind !== BOT_REPLY_KIND) continue;
+      if (destination.conversationId !== input.destination.conversationId) continue;
+      if (!(await superseded(item.input))) ids.add(assignmentId);
+    }
+    return [...ids];
+  };
   const stopNotice = async (input: ProactiveState["pending"][number], reason: StopReason) => {
     const prefer = ownerReply(input);
     switch (reason) {
@@ -801,7 +833,7 @@ export async function reconcileAnswers(
             ? { tainted: true as const }
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
-          ...botAssignmentOf(input),
+          ...botAssignmentOf(input, await alsoAnswered(input, group)),
         });
         continue;
       }

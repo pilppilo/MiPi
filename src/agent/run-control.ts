@@ -76,6 +76,8 @@ export interface RunControlOptions {
   /** Arms the alarm before anything can start a run: an early alarm is harmless, a missing one strands the turn. */
   readonly arm: () => Promise<void>;
   readonly now?: () => number;
+  /** The agent's own (`Connectors.runQueue`), shared with the tools that stop a worker (MIPI-157). */
+  readonly queue: KeyedSerialQueue<number>;
 }
 
 export class RunControl {
@@ -83,13 +85,14 @@ export class RunControl {
   readonly #origins: Pick<Origins, "takesBack">;
   readonly #arm: () => Promise<void>;
   readonly #now: () => number;
-  readonly #queue = new KeyedSerialQueue<number>();
+  readonly #queue: KeyedSerialQueue<number>;
 
   constructor(options: RunControlOptions) {
     this.#harness = options.harness;
     this.#origins = options.origins;
     this.#arm = options.arm;
     this.#now = options.now ?? Date.now;
+    this.#queue = options.queue;
   }
 
   /**
@@ -187,14 +190,28 @@ export class RunControl {
 
   /**
    * Finishes the Stops a restart cut short, and starts what a pause kept queued. Then the same for the workers' Stops
-   * and Redirects (MIPI-157, `worker-control.ts`), whose tool may never run again to finish them.
+   * and Redirects (MIPI-157, `worker-control.ts`), whose tool may never run again to finish them. One that fails never
+   * holds up the others: what failed is thrown together at the end, and stays for the next start.
    */
   async resume(): Promise<void> {
-    await this.#resumeStops();
-    await resumeWorkerControls(this.#harness, { arm: this.#arm, now: this.#now });
+    const errors = [
+      ...(await this.#resumeStops()),
+      ...(await resumeWorkerControls(this.#harness, {
+        arm: this.#arm,
+        now: this.#now,
+        queue: this.#queue,
+      })),
+    ];
+    if (errors.length > 0) {
+      throw new AggregateError(
+        errors,
+        errors.map((error) => (error instanceof Error ? error.message : String(error))).join("; "),
+      );
+    }
   }
 
-  async #resumeStops(): Promise<void> {
+  async #resumeStops(): Promise<unknown[]> {
+    const errors: unknown[] = [];
     // A snapshot: every start looks, and one with nothing to finish writes nothing.
     const stops = (await this.#harness.snapshot(RunControlDoc, context))?.stops ?? [];
     const open = stops.filter(({ phase }) => phase !== "done");
@@ -211,8 +228,9 @@ export class RunControl {
         if (stop !== undefined && conversation !== undefined) {
           await this.#finish(conversation, stop);
         }
-      });
+      }).catch((error: unknown) => errors.push(error));
     }
+    return errors;
   }
 
   async #takesBack(tx: Tx, id: SubmissionId): Promise<boolean> {

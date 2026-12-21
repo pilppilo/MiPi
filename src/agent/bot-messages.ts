@@ -52,7 +52,16 @@ type BotReply = {
   from?: number;
   assignmentId?: string;
   assignmentEpoch?: number;
+  /** Other assignments the same answer covers (`DeliveryMessage.botAssignment`). */
+  alsoAnswers?: string[];
 };
+
+/** Every assignment a stored reply answers. */
+export const answeredBy = (reply: Readonly<BotReply>): string[] => [
+  ...(typeof reply.assignmentId === "string" ? [reply.assignmentId] : []),
+  // Stored data: read as data.
+  ...(Array.isArray(reply.alsoAnswers) ? reply.alsoAnswers : []),
+];
 
 /** The request ids of the work `parent` hands other bots: `bot:<parent>:<call>` (`sendBotWork`). */
 export const parentRequestPrefix = (parent: number): string => `bot:${parent}:`;
@@ -72,17 +81,19 @@ export async function activeAssignmentIds(
   conversationId: ConversationId,
 ): Promise<string[]> {
   const inputs = new Set<number>((await tx.doc(LiveDoc, conversationId)).run?.inputs ?? []);
-  return [
-    ...new Set(
-      (await tx.doc(Proactive)).pending.flatMap((input) =>
-        input.conversationId === conversationId &&
-        inputs.has(input.submissionId) &&
-        typeof input.assignmentId === "string"
-          ? [input.assignmentId]
-          : [],
-      ),
-    ),
-  ];
+  const active = new Set<string>();
+  for (const input of (await tx.doc(Proactive)).pending) {
+    if (input.conversationId !== conversationId || !inputs.has(input.submissionId)) continue;
+    if (typeof input.assignmentId !== "string") continue;
+    // Stopped or redirected, its run not aborted yet: a steer into it now would outlive the Stop (MIPI-157).
+    const superseded = await isSuperseded(tx, {
+      worker: conversationId,
+      parent: input.destination.conversationId,
+      epoch: input.assignmentEpoch,
+    });
+    if (!superseded) active.add(input.assignmentId);
+  }
+  return [...active];
 }
 
 export class AssignmentChanged extends Error {
@@ -143,6 +154,9 @@ export const botReplyDelivery: DeliveryAdapter = {
               ...(message.botAssignment.assignmentId === undefined
                 ? {}
                 : { assignmentId: message.botAssignment.assignmentId }),
+              ...(message.botAssignment.alsoAnswers === undefined
+                ? {}
+                : { alsoAnswers: [...message.botAssignment.alsoAnswers] }),
             }),
       },
     ];
@@ -160,6 +174,8 @@ export type BotWorkInput = {
   readonly expectedAssignmentId?: string | undefined;
   /** Pass null only for a reply delivery, which does not start a new assignment. */
   readonly assignmentId?: string | null | undefined;
+  /** For a reply delivery: the worker and the assignments the reply answers. */
+  readonly answerFrom?: { readonly worker: number; readonly assignments: readonly string[] };
   readonly ownerReply?: DeliveryDestination | undefined;
   /**
    * What the text may carry (MIPI-119): the hosts the sender holds private data from, which the target then holds
@@ -230,6 +246,7 @@ export async function admitBotInput(
       submissionId,
       ...(assignmentId === undefined ? {} : { assignmentId }),
       ...(assignmentEpoch === undefined ? {} : { assignmentEpoch }),
+      ...(input.answerFrom === undefined ? {} : { answerFrom: input.answerFrom }),
       sourceId: requestId,
       instruction: text,
       conversationId: conversation.id,
@@ -288,6 +305,9 @@ export async function deliverBotReplies(
             ownerReply: reply.ownerReply,
             hop: Math.min(reply.hop, BOT_HOP_LIMIT),
             assignmentId: null,
+            ...(typeof stored.from === "number"
+              ? { answerFrom: { worker: stored.from, assignments: answeredBy(stored) } }
+              : {}),
             // Stored data an older build may have written: read as data.
             privateOrigins: Array.isArray(reply.privateOrigins)
               ? reply.privateOrigins.filter((host): host is string => typeof host === "string")

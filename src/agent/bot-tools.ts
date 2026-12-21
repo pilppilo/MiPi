@@ -32,7 +32,7 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { type Context } from "./pi/context.ts";
-import { obj, oneOf, opt, str } from "./pi/schema.ts";
+import { bool, obj, oneOf, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
 import { contextTouched, untrustedToolNames } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
@@ -42,7 +42,9 @@ import {
   finishWorkerControl,
   replacementOf,
   type WorkerControlRecord,
-  workerTargetStale,
+  type WorkerSkip,
+  type WorkerTargetRefusal,
+  workerTargetRefusal,
 } from "./worker-control.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
@@ -59,7 +61,16 @@ type BotToolReceiptState = {
   sent?: true;
   assignmentId?: string;
   /** What a Stop or Redirect cancelled (MIPI-157), for a replay after its control record was pruned. */
-  stopped?: { superseded: string[]; withdrawn: number; aborted: boolean };
+  stopped?: {
+    superseded: string[];
+    withdrawn: number;
+    aborted: boolean;
+    dropped?: string[];
+    continuing?: string[];
+    othersEnded?: number;
+  };
+  /** Why a Redirect's replacement never started, for the same replay. */
+  skipped?: { why: WorkerSkip; reason?: string };
 };
 
 const BotToolReceipt = defineDoc<BotToolReceiptState>({
@@ -186,11 +197,13 @@ type SentWork =
       readonly stopped?: BotToolReceiptState["stopped"];
       /** MiPi is paused: the replacement starts once it isn't. */
       readonly waiting: boolean;
-      /** The replacement never started: the worker was archived, or a newer Stop or Redirect replaced this one. */
-      readonly skipped?: "archived" | "superseded";
+      /** The replacement never started (`WorkerControlRecord.skipped`). */
+      readonly skipped?: BotToolReceiptState["skipped"];
     }
   | { readonly kind: "held"; readonly gate: string }
-  | { readonly kind: "stale" };
+  | { readonly kind: "stale" }
+  /** The target can't be redirected as asked: nothing was cancelled. */
+  | { readonly kind: "refused"; readonly refusal: WorkerTargetRefusal };
 
 type WorkerMessage = {
   name: string;
@@ -204,7 +217,7 @@ const messageParameters = obj({
   mode: opt(
     oneOf(["followUp", "steer", "redirect"], {
       description:
-        "Queue new work (default); steer: amend an active assignment at its next turn boundary; redirect: cancel the assignment and what you queued behind it, and start this text as new work in its place.",
+        "Queue new work (default); steer: amend an active assignment at its next turn boundary; redirect: cancel the assignment and start this text as new work in its place; your other work there goes on.",
     }),
   ),
   expectedAssignmentId: opt(
@@ -225,17 +238,14 @@ const stoppedOf = (record: WorkerControlRecord): NonNullable<BotToolReceiptState
   superseded: [...record.superseded],
   withdrawn: record.withdrawn,
   aborted: record.aborts.length > 0,
+  ...(record.dropped === undefined ? {} : { dropped: [...record.dropped] }),
+  ...(record.continuing === undefined ? {} : { continuing: [...record.continuing] }),
+  ...(record.othersEnded === undefined ? {} : { othersEnded: record.othersEnded }),
 });
 
 /** A copy of the receipt's record, to read after its commit. */
 const copyStopped = (stopped: BotToolReceiptState["stopped"]): BotToolReceiptState["stopped"] =>
-  stopped === undefined
-    ? undefined
-    : {
-        superseded: [...stopped.superseded],
-        withdrawn: stopped.withdrawn,
-        aborted: stopped.aborted,
-      };
+  stopped === undefined ? undefined : (JSON.parse(JSON.stringify(stopped)) as typeof stopped);
 
 /** The words for what a Stop or Redirect cancelled. */
 function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
@@ -249,12 +259,44 @@ function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
       : [
           `Withdrew ${stopped.withdrawn} queued ${stopped.withdrawn === 1 ? "message" : "messages"}.`,
         ]),
+    ...(stopped.dropped === undefined
+      ? []
+      : [`Dropped undelivered answers to: ${stopped.dropped.join(", ")}.`]),
+    ...(stopped.othersEnded === undefined
+      ? []
+      : [
+          `The same run was also answering ${stopped.othersEnded} ${stopped.othersEnded === 1 ? "message" : "messages"} from someone else, which ended with it.`,
+        ]),
+    ...(stopped.continuing === undefined
+      ? []
+      : [`Your other work there goes on: ${stopped.continuing.join(", ")}.`]),
   ];
   return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
 }
 
 const staleAssignment =
   "The targeted assignment already finished or changed, or no expectedAssignmentId was supplied. Check its reply or send an explicit followUp.";
+
+/** Why a Stop or Redirect cancelled nothing, and what to ask before trying again. */
+function refusalText(refusal: WorkerTargetRefusal, name: string): string {
+  if (refusal.kind === "stale") return staleAssignment;
+  const list = refusal.assignments
+    .map(({ id, state, text }) => {
+      const words = text === "" ? "" : `: ${JSON.stringify(clipForCard(text.slice(0, 160)))}`;
+      return `- ${id} (${state})${words}`;
+    })
+    .join("\n");
+  switch (refusal.kind) {
+    case "choose":
+      return `Nothing was stopped: ${name} has ${refusal.assignments.length} assignments from you. Unless the conversation already makes clear which one is meant, ask the owner which to stop. Then call this again with its expectedAssignmentId, or with all set to true for everything.\n${list}`;
+    case "merged":
+      return `Nothing was stopped: ${name} is answering these together, so one can't be cancelled alone. Ask the owner whether to stop all of ${name}'s work from you (the stop tool with all set to true) or leave it running.\n${list}`;
+    default: {
+      const _: never = refusal;
+      return staleAssignment;
+    }
+  }
+}
 
 /** An ID without a mode that uses it would queue new work beside the assignment it names: refused, never guessed. */
 const unusedAssignment =
@@ -276,6 +318,8 @@ function messageWorkResult(sent: SentWork, name: string) {
       throw new Error(`Bot work is on hold (${sent.gate}).`);
     case "stale":
       return result(staleAssignment);
+    case "refused":
+      return result(refusalText(sent.refusal, name));
     case "sent":
       return result(
         `Sent work to ${name}. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
@@ -283,11 +327,7 @@ function messageWorkResult(sent: SentWork, name: string) {
     case "redirected":
       if (sent.skipped !== undefined) {
         return result(
-          `Cancelled ${name}'s work, but the new work didn't start: ${
-            sent.skipped === "archived"
-              ? `${name} was archived first.`
-              : "a newer stop or redirect of it came first."
-          }${cancelledLabel(sent.stopped)} Answers to the cancelled work won't arrive.`,
+          `Cancelled ${name}'s work, but the new work didn't start: ${skipText(sent.skipped, name)}${cancelledLabel(sent.stopped)} Answers to the cancelled work won't arrive.`,
         );
       }
       return result(
@@ -302,10 +342,27 @@ function messageWorkResult(sent: SentWork, name: string) {
   }
 }
 
+/** Why a Redirect's replacement never started. It won't start later either, so sending it again is safe. */
+function skipText({ why, reason }: NonNullable<BotToolReceiptState["skipped"]>, name: string) {
+  switch (why) {
+    case "archived":
+      return `${name} was archived first.`;
+    case "superseded":
+      return "a newer stop or redirect of it came first.";
+    case "refused":
+      return `${name} couldn't take it (${reason ?? "its queue refused it"}). It won't start later: send it again as new work.`;
+    default: {
+      const _: never = why;
+      return "it was refused.";
+    }
+  }
+}
+
 /** Recheck before asking for approval, after the untrusted gate's egress refusal. */
 async function staleTarget(
   tx: Tx,
   target: ConversationId | undefined,
+  name: string,
   parent: ConversationId,
   mode: WorkerMessage["mode"],
   assignmentId: string | undefined,
@@ -317,11 +374,11 @@ async function staleTarget(
         !(await activeAssignmentIds(tx, target)).includes(assignmentId)
         ? result(staleAssignment)
         : undefined;
-    case "redirect":
-      return assignmentId === undefined ||
-        (await workerTargetStale(tx, target, parent, assignmentId))
-        ? result(staleAssignment)
-        : undefined;
+    case "redirect": {
+      if (assignmentId === undefined) return result(staleAssignment);
+      const refusal = await workerTargetRefusal(tx, target, parent, assignmentId);
+      return refusal === undefined ? undefined : result(refusalText(refusal, name));
+    }
     case "followUp":
     case undefined:
       return undefined;
@@ -431,7 +488,7 @@ async function sendBotWork(
           },
           now,
         );
-        if (began.kind === "stale") return { kind: "stale" };
+        if (began.kind !== "begun") return { kind: "refused", refusal: began };
         receipt.stopped = stoppedOf(began.record);
       } else {
         await admitBotInput(
@@ -458,17 +515,30 @@ async function sendBotWork(
     });
   if (redirect && outcome.kind === "sent") {
     // A replay finishes it too: a restart may have cut the control short after its record was written.
-    const record = await finishWorkerControl(api, requestId, context);
-    const stopped = await api.commit(
-      async (tx) => copyStopped((await tx.doc(BotToolReceipt, api.taskId)).stopped),
-      context,
-    );
+    const record = await finishWorkerControl(api, requestId, context, {
+      queue: connectorsOf(api.registry).runQueue,
+      now: () => api.now(),
+    });
+    // Kept on the receipt too: a late replay may find the control's record pruned.
+    const { stopped, skipped } = await api.commit(async (tx) => {
+      const receipt = await tx.doc(BotToolReceipt, api.taskId);
+      if (record?.skipped !== undefined) {
+        receipt.skipped = {
+          why: record.skipped,
+          ...(record.reason === undefined ? {} : { reason: record.reason }),
+        };
+      }
+      return {
+        stopped: copyStopped(receipt.stopped),
+        skipped: receipt.skipped === undefined ? undefined : { ...receipt.skipped },
+      };
+    }, context);
     return {
       kind: "redirected",
       ...(outcome.assignmentId === undefined ? {} : { assignmentId: outcome.assignmentId }),
       ...(stopped === undefined ? {} : { stopped }),
       waiting: record !== undefined && record.phase !== "done",
-      ...(record?.skipped === undefined ? {} : { skipped: record.skipped }),
+      ...(skipped === undefined ? {} : { skipped }),
     };
   }
   if (outcome.kind !== "held") return outcome;
@@ -486,9 +556,10 @@ async function sendBotWork(
 }
 
 /**
- * Stops the work this chat handed a worker (MIPI-157) and leaves the worker live: its run is aborted while it still runs
- * this chat's work, what this chat queued behind it is withdrawn, and answers not yet delivered are dropped
- * (`worker-control.ts`). Once per call: a replay finishes the same control and never begins another.
+ * Stops one assignment this chat handed a worker, or `all` of them (MIPI-157), and leaves the worker live: running work
+ * is aborted, queued work withdrawn, and an answer not yet delivered dropped (`worker-control.ts`). With several and none
+ * named it stops nothing and says to ask. Never gated: a Stop sends nothing anywhere, and a gate would refuse it on a
+ * turn with a bot's reply, when a runaway worker most needs one. Once per call: a replay finishes the same control and never begins another.
  */
 async function stopWorkerRun(
   api: ToolExecutionApi,
@@ -497,11 +568,14 @@ async function stopWorkerRun(
   /** The worker, checked in the commit that begins the Stop: the caller's kind first, then the lookup. */
   target: (tx: Tx) => Promise<ConversationId>,
   /** As the model gave it: blank is a target no assignment matches, never "no target" (PR 3 review). */
-  expectedAssignmentId: string | undefined,
+  { expectedAssignmentId, all }: { expectedAssignmentId?: string; all?: boolean },
   next: string,
 ) {
   const expected = expectedAssignmentId?.trim();
   if (expected === "") return result(staleAssignment);
+  if (expected !== undefined && all === true) {
+    return result("Nothing was stopped: give expectedAssignmentId or all, not both.");
+  }
   const requestId = workRequestId(api);
   const began = await api.commit(async (tx) => {
     const receipt = await tx.doc(BotToolReceipt, api.taskId);
@@ -516,26 +590,29 @@ async function stopWorkerRun(
         parent: api.conversationId,
         worker,
         expectedAssignmentId: expected,
+        all,
       },
       api.now(),
     );
-    if (outcome.kind === "stale") return "stale" as const;
+    if (outcome.kind !== "begun") return outcome;
     receipt.id = worker;
     receipt.stopped = stoppedOf(outcome.record);
     return "begun" as const;
   }, context);
-  if (began === "stale") return result(staleAssignment);
-  await finishWorkerControl(api, requestId, context);
+  if (began !== "begun") return result(refusalText(began, name));
+  await finishWorkerControl(api, requestId, context, {
+    queue: connectorsOf(api.registry).runQueue,
+    now: () => api.now(),
+  });
   const stopped = await api.commit(
     async (tx) => copyStopped((await tx.doc(BotToolReceipt, api.taskId)).stopped),
     context,
   );
-  if (
-    stopped === undefined ||
-    (!stopped.aborted && stopped.withdrawn === 0 && stopped.superseded.length === 0)
-  ) {
+  if (stopped === undefined || (!stopped.aborted && stopped.superseded.length === 0)) {
     return result(
-      `${name} had no work from you running or queued, so nothing was stopped. Answers it hadn't delivered yet won't arrive. ${name} stays available.`,
+      stopped?.dropped === undefined
+        ? `${name} had no work from you running, queued or waiting to be delivered, so nothing was stopped. ${name} stays available.`
+        : `${name} had already finished, so nothing was running to stop. Its answer won't arrive (${stopped.dropped.join(", ")}). ${name} stays available.`,
     );
   }
   return result(
@@ -548,9 +625,15 @@ const stopTarget = opt(
     minLength: 1,
     maxLength: 128,
     description:
-      "The assignment ID you mean to stop. If the worker has moved on to other work, nothing is stopped.",
+      "The one assignment to stop, running or queued. Your other work there goes on. If it already finished and answered, nothing is stopped.",
   }),
 );
+const stopAll = opt(
+  bool({ description: "Stop everything you handed it. Not together with expectedAssignmentId." }),
+);
+/** What both stop tools say about their target. */
+const STOP_TARGETING =
+  "With one assignment there, that one stops. With several, name it with expectedAssignmentId or set all; otherwise nothing stops and you get the list to ask the owner about.";
 
 /** The caller's name, when it is MiPi or a live purpose bot: only one of those makes and messages cobots (MIPI-136). */
 async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
@@ -713,6 +796,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
               staleTarget(
                 tx,
                 checked as ConversationId | undefined,
+                name,
                 api.conversationId,
                 mode,
                 targetAssignment,
@@ -789,14 +873,14 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     },
     {
       name: "stop_bot_run",
-      description:
-        "Stop the work you handed a purpose bot (its running assignment and anything you queued behind it) without archiving it. Answers to that work won't arrive, and the bot stays available for new work. Give expectedAssignmentId to stop only that assignment.",
-      parameters: obj({ name: nameField, expectedAssignmentId: stopTarget }),
+      description: `Stop work you handed a purpose bot, running or queued, without archiving it. The answer to it won't arrive, and the bot stays available for new work. ${STOP_TARGETING}`,
+      parameters: obj({ name: nameField, expectedAssignmentId: stopTarget, all: stopAll }),
       replay: "safe",
       execute: async (args, api, context) => {
-        const { name, expectedAssignmentId } = args as {
+        const { name, ...which } = args as {
           name: string;
           expectedAssignmentId?: string;
+          all?: boolean;
         };
         return stopWorkerRun(
           api,
@@ -808,7 +892,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             if (bot === undefined) throw new Error(`There is no live bot named ${name}.`);
             return bot.id;
           },
-          expectedAssignmentId,
+          which,
           "send it new work with message_bot.",
         );
       },
@@ -932,6 +1016,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
               `Made the cobot ${name} and sent it the task. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
             );
           case "stale":
+          case "refused":
           case "redirected":
             throw new Error("A new cobot's task is never a steer or a redirect.");
           default: {
@@ -978,7 +1063,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             external: "allow",
             arguments: args,
             stopBeforeAsking: (tx) =>
-              staleTarget(tx, checked, api.conversationId, mode, targetAssignment),
+              staleTarget(tx, checked, name, api.conversationId, mode, targetAssignment),
             summary: async () =>
               mode === "steer" || mode === "redirect"
                 ? messageSummary(
@@ -1014,14 +1099,14 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     },
     {
       name: "stop_cobot_run",
-      description:
-        "Stop the work you handed one of your live cobots (its running assignment and anything you queued behind it) without archiving it. Answers to that work won't arrive, and the cobot keeps its history for new work. Give expectedAssignmentId to stop only that assignment.",
-      parameters: obj({ name: nameField, expectedAssignmentId: stopTarget }),
+      description: `Stop work you handed one of your live cobots, running or queued, without archiving it. The answer to it won't arrive, and the cobot keeps its history for new work. ${STOP_TARGETING}`,
+      parameters: obj({ name: nameField, expectedAssignmentId: stopTarget, all: stopAll }),
       replay: "safe",
       execute: async (args, api, context) => {
-        const { name, expectedAssignmentId } = args as {
+        const { name, ...which } = args as {
           name: string;
           expectedAssignmentId?: string;
+          all?: boolean;
         };
         return stopWorkerRun(
           api,
@@ -1031,7 +1116,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             const parentName = await cobotParentName(tx, api.conversationId);
             return foundCobot(await findLiveCobot(tx, api.conversationId, name), parentName, name);
           },
-          expectedAssignmentId,
+          which,
           "send it new work with message_cobot.",
         );
       },

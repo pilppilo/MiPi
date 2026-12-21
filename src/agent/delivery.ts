@@ -49,6 +49,8 @@ export type DeliveryMessage = {
     readonly from: number;
     readonly assignmentId?: string;
     readonly epoch: number;
+    /** Other assignments of the parent this one message answers too: the worker answered them in one run. */
+    readonly alsoAnswers?: readonly string[];
   };
 };
 

@@ -134,6 +134,38 @@ export async function takeQueuedInputs(
   return taken;
 }
 
+/**
+ * Marks a conversation's queued inputs `onAbort: "keep"` in the caller's commit, whichever door sent them, so an abort
+ * leaves them queued (MIPI-157), and returns those it marked. `releaseQueuedInputs` takes the marks off after the abort:
+ * an input its door can take back goes on saying so.
+ */
+// pi-ledger L18: edits `pi.inbox`, because `Conversation.abort()` can't be told what to keep.
+export async function keepQueuedInputs(
+  tx: Tx,
+  conversationId: ConversationId,
+): Promise<SubmissionId[]> {
+  const kept: SubmissionId[] = [];
+  for (const item of (await tx.doc(InboxDoc, conversationId)).items) {
+    if (item.mode === "write" || item.onAbort === "keep") continue;
+    item.onAbort = "keep";
+    kept.push(item.id);
+  }
+  return kept;
+}
+
+/** Undoes `keepQueuedInputs` for the inputs it marked that are still queued. */
+export async function releaseQueuedInputs(
+  tx: Tx,
+  conversationId: ConversationId,
+  kept: readonly number[],
+): Promise<void> {
+  if (kept.length === 0) return;
+  // pi-ledger L18
+  for (const item of (await tx.doc(InboxDoc, conversationId)).items) {
+    if (item.mode !== "write" && kept.includes(item.id)) delete item.onAbort;
+  }
+}
+
 /** Settles taken inputs as `Submission.abort()` does: unanswered, `aborted`. */
 export function settleWithdrawn(tx: Tx, taken: readonly TakenInput[]): void {
   // pi-ledger L18

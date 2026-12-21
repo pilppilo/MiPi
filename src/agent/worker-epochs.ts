@@ -1,7 +1,8 @@
 /**
  * Worker supersession epochs (MIPI-157): a counter per worker and parent, bumped in the commit of every Stop or Redirect
  * that parent sends the worker (`worker-control.ts`). Each assignment the parent hands the worker is stamped with the
- * epoch it was admitted under; once the epoch moves on, an answer to that assignment is stale. Answer settlement and
+ * epoch it was admitted under; once the epoch moves on, an answer to that assignment is stale. The control stamps the
+ * parent's assignments it didn't cancel with the new epoch, so only the cancelled ones fall behind. Answer settlement and
  * reply delivery drop it, so a worker that finished just before a Stop never reaches its parent with the old answer.
  *
  * Keyed by worker and parent, so one parent's Stop never silences another's work. Core code: it names no door.
