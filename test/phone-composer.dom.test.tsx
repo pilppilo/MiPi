@@ -35,6 +35,8 @@ interface Given {
   readonly status?: PiSession["status"];
   readonly draft?: string;
   readonly running?: boolean;
+  readonly stopping?: boolean;
+  readonly sendDraft?: PiSession["sendDraft"];
   readonly readOnly?: boolean;
   readonly capabilities?: readonly string[];
   readonly queued?: readonly QueuedInput[];
@@ -50,6 +52,8 @@ function composer({
   status = "connected",
   draft = "",
   running = false,
+  stopping = false,
+  sendDraft = () => false,
   readOnly = false,
   capabilities = ["run.control", "models.configure", "chat.images"],
   queued = [],
@@ -77,6 +81,8 @@ function composer({
     drafts: new Map([[conversationId, draft]]),
     pictures: new Map(),
     sending: [],
+    stopping: new Set(stopping ? [conversationId] : []),
+    sendDraft,
     options,
     configureConversation: configure,
     clearError,
@@ -144,6 +150,47 @@ describe("the message box on a phone", () => {
     ui.rerender(composer({ running: true, capabilities: [] }));
     expect(shown()).toEqual([false, false]);
   });
+
+  it.each([true, false])(
+    "labels steers, queued inputs and stopping, and offers both sends (phone: %s)",
+    (narrow) => {
+      phone = narrow;
+      const sendDraft = vi.fn(() => false);
+      const given = {
+        running: true,
+        draft: "Hi",
+        sendDraft,
+        queued: [
+          { submissionId: 7, mode: "steer" as const, text: "Correction", withdrawable: true },
+          { submissionId: 8, mode: "followUp" as const, text: "Later", withdrawable: true },
+        ],
+      };
+      const ui = open(given);
+      expect(ui.host.textContent).toContain("Steering");
+      expect(ui.host.textContent).toContain("Queued");
+      click(ui.host.querySelector(".prompt-queue-action button")!);
+      expect(sendDraft).toHaveBeenLastCalledWith(1, { mode: "followUp" });
+      press("Enter", ui.host.querySelector("textarea"));
+      expect(sendDraft).toHaveBeenLastCalledWith(1, undefined);
+      ui.rerender(composer({ ...given, stopping: true }));
+      expect(button("Stopping")?.disabled).toBe(true);
+      expect(ui.host.querySelector('[role="status"]')?.textContent).toBe("Stopping");
+      expect(ui.host.querySelector(".prompt-queue-action")).toBeNull();
+      ui.rerender(composer({ ...given, running: false, stopping: true }));
+      expect(button("Stopping")?.disabled).toBe(true);
+      expect(button("Send")?.disabled).toBe(true);
+      expect(ui.host.querySelector('[role="status"]')?.textContent).toBe("Stopping");
+      expect(ui.host.querySelector(".prompt-queue-action")).toBeNull();
+      sendDraft.mockClear();
+      press("Enter", ui.host.querySelector("textarea"));
+      expect(sendDraft).not.toHaveBeenCalled();
+      ui.rerender(composer({ ...given, running: false, stopping: false }));
+      expect(button("Stopping")).toBeNull();
+      expect(button("Send")?.disabled).toBe(false);
+      press("Enter", ui.host.querySelector("textarea"));
+      expect(sendDraft).toHaveBeenLastCalledWith(1, undefined);
+    },
+  );
 
   it("keeps + pressable on a model that can't read images, and says why", () => {
     const ui = open();

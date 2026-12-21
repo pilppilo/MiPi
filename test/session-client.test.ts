@@ -1051,6 +1051,116 @@ describe("drafts and instant send (MIPI-129)", () => {
     await turn();
   };
 
+  const live = (active: boolean) => ({
+    type: "conversation.view",
+    conversationId: 1,
+    view: { conversation: { id: 1 }, entries: [], docs: { "pi.live": active ? { run: {} } : {} } },
+  });
+
+  it.each([false, true])(
+    "sends a busy draft as a steer (image: %s) only with run control",
+    async (image) => {
+      for (const control of [true, false]) {
+        const made = open();
+        made.transport.receive(snapshot([...(control ? CONTROL : ALL), "chat.images"]));
+        made.transport.receive(live(true));
+        expect(made.client.getState().session.snapshots[1]?.live?.active).toBe(true);
+        made.client.setDraft(1, "correction");
+        if (image) made.client.setPictures(1, [{ mimeType: "image/png", data: "YQ==" }]);
+        expect(made.client.sendDraft(1)).toBe(true);
+        const command = submits(made).at(-1)!;
+        if (control) expect(command).toMatchObject({ mode: "steer" });
+        else expect(command).not.toHaveProperty("mode");
+        if (image) expect(command).toHaveProperty("images");
+        await answer(made);
+      }
+    },
+  );
+
+  it("queues explicitly and sends normally while idle", async () => {
+    const made = open();
+    made.transport.receive(live(true));
+    made.client.setDraft(1, "later");
+    expect(made.client.sendDraft(1, { mode: "followUp" })).toBe(true);
+    expect(submits(made).at(-1)).toMatchObject({ mode: "followUp" });
+    await answer(made);
+    made.transport.receive(live(false));
+    made.client.setDraft(1, "idle");
+    expect(made.client.sendDraft(1)).toBe(true);
+    expect(submits(made).at(-1)).not.toHaveProperty("mode");
+  });
+
+  it("strips a pending steer mode when reconnecting to an older agent", async () => {
+    const made = open();
+    made.transport.receive(live(true));
+    made.client.setDraft(1, "correction");
+    made.client.sendDraft(1);
+    const initial = submits(made).at(-1)!;
+    expect(initial).toMatchObject({ mode: "steer" });
+    made.transport.drop();
+    made.transport.clear();
+    made.transport.receive(snapshot(ALL));
+    expect(submits(made).at(-1)).toMatchObject({ requestId: initial.requestId });
+    expect(submits(made).at(-1)).not.toHaveProperty("mode");
+    await answer(made);
+  });
+
+  it.each([false, true])(
+    "keeps Stop and sends blocked until cleanup even if the idle view comes first (%s)",
+    async (viewFirst) => {
+      const made = open();
+      made.transport.receive(snapshot([...CONTROL, "chat.images"]));
+      made.transport.receive(live(true));
+      const stopped = made.client.stopRun(1);
+      expect(made.client.getState().stopping.has(1)).toBe(true);
+      const stop = made.transport.sent.find(({ type }) => type === "conversation.stop")!;
+      if (viewFirst) made.transport.receive(live(false));
+      expect(made.client.getState().stopping.has(1)).toBe(true);
+      const picture = { mimeType: "image/png", data: "YQ==" };
+      made.client.setDraft(1, "next");
+      made.client.setPictures(1, [picture]);
+      expect(made.client.sendDraft(1)).toBe(false);
+      expect(made.client.sendDraft(1, { mode: "followUp" })).toBe(false);
+      await made.client.sendNow(1, 7);
+      expect(made.transport.sent.filter(({ type }) => type === "queued.steer")).toEqual([]);
+      expect(submits(made)).toEqual([]);
+      // A retained input may start before the original Stop receipt.
+      made.transport.receive(live(true));
+      expect(await made.client.stopRun(1)).toBe(false);
+      expect(made.transport.sent.filter(({ type }) => type === "conversation.stop")).toHaveLength(
+        1,
+      );
+      made.transport.receive({
+        type: "command.result",
+        command: "conversation.stop",
+        requestId: stop.requestId,
+        ok: true,
+        conversationId: 1,
+        withdrawn: [],
+      });
+      await stopped;
+      expect(made.client.getState().stopping.has(1)).toBe(false);
+      const steered = made.client.sendNow(1, 7);
+      const steer = made.transport.sent.find(({ type }) => type === "queued.steer")!;
+      expect(steer).toMatchObject({ conversationId: 1, submissionId: 7 });
+      made.transport.receive({
+        type: "command.result",
+        command: "queued.steer",
+        requestId: steer.requestId,
+        ok: true,
+        conversationId: 1,
+        submissionId: 7,
+      });
+      await steered;
+      expect(draft(made)).toBe("next");
+      expect(made.client.getState().pictures.get(1)).toEqual([picture]);
+      made.transport.receive(live(false));
+      expect(made.client.sendDraft(1)).toBe(true);
+      expect(submits(made).at(-1)).toMatchObject({ content: "next", images: [picture] });
+      await answer(made);
+    },
+  );
+
   it("shows a message at once, empties the draft, and keeps other bots' drafts", async () => {
     const made = open();
     made.client.setDraft(1, " hello ");
@@ -1470,9 +1580,12 @@ describe("drafts and instant send (MIPI-129)", () => {
     expect(error(rolledBack)).toContain("This version of MiPi can't");
 
     const cut = open();
+    cut.transport.receive(live(true));
     const stopped = cut.client.stopRun(1);
+    expect(cut.client.getState().stopping.has(1)).toBe(true);
     cut.client.stop();
     await stopped;
+    expect(cut.client.getState().stopping.has(1)).toBe(false);
     expect(error(cut)).toContain("may not have happened");
   });
 });

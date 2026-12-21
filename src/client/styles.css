@@ -1225,10 +1225,14 @@ textarea {
   opacity: 0;
 }
 
-.prompt-bar--phone .prompt-status {
+.prompt-status {
   display: block;
-  padding-block-end: 8px;
+  padding-block-end: 0.5rem;
   color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.prompt-bar--phone .prompt-status {
   font-size: 15px;
 }
 
@@ -1276,6 +1280,12 @@ textarea {
   font-size: 0.75rem;
 }
 
+.prompt-queue-action {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-start: 0.25rem;
+}
+
 .queued-send {
   flex: none;
   min-block-size: 1.75rem;
@@ -1284,6 +1294,10 @@ textarea {
   background: transparent;
   color: var(--ink);
   font-size: 0.8125rem;
+}
+
+.prompt-bar--phone .prompt-queue-action .queued-send {
+  min-block-size: 2.75rem;
 }
 
 /* Activity and Settings: sheets over the main screen on a narrow one. */

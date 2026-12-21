@@ -9,6 +9,8 @@ import { type Conversation, type Harness, InboxDoc, LiveDoc } from "@earendil-wo
 import { describe, expect, it } from "vitest";
 import { abortArchived, archiveBot } from "../src/agent/archive.ts";
 import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
+import { BotHops } from "../src/agent/bot-hops.ts";
+import { admitBotInput } from "../src/agent/bot-messages.ts";
 import { createBot } from "../src/agent/bots.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { mergeOrigins } from "../src/agent/egress-lock.ts";
@@ -369,6 +371,98 @@ describe("steering (MIPI-71)", () => {
     });
   });
 
+  it("coalesces two direct steers at the same postTools boundary", async () => {
+    const round = toolRound();
+    await withAgent([round.step, ...said("All answered.")], async (agent) => {
+      const chat = await main(agent.harness);
+      const first = await web(chat, "long");
+      await round.started;
+      const one = await web(chat, "first correction", "steer");
+      const two = await web(chat, "second correction", "steer");
+      round.release();
+      const answer = await first.wait(ctx);
+      expect(answer.status).toBe("done");
+      expect(await one.wait(ctx)).toMatchObject({ status: "done", answer: answer.answer });
+      expect(await two.wait(ctx)).toMatchObject({ status: "done", answer: answer.answer });
+      expect(await texts(agent, chat)).toEqual(["long", "first correction", "second correction"]);
+    });
+  });
+
+  it("admits a forgiving steer on an idle conversation as a new run", async () => {
+    await withAgent(said("First.", "Second."), async (agent) => {
+      const chat = await main(agent.harness);
+      await (await web(chat, "first")).wait(ctx);
+      expect(await (await web(chat, "late correction", "steer")).wait(ctx)).toMatchObject({
+        status: "done",
+      });
+      expect(await texts(agent, chat)).toEqual(["first", "late correction"]);
+    });
+  });
+
+  it("preserves a bot reply path and hop after two owner steers join its run", async () => {
+    const round = toolRound();
+    const parentAnswer = held(fauxAssistantMessage([fauxText("For the owner.")]));
+    const ownerReply = { kind: "telegram", chatId: CHAT };
+    await withAgent([round.step, ...said("For all."), parentAnswer.step], async (agent) => {
+      const { harness } = agent;
+      const parent = await main(harness);
+      const workerId = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "Scout",
+              purpose: "Find things.",
+              profile: "default",
+              createdBy: "owner",
+            },
+            PROFILES,
+          ),
+        ctx,
+      );
+      const chat = (await harness.conversation(workerId, ctx))!;
+      await chat.configure({ model: { provider: "faux", modelId: "faux-1" } }, ctx);
+      const id = await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            chat,
+            {
+              requestId: "bot:fixture",
+              sender: "MiPi",
+              text: "Work",
+              destination: { kind: "bot", conversationId: parent.id, name: "Scout", hop: 1 },
+              hop: 2,
+              ownerReply,
+            },
+            clock.now,
+          ),
+        ctx,
+      );
+      await round.started;
+      const one = await web(chat, "first correction", "steer");
+      const two = await web(chat, "second correction", "steer");
+      round.release();
+      const { answer } = await (await harness.submission(id, ctx))!.wait(ctx);
+      expect(await one.wait(ctx)).toMatchObject({ status: "done", answer });
+      expect(await two.wait(ctx)).toMatchObject({ status: "done", answer });
+      try {
+        await parentAnswer.started;
+        const pending = (await harness.snapshot(Proactive, ctx))!.pending;
+        expect(pending).toMatchObject([
+          { conversationId: parent.id, ownerReply, destination: ownerReply },
+        ]);
+        expect(await harness.snapshot(BotHops, ctx)).toEqual({ [pending[0]!.submissionId]: 2 });
+      } finally {
+        parentAnswer.release();
+      }
+      await agent.settle();
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: "For the owner." }]);
+      expect(await harness.snapshot(BotHops, ctx)).toEqual({});
+    });
+  });
+
   it("answers a steer next when the run is only writing its answer", async () => {
     const writing = held(fauxAssistantMessage([fauxText("First.")]));
     await withAgent([writing.step, ...said("Second.")], async (agent) => {
@@ -429,6 +523,7 @@ describe("steering (MIPI-71)", () => {
       await remind(agent.harness, chat);
       await round.started;
       await web(chat, "and the roses?", "steer");
+      await web(chat, "and the tulips?", "steer");
       round.release();
       await agent.settle();
       expect(agent.sent).toEqual([{ chatId: CHAT, text: MIXED_FALLBACK }]);
