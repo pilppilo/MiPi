@@ -30,6 +30,7 @@ import { composeMipi } from "../src/agent/composition.ts";
 import { archiveBot } from "../src/agent/archive.ts";
 import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { Bots } from "../src/agent/conversations.ts";
+import { settleWithdrawn, takeQueuedInputs } from "../src/agent/pi/durable.ts";
 import { mergeOriginEntries, readOriginEntries } from "../src/agent/egress-lock.ts";
 import { Halts } from "../src/agent/halts.ts";
 import { Spend } from "../src/agent/spend.ts";
@@ -43,12 +44,13 @@ import {
   finishWorkerControl,
   replacementOf,
   replacementSkip,
+  workerTargetRefusal,
   type WorkerControlRequest,
   WorkerControlDoc,
 } from "../src/agent/worker-control.ts";
 import { WorkerEpochs } from "../src/agent/worker-epochs.ts";
 import { webDoor } from "../src/doors/web/index.ts";
-import { queuedInputs } from "../src/protocol.ts";
+import { queuedInputs, WORK_CANCELLED_KIND } from "../src/protocol.ts";
 
 const tool = (name: string, args: Record<string, string | boolean> = {}) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -1247,8 +1249,8 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
 });
 
 /** A cobot of MiPi's, and short ways to hand it work and to control it, as the tools do. */
-async function scout(answer: FauxResponseStep) {
-  const agent = await open(answer);
+async function scout(answer: FauxResponseStep, storage?: MemoryStorage) {
+  const agent = await open(answer, storage);
   const { harness, main, profiles, connectors } = agent;
   const workerId = await harness.commit(
     (tx) =>
@@ -1289,8 +1291,9 @@ async function scout(answer: FauxResponseStep) {
       ),
     begin: (
       call: string,
-      target: Pick<WorkerControlRequest, "expectedAssignmentId" | "all">,
+      target: Pick<WorkerControlRequest, "expectedAssignmentId" | "all" | "askedIn">,
       replacement?: string,
+      now = Date.now(),
     ) =>
       harness.commit(
         (tx) =>
@@ -1313,7 +1316,7 @@ async function scout(answer: FauxResponseStep) {
                     }),
                   }),
             },
-            Date.now(),
+            now,
           ),
         ctx,
       ),
@@ -1446,7 +1449,14 @@ describe("what a worker Stop or Redirect cancels (MIPI-157, the owner's rules)",
       await agent.finish("stop-d");
       expect(await settled(agent.harness, d)).toMatchObject({ reason: "aborted" });
       expect(await live()).toEqual([b, c]);
-      expect(await agent.begin("stop-all", { all: true })).toMatchObject({
+      expect(await agent.begin("stop-unseen", { all: true, askedIn: 1 })).toEqual({
+        kind: "confirm",
+        assignments: [
+          { id: "B", state: "running", text: "work B", together: ["C"] },
+          { id: "C", state: "running", text: "work C", together: ["B"] },
+        ],
+      });
+      expect(await agent.begin("stop-all", { all: true, askedIn: 2 })).toMatchObject({
         kind: "begun",
         record: { aborts: [b, c], superseded: ["B", "C"] },
       });
@@ -1547,13 +1557,13 @@ describe("what a worker Stop or Redirect cancels (MIPI-157, the owner's rules)",
       const answers = [await settled(agent.harness, b), await settled(agent.harness, c)];
       expect(answers[0]).toMatchObject({ status: "done" });
       expect(answers[1]).toMatchObject({ answer: (answers[0] as { answer: number }).answer });
-      expect(await agent.begin("stop-any", {})).toMatchObject({ kind: "merged" });
+      expect(await agent.begin("stop-any", { askedIn: 1 })).toMatchObject({ kind: "merged" });
       for (const replacement of [undefined, "R"]) {
         expect(
-          await agent.begin("stop-b", { expectedAssignmentId: "B" }, replacement),
+          await agent.begin("stop-b", { expectedAssignmentId: "B", askedIn: 1 }, replacement),
         ).toMatchObject({ kind: "merged", assignments: [{ id: "B" }, { id: "C" }] });
       }
-      expect(await agent.begin("stop-all", { all: true })).toMatchObject({
+      expect(await agent.begin("stop-all", { all: true, askedIn: 2 })).toMatchObject({
         kind: "begun",
         record: { dropped: ["B", "C"] },
       });
@@ -1917,6 +1927,427 @@ describe("what a worker Stop or Redirect cancels (MIPI-157, the owner's rules)",
       expect(await phases()).toEqual(["done", "done"]);
     } finally {
       await harness.close(ctx);
+    }
+  });
+});
+
+/** Every text of a request, in order, as the faux model gets it. */
+const allText = (messages: readonly { content: unknown }[]) =>
+  messages.map(({ content }) => JSON.stringify(content));
+
+describe("telling the worker its work was cancelled (MIPI-157 PR 3b)", () => {
+  /** As `hangsOn`, and keeps what each later run was asked with. */
+  const recording = (hanging: string) => {
+    const run = hangsOn(hanging);
+    const asked: string[][] = [];
+    const step: FauxResponseStep = (request, options, ...rest) => {
+      if (!lastText(request.messages).includes(hanging)) asked.push(allText(request.messages));
+      return typeof run.step === "function" ? run.step(request, options, ...rest) : run.step;
+    };
+    return { step, started: run.started, asked };
+  };
+  const notes = async ({ worker }: Awaited<ReturnType<typeof scout>>) =>
+    (await worker.entries({}, 50, undefined, ctx)).items.filter(
+      ({ kind }) => kind === WORK_CANCELLED_KIND,
+    );
+  /** Where the cancelled request, the note and `next` stand in one request to the model. */
+  const order = (texts: readonly string[], next: string) => [
+    texts.findIndex((text) => text.includes("railways")),
+    texts.findIndex((text) => text.includes("was cancelled before you finished it")),
+    texts.findIndex((text) => text.includes(next)),
+  ];
+
+  it.each([undefined, "R"])(
+    "puts a note after the cancelled request and before what runs next (replacement: %s)",
+    async (replacement) => {
+      const run = recording("railways");
+      const agent = await scout(run.step);
+      try {
+        await agent.assign("A", "history of railways");
+        await run.started;
+        const b = await agent.assign("B", "history of kites");
+        await agent.begin("control", { expectedAssignmentId: "A" }, replacement);
+        const record = await agent.finish("control");
+        expect(await settled(agent.harness, b)).toMatchObject({ status: "done" });
+        if (record?.submission !== undefined) await settled(agent.harness, record.submission);
+        await agent.harness.waitForIdle(ctx);
+        const [request] = run.asked;
+        const places = order(request!, "history of kites");
+        expect(places).not.toContain(-1);
+        expect(places).toEqual([...places].sort((x, y) => x - y));
+        // It names the cancelled work, and only that.
+        expect(request![places[1]!]).toContain("history of railways");
+        expect(request![places[1]!]).not.toContain("kites");
+        expect(await notes(agent)).toHaveLength(1);
+      } finally {
+        await agent.harness.close(ctx);
+      }
+    },
+  );
+
+  it("puts the note between the cancelled request and a replacement that nothing else waits beside", async () => {
+    const run = recording("railways");
+    const agent = await scout(run.step);
+    try {
+      await agent.assign("A", "history of railways");
+      await run.started;
+      await agent.begin("redirect", { expectedAssignmentId: "A" }, "R");
+      const record = await agent.finish("redirect");
+      expect(await settled(agent.harness, record!.submission!)).toMatchObject({ status: "done" });
+      const places = order(run.asked[0]!, "R work");
+      expect(places).not.toContain(-1);
+      expect(places).toEqual([...places].sort((x, y) => x - y));
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("places the note at once when nothing else waits, so the chat isn't left busy, and new work sees it", async () => {
+    const run = recording("railways");
+    const agent = await scout(run.step);
+    try {
+      await agent.assign("A", "history of railways");
+      await run.started;
+      await agent.begin("stop", { expectedAssignmentId: "A" });
+      await agent.finish("stop");
+      expect((await agent.harness.snapshot(InboxDoc, agent.workerId, ctx))?.items).toEqual([]);
+      expect(await notes(agent)).toHaveLength(1);
+      // The note starts no run of its own.
+      await agent.harness.waitForIdle(ctx);
+      expect(run.asked).toEqual([]);
+      await settled(agent.harness, await agent.assign("C", "history of kites"));
+      const places = order(run.asked[0]!, "history of kites");
+      expect(places).not.toContain(-1);
+      expect(places).toEqual([...places].sort((x, y) => x - y));
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("leaves no note for work that never started, or that had finished", async () => {
+    const run = recording("railways");
+    const agent = await scout(run.step);
+    try {
+      const done = await agent.assign("D", "already done");
+      await settled(agent.harness, done);
+      await agent.begin("stop-done", { expectedAssignmentId: "D" });
+      await agent.finish("stop-done");
+      await agent.assign("A", "history of railways");
+      await run.started;
+      await agent.assign("B", "history of kites");
+      await agent.begin("stop-queued", { expectedAssignmentId: "B" });
+      await agent.finish("stop-queued");
+      expect(await notes(agent)).toEqual([]);
+      expect((await agent.harness.snapshot(InboxDoc, agent.workerId, ctx))?.items).toEqual([]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("writes the note once when a restart comes between it and the abort", async () => {
+    const run = recording("railways");
+    const agent = await scout(run.step, new ReopenableMemoryStorage());
+    const failing = new Proxy(agent.harness, {
+      get(target, key) {
+        if (key === "conversation") {
+          return async () => ({
+            id: agent.workerId,
+            admit: (...args: Parameters<Conversation["admit"]>) => agent.worker.admit(...args),
+            abort: () => Promise.reject(new Error("Restarted.")),
+          });
+        }
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await agent.assign("A", "history of railways");
+    await run.started;
+    const b = await agent.assign("B", "history of kites");
+    await agent.begin("stop", { expectedAssignmentId: "A" });
+    await expect(
+      finishWorkerControl(failing, `bot:${agent.main.id}:stop`, ctx, { queue }),
+    ).rejects.toThrow("Restarted.");
+    await agent.harness.close(ctx);
+    const reopened = await Harness.open(agent.storage, agent.options, ctx);
+    try {
+      await control(reopened).resume();
+      expect(await settled(reopened, b)).toMatchObject({ status: "done" });
+      const worker = (await reopened.conversation(agent.workerId, ctx))!;
+      expect(await notes({ ...agent, worker })).toHaveLength(1);
+      const places = order(run.asked.at(-1)!, "history of kites");
+      expect(places).not.toContain(-1);
+      expect(places).toEqual([...places].sort((x, y) => x - y));
+    } finally {
+      await reopened.close(ctx);
+    }
+  });
+
+  it("leaves the note out when a reset waits, which takes the cancelled request away with it", async () => {
+    const run = recording("railways");
+    const agent = await scout(run.step);
+    try {
+      await agent.assign("A", "history of railways");
+      await run.started;
+      await agent.worker.submit({ type: "write", entry: { kind: "pi.reset", head: "self" } }, ctx);
+      const b = await agent.assign("B", "history of kites");
+      await agent.begin("stop", { expectedAssignmentId: "A" });
+      await agent.finish("stop");
+      expect(await settled(agent.harness, b)).toMatchObject({ status: "done" });
+      expect(run.asked[0]!.join()).not.toContain("railways");
+      expect(await notes(agent)).toEqual([]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+});
+
+describe("stopping everything only after the list was shown (MIPI-157 PR 3b)", () => {
+  it.each(["bot", "cobot"] as const)(
+    "refuses all on a %s with two assignments until an earlier answer got the list",
+    async (kind) => {
+      const started = Promise.withResolvers<void>();
+      const results: string[] = [];
+      const stop = kind === "bot" ? "stop_bot_run" : "stop_cobot_run";
+      const { harness, main, profiles, connectors } = await open(({ messages }, options) => {
+        const text = lastText(messages);
+        if (text.includes("[bot:MiPi")) {
+          started.resolve();
+          return untilAborted(options?.signal);
+        }
+        if (messages.at(-1)?.role === "toolResult") {
+          // Both results of an answer with two calls, not just the last.
+          const from = messages.findLastIndex(({ role }) => role === "assistant");
+          results.push(...allText(messages.slice(from + 1)));
+          return say("Which one?");
+        }
+        if (text === '"stop Walker"') return tool(stop, { name: "Walker", all: true });
+        if (text === '"stop Walker twice"') {
+          return fauxAssistantMessage(
+            [
+              fauxToolCall(stop, { name: "Walker" }),
+              fauxToolCall(stop, { name: "Walker", all: true }),
+            ],
+            { stopReason: "toolUse" },
+          );
+        }
+        return say("?");
+      });
+      try {
+        const workerId = await harness.commit(
+          (tx) =>
+            kind === "bot"
+              ? createBot(
+                  tx,
+                  {
+                    kind: "bot",
+                    name: "Walker",
+                    purpose: "Study notes",
+                    profile: "empty",
+                    createdBy: "owner",
+                  },
+                  profiles,
+                )
+              : createCobot(
+                  tx,
+                  main.id,
+                  { name: "Walker", purpose: "Study notes", profile: "empty" },
+                  profiles,
+                ),
+          ctx,
+        );
+        const worker = (await harness.conversation(workerId, ctx))!;
+        const assign = (id: string) =>
+          harness.commit(
+            (tx) =>
+              admitBotInput(
+                tx,
+                worker,
+                {
+                  requestId: `bot:${main.id}:${id}`,
+                  sender: "MiPi",
+                  text: `work ${id}`,
+                  hop: 1,
+                  destination: {
+                    kind: BOT_REPLY_KIND,
+                    conversationId: main.id,
+                    name: "Walker",
+                    hop: 1,
+                  },
+                  assignmentId: id,
+                },
+                Date.now(),
+              ),
+            ctx,
+          );
+        const untouched = async (...ids: string[]) => {
+          expect((await harness.snapshot(WorkerControlDoc, ctx))?.records ?? []).toEqual([]);
+          expect(
+            (await workerPending(harness, workerId)).map(({ assignmentId }) => assignmentId),
+          ).toEqual(ids);
+        };
+        await assign("A");
+        await started.promise;
+        await assign("B");
+
+        // Two calls in one answer: the list the first gets can't confirm the second, written before it was read.
+        await send(main, "web:twice", "stop Walker twice");
+        expect(results).toHaveLength(2);
+        for (const text of results) expect(text).toContain("Nothing was stopped");
+        expect(results[1]).toContain("ask the owner which of these to stop");
+        expect(results[1]).toContain("A (running)");
+        expect(results[1]).toContain("B (queued)");
+        await untouched("A", "B");
+
+        // Work added since the list isn't on it: asked again, with the new list.
+        await assign("C");
+        await send(main, "web:stop-1", "stop Walker");
+        expect(results.at(-1)).toContain("all would cancel 3 assignments");
+        expect(results.at(-1)).toContain("C (queued)");
+        await untouched("A", "B", "C");
+
+        await send(main, "web:stop-2", "stop Walker");
+        expect(results.at(-1)).toContain("Stopped Walker's work from you.");
+        await harness.commit((tx) => reconcileAnswers(tx, Date.now(), connectors), ctx);
+        expect(await workerPending(harness, workerId)).toEqual([]);
+
+        // The list was used up: the next pair is asked about again.
+        await assign("D");
+        await assign("E");
+        await send(main, "web:stop-3", "stop Walker");
+        expect(results.at(-1)).toContain("all would cancel 2 assignments");
+      } finally {
+        started.resolve();
+        await harness.close(ctx);
+      }
+    },
+  );
+
+  it("stops everything at once when there is only one assignment, and when the listed ones only got fewer", async () => {
+    const run = hangsOn("work A");
+    const agent = await scout(run.step);
+    try {
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      expect(await agent.begin("list", { all: true, askedIn: 1 })).toMatchObject({
+        kind: "confirm",
+      });
+      await agent.assign("C", "work C");
+      expect(await agent.begin("relist", { all: true, askedIn: 2 })).toMatchObject({
+        kind: "confirm",
+        assignments: [{ id: "A" }, { id: "B" }, { id: "C" }],
+      });
+      // One is gone by the time of the yes, taken back by its own door: nothing new to show.
+      await agent.harness.commit(async (tx) => {
+        const proactive = await tx.doc(Proactive);
+        const id = proactive.pending.find(({ assignmentId }) => assignmentId === "C")!.submissionId;
+        settleWithdrawn(tx, await takeQueuedInputs(tx, agent.workerId, (queued) => queued === id));
+      }, ctx);
+      expect(await agent.begin("all", { all: true, askedIn: 3 })).toMatchObject({
+        kind: "begun",
+        record: { superseded: ["A", "B"] },
+      });
+      await agent.finish("all");
+      await agent.assign("Z", "work A again");
+      expect(await agent.begin("only", { all: true })).toMatchObject({ kind: "begun" });
+      await agent.finish("only");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("lists again after the caller's chat was reset, which took the list out of its context", async () => {
+    const run = hangsOn("work A");
+    const agent = await scout(run.step);
+    try {
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      const newest = async () =>
+        Number((await agent.main.entries({}, 1, undefined, ctx)).items[0]!.id);
+      await send(agent.main, "web:one", "hello");
+      const before = await newest();
+      await agent.begin("list", { all: true, askedIn: before });
+      await agent.main.submit({ type: "write", entry: { kind: "pi.reset", head: "self" } }, ctx);
+      await send(agent.main, "web:two", "hello again");
+      const after = await newest();
+      expect(after).toBeGreaterThan(before);
+      expect(await agent.begin("unseen", { all: true, askedIn: after })).toMatchObject({
+        kind: "confirm",
+      });
+      // Listed in the new context, it counts.
+      expect(await agent.begin("seen", { all: true, askedIn: after + 1 })).toMatchObject({
+        kind: "begun",
+      });
+      await agent.finish("seen");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("forgets a list nobody answered: it no longer counts, and other lists don't pile up", async () => {
+    const run = hangsOn("work A");
+    const agent = await scout(run.step);
+    const hour = 60 * 60_000;
+    const lists = async () =>
+      Object.keys((await agent.harness.snapshot(WorkerControlDoc, ctx))?.listed ?? {});
+    try {
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      const now = Date.now();
+      // Another worker's, never answered, from before.
+      await agent.harness.commit(async (tx) => {
+        (await tx.doc(WorkerControlDoc)).listed = {
+          "999:1": { ids: ["X", "Y"], at: now - 2 * hour, askedIn: 1 },
+        };
+      }, ctx);
+      await agent.begin("list", { all: true, askedIn: 1 }, undefined, now);
+      expect(await lists()).toEqual([`${agent.workerId}:${agent.main.id}`]);
+      expect(
+        await agent.begin("late", { all: true, askedIn: 2 }, undefined, now + hour),
+      ).toMatchObject({ kind: "confirm" });
+      expect(
+        await agent.begin("soon", { all: true, askedIn: 3 }, undefined, now + hour + 60_000),
+      ).toMatchObject({ kind: "begun" });
+      await agent.finish("soon");
+      expect(await lists()).toEqual([]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("counts the list a Redirect was refused with before any approval card", async () => {
+    const run = hangsOn("work A");
+    const second = Promise.withResolvers<void>();
+    const agent = await scout((request, options, ...rest) => {
+      if (lastText(request.messages).includes("work C")) {
+        second.resolve();
+        return untilAborted(options?.signal);
+      }
+      return typeof run.step === "function" ? run.step(request, options, ...rest) : run.step;
+    });
+    try {
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      await agent.assign("C", "work C");
+      await agent.begin("stop-a", { expectedAssignmentId: "A" });
+      await agent.finish("stop-a");
+      await second.promise;
+      expect(
+        await agent.harness.commit(
+          (tx) => workerTargetRefusal(tx, agent.workerId, agent.main.id, "B", 1, Date.now()),
+          ctx,
+        ),
+      ).toMatchObject({ kind: "merged", assignments: [{ id: "B" }, { id: "C" }] });
+      expect(await agent.begin("all", { all: true, askedIn: 2 })).toMatchObject({
+        kind: "begun",
+        record: { superseded: ["B", "C"] },
+      });
+      await agent.finish("all");
+    } finally {
+      await agent.harness.close(ctx);
     }
   });
 });

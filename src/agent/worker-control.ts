@@ -6,7 +6,7 @@
  * A control cancels one assignment, or all of the parent's when the caller says so, and leaves the rest alone: the
  * parent's other assignments, and every input anyone else queued on the worker, whichever door it came through. When it
  * can't tell which assignment is meant (`choose`), or the worker answers several in one run (`merged`), it cancels
- * nothing and the tool asks.
+ * nothing and the tool asks. Nor does `all` cancel several before the caller was shown them (`confirm`).
  *
  * Never `abort()` then `submit()`: bot work is admitted with `onAbort: "keep"`, so the parent's own queued assignments
  * would survive the abort and start again first, and a restart between the two calls would lose the replacement. A
@@ -18,7 +18,9 @@
  *    stale. Drop the target's undelivered answers, also one already waiting in the parent's own queue, and note which of
  *    its submissions are in the worker's live run.
  * 2. **Abort** the worker's run, only while it still holds one of those submissions: a retried or resumed control never
- *    stops work that started after it. What is queued then stays queued (`keepQueuedInputs`), whoever sent it.
+ *    stops work that started after it. What is queued then stays queued (`keepQueuedInputs`), whoever sent it. The
+ *    commit just before the abort queues a note for the worker's model that this work is cancelled: the transcript keeps
+ *    the cancelled messages, and the next run would otherwise answer them too.
  * 3. **Restart** (Stop): start what stayed queued, as the web's Stop does (pi-ledger L19). **Admit** (Redirect): admit
  *    the replacement under the control's own request id, which also starts the queue, so no empty write is needed.
  *
@@ -41,7 +43,9 @@ import { BACKGROUND_CONTEXT, type Context } from "./pi/context.ts";
 import {
   abortConversation,
   type Conversation,
+  AssistantEntry,
   type ConversationId,
+  type Cursor,
   defineDoc,
   type Harness,
   InboxDoc,
@@ -54,13 +58,20 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { Proactive } from "./proactive.ts";
+import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
+import { AgentSettings } from "./settings.ts";
+import { stampInput } from "./stamp.ts";
+import { holdsCall } from "./untrusted.ts";
 import { bumpWorkerEpoch, isSuperseded, workerEpoch } from "./worker-epochs.ts";
+import { quoted } from "../lib/fence.ts";
 import type { KeyedSerialQueue } from "../lib/serial.ts";
-import { QUEUE_RESUMED_KIND } from "../protocol.ts";
+import { QUEUE_RESUMED_KIND, WORK_CANCELLED_KIND } from "../protocol.ts";
 
 /** Finished controls kept for a retried call: how many, and for how long. Unfinished ones are always kept. */
 const MAX_FINISHED = 16;
 const FINISHED_TTL_MS = 10 * 60_000;
+/** How long a list given to a parent counts as shown: time for the owner to answer. After it, `all` lists again. */
+const LISTED_TTL_MS = 60 * 60_000;
 
 /** The replacement a Redirect admits once the worker's run is aborted: everything `admitBotInput` needs but its ids. */
 export type WorkerReplacement = {
@@ -128,7 +139,14 @@ export type WorkerControlRecord = {
   readonly phase: "stopping" | "restarting" | "admitting" | "done";
 };
 
-export const WorkerControlDoc = defineDoc<{ records: WorkerControlRecord[] }>({
+/** The assignments a refusal listed to a parent, and the answer (assistant entry) whose call it refused. */
+type ListedWork = { ids: string[]; at: number; askedIn?: number };
+
+export const WorkerControlDoc = defineDoc<{
+  records: WorkerControlRecord[];
+  /** The last list each parent was given of its work on a worker, by `listKey`. Optional: older builds wrote none. */
+  listed?: Record<string, ListedWork>;
+}>({
   kind: "app.worker-control",
   version: 1,
   scope: "session",
@@ -147,7 +165,7 @@ export type WorkerAssignment = {
   readonly state: "running" | "queued" | "finished";
   /** The work, as the parent worded it: what the tool shows when it asks which one is meant. */
   readonly text: string;
-  /** The assignments the worker answers together with it (`choose` only): these stop only as one. */
+  /** The assignments the worker answers together with it (`choose` and `confirm` only): these stop only as one. */
   readonly together?: readonly string[];
 };
 
@@ -157,6 +175,8 @@ export type WorkerTargetRefusal =
   | { readonly kind: "stale" }
   /** No assignment was named, and there are several. */
   | { readonly kind: "choose"; readonly assignments: readonly WorkerAssignment[] }
+  /** `all` was asked for, but the caller hasn't been shown all it would cancel. */
+  | { readonly kind: "confirm"; readonly assignments: readonly WorkerAssignment[] }
   /** The worker answers the named assignment together with these, so it can't be stopped alone. */
   | { readonly kind: "merged"; readonly assignments: readonly WorkerAssignment[] };
 
@@ -263,6 +283,8 @@ async function parentWork(tx: Tx, worker: ConversationId, parent: number): Promi
 function selectTarget(
   work: ParentWork,
   { expectedAssignmentId, all }: Pick<WorkerControlRequest, "expectedAssignmentId" | "all">,
+  /** The assignments the caller was shown before the answer that asks now. */
+  shown: ReadonlySet<string>,
 ): { readonly kind: "target"; readonly ids: ReadonlySet<string> } | WorkerTargetRefusal {
   const every = [...work.assignments.values()];
   // Answered together, in one run or already in one reply: cancelling one would take the others with it.
@@ -277,7 +299,16 @@ function selectTarget(
     together.delete(id);
     return together;
   };
-  if (all === true) return { kind: "target", ids: new Set(work.assignments.keys()) };
+  const withOthers = (assignment: WorkerAssignment): WorkerAssignment => {
+    const others = [...answeredWith(assignment.id)];
+    return others.length === 0 ? assignment : { ...assignment, together: others };
+  };
+  if (all === true) {
+    // Several: only once the caller has seen each of them. Work that ended since then needs no new list.
+    return every.length > 1 && every.some(({ id }) => !shown.has(id))
+      ? { kind: "confirm", assignments: every.map(withOthers) }
+      : { kind: "target", ids: new Set(work.assignments.keys()) };
+  }
   let id = expectedAssignmentId;
   if (id === undefined) {
     // "Stop it" means what it is doing or will do; with nothing left to do, the answer it hasn't delivered.
@@ -290,13 +321,7 @@ function selectTarget(
       if (candidates.every((candidate) => together.has(candidate.id))) {
         return { kind: "merged", assignments: candidates };
       }
-      return {
-        kind: "choose",
-        assignments: candidates.map((candidate) => {
-          const others = [...answeredWith(candidate.id)];
-          return others.length === 0 ? candidate : { ...candidate, together: others };
-        }),
-      };
+      return { kind: "choose", assignments: candidates.map(withOthers) };
     }
     id = candidates[0]?.id;
     if (id === undefined) return { kind: "target", ids: new Set() };
@@ -309,17 +334,96 @@ function selectTarget(
     : { kind: "target", ids: together };
 }
 
+const listKey = (worker: number, parent: number) => `${worker}:${parent}`;
+
+/** The lists still worth keeping, as a copy: one never answered goes with the next list or control, whoever's it is. */
+const liveLists = (
+  listed: Readonly<Record<string, ListedWork>> | undefined,
+  now: number,
+): Record<string, ListedWork> =>
+  Object.fromEntries(
+    Object.entries(listed ?? {})
+      .filter(([, { at }]) => now - at < LISTED_TTL_MS)
+      .map(([key, list]) => [key, { ...list, ids: [...list.ids] }]),
+  );
+
+/**
+ * What the parent was shown of its work on the worker, before the answer `askedIn`. A list given to another call of the
+ * same answer doesn't count: the model wrote both calls before it could read it. Nor does one a reset or compaction of
+ * the parent's chat has since taken out of its context.
+ */
+async function shownTo(
+  tx: Tx,
+  { worker, parent, askedIn }: Pick<WorkerControlRequest, "worker" | "parent" | "askedIn">,
+  now: number,
+): Promise<ReadonlySet<string>> {
+  const { listed } = await tx.doc(WorkerControlDoc);
+  const list = liveLists(listed, now)[listKey(worker, parent)];
+  if (list?.askedIn === undefined || askedIn === undefined || list.askedIn === askedIn) {
+    return new Set();
+  }
+  const head = (await tx.latestHeadMarker(parent as ConversationId))?.head;
+  return new Set(head !== undefined && list.askedIn < head ? [] : list.ids);
+}
+
+/** Keeps what a refusal lists, in the commit that refuses: the caller may stop them `all` from its next answer on. */
+async function noteListed(
+  tx: Tx,
+  { worker, parent, askedIn }: Pick<WorkerControlRequest, "worker" | "parent" | "askedIn">,
+  refusal: WorkerTargetRefusal,
+  now: number,
+): Promise<void> {
+  if (refusal.kind === "stale") return;
+  const state = await tx.doc(WorkerControlDoc);
+  state.listed = {
+    ...liveLists(state.listed, now),
+    [listKey(worker, parent)]: {
+      ids: refusal.assignments.map(({ id }) => id),
+      at: now,
+      ...(askedIn === undefined ? {} : { askedIn }),
+    },
+  };
+}
+
+/** The answer (assistant entry) that made the tool call `callId`: which calls the model wrote together. */
+export async function answerOfCall(
+  tx: Tx,
+  conversationId: ConversationId,
+  callId: string,
+): Promise<number | undefined> {
+  let cursor: Cursor | undefined;
+  do {
+    // Newest first: the answer whose calls are running is among the last entries.
+    const page = await tx.scanEntries(
+      { conversationId, order: "descending" },
+      RAW_ENTRY_BATCH,
+      cursor,
+    );
+    for (const entry of page.items) {
+      if (AssistantEntry.is(entry) && holdsCall(entry, callId)) return Number(entry.id);
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return undefined;
+}
+
 /** Why a Redirect of `expected` would be refused now, or undefined: asked before the owner is shown a card. */
 export async function workerTargetRefusal(
   tx: Tx,
   worker: ConversationId,
   parent: number,
   expected: string,
+  askedIn: number | undefined,
+  now: number,
 ): Promise<WorkerTargetRefusal | undefined> {
-  const selected = selectTarget(await parentWork(tx, worker, parent), {
-    expectedAssignmentId: expected,
-  });
-  return selected.kind === "target" ? undefined : selected;
+  const selected = selectTarget(
+    await parentWork(tx, worker, parent),
+    { expectedAssignmentId: expected },
+    new Set(),
+  );
+  if (selected.kind === "target") return undefined;
+  await noteListed(tx, { worker, parent, askedIn }, selected, now);
+  return selected;
 }
 
 export type WorkerControlRequest = {
@@ -329,8 +433,10 @@ export type WorkerControlRequest = {
   readonly worker: ConversationId;
   /** The one assignment meant. Without it, the only one there is, or `choose`. */
   readonly expectedAssignmentId?: string | undefined;
-  /** Every assignment of the parent's: a Stop only. */
+  /** Every assignment of the parent's: a Stop only, and with several only once the caller was shown them (`confirm`). */
   readonly all?: boolean | undefined;
+  /** The answer that asks (`answerOfCall`). Without it, `all` never counts a list as shown. */
+  readonly askedIn?: number | undefined;
   readonly replacement?: WorkerReplacement | undefined;
 };
 
@@ -363,10 +469,18 @@ export async function beginWorkerControl(
   }
   const { worker, parent } = request;
   const work = await parentWork(tx, worker, parent);
-  const selected = selectTarget(work, request);
-  if (selected.kind !== "target") return selected;
+  const selected = selectTarget(work, request, await shownTo(tx, request, now));
+  if (selected.kind !== "target") {
+    await noteListed(tx, request, selected, now);
+    return selected;
+  }
   const { ids } = selected;
   if (ids.size === 0 && request.kind === "stop") return { kind: "nothing" };
+  // The list was for this choice: a later `all` asks again.
+  if (state.listed !== undefined) {
+    const { [listKey(worker, parent)]: _used, ...listed } = liveLists(state.listed, now);
+    state.listed = listed;
+  }
   const cancelled = (assignments: readonly string[]) => assignments.some((id) => ids.has(id));
   const inState = (states: readonly WorkerAssignment["state"][], targeted: boolean) =>
     [...work.assignments.values()]
@@ -483,6 +597,7 @@ export async function finishWorkerControl(
         const holds = await host.commit(async (tx) => {
           const inputs = (await tx.doc(LiveDoc, worker.id)).run?.inputs ?? [];
           if (!inputs.some((id) => aborts.has(id))) return false;
+          await noteCancelled(tx, worker, requestId, aborts, now());
           const kept = await keepQueuedInputs(tx, worker.id);
           await updateRecord(tx, requestId, (stored) => ({
             ...stored,
@@ -592,9 +707,52 @@ class ReplacementRefused extends Error {
   }
 }
 
-/** Starts what stayed queued on an idle worker: the parent's other work, any door's input, a reminder. */
+/**
+ * Tells the worker's model that the work it is on was cancelled, in the commit just before the abort. Queued as a write,
+ * because the run is live: an abort leaves writes queued, and Pi Durable places them before any waiting input, so the
+ * note comes before whatever runs next, also after a restart. Once per control, by its request id.
+ */
+async function noteCancelled(
+  tx: Tx,
+  worker: WorkerHandle,
+  requestId: string,
+  aborts: ReadonlySet<number>,
+  now: number,
+): Promise<void> {
+  // A reset waits: the cancelled messages leave the context with it, and the note would bring their text back.
+  const resets = (await tx.doc(InboxDoc, worker.id)).items.some(
+    (item) => item.mode === "write" && item.entry.head === "self",
+  );
+  if (resets) return;
+  const texts = (await tx.doc(Proactive)).pending
+    .filter((input) => input.conversationId === worker.id && aborts.has(input.submissionId))
+    .map(({ instruction }) => `- ${quoted(instruction, 200)}`);
+  // Every live input of a parent's is pending; without one, the note still says so rather than naming nothing.
+  const what = texts.length === 0 ? "The work you were on" : "The work below";
+  const content = stampInput(
+    "system",
+    [
+      `${what} was cancelled before you finished it. Don't continue it, answer it or bring it up. Messages after this note are separate work: do those as usual.`,
+      ...texts,
+    ].join("\n"),
+    (await tx.doc(AgentSettings)).timeZone,
+    now,
+  );
+  // pi-ledger L19: an abort leaves queued writes in place, and a boundary places them before any input.
+  // Not `admitChecked`: a full queue must never stop a Stop, and the note is small.
+  await worker.admit(tx, {
+    type: "write",
+    requestId: `cancelled:${requestId}`,
+    entry: { kind: WORK_CANCELLED_KIND, model: [{ role: "user", content, timestamp: now }] },
+  });
+}
+
+/**
+ * Starts what stayed queued on an idle worker: the parent's other work, any door's input, a reminder. With only the
+ * note of what was cancelled there, that is placed and nothing runs: left queued, the chat would count as busy.
+ */
 async function startQueue(tx: Tx, worker: WorkerHandle): Promise<void> {
-  const waiting = (await tx.doc(InboxDoc, worker.id)).items.some(({ mode }) => mode !== "write");
+  const waiting = (await tx.doc(InboxDoc, worker.id)).items.length > 0;
   if (!waiting || (await tx.doc(LiveDoc, worker.id)).run !== undefined) return;
   // pi-ledger L19: a write with empty `edits` runs the queue.
   await admitChecked(worker, tx, {

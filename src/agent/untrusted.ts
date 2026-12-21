@@ -58,7 +58,7 @@ export function entryTouches(
 }
 
 /** Whether an entry is the answer that made the call `callId`. */
-function holdsCall(entry: EntryRecord, callId: string): boolean {
+export function holdsCall(entry: EntryRecord, callId: string): boolean {
   return (entry.model ?? []).some(
     (message) =>
       message.role === "assistant" &&

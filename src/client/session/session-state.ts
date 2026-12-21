@@ -5,6 +5,7 @@ import {
   parseStamp,
   queuedInputs,
   QUEUE_RESUMED_KIND,
+  WORK_CANCELLED_KIND,
   ResetEntry,
   ToolResultEntry,
   type AgentState,
@@ -452,6 +453,10 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
   };
   if (entry.kind === QUEUE_RESUMED_KIND) {
     return { ...base, role: "system", text: "Queued messages resumed after a stop" };
+  }
+  if (entry.kind === WORK_CANCELLED_KIND) {
+    const text = first === undefined ? "" : parseStamp(messageText(first)).text;
+    return { ...base, role: "system", text: text || "Work cancelled" };
   }
   if (CompactionEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);
