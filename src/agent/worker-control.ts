@@ -1,0 +1,656 @@
+/**
+ * Worker Stop and Redirect (MIPI-157 PR 3): a parent (MiPi or a purpose bot) cancels what it handed a worker (one of its
+ * cobots, or for MiPi a purpose bot) without archiving it, and for a Redirect hands it replacement work in its place.
+ * Core code: it names no door or extension.
+ *
+ * A control cancels one assignment, or all of the parent's when the caller says so, and leaves the rest alone: the
+ * parent's other assignments, and every input anyone else queued on the worker, whichever door it came through. When it
+ * can't tell which assignment is meant (`choose`), or the worker answers several in one run (`merged`), it cancels
+ * nothing and the tool asks.
+ *
+ * Never `abort()` then `submit()`: bot work is admitted with `onAbort: "keep"`, so the parent's own queued assignments
+ * would survive the abort and start again first, and a restart between the two calls would lose the replacement. A
+ * control is one durable record (`app.worker-control`), keyed by the tool call's request id, in steps each safe to
+ * repeat:
+ *
+ * 1. **Begin**, in the caller's commit: check the target, withdraw its queued inputs, bump the worker's epoch for this
+ *    parent (`worker-epochs.ts`) and move the parent's other assignments on to it, so only the target's answers are
+ *    stale. Drop the target's undelivered answers, also one already waiting in the parent's own queue, and note which of
+ *    its submissions are in the worker's live run.
+ * 2. **Abort** the worker's run, only while it still holds one of those submissions: a retried or resumed control never
+ *    stops work that started after it. What is queued then stays queued (`keepQueuedInputs`), whoever sent it.
+ * 3. **Restart** (Stop): start what stayed queued, as the web's Stop does (pi-ledger L19). **Admit** (Redirect): admit
+ *    the replacement under the control's own request id, which also starts the queue, so no empty write is needed.
+ *
+ * `RunControl.resume()` finishes a control a restart cut short; the tool that began it finishes it too when it replays.
+ */
+import { admitChecked } from "./admission.ts";
+import { isArchived } from "./archive.ts";
+import {
+  admitBotInput,
+  answeredBy,
+  BotReplies,
+  type BotWorkInput,
+  parentRequestPrefix,
+} from "./bot-messages.ts";
+import type { DeliveryDestination } from "./delivery.ts";
+import type { PrivateOriginEntry } from "./egress-lock.ts";
+import { isPaused } from "./gates.ts";
+import { noteHalt } from "./halts.ts";
+import { BACKGROUND_CONTEXT, type Context } from "./pi/context.ts";
+import {
+  abortConversation,
+  type Conversation,
+  type ConversationId,
+  defineDoc,
+  type Harness,
+  InboxDoc,
+  keepQueuedInputs,
+  LiveDoc,
+  releaseQueuedInputs,
+  settleWithdrawn,
+  type SubmissionId,
+  takeQueuedInputs,
+  type Tx,
+} from "./pi/durable.ts";
+import { Proactive } from "./proactive.ts";
+import { bumpWorkerEpoch, isSuperseded, workerEpoch } from "./worker-epochs.ts";
+import type { KeyedSerialQueue } from "../lib/serial.ts";
+import { QUEUE_RESUMED_KIND } from "../protocol.ts";
+
+/** Finished controls kept for a retried call: how many, and for how long. Unfinished ones are always kept. */
+const MAX_FINISHED = 16;
+const FINISHED_TTL_MS = 10 * 60_000;
+
+/** The replacement a Redirect admits once the worker's run is aborted: everything `admitBotInput` needs but its ids. */
+export type WorkerReplacement = {
+  assignmentId: string;
+  input: {
+    sender: string;
+    text: string;
+    destination: DeliveryDestination;
+    hop: number;
+    ownerReply?: DeliveryDestination;
+    privateOrigins?: string[];
+    privateOriginSources?: PrivateOriginEntry[];
+    tainted?: boolean;
+  };
+};
+
+/** The replacement as stored: plain JSON, without the fields `admitBotInput` would read as absent. */
+export function replacementOf(
+  assignmentId: string,
+  input: Omit<BotWorkInput, "requestId" | "mode" | "expectedAssignmentId" | "assignmentId">,
+): WorkerReplacement {
+  return { assignmentId, input: JSON.parse(JSON.stringify(input)) as WorkerReplacement["input"] };
+}
+
+export type WorkerSkip = "archived" | "superseded" | "refused";
+
+export type WorkerControlRecord = {
+  /** The parent's tool call: `bot:<parent>:<call>`, also the replacement's request id. */
+  readonly requestId: string;
+  readonly kind: "stop" | "redirect";
+  readonly parent: number;
+  readonly worker: number;
+  readonly at: number;
+  /** The worker's epoch for this parent after the bump. */
+  readonly epoch: number;
+  /** The parent's submissions in the worker's live run at Begin: the run is aborted only while it holds one. */
+  readonly aborts: number[];
+  /** The parent's assignments this control cancelled, running or queued. */
+  readonly superseded: string[];
+  /** Those that had finished already, whose undelivered answers it dropped. */
+  readonly dropped?: string[];
+  /** The parent's other running or queued assignments, which go on. */
+  readonly continuing?: string[];
+  /** How many queued inputs of the parent it withdrew. */
+  readonly withdrawn: number;
+  /** Inputs from anyone else that the aborted run was answering too: they end with it. */
+  readonly othersEnded?: number;
+  /** Queued inputs marked to outlast the abort, to unmark after it (`keepQueuedInputs`). */
+  readonly kept?: number[];
+  readonly replacement?: WorkerReplacement;
+  /** The replacement's submission, once admitted. */
+  readonly submission?: number;
+  /**
+   * Why a Redirect ended without admitting its replacement: the worker was archived first, or a newer Stop or Redirect
+   * of this parent superseded it (its epoch moved on) before the replacement could start, or the worker's queue refused
+   * it (`reason`). Never tried again: the caller was told, and may have sent the work again.
+   */
+  readonly skipped?: WorkerSkip;
+  readonly reason?: string;
+  /**
+   * `stopping`: the run is still to abort. `restarting`: what stayed queued is still to start (a Stop, or a Redirect
+   * whose replacement was `skipped`). `admitting`: the
+   * replacement is still to admit (Redirect).
+   */
+  readonly phase: "stopping" | "restarting" | "admitting" | "done";
+};
+
+export const WorkerControlDoc = defineDoc<{ records: WorkerControlRecord[] }>({
+  kind: "app.worker-control",
+  version: 1,
+  scope: "session",
+  initial: () => ({ records: [] }),
+  checkpointWhen: () => true,
+});
+
+/** A deep copy: a stored record leaves a commit only as a copy. */
+const copy = (record: WorkerControlRecord): WorkerControlRecord =>
+  JSON.parse(JSON.stringify(record)) as WorkerControlRecord;
+
+/** One assignment a parent has with a worker. */
+export type WorkerAssignment = {
+  readonly id: string;
+  /** `queued`: also a Redirect's replacement not admitted yet. `finished`: its answer hasn't reached the parent. */
+  readonly state: "running" | "queued" | "finished";
+  /** The work, as the parent worded it: what the tool shows when it asks which one is meant. */
+  readonly text: string;
+  /** The assignments the worker answers together with it (`choose` only): these stop only as one. */
+  readonly together?: readonly string[];
+};
+
+/** Why a control cancels nothing. */
+export type WorkerTargetRefusal =
+  /** The named assignment has nothing left to stop. */
+  | { readonly kind: "stale" }
+  /** No assignment was named, and there are several. */
+  | { readonly kind: "choose"; readonly assignments: readonly WorkerAssignment[] }
+  /** The worker answers the named assignment together with these, so it can't be stopped alone. */
+  | { readonly kind: "merged"; readonly assignments: readonly WorkerAssignment[] };
+
+/** Everything a parent has with a worker now, by assignment. */
+type ParentWork = {
+  readonly assignments: Map<string, WorkerAssignment>;
+  /** The parent's submissions on the worker, running or queued, and the assignment each belongs to. */
+  readonly running: Map<number, string>;
+  readonly queued: Map<number, string>;
+  /** Inputs of the worker's live run that aren't the parent's. */
+  readonly others: number;
+  /** Finished, its answer not settled into a reply yet: the assignments each answer covers, by its entry. */
+  readonly answers: ReadonlyMap<number, readonly string[]>;
+  /** Undelivered answers: in the reply queue (by reply id), and admitted to the parent but still in its inbox. */
+  readonly replies: Map<string, readonly string[]>;
+  readonly inbox: Map<number, readonly string[]>;
+};
+
+async function parentWork(tx: Tx, worker: ConversationId, parent: number): Promise<ParentWork> {
+  const prefix = parentRequestPrefix(parent);
+  const owned = async (id: number) =>
+    (await tx.submission(id as SubmissionId))?.requestId?.startsWith(prefix) === true;
+  const pending = (await tx.doc(Proactive)).pending;
+  const inputOf = (id: number) =>
+    pending.find((input) => input.conversationId === worker && input.submissionId === id);
+  // An older build's work has no assignment id: each of its messages counts as one of its own.
+  const assignmentOf = (id: number) => inputOf(id)?.assignmentId ?? `message-${id}`;
+  const assignments = new Map<string, WorkerAssignment>();
+  // The first look wins: running before queued before finished, and an assignment before the steers that amend it.
+  const note = (id: string, state: WorkerAssignment["state"], text = "") => {
+    if (!assignments.has(id)) assignments.set(id, { id, state, text });
+  };
+
+  const running = new Map<number, string>();
+  let others = 0;
+  for (const id of (await tx.doc(LiveDoc, worker)).run?.inputs ?? []) {
+    if (!(await owned(id))) {
+      others++;
+      continue;
+    }
+    // Cancelled already, its abort still to land: that control ends it, and nothing is left of it to stop.
+    if (await isSuperseded(tx, { worker, parent, epoch: inputOf(id)?.assignmentEpoch })) continue;
+    running.set(id, assignmentOf(id));
+    note(assignmentOf(id), "running", inputOf(id)?.instruction);
+  }
+  const queued = new Map<number, string>();
+  for (const item of (await tx.doc(InboxDoc, worker)).items) {
+    if (item.mode === "write" || !(await owned(item.id))) continue;
+    queued.set(item.id, assignmentOf(item.id));
+    note(assignmentOf(item.id), "queued", inputOf(item.id)?.instruction);
+  }
+  const epoch = await workerEpoch(tx, worker, parent);
+  for (const record of (await tx.doc(WorkerControlDoc)).records) {
+    if (record.phase === "done" || record.worker !== worker || record.parent !== parent) continue;
+    // A replacement refused, or superseded by a newer control, never starts: nothing is left of it to stop.
+    if (record.replacement === undefined || record.skipped !== undefined) continue;
+    if (record.epoch < epoch) continue;
+    note(record.replacement.assignmentId, "queued", record.replacement.input.text);
+  }
+
+  const answers = new Map<number, string[]>();
+  for (const input of pending) {
+    if (input.conversationId !== worker || !input.reminderId.startsWith(prefix)) continue;
+    if (running.has(input.submissionId) || queued.has(input.submissionId)) continue;
+    if (await isSuperseded(tx, { worker, parent, epoch: input.assignmentEpoch })) continue;
+    const settled = await tx.submission(input.submissionId as SubmissionId);
+    // Taken back or stopped by the owner: it goes quietly, so there is no answer to drop (as `reconcileAnswers`).
+    if (
+      settled?.status === "unanswered" &&
+      (settled.reason === "aborted" || settled.reason === "withdrawn")
+    ) {
+      continue;
+    }
+    const id = assignmentOf(input.submissionId);
+    note(id, "finished", input.instruction);
+    if (settled?.type === "input" && settled.status === "done") {
+      answers.set(settled.answer, [...(answers.get(settled.answer) ?? []), id]);
+    }
+  }
+  const replies = new Map<string, readonly string[]>();
+  for (const reply of (await tx.doc(BotReplies)).pending) {
+    if (reply.from !== worker || reply.target !== parent) continue;
+    if (await isSuperseded(tx, { worker, parent, epoch: reply.assignmentEpoch })) continue;
+    const ids = answeredBy(reply);
+    replies.set(reply.id, ids.length === 0 ? [reply.id] : ids);
+  }
+  const inbox = new Map<number, readonly string[]>();
+  const waiting = new Set<number>(
+    (await tx.doc(InboxDoc, parent as ConversationId)).items.map(({ id }) => id),
+  );
+  for (const input of pending) {
+    if (input.conversationId !== parent || !waiting.has(input.submissionId)) continue;
+    if (input.answerFrom?.worker !== worker) continue;
+    const ids = [...input.answerFrom.assignments];
+    inbox.set(input.submissionId, ids.length === 0 ? [input.reminderId] : ids);
+  }
+  for (const ids of [...replies.values(), ...inbox.values()]) {
+    for (const id of ids) note(id, "finished");
+  }
+  return { assignments, running, queued, others, answers, replies, inbox };
+}
+
+/** Which of the parent's assignments a control cancels, or why it cancels none. */
+function selectTarget(
+  work: ParentWork,
+  { expectedAssignmentId, all }: Pick<WorkerControlRequest, "expectedAssignmentId" | "all">,
+): { readonly kind: "target"; readonly ids: ReadonlySet<string> } | WorkerTargetRefusal {
+  const every = [...work.assignments.values()];
+  // Answered together, in one run or already in one reply: cancelling one would take the others with it.
+  const groups = [
+    [...work.running.values()],
+    ...work.answers.values(),
+    ...work.replies.values(),
+    ...work.inbox.values(),
+  ];
+  const answeredWith = (id: string) => {
+    const together = new Set(groups.filter((ids) => ids.includes(id)).flat());
+    together.delete(id);
+    return together;
+  };
+  if (all === true) return { kind: "target", ids: new Set(work.assignments.keys()) };
+  let id = expectedAssignmentId;
+  if (id === undefined) {
+    // "Stop it" means what it is doing or will do; with nothing left to do, the answer it hasn't delivered.
+    const live = every.filter(({ state }) => state !== "finished");
+    const candidates = live.length > 0 ? live : every;
+    if (candidates.length > 1) {
+      // All answered together: naming one would only be refused, so the question is whether to stop them all.
+      const [first] = candidates;
+      const together = answeredWith(first!.id).add(first!.id);
+      if (candidates.every((candidate) => together.has(candidate.id))) {
+        return { kind: "merged", assignments: candidates };
+      }
+      return {
+        kind: "choose",
+        assignments: candidates.map((candidate) => {
+          const others = [...answeredWith(candidate.id)];
+          return others.length === 0 ? candidate : { ...candidate, together: others };
+        }),
+      };
+    }
+    id = candidates[0]?.id;
+    if (id === undefined) return { kind: "target", ids: new Set() };
+  } else if (!work.assignments.has(id)) {
+    return { kind: "stale" };
+  }
+  const together = answeredWith(id).add(id);
+  return together.size > 1
+    ? { kind: "merged", assignments: every.filter((assignment) => together.has(assignment.id)) }
+    : { kind: "target", ids: together };
+}
+
+/** Why a Redirect of `expected` would be refused now, or undefined: asked before the owner is shown a card. */
+export async function workerTargetRefusal(
+  tx: Tx,
+  worker: ConversationId,
+  parent: number,
+  expected: string,
+): Promise<WorkerTargetRefusal | undefined> {
+  const selected = selectTarget(await parentWork(tx, worker, parent), {
+    expectedAssignmentId: expected,
+  });
+  return selected.kind === "target" ? undefined : selected;
+}
+
+export type WorkerControlRequest = {
+  readonly requestId: string;
+  readonly kind: "stop" | "redirect";
+  readonly parent: number;
+  readonly worker: ConversationId;
+  /** The one assignment meant. Without it, the only one there is, or `choose`. */
+  readonly expectedAssignmentId?: string | undefined;
+  /** Every assignment of the parent's: a Stop only. */
+  readonly all?: boolean | undefined;
+  readonly replacement?: WorkerReplacement | undefined;
+};
+
+export type BeganControl =
+  | { readonly kind: "begun"; readonly record: WorkerControlRecord }
+  /** A Stop with none of the parent's work there: nothing is recorded, and there is nothing to finish. */
+  | { readonly kind: "nothing" }
+  | WorkerTargetRefusal;
+
+/**
+ * Step 1, in the caller's commit (the tool's, with its receipt). A known request id returns its record unchanged, so a
+ * replay never bumps the epoch or withdraws again. Ends with the withdrawn inputs' settlement, a table write: call it
+ * after any admission of the caller's own.
+ */
+export async function beginWorkerControl(
+  tx: Tx,
+  request: WorkerControlRequest,
+  now: number,
+): Promise<BeganControl> {
+  const state = await tx.doc(WorkerControlDoc);
+  const known = state.records.find((record) => record.requestId === request.requestId);
+  if (known !== undefined) {
+    if (known.worker !== request.worker) {
+      throw new Error(`Request ${request.requestId} was already used for another worker`);
+    }
+    return { kind: "begun", record: copy(known) };
+  }
+  if (request.kind === "redirect" && request.replacement === undefined) {
+    throw new Error("A redirect needs its replacement work.");
+  }
+  const { worker, parent } = request;
+  const work = await parentWork(tx, worker, parent);
+  const selected = selectTarget(work, request);
+  if (selected.kind !== "target") return selected;
+  const { ids } = selected;
+  if (ids.size === 0 && request.kind === "stop") return { kind: "nothing" };
+  const cancelled = (assignments: readonly string[]) => assignments.some((id) => ids.has(id));
+  const inState = (states: readonly WorkerAssignment["state"][], targeted: boolean) =>
+    [...work.assignments.values()]
+      .filter(({ id, state }) => states.includes(state) && ids.has(id) === targeted)
+      .map(({ id }) => id);
+
+  // pi-ledger L18: the target's queued inputs leave in this commit, with the record; an abort keeps them (`keep`).
+  const withdrawn = await takeQueuedInputs(tx, worker, (id) =>
+    cancelled([work.queued.get(id) ?? ""]),
+  );
+  // Its answer already waiting in the parent's own queue leaves too: the parent is told it won't arrive.
+  const late = await takeQueuedInputs(tx, parent as ConversationId, (id) =>
+    cancelled(work.inbox.get(id) ?? []),
+  );
+  const replies = await tx.doc(BotReplies);
+  replies.pending = replies.pending.filter(({ id }) => !cancelled(work.replies.get(id) ?? []));
+
+  // The epoch moves on, and the parent's other work with it: only the target's stamps are left behind.
+  const before = await workerEpoch(tx, worker, parent);
+  const epoch = await bumpWorkerEpoch(tx, worker, parent);
+  for (const input of (await tx.doc(Proactive)).pending) {
+    if (input.conversationId !== worker || input.assignmentEpoch !== before) continue;
+    if (!input.reminderId.startsWith(parentRequestPrefix(parent))) continue;
+    if (!cancelled([input.assignmentId ?? ""])) input.assignmentEpoch = epoch;
+  }
+  for (const reply of replies.pending) {
+    if (reply.from === worker && reply.target === parent && reply.assignmentEpoch === before) {
+      reply.assignmentEpoch = epoch;
+    }
+  }
+  const waitsOn = (record: WorkerControlRecord) =>
+    record.phase !== "done" &&
+    record.worker === worker &&
+    record.parent === parent &&
+    record.epoch === before &&
+    record.replacement !== undefined &&
+    !ids.has(record.replacement.assignmentId);
+  state.records = state.records.map((record) =>
+    waitsOn(record) ? { ...copy(record), epoch } : copy(record),
+  );
+
+  const aborts = [...work.running].flatMap(([id, assignment]) => (ids.has(assignment) ? [id] : []));
+  // A Stop of the worker's run ends what the owner allowed it for a while, as the web's Stop does (`halts.ts`).
+  if (aborts.length > 0) await noteHalt(tx, worker);
+  const dropped = inState(["finished"], true);
+  const continuing = inState(["running", "queued"], false);
+  const record: WorkerControlRecord = {
+    requestId: request.requestId,
+    kind: request.kind,
+    parent,
+    worker,
+    at: now,
+    epoch,
+    aborts,
+    superseded: inState(["running", "queued"], true),
+    ...(dropped.length === 0 ? {} : { dropped }),
+    ...(continuing.length === 0 ? {} : { continuing }),
+    withdrawn: withdrawn.length,
+    ...(aborts.length === 0 || work.others === 0 ? {} : { othersEnded: work.others }),
+    ...(request.replacement === undefined ? {} : { replacement: request.replacement }),
+    phase: "stopping",
+  };
+  const finished = state.records
+    .filter(({ phase, at }) => phase === "done" && now - at < FINISHED_TTL_MS)
+    .slice(-MAX_FINISHED);
+  state.records = [
+    ...state.records.filter(({ phase }) => phase !== "done"),
+    ...finished,
+    record,
+  ].map(copy);
+  settleWithdrawn(tx, [...withdrawn, ...late]);
+  return { kind: "begun", record: copy(record) };
+}
+
+type WorkerHandle = Pick<Conversation, "id" | "admit" | "abort">;
+
+/** What drives a control: a tool's execution API, or the harness after a restart. */
+export interface WorkerControlHost {
+  commit<T>(change: (tx: Tx) => T | Promise<T>, context: Context): Promise<T>;
+  conversation(id: ConversationId, context: Context): Promise<WorkerHandle | undefined>;
+}
+
+export type FinishOptions = {
+  /** The agent's `Connectors.runQueue`: one driver per worker at a time, in step with the owner's Stops and sends. */
+  readonly queue: KeyedSerialQueue<number>;
+  /** Arms the alarm before anything can start a run (the harness after a restart). A tool runs inside a live turn. */
+  readonly arm?: () => Promise<void>;
+  readonly now?: () => number;
+};
+
+/**
+ * Steps 2 and 3, one driver per worker at a time (`queue`): a replaying tool and `resume()` may pick up the same record,
+ * and two controls of one worker (parallel calls in one turn) must not interleave, or an older one's abort, checked
+ * before a newer one admitted its replacement, could land after it and cancel that replacement. Returns the record as it ends (`done`, or `admitting`/`restarting` while MiPi is paused, which the
+ * next start finishes), or undefined once it has been pruned.
+ */
+export async function finishWorkerControl(
+  host: WorkerControlHost,
+  requestId: string,
+  context: Context,
+  options: FinishOptions,
+): Promise<WorkerControlRecord | undefined> {
+  const now = options.now ?? Date.now;
+  const queued = await host.commit((tx) => findRecord(tx, requestId), context);
+  if (queued === undefined || queued.phase === "done") return queued;
+  return options.queue.run(queued.worker, async () => {
+    // Read again in turn: another driver may have finished it meanwhile.
+    let record = await host.commit((tx) => findRecord(tx, requestId), context);
+    if (record === undefined || record.phase === "done") return record;
+    const worker = await host.conversation(record.worker as ConversationId, context);
+    if (record.phase === "stopping") {
+      const aborts = new Set(record.aborts);
+      if (worker !== undefined && aborts.size > 0) {
+        const holds = await host.commit(async (tx) => {
+          const inputs = (await tx.doc(LiveDoc, worker.id)).run?.inputs ?? [];
+          if (!inputs.some((id) => aborts.has(id))) return false;
+          const kept = await keepQueuedInputs(tx, worker.id);
+          await updateRecord(tx, requestId, (stored) => ({
+            ...stored,
+            kept: [...(stored.kept ?? []), ...kept],
+          }));
+          return true;
+        }, context);
+        if (holds) await abortConversation(worker, context);
+      }
+      const next = record.replacement === undefined ? "restarting" : "admitting";
+      record = await host.commit(async (tx) => {
+        const kept = (await findRecord(tx, requestId))?.kept ?? [];
+        if (worker !== undefined) await releaseQueuedInputs(tx, worker.id, kept);
+        return setPhase(tx, requestId, next);
+      }, context);
+    }
+    await options.arm?.();
+    const finish = async (tx: Tx) => {
+      const current = await findRecord(tx, requestId);
+      if (current === undefined || current.phase === "done") return current;
+      // Skipped already (refused, or superseded while paused): only what stayed queued is still to start.
+      const replacement = current.skipped === undefined ? current.replacement : undefined;
+      if (worker === undefined || (await isArchived(tx, worker.id))) {
+        return setPhase(
+          tx,
+          requestId,
+          "done",
+          replacement === undefined ? {} : { skipped: "archived" },
+        );
+      }
+      // A newer Stop or Redirect of this parent moved the epoch on while this one waited (a pause, a parallel call):
+      // its replacement is cancelled work too, and admitted now it would carry the newer epoch and never be dropped.
+      if (
+        replacement !== undefined &&
+        current.epoch < (await workerEpoch(tx, worker.id, current.parent))
+      ) {
+        const skip = { skipped: "superseded" } as const;
+        // Paused, the queue is still to start: left to the next start, as a Stop's.
+        if (await isPaused(tx)) return setPhase(tx, requestId, "restarting", skip);
+        await startQueue(tx, worker);
+        return setPhase(tx, requestId, "done", skip);
+      }
+      // Paused holds every model call: the next start without the pause goes on from here.
+      if (await isPaused(tx)) return current;
+      if (replacement !== undefined) {
+        // pi-ledger L12: the replacement is ordinary bot work, admitted with its hop and expectation, under the
+        // control's request id so a retry finds it. Its admission starts the queue: no empty write (pi-ledger L19).
+        const existing = await tx.submissionByRequest(worker.id, requestId);
+        const submission =
+          existing?.id ??
+          (await admitBotInput(
+            tx,
+            worker,
+            { ...replacement.input, requestId, assignmentId: replacement.assignmentId },
+            now(),
+          ).catch((error: unknown) => {
+            throw new ReplacementRefused(error);
+          }));
+        return setPhase(tx, requestId, "done", { submission });
+      }
+      await startQueue(tx, worker);
+      return setPhase(tx, requestId, "done");
+    };
+    return host.commit(finish, context).catch((error: unknown) => {
+      if (!(error instanceof ReplacementRefused) || worker === undefined) throw error;
+      // The refused commit rolled back. The replacement is given up for good, told as it is: left to admit, a later start
+      // would run it after the caller was told it failed, beside whatever it sent since. The control goes on as a Stop's:
+      // the queue starts unless the worker was archived, and once MiPi isn't paused.
+      return host
+        .commit(
+          (tx) =>
+            setPhase(tx, requestId, "restarting", { skipped: "refused", reason: error.message }),
+          context,
+        )
+        .then(() => host.commit(finish, context));
+    });
+  });
+}
+
+/**
+ * Why a Redirect's replacement never started, or undefined. Without its record (pruned before a late replay asked), the
+ * submission says whether it did.
+ */
+export async function replacementSkip(
+  tx: Tx,
+  worker: ConversationId,
+  requestId: string,
+  record: WorkerControlRecord | undefined,
+): Promise<{ why: WorkerSkip; reason?: string } | undefined> {
+  if (record === undefined) {
+    return (await tx.submissionByRequest(worker, requestId)) === undefined
+      ? { why: "refused", reason: "it never started" }
+      : undefined;
+  }
+  if (record.skipped === undefined) return undefined;
+  return {
+    why: record.skipped,
+    ...(record.reason === undefined ? {} : { reason: record.reason }),
+  };
+}
+
+/** The worker's queue wouldn't take a Redirect's replacement (it is full, say). */
+class ReplacementRefused extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "ReplacementRefused";
+  }
+}
+
+/** Starts what stayed queued on an idle worker: the parent's other work, any door's input, a reminder. */
+async function startQueue(tx: Tx, worker: WorkerHandle): Promise<void> {
+  const waiting = (await tx.doc(InboxDoc, worker.id)).items.some(({ mode }) => mode !== "write");
+  if (!waiting || (await tx.doc(LiveDoc, worker.id)).run !== undefined) return;
+  // pi-ledger L19: a write with empty `edits` runs the queue.
+  await admitChecked(worker, tx, {
+    type: "write",
+    entry: { kind: QUEUE_RESUMED_KIND, edits: [] },
+  });
+}
+
+/**
+ * Finishes every control a restart cut short (`RunControl.resume()`). Returns what failed: one worker's error never
+ * holds up another's control, and its record stays for the next start.
+ */
+export async function resumeWorkerControls(
+  harness: Harness,
+  options: FinishOptions,
+): Promise<unknown[]> {
+  const errors: unknown[] = [];
+  // A snapshot: every start looks, and one with nothing to finish writes nothing.
+  const records = (await harness.snapshot(WorkerControlDoc, BACKGROUND_CONTEXT))?.records ?? [];
+  for (const { requestId, phase } of records) {
+    if (phase !== "done") {
+      await finishWorkerControl(harness, requestId, BACKGROUND_CONTEXT, options).catch(
+        (error: unknown) => errors.push(error),
+      );
+    }
+  }
+  return errors;
+}
+
+async function findRecord(tx: Tx, requestId: string): Promise<WorkerControlRecord | undefined> {
+  const record = (await tx.doc(WorkerControlDoc)).records.find(
+    (entry) => entry.requestId === requestId,
+  );
+  return record === undefined ? undefined : copy(record);
+}
+
+async function setPhase(
+  tx: Tx,
+  requestId: string,
+  phase: "restarting" | "admitting" | "done",
+  end: Pick<WorkerControlRecord, "submission" | "skipped" | "reason"> = {},
+): Promise<WorkerControlRecord | undefined> {
+  return updateRecord(tx, requestId, (record) => ({ ...record, phase, ...end }));
+}
+
+async function updateRecord(
+  tx: Tx,
+  requestId: string,
+  change: (record: WorkerControlRecord) => WorkerControlRecord,
+): Promise<WorkerControlRecord | undefined> {
+  const state = await tx.doc(WorkerControlDoc);
+  let updated: WorkerControlRecord | undefined;
+  state.records = state.records.map((record) => {
+    if (record.requestId !== requestId) return copy(record);
+    updated = change(copy(record));
+    return updated;
+  });
+  return updated === undefined ? undefined : copy(updated);
+}

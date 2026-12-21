@@ -26,6 +26,7 @@ import { createBot, ensureBots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { haltedSince, type HaltMark, haltMark, noteHalt } from "../src/agent/halts.ts";
 import { Origins } from "../src/agent/origin.ts";
+import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { RunControl } from "../src/agent/run-control.ts";
 import { webDoor } from "../src/doors/web/index.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
@@ -314,6 +315,7 @@ describe("the owner's time-limited yes (MIPI-153 Milestone 4)", () => {
       async ({ harness, bot }: Awaited<ReturnType<typeof open>>) => {
         const control = new RunControl({
           harness,
+          queue: new KeyedSerialQueue(),
           origins: new Origins(webDoor.origins ?? []),
           arm: async () => {},
         });

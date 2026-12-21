@@ -110,7 +110,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Since:** 0.2.0-alpha.3
 - **Upstream:** Pi Durable's `22-subagent-background` example submits work to a child conversation and reports back after it settles.
 - **Upstream link:** https://github.com/earendil-works/pi/blob/main/packages/durable/README.md#abort-and-subagents
-- **MiPi:** purpose bots own their conversations independently of the tool that sends work. Admission stores `bot:<from>:<toolCallId>`, the hop and the proactive expectation together. Answer settlement durably queues a follow-up for the sender, then admits it separately under a stable request id. Bot-only turns share the proactive caps and can return `NO_SEND`. Each new delegation advances the highest hop of the turn, up to three. Returning an answer preserves that hop.
+- **MiPi:** purpose bots own their conversations independently of the tool that sends work. Admission stores `bot:<from>:<toolCallId>`, the hop and the proactive expectation together. Answer settlement durably queues a follow-up for the sender, then admits it separately under a stable request id. Bot-only turns share the proactive caps and can return `NO_SEND`. Each new delegation advances the highest hop of the turn, up to three. Returning an answer preserves that hop. A parent's Stop or Redirect of a worker (MIPI-157, `worker-control.ts`) bumps a per-worker, per-parent epoch stamped on each assignment and its reply, so settlement and delivery drop an answer the parent cancelled; its other assignments there move on to the new epoch. A Redirect admits its replacement as ordinary bot work, under the control's request id.
 - **Revisit when:** Pi Durable offers durable messaging and answer routing between ownerless conversations.
 
 ### L13 · Archived conversations can't be deleted
@@ -159,15 +159,15 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** internals
 - **Since:** 0.2.0-alpha.1
 - **Upstream:** Pi Durable 1.8.0 withdraws one queued input with `Submission.abort()`, which is a commit of its own. A tool has no submission handle at all, and `removeInboxItem` isn't exported.
-- **MiPi:** `takeQueuedInputs` and `settleWithdrawn` (`src/agent/pi/durable.ts`, MIPI-71) take the item out of the `pi.inbox` document and settle its submission as `Submission.abort()` does. Being one commit, "Send now" can't lose a message or send it twice, a Stop stores the text it withdrew, and an archive also withdraws the inputs an abort keeps (`onAbort: "keep"`). `test/run-control.test.ts` runs all three on a real harness.
-- **Remove when:** Pi Durable can withdraw a submission inside a caller's commit (`tx.withdrawSubmission`, or `Submission.abort(tx)`), in a tool's commit too.
+- **MiPi:** `takeQueuedInputs` and `settleWithdrawn` (`src/agent/pi/durable.ts`, MIPI-71) take the item out of the `pi.inbox` document and settle its submission as `Submission.abort()` does. Being one commit, "Send now" can't lose a message or send it twice, a Stop stores the text it withdrew, and an archive also withdraws the inputs an abort keeps (`onAbort: "keep"`). A parent's Stop or Redirect of a worker (MIPI-157, `worker-control.ts`) withdraws only the cancelled assignment's inputs there (`bot:<parent>:`), and its answer waiting in the parent's own inbox, in the commit that records the control. `keepQueuedInputs` marks every other queued input `onAbort: "keep"` for that abort, whichever door sent it, and `releaseQueuedInputs` takes the marks off after it. `Conversation.abort()` aborts whatever run is live and takes no run id, so a worker's next assignment, started in the instant between the check that the cancelled one still runs and the abort, would be aborted with no notice. `test/run-control.test.ts` runs all three on a real harness.
+- **Remove when:** Pi Durable can withdraw a submission inside a caller's commit (`tx.withdrawSubmission`, or `Submission.abort(tx)`), in a tool's commit too, and abort only a named run.
 
 ### L19 · An empty write starts the queue after a Stop
 
 - **Kind:** workaround
 - **Since:** 0.2.0-alpha.1
 - **Upstream:** inputs kept through `Conversation.abort()` wait for the next input, queued write or continue (Pi Durable 1.8.0). A continue joins the run's inputs (`pi.live.run.inputs`), so a run of kept reminders would no longer be only reminders: it would escape the daily run cap, and `NO_SEND` would be answered aloud.
-- **MiPi:** after a Stop, `RunControl` (`src/agent/run-control.ts`, MIPI-71) admits an `app.queue-resumed` write with `edits: []`. Pi Durable counts an empty `edits` as affecting the context, so the write runs the queue; it adds nothing to the prompt.
+- **MiPi:** after a Stop, `RunControl` (`src/agent/run-control.ts`, MIPI-71) admits an `app.queue-resumed` write with `edits: []`. Pi Durable counts an empty `edits` as affecting the context, so the write runs the queue; it adds nothing to the prompt. A worker Stop (MIPI-157, `worker-control.ts`) does the same; a worker Redirect skips it, because admitting its replacement starts the queue.
 - **Remove when:** Pi Durable can start a conversation's queued inputs without adding an input of its own.
 
 ### L20 · Model defaults can come from another provider's catalog

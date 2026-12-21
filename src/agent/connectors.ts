@@ -18,6 +18,7 @@ import type { ReadEnv } from "./pi/models.ts";
 import { BrowserLane } from "./browser-lane.ts";
 import { ToolImages } from "./tool-images.ts";
 import type { GatewayRuntime } from "./gateways.ts";
+import { KeyedSerialQueue } from "../lib/serial.ts";
 
 /** One input a door admitted and answers: a "direct" expectation, delivered to `destination` when it settles. */
 export type PendingInput = {
@@ -72,6 +73,12 @@ export interface Connectors {
   readonly browsers: BrowserLane;
   readonly toolImages: Pick<ToolImages, "prepare">;
   /**
+   * What must not interleave in one conversation, by its id: the owner's Stops and the sends beside them
+   * (`run-control.ts`), and a parent's Stops and Redirects of a worker (`worker-control.ts`, MIPI-157). One per agent,
+   * so work stuck in a closed one never holds up the next.
+   */
+  readonly runQueue: KeyedSerialQueue<number>;
+  /**
    * An active extension's gateway runtime (`gateways.ts`, MIPI-153) while the agent is open, by its owner's name: how
    * the extension's own tools and `/api` routes reach the sockets its gateway keeps. Undefined while the agent is
    * closed or the gateway isn't running. Core never names an owner.
@@ -122,6 +129,7 @@ export function createConnectors(
     readEnv,
     browsers,
     toolImages,
+    runQueue: new KeyedSerialQueue(),
     gateway,
   };
 }

@@ -50,6 +50,7 @@ import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
 import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, maxBotHop } from "./bot-hops.ts";
+import { isSuperseded } from "./worker-epochs.ts";
 
 export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
 
@@ -89,6 +90,16 @@ export type ProactiveState = {
     ownerReply?: DeliveryDestination;
     /** The bot assignment this input belongs to, including its steering amendments. */
     assignmentId?: string;
+    /**
+     * The worker's epoch for its parent when this assignment was admitted (MIPI-157, `worker-epochs.ts`). Once a Stop
+     * or Redirect moves it on, the answer is dropped. An older build ignores it.
+     */
+    assignmentEpoch?: number;
+    /**
+     * For a worker's answer admitted to its parent (MIPI-157): the worker and the assignments it answers, so a Stop
+     * can still take it out of the parent's queue. An older build ignores it.
+     */
+    answerFrom?: { worker: number; assignments: string[] };
     repeating?: true;
     /**
      * What a notice about this input calls it, when it isn't a reminder (an extension's own wake): "The sign-in to
@@ -211,6 +222,8 @@ export async function expectProactive(
     readonly destination: DeliveryDestination;
     readonly ownerReply?: DeliveryDestination;
     readonly assignmentId?: string;
+    readonly assignmentEpoch?: number;
+    readonly answerFrom?: { readonly worker: number; readonly assignments: readonly string[] };
     readonly repeating?: true;
     /** What notices call it, when it isn't a reminder (`ProactiveState["pending"][number].label`). */
     readonly label?: string;
@@ -232,6 +245,17 @@ export async function expectProactive(
         : { ownerReply: { ...expectation.ownerReply } }),
       ...(expectation.repeating ? { repeating: true } : {}),
       ...(expectation.assignmentId === undefined ? {} : { assignmentId: expectation.assignmentId }),
+      ...(expectation.assignmentEpoch === undefined
+        ? {}
+        : { assignmentEpoch: expectation.assignmentEpoch }),
+      ...(expectation.answerFrom === undefined
+        ? {}
+        : {
+            answerFrom: {
+              worker: expectation.answerFrom.worker,
+              assignments: [...expectation.answerFrom.assignments],
+            },
+          }),
       ...(expectation.label === undefined ? {} : { label: expectation.label }),
     },
   ];
@@ -626,6 +650,49 @@ export async function reconcileAnswers(
     origins.originOf(input.reminderId).source === BOT_ORIGIN.source;
   const ownerReply = (input: ProactiveState["pending"][number]) =>
     input.destination.kind === BOT_REPLY_KIND ? input.ownerReply : pushable(input.destination);
+  /** A worker's assignment its parent stopped or redirected since (MIPI-157): its answer goes nowhere. */
+  const superseded = (input: ProactiveState["pending"][number]) =>
+    input.destination.kind === BOT_REPLY_KIND
+      ? isSuperseded(tx, {
+          worker: input.conversationId,
+          parent: input.destination.conversationId,
+          epoch: input.assignmentEpoch,
+        })
+      : Promise.resolve(false);
+  /**
+   * Which worker, assignment and epoch a message to the parent comes from (MIPI-157): on every message a worker's
+   * assignment sends back, its answer or a notice, so a later Stop or Redirect purges or drops it like an answer.
+   */
+  const botAssignmentOf = (
+    input: ProactiveState["pending"][number],
+    alsoAnswers: readonly string[] = [],
+  ): Pick<DeliveryMessage, "botAssignment"> =>
+    input.destination.kind !== BOT_REPLY_KIND || input.assignmentEpoch === undefined
+      ? {}
+      : {
+          botAssignment: {
+            from: input.conversationId,
+            epoch: input.assignmentEpoch,
+            ...(input.assignmentId === undefined ? {} : { assignmentId: input.assignmentId }),
+            ...(alsoAnswers.length === 0 ? {} : { alsoAnswers }),
+          },
+        };
+  /** The other live assignments of the same parent that one answer covers: a run can answer several together. */
+  const alsoAnswered = async (
+    input: ProactiveState["pending"][number],
+    group: readonly Settled[],
+  ): Promise<string[]> => {
+    const ids = new Set<string>();
+    for (const item of group) {
+      if (item.source !== "proactive") continue;
+      const { assignmentId, destination } = item.input;
+      if (assignmentId === undefined || assignmentId === input.assignmentId) continue;
+      if (destination.kind !== BOT_REPLY_KIND) continue;
+      if (destination.conversationId !== input.destination.conversationId) continue;
+      if (!(await superseded(item.input))) ids.add(assignmentId);
+    }
+    return [...ids];
+  };
   const stopNotice = async (input: ProactiveState["pending"][number], reason: StopReason) => {
     const prefer = ownerReply(input);
     switch (reason) {
@@ -651,7 +718,7 @@ export async function reconcileAnswers(
             !(await delivery.tellOwner(tx, notice, now, prefer)) &&
             input.destination.kind === BOT_REPLY_KIND
           ) {
-            await send(input.destination, notice);
+            await send(input.destination, { ...notice, ...botAssignmentOf(input) });
           }
           return;
         }
@@ -705,6 +772,10 @@ export async function reconcileAnswers(
     for (const item of group) {
       if (item.source !== "proactive") continue;
       const { input } = item;
+      if (await superseded(input)) {
+        recordOutcome(input, "stopped", "superseded");
+        continue;
+      }
       const stop = stopOf.get(input.submissionId);
       if (stop !== undefined) {
         recordOutcome(input, "stopped", stop);
@@ -762,6 +833,7 @@ export async function reconcileAnswers(
             ? { tainted: true as const }
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
+          ...botAssignmentOf(input, await alsoAnswered(input, group)),
         });
         continue;
       }
@@ -824,6 +896,10 @@ export async function reconcileAnswers(
       recordOutcome(item.input, "stopped", item.record.reason);
       continue;
     }
+    if (item.source === "proactive" && (await superseded(item.input))) {
+      recordOutcome(item.input, "stopped", "superseded");
+      continue;
+    }
     const stop = item.source === "proactive" ? stopOf.get(item.input.submissionId) : undefined;
     if (item.source === "proactive") {
       recordOutcome(
@@ -859,6 +935,7 @@ export async function reconcileAnswers(
         await send(destination, {
           ...message,
           ...(prefer === undefined ? {} : { ownerReply: prefer }),
+          ...botAssignmentOf(input),
         });
       }
       continue;

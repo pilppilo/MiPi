@@ -22,6 +22,7 @@ import {
   MIXED_FALLBACK,
   Proactive,
 } from "../src/agent/proactive.ts";
+import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { RunControl, RunControlDoc } from "../src/agent/run-control.ts";
 import { Spend } from "../src/agent/spend.ts";
 import { stampInput } from "../src/agent/stamp.ts";
@@ -71,6 +72,7 @@ function held(answer: ReturnType<typeof fauxAssistantMessage>) {
 const control = (harness: Harness) =>
   new RunControl({
     harness,
+    queue: new KeyedSerialQueue(),
     origins: new Origins(webDoor.origins ?? []),
     arm: async () => {},
     now: () => clock.now,

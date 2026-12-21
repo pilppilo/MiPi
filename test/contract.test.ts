@@ -283,6 +283,8 @@ describe("Pi seam contract", () => {
       "defineTask",
       "hook",
       "hookTask",
+      "keepQueuedInputs",
+      "releaseQueuedInputs",
       "section",
       "settleWithdrawn",
       "takeQueuedInputs",

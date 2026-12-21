@@ -2501,6 +2501,7 @@ export class MipiAgent extends DurableObject<Env> {
       const runControl = new RunControl({
         harness,
         origins: composition.connectors.origins,
+        queue: composition.connectors.runQueue,
         arm: () => this.#alarm.schedule({ ...harness.wake(), active: true }),
       });
       this.#runControl = runControl;

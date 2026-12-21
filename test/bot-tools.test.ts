@@ -246,7 +246,7 @@ describe("main bot tools", () => {
           }
           expect(asked.refs).toHaveLength(1);
           const ref = asked.refs[0]!;
-          const summary = `Steer Scout: "Correct the task" (assignment ${assignmentId})`;
+          const summary = `Steer ${kind === "cobot" ? "the cobot " : ""}Scout: "Correct the task" (assignment ${assignmentId})`;
           expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.summary).toContain(
             summary,
           );
