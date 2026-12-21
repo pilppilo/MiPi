@@ -26,7 +26,13 @@ import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import { admitBotInput, BotReplies, deliverBotReplies } from "../src/agent/bot-messages.ts";
 import { createBot, createCobot, ensureBots, liveBots, liveCobots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
+import { archiveBot } from "../src/agent/archive.ts";
+import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { Bots } from "../src/agent/conversations.ts";
+import { mergeOriginEntries, readOriginEntries } from "../src/agent/egress-lock.ts";
+import { Halts } from "../src/agent/halts.ts";
+import { Spend } from "../src/agent/spend.ts";
+import { markInputUntrusted, UntrustedMark } from "../src/agent/untrusted.ts";
 import { Origins } from "../src/agent/origin.ts";
 import { Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { RunControl } from "../src/agent/run-control.ts";
@@ -124,6 +130,8 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         if (text === '"start C"') return tool(message, { name: "Scout", text: "assignment C" });
         if (text === '"stop stale"')
           return tool(stop, { name: "Scout", expectedAssignmentId: "finished-assignment" });
+        if (text === '"stop blank"')
+          return tool(stop, { name: "Scout", expectedAssignmentId: "   " });
         if (text === '"stop"') return tool(stop, { name: "Scout" });
         return say("?");
       });
@@ -184,14 +192,20 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
             ),
           ctx,
         );
-        // Aimed at an assignment the worker is no longer on: nothing is stopped.
-        await send(main, "web:stop-stale", "stop stale");
-        expect(results.at(-1)).toContain("already finished or changed");
-        expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs).toContain(
-          a!.submissionId,
-        );
+        // Aimed at an assignment the worker is no longer on, or at a blank one: nothing is stopped.
+        for (const refused of ["stop stale", "stop blank"]) {
+          await send(main, `web:${refused}`, refused);
+          expect(results.at(-1)).toContain("already finished or changed");
+          expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs).toContain(
+            a!.submissionId,
+          );
+        }
+        const halts = async () => (await harness.snapshot(Halts, workerId, ctx))?.count ?? 0;
+        expect(await halts()).toBe(0);
 
         await send(main, "web:stop", "stop");
+        // Stopping a running worker ends what the owner allowed it for a while, as the web's Stop does.
+        expect(await halts()).toBe(1);
         expect(results.at(-1)).toContain("Stopped Scout's work from you.");
         expect(results.at(-1)).toContain(a!.assignmentId);
         expect(results.at(-1)).toContain(b!.assignmentId);
@@ -676,6 +690,333 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         }),
       ]);
     } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("finishes a paused Redirect once unpaused, and never starts one a newer Stop superseded (PR 3 review)", async () => {
+    const { harness, main, profiles } = await open(() => say("Done."));
+    try {
+      const workerId = await harness.commit(
+        (tx) =>
+          createCobot(
+            tx,
+            main.id,
+            { name: "Scout", purpose: "Study notes", profile: "empty" },
+            profiles,
+          ),
+        ctx,
+      );
+      const destination = { kind: BOT_REPLY_KIND, conversationId: main.id, name: "Scout", hop: 1 };
+      const pause = (paused: boolean) =>
+        harness.commit(async (tx) => {
+          (await tx.doc(Spend)).paused = paused;
+        }, ctx);
+      const begin = (requestId: string, kind: "stop" | "redirect") =>
+        harness.commit(
+          (tx) =>
+            beginWorkerControl(
+              tx,
+              {
+                requestId,
+                kind,
+                parent: main.id,
+                worker: workerId,
+                ...(kind === "redirect"
+                  ? {
+                      replacement: replacementOf(`${requestId}-assignment`, {
+                        sender: "MiPi",
+                        text: `work for ${requestId}`,
+                        hop: 1,
+                        destination,
+                      }),
+                    }
+                  : {}),
+              },
+              Date.now(),
+            ),
+          ctx,
+        );
+      const admitted = (requestId: string) =>
+        harness.commit((tx) => tx.submissionByRequest(workerId, requestId), ctx);
+
+      // Paused: the Redirect waits in `admitting`, and the next unpaused start finishes it.
+      await pause(true);
+      await begin("bot:1:waiting", "redirect");
+      expect(await finishWorkerControl(harness, "bot:1:waiting", ctx)).toMatchObject({
+        phase: "admitting",
+      });
+      expect(await admitted("bot:1:waiting")).toBeUndefined();
+      await pause(false);
+      await control(harness).resume();
+      const first = await admitted("bot:1:waiting");
+      expect(first).toBeDefined();
+      expect(await finishWorkerControl(harness, "bot:1:waiting", ctx)).toMatchObject({
+        phase: "done",
+        submission: first!.id,
+      });
+      await harness.waitForIdle(ctx);
+
+      // Paused again, and a newer Stop moves the epoch on before the Redirect could start its work.
+      await pause(true);
+      await begin("bot:1:older", "redirect");
+      expect(await finishWorkerControl(harness, "bot:1:older", ctx)).toMatchObject({
+        phase: "admitting",
+      });
+      await begin("bot:1:newer", "stop");
+      await pause(false);
+      await control(harness).resume();
+      const records = (await harness.snapshot(WorkerControlDoc, ctx))!.records;
+      expect(records.find(({ requestId }) => requestId === "bot:1:older")).toMatchObject({
+        phase: "done",
+        skipped: "superseded",
+      });
+      expect(records.find(({ requestId }) => requestId === "bot:1:newer")).toMatchObject({
+        phase: "done",
+      });
+      expect(await admitted("bot:1:older")).toBeUndefined();
+      expect((await harness.snapshot(WorkerEpochs, ctx))?.epochs).toEqual({
+        [`${workerId}:${main.id}`]: 3,
+      });
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("ends a Redirect without its replacement when the worker is archived first (PR 3 review)", async () => {
+    const { harness, main, profiles } = await open(() => say("Done."));
+    try {
+      const workerId = await harness.commit(
+        (tx) =>
+          createCobot(
+            tx,
+            main.id,
+            { name: "Scout", purpose: "Study notes", profile: "empty" },
+            profiles,
+          ),
+        ctx,
+      );
+      const requestId = `bot:${main.id}:archived`;
+      await harness.commit(
+        (tx) =>
+          beginWorkerControl(
+            tx,
+            {
+              requestId,
+              kind: "redirect",
+              parent: main.id,
+              worker: workerId,
+              replacement: replacementOf("never-started", {
+                sender: "MiPi",
+                text: "replacement work",
+                hop: 1,
+                destination: {
+                  kind: BOT_REPLY_KIND,
+                  conversationId: main.id,
+                  name: "Scout",
+                  hop: 1,
+                },
+              }),
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await harness.commit((tx) => archiveBot(tx, workerId, Date.now()), ctx);
+      const record = await finishWorkerControl(harness, requestId, ctx);
+      expect(record).toMatchObject({ phase: "done", skipped: "archived" });
+      expect(record?.submission).toBeUndefined();
+      expect(
+        await harness.commit((tx) => tx.submissionByRequest(workerId, requestId), ctx),
+      ).toBeUndefined();
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("stops a purpose bot's finished assignment while it runs another sender's turn, leaving that turn alone (PR 3 review)", async () => {
+    const started = Promise.withResolvers<void>();
+    const { harness, main, profiles, connectors } = await open(async ({ messages }, options) => {
+      if (lastText(messages).includes("relay task")) {
+        started.resolve();
+        return untilAborted(options?.signal);
+      }
+      return say("A done.");
+    });
+    try {
+      const workerId = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "Scout",
+              purpose: "Study notes",
+              profile: "empty",
+              createdBy: "owner",
+            },
+            profiles,
+          ),
+        ctx,
+      );
+      const worker = (await harness.conversation(workerId, ctx))!;
+      const a = await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${main.id}:a`,
+              sender: "MiPi",
+              text: "assignment A",
+              hop: 1,
+              destination: { kind: BOT_REPLY_KIND, conversationId: main.id, name: "Scout", hop: 1 },
+              assignmentId: "A",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      expect((await settled(harness, a)).status).toBe("done");
+      const relay = await worker.submit(
+        { type: "input", requestId: "relay:busy", content: "relay task", onAbort: "keep" },
+        ctx,
+      );
+      await started.promise;
+      const requestId = `bot:${main.id}:stop-a`;
+      const began = await harness.commit(
+        (tx) =>
+          beginWorkerControl(
+            tx,
+            {
+              requestId,
+              kind: "stop",
+              parent: main.id,
+              worker: workerId,
+              expectedAssignmentId: "A",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      expect(began).toMatchObject({ kind: "begun", record: { aborts: [] } });
+      expect(await finishWorkerControl(harness, requestId, ctx)).toMatchObject({ phase: "done" });
+      expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs).toContain(relay.id);
+      // A's answer, settled after the Stop, goes nowhere.
+      await harness.commit((tx) => reconcileAnswers(tx, Date.now(), connectors), ctx);
+      expect((await harness.snapshot(BotReplies, ctx))?.pending ?? []).toEqual([]);
+    } finally {
+      started.resolve();
+      await harness.close(ctx);
+    }
+  });
+
+  it("asks before a Redirect when the chat read a page or holds private data, and carries both to the replacement", async () => {
+    const started = Promise.withResolvers<void>();
+    const results: string[] = [];
+    const { harness, main, profiles, extensions } = await open(async ({ messages }, options) => {
+      const text = lastText(messages);
+      if (text.includes("[bot:MiPi") && text.includes("assignment A")) {
+        started.resolve();
+        return untilAborted(options?.signal);
+      }
+      if (text.includes("[bot:MiPi")) return say("Replacement done.");
+      if (messages.at(-1)?.role === "toolResult") {
+        results.push(text);
+        return say("Acknowledged.");
+      }
+      if (text === '"taint"') return say("Read.");
+      return tool("message_cobot", {
+        name: "Scout",
+        text: "replacement work",
+        mode: "redirect",
+        expectedAssignmentId: text === '"stale"' ? "not-running" : "A",
+      });
+    });
+    try {
+      const workerId = await harness.commit(
+        (tx) =>
+          createCobot(
+            tx,
+            main.id,
+            { name: "Scout", purpose: "Study notes", profile: "empty" },
+            profiles,
+          ),
+        ctx,
+      );
+      const worker = (await harness.conversation(workerId, ctx))!;
+      const source = { host: "mail.example", sourceId: "plg_mail", shareGroup: "owner-service" };
+      await harness.commit((tx) => mergeOriginEntries(tx, main.id, [source]), ctx);
+      await harness.commit((tx) => markInputUntrusted(tx, main.id, "web:taint"), ctx);
+      await send(main, "web:taint", "taint");
+      const a = await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${main.id}:a`,
+              sender: "MiPi",
+              text: "assignment A",
+              hop: 1,
+              destination: { kind: BOT_REPLY_KIND, conversationId: main.id, name: "Scout", hop: 1 },
+              assignmentId: "A",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await started.promise;
+      const pending = async () => {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        return { graph: observation.value, refs: approvalsIn(observation.value) };
+      };
+      // A stale target is refused before any card.
+      await send(main, "web:stale", "stale");
+      expect(results.at(-1)).toContain("already finished or changed");
+      expect((await pending()).refs).toEqual([]);
+
+      const submission = await main.submit(
+        { type: "input", requestId: "web:redirect", content: "redirect" },
+        ctx,
+      );
+      let asked = await pending();
+      for (let attempt = 0; attempt < 400 && asked.refs.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        asked = await pending();
+      }
+      expect(asked.refs).toHaveLength(1);
+      const card = await describeApproval(harness, asked.refs[0]!, extensions.tools, ctx);
+      expect(card?.summary).toContain(
+        'Redirect Scout: "replacement work" (replacing assignment A)',
+      );
+      expect(card?.summary).toContain("mail.example");
+      // Nothing is cancelled while the card waits.
+      expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs).toContain(a);
+      await resolveApproval(
+        harness,
+        asked.graph,
+        asked.refs[0]!.id,
+        { decision: "approve", decidedBy: "web" },
+        Date.now(),
+        ctx,
+      );
+      expect((await submission.wait(ctx)).status).toBe("done");
+      expect(results.at(-1)).toContain("Redirected Scout to the new work.");
+      expect(await settled(harness, a)).toMatchObject({ reason: "aborted" });
+      const replacement = (await workerPending(harness, workerId)).find(
+        ({ submissionId }) => submissionId !== a,
+      )!;
+      expect(replacement.assignmentEpoch).toBe(1);
+      // The egress lock and the page's taint went with the replacement.
+      expect(await harness.commit((tx) => readOriginEntries(tx, workerId), ctx)).toEqual([source]);
+      expect((await harness.snapshot(UntrustedMark, workerId, ctx))?.taintRequests).toContain(
+        replacement.reminderId,
+      );
+      expect((await settled(harness, replacement.submissionId)).status).toBe("done");
+    } finally {
+      started.resolve();
       await harness.close(ctx);
     }
   });

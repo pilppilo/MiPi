@@ -186,6 +186,8 @@ type SentWork =
       readonly stopped?: BotToolReceiptState["stopped"];
       /** MiPi is paused: the replacement starts once it isn't. */
       readonly waiting: boolean;
+      /** The replacement never started: the worker was archived, or a newer Stop or Redirect replaced this one. */
+      readonly skipped?: "archived" | "superseded";
     }
   | { readonly kind: "held"; readonly gate: string }
   | { readonly kind: "stale" };
@@ -267,6 +269,15 @@ function messageWorkResult(sent: SentWork, name: string) {
         `Sent work to ${name}. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
       );
     case "redirected":
+      if (sent.skipped !== undefined) {
+        return result(
+          `Cancelled ${name}'s work, but the new work didn't start: ${
+            sent.skipped === "archived"
+              ? `${name} was archived first.`
+              : "a newer stop or redirect of it came first."
+          }${cancelledLabel(sent.stopped)} Answers to the cancelled work won't arrive.`,
+        );
+      }
       return result(
         `Redirected ${name} to the new work.${cancelledLabel(sent.stopped)} Answers to the cancelled work won't arrive. ${
           sent.waiting ? "The new work starts once bot work resumes." : "Its reply will follow."
@@ -445,6 +456,7 @@ async function sendBotWork(
       ...(outcome.assignmentId === undefined ? {} : { assignmentId: outcome.assignmentId }),
       ...(stopped === undefined ? {} : { stopped }),
       waiting: record !== undefined && record.phase !== "done",
+      ...(record?.skipped === undefined ? {} : { skipped: record.skipped }),
     };
   }
   if (outcome.kind !== "held") return outcome;
@@ -472,9 +484,12 @@ async function stopWorkerRun(
   name: string,
   /** The worker, checked in the commit that begins the Stop: the caller's kind first, then the lookup. */
   target: (tx: Tx) => Promise<ConversationId>,
-  expected: string | undefined,
+  /** As the model gave it: blank is a target no assignment matches, never "no target" (PR 3 review). */
+  expectedAssignmentId: string | undefined,
   next: string,
 ) {
+  const expected = expectedAssignmentId?.trim();
+  if (expected === "") return result(staleAssignment);
   const requestId = workRequestId(api);
   const began = await api.commit(async (tx) => {
     const receipt = await tx.doc(BotToolReceipt, api.taskId);
@@ -781,7 +796,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             if (bot === undefined) throw new Error(`There is no live bot named ${name}.`);
             return bot.id;
           },
-          expectedAssignmentId?.trim() || undefined,
+          expectedAssignmentId,
           "send it new work with message_bot.",
         );
       },
@@ -1004,7 +1019,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             const parentName = await cobotParentName(tx, api.conversationId);
             return foundCobot(await findLiveCobot(tx, api.conversationId, name), parentName, name);
           },
-          expectedAssignmentId?.trim() || undefined,
+          expectedAssignmentId,
           "send it new work with message_cobot.",
         );
       },

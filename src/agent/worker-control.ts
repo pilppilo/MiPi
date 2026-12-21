@@ -46,7 +46,7 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { Proactive } from "./proactive.ts";
-import { bumpWorkerEpoch } from "./worker-epochs.ts";
+import { bumpWorkerEpoch, workerEpoch } from "./worker-epochs.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { QUEUE_RESUMED_KIND } from "../protocol.ts";
 
@@ -96,6 +96,11 @@ export type WorkerControlRecord = {
   /** The replacement's submission, once admitted. */
   readonly submission?: number;
   /**
+   * Why a Redirect ended without admitting its replacement: the worker was archived first, or a newer Stop or Redirect
+   * of this parent superseded it (its epoch moved on) before the replacement could start.
+   */
+  readonly skipped?: "archived" | "superseded";
+  /**
    * `stopping`: the run is still to abort. `restarting`: what stayed queued is still to start (Stop). `admitting`: the
    * replacement is still to admit (Redirect).
    */
@@ -138,13 +143,15 @@ async function parentWork(tx: Tx, worker: ConversationId, parent: number) {
       ),
     ),
   ];
-  return { busy: run !== undefined, running, queued, assignments };
+  return { running, queued, assignments };
 }
 
 /**
- * Whether a Stop or Redirect aimed at `expected` would hit other work: only when the worker is busy and that assignment
- * is neither in its run nor queued from this parent. An idle worker is never a miss: the assignment finished, and its
- * answer may still be on the way, which the control then drops. No target is never a miss either (a plain Stop).
+ * Whether a Stop or Redirect aimed at `expected` would hit other work: only when this parent still has work on the worker
+ * (running or queued) and `expected` isn't part of it, so the worker moved on to the parent's next assignment. With
+ * none of the parent's work left the target isn't a miss, even while the worker runs another sender's turn: the
+ * assignment finished, its answer may still be on the way, and the control drops it without touching that turn. No
+ * target is never a miss either (a plain Stop).
  */
 export async function workerTargetStale(
   tx: Tx,
@@ -153,8 +160,16 @@ export async function workerTargetStale(
   expected: string | undefined,
 ): Promise<boolean> {
   if (expected === undefined) return false;
-  const work = await parentWork(tx, worker, parent);
-  return work.busy && !work.assignments.includes(expected);
+  return missesTarget(await parentWork(tx, worker, parent), expected);
+}
+
+function missesTarget(
+  work: Awaited<ReturnType<typeof parentWork>>,
+  expected: string | undefined,
+): boolean {
+  if (expected === undefined) return false;
+  const live = work.running.length > 0 || work.queued.length > 0;
+  return live && !work.assignments.includes(expected);
 }
 
 export type WorkerControlRequest = {
@@ -193,13 +208,7 @@ export async function beginWorkerControl(
   }
   const { worker, parent } = request;
   const work = await parentWork(tx, worker, parent);
-  if (
-    request.expectedAssignmentId !== undefined &&
-    work.busy &&
-    !work.assignments.includes(request.expectedAssignmentId)
-  ) {
-    return { kind: "stale" };
-  }
+  if (missesTarget(work, request.expectedAssignmentId)) return { kind: "stale" };
   // pi-ledger L18: the parent's own queued work leaves in this commit, with the record; an abort keeps it (`keep`).
   const queued = new Set(work.queued);
   const taken = await takeQueuedInputs(tx, worker, (id) => queued.has(id));
@@ -285,12 +294,25 @@ export function finishWorkerControl(
     return host.commit(async (tx) => {
       const current = await findRecord(tx, requestId);
       if (current === undefined || current.phase === "done") return current;
+      const { replacement } = current;
       if (worker === undefined || (await isArchived(tx, worker.id))) {
-        return setPhase(tx, requestId, "done");
+        return setPhase(
+          tx,
+          requestId,
+          "done",
+          replacement === undefined ? {} : { skipped: "archived" },
+        );
+      }
+      // A newer Stop or Redirect of this parent moved the epoch on while this one waited (a pause, a parallel call):
+      // its replacement is cancelled work too, and admitted now it would carry the newer epoch and never be dropped.
+      if (
+        replacement !== undefined &&
+        current.epoch < (await workerEpoch(tx, worker.id, current.parent))
+      ) {
+        return setPhase(tx, requestId, "done", { skipped: "superseded" });
       }
       // Paused holds every model call: the next start without the pause goes on from here.
       if (await isPaused(tx)) return current;
-      const { replacement } = current;
       if (replacement !== undefined) {
         // pi-ledger L12: the replacement is ordinary bot work, admitted with its hop and expectation, under the
         // control's request id so a retry finds it. Its admission starts the queue: no empty write (pi-ledger L19).
@@ -303,7 +325,7 @@ export function finishWorkerControl(
             { ...replacement.input, requestId, assignmentId: replacement.assignmentId },
             now(),
           ));
-        return setPhase(tx, requestId, "done", submission);
+        return setPhase(tx, requestId, "done", { submission });
       }
       const waiting = (await tx.doc(InboxDoc, worker.id)).items.some(
         ({ mode }) => mode !== "write",
@@ -346,13 +368,13 @@ async function setPhase(
   tx: Tx,
   requestId: string,
   phase: "restarting" | "admitting" | "done",
-  submission?: number,
+  end: { readonly submission?: number; readonly skipped?: "archived" | "superseded" } = {},
 ): Promise<WorkerControlRecord | undefined> {
   const state = await tx.doc(WorkerControlDoc);
   let updated: WorkerControlRecord | undefined;
   state.records = state.records.map((record) => {
     if (record.requestId !== requestId) return copy(record);
-    updated = { ...copy(record), phase, ...(submission === undefined ? {} : { submission }) };
+    updated = { ...copy(record), phase, ...end };
     return updated;
   });
   return updated === undefined ? undefined : copy(updated);

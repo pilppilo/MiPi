@@ -6,9 +6,9 @@ MIPI-157 PR 3: Durable worker Stop and Redirect.
 
 **Added**
 
-- `stop_cobot_run` (MiPi and purpose bots, for their own cobots) and `stop_bot_run` (MiPi, for a purpose bot) stop the work the caller handed the worker without archiving it. The worker's run is cancelled while it still runs that work, and what the caller queued behind it is withdrawn. Answers to the cancelled work are dropped. The worker stays live, with its history, for new work. An optional `expectedAssignmentId` stops nothing if the worker has moved on to other work.
+- `stop_cobot_run` (MiPi and purpose bots, for their own cobots) and `stop_bot_run` (MiPi, for a purpose bot) stop the work the caller handed the worker without archiving it. The worker's run is cancelled while it still runs that work, and what the caller queued behind it is withdrawn. Answers to the cancelled work are dropped. The worker stays live, with its history, for new work. An optional `expectedAssignmentId` stops nothing if the worker has moved on to the caller's next assignment; a blank one is refused, never read as "stop everything".
 - `message_bot` and `message_cobot` take `mode: "redirect"` with `expectedAssignmentId`. It cancels the assignment and what the caller queued behind it, then starts the new text as a fresh assignment, whose ID the tool returns. It goes through the same untrusted-content gate and egress lock as any message.
-- A Stop or Redirect is one durable record, keyed by the tool call. A restart at any step finishes it once (`RunControl.resume()`). A retried call never aborts work that started after it, and never admits the replacement twice.
+- A Stop or Redirect is one durable record, keyed by the tool call. A restart at any step, or a pause, finishes it once (`RunControl.resume()`). A retried call never aborts work that started after it, and never admits the replacement twice. A Redirect overtaken by a newer Stop or Redirect, or whose worker was archived first, never starts its replacement, and the tool says so instead of promising a reply.
 
 **Changed**
 
