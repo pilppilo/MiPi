@@ -176,8 +176,19 @@ describe("the message box on a phone", () => {
       expect(button("Stopping")?.disabled).toBe(true);
       expect(ui.host.querySelector('[role="status"]')?.textContent).toBe("Stopping");
       expect(ui.host.querySelector(".prompt-queue-action")).toBeNull();
+      ui.rerender(composer({ ...given, running: false, stopping: true }));
+      expect(button("Stopping")?.disabled).toBe(true);
+      expect(button("Send")?.disabled).toBe(true);
+      expect(ui.host.querySelector('[role="status"]')?.textContent).toBe("Stopping");
+      expect(ui.host.querySelector(".prompt-queue-action")).toBeNull();
+      sendDraft.mockClear();
+      press("Enter", ui.host.querySelector("textarea"));
+      expect(sendDraft).not.toHaveBeenCalled();
       ui.rerender(composer({ ...given, running: false, stopping: false }));
       expect(button("Stopping")).toBeNull();
+      expect(button("Send")?.disabled).toBe(false);
+      press("Enter", ui.host.querySelector("textarea"));
+      expect(sendDraft).toHaveBeenLastCalledWith(1, undefined);
     },
   );
 

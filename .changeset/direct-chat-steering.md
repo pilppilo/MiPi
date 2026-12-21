@@ -1,4 +1,5 @@
 ---
+"mipi": patch
 ---
 
 MIPI-157 PR 1: Direct chat steering.

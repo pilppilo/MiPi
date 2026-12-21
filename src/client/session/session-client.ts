@@ -879,10 +879,6 @@ export class SessionClient {
       ...this.#state,
       session,
       sending: snapshot ? stillSending(sending, snapshot) : sending,
-      stopping:
-        snapshot?.live?.active === true || !this.#state.stopping.has(conversationId)
-          ? this.#state.stopping
-          : new Set([...this.#state.stopping].filter((id) => id !== conversationId)),
     });
     // A reconnect snapshot may have been held until the receipt arrived.
     if (
@@ -1373,6 +1369,7 @@ export class SessionClient {
     conversationId: number,
     options: { readonly mode?: PromptMode } = {},
   ): boolean => {
+    if (this.#state.stopping.has(conversationId)) return false;
     const text = (this.#state.drafts.get(conversationId) ?? "").trim();
     const images = this.#state.pictures.get(conversationId);
     if (
@@ -1546,46 +1543,47 @@ export class SessionClient {
    */
   readonly stopRun = async (conversationId: number): Promise<boolean> => {
     if (this.#state.stopping.has(conversationId)) return false;
-    if (this.#state.session.snapshots[conversationId]?.live?.active === true)
-      this.#update({
-        ...this.#state,
-        stopping: new Set([...this.#state.stopping, conversationId]),
-      });
-    this.#returnUnsent(conversationId);
-    const hadImages =
-      [...this.#pendingImages.values()].some((p) => p.conversationId === conversationId) ||
-      this.#state.sending.some(
-        (m) => m.conversationId === conversationId && m.images && m.state === "accepted",
-      ) ||
-      this.#state.session.snapshots[conversationId]?.queued.some(
-        (q) => q.withdrawable && q.imageCount,
+    this.#update({
+      ...this.#state,
+      stopping: new Set([...this.#state.stopping, conversationId]),
+    });
+    try {
+      this.#returnUnsent(conversationId);
+      const hadImages =
+        [...this.#pendingImages.values()].some((p) => p.conversationId === conversationId) ||
+        this.#state.sending.some(
+          (m) => m.conversationId === conversationId && m.images && m.state === "accepted",
+        ) ||
+        this.#state.session.snapshots[conversationId]?.queued.some(
+          (q) => q.withdrawable && q.imageCount,
+        );
+      const result = await this.stopConversation(conversationId);
+      if (!result.ok) {
+        this.#dispatch({ type: "error", message: result.message });
+        return false;
+      }
+      for (const [id, pending] of this.#pendingImages)
+        if (pending.conversationId === conversationId) this.#pendingImages.delete(id);
+      this.#dropSending(
+        (message) => message.conversationId === conversationId && message.state === "accepted",
       );
-    const result = await this.stopConversation(conversationId);
-    // The server acknowledges only after aborting the old run. A retained input may already
-    // have started another run, or the owner may be watching a different conversation.
-    if (this.#state.stopping.has(conversationId))
+      this.#setDrafts(
+        withReturned(this.#state.drafts, conversationId, result.withdrawn.filter(Boolean)),
+      );
+      if (hadImages && result.withdrawn.length)
+        this.#dispatch({
+          type: "error",
+          message: "Reattach images before resending stopped messages.",
+        });
+      return true;
+    } finally {
+      // An idle view can arrive before the stop receipt. Keep sends blocked until its
+      // withdrawn drafts and image receipts have been reconciled.
       this.#update({
         ...this.#state,
         stopping: new Set([...this.#state.stopping].filter((id) => id !== conversationId)),
       });
-    if (!result.ok) {
-      this.#dispatch({ type: "error", message: result.message });
-      return false;
     }
-    for (const [id, pending] of this.#pendingImages)
-      if (pending.conversationId === conversationId) this.#pendingImages.delete(id);
-    this.#dropSending(
-      (message) => message.conversationId === conversationId && message.state === "accepted",
-    );
-    this.#setDrafts(
-      withReturned(this.#state.drafts, conversationId, result.withdrawn.filter(Boolean)),
-    );
-    if (hadImages && result.withdrawn.length)
-      this.#dispatch({
-        type: "error",
-        message: "Reattach images before resending stopped messages.",
-      });
-    return true;
   };
 
   /** A queued message's Send now. A failure shows on the session's error line. */

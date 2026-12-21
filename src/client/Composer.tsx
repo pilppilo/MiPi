@@ -118,7 +118,8 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   const canControl = session.capabilities.has("run.control");
   const running = activeConversation?.live?.active === true;
   const canStop = running && canControl && !readOnly;
-  const stopping = canStop && session.stopping?.has(activeConversation.id) === true;
+  const stopping =
+    activeConversationId !== undefined && session.stopping?.has(activeConversationId) === true;
   const configurable = session.capabilities.has("models.configure");
 
   const stopTyping = (): void => {
@@ -432,19 +433,19 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
         <p className="typing-indicator" aria-live="polite">
           {typingLabel(activeConversation?.typing ?? [])}
         </p>
-        {canStop ? (
+        {activeConversationId !== undefined && (canStop || stopping) ? (
           <button
             className="stop-button"
             type="button"
             aria-label={stopping ? "Stopping" : "Stop"}
             title={stopping ? "Stopping" : "Stop (Esc)"}
             disabled={!isConnected || stopping}
-            onClick={() => void session.stopRun(activeConversation.id)}
+            onClick={() => void session.stopRun(activeConversationId)}
           >
             <StopIcon />
           </button>
         ) : null}
-        {(canStop || phone) && !hasText ? null : (
+        {(canStop || stopping || phone) && !hasText ? null : (
           <button
             className="send-button"
             type="submit"

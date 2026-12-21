@@ -1105,26 +1105,47 @@ describe("drafts and instant send (MIPI-129)", () => {
     await answer(made);
   });
 
-  it("shows Stopping until the stop settles, including when its reply precedes the next view", async () => {
-    const made = open();
-    made.transport.receive(live(true));
-    const stopped = made.client.stopRun(1);
-    expect(made.client.getState().stopping.has(1)).toBe(true);
-    const stop = made.transport.sent.find(({ type }) => type === "conversation.stop")!;
-    made.transport.receive({
-      type: "command.result",
-      command: "conversation.stop",
-      requestId: stop.requestId,
-      ok: true,
-      conversationId: 1,
-      withdrawn: [],
-    });
-    await stopped;
-    // A kept input can start immediately after Stop, so the view need not show an idle run.
-    expect(made.client.getState().stopping.has(1)).toBe(false);
-    made.transport.receive(live(false));
-    expect(made.client.getState().stopping.has(1)).toBe(false);
-  });
+  it.each([false, true])(
+    "keeps Stop and sends blocked until cleanup even if the idle view comes first (%s)",
+    async (viewFirst) => {
+      const made = open();
+      made.transport.receive(snapshot([...CONTROL, "chat.images"]));
+      made.transport.receive(live(true));
+      const stopped = made.client.stopRun(1);
+      expect(made.client.getState().stopping.has(1)).toBe(true);
+      const stop = made.transport.sent.find(({ type }) => type === "conversation.stop")!;
+      if (viewFirst) made.transport.receive(live(false));
+      expect(made.client.getState().stopping.has(1)).toBe(true);
+      const picture = { mimeType: "image/png", data: "YQ==" };
+      made.client.setDraft(1, "next");
+      made.client.setPictures(1, [picture]);
+      expect(made.client.sendDraft(1)).toBe(false);
+      expect(made.client.sendDraft(1, { mode: "followUp" })).toBe(false);
+      expect(submits(made)).toEqual([]);
+      // A retained input may start before the original Stop receipt.
+      made.transport.receive(live(true));
+      expect(await made.client.stopRun(1)).toBe(false);
+      expect(made.transport.sent.filter(({ type }) => type === "conversation.stop")).toHaveLength(
+        1,
+      );
+      made.transport.receive({
+        type: "command.result",
+        command: "conversation.stop",
+        requestId: stop.requestId,
+        ok: true,
+        conversationId: 1,
+        withdrawn: [],
+      });
+      await stopped;
+      expect(made.client.getState().stopping.has(1)).toBe(false);
+      expect(draft(made)).toBe("next");
+      expect(made.client.getState().pictures.get(1)).toEqual([picture]);
+      made.transport.receive(live(false));
+      expect(made.client.sendDraft(1)).toBe(true);
+      expect(submits(made).at(-1)).toMatchObject({ content: "next", images: [picture] });
+      await answer(made);
+    },
+  );
 
   it("shows a message at once, empties the draft, and keeps other bots' drafts", async () => {
     const made = open();
@@ -1545,9 +1566,12 @@ describe("drafts and instant send (MIPI-129)", () => {
     expect(error(rolledBack)).toContain("This version of MiPi can't");
 
     const cut = open();
+    cut.transport.receive(live(true));
     const stopped = cut.client.stopRun(1);
+    expect(cut.client.getState().stopping.has(1)).toBe(true);
     cut.client.stop();
     await stopped;
+    expect(cut.client.getState().stopping.has(1)).toBe(false);
     expect(error(cut)).toContain("may not have happened");
   });
 });
