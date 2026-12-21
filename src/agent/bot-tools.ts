@@ -211,7 +211,8 @@ const messageParameters = obj({
     str({
       minLength: 1,
       maxLength: 128,
-      description: "Required for steer and redirect: the assignment ID to amend or replace.",
+      description:
+        "Required for steer and redirect, and only for them: the assignment ID to amend or replace.",
     }),
   ),
 });
@@ -254,6 +255,17 @@ function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
 
 const staleAssignment =
   "The targeted assignment already finished or changed, or no expectedAssignmentId was supplied. Check its reply or send an explicit followUp.";
+
+/** An ID without a mode that uses it would queue new work beside the assignment it names: refused, never guessed. */
+const unusedAssignment =
+  'Nothing was sent: expectedAssignmentId only goes with mode "steer" or "redirect". Set the mode to amend or replace that assignment, or leave the ID out to queue new work.';
+
+/** Why a message's mode and target don't go together, or undefined. */
+function targetRefusal(mode: WorkerMessage["mode"], target: string | undefined) {
+  const targeted = mode === "steer" || mode === "redirect";
+  if (targeted && target === undefined) return staleAssignment;
+  return !targeted && target !== undefined ? unusedAssignment : undefined;
+}
 
 const assignmentLabel = (id: string | undefined) =>
   id === undefined ? "" : ` Assignment ID: ${id}.`;
@@ -671,8 +683,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A bot message needs text.");
-        if ((mode === "steer" || mode === "redirect") && targetAssignment === undefined)
-          return result(staleAssignment);
+        const refused = targetRefusal(mode, targetAssignment);
+        if (refused !== undefined) return result(refused);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -946,8 +958,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A cobot message needs text.");
-        if ((mode === "steer" || mode === "redirect") && targetAssignment === undefined)
-          return result(staleAssignment);
+        const refused = targetRefusal(mode, targetAssignment);
+        if (refused !== undefined) return result(refused);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
