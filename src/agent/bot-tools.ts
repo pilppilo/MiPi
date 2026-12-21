@@ -37,6 +37,13 @@ import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
 import { contextTouched, untrustedToolNames } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
+import {
+  beginWorkerControl,
+  finishWorkerControl,
+  replacementOf,
+  type WorkerControlRecord,
+  workerTargetStale,
+} from "./worker-control.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
 const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
@@ -51,6 +58,8 @@ type BotToolReceiptState = {
   at?: number;
   sent?: true;
   assignmentId?: string;
+  /** What a Stop or Redirect cancelled (MIPI-157), for a replay after its control record was pruned. */
+  stopped?: { superseded: string[]; withdrawn: number; aborted: boolean };
 };
 
 const BotToolReceipt = defineDoc<BotToolReceiptState>({
@@ -171,32 +180,75 @@ export async function bindBotDoor(
 /** What `sendBotWork` did: admitted the work, or found bot work held today by a gate (spend, pause). */
 type SentWork =
   | { readonly kind: "sent"; readonly assignmentId?: string }
+  | {
+      readonly kind: "redirected";
+      readonly assignmentId?: string;
+      readonly stopped?: BotToolReceiptState["stopped"];
+      /** MiPi is paused: the replacement starts once it isn't. */
+      readonly waiting: boolean;
+    }
   | { readonly kind: "held"; readonly gate: string }
   | { readonly kind: "stale" };
 
 type WorkerMessage = {
   name: string;
   text: string;
-  mode?: "followUp" | "steer";
+  mode?: "followUp" | "steer" | "redirect";
   expectedAssignmentId?: string;
 };
 const messageParameters = obj({
   name: nameField,
   text: str({ minLength: 1, maxLength: MAX_PROMPT_CHARACTERS }),
   mode: opt(
-    oneOf(["followUp", "steer"], {
+    oneOf(["followUp", "steer", "redirect"], {
       description:
-        "Queue new work (default), or amend an active assignment at the next turn boundary.",
+        "Queue new work (default); steer: amend an active assignment at its next turn boundary; redirect: cancel the assignment and what you queued behind it, and start this text as new work in its place.",
     }),
   ),
   expectedAssignmentId: opt(
     str({
       minLength: 1,
       maxLength: 128,
-      description: "Required for steer: the active assignment ID to amend.",
+      description: "Required for steer and redirect: the assignment ID to amend or replace.",
     }),
   ),
 });
+
+/** The parent-side request id of a tool call that hands another bot work, or stops it (`bot:<parent>:<call>`). */
+const workRequestId = (api: ToolExecutionApi) => `bot:${api.conversationId}:${api.callId}`;
+
+/** What a finished control says for the receipt and the result. */
+const stoppedOf = (record: WorkerControlRecord): NonNullable<BotToolReceiptState["stopped"]> => ({
+  superseded: [...record.superseded],
+  withdrawn: record.withdrawn,
+  aborted: record.aborts.length > 0,
+});
+
+/** A copy of the receipt's record, to read after its commit. */
+const copyStopped = (stopped: BotToolReceiptState["stopped"]): BotToolReceiptState["stopped"] =>
+  stopped === undefined
+    ? undefined
+    : {
+        superseded: [...stopped.superseded],
+        withdrawn: stopped.withdrawn,
+        aborted: stopped.aborted,
+      };
+
+/** The words for what a Stop or Redirect cancelled. */
+function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
+  if (stopped === undefined) return "";
+  const parts = [
+    ...(stopped.superseded.length === 0
+      ? []
+      : [`Cancelled assignment IDs: ${stopped.superseded.join(", ")}.`]),
+    ...(stopped.withdrawn === 0
+      ? []
+      : [
+          `Withdrew ${stopped.withdrawn} queued ${stopped.withdrawn === 1 ? "message" : "messages"}.`,
+        ]),
+  ];
+  return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
+}
 
 const staleAssignment =
   "The targeted assignment already finished or changed, or no expectedAssignmentId was supplied. Check its reply or send an explicit followUp.";
@@ -214,6 +266,12 @@ function messageWorkResult(sent: SentWork, name: string) {
       return result(
         `Sent work to ${name}. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
       );
+    case "redirected":
+      return result(
+        `Redirected ${name} to the new work.${cancelledLabel(sent.stopped)} Answers to the cancelled work won't arrive. ${
+          sent.waiting ? "The new work starts once bot work resumes." : "Its reply will follow."
+        }${assignmentLabel(sent.assignmentId)}`,
+      );
     default: {
       const _: never = sent;
       throw new Error("Unknown bot work result");
@@ -222,20 +280,33 @@ function messageWorkResult(sent: SentWork, name: string) {
 }
 
 /** Recheck before asking for approval, after the untrusted gate's egress refusal. */
-async function staleSteer(
+async function staleTarget(
   tx: Tx,
   target: ConversationId | undefined,
+  parent: ConversationId,
   mode: WorkerMessage["mode"],
   assignmentId: string | undefined,
 ) {
-  if (
-    mode === "steer" &&
-    target !== undefined &&
-    (assignmentId === undefined || !(await activeAssignmentIds(tx, target)).includes(assignmentId))
-  ) {
-    return result(staleAssignment);
+  if (target === undefined) return undefined;
+  switch (mode) {
+    case "steer":
+      return assignmentId === undefined ||
+        !(await activeAssignmentIds(tx, target)).includes(assignmentId)
+        ? result(staleAssignment)
+        : undefined;
+    case "redirect":
+      return assignmentId === undefined ||
+        (await workerTargetStale(tx, target, parent, assignmentId))
+        ? result(staleAssignment)
+        : undefined;
+    case "followUp":
+    case undefined:
+      return undefined;
+    default: {
+      const _: never = mode;
+      return undefined;
+    }
   }
-  return undefined;
 }
 
 async function activeLabel(tx: Tx, id: ConversationId): Promise<string> {
@@ -273,7 +344,8 @@ async function sendBotWork(
   if (to === undefined) throw new Error(work.gone);
   const { origins, diag } = connectorsOf(api.registry);
   // pi-ledger L12: store the target admission, its hop and the pending reply atomically.
-  const requestId = `bot:${api.conversationId}:${api.callId}`;
+  const requestId = workRequestId(api);
+  const redirect = work.mode === "redirect";
   const now = api.now();
   await api.commit((tx) => measureToday(tx, now), context);
   // A hold ends the commit without a write; it is recorded and refused after the commit returns.
@@ -306,32 +378,52 @@ async function sendBotWork(
           api.callId,
         ));
       const assignmentId = work.mode === "steer" ? work.expectedAssignmentId : crypto.randomUUID();
-      await admitBotInput(
-        tx,
-        to,
-        {
-          requestId,
-          sender,
-          text: work.text,
-          mode: work.mode,
-          expectedAssignmentId: work.expectedAssignmentId,
-          assignmentId,
+      const input = {
+        sender,
+        text: work.text,
+        hop,
+        ownerReply:
+          (await origins.replyTo(tx, api.conversationId)) ?? (await inheritedBotReply(tx, inputs)),
+        destination: {
+          kind: BOT_REPLY_KIND,
+          conversationId: api.conversationId,
+          name: receiver.name,
           hop,
-          ownerReply:
-            (await origins.replyTo(tx, api.conversationId)) ??
-            (await inheritedBotReply(tx, inputs)),
-          destination: {
-            kind: BOT_REPLY_KIND,
-            conversationId: api.conversationId,
-            name: receiver.name,
-            hop,
-          },
-          // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
-          ...(await originsToCarry(tx, api.conversationId)),
-          ...(tainted ? { tainted: true } : {}),
         },
-        now,
-      );
+        // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
+        ...(await originsToCarry(tx, api.conversationId)),
+        ...(tainted ? { tainted: true } : {}),
+      };
+      if (redirect) {
+        // MIPI-157: the replacement waits in the control record until the worker's run is aborted.
+        const began = await beginWorkerControl(
+          tx,
+          {
+            requestId,
+            kind: "redirect",
+            parent: api.conversationId,
+            worker: to.id,
+            expectedAssignmentId: work.expectedAssignmentId,
+            replacement: replacementOf(assignmentId!, input),
+          },
+          now,
+        );
+        if (began.kind === "stale") return { kind: "stale" };
+        receipt.stopped = stoppedOf(began.record);
+      } else {
+        await admitBotInput(
+          tx,
+          to,
+          {
+            requestId,
+            ...input,
+            mode: work.mode === "steer" ? "steer" : "followUp",
+            expectedAssignmentId: work.expectedAssignmentId,
+            assignmentId,
+          },
+          now,
+        );
+      }
       work.markSent(receipt, to.id);
       if (assignmentId !== undefined) receipt.assignmentId = assignmentId;
       return sent();
@@ -341,6 +433,20 @@ async function sendBotWork(
         return { kind: "stale" };
       throw error;
     });
+  if (redirect && outcome.kind === "sent") {
+    // A replay finishes it too: a restart may have cut the control short after its record was written.
+    const record = await finishWorkerControl(api, requestId, context);
+    const stopped = await api.commit(
+      async (tx) => copyStopped((await tx.doc(BotToolReceipt, api.taskId)).stopped),
+      context,
+    );
+    return {
+      kind: "redirected",
+      ...(outcome.assignmentId === undefined ? {} : { assignmentId: outcome.assignmentId }),
+      ...(stopped === undefined ? {} : { stopped }),
+      waiting: record !== undefined && record.phase !== "done",
+    };
+  }
   if (outcome.kind !== "held") return outcome;
   const held = outcome.gate;
   diag.emit({
@@ -354,6 +460,70 @@ async function sendBotWork(
   });
   return outcome;
 }
+
+/**
+ * Stops the work this chat handed a worker (MIPI-157) and leaves the worker live: its run is aborted while it still runs
+ * this chat's work, what this chat queued behind it is withdrawn, and answers not yet delivered are dropped
+ * (`worker-control.ts`). Once per call: a replay finishes the same control and never begins another.
+ */
+async function stopWorkerRun(
+  api: ToolExecutionApi,
+  context: Context,
+  name: string,
+  /** The worker, checked in the commit that begins the Stop: the caller's kind first, then the lookup. */
+  target: (tx: Tx) => Promise<ConversationId>,
+  expected: string | undefined,
+  next: string,
+) {
+  const requestId = workRequestId(api);
+  const began = await api.commit(async (tx) => {
+    const receipt = await tx.doc(BotToolReceipt, api.taskId);
+    if (receipt.id !== undefined) return "begun" as const;
+    const worker = await target(tx);
+    if (worker === api.conversationId) throw new Error("A bot can't stop its own work this way.");
+    const outcome = await beginWorkerControl(
+      tx,
+      {
+        requestId,
+        kind: "stop",
+        parent: api.conversationId,
+        worker,
+        expectedAssignmentId: expected,
+      },
+      api.now(),
+    );
+    if (outcome.kind === "stale") return "stale" as const;
+    receipt.id = worker;
+    receipt.stopped = stoppedOf(outcome.record);
+    return "begun" as const;
+  }, context);
+  if (began === "stale") return result(staleAssignment);
+  await finishWorkerControl(api, requestId, context);
+  const stopped = await api.commit(
+    async (tx) => copyStopped((await tx.doc(BotToolReceipt, api.taskId)).stopped),
+    context,
+  );
+  if (
+    stopped === undefined ||
+    (!stopped.aborted && stopped.withdrawn === 0 && stopped.superseded.length === 0)
+  ) {
+    return result(
+      `${name} had no work from you running or queued, so nothing was stopped. Answers it hadn't delivered yet won't arrive. ${name} stays available.`,
+    );
+  }
+  return result(
+    `Stopped ${name}'s work from you.${cancelledLabel(stopped)} Answers to it won't arrive. ${name} stays available: ${next}`,
+  );
+}
+
+const stopTarget = opt(
+  str({
+    minLength: 1,
+    maxLength: 128,
+    description:
+      "The assignment ID you mean to stop. If the worker has moved on to other work, nothing is stopped.",
+  }),
+);
 
 /** The caller's name, when it is MiPi or a live purpose bot: only one of those makes and messages cobots (MIPI-136). */
 async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
@@ -370,11 +540,18 @@ async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
 const cobotSummary = (args: Readonly<Record<string, unknown>>, verb: string): string =>
   `${verb} ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? args["task"] ?? args["purpose"] ?? "")))}`;
 
-/** A steer also names the assignment the owner is being asked to amend. */
-const messageSummary = (args: Readonly<Record<string, unknown>>, verb: string): string =>
-  args["mode"] === "steer"
-    ? `${cobotSummary(args, "Steer")} (assignment ${clipForCard(String(args["expectedAssignmentId"] ?? "").trim())})`
-    : cobotSummary(args, verb);
+/** A steer or redirect also names the assignment the owner is being asked to amend or replace. */
+const messageSummary = (args: Readonly<Record<string, unknown>>, verb: string): string => {
+  const assignment = clipForCard(String(args["expectedAssignmentId"] ?? "").trim());
+  switch (args["mode"]) {
+    case "steer":
+      return `${cobotSummary(args, "Steer")} (assignment ${assignment})`;
+    case "redirect":
+      return `${cobotSummary(args, "Redirect")} (replacing assignment ${assignment})`;
+    default:
+      return cobotSummary(args, verb);
+  }
+};
 
 export function botTools(profiles: () => Profiles): readonly ToolRegistration[] {
   return [
@@ -463,7 +640,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_bot",
       description:
-        "Send work to a purpose bot, or steer a running assignment using its ID. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
+        "Send work to a purpose bot, or steer or redirect a running assignment using its ID. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
       parameters: messageParameters,
       replay: "safe",
       // MIPI-120: a turn that read outside content asks before handing work on, so a
@@ -479,7 +656,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A bot message needs text.");
-        if (mode === "steer" && targetAssignment === undefined) return result(staleAssignment);
+        if ((mode === "steer" || mode === "redirect") && targetAssignment === undefined)
+          return result(staleAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -505,9 +683,15 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             external: "allow",
             arguments: args,
             stopBeforeAsking: (tx) =>
-              staleSteer(tx, checked as ConversationId | undefined, mode, targetAssignment),
+              staleTarget(
+                tx,
+                checked as ConversationId | undefined,
+                api.conversationId,
+                mode,
+                targetAssignment,
+              ),
             summary: async () =>
-              mode === "steer"
+              mode === "steer" || mode === "redirect"
                 ? messageSummary(
                     { name, text, mode, expectedAssignmentId: targetAssignment },
                     "Message",
@@ -573,6 +757,32 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         );
         return result(
           cobot === undefined ? `Archived ${name}.` : `Archived ${name}'s cobot ${cobot}.`,
+        );
+      },
+    },
+    {
+      name: "stop_bot_run",
+      description:
+        "Stop the work you handed a purpose bot (its running assignment and anything you queued behind it) without archiving it. Answers to that work won't arrive, and the bot stays available for new work. Give expectedAssignmentId to stop only that assignment.",
+      parameters: obj({ name: nameField, expectedAssignmentId: stopTarget }),
+      replay: "safe",
+      execute: async (args, api, context) => {
+        const { name, expectedAssignmentId } = args as {
+          name: string;
+          expectedAssignmentId?: string;
+        };
+        return stopWorkerRun(
+          api,
+          context,
+          name,
+          async (tx) => {
+            await mainName(tx, api.conversationId);
+            const bot = await findLiveBot(tx, name);
+            if (bot === undefined) throw new Error(`There is no live bot named ${name}.`);
+            return bot.id;
+          },
+          expectedAssignmentId?.trim() || undefined,
+          "send it new work with message_bot.",
         );
       },
     },
@@ -695,7 +905,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
               `Made the cobot ${name} and sent it the task. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
             );
           case "stale":
-            throw new Error("A new cobot's task cannot be a stale steer.");
+          case "redirected":
+            throw new Error("A new cobot's task is never a steer or a redirect.");
           default: {
             const _: never = sent;
             throw new Error("Unknown bot work result");
@@ -706,7 +917,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_cobot",
       description:
-        "Send work to one of your live cobots by name, or steer a running assignment using its ID. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
+        "Send work to one of your live cobots by name, or steer or redirect a running assignment using its ID. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
       parameters: messageParameters,
       replay: "safe",
       approval: {
@@ -720,7 +931,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
         if (text.trim().length === 0) throw new Error("A cobot message needs text.");
-        if (mode === "steer" && targetAssignment === undefined) return result(staleAssignment);
+        if ((mode === "steer" || mode === "redirect") && targetAssignment === undefined)
+          return result(staleAssignment);
         const sent = await api.commit(
           async (tx) => (await tx.doc(BotToolReceipt, api.taskId)).id !== undefined,
           context,
@@ -738,9 +950,10 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           const gate = await untrustedGate(api, context, {
             external: "allow",
             arguments: args,
-            stopBeforeAsking: (tx) => staleSteer(tx, checked, mode, targetAssignment),
+            stopBeforeAsking: (tx) =>
+              staleTarget(tx, checked, api.conversationId, mode, targetAssignment),
             summary: async () =>
-              mode === "steer"
+              mode === "steer" || mode === "redirect"
                 ? messageSummary(
                     { name, text, mode, expectedAssignmentId: targetAssignment },
                     "Message the cobot",
@@ -770,6 +983,30 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           at: "message_cobot",
         });
         return messageWorkResult(sentNow, name);
+      },
+    },
+    {
+      name: "stop_cobot_run",
+      description:
+        "Stop the work you handed one of your live cobots (its running assignment and anything you queued behind it) without archiving it. Answers to that work won't arrive, and the cobot keeps its history for new work. Give expectedAssignmentId to stop only that assignment.",
+      parameters: obj({ name: nameField, expectedAssignmentId: stopTarget }),
+      replay: "safe",
+      execute: async (args, api, context) => {
+        const { name, expectedAssignmentId } = args as {
+          name: string;
+          expectedAssignmentId?: string;
+        };
+        return stopWorkerRun(
+          api,
+          context,
+          name,
+          async (tx) => {
+            const parentName = await cobotParentName(tx, api.conversationId);
+            return foundCobot(await findLiveCobot(tx, api.conversationId, name), parentName, name);
+          },
+          expectedAssignmentId?.trim() || undefined,
+          "send it new work with message_cobot.",
+        );
       },
     },
     {

@@ -20,6 +20,7 @@ import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
 import { carriedEntries, mergeOriginEntries, type PrivateOriginEntry } from "./egress-lock.ts";
 import { markInputUntrusted } from "./untrusted.ts";
+import { isSuperseded, workerEpoch } from "./worker-epochs.ts";
 
 export function botInput(
   name: string,
@@ -44,7 +45,17 @@ type BotReply = {
   privateOrigins?: string[];
   /** The same, with where each came from (MIPI-154). Optional: older builds wrote none, and each host reads locked. */
   privateOriginSources?: PrivateOriginEntry[];
+  /**
+   * Which worker answered, for which assignment, under which epoch (MIPI-157). Optional: older builds wrote none, and a
+   * reply without them is never dropped as superseded.
+   */
+  from?: number;
+  assignmentId?: string;
+  assignmentEpoch?: number;
 };
+
+/** The request ids of the work `parent` hands other bots: `bot:<parent>:<call>` (`sendBotWork`). */
+export const parentRequestPrefix = (parent: number): string => `bot:${parent}:`;
 
 // pi-ledger L12: settlement queues replies durably. Each admission is a separate transaction.
 export const BotReplies = defineDoc<{ pending: BotReply[] }>({
@@ -124,41 +135,54 @@ export const botReplyDelivery: DeliveryAdapter = {
         ...(message.privateOriginSources === undefined || message.privateOriginSources.length === 0
           ? {}
           : { privateOriginSources: message.privateOriginSources.map((entry) => ({ ...entry })) }),
+        ...(message.botAssignment === undefined
+          ? {}
+          : {
+              from: message.botAssignment.from,
+              assignmentEpoch: message.botAssignment.epoch,
+              ...(message.botAssignment.assignmentId === undefined
+                ? {}
+                : { assignmentId: message.botAssignment.assignmentId }),
+            }),
       },
     ];
   },
+};
+
+/** What `admitBotInput` admits; a Redirect stores it (without its request id) to admit after the abort. */
+export type BotWorkInput = {
+  readonly requestId: string;
+  readonly sender: string;
+  readonly text: string;
+  readonly destination: DeliveryDestination;
+  readonly hop: number;
+  readonly mode?: "followUp" | "steer" | undefined;
+  readonly expectedAssignmentId?: string | undefined;
+  /** Pass null only for a reply delivery, which does not start a new assignment. */
+  readonly assignmentId?: string | null | undefined;
+  readonly ownerReply?: DeliveryDestination | undefined;
+  /**
+   * What the text may carry (MIPI-119): the hosts the sender holds private data from, which the target then holds
+   * too, and whether the sender's chat could still see untrusted content, which the target then counts as its own.
+   */
+  readonly privateOrigins?: readonly string[] | undefined;
+  /** The same with provenance (MIPI-154): read back through `carriedEntries`, each host locked where it has none. */
+  readonly privateOriginSources?: readonly PrivateOriginEntry[] | undefined;
+  readonly tainted?: boolean | undefined;
 };
 
 // pi-ledger L12: every bot input is admitted with its hop and answer expectation in the same commit.
 export async function admitBotInput(
   tx: Tx,
   conversation: Pick<Conversation, "id" | "admit">,
-  input: {
-    readonly requestId: string;
-    readonly sender: string;
-    readonly text: string;
-    readonly destination: DeliveryDestination;
-    readonly hop: number;
-    readonly mode?: "followUp" | "steer" | undefined;
-    readonly expectedAssignmentId?: string | undefined;
-    /** Pass null only for a reply delivery, which does not start a new assignment. */
-    readonly assignmentId?: string | null | undefined;
-    readonly ownerReply?: DeliveryDestination | undefined;
-    /**
-     * What the text may carry (MIPI-119): the hosts the sender holds private data from, which the target then holds
-     * too, and whether the sender's chat could still see untrusted content, which the target then counts as its own.
-     */
-    readonly privateOrigins?: readonly string[] | undefined;
-    /** The same with provenance (MIPI-154): read back through `carriedEntries`, each host locked where it has none. */
-    readonly privateOriginSources?: readonly PrivateOriginEntry[] | undefined;
-    readonly tainted?: boolean | undefined;
-  },
+  input: BotWorkInput,
   now: number,
 ) {
   const { requestId, sender, text, destination, hop } = input;
   const steering = input.mode === "steer";
+  // A caller's id is trimmed like a steer's target, so the two always compare equal (MIPI-157 PR 2 review).
   let assignmentId =
-    input.assignmentId === null ? undefined : (input.assignmentId ?? crypto.randomUUID());
+    input.assignmentId === null ? undefined : input.assignmentId?.trim() || crypto.randomUUID();
   if (steering) {
     const targetAssignment = input.expectedAssignmentId?.trim() || undefined;
     if (targetAssignment === undefined) throw new AssignmentChanged();
@@ -171,6 +195,16 @@ export async function admitBotInput(
     }
     assignmentId = targetAssignment;
   }
+  // Work a parent hands this worker carries the epoch it was admitted under (MIPI-157), so its answer can be dropped
+  // once the parent stops or redirects the worker. A reply delivery (no assignment) answers no one and carries none.
+  const parent =
+    assignmentId !== undefined &&
+    destination.kind === BOT_REPLY_KIND &&
+    typeof destination.conversationId === "number"
+      ? destination.conversationId
+      : undefined;
+  const assignmentEpoch =
+    parent === undefined ? undefined : await workerEpoch(tx, conversation.id, parent);
   const zone = (await tx.doc(AgentSettings)).timeZone;
   // Before the admission: a transaction reads entries only before its first table write.
   // If whenIdle rejects, let ConversationIdle escape the commit so these provenance writes roll back too.
@@ -195,6 +229,7 @@ export async function admitBotInput(
     {
       submissionId,
       ...(assignmentId === undefined ? {} : { assignmentId }),
+      ...(assignmentEpoch === undefined ? {} : { assignmentEpoch }),
       sourceId: requestId,
       instruction: text,
       conversationId: conversation.id,
@@ -221,9 +256,17 @@ export async function deliverBotReplies(
     await harness.commit((tx) => measureToday(tx, now), BACKGROUND_CONTEXT);
     const next = await harness.commit(async (tx) => {
       const replies = await tx.doc(BotReplies);
-      if (!replies.pending.some(({ id }) => id === reply.id)) return undefined;
+      const stored = replies.pending.find(({ id }) => id === reply.id);
+      if (stored === undefined) return undefined;
       const requestId = `bot:reply:${reply.id}`;
+      // A Stop or Redirect since the worker answered (MIPI-157): the parent never sees the old answer.
+      const superseded = await isSuperseded(tx, {
+        worker: stored.from,
+        parent: stored.target,
+        epoch: stored.assignmentEpoch,
+      });
       if (
+        !superseded &&
         conversation !== undefined &&
         !(await isArchived(tx, conversation.id)) &&
         (await tx.submissionByRequest(conversation.id, requestId)) === undefined

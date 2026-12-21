@@ -32,6 +32,7 @@ import { noteHalt } from "./halts.ts";
 import type { Origins } from "./origin.ts";
 import { PAUSED_REPLY } from "./spend.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
+import { resumeWorkerControls } from "./worker-control.ts";
 import { parseStamp, QUEUE_RESUMED_KIND, userInputText } from "../protocol.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -184,8 +185,16 @@ export class RunControl {
     });
   }
 
-  /** Finishes the Stops a restart cut short, and starts what a pause kept queued. */
+  /**
+   * Finishes the Stops a restart cut short, and starts what a pause kept queued. Then the same for the workers' Stops
+   * and Redirects (MIPI-157, `worker-control.ts`), whose tool may never run again to finish them.
+   */
   async resume(): Promise<void> {
+    await this.#resumeStops();
+    await resumeWorkerControls(this.#harness, { arm: this.#arm, now: this.#now });
+  }
+
+  async #resumeStops(): Promise<void> {
     // A snapshot: every start looks, and one with nothing to finish writes nothing.
     const stops = (await this.#harness.snapshot(RunControlDoc, context))?.stops ?? [];
     const open = stops.filter(({ phase }) => phase !== "done");

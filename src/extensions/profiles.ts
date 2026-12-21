@@ -89,6 +89,7 @@ export const PROFILE_TABLE: ProfileTable = {
     botTools: [
       "create_cobot",
       "message_cobot",
+      "stop_cobot_run",
       "list_cobots",
       "archive_cobot",
       ...PLUG_MANAGE_TOOLS,
@@ -120,8 +121,10 @@ export const PROFILE_TABLE: ProfileTable = {
       "message_bot",
       "list_bots",
       "stop_bot",
+      "stop_bot_run",
       "create_cobot",
       "message_cobot",
+      "stop_cobot_run",
     ],
     toolGroups: COMPUTERS_GROUP,
   },

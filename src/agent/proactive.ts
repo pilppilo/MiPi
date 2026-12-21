@@ -50,6 +50,7 @@ import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
 import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, maxBotHop } from "./bot-hops.ts";
+import { isSuperseded } from "./worker-epochs.ts";
 
 export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
 
@@ -89,6 +90,11 @@ export type ProactiveState = {
     ownerReply?: DeliveryDestination;
     /** The bot assignment this input belongs to, including its steering amendments. */
     assignmentId?: string;
+    /**
+     * The worker's epoch for its parent when this assignment was admitted (MIPI-157, `worker-epochs.ts`). Once a Stop
+     * or Redirect moves it on, the answer is dropped. An older build ignores it.
+     */
+    assignmentEpoch?: number;
     repeating?: true;
     /**
      * What a notice about this input calls it, when it isn't a reminder (an extension's own wake): "The sign-in to
@@ -211,6 +217,7 @@ export async function expectProactive(
     readonly destination: DeliveryDestination;
     readonly ownerReply?: DeliveryDestination;
     readonly assignmentId?: string;
+    readonly assignmentEpoch?: number;
     readonly repeating?: true;
     /** What notices call it, when it isn't a reminder (`ProactiveState["pending"][number].label`). */
     readonly label?: string;
@@ -232,6 +239,9 @@ export async function expectProactive(
         : { ownerReply: { ...expectation.ownerReply } }),
       ...(expectation.repeating ? { repeating: true } : {}),
       ...(expectation.assignmentId === undefined ? {} : { assignmentId: expectation.assignmentId }),
+      ...(expectation.assignmentEpoch === undefined
+        ? {}
+        : { assignmentEpoch: expectation.assignmentEpoch }),
       ...(expectation.label === undefined ? {} : { label: expectation.label }),
     },
   ];
@@ -626,6 +636,15 @@ export async function reconcileAnswers(
     origins.originOf(input.reminderId).source === BOT_ORIGIN.source;
   const ownerReply = (input: ProactiveState["pending"][number]) =>
     input.destination.kind === BOT_REPLY_KIND ? input.ownerReply : pushable(input.destination);
+  /** A worker's assignment its parent stopped or redirected since (MIPI-157): its answer goes nowhere. */
+  const superseded = (input: ProactiveState["pending"][number]) =>
+    input.destination.kind === BOT_REPLY_KIND
+      ? isSuperseded(tx, {
+          worker: input.conversationId,
+          parent: input.destination.conversationId,
+          epoch: input.assignmentEpoch,
+        })
+      : Promise.resolve(false);
   const stopNotice = async (input: ProactiveState["pending"][number], reason: StopReason) => {
     const prefer = ownerReply(input);
     switch (reason) {
@@ -705,6 +724,10 @@ export async function reconcileAnswers(
     for (const item of group) {
       if (item.source !== "proactive") continue;
       const { input } = item;
+      if (await superseded(input)) {
+        recordOutcome(input, "stopped", "superseded");
+        continue;
+      }
       const stop = stopOf.get(input.submissionId);
       if (stop !== undefined) {
         recordOutcome(input, "stopped", stop);
@@ -762,6 +785,15 @@ export async function reconcileAnswers(
             ? { tainted: true as const }
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
+          ...(input.assignmentEpoch === undefined
+            ? {}
+            : {
+                botAssignment: {
+                  from: input.conversationId,
+                  epoch: input.assignmentEpoch,
+                  ...(input.assignmentId === undefined ? {} : { assignmentId: input.assignmentId }),
+                },
+              }),
         });
         continue;
       }
@@ -822,6 +854,10 @@ export async function reconcileAnswers(
       (item.record.reason === "aborted" || item.record.reason === "withdrawn")
     ) {
       recordOutcome(item.input, "stopped", item.record.reason);
+      continue;
+    }
+    if (item.source === "proactive" && (await superseded(item.input))) {
+      recordOutcome(item.input, "stopped", "superseded");
       continue;
     }
     const stop = item.source === "proactive" ? stopOf.get(item.input.submissionId) : undefined;

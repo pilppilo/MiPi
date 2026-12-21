@@ -386,6 +386,7 @@ describe("profile tools at startup", () => {
       "create_cobot",
       "list_cobots",
       "message_cobot",
+      "stop_cobot_run",
       // Managing plugs from chat (MIPI-142, MIPI-144): the purpose bot, never its cobot.
       "plug_add",
       "plug_connect",

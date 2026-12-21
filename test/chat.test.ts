@@ -2422,6 +2422,7 @@ describe("chat application", () => {
     for (const tool of [
       "create_cobot",
       "message_cobot",
+      "stop_cobot_run",
       "list_cobots",
       "archive_cobot",
       "vault_list",
@@ -2560,8 +2561,10 @@ describe("chat application", () => {
               "message_bot",
               "list_bots",
               "stop_bot",
+              "stop_bot_run",
               "create_cobot",
               "message_cobot",
+              "stop_cobot_run",
             ],
           },
         },
