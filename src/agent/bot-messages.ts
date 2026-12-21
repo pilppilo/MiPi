@@ -198,7 +198,9 @@ export async function admitBotInput(
   const steering = input.mode === "steer";
   // A caller's id is trimmed like a steer's target, so the two always compare equal (MIPI-157 PR 2 review).
   let assignmentId =
-    input.assignmentId === null ? undefined : input.assignmentId?.trim() || crypto.randomUUID();
+    input.assignmentId === null ? undefined : (input.assignmentId?.trim() ?? crypto.randomUUID());
+  // The caller would go on with an ID nothing answers to: refused rather than replaced with one it never sees.
+  if (assignmentId === "") throw new Error("Bot work needs an assignment ID that isn't blank.");
   if (steering) {
     const targetAssignment = input.expectedAssignmentId?.trim() || undefined;
     if (targetAssignment === undefined) throw new AssignmentChanged();

@@ -41,6 +41,7 @@ import {
   beginWorkerControl,
   finishWorkerControl,
   replacementOf,
+  replacementSkip,
   type WorkerControlRecord,
   type WorkerSkip,
   type WorkerTargetRefusal,
@@ -281,14 +282,16 @@ const staleAssignment =
 function refusalText(refusal: WorkerTargetRefusal, name: string): string {
   if (refusal.kind === "stale") return staleAssignment;
   const list = refusal.assignments
-    .map(({ id, state, text }) => {
+    .map(({ id, state, text, together }) => {
       const words = text === "" ? "" : `: ${JSON.stringify(clipForCard(text.slice(0, 160)))}`;
-      return `- ${id} (${state})${words}`;
+      const others =
+        together === undefined ? "" : `, answered together with ${together.join(", ")}`;
+      return `- ${id} (${state}${others})${words}`;
     })
     .join("\n");
   switch (refusal.kind) {
     case "choose":
-      return `Nothing was stopped: ${name} has ${refusal.assignments.length} assignments from you. Unless the conversation already makes clear which one is meant, ask the owner which to stop. Then call this again with its expectedAssignmentId, or with all set to true for everything.\n${list}`;
+      return `Nothing was stopped: ${name} has ${refusal.assignments.length} assignments from you. Unless the conversation already makes clear which one is meant, ask the owner which to stop. Then call this again with its expectedAssignmentId, or with all set to true for everything. Ones answered together can't be stopped one at a time.\n${list}`;
     case "merged":
       return `Nothing was stopped: ${name} is answering these together, so one can't be cancelled alone. Ask the owner whether to stop all of ${name}'s work from you (the stop tool with all set to true) or leave it running.\n${list}`;
     default: {
@@ -313,7 +316,7 @@ function targetRefusal(mode: WorkerMessage["mode"], given: string | undefined) {
 const assignmentLabel = (id: string | undefined) =>
   id === undefined ? "" : ` Assignment ID: ${id}.`;
 
-function messageWorkResult(sent: SentWork, name: string) {
+function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mode"]) {
   switch (sent.kind) {
     case "held":
       throw new Error(`Bot work is on hold (${sent.gate}).`);
@@ -323,7 +326,7 @@ function messageWorkResult(sent: SentWork, name: string) {
       return result(refusalText(sent.refusal, name));
     case "sent":
       return result(
-        `Sent work to ${name}. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
+        `${mode === "steer" ? `Steered ${name}'s work` : `Sent work to ${name}`}. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
       );
     case "redirected":
       if (sent.skipped !== undefined) {
@@ -489,6 +492,7 @@ async function sendBotWork(
           },
           now,
         );
+        if (began.kind === "nothing") return { kind: "stale" };
         if (began.kind !== "begun") return { kind: "refused", refusal: began };
         receipt.stopped = stoppedOf(began.record);
       } else {
@@ -523,12 +527,8 @@ async function sendBotWork(
     // Kept on the receipt too: a late replay may find the control's record pruned.
     const { stopped, skipped } = await api.commit(async (tx) => {
       const receipt = await tx.doc(BotToolReceipt, api.taskId);
-      if (record?.skipped !== undefined) {
-        receipt.skipped = {
-          why: record.skipped,
-          ...(record.reason === undefined ? {} : { reason: record.reason }),
-        };
-      }
+      const skip = receipt.skipped ?? (await replacementSkip(tx, to.id, requestId, record));
+      if (skip !== undefined) receipt.skipped = { ...skip };
       return {
         stopped: copyStopped(receipt.stopped),
         skipped: receipt.skipped === undefined ? undefined : { ...receipt.skipped },
@@ -595,6 +595,11 @@ async function stopWorkerRun(
       },
       api.now(),
     );
+    if (outcome.kind === "nothing") {
+      // On the receipt all the same: a replay never stops work sent after this.
+      receipt.id = worker;
+      return "begun" as const;
+    }
     if (outcome.kind !== "begun") return outcome;
     receipt.id = worker;
     receipt.stopped = stoppedOf(outcome.record);
@@ -652,15 +657,16 @@ const cobotSummary = (args: Readonly<Record<string, unknown>>, verb: string): st
   `${verb} ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? args["task"] ?? args["purpose"] ?? "")))}`;
 
 /** A steer or redirect also names the assignment the owner is being asked to amend or replace. */
-const messageSummary = (args: Readonly<Record<string, unknown>>, verb: string): string => {
+const messageSummary = (args: Readonly<Record<string, unknown>>, to: "bot" | "cobot"): string => {
+  const whom = to === "cobot" ? " the cobot" : "";
   const assignment = clipForCard(String(args["expectedAssignmentId"] ?? "").trim());
   switch (args["mode"]) {
     case "steer":
-      return `${cobotSummary(args, "Steer")} (assignment ${assignment})`;
+      return `${cobotSummary(args, `Steer${whom}`)} (assignment ${assignment})`;
     case "redirect":
-      return `${cobotSummary(args, "Redirect")} (replacing assignment ${assignment})`;
+      return `${cobotSummary(args, `Redirect${whom}`)} (replacing assignment ${assignment})`;
     default:
-      return cobotSummary(args, verb);
+      return cobotSummary(args, `Message${whom}`);
   }
 };
 
@@ -751,7 +757,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_bot",
       description:
-        "Send work to a purpose bot, or steer or redirect a running assignment using its ID. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
+        "Send work to a purpose bot, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
       parameters: messageParameters,
       replay: "safe",
       // MIPI-120: a turn that read outside content asks before handing work on, so a
@@ -759,7 +765,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       approval: {
         kind: "self",
         describe: (args) => ({
-          summary: messageSummary(args, "Message"),
+          summary: messageSummary(args, "bot"),
           reason: UNTRUSTED_GATE_REASON,
         }),
       },
@@ -806,14 +812,11 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
               mode === "steer" || mode === "redirect"
                 ? messageSummary(
                     { name, text, mode, expectedAssignmentId: targetAssignment },
-                    "Message",
+                    "bot",
                   )
                 : undefined,
             baseSummary: () =>
-              messageSummary(
-                { name, text, mode, expectedAssignmentId: targetAssignment },
-                "Message",
-              ),
+              messageSummary({ name, text, mode, expectedAssignmentId: targetAssignment }, "bot"),
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -833,7 +836,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           tainted: false,
           at: "message_bot",
         });
-        return messageWorkResult(sentNow, name);
+        return messageWorkResult(sentNow, name, mode);
       },
     },
     {
@@ -1030,13 +1033,13 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_cobot",
       description:
-        "Send work to one of your live cobots by name, or steer or redirect a running assignment using its ID. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
+        "Send work to one of your live cobots by name, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
       parameters: messageParameters,
       replay: "safe",
       approval: {
         kind: "self",
         describe: (args) => ({
-          summary: messageSummary(args, "Message the cobot"),
+          summary: messageSummary(args, "cobot"),
           reason: UNTRUSTED_GATE_REASON,
         }),
       },
@@ -1069,14 +1072,11 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
               mode === "steer" || mode === "redirect"
                 ? messageSummary(
                     { name, text, mode, expectedAssignmentId: targetAssignment },
-                    "Message the cobot",
+                    "cobot",
                   )
                 : undefined,
             baseSummary: () =>
-              messageSummary(
-                { name, text, mode, expectedAssignmentId: targetAssignment },
-                "Message the cobot",
-              ),
+              messageSummary({ name, text, mode, expectedAssignmentId: targetAssignment }, "cobot"),
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -1095,7 +1095,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           tainted: true,
           at: "message_cobot",
         });
-        return messageWorkResult(sentNow, name);
+        return messageWorkResult(sentNow, name, mode);
       },
     },
     {

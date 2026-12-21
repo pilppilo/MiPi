@@ -147,6 +147,8 @@ export type WorkerAssignment = {
   readonly state: "running" | "queued" | "finished";
   /** The work, as the parent worded it: what the tool shows when it asks which one is meant. */
   readonly text: string;
+  /** The assignments the worker answers together with it (`choose` only): these stop only as one. */
+  readonly together?: readonly string[];
 };
 
 /** Why a control cancels nothing. */
@@ -263,29 +265,48 @@ function selectTarget(
   { expectedAssignmentId, all }: Pick<WorkerControlRequest, "expectedAssignmentId" | "all">,
 ): { readonly kind: "target"; readonly ids: ReadonlySet<string> } | WorkerTargetRefusal {
   const every = [...work.assignments.values()];
+  // Answered together, in one run or already in one reply: cancelling one would take the others with it.
+  const groups = [
+    [...work.running.values()],
+    ...work.answers.values(),
+    ...work.replies.values(),
+    ...work.inbox.values(),
+  ];
+  const answeredWith = (id: string) => {
+    const together = new Set(groups.filter((ids) => ids.includes(id)).flat());
+    together.delete(id);
+    return together;
+  };
   if (all === true) return { kind: "target", ids: new Set(work.assignments.keys()) };
   let id = expectedAssignmentId;
   if (id === undefined) {
     // "Stop it" means what it is doing or will do; with nothing left to do, the answer it hasn't delivered.
     const live = every.filter(({ state }) => state !== "finished");
     const candidates = live.length > 0 ? live : every;
-    if (candidates.length > 1) return { kind: "choose", assignments: candidates };
+    if (candidates.length > 1) {
+      // All answered together: naming one would only be refused, so the question is whether to stop them all.
+      const [first] = candidates;
+      const together = answeredWith(first!.id).add(first!.id);
+      if (candidates.every((candidate) => together.has(candidate.id))) {
+        return { kind: "merged", assignments: candidates };
+      }
+      return {
+        kind: "choose",
+        assignments: candidates.map((candidate) => {
+          const others = [...answeredWith(candidate.id)];
+          return others.length === 0 ? candidate : { ...candidate, together: others };
+        }),
+      };
+    }
     id = candidates[0]?.id;
     if (id === undefined) return { kind: "target", ids: new Set() };
   } else if (!work.assignments.has(id)) {
     return { kind: "stale" };
   }
-  // Answered together, in one run or already in one reply: cancelling one would take the others with it.
-  const target = id;
-  const run = [...work.running.values()];
-  const together = new Set(
-    [run, ...work.answers.values(), ...work.replies.values(), ...work.inbox.values()]
-      .filter((ids) => ids.includes(target))
-      .flat(),
-  );
+  const together = answeredWith(id).add(id);
   return together.size > 1
     ? { kind: "merged", assignments: every.filter((assignment) => together.has(assignment.id)) }
-    : { kind: "target", ids: new Set([target]) };
+    : { kind: "target", ids: together };
 }
 
 /** Why a Redirect of `expected` would be refused now, or undefined: asked before the owner is shown a card. */
@@ -315,6 +336,8 @@ export type WorkerControlRequest = {
 
 export type BeganControl =
   | { readonly kind: "begun"; readonly record: WorkerControlRecord }
+  /** A Stop with none of the parent's work there: nothing is recorded, and there is nothing to finish. */
+  | { readonly kind: "nothing" }
   | WorkerTargetRefusal;
 
 /**
@@ -343,6 +366,7 @@ export async function beginWorkerControl(
   const selected = selectTarget(work, request);
   if (selected.kind !== "target") return selected;
   const { ids } = selected;
+  if (ids.size === 0 && request.kind === "stop") return { kind: "nothing" };
   const cancelled = (assignments: readonly string[]) => assignments.some((id) => ids.has(id));
   const inState = (states: readonly WorkerAssignment["state"][], targeted: boolean) =>
     [...work.assignments.values()]
@@ -536,6 +560,28 @@ export async function finishWorkerControl(
         .then(() => host.commit(finish, context));
     });
   });
+}
+
+/**
+ * Why a Redirect's replacement never started, or undefined. Without its record (pruned before a late replay asked), the
+ * submission says whether it did.
+ */
+export async function replacementSkip(
+  tx: Tx,
+  worker: ConversationId,
+  requestId: string,
+  record: WorkerControlRecord | undefined,
+): Promise<{ why: WorkerSkip; reason?: string } | undefined> {
+  if (record === undefined) {
+    return (await tx.submissionByRequest(worker, requestId)) === undefined
+      ? { why: "refused", reason: "it never started" }
+      : undefined;
+  }
+  if (record.skipped === undefined) return undefined;
+  return {
+    why: record.skipped,
+    ...(record.reason === undefined ? {} : { reason: record.reason }),
+  };
 }
 
 /** The worker's queue wouldn't take a Redirect's replacement (it is full, say). */

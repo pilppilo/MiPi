@@ -16,7 +16,8 @@ MIPI-157 PR 3: Durable worker Stop and Redirect.
 - Each assignment a parent hands a worker carries the epoch it was admitted under, and so does its answer. Answer settlement and reply delivery drop an answer from before the parent's latest Stop or Redirect, including one that was already queued for delivery or survived a restart.
 - Only the parent's own queued work is withdrawn. Everything else queued on the worker stays, whichever door it came through, and starts again after the Stop.
 - A steer is refused once its assignment was stopped or redirected, even while the worker's run is still ending.
-- A caller-supplied `assignmentId` is trimmed, like a steer's target.
+- A caller-supplied `assignmentId` is trimmed, like a steer's target, and a blank one is refused.
+- A steer's result says it steered, and its approval card names a cobot as one.
 
 **Pi Durable**
 

@@ -42,6 +42,7 @@ import {
   beginWorkerControl,
   finishWorkerControl,
   replacementOf,
+  replacementSkip,
   type WorkerControlRequest,
   WorkerControlDoc,
 } from "../src/agent/worker-control.ts";
@@ -1021,7 +1022,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
       expect(asked.refs).toHaveLength(1);
       const card = await describeApproval(harness, asked.refs[0]!, extensions.tools, ctx);
       expect(card?.summary).toContain(
-        'Redirect Scout: "replacement work" (replacing assignment A)',
+        'Redirect the cobot Scout: "replacement work" (replacing assignment A)',
       );
       expect(card?.summary).toContain("mail.example");
       // Nothing is cancelled while the card waits.
@@ -1191,6 +1192,15 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
     } finally {
       started.resolve();
       await harness.close(ctx);
+    }
+  });
+
+  it("refuses a blank caller-supplied assignment ID, which nothing could ever name", async () => {
+    const agent = await scout(() => say("Done."));
+    try {
+      await expect(agent.assign("  ", "work A")).rejects.toThrow("isn't blank");
+    } finally {
+      await agent.harness.close(ctx);
     }
   });
 
@@ -1417,6 +1427,24 @@ describe("what a worker Stop or Redirect cancels (MIPI-157, the owner's rules)",
           ],
         });
       }
+      // None named, and they are all there is: asked at once whether to stop them together, never which one.
+      expect(await agent.begin("stop-any", {})).toMatchObject({
+        kind: "merged",
+        assignments: [{ id: "B" }, { id: "C" }],
+      });
+      // With another beside them it does ask which, and says those two go together.
+      const d = await agent.assign("D", "work D");
+      expect(await agent.begin("stop-which", {})).toEqual({
+        kind: "choose",
+        assignments: [
+          { id: "B", state: "running", text: "work B", together: ["C"] },
+          { id: "C", state: "running", text: "work C", together: ["B"] },
+          { id: "D", state: "queued", text: "work D" },
+        ],
+      });
+      await agent.begin("stop-d", { expectedAssignmentId: "D" });
+      await agent.finish("stop-d");
+      expect(await settled(agent.harness, d)).toMatchObject({ reason: "aborted" });
       expect(await live()).toEqual([b, c]);
       expect(await agent.begin("stop-all", { all: true })).toMatchObject({
         kind: "begun",
@@ -1519,6 +1547,7 @@ describe("what a worker Stop or Redirect cancels (MIPI-157, the owner's rules)",
       const answers = [await settled(agent.harness, b), await settled(agent.harness, c)];
       expect(answers[0]).toMatchObject({ status: "done" });
       expect(answers[1]).toMatchObject({ answer: (answers[0] as { answer: number }).answer });
+      expect(await agent.begin("stop-any", {})).toMatchObject({ kind: "merged" });
       for (const replacement of [undefined, "R"]) {
         expect(
           await agent.begin("stop-b", { expectedAssignmentId: "B" }, replacement),
@@ -1781,6 +1810,46 @@ describe("what a worker Stop or Redirect cancels (MIPI-157, the owner's rules)",
     },
   );
 
+  it.each([{}, { all: true }])(
+    "changes nothing when there is nothing to stop (%o), and leaves others' queued work as it is",
+    async (target) => {
+      const agent = await scout(() => say("Done."));
+      const { harness, worker, workerId } = agent;
+      try {
+        await agent.pause(true);
+        const entries = async () => (await worker.entries({}, 50, undefined, ctx)).items.length;
+        const before = await entries();
+        expect(await agent.begin("stop", target)).toEqual({ kind: "nothing" });
+        expect(await agent.finish("stop")).toBeUndefined();
+        expect((await harness.snapshot(WorkerControlDoc, ctx))?.records ?? []).toEqual([]);
+        expect((await harness.snapshot(WorkerEpochs, ctx))?.epochs ?? {}).toEqual({});
+        expect((await harness.snapshot(Halts, workerId, ctx))?.count ?? 0).toBe(0);
+        expect(await entries()).toBe(before);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
+  it("tells a late replay of a Redirect whether its replacement ever started, without its record", async () => {
+    const agent = await scout(() => say("Done."));
+    const { harness, workerId, main } = agent;
+    const skip = (call: string) =>
+      harness.commit(
+        (tx) => replacementSkip(tx, workerId, `bot:${main.id}:${call}`, undefined),
+        ctx,
+      );
+    try {
+      await settled(harness, await agent.assign("A", "work A"));
+      await agent.begin("ran", { expectedAssignmentId: "A" }, "R");
+      await agent.finish("ran");
+      expect(await skip("ran")).toBeUndefined();
+      expect(await skip("never")).toMatchObject({ why: "refused" });
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("finishes the other workers' controls when one fails, and reports the failure", async () => {
     const agent = await scout(() => say("Done."));
     const { harness, main, profiles, workerId } = agent;
@@ -1795,7 +1864,30 @@ describe("what a worker Stop or Redirect cancels (MIPI-157, the owner's rules)",
           ),
         ctx,
       );
+      await agent.assign("A", "work A");
       await agent.begin("one", { all: true });
+      const second = (await harness.conversation(other, ctx))!;
+      await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            second,
+            {
+              requestId: `bot:${main.id}:second`,
+              sender: "MiPi",
+              text: "second work",
+              hop: 1,
+              destination: {
+                kind: BOT_REPLY_KIND,
+                conversationId: main.id,
+                name: "Second",
+                hop: 1,
+              },
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
       await harness.commit(
         (tx) =>
           beginWorkerControl(
