@@ -43,6 +43,7 @@ import {
   heldAsMeasured,
   backgroundHoldNow,
   heldUntil,
+  type Hold,
   measureToday,
   runsOff,
   runsOffNow,
@@ -83,6 +84,11 @@ export type PassMark = {
   failures?: number;
   /** No pass before this time (put off while busy, or waiting after a failure). */
   notBefore?: number;
+  /**
+   * `notBefore` waits for the spend cap, so it counts only while the cap holds (MIPI-180): the owner may raise it before
+   * midnight. An older build ignores this and waits.
+   */
+  heldFor?: "spend-cap";
 };
 
 export type MemoryPassState = {
@@ -228,10 +234,26 @@ async function newestActivity(
 function dueAt(
   activity: { readonly entry: number; readonly at: number },
   mark: PassMark | undefined,
+  /** Whether the spend cap holds now: a wait for it ends with it, whatever time was stored. */
+  spendHeld: boolean,
 ): number | undefined {
   if (activity.entry <= (mark?.entry ?? 0)) return undefined;
-  return Math.max(activity.at + MEMORY_IDLE_MS, mark?.notBefore ?? 0);
+  const over = mark?.heldFor === "spend-cap" && !spendHeld;
+  return Math.max(activity.at + MEMORY_IDLE_MS, over ? 0 : (mark?.notBefore ?? 0));
 }
+
+/** A mark put off until `notBefore`: its failures stay, and only a wait for the spend cap is tagged as one. */
+const putOff = (
+  mark: PassMark | undefined,
+  entry: number,
+  notBefore: number,
+  hold?: Hold,
+): PassMark => ({
+  entry,
+  ...(mark?.failures === undefined ? {} : { failures: mark.failures }),
+  notBefore,
+  ...(hold === "spend-cap" ? { heldFor: hold } : {}),
+});
 
 /** What a pass decided before any request. */
 export type PassPlan =
@@ -273,7 +295,7 @@ export async function planPass(
   const mark = markOf(state, conversationId);
   const activity = await newestActivity(tx, conversationId);
   if (activity === undefined) return { kind: "skip", reason: "empty" };
-  const due = dueAt(activity, mark);
+  const due = dueAt(activity, mark, (await heldAsMeasured(tx, now)) === "spend-cap");
   if (due === undefined) return { kind: "skip", reason: "nothing new" };
   if (due > now) return { kind: "later", at: due, reason: "not idle yet" };
   // Moves the mark past a range that has nothing to save, in this commit.
@@ -286,11 +308,7 @@ export async function planPass(
   }
   const live = await tx.doc(LiveDoc, conversationId);
   if (live.run !== undefined || (await tx.doc(InboxDoc, conversationId)).items.length > 0) {
-    setMark(state, conversationId, {
-      ...mark,
-      entry: mark?.entry ?? 0,
-      notBefore: now + MEMORY_IDLE_MS,
-    });
+    setMark(state, conversationId, putOff(mark, mark?.entry ?? 0, now + MEMORY_IDLE_MS));
     return { kind: "later", at: now + MEMORY_IDLE_MS, reason: "busy" };
   }
   const from = mark?.entry ?? 0;
@@ -330,8 +348,8 @@ export async function planPass(
   if (external) return advance(to, "external input");
   if (!hasUser) return advance(to, "no message from a person");
   // The range waits in these cases, so what was said in it can still be saved later.
-  const wait = (at: number, reason: string): PassPlan => {
-    setMark(state, conversationId, { ...mark, entry: from, notBefore: at });
+  const wait = (at: number, reason: string, hold?: Hold): PassPlan => {
+    setMark(state, conversationId, putOff(mark, from, at, hold));
     return { kind: "later", at, reason };
   };
   const memory = await tx.doc(MemoryDoc);
@@ -339,11 +357,12 @@ export async function planPass(
   // pass out until a lesson is forgotten or the runs resume (`#earliest`), so it never wakes just to wait again.
   if (memory.lessons.length >= MAX_LESSONS) return { kind: "skip", reason: "memory full" };
   if (await runsOff(tx)) return { kind: "skip", reason: "paused" };
-  // Paused (`MIPI_PAUSED`): as above. Over the spend cap: the range waits for Chicago midnight (M9).
+  // Paused (`MIPI_PAUSED`): as above. Over the spend cap: the range waits for Chicago midnight (M9), or until
+  // the owner raises the cap (`heldFor`).
   const hold = await heldAsMeasured(tx, now);
   if (hold === "paused") return { kind: "skip", reason: "paused" };
   if (hold !== undefined)
-    return wait(await heldUntil(tx, hold, now), hold === "spend-cap" ? "spend cap" : hold);
+    return wait(await heldUntil(tx, hold, now), hold === "spend-cap" ? "spend cap" : hold, hold);
   // Today's passes used: the range waits for Chicago midnight, so the alarm doesn't come straight back for it.
   const day = chicagoDay(now);
   const used = state.cap?.day === day ? state.cap.count : 0;
@@ -513,7 +532,7 @@ export class MemoryPassRuntime {
     }, context);
     let earliest: number | undefined;
     for (const { id, entry, at: activeAt } of activities) {
-      const at = dueAt({ entry, at: activeAt }, markOf(state, id));
+      const at = dueAt({ entry, at: activeAt }, markOf(state, id), hold.spendHeld);
       if (at !== undefined && (earliest === undefined || at < earliest)) earliest = at;
     }
     return earliest === undefined || notBefore === undefined
@@ -622,11 +641,8 @@ export class MemoryPassRuntime {
         if (planLimited) {
           const now = this.#now();
           const hold = await heldAsMeasured(tx, now);
-          setMark(state, conversationId, {
-            ...mark,
-            entry: plan.from,
-            notBefore: hold === undefined ? now : await heldUntil(tx, hold, now),
-          });
+          const until = hold === undefined ? now : await heldUntil(tx, hold, now);
+          setMark(state, conversationId, putOff(mark, plan.from, until, hold));
           return;
         }
         const failures = (mark?.failures ?? 0) + 1;

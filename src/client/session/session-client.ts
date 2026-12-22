@@ -35,6 +35,7 @@ import {
   type Page,
   type PromptMode,
   type ProviderSetting,
+  type DailyCapsChange,
   type UsageReadout,
   type BotPersonality,
 } from "../../protocol.ts";
@@ -108,6 +109,7 @@ type SettingsCommand = Extract<
   {
     readonly type:
       | "settings.update"
+      | "usage.caps.update"
       | "provider.save"
       | "provider.delete"
       | "model.save"
@@ -115,13 +117,22 @@ type SettingsCommand = Extract<
   }
 >;
 const SETTINGS_COMMANDS = new Set<string>([
+  "usage.caps.update",
   "settings.update",
   "provider.save",
   "provider.delete",
   "model.save",
   "model.delete",
 ]);
-const MODELS_UNAVAILABLE = "This agent can't change models and providers.";
+/** The capability each settings command needs, and what to say without it. */
+const MODELS_CONFIGURE = {
+  capability: "models.configure",
+  missing: "This agent can't change models and providers.",
+} as const;
+const USAGE_CONFIGURE = {
+  capability: "usage.configure",
+  missing: "This agent can't change its daily caps here.",
+} as const;
 const SETTINGS_CONNECTION_CLOSED = "The connection closed before the agent answered.";
 
 const NO_APPROVALS: readonly ApprovalSummary[] = [];
@@ -494,6 +505,13 @@ export class SessionClient {
     if (this.#state.usageLoading) this.#update({ ...this.#state, usageLoading: false });
   }
 
+  /** The caps changed: a read still in flight may carry the old ones, so it is dropped for the result's readout. */
+  #capsChanged(usage: UsageReadout | undefined): void {
+    this.#cancelUsage();
+    if (usage === undefined) this.refreshUsage();
+    else this.#update({ ...this.#state, usage, usageError: undefined });
+  }
+
   #requestUsage(transport: Transport): void {
     const requestId = this.#platform.randomId();
     this.#usageRequest = requestId;
@@ -582,6 +600,7 @@ export class SessionClient {
     if (parsed.type === "command.result" && this.#mutations.has(parsed.requestId)) {
       const complete = this.#mutations.get(parsed.requestId)!;
       this.#mutations.delete(parsed.requestId);
+      if (parsed.command === "usage.caps.update" && parsed.ok) this.#capsChanged(parsed.usage);
       complete(
         parsed.ok ? { ok: true } : { ok: false, message: parsed.error.message },
         parsed.ok ? parsed.options : undefined,
@@ -1150,7 +1169,14 @@ export class SessionClient {
         conversationId,
         ...change,
       },
-      false,
+      null,
+    );
+
+  /** Changes the daily round and spend caps (MIPI-180). The usage shown follows from the result. */
+  readonly updateDailyCaps = (change: DailyCapsChange): Promise<MutationResult> =>
+    this.#mutate(
+      { type: "usage.caps.update", requestId: this.#platform.randomId(), ...change },
+      USAGE_CONFIGURE,
     );
 
   /** The agent's defaults: model, thinking effort and compaction. Null clears a saved one. */
@@ -1185,14 +1211,15 @@ export class SessionClient {
 
   /**
    * Sends a settings command and resolves with its result. Not retried: each is a whole replacement the owner can
-   * send again, and a closed connection settles it as not done. The settings commands need `models.configure`.
+   * send again, and a closed connection settles it as not done. The settings commands need a capability: `models.configure`, unless
+   * the caller names another.
    */
   #mutate(
     command: SettingsCommand | Extract<ClientCommand, { readonly type: "conversation.configure" }>,
-    needsCapability = true,
+    needs: typeof MODELS_CONFIGURE | typeof USAGE_CONFIGURE | null = MODELS_CONFIGURE,
   ): Promise<MutationResult> {
-    if (needsCapability && !this.#capabilities.has("models.configure")) {
-      return Promise.resolve({ ok: false, message: MODELS_UNAVAILABLE });
+    if (needs !== null && !this.#capabilities.has(needs.capability)) {
+      return Promise.resolve({ ok: false, message: needs.missing });
     }
     // A settings command reports only to its form. A bot's configure also keeps the session's error line, as before.
     const sessionError = !SETTINGS_COMMANDS.has(command.type);

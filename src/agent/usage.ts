@@ -217,6 +217,9 @@ export async function rollUpUsage(tx: Tx): Promise<UsageRollup> {
   return rollup;
 }
 
+/** The daily caps the lane is deployed with (`MIPI_DAILY_RUN_CAP`, `MIPI_DAILY_SPEND_CAP`). */
+export type LaneCaps = { readonly run: number; readonly spend: number | undefined };
+
 /**
  * Today's readout, with today's spend measured first from the same scan as the breakdown. `fresh: false` measures
  * nothing and asks no provider: it shows the spend as last measured and what providers said in the last five
@@ -227,8 +230,13 @@ export async function readUsage(
   harness: Harness,
   providers: ProviderUsageCache,
   now: number,
-  options: { readonly fresh?: boolean } = {},
+  options: {
+    readonly fresh?: boolean;
+    /** The lane's own caps, which apply without the owner's (`spend` undefined: no cap). */
+    readonly laneCaps?: LaneCaps;
+  } = {},
 ): Promise<UsageReadout> {
+  const { laneCaps } = options;
   const day = chicagoDay(now);
   const own = await harness.commit(async (tx) => {
     const rollup = await rollUpUsage(tx);
@@ -241,8 +249,13 @@ export async function readUsage(
       day,
       spent: spentToday(spend, now),
       ...(spend.limit === undefined ? {} : { cap: spend.limit }),
+      ...(laneCaps === undefined ? {} : { capDefault: laneCaps.spend ?? null }),
+      ...(spend.limitOverride === undefined ? {} : { capCustom: true as const }),
       ...(held === undefined ? {} : { held }),
-      runs: await runCap(tx, now),
+      runs: {
+        ...(await runCap(tx, now)),
+        ...(laneCaps === undefined ? {} : { defaultCap: laneCaps.run }),
+      },
       ...(limits.length === 0 ? {} : { limits }),
       models: rollup.models(),
       ...(tools === undefined ? {} : { tools }),

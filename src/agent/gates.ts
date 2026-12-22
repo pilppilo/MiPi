@@ -104,6 +104,7 @@ export async function backgroundHoldNow(harness: Harness, now: number) {
   );
   return {
     paused: cap === "paused",
+    spendHeld: cap === "spend-cap",
     until: maxDeadline(cap === "spend-cap" ? afterNextChicagoMidnight(now) : undefined, provider),
   };
 }
@@ -153,7 +154,7 @@ export async function proactiveHold(tx: Tx, now: number): Promise<ProactiveHold 
   );
 }
 
-/** Whether the run cap is 0 (`MIPI_DAILY_RUN_CAP=0`): proactive and background work is switched off. */
+/** Whether the run cap is 0 (the owner's, or `MIPI_DAILY_RUN_CAP=0`): proactive and background work is switched off. */
 export async function runsOff(tx: Tx): Promise<boolean> {
   return (await tx.doc(Proactive)).limit === 0;
 }
@@ -163,12 +164,16 @@ export async function runsOffNow(harness: Harness): Promise<boolean> {
   return (await harness.snapshot(Proactive, BACKGROUND_CONTEXT))?.limit === 0;
 }
 
-/** Today's proactive rounds and the cap in force, for the readout. */
-export async function runCap(tx: Tx, now: number): Promise<{ used: number; cap: number }> {
+/** Today's proactive rounds, the cap in force and whether it is the owner's own, for the readout. */
+export async function runCap(
+  tx: Tx,
+  now: number,
+): Promise<{ used: number; cap: number; custom?: true }> {
   const proactive = await tx.doc(Proactive);
   return {
     used: proactive.cap?.day === chicagoDay(now) ? proactive.cap.count : 0,
     cap: proactive.limit ?? DEFAULT_DAILY_RUN_CAP,
+    ...(proactive.limitOverride === undefined ? {} : { custom: true }),
   };
 }
 

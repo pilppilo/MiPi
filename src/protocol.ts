@@ -717,19 +717,62 @@ export interface UsageReadout {
   readonly day: string;
   /** Dollars MiPi spent today by its own estimate (pi-ai list prices), whatever the provider bills. */
   readonly spent: number;
-  /** `MIPI_DAILY_SPEND_CAP`, dollars; unset: no cap. */
+  /** The daily spend cap in force, dollars; unset: no cap. */
   readonly cap?: number;
+  /** The lane's own spend cap (`MIPI_DAILY_SPEND_CAP`); null: none. Absent from an older agent. */
+  readonly capDefault?: number | null;
+  /** The owner set the spend cap in force, or turned it off (MIPI-180). */
+  readonly capCustom?: true;
   /** Why background work is held now. */
   readonly held?: HoldReason;
   readonly limits?: readonly ProviderLimitNotice[];
-  /** Model rounds scheduled runs took today, of the run cap (`MIPI_DAILY_RUN_CAP`). */
-  readonly runs: { readonly used: number; readonly cap: number };
+  /** Model rounds reminders and bot work took today, of the run cap in force. */
+  readonly runs: {
+    readonly used: number;
+    readonly cap: number;
+    /** The lane's own run cap (`MIPI_DAILY_RUN_CAP`). Absent from an older agent. */
+    readonly defaultCap?: number;
+    /** The owner set the cap in force (MIPI-180). */
+    readonly custom?: true;
+  };
   readonly providers: readonly ProviderUsage[];
   /** All time, by provider then cost; empty from an older agent. */
   readonly models: readonly ModelUsageRow[];
   /** All time, by tool; absent when no tool reported usage (and from an older agent). */
   readonly tools?: readonly ToolUsageRow[];
 }
+
+/** The most model rounds a day the owner can set. */
+export const MAX_DAILY_RUN_CAP = 1_000_000;
+/** The highest daily spend cap the owner can set, in dollars. */
+export const MAX_DAILY_SPEND_CAP = 10_000;
+
+/**
+ * A change of the daily caps (MIPI-180), at least one of them. `default` goes back to the lane's own; `off` is no spend
+ * cap. Only the owner sends it, from Settings → Usage; never a model tool, a relay route or an extension.
+ */
+export interface DailyCapsChange {
+  readonly dailyRunCap?:
+    | { readonly kind: "value"; readonly value: number }
+    | { readonly kind: "default" };
+  readonly dailySpendCap?:
+    | { readonly kind: "value"; readonly value: number }
+    | { readonly kind: "off" }
+    | { readonly kind: "default" };
+}
+
+/** Why a round cap can't be set, or undefined when it can. The form and the agent both ask. */
+export const runCapProblem = (value: number): string | undefined =>
+  Number.isInteger(value) && value >= 0 && value <= MAX_DAILY_RUN_CAP
+    ? undefined
+    : `The daily round cap must be a whole number from 0 to ${MAX_DAILY_RUN_CAP.toLocaleString("en-US")}.`;
+
+/** Why a spend cap can't be set, or undefined when it can. The form and the agent both ask. */
+export const spendCapProblem = (value: number): string | undefined =>
+  // An amount under a cent would round to 0, which holds everything: refused rather than guessed.
+  Number.isFinite(value) && (value === 0 || value >= 0.01) && value <= MAX_DAILY_SPEND_CAP
+    ? undefined
+    : `The daily spend cap must be $0, or from $0.01 to $${MAX_DAILY_SPEND_CAP.toLocaleString("en-US")}.`;
 
 /** How bad a diagnostic event is (COD-216). */
 export const DIAG_LEVELS = ["debug", "info", "warn", "error"] as const;
@@ -866,6 +909,7 @@ export const CORE_CAPABILITIES = [
   "presence.visible",
   "run.control",
   "usage",
+  "usage.configure",
   "vault",
 ] as const;
 export type CoreCapability = (typeof CORE_CAPABILITIES)[number];
@@ -1167,6 +1211,11 @@ export type ClientCommand =
       readonly requestId: string;
     }
   | ({
+      /** Changes the daily caps (MIPI-180, `usage.configure`). The result carries the usage readout. */
+      readonly type: "usage.caps.update";
+      readonly requestId: string;
+    } & DailyCapsChange)
+  | ({
       readonly type: "settings.update";
       readonly requestId: string;
     } & ModelDefaultsPatch)
@@ -1290,7 +1339,7 @@ export type CommandResult =
       readonly page?: { readonly items: readonly EntryRecord[]; readonly next?: Cursor };
       /** For `options.list`. */
       readonly options?: Options;
-      /** For `usage.read`. */
+      /** For `usage.read` and `usage.caps.update`. */
       readonly usage?: UsageReadout;
       /** For `diag.subscribe`. */
       readonly diag?: DiagSnapshot;
@@ -2198,10 +2247,21 @@ export const parseUsageReadout = (value: unknown): UsageReadout => {
     day: value.day,
     spent: finite(value.spent, "usage spent"),
     ...(value.cap === undefined ? {} : { cap: finite(value.cap, "usage cap") }),
+    ...(value.capDefault === undefined
+      ? {}
+      : {
+          capDefault:
+            value.capDefault === null ? null : finite(value.capDefault, "usage default cap"),
+        }),
+    ...(value.capCustom === true ? { capCustom: true } : {}),
     ...(value.held === undefined ? {} : { held: parseHoldReason(value.held) }),
     runs: {
       used: finite(value.runs.used, "usage runs used"),
       cap: finite(value.runs.cap, "usage runs cap"),
+      ...(value.runs.defaultCap === undefined
+        ? {}
+        : { defaultCap: finite(value.runs.defaultCap, "usage runs default cap") }),
+      ...(value.runs.custom === true ? { custom: true } : {}),
     },
     providers: value.providers.map(parseProviderUsage),
     ...(value.limits === undefined ? {} : { limits: parseLimitNotices(value.limits) }),
@@ -2209,6 +2269,28 @@ export const parseUsageReadout = (value: unknown): UsageReadout => {
     models: value.models === undefined ? [] : value.models.map(parseModelUsageRow),
     ...(value.tools === undefined ? {} : { tools: value.tools.map(parseToolUsageRow) }),
   };
+};
+
+/**
+ * One cap's change, by shape. An amount out of range is the agent's to refuse (`runCapProblem`, `spendCapProblem`): a
+ * refusal here closes the connection.
+ */
+const parseCapChange = (value: unknown): NonNullable<DailyCapsChange["dailySpendCap"]> => {
+  if (!isRecord(value)) throw new InvalidClientCommand("A cap change must be an object");
+  switch (value.kind) {
+    case "value":
+      onlyKeys(value, ["kind", "value"], "A cap change");
+      if (typeof value.value !== "number" || !Number.isFinite(value.value)) {
+        throw new InvalidClientCommand("A cap must be a number");
+      }
+      return { kind: "value", value: value.value };
+    case "off":
+    case "default":
+      onlyKeys(value, ["kind"], "A cap change");
+      return { kind: value.kind };
+    default:
+      throw new InvalidClientCommand("A cap change must be a value, off or default");
+  }
 };
 
 const commandTypes = new Set<ClientCommandType>([
@@ -2233,6 +2315,7 @@ const commandTypes = new Set<ClientCommandType>([
   "model.save",
   "model.delete",
   "usage.read",
+  "usage.caps.update",
   "conversation.configure",
   "diag.subscribe",
   "diag.unsubscribe",
@@ -2964,6 +3047,24 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         ...(limit === undefined ? {} : { limit }),
         ...(after === undefined ? {} : { after }),
+      };
+    }
+    case "usage.caps.update": {
+      onlyKeys(value, ["type", "requestId", "dailyRunCap", "dailySpendCap"], value.type);
+      const run = value.dailyRunCap === undefined ? undefined : parseCapChange(value.dailyRunCap);
+      const spend =
+        value.dailySpendCap === undefined ? undefined : parseCapChange(value.dailySpendCap);
+      if (run === undefined && spend === undefined) {
+        throw new InvalidClientCommand("usage.caps.update needs at least one cap");
+      }
+      if (run?.kind === "off") {
+        throw new InvalidClientCommand("dailyRunCap can't be off; 0 pauses");
+      }
+      return {
+        type: value.type,
+        requestId,
+        ...(run === undefined ? {} : { dailyRunCap: run }),
+        ...(spend === undefined ? {} : { dailySpendCap: spend }),
       };
     }
     case "settings.update": {

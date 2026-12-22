@@ -18,6 +18,7 @@ import type {
   PromptMode,
   SessionHolds,
   TaskGraph,
+  DailyCapsChange,
   UsageReadout,
 } from "../protocol.ts";
 import { webPlatform } from "./platform/web.ts";
@@ -87,6 +88,8 @@ export interface PiSession {
   ): Promise<MutationResult>;
   /** Settings → Models & Providers (COD-273), behind `models.configure`. Each resolves with the agent's answer. */
   updateSettings(patch: ModelDefaultsPatch): Promise<MutationResult>;
+  /** Settings → Usage's daily caps (MIPI-180), behind `usage.configure`. */
+  updateDailyCaps(change: DailyCapsChange): Promise<MutationResult>;
   saveProvider(
     provider: ProviderSetting,
     expectedProvider?: ProviderSetting | null,
@@ -211,6 +214,7 @@ export function usePiSession(
     unsubscribeDiag: client.unsubscribeDiag,
     configureConversation: client.configureConversation,
     updateSettings: client.updateSettings,
+    updateDailyCaps: client.updateDailyCaps,
     saveProvider: client.saveProvider,
     deleteProvider: client.deleteProvider,
     saveModel: client.saveModel,

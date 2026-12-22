@@ -9,6 +9,7 @@ import type {
   ProviderUsage,
   SessionHolds,
   UsageCounters,
+  UsageReadout,
 } from "../protocol.ts";
 import { modelOptions } from "./models-settings.ts";
 
@@ -18,8 +19,29 @@ export interface HoldNotice {
   readonly text: string;
 }
 
-/** What holds MiPi, one line each, with no figures. A provider's limit speaks for itself when it has a line. */
-export function holdNotices(holds: SessionHolds | undefined): HoldNotice[] {
+const SPEND_CAP_HOLD = "Daily spend cap reached: reminders and bot work stop until tomorrow";
+
+/** Why reminders and bot work stop for the round cap, or undefined while it has room. */
+export function roundCapNotice(runs: UsageReadout["runs"]): HoldNotice | undefined {
+  if (runs.cap === 0) {
+    return { key: "run-cap", text: "Reminders and bot work are paused: the daily round cap is 0." };
+  }
+  return runs.used >= runs.cap
+    ? {
+        key: "run-cap",
+        text: "Daily round cap reached: reminders and bot work stop until tomorrow.",
+      }
+    : undefined;
+}
+
+/**
+ * What holds MiPi, one line each, with no figures. A provider's limit speaks for itself when it has a line. The chat
+ * also says where to raise a cap; Settings → Usage (`place`) is that page.
+ */
+export function holdNotices(
+  holds: SessionHolds | undefined,
+  place: "chat" | "usage" = "chat",
+): HoldNotice[] {
   const limits = (holds?.limits ?? []).map(({ provider, text }) => ({
     key: `limit:${provider}`,
     text,
@@ -32,7 +54,10 @@ export function holdNotices(holds: SessionHolds | undefined): HoldNotice[] {
       return [{ key: held, text: "MiPi is paused." }, ...limits];
     case "spend-cap":
       return [
-        { key: held, text: "Daily spend cap reached; scheduled runs wait until tomorrow." },
+        {
+          key: held,
+          text: `${SPEND_CAP_HOLD}${place === "usage" ? "" : ", unless you raise it in Settings → Usage"}.`,
+        },
         ...limits,
       ];
     case "provider-limit":

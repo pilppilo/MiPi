@@ -8,7 +8,7 @@
  *   and adds what grew since the last measure to today's count. The count only grows, so a conversation whose usage
  *   disappears never gives spend back, and it starts afresh at Chicago midnight. Costs are pi-ai's list prices: an
  *   estimate, whatever the provider bills. The first measure only records where the total stands.
- * - **The cap** (`MIPI_DAILY_SPEND_CAP`, dollars) holds work nobody asked for at that moment: reminders, the memory
+ * - **The cap** (dollars: the owner's from Settings → Usage, or else the lane's `MIPI_DAILY_SPEND_CAP`) holds work nobody asked for at that moment: reminders, the memory
  *   pass, model-written titles. The owner's own messages still go through; the first one over the cap each day gets
  *   one warning line, where it was sent (a door that can push).
  * - **Pause** (`MIPI_PAUSED`) holds every model call: doors refuse messages, and reminders are held as at the cap.
@@ -19,6 +19,8 @@
 import { type Cursor, defineDoc, type Tx, UsageDoc, type UsageState } from "./pi/durable.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
+import { noticeId } from "../lib/notice-id.ts";
+import type { DailyCapsChange } from "../protocol.ts";
 
 export type SpendState = {
   /** The Chicago day `spent` counts. */
@@ -31,8 +33,15 @@ export type SpendState = {
   noticeDay?: string;
   /** The day the owner was told their own messages are over the cap. */
   ownerNoticeDay?: string;
-  /** The cap in force, in dollars, written by the agent at start from `MIPI_DAILY_SPEND_CAP`. Unset: no cap. */
+  /** How often a changed cap made room again on `day` after each notice: the next one needs an id of its own. */
+  noticeGen?: { day: string; held: number; owner: number };
+  /** The cap in force, in dollars: the owner's, or else the lane's, written by `setSpendCap`. Unset: no cap. */
   limit?: number;
+  /**
+   * The owner's own cap (MIPI-180), kept over restarts and deploys; null: the owner turned the cap off. Absent: the
+   * lane's (`MIPI_DAILY_SPEND_CAP`). An older build ignores it.
+   */
+  limitOverride?: number | null;
   /** Whether `MIPI_PAUSED` is on, written by the agent at start. */
   paused?: boolean;
 };
@@ -53,7 +62,7 @@ export type Hold = "paused" | "spend-cap";
 
 export const PAUSED_REPLY = "MiPi is paused, so it can't answer right now.";
 export const SPEND_NOTICE =
-  "Daily spend cap reached; scheduled runs and background work resume tomorrow.";
+  "Daily spend cap reached: reminders, bot work and background work stop until tomorrow, unless you raise it in Settings → Usage.";
 
 /**
  * `MIPI_DAILY_SPEND_CAP`: dollars, 0 or more. Unset, empty, `off` or `none`: no cap (`off` lets a lane's Environment
@@ -151,6 +160,65 @@ export async function measureSpend(
   return { ...state, spent };
 }
 
+/** What the owner makes of the spend cap (MIPI-180): dollars, no cap, or back to the lane's. */
+export type SpendCapChange = NonNullable<DailyCapsChange["dailySpendCap"]>;
+
+/**
+ * Puts the spend cap in force: the owner's own, or else `laneDefault` (undefined: no cap), with `change` applied first.
+ * When a new cap leaves room again after today's notices went out, the next time it is reached tells the owner again.
+ * Measure first (`measureSpend`), so today's spend is the real one. In the caller's commit.
+ */
+export async function setSpendCap(
+  tx: Tx,
+  laneDefault: number | undefined,
+  now: number,
+  change?: SpendCapChange,
+): Promise<void> {
+  const state = await tx.doc(Spend);
+  if (change !== undefined) {
+    switch (change.kind) {
+      case "value":
+        if (state.limitOverride !== change.value) state.limitOverride = change.value;
+        break;
+      case "off":
+        if (state.limitOverride !== null) state.limitOverride = null;
+        break;
+      case "default":
+        if (state.limitOverride !== undefined) delete state.limitOverride;
+        break;
+      default: {
+        const _: never = change;
+        throw new Error("Unknown spend cap change");
+      }
+    }
+  }
+  const limit =
+    state.limitOverride === undefined ? laneDefault : (state.limitOverride ?? undefined);
+  if (state.limit === limit) return;
+  if (limit === undefined) delete state.limit;
+  else state.limit = limit;
+  if (limit !== undefined && spentToday(state, now) >= limit) return;
+  const day = chicagoDay(now);
+  const held = state.noticeDay === day;
+  const owner = state.ownerNoticeDay === day;
+  if (!held && !owner) return;
+  const sent = state.noticeGen?.day === day ? state.noticeGen : { held: 0, owner: 0 };
+  state.noticeGen = {
+    day,
+    held: sent.held + (held ? 1 : 0),
+    owner: sent.owner + (owner ? 1 : 0),
+  };
+  if (held) delete state.noticeDay;
+  if (owner) delete state.ownerNoticeDay;
+}
+
+/** Today's generation of a notice (`noticeGen`): none on a day no cap change made room. */
+const generationOf = (
+  state: Readonly<SpendState>,
+  day: string,
+  notice: "held" | "owner",
+): number | undefined => (state.noticeGen?.day === day ? state.noticeGen[notice] : undefined);
+
 /**
  * Today's one notice that scheduled work waits for the spend cap: at `prefer` when the held work answers somewhere that
  * can push, otherwise wherever delivery says the owner is (`tellOwner`). With nobody to tell, nothing is sent and the
@@ -168,7 +236,7 @@ export async function noticeSpend(
   const told = await delivery.tellOwner(
     tx,
     {
-      id: `spend-cap:${day}`,
+      id: noticeId("spend-cap", day, generationOf(state, day, "held")),
       text: SPEND_NOTICE,
       push: { kind: "notice", label: "Daily spend cap reached" },
     },
@@ -200,8 +268,8 @@ export async function warnOwnerOverCap(
     tx,
     destination,
     {
-      id: `spend-owner:${day}`,
-      text: `Heads up: MiPi has spent about ${dollars(state.spent)} today, over its ${dollars(state.limit ?? 0)} daily cap. Your messages still go through; scheduled runs wait until tomorrow.`,
+      id: noticeId("spend-owner", day, generationOf(stored, day, "owner")),
+      text: `Heads up: MiPi has spent about ${dollars(state.spent)} today, over its ${dollars(state.limit ?? 0)} daily cap. Your messages still go through; reminders and bot work stop until tomorrow, unless you raise it in Settings → Usage.`,
     },
     now,
   );

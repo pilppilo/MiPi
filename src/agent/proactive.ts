@@ -38,6 +38,8 @@ import type { DiagInput } from "./diag.ts";
 import type { Delivery, DeliveryDestination, DeliveryMessage } from "./delivery.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
+import { noticeId } from "../lib/notice-id.ts";
+import type { DailyCapsChange } from "../protocol.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
 import {
   ProviderLimits,
@@ -65,7 +67,8 @@ export const RECENT_SENDS_KEPT = 10;
 /** Runs, stops and tool errors kept for reconciliation; far more than are ever waiting at once. */
 const RECORDS_KEPT = 100;
 
-export const CAP_NOTICE = "Daily limit for scheduled runs reached; they resume tomorrow.";
+export const CAP_NOTICE =
+  "Daily round cap reached: reminders and bot work stop until tomorrow, unless you raise it in Settings → Usage.";
 /** The run cap's Web Push alert (MIPI-134): a fixed phrase. */
 export const RUN_CAP_ALERT = "Daily run cap reached";
 export const MIXED_FALLBACK = "I didn't produce an answer for your message; send it again.";
@@ -118,9 +121,17 @@ export type ProactiveState = {
   /** The last confirmed proactive messages, oldest first. `chatId` is the door's numeric address (`onDelivered`). */
   recentSends: Array<{ sentAt: number; chatId: number; reminderId: string; snippet: string }>;
   /** Model rounds proactive runs took on `day`, and whether that day's notice was sent. */
-  cap?: { day: string; count: number; noticeSent: boolean };
-  /** The cap in force, written by the agent at start from `MIPI_DAILY_RUN_CAP`. */
+  cap?: {
+    day: string;
+    count: number;
+    noticeSent: boolean;
+    /** How often a changed cap made room again after that day's notice: the next notice needs an id of its own. */
+    noticeGen?: number;
+  };
+  /** The cap in force: the owner's, or else the lane's (`MIPI_DAILY_RUN_CAP`), written by `setRunCap`. */
   limit?: number;
+  /** The owner's own cap (MIPI-180), kept over restarts and deploys. Absent: the lane's. An older build ignores it. */
+  limitOverride?: number;
 };
 
 export const Proactive = defineDoc<ProactiveState>({
@@ -142,6 +153,44 @@ export function parseDailyRunCap(value: string | undefined): { cap: number; inva
   return Number.isInteger(cap) && cap >= 0
     ? { cap }
     : { cap: DEFAULT_DAILY_RUN_CAP, invalid: value };
+}
+
+/** What the owner makes of the run cap (MIPI-180): a number of rounds, or back to the lane's. */
+export type RunCapChange = NonNullable<DailyCapsChange["dailyRunCap"]>;
+
+/**
+ * Puts the run cap in force: the owner's own, or else `laneDefault`, with `change` applied first. When a new cap leaves
+ * room again after today's notice went out, the next time it is reached tells the owner again. In the caller's commit.
+ */
+export async function setRunCap(
+  tx: Tx,
+  laneDefault: number,
+  now: number,
+  change?: RunCapChange,
+): Promise<void> {
+  const state = await tx.doc(Proactive);
+  if (change !== undefined) {
+    switch (change.kind) {
+      case "value":
+        if (state.limitOverride !== change.value) state.limitOverride = change.value;
+        break;
+      case "default":
+        if (state.limitOverride !== undefined) delete state.limitOverride;
+        break;
+      default: {
+        const _: never = change;
+        throw new Error("Unknown run cap change");
+      }
+    }
+  }
+  const limit = state.limitOverride ?? laneDefault;
+  if (state.limit === limit) return;
+  state.limit = limit;
+  const { cap } = state;
+  if (cap?.noticeSent === true && cap.day === chicagoDay(now) && cap.count < limit) {
+    cap.noticeSent = false;
+    cap.noticeGen = (cap.noticeGen ?? 0) + 1;
+  }
 }
 
 /** Today's count, started afresh on a new day. */
@@ -182,7 +231,11 @@ export async function noticeCap(
   if (
     await delivery.tellOwner(
       tx,
-      { id: `cap:${cap.day}`, text: CAP_NOTICE, push: { kind: "notice", label: RUN_CAP_ALERT } },
+      {
+        id: noticeId("cap", cap.day, cap.noticeGen),
+        text: CAP_NOTICE,
+        push: { kind: "notice", label: RUN_CAP_ALERT },
+      },
       now,
       prefer,
     )

@@ -28,6 +28,8 @@ import { PROFILES } from "./mipi.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
 import { ProviderLimits } from "../src/agent/limits.ts";
+import { BotReplies } from "../src/agent/bot-messages.ts";
+import { Proactive } from "../src/agent/proactive.ts";
 import { Spend } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MEMORY_IDLE_MS } from "../src/extensions/builtin/memory/memory-pass.ts";
@@ -2509,6 +2511,7 @@ describe("chat application", () => {
           "presence.visible",
           "run.control",
           "usage",
+          "usage.configure",
           "vault",
         ],
       },
@@ -3745,6 +3748,139 @@ describe("the holds on session snapshots (MIPI-81)", () => {
         frames.find((frame) => holdsOf(frame) !== undefined) ??
         (await session.messages.nextMatching<ServerEvent>((frame) => holdsOf(frame) !== undefined));
       expect(holdsOf(held)).toEqual({ held: "spend-cap" });
+      session.socket.close(1000, "test complete");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 30_000);
+
+  it("changes the daily caps for good, releases what waited, and refuses bad ones (MIPI-180)", async () => {
+    const sessionId = "daily-caps";
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      input === GO_USAGE_URL
+        ? Promise.resolve(new Response("down", { status: 503 }))
+        : fetcher(input, init),
+    );
+    const day = chicagoDay(Date.now());
+    const connect = async () => {
+      const response = await openSession(sessionSocketUrl(sessionId, "Alice", "caps"));
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const snapshot = await messages.nextMatching<
+        Extract<ServerEvent, { type: "session.snapshot" }>
+      >(({ type }) => type === "session.snapshot");
+      const frames: ServerEvent[] = [];
+      const command = async (body: object): Promise<CommandResult> => {
+        const requestId = crypto.randomUUID();
+        socket.send(JSON.stringify({ ...body, requestId }));
+        for (;;) {
+          const frame = await messages.next<ServerEvent>();
+          if (frame.type === "command.result" && frame.requestId === requestId) return frame;
+          frames.push(frame);
+        }
+      };
+      const usageOf = async (body: object) => {
+        const result = await command(body);
+        if (!result.ok) throw new Error(result.error.message);
+        const { runs, cap, capDefault, capCustom, held } = result.usage!;
+        return { runs, cap, capDefault, capCustom, held };
+      };
+      return { socket, messages, snapshot, frames, command, usageOf };
+    };
+    const update = { type: "usage.caps.update" } as const;
+    const lane = { cap: 1, capDefault: 1, capCustom: undefined };
+    try {
+      // Both caps reached today, and a finished worker's reply waiting for them.
+      await seedSession(sessionId, createHarnessOptions(), async (harness) => {
+        const mainId = (await harness.snapshot(Bots, BACKGROUND_CONTEXT))!.mainId!;
+        await harness.commit(async (tx) => {
+          (await tx.doc(Proactive)).cap = { day, count: 50, noticeSent: true };
+          Object.assign(await tx.doc(Spend), { day, spent: 2, lastTotal: 0, noticeDay: day });
+          (await tx.doc(BotReplies)).pending = [
+            { id: "answer:1", target: mainId, name: "Walker", text: "Done.", hop: 1 },
+          ] as never;
+        }, BACKGROUND_CONTEXT);
+      });
+      let session = await connect();
+      expect(session.snapshot.session.holds).toEqual({ held: "spend-cap" });
+      expect(await session.usageOf({ type: "usage.read" })).toEqual({
+        ...lane,
+        held: "spend-cap",
+        runs: { used: 50, cap: 50, defaultCap: 50 },
+      });
+
+      // Out of range is a refusal in the reply, and the connection stays.
+      for (const bad of [
+        { dailyRunCap: { kind: "value", value: 1.5 } },
+        { dailyRunCap: { kind: "value", value: -1 } },
+        { dailyRunCap: { kind: "value", value: 1_000_001 } },
+        { dailySpendCap: { kind: "value", value: -1 } },
+        { dailySpendCap: { kind: "value", value: 0.001 } },
+        { dailySpendCap: { kind: "value", value: 10_001 } },
+        // One bad cap refuses both.
+        { dailyRunCap: { kind: "value", value: 60 }, dailySpendCap: { kind: "value", value: -1 } },
+      ]) {
+        expect(await session.command({ ...update, ...bad })).toMatchObject({
+          ok: false,
+          error: { code: "command_failed", message: expect.stringContaining("must be") },
+        });
+      }
+      expect(await session.usageOf({ type: "usage.read" })).toMatchObject({
+        ...lane,
+        runs: { cap: 50 },
+      });
+
+      expect(
+        await session.usageOf({ ...update, dailyRunCap: { kind: "value", value: 200 } }),
+      ).toEqual({
+        ...lane,
+        held: "spend-cap",
+        runs: { used: 50, cap: 200, defaultCap: 50, custom: true },
+      });
+      // The spend cap still holds the reply; raising it lets everything go, and every tab hears it.
+      session.frames.length = 0;
+      expect(
+        await session.usageOf({ ...update, dailySpendCap: { kind: "value", value: 5.129 } }),
+      ).toMatchObject({ cap: 5.13, capDefault: 1, capCustom: true, held: undefined });
+      const open = (frame: ServerEvent) =>
+        frame.type === "session.snapshot" && frame.session.holds === undefined;
+      if (!session.frames.some(open)) await session.messages.nextMatching<ServerEvent>(open);
+      await vi.waitFor(
+        async () => {
+          const { runs } = await session.usageOf({ type: "usage.read" });
+          // The reply's delivery is a round: the count says it was admitted.
+          expect(runs.used).toBe(51);
+        },
+        { timeout: 5_000 },
+      );
+      session.socket.close(1000, "test complete");
+
+      // A new instance applies the lane's own caps at start, and the owner's stand.
+      await evictDurableObject(env.AGENT.getByName(sessionId));
+      session = await connect();
+      expect(await session.usageOf({ type: "usage.read" })).toMatchObject({
+        cap: 5.13,
+        capCustom: true,
+        runs: { cap: 200, custom: true },
+      });
+      const off = await session.usageOf({ ...update, dailySpendCap: { kind: "off" } });
+      expect(off).toMatchObject({ cap: undefined, capDefault: 1, capCustom: true });
+      session.socket.close(1000, "test complete");
+      await evictDurableObject(env.AGENT.getByName(sessionId));
+      session = await connect();
+      expect(await session.usageOf({ type: "usage.read" })).toMatchObject({
+        cap: undefined,
+        capCustom: true,
+      });
+      const reset = await session.usageOf({
+        ...update,
+        dailyRunCap: { kind: "default" },
+        dailySpendCap: { kind: "default" },
+      });
+      expect(reset).toMatchObject({ ...lane, held: "spend-cap" });
+      expect(reset.runs).toEqual({ used: 51, cap: 50, defaultCap: 50 });
       session.socket.close(1000, "test complete");
     } finally {
       vi.unstubAllGlobals();
