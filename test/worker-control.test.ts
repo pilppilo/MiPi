@@ -224,7 +224,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         // Two assignments and none named: it stops nothing, and gives the parent what it needs to ask which.
         await send(main, "web:stop", "stop");
         expect(results.at(-1)).toContain("Nothing was stopped: Scout has 2 assignments from you.");
-        expect(results.at(-1)).toContain("ask the owner which to stop");
+        expect(results.at(-1)).toContain("ask the owner which of these to stop");
         expect(results.at(-1)).toContain(`${a!.assignmentId} (running)`);
         expect(results.at(-1)).toContain(`${b!.assignmentId} (queued)`);
         expect(results.at(-1)).toContain("assignment B");
@@ -2479,6 +2479,17 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
         names.stop,
         { name: "Walker", ...args },
       ],
+      redirect: (id: string): Call => [
+        names.message,
+        { name: "Walker", text: "work R", mode: "redirect", expectedAssignmentId: id },
+      ],
+      /** Takes a queued assignment back, as its own door would. */
+      withdraw: (id: string) =>
+        harness.commit(async (tx) => {
+          const { pending } = await tx.doc(Proactive);
+          const taken = pending.find(({ assignmentId }) => assignmentId === id)!.submissionId;
+          settleWithdrawn(tx, await takeQueuedInputs(tx, workerId, (queued) => queued === taken));
+        }, ctx),
       /** What each finished or open control cancelled, oldest first. */
       cancelled: async () =>
         ((await harness.snapshot(WorkerControlDoc, ctx))?.records ?? []).map(
@@ -2637,13 +2648,171 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
         }
       });
 
+      it.each<Record<string, string | boolean>>([{}, { expectedAssignmentId: "A" }])(
+        "never turns a stop refused without all (%o) into all before a new message, however often it asks",
+        async (first) => {
+          const agent = await walker(kind);
+          try {
+            // The second staging failure: "make Walker stop", refused with the list, then all in the next answer.
+            const [refused, ...waits] = await agent.turn(
+              agent.stop(first),
+              agent.stop({ all: true }),
+              agent.stop({ all: true }),
+              // Work added since doesn't bring back `confirm`, which says to ask for all again.
+              async () => {
+                await agent.assign("C");
+                return agent.stop({ all: true });
+              },
+            );
+            expect(refused).toContain("all is refused until a new message arrives");
+            expect(waits).toHaveLength(3);
+            for (const text of waits) {
+              expect(text).toContain("Nothing was stopped: all is refused");
+              expect(text).toContain("wait for the answer");
+              expect(text).toContain("- B (queued)");
+            }
+            expect(waits.at(-1)).toContain("- C (queued)");
+            expect(await agent.cancelled()).toEqual([]);
+
+            // The owner's "all of them": the list was shown, so the first call does it.
+            const [stopped] = await agent.turn(agent.stop({ all: true }));
+            expect(stopped).toContain("Stopped Walker's work from you.");
+            expect(await agent.cancelled()).toEqual([["A", "B", "C"]]);
+          } finally {
+            await agent.close();
+          }
+        },
+      );
+
+      it("lets all through once the owner's message joins the turn that was refused it", async () => {
+        const agent = await walker(kind);
+        try {
+          let before: unknown;
+          await agent.turn(
+            agent.stop({}),
+            async () => {
+              // Placed after this answer's tool round: this one still waits, the next one doesn't.
+              await agent.parent.submit(
+                {
+                  type: "input",
+                  requestId: "web:steer",
+                  content: "all of them",
+                  whenBusy: "steer",
+                },
+                ctx,
+              );
+              return agent.stop({ all: true });
+            },
+            async () => {
+              before = await agent.cancelled();
+              return agent.stop({ all: true });
+            },
+          );
+          expect(before).toEqual([]);
+          expect(await agent.cancelled()).toEqual([["A", "B"]]);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it("still stops the one the owner named after a call that named none", async () => {
+        const agent = await walker(kind);
+        try {
+          await agent.turn(agent.stop({}), agent.stop({ expectedAssignmentId: "B" }));
+          expect(await agent.cancelled()).toEqual([["B"]]);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it("refuses all beside a call that names none in the same answer, and when only one is left", async () => {
+        const agent = await walker(kind);
+        try {
+          const [together, left] = await agent.turn(
+            { together: [agent.stop({}), agent.stop({ all: true })] },
+            async () => {
+              await agent.withdraw("B");
+              return agent.stop({ all: true });
+            },
+          );
+          expect(together).toContain("Nothing was stopped: all is refused");
+          expect(left).toContain("Nothing was stopped: all is refused");
+          expect(left).not.toContain("- B (");
+          expect(await agent.cancelled()).toEqual([]);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it("keeps all waiting after a Redirect that went through in the same turn", async () => {
+        const agent = await walker(kind);
+        try {
+          const results = await agent.turn(
+            agent.stop({}),
+            agent.redirect("A"),
+            agent.stop({ all: true }),
+            agent.stop({ all: true }),
+          );
+          expect(results[1]).toContain("Redirected Walker to the new work.");
+          for (const text of results.slice(2)) {
+            expect(text).toContain("Nothing was stopped: all is refused");
+          }
+          expect(await agent.cancelled()).toEqual([["A"]]);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it.each(["stop", "redirect", "redirect before its card"] as const)(
+        "keeps all waiting after a %s of work answered together, and lists the rest too",
+        async (how) => {
+          const agent = await walker(kind);
+          try {
+            await agent.assign("C");
+            await agent.turn(
+              agent.stop({ expectedAssignmentId: "A" }),
+              agent.stop({ expectedAssignmentId: "A" }),
+            );
+            // B and C, queued behind A, start as one run.
+            await eventually(
+              async () =>
+                (await agent.harness.snapshot(LiveDoc, agent.workerId, ctx))?.run?.inputs.length ===
+                2,
+              "B and C to run together",
+            );
+            await agent.assign("D");
+            if (how === "redirect before its card") {
+              await agent.harness.commit(
+                (tx) => markInputUntrusted(tx, agent.parent.id, "web:taint"),
+                ctx,
+              );
+            }
+            const [merged, ...waits] = await agent.turn(
+              how === "stop" ? agent.stop({ expectedAssignmentId: "B" }) : agent.redirect("B"),
+              agent.stop({ all: true }),
+              agent.stop({ all: true }),
+            );
+            expect(merged).toContain("Walker answers several of these together");
+            expect(merged).toContain("- B (running, answered together with C)");
+            expect(merged).toContain("- D (queued)");
+            expect(waits).toHaveLength(2);
+            for (const text of waits) {
+              expect(text).toContain("Nothing was stopped: all is refused");
+            }
+            expect(await agent.cancelled()).toEqual([["A"]]);
+
+            await agent.turn(agent.stop({ all: true }));
+            expect(await agent.cancelled()).toEqual([["A"], ["B", "C", "D"]]);
+          } finally {
+            await agent.close();
+          }
+        },
+      );
+
       it("never holds up a Redirect of one of several", async () => {
         const agent = await walker(kind);
         try {
-          const [redirected] = await agent.turn([
-            agent.names.message,
-            { name: "Walker", text: "work C", mode: "redirect", expectedAssignmentId: "A" },
-          ]);
+          const [redirected] = await agent.turn(agent.redirect("A"));
           expect(redirected).toContain("Redirected Walker to the new work.");
           expect(await agent.cancelled()).toEqual([["A"]]);
         } finally {
@@ -2697,7 +2866,7 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
     }
   });
 
-  it("lists a finished, undelivered answer beside the open work, so all needs no second list", async () => {
+  it("lists a finished, undelivered answer beside the open work, in each list that comes before all", async () => {
     const run = hangsOn("work A");
     const agent = await scout(run.step);
     try {
@@ -2713,9 +2882,11 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
         ["A", "running"],
         ["B", "queued"],
       ]);
-      expect(await agent.begin("vague", { askedIn: 1 })).toMatchObject({
-        kind: "choose",
-        assignments: [{ id: "A" }, { id: "B" }, { id: "F", state: "finished" }],
+      const assignments = [{ id: "A" }, { id: "B" }, { id: "F", state: "finished" }];
+      expect(await agent.begin("vague", {})).toMatchObject({ kind: "choose", assignments });
+      expect(await agent.begin("unseen", { all: true, askedIn: 1 })).toMatchObject({
+        kind: "confirm",
+        assignments,
       });
       expect(await agent.begin("all", { all: true, askedIn: 2 })).toMatchObject({
         kind: "begun",
