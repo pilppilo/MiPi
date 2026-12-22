@@ -177,6 +177,16 @@ function archiveRefusal(kind: BotKind | undefined): string | undefined {
 }
 
 /**
+ * What archiving `id` archives: it, and for a purpose bot its live cobots, never a side chat (MIPI-136). The archive
+ * tools check the same list for open work first (MIPI-183).
+ */
+export async function archivedWith(tx: Tx, id: ConversationId): Promise<ConversationId[]> {
+  return (await tx.doc(ConversationMeta, id)).kind === "bot"
+    ? [id, ...(await cobotsOf(tx, id, (archivedAt) => archivedAt === undefined))]
+    : [id];
+}
+
+/**
  * Archives a bot and its live cobots, or one cobot or side chat alone, in the caller's commit: each gets `archivedAt` and joins the
  * index, so from this commit on nothing lists it, no door reaches it and its schedules hold. Returns the conversations
  * archived now (none when it already was), whose in-flight work the caller then aborts (`abortArchived`). Their queued
@@ -192,11 +202,7 @@ export async function archiveBot(
   const refused = archiveRefusal(meta.kind);
   if (refused !== undefined) throw new Error(refused);
   if (meta.archivedAt !== undefined) return [];
-  // Only a purpose bot takes others with it: its own cobots, never a side chat (MIPI-136).
-  const ids =
-    meta.kind === "bot"
-      ? [id, ...(await cobotsOf(tx, id, (archivedAt) => archivedAt === undefined))]
-      : [id];
+  const ids = await archivedWith(tx, id);
   const bots = await tx.doc(Bots);
   const archived = { ...bots.archived };
   for (const conversationId of ids) {

@@ -244,6 +244,20 @@ export function approvalsIn(graph: TaskGraph): ApprovalRef[] {
   return refs.sort((a, b) => Number(a.taskId) - Number(b.taskId));
 }
 
+/** Whether a tool task waits for the owner's answer, in a commit (`approvalsIn` reads the same off the graph). */
+export async function waitsForApproval(tx: Tx, taskId: TaskId): Promise<boolean> {
+  const task = await tx.task(taskId);
+  // Being aborted, it takes no answer any more.
+  if (task === undefined || task.abortRequested) return false;
+  const { state } = task;
+  return (
+    state.status === "sleeping" &&
+    (state.signals ?? []).some(
+      ({ signal, key }) => signal === APPROVAL_SIGNAL_NAME && key === approvalId(taskId),
+    )
+  );
+}
+
 /** One pending approval with what the owner is asked. */
 export interface PendingApproval extends ApprovalRef {
   readonly tool: string;

@@ -32,6 +32,9 @@ describe("plain names", () => {
       "bind_door",
       "message_bot",
       "list_bots",
+      "stop_bot_run",
+      "archive_bot",
+      // Renamed to `archive_bot` (MIPI-183): older transcripts still hold it.
       "stop_bot",
       "list_cobots",
       "archive_cobot",
@@ -41,6 +44,7 @@ describe("plain names", () => {
     }
     expect(toolName("web_fetch")).toBe("Web pages");
     expect(toolName("schedule")).toBe("Reminders");
+    expect(toolName("stop_bot")).toBe("Archive bots");
   });
 
   it("shows a tool or profile it doesn't know readably, never as its raw id", () => {

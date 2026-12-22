@@ -120,11 +120,12 @@ export const PROFILE_TABLE: ProfileTable = {
       "bind_door",
       "message_bot",
       "list_bots",
-      "stop_bot",
       "stop_bot_run",
       "create_cobot",
       "message_cobot",
       "stop_cobot_run",
+      // After the tools that stop work, so "stop" reads as those (MIPI-183).
+      "archive_bot",
     ],
     toolGroups: COMPUTERS_GROUP,
   },

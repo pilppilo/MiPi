@@ -1,5 +1,6 @@
 import { MAX_BOT_PURPOSE_CHARACTERS, MAX_PROMPT_CHARACTERS } from "../protocol.ts";
-import { archiveBot, isArchived } from "./archive.ts";
+import { waitsForApproval } from "./approvals.ts";
+import { archiveBot, archivedWith, isArchived } from "./archive.ts";
 import { BOT_HOP_LIMIT, BOT_REPLY_KIND, maxBotHop } from "./bot-hops.ts";
 import {
   activeAssignmentIds,
@@ -23,10 +24,11 @@ import { connectorsOf } from "./connectors.ts";
 import { bindChannel, ConversationMeta } from "./conversations.ts";
 import { measureToday, proactiveHold } from "./gates.ts";
 import {
-  abortConversation,
   ConversationIdle,
   defineDoc,
   type ConversationId,
+  InboxDoc,
+  LiveDoc,
   type ToolExecutionApi,
   type ToolRegistration,
   type Tx,
@@ -47,6 +49,8 @@ import {
   type WorkerSkip,
   type WorkerTargetRefusal,
   openAssignments,
+  replyWaitingFor,
+  unfinishedControl,
   workerTargetRefusal,
 } from "./worker-control.ts";
 
@@ -60,7 +64,6 @@ const result = (text: string) => ({ output: [{ type: "text" as const, text }] })
 type BotToolReceiptState = {
   id?: number;
   archived?: number[];
-  at?: number;
   sent?: true;
   assignmentId?: string;
   /** What a Stop or Redirect cancelled (MIPI-157), for a replay after its control record was pruned. */
@@ -117,7 +120,7 @@ async function purposeBotName(tx: Tx, id: ConversationId): Promise<string> {
   if (meta.kind !== "bot" || meta.name === undefined) {
     throw new Error(
       meta.kind === "main"
-        ? "MiPi manages cobots with list_bots and stop_bot."
+        ? "MiPi manages cobots with list_bots and archive_bot."
         : "Only a purpose bot can manage its cobots.",
     );
   }
@@ -142,34 +145,65 @@ function foundCobot(lookup: CobotLookup, botName: string, name: string): Convers
   }
 }
 
+/** Why a bot or cobot isn't idle, in words the owner can be told. */
+async function openWorkReasons(tx: Tx, id: ConversationId): Promise<string[]> {
+  const reasons: string[] = [];
+  const live = await tx.doc(LiveDoc, id);
+  if (live.run !== undefined) {
+    let asking = false;
+    for (const slot of [...(live.tools ?? []), ...(live.nestedTools ?? [])]) {
+      if (slot.taskId !== undefined && (await waitsForApproval(tx, slot.taskId))) asking = true;
+    }
+    reasons.push(asking ? "waiting for the owner's approval" : "running");
+  }
+  // MiPi's own notes (`write`) aren't work, and an archive leaves them queued: one that says work was cancelled still
+  // reaches the model after a restore.
+  if ((await tx.doc(InboxDoc, id)).items.some(({ mode }) => mode !== "write")) {
+    reasons.push("work queued");
+  }
+  const unfinished = await unfinishedControl(tx, id);
+  if (unfinished !== undefined) {
+    reasons.push(unfinished === "stop" ? "being stopped" : "being redirected to new work");
+  }
+  // Delivery drops a reply to an archived chat (`deliverBotReplies`). Replies it sent itself are still delivered.
+  if (await replyWaitingFor(tx, id)) reasons.push("a reply waiting for it");
+  return reasons;
+}
+
+/** What an archive tool says when something it would put away isn't idle: who and why, never the work's own words. */
+const notIdleText = (busy: readonly string[]): string =>
+  `Nothing was archived: this only puts away what is idle, and there is still open work.\n${busy.join("\n")}\nTell the owner what is still open and wait for the answer. Don't stop it yourself to get this through. The owner can let it finish, ask you to stop the work you handed over, or archive from the web app, which stops everything there.`;
+
 /**
- * Archives what `pick` names, once per task (a replay returns what the first run archived), then stops what each
- * archived conversation was doing. `guard` runs first in the commit: the caller and the turn's authority.
+ * Archives what `pick` names if it is idle, its live cobots included, once per task: a replay returns without doing it
+ * again. Otherwise changes nothing and returns why (MIPI-183). It never cancels work, so "stop" sent here by mistake
+ * ends nothing, and an archive is no way around the stop tools' rules (MIPI-182). The check is in the commit that
+ * archives, and an archived chat takes no new work. `guard` runs first: the caller and the turn's authority.
  */
-async function archiveAndStop(
+async function archiveIdle(
   api: ToolExecutionApi,
   context: Context,
   guard: (tx: Tx) => Promise<void>,
   pick: (tx: Tx) => Promise<ConversationId>,
-): Promise<void> {
-  const { archived, at } = await api.commit(async (tx) => {
+): Promise<string | undefined> {
+  return api.commit(async (tx) => {
     await guard(tx);
     const receipt = await tx.doc(BotToolReceipt, api.taskId);
-    if (receipt.archived !== undefined) return { archived: [...receipt.archived], at: receipt.at };
+    if (receipt.archived !== undefined) return undefined;
     const id = await pick(tx);
-    const at = api.now();
-    const archived = await archiveBot(tx, id, at);
+    const busy: string[] = [];
+    for (const target of await archivedWith(tx, id)) {
+      const reasons = await openWorkReasons(tx, target);
+      if (reasons.length === 0) continue;
+      const { kind, name } = await tx.doc(ConversationMeta, target);
+      busy.push(`- ${kind === "cobot" ? "cobot " : ""}${name ?? target}: ${reasons.join(", ")}`);
+    }
+    if (busy.length > 0) return notIdleText(busy);
+    const archived = await archiveBot(tx, id, api.now());
     if (archived.length > 0) (await tx.doc(BotListChange)).revision++;
     receipt.archived = archived;
-    receipt.at = at;
-    return { archived, at };
+    return undefined;
   }, context);
-  for (const id of archived as ConversationId[]) {
-    const meta = await api.snapshot(ConversationMeta, id, context);
-    if (meta?.archivedAt !== at) continue;
-    const conversation = await api.conversation(id, context);
-    if (conversation !== undefined) await abortConversation(conversation, context);
-  }
 }
 
 export async function bindBotDoor(
@@ -884,42 +918,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       },
     },
     {
-      name: "stop_bot",
-      description:
-        "Archive a purpose bot, with its cobots, and stop their current work. With cobot, archive only that cobot of the named bot (MiPi's included) and leave the bot running. The owner can restore either later.",
-      parameters: obj({
-        name: nameField,
-        cobot: opt(
-          str({
-            minLength: 1,
-            maxLength: BOT_NAME_MAX,
-            description: "The cobot's name, as list_bots shows it, to archive only that cobot",
-          }),
-        ),
-      }),
-      replay: "safe",
-      execute: async (args, api, context) => {
-        const { name, cobot } = args as { name: string; cobot?: string };
-        await archiveAndStop(
-          api,
-          context,
-          async (tx) => {
-            await mainName(tx, api.conversationId);
-            await requireOwner(tx, api);
-          },
-          async (tx) => {
-            const bot = await findLiveBot(tx, name);
-            if (bot === undefined) throw new Error(`There is no live bot named ${name}.`);
-            if (cobot === undefined) return bot.id;
-            return foundCobot(await findLiveCobot(tx, bot.id, cobot), bot.name, cobot);
-          },
-        );
-        return result(
-          cobot === undefined ? `Archived ${name}.` : `Archived ${name}'s cobot ${cobot}.`,
-        );
-      },
-    },
-    {
       name: "stop_bot_run",
       description: `Stop work you handed a purpose bot, running or queued, without archiving it. The answer to it won't arrive, and the bot stays available for new work. ${STOP_TARGETING}`,
       parameters: obj({ name: nameField, expectedAssignmentId: stopTarget, all: stopAll }),
@@ -942,6 +940,47 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           },
           which,
           "send it new work with message_bot.",
+        );
+      },
+    },
+    {
+      name: "archive_bot",
+      description:
+        "Put away an idle purpose bot, with its cobots, only when the owner asks to archive or remove it, during an owner-only turn. With cobot, archive only that cobot of the named bot (MiPi's included). It never stops work: while any is open there, it changes nothing and says why. To stop a bot's work use stop_bot_run, and a cobot's, stop_cobot_run. The owner can restore either later.",
+      parameters: obj({
+        name: nameField,
+        cobot: opt(
+          str({
+            minLength: 1,
+            maxLength: BOT_NAME_MAX,
+            description: "The cobot's name, as list_bots shows it, to archive only that cobot",
+          }),
+        ),
+      }),
+      replay: "safe",
+      execute: async (args, api, context) => {
+        const { name, cobot } = args as { name: string; cobot?: string };
+        const refused = await archiveIdle(
+          api,
+          context,
+          async (tx) => {
+            await mainName(tx, api.conversationId);
+            await requireOwner(tx, api);
+          },
+          async (tx) => {
+            const bot = await findLiveBot(tx, name);
+            if (bot === undefined) throw new Error(`There is no live bot named ${name}.`);
+            if (cobot === undefined) {
+              // It is running this very turn: said as it is, not as work to wait for.
+              if (bot.id === api.conversationId) throw new Error("MiPi can't be archived.");
+              return bot.id;
+            }
+            return foundCobot(await findLiveCobot(tx, bot.id, cobot), bot.name, cobot);
+          },
+        );
+        if (refused !== undefined) return result(refused);
+        return result(
+          cobot === undefined ? `Archived ${name}.` : `Archived ${name}'s cobot ${cobot}.`,
         );
       },
     },
@@ -1185,13 +1224,13 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "archive_cobot",
       description:
-        "For a purpose bot: archive one of the cobots you made and stop its work, during an owner-only turn. The owner can restore it later.",
+        "For a purpose bot: put away one of the cobots you made while it is idle, only when the owner asks to archive or remove it, during an owner-only turn. It never stops work: while any is open there, it changes nothing and says why. To stop its work use stop_cobot_run. The owner can restore it later.",
       parameters: obj({ name: nameField }),
       replay: "safe",
       execute: async (args, api, context) => {
         const { name } = args as { name: string };
         let botName = "";
-        await archiveAndStop(
+        const refused = await archiveIdle(
           api,
           context,
           async (tx) => {
@@ -1201,7 +1240,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           async (tx) =>
             foundCobot(await findLiveCobot(tx, api.conversationId, name), botName, name),
         );
-        return result(`Archived the cobot ${name}.`);
+        return result(refused ?? `Archived the cobot ${name}.`);
       },
     },
   ];
