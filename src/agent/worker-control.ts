@@ -205,7 +205,8 @@ type ParentWork = {
   readonly inbox: Map<number, readonly string[]>;
 };
 
-async function parentWork(tx: Tx, worker: ConversationId, parent: number): Promise<ParentWork> {
+/** The part of `ParentWork` that is still open, and what reading the rest builds on. */
+async function openWork(tx: Tx, worker: ConversationId, parent: number) {
   const prefix = parentRequestPrefix(parent);
   const owned = async (id: number) =>
     (await tx.submission(id as SubmissionId))?.requestId?.startsWith(prefix) === true;
@@ -246,7 +247,16 @@ async function parentWork(tx: Tx, worker: ConversationId, parent: number): Promi
     if (record.epoch < epoch) continue;
     note(record.replacement.assignmentId, "queued", record.replacement.input.text);
   }
+  return { assignments, running, queued, others, pending, assignmentOf, note };
+}
 
+async function parentWork(tx: Tx, worker: ConversationId, parent: number): Promise<ParentWork> {
+  const { assignments, running, queued, others, pending, assignmentOf, note } = await openWork(
+    tx,
+    worker,
+    parent,
+  );
+  const prefix = parentRequestPrefix(parent);
   const answers = new Map<number, string[]>();
   for (const input of pending) {
     if (input.conversationId !== worker || !input.reminderId.startsWith(prefix)) continue;
@@ -295,8 +305,7 @@ export async function openAssignments(
   worker: ConversationId,
   parent: number,
 ): Promise<readonly WorkerAssignment[]> {
-  const { assignments } = await parentWork(tx, worker, parent);
-  return [...assignments.values()].filter(({ state }) => state !== "finished");
+  return [...(await openWork(tx, worker, parent)).assignments.values()];
 }
 
 /** What the worker answers together with `id`, in one run or already in one reply: cancelling one takes all of them. */
@@ -352,7 +361,8 @@ function selectTarget(
       if (candidates.every((candidate) => together.has(candidate.id))) {
         return { kind: "merged", assignments: candidates };
       }
-      return { kind: "choose", assignments: listedOf(work, candidates) };
+      // All of them, finished ones too, as the other refusals list: `all` would drop those answers as well.
+      return { kind: "choose", assignments: listedOf(work, every) };
     }
     id = candidates[0]?.id;
     if (id === undefined) return { kind: "target", ids: new Set() };

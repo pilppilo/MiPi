@@ -2696,4 +2696,34 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
       await agent.harness.close(ctx);
     }
   });
+
+  it("lists a finished, undelivered answer beside the open work, so all needs no second list", async () => {
+    const run = hangsOn("work A");
+    const agent = await scout(run.step);
+    try {
+      await settled(agent.harness, await agent.assign("F", "work F"));
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      const open = await agent.harness.commit(
+        (tx) => openAssignments(tx, agent.workerId, agent.main.id),
+        ctx,
+      );
+      expect(open.map(({ id, state }) => [id, state])).toEqual([
+        ["A", "running"],
+        ["B", "queued"],
+      ]);
+      expect(await agent.begin("vague", { askedIn: 1 })).toMatchObject({
+        kind: "choose",
+        assignments: [{ id: "A" }, { id: "B" }, { id: "F", state: "finished" }],
+      });
+      expect(await agent.begin("all", { all: true, askedIn: 2 })).toMatchObject({
+        kind: "begun",
+        record: { superseded: ["A", "B"], dropped: ["F"] },
+      });
+      await agent.finish("all");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
 });
