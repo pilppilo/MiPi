@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { approvalsIn } from "../src/agent/approvals.ts";
-import { restoreBot } from "../src/agent/archive.ts";
+import { restoreBot, routeSchedule } from "../src/agent/archive.ts";
 import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import { admitBotInput, BotReplies, deliverBotReplies } from "../src/agent/bot-messages.ts";
 import { createBot, createCobot, ensureBots } from "../src/agent/bots.ts";
@@ -35,6 +35,8 @@ import {
   replacementOf,
   WorkerControlDoc,
 } from "../src/agent/worker-control.ts";
+import { bumpWorkerEpoch } from "../src/agent/worker-epochs.ts";
+import { ScheduledReminder } from "../src/extensions/builtin/reminders/reminder-task.ts";
 import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { WORK_CANCELLED_KIND } from "../src/protocol.ts";
 
@@ -367,6 +369,59 @@ describe("archiving only what is idle (MIPI-183)", () => {
       await deliverBotReplies(harness, pending, connectors.delivery, Date.now());
       await harness.waitForIdle(ctx);
       expect(await agent.say(main, "archive bot")).toContain("Archived Garden.");
+    });
+  });
+
+  it.each(["before", "after"] as const)(
+    "doesn't wait for an answer whose work was cancelled %s it settled",
+    async (when) => {
+      await withAgent(async (agent) => {
+        const { harness, connectors, main, garden, seeds } = agent;
+        const id = await agent.assign(garden, seeds, "Sort them", "Seeds");
+        await (await harness.submission(id, ctx))!.wait(ctx);
+        await harness.waitForIdle(ctx);
+        if (when === "after") {
+          await harness.commit((tx) => reconcileAnswers(tx, Date.now(), connectors), ctx);
+          expect((await harness.snapshot(BotReplies, ctx))?.pending).toHaveLength(1);
+        }
+        await harness.commit((tx) => bumpWorkerEpoch(tx, seeds.id, garden.id), ctx);
+        expect(await agent.say(main, "archive bot")).toContain("Archived Garden.");
+      });
+    },
+  );
+
+  it("puts away an idle bot with a reminder still to come, which then holds", async () => {
+    await withAgent(async (agent) => {
+      const { harness, connectors, main, garden } = agent;
+      const reminder = await harness.commit(
+        (tx) =>
+          tx.createTask(
+            ScheduledReminder,
+            {
+              id: "reminder:water",
+              instruction: "Water",
+              first: Date.now() + 3_600_000,
+              conversationId: garden.id,
+              zone: "America/Chicago",
+              destination: connectors.delivery.transcriptOf(garden.id),
+            },
+            {
+              ownership: { kind: "conversation" },
+              conversationId: garden.id,
+              background: true,
+            },
+          ),
+        ctx,
+      );
+      const status = async () => (await harness.getTask(reminder, ctx))?.state.status;
+      // A new harness starts its tasks with its first run.
+      await agent.say(garden, "Hello");
+      await expect.poll(status).toBe("sleeping");
+      expect(await agent.say(main, "archive bot")).toContain("Archived Garden.");
+      expect(await status()).toBe("sleeping");
+      expect(await harness.commit((tx) => routeSchedule(tx, garden.id), ctx)).toEqual({
+        kind: "held",
+      });
     });
   });
 

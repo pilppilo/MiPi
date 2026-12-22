@@ -122,6 +122,20 @@ describe("tool profiles", () => {
     expect(() => new Profiles(table(["post"]), new Map([["post", gated]]))).not.toThrow();
   });
 
+  it("lists the tools that stop work before the ones that archive (MIPI-183)", () => {
+    const { main } = PROFILE_TABLE;
+    const botTools = PROFILE_TABLE.default.botTools!;
+    expect(main.tools).toEqual(
+      expect.arrayContaining(["stop_bot_run", "stop_cobot_run", "archive_bot"]),
+    );
+    expect(main.tools).not.toContain("stop_bot");
+    for (const stop of ["stop_bot_run", "stop_cobot_run"]) {
+      expect(main.tools.indexOf(stop), stop).toBeLessThan(main.tools.indexOf("archive_bot"));
+    }
+    expect(botTools).toEqual(expect.arrayContaining(["stop_cobot_run", "archive_cobot"]));
+    expect(botTools.indexOf("stop_cobot_run")).toBeLessThan(botTools.indexOf("archive_cobot"));
+  });
+
   it("offers managing plugs only to MiPi and purpose bots, asking first (MIPI-142, MIPI-144)", () => {
     const manage = ["plug_directory", "plug_add", "plug_connect", "plug_update", "plug_remove"];
     expect(PROFILE_TABLE.default.tools).not.toEqual(expect.arrayContaining([manage[0]]));

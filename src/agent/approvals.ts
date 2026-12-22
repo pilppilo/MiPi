@@ -246,9 +246,12 @@ export function approvalsIn(graph: TaskGraph): ApprovalRef[] {
 
 /** Whether a tool task waits for the owner's answer, in a commit (`approvalsIn` reads the same off the graph). */
 export async function waitsForApproval(tx: Tx, taskId: TaskId): Promise<boolean> {
-  const state = (await tx.task(taskId))?.state;
+  const task = await tx.task(taskId);
+  // Being aborted, it takes no answer any more.
+  if (task === undefined || task.abortRequested) return false;
+  const { state } = task;
   return (
-    state?.status === "sleeping" &&
+    state.status === "sleeping" &&
     (state.signals ?? []).some(
       ({ signal, key }) => signal === APPROVAL_SIGNAL_NAME && key === approvalId(taskId),
     )

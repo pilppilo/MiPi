@@ -93,7 +93,7 @@ const TOOLS: Readonly<Record<string, Named>> = {
     summary: "Stop what one of its cobots is doing and keep the cobot",
   },
   list_cobots: { label: "See cobots", summary: "List the cobots it made" },
-  archive_cobot: { label: "Archive cobots", summary: "Put one of its cobots away" },
+  archive_cobot: { label: "Archive cobots", summary: "Put one of its idle cobots away" },
 };
 
 const PROFILES: Readonly<Record<string, string>> = {
