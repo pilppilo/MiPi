@@ -119,8 +119,9 @@ export class AnswerSettlement implements WakeSource {
    */
   releaseHeldReplies(): Promise<void> {
     return this.#queue.run("reconcile", async () => {
-      // Due now rather than unset, and the alarm set for it: if the look fails, the alarm still comes back for them.
-      if (this.#replyDue !== undefined) await this.#setReplyDue(this.#now());
+      // Due now, and the alarm set for it: if the look fails, the alarm still comes back for them. Also with no time
+      // set, which is how a cap of 0 leaves them; the look unsets it when nothing waits.
+      await this.#setReplyDue(this.#now());
       await this.#reconcile();
     });
   }

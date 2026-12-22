@@ -225,20 +225,25 @@ describe("replies a cap held", () => {
     }
   });
 
-  it("have the alarm come back for them when the look at a changed cap fails", async () => {
-    const agent = await held(1);
+  it.each([1, 0])("have the alarm come back when the look after a cap of %i fails", async (cap) => {
+    const agent = await held(cap);
     agent.go.resolve();
     try {
       await agent.answers.reconcile();
-      expect(agent.alarms.at(-1)).toBeGreaterThan(Date.now());
+      // Held until midnight at a reached cap, and with no time at all at 0.
+      if (cap === 0) expect(agent.answers.wake().at).toBeUndefined();
+      else expect(agent.alarms.at(-1)).toBeGreaterThan(Date.now());
+      await agent.commit((tx) => setRunCap(tx, 50, Date.now(), { kind: "default" }));
       agent.look.fails = true;
       await expect(agent.answers.releaseHeldReplies()).rejects.toThrow("Storage is busy");
       // What the alarm was last set for, not only what this instance remembers.
       expect(agent.alarms.at(-1)).toBeLessThanOrEqual(Date.now());
+      expect(agent.answers.wake().at).toBeLessThanOrEqual(Date.now());
       agent.look.fails = false;
-      await agent.commit((tx) => setRunCap(tx, 50, Date.now(), { kind: "default" }));
       await agent.answers.run();
       expect(await agent.waiting()).toBe(0);
+      // Nothing waits any more, so nothing keeps the alarm.
+      expect(agent.answers.wake().at).toBeUndefined();
     } finally {
       await agent.close();
     }
