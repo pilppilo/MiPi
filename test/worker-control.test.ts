@@ -42,6 +42,7 @@ import { RunControl } from "../src/agent/run-control.ts";
 import {
   beginWorkerControl,
   finishWorkerControl,
+  openAssignments,
   replacementOf,
   replacementSkip,
   workerTargetRefusal,
@@ -441,21 +442,25 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
       await settled(harness, second);
 
       const requestId = `bot:${main.id}:stop`;
-      const began = await harness.commit(
-        (tx) =>
-          beginWorkerControl(
-            tx,
-            {
-              requestId,
-              kind: "stop",
-              parent: main.id,
-              worker: workerId,
-              expectedAssignmentId: "second-assignment",
-            },
-            Date.now(),
-          ),
-        ctx,
-      );
+      const begin = (askedIn: number) =>
+        harness.commit(
+          (tx) =>
+            beginWorkerControl(
+              tx,
+              {
+                requestId,
+                kind: "stop",
+                parent: main.id,
+                worker: workerId,
+                expectedAssignmentId: "second-assignment",
+                askedIn,
+              },
+              Date.now(),
+            ),
+          ctx,
+        );
+      expect(await begin(1)).toMatchObject({ kind: "unlisted" });
+      const began = await begin(2);
       // An idle worker is no miss: its answer may still be on the way, and the Stop drops it.
       expect(began).toMatchObject({ kind: "begun", record: { epoch: 1, aborts: [] } });
       // The first assignment's answer isn't the one stopped: it stays on its way, under the new epoch.
@@ -1295,31 +1300,45 @@ async function scout(answer: FauxResponseStep, storage?: MemoryStorage) {
       replacement?: string,
       now = Date.now(),
     ) =>
-      harness.commit(
-        (tx) =>
-          beginWorkerControl(
-            tx,
-            {
-              requestId: `bot:${main.id}:${call}`,
-              kind: replacement === undefined ? "stop" : "redirect",
-              parent: main.id,
-              worker: workerId,
-              ...target,
-              ...(replacement === undefined
-                ? {}
-                : {
-                    replacement: replacementOf(replacement, {
-                      sender: "MiPi",
-                      text: `${replacement} work`,
-                      hop: 1,
-                      destination,
-                    }),
+      harness.commit(async (tx) => {
+        // A named Stop without `askedIn` is one whose list was shown already: what it cancels is under test.
+        const named =
+          replacement === undefined && target.askedIn === undefined
+            ? target.expectedAssignmentId
+            : undefined;
+        if (named !== undefined) {
+          const ids = [
+            ...(await openAssignments(tx, workerId, main.id)).map(({ id }) => id),
+            ...(await tx.doc(Proactive)).pending.flatMap(({ assignmentId }) => assignmentId ?? []),
+            named,
+          ];
+          (await tx.doc(WorkerControlDoc)).listed = {
+            [`${workerId}:${main.id}`]: { ids, at: now, askedIn: 1 },
+          };
+        }
+        return beginWorkerControl(
+          tx,
+          {
+            requestId: `bot:${main.id}:${call}`,
+            kind: replacement === undefined ? "stop" : "redirect",
+            parent: main.id,
+            worker: workerId,
+            ...target,
+            ...(named === undefined ? {} : { askedIn: 2 }),
+            ...(replacement === undefined
+              ? {}
+              : {
+                  replacement: replacementOf(replacement, {
+                    sender: "MiPi",
+                    text: `${replacement} work`,
+                    hop: 1,
+                    destination,
                   }),
-            },
-            now,
-          ),
-        ctx,
-      ),
+                }),
+          },
+          now,
+        );
+      }, ctx),
     finish: (call: string) =>
       finishWorkerControl(harness, `bot:${main.id}:${call}`, ctx, { queue }),
     reconcile: () => harness.commit((tx) => reconcileAnswers(tx, Date.now(), connectors), ctx),
@@ -2344,6 +2363,363 @@ describe("stopping everything only after the list was shown (MIPI-157 PR 3b)", (
       expect(await agent.begin("all", { all: true, askedIn: 2 })).toMatchObject({
         kind: "begun",
         record: { superseded: ["B", "C"] },
+      });
+      await agent.finish("all");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+});
+
+describe("a vague stop never works through a worker's assignments (MIPI-182)", () => {
+  type Call = Parameters<typeof tool>;
+  /** One answer's tool call, or several calls in the same answer. */
+  type Step = Call | { readonly together: readonly Call[] };
+
+  /**
+   * A parent with A running and B queued on Walker: MiPi with a purpose bot, or a purpose bot with its cobot. `turn`
+   * sends one owner message and plays the parent's tool calls, one an answer; it returns each call's result.
+   */
+  async function walker(kind: "bot" | "cobot") {
+    const names =
+      kind === "bot"
+        ? { list: "list_bots", stop: "stop_bot_run", message: "message_bot" }
+        : { list: "list_cobots", stop: "stop_cobot_run", message: "message_cobot" };
+    const started = Promise.withResolvers<void>();
+    const results: string[] = [];
+    let script: (Step | (() => Promise<Step>))[] = [];
+    const agent = await open(async ({ messages }, options) => {
+      const text = lastText(messages);
+      if (text.includes("work A")) {
+        // A worker's own turn: its request names the work. The parent's results that quote it are tool results.
+        if (messages.at(-1)?.role !== "toolResult") {
+          started.resolve();
+          return untilAborted(options?.signal);
+        }
+      } else if (messages.at(-1)?.role !== "toolResult" && text.includes("work ")) {
+        return untilAborted(options?.signal);
+      }
+      if (messages.at(-1)?.role === "toolResult") results.push(text);
+      const next = script.shift();
+      if (next === undefined) return say("Done.");
+      const step = typeof next === "function" ? await next() : next;
+      return Array.isArray(step)
+        ? tool(...step)
+        : fauxAssistantMessage(
+            step.together.map(([name, args = {}]) => fauxToolCall(name, args)),
+            { stopReason: "toolUse" },
+          );
+    });
+    const { harness, main, profiles } = agent;
+    const bot = (name: string) =>
+      harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name, purpose: "Study notes", profile: "default", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      );
+    const parent = kind === "bot" ? main : (await harness.conversation(await bot("Porter"), ctx))!;
+    const workerId =
+      kind === "bot"
+        ? await bot("Walker")
+        : await harness.commit(
+            (tx) =>
+              createCobot(
+                tx,
+                parent.id,
+                { name: "Walker", purpose: "Study notes", profile: "empty" },
+                profiles,
+              ),
+            ctx,
+          );
+    const worker = (await harness.conversation(workerId, ctx))!;
+    const assign = (id: string, from: number = parent.id) =>
+      harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${from}:${id}`,
+              sender: "Parent",
+              text: `work ${id}`,
+              hop: 1,
+              destination: {
+                kind: BOT_REPLY_KIND,
+                conversationId: from,
+                name: "Walker",
+                hop: 1,
+              },
+              assignmentId: id,
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+    await assign("A");
+    await started.promise;
+    await assign("B");
+    let turns = 0;
+    return {
+      ...agent,
+      names,
+      parent,
+      workerId,
+      assign,
+      turn: async (...steps: typeof script) => {
+        results.length = 0;
+        script = steps;
+        await send(parent, `web:turn-${turns++}`, "hello");
+        return [...results];
+      },
+      stop: (args: Record<string, string | boolean>): Call => [
+        names.stop,
+        { name: "Walker", ...args },
+      ],
+      /** What each finished or open control cancelled, oldest first. */
+      cancelled: async () =>
+        ((await harness.snapshot(WorkerControlDoc, ctx))?.records ?? []).map(
+          ({ superseded }) => superseded,
+        ),
+      close: async () => {
+        started.resolve();
+        await harness.close(ctx);
+      },
+    };
+  }
+
+  for (const kind of ["bot", "cobot"] as const) {
+    describe(`on a ${kind}`, () => {
+      it("lists running and queued work with its text, only the caller's, and that list confirms no stop", async () => {
+        const agent = await walker(kind);
+        try {
+          await agent.assign("X", 999_999);
+          const [list, refused] = await agent.turn(
+            [agent.names.list],
+            agent.stop({ expectedAssignmentId: "A" }),
+          );
+          expect(list).toContain('- assignment A (active): \\"work A\\"');
+          expect(list).toContain('- assignment B (queued): \\"work B\\"');
+          expect(list).not.toContain("work X");
+          expect(refused).toContain("Nothing was stopped yet: Walker has 2 assignments from you.");
+          expect(refused).toContain("ask the owner which of these to stop");
+          expect(await agent.cancelled()).toEqual([]);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it.each<Record<string, string | boolean>>([{ expectedAssignmentId: "B" }, { all: true }])(
+        "stops one of two, then refuses a second stop in the same turn (%o) until the owner writes again",
+        async (second) => {
+          const agent = await walker(kind);
+          try {
+            // The staging failure: list, stop A by its ID (now refused once), then stop what is left.
+            const [, , stopped, again, once] = await agent.turn(
+              [agent.names.list],
+              agent.stop({ expectedAssignmentId: "A" }),
+              agent.stop({ expectedAssignmentId: "A" }),
+              agent.stop(second),
+              agent.stop(second),
+            );
+            expect(stopped).toContain("Stopped Walker's work from you.");
+            expect(stopped).toContain(
+              "Your other work there goes on: B. Leave it running unless the owner asks to stop it.",
+            );
+            for (const text of [again, once]) {
+              expect(text).toContain("Nothing more was stopped");
+              expect(text).toContain("- B (");
+            }
+            expect(await agent.cancelled()).toEqual([["A"]]);
+
+            const [after] = await agent.turn(agent.stop(second));
+            expect(after).toContain("Stopped Walker's work from you.");
+            expect(await agent.cancelled()).toEqual([["A"], ["B"]]);
+          } finally {
+            await agent.close();
+          }
+        },
+      );
+
+      it("lets a second stop through once the owner's message joins the running turn", async () => {
+        const agent = await walker(kind);
+        try {
+          await agent.turn(
+            agent.stop({ expectedAssignmentId: "A" }),
+            agent.stop({ expectedAssignmentId: "A" }),
+            async () => {
+              // Placed after this answer's tool round: this stop is still refused, the next one isn't.
+              await agent.parent.submit(
+                {
+                  type: "input",
+                  requestId: "web:steer",
+                  content: "stop the other too",
+                  whenBusy: "steer",
+                },
+                ctx,
+              );
+              return agent.stop({ expectedAssignmentId: "B" });
+            },
+            agent.stop({ expectedAssignmentId: "B" }),
+          );
+          expect(await agent.cancelled()).toEqual([["A"], ["B"]]);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it("stops the one the owner named, or everything, within one turn", async () => {
+        const named = await walker(kind);
+        try {
+          const [, stopped] = await named.turn(
+            named.stop({ expectedAssignmentId: "B" }),
+            named.stop({ expectedAssignmentId: "B" }),
+          );
+          expect(stopped).toContain("Stopped Walker's work from you.");
+          expect(await named.cancelled()).toEqual([["B"]]);
+        } finally {
+          await named.close();
+        }
+        const all = await walker(kind);
+        try {
+          const [asked, stopped] = await all.turn(all.stop({ all: true }), all.stop({ all: true }));
+          expect(asked).toContain("all would cancel 2 assignments");
+          expect(stopped).toContain("Stopped Walker's work from you.");
+          expect(await all.cancelled()).toEqual([["A", "B"]]);
+        } finally {
+          await all.close();
+        }
+      });
+
+      it("runs only one of two stops made in the same answer", async () => {
+        const agent = await walker(kind);
+        try {
+          await agent.turn(agent.stop({ expectedAssignmentId: "A" }), {
+            together: [
+              agent.stop({ expectedAssignmentId: "A" }),
+              agent.stop({ expectedAssignmentId: "B" }),
+            ],
+          });
+          expect(await agent.cancelled()).toHaveLength(1);
+          expect((await agent.cancelled())[0]).toHaveLength(1);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it("says which of what is left is answered together when it refuses a second stop", async () => {
+        const agent = await walker(kind);
+        try {
+          await agent.assign("C");
+          const results = await agent.turn(
+            agent.stop({ expectedAssignmentId: "A" }),
+            agent.stop({ expectedAssignmentId: "A" }),
+            async () => {
+              // B and C, queued behind A, start as one run.
+              await eventually(
+                async () =>
+                  (await agent.harness.snapshot(LiveDoc, agent.workerId, ctx))?.run?.inputs
+                    .length === 2,
+                "B and C to run together",
+              );
+              return agent.stop({ expectedAssignmentId: "B" });
+            },
+          );
+          expect(results.at(-1)).toContain("Nothing more was stopped");
+          expect(results.at(-1)).toContain("- B (running, answered together with C)");
+          expect(results.at(-1)).toContain("- C (running, answered together with B)");
+          expect(await agent.cancelled()).toEqual([["A"]]);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it("never holds up a Redirect of one of several", async () => {
+        const agent = await walker(kind);
+        try {
+          const [redirected] = await agent.turn([
+            agent.names.message,
+            { name: "Walker", text: "work C", mode: "redirect", expectedAssignmentId: "A" },
+          ]);
+          expect(redirected).toContain("Redirected Walker to the new work.");
+          expect(await agent.cancelled()).toEqual([["A"]]);
+        } finally {
+          await agent.close();
+        }
+      });
+    });
+  }
+
+  it("lists again before a stop by ID when work was added since the list", async () => {
+    const run = hangsOn("work A");
+    const agent = await scout(run.step);
+    try {
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      expect(await agent.begin("vague", { askedIn: 1 })).toMatchObject({ kind: "choose" });
+      await agent.assign("C", "work C");
+      expect(await agent.begin("unseen", { expectedAssignmentId: "A", askedIn: 2 })).toMatchObject({
+        kind: "unlisted",
+        assignments: [{ id: "A" }, { id: "B" }, { id: "C" }],
+      });
+      expect(await agent.begin("seen", { expectedAssignmentId: "A", askedIn: 3 })).toMatchObject({
+        kind: "begun",
+        record: { superseded: ["A"], continuing: ["B", "C"] },
+      });
+      // Outside a run of the parent's there is no turn to hold a second Stop in.
+      expect((await agent.harness.snapshot(WorkerControlDoc, ctx))?.stoppedIn).toBeUndefined();
+      await agent.finish("seen");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("lists first when all that is left is several answers not delivered yet", async () => {
+    const agent = await scout(({ messages }) => say(`Answer to ${lastText(messages)}`));
+    try {
+      await settled(agent.harness, await agent.assign("A", "work A"));
+      await settled(agent.harness, await agent.assign("B", "work B"));
+      expect(await agent.begin("unseen", { expectedAssignmentId: "A", askedIn: 1 })).toMatchObject({
+        kind: "unlisted",
+        assignments: [{ id: "A" }, { id: "B" }],
+      });
+      expect(await agent.begin("seen", { expectedAssignmentId: "A", askedIn: 2 })).toMatchObject({
+        kind: "begun",
+        record: { superseded: [], dropped: ["A"] },
+      });
+      await agent.finish("seen");
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("lists a finished, undelivered answer beside the open work, so all needs no second list", async () => {
+    const run = hangsOn("work A");
+    const agent = await scout(run.step);
+    try {
+      await settled(agent.harness, await agent.assign("F", "work F"));
+      await agent.assign("A", "work A");
+      await run.started;
+      await agent.assign("B", "work B");
+      const open = await agent.harness.commit(
+        (tx) => openAssignments(tx, agent.workerId, agent.main.id),
+        ctx,
+      );
+      expect(open.map(({ id, state }) => [id, state])).toEqual([
+        ["A", "running"],
+        ["B", "queued"],
+      ]);
+      expect(await agent.begin("vague", { askedIn: 1 })).toMatchObject({
+        kind: "choose",
+        assignments: [{ id: "A" }, { id: "B" }, { id: "F", state: "finished" }],
+      });
+      expect(await agent.begin("all", { all: true, askedIn: 2 })).toMatchObject({
+        kind: "begun",
+        record: { superseded: ["A", "B"], dropped: ["F"] },
       });
       await agent.finish("all");
     } finally {

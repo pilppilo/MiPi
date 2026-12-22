@@ -46,6 +46,7 @@ import {
   type WorkerControlRecord,
   type WorkerSkip,
   type WorkerTargetRefusal,
+  openAssignments,
   workerTargetRefusal,
 } from "./worker-control.ts";
 
@@ -271,7 +272,9 @@ function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
         ]),
     ...(stopped.continuing === undefined
       ? []
-      : [`Your other work there goes on: ${stopped.continuing.join(", ")}.`]),
+      : [
+          `Your other work there goes on: ${stopped.continuing.join(", ")}. Leave it running unless the owner asks to stop it.`,
+        ]),
   ];
   return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
 }
@@ -279,15 +282,18 @@ function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
 const staleAssignment =
   "The targeted assignment already finished or changed, or no expectedAssignmentId was supplied. Check its reply or send an explicit followUp.";
 
+/** An assignment's own words, as a list quotes them. */
+const workWords = (text: string) =>
+  text === "" ? "" : `: ${JSON.stringify(clipForCard(text.slice(0, 160)))}`;
+
 /** Why a Stop or Redirect cancelled nothing, and what to ask before trying again. */
 function refusalText(refusal: WorkerTargetRefusal, name: string): string {
   if (refusal.kind === "stale") return staleAssignment;
   const list = refusal.assignments
     .map(({ id, state, text, together }) => {
-      const words = text === "" ? "" : `: ${JSON.stringify(clipForCard(text.slice(0, 160)))}`;
       const others =
         together === undefined ? "" : `, answered together with ${together.join(", ")}`;
-      return `- ${id} (${state}${others})${words}`;
+      return `- ${id} (${state}${others})${workWords(text)}`;
     })
     .join("\n");
   switch (refusal.kind) {
@@ -295,6 +301,10 @@ function refusalText(refusal: WorkerTargetRefusal, name: string): string {
       return `Nothing was stopped: ${name} has ${refusal.assignments.length} assignments from you. Unless the conversation already makes clear which one is meant, ask the owner which to stop. Then call this again with its expectedAssignmentId, or with all set to true only if the owner wants every one stopped. Ones answered together can't be stopped one at a time.\n${list}`;
     case "confirm":
       return `Nothing was stopped: all would cancel ${refusal.assignments.length} assignments ${name} has from you. If the owner asked in so many words to stop everything, call this again with all set to true. If they only said to stop ${name}, or it, that doesn't say which: ask the owner which of these to stop, or all of them, and wait for the answer.\n${list}`;
+    case "unlisted":
+      return `Nothing was stopped yet: ${name} has ${refusal.assignments.length} assignments from you. If the owner said which one to stop, such as by its subject, call this again with that expectedAssignmentId; no need to ask. If they only said to stop ${name}, or it, that doesn't say which: ask the owner which of these to stop, or all of them, and wait for the answer. Don't pick one yourself, even the running one.\n${list}`;
+    case "again":
+      return `Nothing more was stopped: you already stopped work of ${name}'s for the owner's last message, and this is what is left. Leave it running and tell the owner what you stopped and what goes on. Ask whether to stop this too, and wait for the answer.\n${list}`;
     case "merged":
       return `Nothing was stopped: ${name} is answering these together, so one can't be cancelled alone. Ask the owner whether to stop all of ${name}'s work from you (the stop tool with all set to true) or leave it running.\n${list}`;
     default: {
@@ -405,9 +415,20 @@ async function staleTarget(
   }
 }
 
-async function activeLabel(tx: Tx, id: ConversationId): Promise<string> {
-  const assignments = await activeAssignmentIds(tx, id);
-  return assignments.length === 0 ? "" : ` (active assignment IDs: ${assignments.join(", ")})`;
+/**
+ * The caller's own open work on a worker, a line each, for the list tools (MIPI-182): queued work too, or the running
+ * assignment looks like the only one. "active" is what a steer needs. Someone else's work there is never shown.
+ */
+async function openWorkLines(
+  tx: Tx,
+  worker: ConversationId,
+  caller: ConversationId,
+  indent = "  ",
+): Promise<string[]> {
+  return (await openAssignments(tx, worker, caller)).map(
+    ({ id, state, text }) =>
+      `${indent}- assignment ${id} (${state === "running" ? "active" : state})${workWords(text)}`,
+  );
 }
 
 /**
@@ -572,9 +593,11 @@ async function sendBotWork(
 /**
  * Stops one assignment this chat handed a worker, or `all` of them (MIPI-157), and leaves the worker live: running work
  * is aborted, queued work withdrawn, and an answer not yet delivered dropped (`worker-control.ts`). With several and none
- * named it stops nothing and says to ask; `all` of several stops nothing either until the caller was given their list in
- * an earlier answer. Core can't judge the owner's words, so the list says when to ask. Never gated: a Stop sends nothing anywhere, and a gate would refuse it on a
- * turn with a bot's reply, when a runaway worker most needs one. Once per call: a replay finishes the same control and never begins another.
+ * named it stops nothing and says to ask; one of several, or `all` of them, stops nothing either until a stop tool gave
+ * the caller their list in an earlier answer, and a second Stop there waits for a new message (MIPI-182). Core can't
+ * judge the owner's words, so the list says when to ask. Never gated: a Stop sends nothing anywhere, and a gate would
+ * refuse it on a turn with a bot's reply, when a runaway worker most needs one. Once per call: a replay finishes the
+ * same control and never begins another.
  */
 async function stopWorkerRun(
   api: ToolExecutionApi,
@@ -657,7 +680,7 @@ const stopAll = opt(
 );
 /** What both stop tools say about their target. */
 const STOP_TARGETING =
-  "With one assignment there, that one stops. With several, name it with expectedAssignmentId; otherwise nothing stops and you get the list to ask the owner about. Stopping all of several works only after you got that list.";
+  "With one assignment there, that one stops. With several, the first call stops nothing and gives you the list, with when to ask the owner; then stop one with expectedAssignmentId, or all. After a stop, a second one of the same worker waits for the owner's next message.";
 
 /** The caller's name, when it is MiPi or a live purpose bot: only one of those makes and messages cobots (MIPI-136). */
 async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
@@ -753,7 +776,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "list_bots",
       description:
-        "List active bots with their names, purposes and running assignment IDs, each with its active cobots indented under it.",
+        "List active bots with their names and purposes, each with its active cobots indented under it. Under each are the assignments you gave it that are still open, active (running, so it can be steered) or queued.",
       parameters: obj({}),
       replay: "safe",
       execute: async (_args, api, context) =>
@@ -762,11 +785,11 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           const cobots = await liveCobots(tx);
           const lines: string[] = [];
           for (const { id, name, purpose } of await liveBots(tx)) {
-            lines.push(
-              (purpose === undefined ? name : `${name} — ${purpose}`) + (await activeLabel(tx, id)),
-            );
+            lines.push(purpose === undefined ? name : `${name} — ${purpose}`);
+            lines.push(...(await openWorkLines(tx, id, api.conversationId)));
             for (const cobot of cobots.filter(({ bot }) => bot === id)) {
-              lines.push(`  cobot: ${cobot.name}${await activeLabel(tx, cobot.id)}`);
+              lines.push(`  cobot: ${cobot.name}`);
+              lines.push(...(await openWorkLines(tx, cobot.id, api.conversationId, "    ")));
             }
           }
           return result(lines.join("\n"));
@@ -1142,22 +1165,18 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "list_cobots",
       description:
-        "For a purpose bot: list the cobots you made that are still active, by name and running assignment IDs.",
+        "For a purpose bot: list the cobots you made that are still active, by name. Under each are the assignments you gave it that are still open, active (running, so it can be steered) or queued.",
       parameters: obj({}),
       replay: "safe",
       execute: async (_args, api, context) =>
         api.commit(async (tx) => {
           await purposeBotName(tx, api.conversationId);
           const cobots = await liveCobots(tx, api.conversationId);
-          return result(
-            cobots.length === 0
-              ? "No active cobots."
-              : (
-                  await Promise.all(
-                    cobots.map(async ({ id, name }) => name + (await activeLabel(tx, id))),
-                  )
-                ).join("\n"),
-          );
+          const lines: string[] = [];
+          for (const { id, name } of cobots) {
+            lines.push(name, ...(await openWorkLines(tx, id, api.conversationId)));
+          }
+          return result(lines.length === 0 ? "No active cobots." : lines.join("\n"));
         }, context),
     },
     {
