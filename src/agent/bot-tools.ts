@@ -74,6 +74,8 @@ type BotToolReceiptState = {
     dropped?: string[];
     continuing?: string[];
     othersEnded?: number;
+    /** Tools it was using when stopped, whose effect may have happened anyway. Known once the abort is done. */
+    uncertain?: string[];
   };
   /** Why a Redirect's replacement never started, for the same replay. */
   skipped?: { why: WorkerSkip; reason?: string };
@@ -284,6 +286,15 @@ const stoppedOf = (record: WorkerControlRecord): NonNullable<BotToolReceiptState
 const copyStopped = (stopped: BotToolReceiptState["stopped"]): BotToolReceiptState["stopped"] =>
   stopped === undefined ? undefined : (JSON.parse(JSON.stringify(stopped)) as typeof stopped);
 
+/** Adds what only the finished control knows to the receipt, in the caller's commit. */
+function noteUncertain(
+  receipt: BotToolReceiptState,
+  record: WorkerControlRecord | undefined,
+): void {
+  if (receipt.stopped === undefined || record?.uncertain === undefined) return;
+  receipt.stopped.uncertain = [...record.uncertain];
+}
+
 /** The words for what a Stop or Redirect cancelled. */
 function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
   if (stopped === undefined) return "";
@@ -303,6 +314,11 @@ function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
       ? []
       : [
           `The same run was also answering ${stopped.othersEnded} ${stopped.othersEnded === 1 ? "message" : "messages"} from someone else, which ended with it.`,
+        ]),
+    ...(stopped.uncertain === undefined
+      ? []
+      : [
+          `It was in the middle of using ${stopped.uncertain.join(", ")}: that may have gone through anyway, in full or in part. Tell the owner so in plain words, and don't say it didn't happen.`,
         ]),
     ...(stopped.continuing === undefined
       ? []
@@ -597,6 +613,7 @@ async function sendBotWork(
     // Kept on the receipt too: a late replay may find the control's record pruned.
     const { stopped, skipped } = await api.commit(async (tx) => {
       const receipt = await tx.doc(BotToolReceipt, api.taskId);
+      noteUncertain(receipt, record);
       const skip = receipt.skipped ?? (await replacementSkip(tx, to.id, requestId, record));
       if (skip !== undefined) receipt.skipped = { ...skip };
       return {
@@ -688,14 +705,15 @@ async function stopWorkerRun(
     return "begun" as const;
   }, context);
   if (began !== "begun") return result(refusalText(began, name));
-  await finishWorkerControl(api, requestId, context, {
+  const record = await finishWorkerControl(api, requestId, context, {
     queue: connectorsOf(api.registry).runQueue,
     now: () => api.now(),
   });
-  const stopped = await api.commit(
-    async (tx) => copyStopped((await tx.doc(BotToolReceipt, api.taskId)).stopped),
-    context,
-  );
+  const stopped = await api.commit(async (tx) => {
+    const receipt = await tx.doc(BotToolReceipt, api.taskId);
+    noteUncertain(receipt, record);
+    return copyStopped(receipt.stopped);
+  }, context);
   if (stopped === undefined || (!stopped.aborted && stopped.superseded.length === 0)) {
     return result(
       stopped?.dropped === undefined

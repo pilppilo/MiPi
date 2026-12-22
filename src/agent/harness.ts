@@ -51,6 +51,7 @@ import { approvalsExtension } from "./approvals.ts";
 import type { ChatImages } from "./chat-images.ts";
 import { ToolImages } from "./tool-images.ts";
 import { toolImageGuardExtension } from "./tool-image-guard.ts";
+import { stoppedToolsExtension } from "./stopped-tools.ts";
 import type { DiagSink } from "./diag.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
 import { createGateways, type Gateways } from "./gateways.ts";
@@ -119,7 +120,26 @@ export const BOTS_SECTION_TEXT =
 export const COBOTS_SECTION_TEXT =
   "For a side task that can run in parallel or needs a narrower focus, start a cobot with create_cobot and give it " +
   "work with message_cobot; it works with this bot's access. Report what it found as your own result, without " +
-  "describing the messages between bots.";
+  "describing the messages between bots. When the owner stops or corrects work you handed over, stop or redirect that " +
+  "work; saying so changes nothing there.";
+
+/**
+ * How a bot takes a message that arrives while it works, and talks while it works (MIPI-157, section 1b). An answer
+ * without a tool call ends the run and settles every open input with it, so a side answer on its own would end the work
+ * and reach whoever asked for the work in place of its result. Core can't tell the two apart by reading them.
+ */
+export const WORKING_SECTION_TEXT =
+  "A new message can arrive while you are still working. It doesn't cancel the work by itself: stop when the owner says " +
+  "stop, and switch when they correct you, saying in a line what you dropped. After anything else, such as a side " +
+  "question, a comment or asking how it is going, answer briefly and carry on with the work. A message without a tool " +
+  "call ends your turn, so while work is left, write that answer in the same message as your next tool call, never by " +
+  "itself. Once told to stop, make no more tool calls for that work: say that you stopped and what was already done. For " +
+  "work of several steps, open with a line on what you are about to do, add a short update when there is news, and end " +
+  "with the full result, worded for whoever asked for the work.";
+
+/** Only where there are tools to work with. Static per tool set (pi-ledger L3). */
+export const workingSectionText = (toolNames: readonly string[]): string | undefined =>
+  toolNames.length === 0 ? undefined : WORKING_SECTION_TEXT;
 
 const BOT_MANAGEMENT_TOOLS = new Set(["create_bot", "message_bot"]);
 const COBOT_TOOLS = new Set(["create_cobot", "message_cobot"]);
@@ -152,6 +172,7 @@ export function createCoreExtension(profiles: () => Profiles): Extension {
       section("preamble", () => CORE_PREAMBLE, {
         tag: false,
       }),
+      section("working", (input) => workingSectionText(input.agent.tools.map((tool) => tool.name))),
       section("bots", (input) => botsSectionText(input.agent.tools.map((tool) => tool.name))),
       // MIPI-147: how this bot sounds; static between the owner's edits.
       personalitySection,
@@ -220,6 +241,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const toolImages = new ToolImages(config.toolImages);
   const gates = [
     approvalsExtension(() => extensions.tools),
+    stoppedToolsExtension(() => extensions.tools),
     toolImageGuardExtension(toolImages, () => extensions.untrustedTools),
   ];
   const extensions = resolveExtensions(core, config.extensions, gates);

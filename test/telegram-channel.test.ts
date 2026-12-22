@@ -1086,7 +1086,7 @@ describe("Telegram bursts (COD-174)", () => {
       try {
         await agent.channel.admit(text(1, "first"));
         await endWindow(agent);
-        // Busy now: each goes straight to the inbox as a follow-up, no window.
+        // Busy now: each goes straight to the inbox as a steer, no window.
         for (const [id, message] of [
           [2, "two"],
           [3, "three"],
@@ -1099,7 +1099,7 @@ describe("Telegram bursts (COD-174)", () => {
         release.resolve();
         await agent.settle();
         const conversationId = (await boundId(agent.harness))!;
-        // One turn for the three: `followUpMode: "all"` placed them together.
+        // The run was only writing its answer, so they come next, in one turn: `steeringMode: "all"`.
         expect(await userTexts(agent.harness, conversationId)).toEqual([
           "first",
           "two",
@@ -1164,7 +1164,7 @@ describe("Telegram bursts (COD-174)", () => {
       }
     }));
 
-  it("makes the window a follow-up when a web turn starts during the wait", () =>
+  it("answers the window next when a web turn started during the wait and is writing its answer", () =>
     inObject(async (storage) => {
       const release = Promise.withResolvers<void>();
       const agent = await openAgent(storage, {

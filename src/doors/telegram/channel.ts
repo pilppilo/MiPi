@@ -439,7 +439,7 @@ export class TelegramChannelRuntime {
   /**
    * A text message. With a window open for its chat it joins the window (or, once the window is full, goes out with
    * it at once); a window already past its deadline is sent first, in a commit of its own, since a commit can admit
-   * only one submission. Without a window, a busy conversation gets the message as a follow-up straight away, and an
+   * only one submission. Without a window, a busy conversation gets the message straight away as a steer, and an
    * idle one opens a window: Pi Durable decides which, so busy means what the inbox means by it.
    */
   async #admitText(
@@ -543,8 +543,9 @@ export class TelegramChannelRuntime {
               message.at,
             ),
             requestId,
-            // Busy: queue behind the running turn, which `followUpMode: "all"` answers together with the rest.
-            whenBusy: "followUp",
+            // Busy: core's mid-run path, as for the web's Send (MIPI-157). The run reads it after its current tool round,
+            // or next when it is already writing its answer.
+            whenBusy: "steer",
             // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
             onAbort: "keep",
             // Idle: rejected before anything is written, so the message can wait for the window instead.
@@ -614,8 +615,8 @@ export class TelegramChannelRuntime {
       type: "input",
       content: batchContent(this.#options.owner, this.#options.timeZone, messages),
       requestId,
-      // Web or scheduled work may have started during the wait: then the batch is its follow-up.
-      whenBusy: "followUp",
+      // Web or scheduled work may have started during the wait: then the batch joins that run.
+      whenBusy: "steer",
       // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
       onAbort: "keep",
     });

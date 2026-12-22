@@ -200,7 +200,7 @@ describe("the personality section", () => {
         tagged(renderPersonality(undefined)),
       );
       const keys = Object.keys(fresh.sections);
-      expect(keys.slice(0, 3)).toEqual(["preamble", "bots", "personality"]);
+      expect(keys.slice(0, 4)).toEqual(["preamble", "working", "bots", "personality"]);
       expect(fresh.sections["preamble"]).toBe(CORE_PREAMBLE);
       // The purpose stays Pi Durable's instructions, last.
       expect(keys.at(-1)).toBe("instructions");

@@ -494,6 +494,144 @@ describe("steering (MIPI-71)", () => {
     });
   });
 
+  /** An answer that says `words` beside its next tool call, held until released. */
+  const working = (words: string) =>
+    held(
+      fauxAssistantMessage([fauxText(words), fauxToolCall("schedule", {})], {
+        stopReason: "toolUse",
+      }),
+    );
+
+  it("reads a Telegram message in the running turn, and carries on (MIPI-157 PR 5a-1)", async () => {
+    const [one, two] = [working("Looking at the review."), working("All green on GitHub.")];
+    await withAgent([one.step, two.step, ...said("The review is done.")], async (agent) => {
+      const chat = await main(agent.harness);
+      await agent.channel.admit(text(1, "Review the plan"));
+      const settled = agent.settle();
+      await one.started;
+      await agent.channel.admit(text(2, "How is GitHub?"));
+      expect((await queued(agent, chat)).map(({ mode }) => mode)).toEqual(["steer"]);
+      one.release();
+      await two.started;
+      // Placed after the first round, not behind the finished review.
+      expect(await texts(agent, chat)).toEqual(["Review the plan", "How is GitHub?"]);
+      expect(agent.sent).toEqual([]);
+      two.release();
+      await settled;
+      await agent.settle();
+      // One reply when the run ends. The side answer comes with it, the opening line doesn't.
+      expect(agent.sent).toEqual([
+        { chatId: CHAT, text: "All green on GitHub.\n\nThe review is done." },
+      ]);
+    });
+  });
+
+  it("doesn't repeat a side answer the final answer already holds", async () => {
+    const [one, two] = [working("On it."), working("All green.")];
+    await withAgent([one.step, two.step, ...said("Done. All green.")], async (agent) => {
+      await agent.channel.admit(text(1, "Review the plan"));
+      const settled = agent.settle();
+      await one.started;
+      await agent.channel.admit(text(2, "How is GitHub?"));
+      one.release();
+      two.release();
+      await settled;
+      await agent.settle();
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: "Done. All green." }]);
+    });
+  });
+
+  it("sends a side answer given in a reminder's run that then stays quiet", async () => {
+    const [one, two] = [working("Checking."), working("The roses are fine.")];
+    await withAgent([one.step, two.step, ...said("NO_SEND")], async (agent) => {
+      const chat = await main(agent.harness);
+      await remind(agent.harness, chat);
+      await one.started;
+      await agent.channel.admit(text(1, "And the roses?"));
+      one.release();
+      two.release();
+      await agent.settle();
+      expect(agent.sent).toEqual([{ chatId: CHAT, text: "The roses are fine." }]);
+    });
+  });
+
+  it("sends only the answer for a message that starts a run, also after a stopped one", async () => {
+    const stoppedRound = working("Old work.");
+    const run = hanging();
+    const next = working("Opening line.");
+    await withAgent(
+      [stoppedRound.step, run.step, next.step, ...said("New answer.")],
+      async (agent) => {
+        const chat = await main(agent.harness);
+        await web(chat, "old");
+        await stoppedRound.started;
+        stoppedRound.release();
+        await run.started;
+        await control(agent.harness).stop(chat, "stop-1");
+        await agent.channel.admit(text(1, "new"));
+        next.release();
+        await agent.settle();
+        expect(agent.sent).toEqual([{ chatId: CHAT, text: "New answer." }]);
+      },
+    );
+  });
+
+  it("keeps a side answer to the owner out of what a worker's parent gets", async () => {
+    const [one, two] = [working("Reading."), working("Side answer.")];
+    const parentAnswer = held(fauxAssistantMessage([fauxText("Passed on.")]));
+    await withAgent(
+      [one.step, two.step, ...said("The full review."), parentAnswer.step],
+      async (agent) => {
+        const { harness } = agent;
+        const parent = await main(harness);
+        const workerId = await harness.commit(
+          (tx) =>
+            createBot(
+              tx,
+              {
+                kind: "bot",
+                name: "Scout",
+                purpose: "Find things.",
+                profile: "default",
+                createdBy: "owner",
+              },
+              PROFILES,
+            ),
+          ctx,
+        );
+        const chat = (await harness.conversation(workerId, ctx))!;
+        await chat.configure({ model: { provider: "faux", modelId: "faux-1" } }, ctx);
+        await harness.commit(
+          (tx) =>
+            admitBotInput(
+              tx,
+              chat,
+              {
+                requestId: "bot:side",
+                sender: "MiPi",
+                text: "Review it",
+                destination: { kind: "bot", conversationId: parent.id, name: "Scout", hop: 1 },
+                hop: 1,
+              },
+              clock.now,
+            ),
+          ctx,
+        );
+        await one.started;
+        await web(chat, "How is it going?", "steer");
+        one.release();
+        two.release();
+        const settling = agent.settle();
+        await parentAnswer.started;
+        const got = (await texts(agent, parent)).join("\n");
+        parentAnswer.release();
+        await settling;
+        expect(got).toContain("The full review.");
+        expect(got).not.toContain("Side answer.");
+      },
+    );
+  });
+
   it("answers a web steer that joins a reminder's run, and stops charging its rounds to the day", async () => {
     const round = toolRound();
     const second = toolRound();

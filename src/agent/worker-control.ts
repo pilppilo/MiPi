@@ -66,6 +66,7 @@ import { Proactive } from "./proactive.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
+import { outcomeUnknownSince } from "./stopped-tools.ts";
 import { holdsCall } from "./untrusted.ts";
 import { bumpWorkerEpoch, isSuperseded, workerEpoch } from "./worker-epochs.ts";
 import { quoted } from "../lib/fence.ts";
@@ -129,6 +130,10 @@ export type WorkerControlRecord = {
   readonly othersEnded?: number;
   /** Queued inputs marked to outlast the abort, to unmark after it (`keepQueuedInputs`). */
   readonly kept?: number[];
+  /** The worker's newest entry just before the abort: what comes after it tells which tools the abort stopped. */
+  readonly abortedAfter?: number;
+  /** Tools the abort stopped while they ran, whose effect may have happened anyway (`stopped-tools.ts`). */
+  readonly uncertain?: string[];
   readonly replacement?: WorkerReplacement;
   /** The replacement's submission, once admitted. */
   readonly submission?: number;
@@ -814,10 +819,17 @@ export async function finishWorkerControl(
         const holds = await host.commit(async (tx) => {
           const inputs = (await tx.doc(LiveDoc, worker.id)).run?.inputs ?? [];
           if (!inputs.some((id) => aborts.has(id))) return false;
+          // Read first: the note is this commit's first table write.
+          const newest = await tx.scanEntries(
+            { conversationId: worker.id, order: "descending" },
+            1,
+          );
           await noteCancelled(tx, worker, requestId, aborts, now());
           const kept = await keepQueuedInputs(tx, worker.id);
           await updateRecord(tx, requestId, (stored) => ({
             ...stored,
+            // The first look's, when a restart came between it and the abort.
+            abortedAfter: stored.abortedAfter ?? Number(newest.items[0]?.id ?? 0),
             kept: [...(stored.kept ?? []), ...kept],
           }));
           return true;
@@ -826,9 +838,13 @@ export async function finishWorkerControl(
       }
       const next = record.replacement === undefined ? "restarting" : "admitting";
       record = await host.commit(async (tx) => {
-        const kept = (await findRecord(tx, requestId))?.kept ?? [];
-        if (worker !== undefined) await releaseQueuedInputs(tx, worker.id, kept);
-        return setPhase(tx, requestId, next);
+        const stored = await findRecord(tx, requestId);
+        if (worker !== undefined) await releaseQueuedInputs(tx, worker.id, stored?.kept ?? []);
+        const uncertain =
+          worker === undefined || stored?.abortedAfter === undefined
+            ? []
+            : await outcomeUnknownSince(tx, worker.id, stored.abortedAfter);
+        return setPhase(tx, requestId, next, uncertain.length === 0 ? {} : { uncertain });
       }, context);
     }
     await options.arm?.();
@@ -1010,7 +1026,7 @@ async function setPhase(
   tx: Tx,
   requestId: string,
   phase: "restarting" | "admitting" | "done",
-  end: Pick<WorkerControlRecord, "submission" | "skipped" | "reason"> = {},
+  end: Pick<WorkerControlRecord, "submission" | "skipped" | "reason" | "uncertain"> = {},
 ): Promise<WorkerControlRecord | undefined> {
   return updateRecord(tx, requestId, (record) => ({ ...record, phase, ...end }));
 }

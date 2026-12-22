@@ -222,6 +222,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Milestone 3b:** the folder tools and picker use protocol 1's `realpath`, `opendir`, `readdir { handle, max }` and `close`, with `info.kind` and `info.size` (`files.ts`).
 - **Milestone 4:** Pi Durable's `read`, `edit`, `write`, `bash` and `powershell` run over MiPi's own `ExecutionEnv` (`env.ts`), since pi-env's `RemoteExecutionEnv` needs `node:*`. It also relies on protocol 1's `open` with `noFollow` (which may report `SYMLINK` or `NOT_REGULAR`), `pread`, `lstat`, `fstat`, `scanLines`, `write` with `parents`, `exec` with `argv` and `window`, `skipped` on output events, and a cancel frame that stops `exec` and `scanLines` (`session.ts`). Three things upstream doesn't offer: `write` has no `noFollow`, so a link put in place between MiPi's check and the write is still followed; Pi's `edit` decodes any bytes as UTF-8 and writes the result back, so MiPi refuses a file that isn't valid UTF-8; and Pi's `read` sends images as they are and asks for no `noFollow`, so the environment refuses images and always adds it. `read` raises Pi Durable's output cap so a whole page and its tags reach the model (`pi-tools.ts`). `test/contract.test.ts` pins which operations each tool uses.
 
+### L26 · A stopped tool call says its outcome is unknown
+
+- **Kind:** workaround
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.10.0 ends a call that an abort stopped with "Tool X was aborted" (diagnostic code `aborted`), also when the tool was already running and declares `replay: "unsafe"`. For a call that a restart cut off it does say "may have partially run".
+- **MiPi:** the `stopped-tools` extension (`src/agent/stopped-tools.ts`, MIPI-157) rewrites that diagnostic in an `afterTool` hook, for tools that aren't `replay: "safe"`, once their slot in `pi.live` is `running` (`sleeping` and `pending` calls never ran). It relies on the code `aborted`, on that diagnostic being the last one, and on the slot's status still being there when the abort settles the call. A worker's Stop or Redirect reads the new code (`outcome_unknown`) back from the results stored after the abort, and tells the parent. `test/stopped-tools.test.ts` runs both on a real harness.
+- **Remove when:** Pi Durable says that an aborted call that had started may have partially run.
+
 ## Closed
 
 None yet.

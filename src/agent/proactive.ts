@@ -4,8 +4,8 @@
  * run on a daily budget.
  *
  * - **Provenance.** Pi Durable records which inputs a run answers only while it runs (`pi.live.run.inputs`). When a
- *   run that includes a reminder answers, an `onYield` hook asks for `RecordRun`, which stores those inputs and their
- *   request ids under the answer. A run is reminder-only exactly when every one is automated (`origin.ts`).
+ *   run that includes a reminder answers, or one that a message may have joined midway, an `onYield` hook asks for
+ *   `RecordRun`, which stores those inputs and their request ids under the answer. A run is reminder-only exactly when every one is automated (`origin.ts`).
  * - **Rounds.** After each tool round of a reminder-only run, an `afterTools` hook asks for `RoundBudget`. It records
  *   the round's failed tools for the run's inputs, counts the round against the daily cap, and ends the run with
  *   `terminate` at the cap (`daily-cap`) or at `RUN_ROUND_LIMIT` rounds (`run-limit`).
@@ -21,9 +21,11 @@
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
   type ConversationId,
+  type Cursor,
   defineDoc,
   defineExtension,
   defineTask,
+  type EntryId,
   type EntryRecord,
   GenerationTask,
   hook,
@@ -33,7 +35,8 @@ import {
   type SubmissionId,
   type Tx,
 } from "./pi/durable.ts";
-import { type Connectors, diagOf, type PendingInput } from "./connectors.ts";
+import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
+import { type Connectors, connectorsOf, diagOf, type PendingInput } from "./connectors.ts";
 import type { DiagInput } from "./diag.ts";
 import type { Delivery, DeliveryDestination, DeliveryMessage } from "./delivery.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
@@ -112,8 +115,15 @@ export type ProactiveState = {
   }>;
   /** Recently settled transient failures, used to keep a recurring schedule from readmitting immediately. */
   transientFailures?: Array<{ submissionId: number; reminderId: string; until: number }>;
-  /** The inputs of each run that answered with a reminder among them, by answer entry. */
-  runs: Array<{ answer: number; inputs: Array<{ submissionId: number; requestId?: string }> }>;
+  /**
+   * The inputs of each run that answered with a reminder among them, or with several inputs after tool rounds, by answer
+   * entry. `first`: the entry the run began with. Optional: older builds wrote none.
+   */
+  runs: Array<{
+    answer: number;
+    inputs: Array<{ submissionId: number; requestId?: string }>;
+    first?: number;
+  }>;
   /** Inputs whose run `RoundBudget` ended, and why. */
   stopped: Array<{ submissionId: number; reason: StopReason }>;
   /** Failed tools of reminder-only runs, by input. */
@@ -349,10 +359,17 @@ export const RecordRun = defineTask<
             });
           }
           const state = await tx.doc(Proactive);
-          state.runs = bounded([
-            ...state.runs.filter((entry) => entry.answer !== answer),
-            { answer, inputs },
-          ]);
+          const ids = new Set<number>(run.inputs);
+          // Nobody waits for a web chat's own answer: its record would only stay behind.
+          const awaited = (await pendingSubmissions(tx, connectorsOf(runtime.registry))).some(
+            (id) => ids.has(id),
+          );
+          if (awaited) {
+            state.runs = bounded([
+              ...state.runs.filter((entry) => entry.answer !== answer),
+              { answer, inputs, ...(run.first === undefined ? {} : { first: Number(run.first) }) },
+            ]);
+          }
         }
         // No decision: the answer stands.
         return { status: "terminal", outcome: { status: "completed", result: {} } };
@@ -522,13 +539,19 @@ async function proactiveRunKind(api: HookApi): Promise<"only" | "mixed-bot" | "m
   return active.length > 0 ? "mixed" : "none";
 }
 
+/** Whether a message may have joined the run after a tool round (`saidMidRun`): it took one, for several inputs. */
+async function mayHaveBeenJoined(api: HookApi): Promise<boolean> {
+  const run = (await api.snapshot(LiveDoc, api.conversationId, context))?.run;
+  return run !== undefined && run.turns > 0 && run.inputs.length > 1;
+}
+
 export const proactiveExtension = defineExtension({
   name: "proactive",
   tasks: [RecordRun, RoundBudget],
   hooks: [
     hook(GenerationTask, {
       onYield: async (_answer, api) =>
-        (await proactiveRunKind(api)) !== "none"
+        (await proactiveRunKind(api)) !== "none" || (await mayHaveBeenJoined(api))
           ? { kind: "tasks" as const, tasks: [hookTask(RecordRun, {})] }
           : undefined,
       afterTools: async (_assistant, results, api) => {
@@ -554,6 +577,54 @@ export function answerText(entry: EntryRecord | undefined): string {
   return visibleAnswer(
     message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
   );
+}
+
+/**
+ * What the model said to messages that joined a run before the run's answer (MIPI-157, section 1b): it answers a side
+ * question beside its next tool call and works on, and only the answer itself is delivered. A door that can only push
+ * gets these with it, or the side answer would never arrive there. Everything said from the first such message on, since
+ * which part answers which message can't be read off the text. `first` is where the run began: a message placed there,
+ * before the model said anything, started the run.
+ */
+async function saidMidRun(
+  tx: Tx,
+  inputs: readonly PendingInput[],
+  first: number | undefined,
+  answer: number,
+): Promise<string[]> {
+  if (first === undefined || inputs.length === 0) return [];
+  const placed = new Set<number>();
+  for (const { submissionId } of inputs) {
+    const entry = (await tx.submission(submissionId as SubmissionId))?.entry;
+    if (entry !== undefined) placed.add(Number(entry));
+  }
+  const said: string[] = [];
+  let begun = false;
+  let joined = false;
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanEntries(
+      {
+        conversationId: inputs[0]!.conversationId as ConversationId,
+        minEntryId: first as EntryId,
+        maxEntryId: (answer - 1) as EntryId,
+        order: "ascending",
+      },
+      RAW_ENTRY_BATCH,
+      cursor,
+    );
+    for (const entry of page.items) {
+      if (begun && placed.has(Number(entry.id))) joined = true;
+      const message = entry.model?.[0];
+      // A failed or cut-off response isn't something it said: the retry says it again.
+      if (message?.role !== "assistant" || message.stopReason !== "toolUse") continue;
+      begun = true;
+      const text = joined ? answerText(entry).trim() : "";
+      if (text.length > 0 && !isNoSend(text)) said.push(text);
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return said;
 }
 
 type Settled =
@@ -613,8 +684,9 @@ export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promis
  * that clears them. Returns whether anything changed. Destinations that can't push (the web) get nothing: their
  * answer is in the transcript.
  *
- * - An answer to a door's input goes to its destination once, as an answer; `NO_SEND` or an empty one there means the
- *   model produced nothing for the owner, so the owner is told so.
+ * - An answer to a door's input goes to its destination once, as an answer, after what the model said to messages that
+ *   joined the run before it (`saidMidRun`); `NO_SEND` or an empty one there means the model produced nothing for the
+ *   owner, so the owner is told so.
  * - A reminder in a reminder-only run sends its answer to its destination, unless the answer is `NO_SEND` and no tool
  *   failed. A failed tool always sends a notice, with any real answer. A run whose inputs weren't recorded is never
  *   quiet.
@@ -817,9 +889,23 @@ export async function reconcileAnswers(
       answered.add(identity);
       // `NO_SEND` is never an answer to the owner; an empty answer in a mixed run isn't one either.
       const nothing = isNoSend(text) || (text.length === 0 && group.length > 1);
+      const said = await saidMidRun(
+        tx,
+        group.flatMap((other) =>
+          other.source === "direct" && delivery.identity(other.input.destination) === identity
+            ? [other.input]
+            : [],
+        ),
+        run?.first,
+        answer,
+      );
+      const parts = [
+        ...said.filter((part) => !text.includes(part)),
+        ...(nothing || (text.length === 0 && said.length > 0) ? [] : [text]),
+      ];
       await send(destination, {
         id: `answer:${answer}:${keyOf(destination)}`,
-        text: nothing ? MIXED_FALLBACK : text,
+        text: parts.length === 0 ? MIXED_FALLBACK : parts.join("\n\n"),
       });
     }
     for (const item of group) {
