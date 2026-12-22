@@ -1502,7 +1502,7 @@ describe("main bot tools", () => {
     }
   });
 
-  it("creates, lists and stops a bot with bare core, and binds it on an owner turn", async () => {
+  it("creates, lists and archives a bot with bare core, and binds it on an owner turn", async () => {
     const { harness, main } = await open(({ messages }) => {
       const last = messages.at(-1)!;
       const text = JSON.stringify(last.content);
@@ -1515,7 +1515,7 @@ describe("main bot tools", () => {
         });
       if (text === '"bind"') return tool("bind_door", { name: "PiDu", channel: "relay:pidu" });
       if (text === '"list"') return tool("list_bots");
-      return tool("stop_bot", { name: "PiDu" });
+      return tool("archive_bot", { name: "PiDu" });
     }, true);
     try {
       await send(main, "web:create", "create");
@@ -1554,7 +1554,7 @@ describe("main bot tools", () => {
       if (text === '"create"')
         return tool("create_bot", { name: "New", purpose: "Help", profile: "empty" });
       if (text === '"bind"') return tool("bind_door", { name: "PiDu", channel: "relay:pidu" });
-      if (text === '"stop"') return tool("stop_bot", { name: "PiDu" });
+      if (text === '"stop"') return tool("archive_bot", { name: "PiDu" });
       return tool("remember", { text: "The owner always prefers cold coffee." });
     });
     try {
@@ -1924,24 +1924,26 @@ describe("main bot tools", () => {
     }
   });
 
-  it("stops in-flight delegated work, holds schedules and restores the relay binding", async () => {
+  it("refuses to archive a running bot, then archives it idle, holds schedules and restores the relay binding (MIPI-183)", async () => {
     const started = Promise.withResolvers<void>();
-    const { harness, main, profiles, connectors } = await open(async ({ messages }, options) => {
+    const release = Promise.withResolvers<void>();
+    const results: string[] = [];
+    const { harness, main, profiles, connectors } = await open(async ({ messages }) => {
       const last = messages.at(-1)!;
       const text = JSON.stringify(last.content);
       if (text.includes("Scheduled instruction due now")) return say("Reminder delivered.");
       if (text.includes("[bot:MiPi")) {
         started.resolve();
-        return new Promise((_resolve, reject) => {
-          const signal = options?.signal;
-          const abort = () => reject(new DOMException("Stopped", "AbortError"));
-          if (signal?.aborted) abort();
-          else signal?.addEventListener("abort", abort, { once: true });
-        });
+        await release.promise;
+        return say("Notes taken.");
       }
-      if (last.role === "toolResult") return say("Done.");
-      return text === '"stop"'
-        ? tool("stop_bot", { name: "PiDu" })
+      if (text.includes("[bot:PiDu")) return say("Heard from PiDu.");
+      if (last.role === "toolResult") {
+        results.push(text);
+        return say("Done.");
+      }
+      return text === '"archive"'
+        ? tool("archive_bot", { name: "PiDu" })
         : tool("message_bot", { name: "PiDu", text: "Take notes." });
     }, true);
     const answers = settlement(harness, connectors);
@@ -1964,13 +1966,22 @@ describe("main bot tools", () => {
       await send(main, "web:delegate-stop", "delegate");
       await started.promise;
       const [pending] = (await harness.snapshot(Proactive, ctx))!.pending;
-      await send(main, "web:stop-live", "stop");
+      await send(main, "web:archive-live", "archive");
+      // Its work goes on, and it stays live.
+      expect(results.at(-1)).toContain("Nothing was archived");
+      expect(results.at(-1)).toContain("- PiDu: running");
+      expect(await harness.commit((tx) => routeSchedule(tx, botId), ctx)).toMatchObject({
+        kind: "run",
+      });
+      release.resolve();
       const settled = await (await harness.submission(pending!.submissionId as never, ctx))!.wait(
         ctx,
       );
-      expect(settled).toMatchObject({ status: "unanswered", reason: "aborted" });
+      expect(settled).toMatchObject({ status: "done" });
       await answers.reconcile();
-      expect((await harness.snapshot(Proactive, ctx))?.lastRun?.outcome).toBe("stopped");
+      await harness.waitForIdle(ctx);
+      await send(main, "web:archive-idle", "archive");
+      expect(results.at(-1)).toContain("Archived PiDu.");
       expect(await harness.commit((tx) => routeSchedule(tx, botId), ctx)).toEqual({ kind: "held" });
       await harness.commit(
         (tx) =>
@@ -2002,6 +2013,7 @@ describe("main bot tools", () => {
       await answers.reconcile();
       expect((await harness.snapshot(BotReplies, ctx))?.pending ?? []).toEqual([]);
     } finally {
+      release.resolve();
       answers.close();
       await harness.close(ctx);
     }
@@ -2016,11 +2028,11 @@ describe("main bot tools", () => {
         return say("Done.");
       }
       if (text === '"list"') return tool("list_bots");
-      if (text === '"stop-draft"') return tool("stop_bot", { name: "PiDu", cobot: "draft" });
-      if (text === '"stop-twin"') return tool("stop_bot", { name: "PiDu", cobot: "Twin" });
-      if (text === '"stop-missing"') return tool("stop_bot", { name: "PiDu", cobot: "Nope" });
-      if (text === '"stop-mine"') return tool("stop_bot", { name: "MiPi", cobot: "Notes" });
-      return tool("stop_bot", { name: "Nobody", cobot: "Draft" });
+      if (text === '"archive-draft"') return tool("archive_bot", { name: "PiDu", cobot: "draft" });
+      if (text === '"archive-twin"') return tool("archive_bot", { name: "PiDu", cobot: "Twin" });
+      if (text === '"archive-missing"') return tool("archive_bot", { name: "PiDu", cobot: "Nope" });
+      if (text === '"archive-mine"') return tool("archive_bot", { name: "MiPi", cobot: "Notes" });
+      return tool("archive_bot", { name: "Nobody", cobot: "Draft" });
     }, true);
     try {
       const bot = await harness.commit(
@@ -2058,7 +2070,7 @@ describe("main bot tools", () => {
       expect(JSON.parse(toolResults[0]!)[0].text).toBe(
         "MiPi\n  cobot: Notes\nPiDu — Relay work\n  cobot: Twin\n  cobot: twin\n  cobot: Draft",
       );
-      for (const action of ["stop-twin", "stop-missing", "stop-nobody"]) {
+      for (const action of ["archive-twin", "archive-missing", "archive-nobody"]) {
         await send(main, `web:${action}`, action);
       }
       expect(toolResults[1]).toContain("PiDu has 2 live cobots named Twin");
@@ -2069,8 +2081,8 @@ describe("main bot tools", () => {
         [ids.notes, ids.draft, ...ids.twins].sort((left, right) => left - right),
       );
 
-      await send(main, "web:stop-draft", "stop-draft");
-      await send(main, "web:stop-mine", "stop-mine");
+      await send(main, "web:archive-draft", "archive-draft");
+      await send(main, "web:archive-mine", "archive-mine");
       expect(toolResults[4]).toContain("Archived PiDu's cobot draft.");
       expect(toolResults[5]).toContain("Archived MiPi's cobot Notes.");
       expect((await harness.snapshot(ConversationMeta, ids.draft, ctx))?.archivedAt).toBeTypeOf(

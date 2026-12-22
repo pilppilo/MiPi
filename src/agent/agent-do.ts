@@ -2347,7 +2347,7 @@ export class MipiAgent extends DurableObject<Env> {
                   const archived =
                     (await harness.snapshot(Bots, BACKGROUND_CONTEXT))?.archived ?? {};
                   if (this.#harness !== harness || this.#state.kind !== "open") return;
-                  // Archived by a tool (`stop_bot`), say: its watchers move. A read-only view stays (`readOnly`).
+                  // Archived by a tool (`archive_bot`), say: its watchers move. A read-only view stays (`readOnly`).
                   await this.#leaveArchived(
                     Object.keys(archived).map(Number) as ConversationId[],
                     harness,

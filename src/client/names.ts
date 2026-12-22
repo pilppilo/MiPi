@@ -79,7 +79,9 @@ const TOOLS: Readonly<Record<string, Named>> = {
   bind_door: { label: "Connect channels", summary: "Point Telegram or the relay at a bot" },
   message_bot: { label: "Message bots", summary: "Hand work to another bot" },
   list_bots: { label: "See bots", summary: "Check which bots exist and what they do" },
-  stop_bot: { label: "Stop bots", summary: "Stop a bot's running work" },
+  archive_bot: { label: "Archive bots", summary: "Put an idle bot or cobot away" },
+  // `archive_bot` before MIPI-183, which also stopped the work: older transcripts still hold it.
+  stop_bot: { label: "Archive bots", summary: "Put a bot away and stop its work" },
   stop_bot_run: { label: "Stop bot work", summary: "Stop work it handed a bot and keep the bot" },
   create_cobot: {
     label: "Make cobots",

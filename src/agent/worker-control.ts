@@ -37,6 +37,7 @@ import {
   type BotWorkInput,
   parentRequestPrefix,
 } from "./bot-messages.ts";
+import { BOT_REPLY_KIND } from "./bot-hops.ts";
 import type { DeliveryDestination } from "./delivery.ts";
 import type { PrivateOriginEntry } from "./egress-lock.ts";
 import { isPaused } from "./gates.ts";
@@ -314,6 +315,54 @@ export async function openAssignments(
   parent: number,
 ): Promise<readonly WorkerAssignment[]> {
   return [...(await openWork(tx, worker, parent)).assignments.values()];
+}
+
+/**
+ * What an unfinished control is still to do on `worker`, whichever parent began it (MIPI-183), or undefined: abort its
+ * run, or hand it a Redirect's replacement, which waits only here (MiPi may be paused) and an archive would drop.
+ */
+export async function unfinishedControl(
+  tx: Tx,
+  worker: number,
+): Promise<WorkerControlRecord["kind"] | undefined> {
+  for (const record of (await tx.doc(WorkerControlDoc)).records) {
+    if (record.phase === "done" || record.worker !== worker) continue;
+    // A replacement refused, or superseded by a newer control, never starts (`openWork`).
+    const replaces =
+      record.replacement !== undefined &&
+      record.skipped === undefined &&
+      record.epoch >= (await workerEpoch(tx, worker, record.parent));
+    if (replaces || record.phase === "stopping") return record.kind;
+  }
+  return undefined;
+}
+
+/**
+ * Whether an answer from a worker is still to reach `parent` (MIPI-183): in the reply queue, or finished and not settled
+ * into it yet. One to work that was stopped or redirected goes nowhere, so it doesn't count.
+ */
+export async function replyWaitingFor(tx: Tx, parent: ConversationId): Promise<boolean> {
+  for (const reply of (await tx.doc(BotReplies)).pending) {
+    if (reply.target !== parent) continue;
+    if (!(await isSuperseded(tx, { worker: reply.from, parent, epoch: reply.assignmentEpoch })))
+      return true;
+  }
+  for (const input of (await tx.doc(Proactive)).pending) {
+    const { destination, conversationId: worker, assignmentEpoch: epoch } = input;
+    if (destination.kind !== BOT_REPLY_KIND || destination.conversationId !== parent) continue;
+    if (await isSuperseded(tx, { worker, parent, epoch })) continue;
+    const settled = await tx.submission(input.submissionId as SubmissionId);
+    if (settled?.status === "done") return true;
+    // Taken back or stopped: it goes quietly (`reconcileAnswers`). Any other failure is told to the parent.
+    if (
+      settled?.status === "unanswered" &&
+      settled.reason !== "aborted" &&
+      settled.reason !== "withdrawn"
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** What the worker answers together with `id`, in one run or already in one reply: cancelling one takes all of them. */
