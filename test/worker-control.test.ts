@@ -2792,7 +2792,7 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
               agent.stop({ all: true }),
               agent.stop({ all: true }),
             );
-            expect(merged).toContain("Walker answers some of these together");
+            expect(merged).toContain("Walker answers several of these together");
             expect(merged).toContain("- B (running, answered together with C)");
             expect(merged).toContain("- D (queued)");
             expect(waits).toHaveLength(2);
@@ -2866,7 +2866,7 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
     }
   });
 
-  it("lists a finished, undelivered answer beside the open work, so all needs no second list", async () => {
+  it("lists a finished, undelivered answer beside the open work, in each list that comes before all", async () => {
     const run = hangsOn("work A");
     const agent = await scout(run.step);
     try {

@@ -306,9 +306,9 @@ function refusalText(refusal: WorkerTargetRefusal, name: string): string {
     case "again":
       return `Nothing more was stopped: you already stopped work of ${name}'s for the owner's last message, and this is what is left. Leave it running and tell the owner what you stopped and what goes on. Ask whether to stop this too, and wait for the answer.\n${list}`;
     case "askAll":
-      return `Nothing was stopped: all is refused until a new message arrives, because your first call for this message didn't ask for it. Don't call this again now. Tell the owner what ${name} has from you, ask the owner which of these to stop, or all of them, and wait for the answer.\n${list}`;
+      return `Nothing was stopped: all is refused until a new message arrives, because an earlier call for this message didn't ask for it. Don't call this again now. Tell the owner what ${name} has from you, ask the owner which of these to stop, or all of them, and wait for the answer.\n${list}`;
     case "merged":
-      return `Nothing was stopped: ${name} answers some of these together, as the list says, so one of those can't be cancelled alone. Ask the owner whether to stop all of ${name}'s work from you, which is everything listed here, or leave it running, and wait for the answer. Only then use the stop tool with all set to true: it is refused until a new message arrives.\n${list}`;
+      return `Nothing was stopped: ${name} answers several of these together, as the list says, so one of those can't be cancelled alone. Ask the owner whether to stop all of ${name}'s work from you, which is everything listed here, or leave it running, and wait for the answer. Only then use the stop tool with all set to true: it is refused until a new message arrives.\n${list}`;
     default: {
       const _: never = refusal;
       return staleAssignment;
