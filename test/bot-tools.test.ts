@@ -217,7 +217,7 @@ describe("main bot tools", () => {
               tx,
               worker,
               {
-                requestId: "bot:worker:original",
+                requestId: `bot:${parentId}:original`,
                 sender: "Parent",
                 text: "Original task",
                 hop: 1,
@@ -268,7 +268,7 @@ describe("main bot tools", () => {
         };
         if (kind === "cobot") {
           await send(parent, "web:list", "list");
-          expect(results.at(-1)).toContain(`Scout (active assignment IDs: ${assignmentId})`);
+          expect(results.at(-1)).toContain(`- assignment ${assignmentId} (active): `);
         }
         if (locked) {
           await send(parent, "relay:stale", "stale");
@@ -513,7 +513,7 @@ describe("main bot tools", () => {
         expect(results.at(-1)).toContain(target);
         expect(await active()).toEqual([target]);
         await send(main, "web:list-active", "list");
-        expect(results.at(-1)).toContain(`active assignment IDs: ${target}`);
+        expect(results.at(-1)).toContain(`- assignment ${target} (active): `);
         await send(main, "web:missing", "missing");
         expect(results.at(-1)).toContain("expectedAssignmentId");
         // An ID without "steer" is a steer gone wrong: it never queues new work beside the assignment it names.
