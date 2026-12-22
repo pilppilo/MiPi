@@ -67,6 +67,8 @@ async function open() {
           if (text === '"archive its cobot"')
             return tool("archive_bot", { name: "Garden", cobot: "Seeds" });
           if (text === '"archive MiPi"') return tool("archive_bot", { name: "MiPi" });
+          if (text === '"stop bot"') return tool("stop_bot_run", { name: "Garden" });
+          if (text === '"stop cobot"') return tool("stop_cobot_run", { name: "Seeds" });
           if (text === '"archive cobot"') return tool("archive_cobot", { name: "Seeds" });
           prompts.push(JSON.stringify(messages));
           if (text === '"ask first"')
@@ -262,6 +264,29 @@ describe("archiving only what is idle (MIPI-183)", () => {
       expect((await agent.harness.snapshot(LiveDoc, agent.garden.id, ctx))?.run).toBeDefined();
     });
   });
+
+  it.each([
+    { from: "main", stop: "stop bot", archive: "archive_bot", name: "Garden" },
+    { from: "garden", stop: "stop cobot", archive: "archive_cobot", name: "Seeds" },
+  ] as const)(
+    "$stop with nothing to stop: settles the request, and never points at $archive",
+    async ({ from, stop, archive, name }) => {
+      await withAgent(async (agent) => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const text = await agent.say(agent[from], stop);
+          expect(text).toContain("there was nothing to stop");
+          expect(text).toContain(`tell the owner ${name} has nothing of yours to stop`);
+          expect(text).toContain("Don't archive it for this");
+        }
+        expect(await agent.archived(agent.garden)).toBe(false);
+        expect(await agent.archived(agent.seeds)).toBe(false);
+        const { tools } = await agent[from].agent(ctx);
+        expect(tools.find((offered) => offered.name === archive)?.description).toContain(
+          "Never use it for a request to stop",
+        );
+      });
+    },
+  );
 
   it("never archives MiPi", async () => {
     await withAgent(async (agent) => {

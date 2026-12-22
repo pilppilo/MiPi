@@ -627,6 +627,13 @@ async function sendBotWork(
 }
 
 /**
+ * After a Stop that found nothing to stop (MIPI-183): on staging, a second "make it stop" then archived the idle worker,
+ * as the nearest thing left to do.
+ */
+const idleAfterStop = (name: string) =>
+  `That settles a request to stop, also when the owner asks again: tell the owner ${name} has nothing of yours to stop and stays available. Don't archive it for this: only when the owner asks to archive or remove it.`;
+
+/**
  * Stops one assignment this chat handed a worker, or `all` of them (MIPI-157), and leaves the worker live: running work
  * is aborted, queued work withdrawn, and an answer not yet delivered dropped (`worker-control.ts`). With several and none
  * named it stops nothing and says to ask; one of several, or `all` of them, stops nothing either until a stop tool gave
@@ -692,8 +699,8 @@ async function stopWorkerRun(
   if (stopped === undefined || (!stopped.aborted && stopped.superseded.length === 0)) {
     return result(
       stopped?.dropped === undefined
-        ? `${name} had no work from you running, queued or waiting to be delivered, so nothing was stopped. ${name} stays available.`
-        : `That work had already finished, so there was nothing of it to stop.${cancelledLabel(stopped)} ${name} stays available.`,
+        ? `${name} had no work from you running, queued or waiting to be delivered, so there was nothing to stop. ${idleAfterStop(name)}`
+        : `That work had already finished, so there was nothing of it to stop.${cancelledLabel(stopped)} ${stopped.continuing === undefined ? idleAfterStop(name) : `${name} stays available.`}`,
     );
   }
   return result(
@@ -946,7 +953,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "archive_bot",
       description:
-        "Put away an idle purpose bot, with its cobots, only when the owner asks to archive or remove it, during an owner-only turn. With cobot, archive only that cobot of the named bot (MiPi's included). It never stops work: while any is open there, it changes nothing and says why. To stop a bot's work use stop_bot_run, and a cobot's, stop_cobot_run. The owner can restore either later.",
+        "Put away an idle purpose bot, with its cobots, only when the owner asks to archive or remove it, during an owner-only turn. With cobot, archive only that cobot of the named bot (MiPi's included). It never stops work: while any is open there, it changes nothing and says why. Never use it for a request to stop, not even when the bot is idle or the owner asks again: that is stop_bot_run, or stop_cobot_run for a cobot. The owner can restore either later.",
       parameters: obj({
         name: nameField,
         cobot: opt(
@@ -1224,7 +1231,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "archive_cobot",
       description:
-        "For a purpose bot: put away one of the cobots you made while it is idle, only when the owner asks to archive or remove it, during an owner-only turn. It never stops work: while any is open there, it changes nothing and says why. To stop its work use stop_cobot_run. The owner can restore it later.",
+        "For a purpose bot: put away one of the cobots you made while it is idle, only when the owner asks to archive or remove it, during an owner-only turn. It never stops work: while any is open there, it changes nothing and says why. Never use it for a request to stop, not even when the cobot is idle or the owner asks again: that is stop_cobot_run. The owner can restore it later.",
       parameters: obj({ name: nameField }),
       replay: "safe",
       execute: async (args, api, context) => {
