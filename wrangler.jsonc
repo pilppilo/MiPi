@@ -34,7 +34,8 @@
     "MIPI_TIMEZONE": "America/Chicago",
     // Tool profile new web and Telegram conversations start on (default, empty, pidu).
     "MIPI_PROFILE": "default",
-    // Model rounds scheduled runs may use per Chicago day; "0" pauses them. Interactive chat never counts.
+    // Model rounds reminders and bot work may use per Chicago day; "0" pauses them. Your own chat never counts. A
+    // starting default: Settings → Usage overrides it, and the spend cap below, without a deploy.
     "MIPI_DAILY_RUN_CAP": "50",
     // Dollars per Chicago day (pi-ai list prices) that work nobody asked for at that moment may spend: reminders, the
     // memory pass, model-written titles. Your own messages still go through. "off" (or empty): no cap.

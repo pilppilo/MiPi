@@ -102,7 +102,7 @@ describe("what holds MiPi, in the chat header (MIPI-82)", () => {
       expect(shown()).toEqual([]);
       expect(shown({ held: "paused" })).toEqual(["MiPi is paused."]);
       expect(shown({ held: "spend-cap", limits: [limit] })).toEqual([
-        "Daily spend cap reached; scheduled runs wait until tomorrow.",
+        "Daily spend cap reached: reminders and bot work stop until tomorrow, unless you raise it in Settings → Usage.",
         limit.text,
       ]);
       expect(shown({ held: "provider-limit" })).toEqual([

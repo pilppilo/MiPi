@@ -1,14 +1,23 @@
 import { type ReactNode, useEffect } from "react";
-import type { Options, ProviderUsage, UsageCounters, UsageReadout } from "../protocol.ts";
+import type {
+  DailyCapsChange,
+  Options,
+  ProviderUsage,
+  UsageCounters,
+  UsageReadout,
+} from "../protocol.ts";
+import type { MutationResult } from "./session/session-client.ts";
 import { localTime } from "./diagnostics.ts";
 import { readable, toolName } from "./names.ts";
-import { Page } from "./settings-nav.tsx";
+import { type CapKind, capSummary, DailyCapPage } from "./DailyCapPage.tsx";
+import { keyedPage, Page, PageStack, usePages } from "./settings-nav.tsx";
 import {
   Caption,
   Footnote,
   Group,
   InfoRow,
   Meter,
+  NavRow,
   Notice,
   Pill,
   PILL_ICONS,
@@ -20,6 +29,7 @@ import {
   formatTokens,
   groupByProvider,
   holdNotices,
+  roundCapNotice,
 } from "./usage.ts";
 
 /** What the Usage section needs from the session (`usePiSession`), when the agent has `usage`. */
@@ -32,6 +42,8 @@ export interface UsageProps {
   readonly onRefresh: () => void;
   /** The section closed: a read not sent yet isn't wanted any more. */
   readonly onLeave: () => void;
+  /** Saves the daily caps (MIPI-180). Absent from an agent without `usage.configure`: the caps are only shown. */
+  readonly onSaveCaps?: (change: DailyCapsChange) => Promise<MutationResult>;
 }
 
 type UsageSectionProps = UsageProps & { readonly disabled: boolean };
@@ -47,7 +59,44 @@ export function SettingsUsageSection({ onLeave, ...view }: UsageSectionProps) {
     return () => onLeave();
     // Only the connection: the callbacks are stable (`usePiSession`), and a read per render would flood.
   }, [disabled]);
-  return <SettingsUsageView {...view} />;
+  return <UsagePages {...view} />;
+}
+
+/** The section, and a cap's edit page above it. */
+function UsagePages({ onSaveCaps, ...view }: Omit<UsageSectionProps, "onLeave">) {
+  const { pages, open, back } = usePages<CapKind>();
+  const { usage, disabled } = view;
+  return (
+    <PageStack>
+      {[
+        keyedPage(
+          "usage",
+          <SettingsUsageView
+            {...view}
+            {...(onSaveCaps === undefined ? {} : { onEditCap: open })}
+          />,
+        ),
+        ...pages.map(({ key, page }) =>
+          keyedPage(
+            key,
+            usage === undefined || onSaveCaps === undefined ? (
+              <Page title="Daily cap" backLabel="Usage">
+                <Footnote role="status">The caps can't be changed right now.</Footnote>
+              </Page>
+            ) : (
+              <DailyCapPage
+                kind={page}
+                usage={usage}
+                disabled={disabled}
+                onSave={onSaveCaps}
+                onDone={() => back({ discard: true })}
+              />
+            ),
+          ),
+        ),
+      ]}
+    </PageStack>
+  );
 }
 
 /** The section as its state draws it. No hooks: tests render it, and call its handlers, directly. */
@@ -58,7 +107,11 @@ export function SettingsUsageView({
   options,
   disabled,
   onRefresh,
-}: Omit<UsageSectionProps, "onLeave">) {
+  onEditCap,
+}: Omit<UsageSectionProps, "onLeave" | "onSaveCaps"> & {
+  /** Opens a cap's edit page. Absent: the caps are only shown. */
+  readonly onEditCap?: (kind: CapKind) => void;
+}) {
   return (
     <Page
       title="Usage"
@@ -92,6 +145,7 @@ export function SettingsUsageView({
             <Summary usage={usage} />
             <ProviderWindows providers={usage.providers} />
             <Today usage={usage} />
+            {onEditCap === undefined ? null : <DailyCaps usage={usage} onEdit={onEditCap} />}
             <ModelUsage usage={usage} options={options} />
             <ToolUsage usage={usage} options={options} />
           </>
@@ -103,7 +157,7 @@ export function SettingsUsageView({
 
 /** The one line that says whether MiPi is within today's cap. */
 function Summary({ usage }: { readonly usage: UsageReadout }) {
-  const runs = `${usage.runs.used} of ${usage.runs.cap} scheduled runs used`;
+  const runs = `${usage.runs.used} of ${usage.runs.cap} rounds of reminders and bot work used`;
   const text =
     usage.cap === undefined
       ? `No daily cap: ${formatCost(usage.spent)} so far today, with ${runs}.`
@@ -190,11 +244,12 @@ function ProviderFigures({ provider }: { readonly provider: ProviderUsage }) {
 }
 
 function Today({ usage }: { readonly usage: UsageReadout }) {
-  const holds = holdNotices(usage);
+  const rounds = roundCapNotice(usage.runs);
+  const holds = [...holdNotices(usage), ...(rounds === undefined ? [] : [rounds])];
   return (
     <Group
       caption={`Today (${usage.day}, Chicago)`}
-      footnote="A list-price estimate."
+      footnote="Spend is a list-price estimate. Each model step of a reminder, or of work one bot hands another, counts as one round; your own chat never counts."
       className="usage-today"
     >
       <InfoRow
@@ -205,7 +260,10 @@ function Today({ usage }: { readonly usage: UsageReadout }) {
             : `${formatCost(usage.spent)} of ${formatCost(usage.cap)} daily cap`
         }
       />
-      <InfoRow title="Scheduled runs" value={`${usage.runs.used} of ${usage.runs.cap} rounds`} />
+      <InfoRow
+        title="Reminders &amp; bot work"
+        value={`${usage.runs.used} of ${usage.runs.cap} rounds`}
+      />
       {holds.length === 0 ? (
         <InfoRow title="On hold" value="Nothing on hold" />
       ) : (
@@ -218,6 +276,33 @@ function Today({ usage }: { readonly usage: UsageReadout }) {
           />
         ))
       )}
+    </Group>
+  );
+}
+
+/** The daily caps, each opening its own edit page (MIPI-180). */
+function DailyCaps({
+  usage,
+  onEdit,
+}: {
+  readonly usage: UsageReadout;
+  readonly onEdit: (kind: CapKind) => void;
+}) {
+  return (
+    <Group
+      caption="Daily caps"
+      footnote="They hold work you didn't ask for at that moment. Your own messages always go through."
+    >
+      <NavRow
+        title="Daily round cap"
+        value={capSummary("rounds", usage)}
+        onClick={() => onEdit("rounds")}
+      />
+      <NavRow
+        title="Daily spend cap"
+        value={capSummary("spend", usage)}
+        onClick={() => onEdit("spend")}
+      />
     </Group>
   );
 }

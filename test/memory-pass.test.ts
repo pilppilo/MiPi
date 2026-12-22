@@ -676,6 +676,76 @@ describe("the memory pass", () => {
     }
   });
 
+  it("runs a pass held for the spend cap once the cap is raised, and keeps every other wait (MIPI-180)", async () => {
+    const agent = await openAgent([say("Noted."), lessons("Likes tea")]);
+    const limit = (value: number) =>
+      agent.harness.commit(async (tx) => {
+        (await tx.doc(Spend)).limit = value;
+      }, ctx);
+    try {
+      const { id } = await chat(agent, "I like tea.", "web:1");
+      idle(agent);
+      await limit(0);
+      expect(await agent.pass.pass(id)).toBe(false);
+      const midnight = afterNextChicagoMidnight(agent.clock.now);
+      expect((await marks(agent.harness))[String(id)]).toMatchObject({
+        notBefore: midnight,
+        heldFor: "spend-cap",
+      });
+      // Reached, not 0: the round cap never holds a pass.
+      await agent.harness.commit(async (tx) => {
+        const proactive = await tx.doc(Proactive);
+        proactive.limit = 1;
+        proactive.cap = { day: chicagoDay(agent.clock.now), count: 1, noticeSent: false };
+      }, ctx);
+      await limit(1);
+      await agent.pass.start();
+      expect(agent.pass.wake().at).toBeLessThan(midnight);
+
+      // The same time stored for another reason still counts.
+      await agent.harness.commit(async (tx) => {
+        const state = await tx.doc(MemoryPassDoc);
+        state.marks = { [String(id)]: { entry: 0, notBefore: midnight } };
+      }, ctx);
+      await agent.pass.start();
+      expect(agent.pass.wake().at).toBe(midnight);
+      expect(await agent.pass.pass(id)).toBe(false);
+
+      await agent.harness.commit(async (tx) => {
+        const state = await tx.doc(MemoryPassDoc);
+        state.marks = { [String(id)]: { entry: 0, notBefore: midnight, heldFor: "spend-cap" } };
+      }, ctx);
+      expect(await agent.pass.pass(id)).toBe(true);
+      expect((await memory(agent.harness)).lessons).toHaveLength(1);
+      expect((await marks(agent.harness))[String(id)]).not.toHaveProperty("heldFor");
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("tags the wait when a provider limit ends a pass while the spend cap holds too (MIPI-180)", async () => {
+    let harness: Harness | undefined;
+    const limited: FauxResponseStep = async () => {
+      await harness!.commit(async (tx) => {
+        (await tx.doc(Spend)).limit = 0;
+      }, ctx);
+      return fauxAssistantMessage([], {
+        stopReason: "error",
+        errorMessage: "Monthly usage limit reached",
+      });
+    };
+    const agent = await openAgent([say("Noted."), limited], 60 * 60_000);
+    harness = agent.harness;
+    try {
+      const { id } = await chat(agent, "I like tea.", "web:1");
+      idle(agent);
+      await agent.pass.pass(id);
+      expect((await marks(agent.harness))[String(id)]).toMatchObject({ heldFor: "spend-cap" });
+    } finally {
+      await agent.close();
+    }
+  });
+
   it("measures before every pass, so one that crosses the spend cap holds the next (M9)", async () => {
     let harness: Harness | undefined;
     let elsewhere: number | undefined;

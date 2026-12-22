@@ -138,19 +138,20 @@ import {
   savedApproval,
 } from "./vault-policy.ts";
 import { EphemeralSweeper } from "./vault-ephemeral.ts";
-import { parseDailyRunCap, Proactive } from "./proactive.ts";
+import { parseDailyRunCap, setRunCap } from "./proactive.ts";
 import {
   measureSpend,
   PAUSED_REPLY,
   parsePaused,
   parseSpendCap,
+  setSpendCap,
   Spend,
   SPEND_DOC_KIND,
 } from "./spend.ts";
 import { bindLimitRecorder, PROVIDER_LIMIT_DOC_KIND } from "./limits.ts";
 import { isPausedNow } from "./gates.ts";
 import { AnswerSettlement } from "./answers.ts";
-import { readHolds, readUsage, SessionHoldsTracker } from "./usage.ts";
+import { type LaneCaps, readHolds, readUsage, SessionHoldsTracker } from "./usage.ts";
 import { ProviderUsageCache } from "./providers.ts";
 import {
   type ExportCursor,
@@ -187,6 +188,7 @@ import {
   parseClientCommand,
   type ClientCommand,
   type ConversationSummary,
+  type DailyCapsChange,
   type DiagEvent,
   type DiagHealth,
   type DiagSnapshot,
@@ -201,7 +203,9 @@ import {
   type ProviderConfig,
   type ProviderSetting,
   PROVIDER_SETTINGS_CHANGED,
+  runCapProblem,
   sameProviderSettings,
+  spendCapProblem,
   type ServerEvent,
   type SessionSnapshot,
   type UsageReadout,
@@ -599,6 +603,7 @@ export class MipiAgent extends DurableObject<Env> {
   readonly #alarm = new AlarmScheduler(this.ctx.storage, () => this.#wakeSources.wake());
   /** The Telegram door's admissions, replies and outbox; present while the harness is open. */
   #telegram: TelegramChannelRuntime | undefined;
+  #answers: AnswerSettlement | undefined;
   /** The Web Push door's runtime (MIPI-134), while the harness is open. */
   #webPush: WebPushRuntime | undefined;
   /** What holds the open sockets were last sent: a spend or limit commit broadcasts only on a change. */
@@ -774,6 +779,7 @@ export class MipiAgent extends DurableObject<Env> {
     // Closes the Telegram door and the memory pass, and empties the list for the next open.
     this.#wakeSources.close();
     this.#telegram = undefined;
+    this.#answers = undefined;
     this.#webPush = undefined;
     this.#relay?.close();
     this.#relay = undefined;
@@ -837,7 +843,10 @@ export class MipiAgent extends DurableObject<Env> {
       }
       try {
         // As stored: no provider is asked and nothing is written, so a deploy's checks never wait or write.
-        usage = await readUsage(this.#harness, this.#providerUsage, now, { fresh: false });
+        usage = await readUsage(this.#harness, this.#providerUsage, now, {
+          fresh: false,
+          laneCaps: this.#laneCaps(),
+        });
       } catch (error) {
         reportError("Reading the usage for the admin status failed", error);
       }
@@ -2001,7 +2010,18 @@ export class MipiAgent extends DurableObject<Env> {
     }
   }
 
-  /** Stores the daily cap for scheduled runs (`MIPI_DAILY_RUN_CAP`); an invalid value is reported and the default used. */
+  /** The caps this lane is deployed with: what applies until the owner sets their own (MIPI-180). */
+  #laneCaps(): LaneCaps {
+    return {
+      run: parseDailyRunCap(this.env.MIPI_DAILY_RUN_CAP).cap,
+      spend: parseSpendCap(this.env.MIPI_DAILY_SPEND_CAP).cap,
+    };
+  }
+
+  /**
+   * Puts the daily run cap in force: the owner's, or else the lane's (`MIPI_DAILY_RUN_CAP`). An invalid lane value is
+   * reported and the default used.
+   */
   async #applyDailyRunCap(harness: Harness): Promise<void> {
     const { cap, invalid } = parseDailyRunCap(this.env.MIPI_DAILY_RUN_CAP);
     if (invalid !== undefined) {
@@ -2009,15 +2029,13 @@ export class MipiAgent extends DurableObject<Env> {
         using: cap,
       });
     }
-    await harness.commit(async (tx) => {
-      const state = await tx.doc(Proactive);
-      if (state.limit !== cap) state.limit = cap;
-    }, BACKGROUND_CONTEXT);
+    await harness.commit((tx) => setRunCap(tx, cap, Date.now()), BACKGROUND_CONTEXT);
   }
 
   /**
-   * Stores the spend cap (`MIPI_DAILY_SPEND_CAP`) and the pause switch (`MIPI_PAUSED`) where tasks read them (M9). An
-   * invalid cap is reported and means none; an invalid pause value is reported and pauses.
+   * Puts the spend cap in force (the owner's, or else the lane's `MIPI_DAILY_SPEND_CAP`) and stores the pause switch
+   * (`MIPI_PAUSED`) where tasks read them (M9). An invalid lane cap is reported and means none; an invalid pause value is
+   * reported and pauses.
    */
   async #applySpendSettings(harness: Harness): Promise<void> {
     const { cap, invalid } = parseSpendCap(this.env.MIPI_DAILY_SPEND_CAP);
@@ -2040,18 +2058,51 @@ export class MipiAgent extends DurableObject<Env> {
       const state = await tx.doc(Spend);
       // The first start with the cap: today's count starts now, not at the first reminder or message to come.
       if (state.lastTotal === undefined) await measureSpend(tx, Date.now());
-      if (cap === undefined) {
-        if (state.limit !== undefined) delete state.limit;
-      } else if (state.limit !== cap) {
-        state.limit = cap;
-      }
+      await setSpendCap(tx, cap, Date.now());
       if (pause.paused && state.paused !== true) state.paused = true;
       if (!pause.paused && state.paused !== undefined) delete state.paused;
     }, BACKGROUND_CONTEXT);
   }
 
+  /** The owner's change of the daily caps (MIPI-180): stored and in force at once, and what waited for one looks again. */
+  async #updateDailyCaps({ dailyRunCap, dailySpendCap }: DailyCapsChange): Promise<void> {
+    const problem =
+      (dailyRunCap?.kind === "value" ? runCapProblem(dailyRunCap.value) : undefined) ??
+      (dailySpendCap?.kind === "value" ? spendCapProblem(dailySpendCap.value) : undefined);
+    if (problem !== undefined) throw new Error(problem);
+    const lane = this.#laneCaps();
+    await this.#settingsUpdates.run("defaults", () =>
+      this.#harness.commit(async (tx) => {
+        const now = Date.now();
+        if (dailyRunCap !== undefined) await setRunCap(tx, lane.run, now, dailyRunCap);
+        if (dailySpendCap !== undefined) {
+          await measureSpend(tx, now);
+          await setSpendCap(
+            tx,
+            lane.spend,
+            now,
+            dailySpendCap.kind === "value"
+              ? { kind: "value", value: Math.round(dailySpendCap.value * 100) / 100 }
+              : dailySpendCap,
+          );
+        }
+      }, BACKGROUND_CONTEXT),
+    );
+    // Any change, since the lane's own cap can be the higher one. Not awaited: the cap is saved whatever comes of it.
+    const answers = this.#answers;
+    if (answers !== undefined) {
+      this.ctx.waitUntil(
+        answers
+          .releaseHeldReplies()
+          .catch((error) => reportError("Releasing held bot replies failed", error)),
+      );
+    }
+  }
+
   #readUsage(): Promise<UsageReadout> {
-    return readUsage(this.#harness, this.#providerUsage, Date.now());
+    return readUsage(this.#harness, this.#providerUsage, Date.now(), {
+      laneCaps: this.#laneCaps(),
+    });
   }
 
   #flushPendingAlarmLost(): void {
@@ -2412,6 +2463,7 @@ export class MipiAgent extends DurableObject<Env> {
       // Each part that needs the alarm, once. The alarm runs them in this order, after Pi Durable's resume: answers
       // first, so what they queue drains in the same alarm.
       this.#wakeSources.register(answers);
+      this.#answers = answers;
       // The browser's container hours (MIPI-118 PR 3b): while a browser runs, the alarm looks when the meter passes
       // 80% and 100%, to tell the owner and to stop it. A run already going after a restart is found on the first look.
       const lane = composition.connectors.browsers;
@@ -2553,6 +2605,7 @@ export class MipiAgent extends DurableObject<Env> {
       // A failed open leaves no source behind for the next one to register again.
       this.#wakeSources.close();
       this.#telegram = undefined;
+      this.#answers = undefined;
       this.#webPush?.close();
       this.#webPush = undefined;
       this.#relay?.close();
@@ -3583,6 +3636,26 @@ export class MipiAgent extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           usage: await this.#readUsage(),
+        });
+        return;
+      }
+      case "usage.caps.update": {
+        const { dailyRunCap, dailySpendCap } = command;
+        await this.#updateDailyCaps({
+          ...(dailyRunCap === undefined ? {} : { dailyRunCap }),
+          ...(dailySpendCap === undefined ? {} : { dailySpendCap }),
+        });
+        // Saved by now: a readout that fails must not read as a refusal. The page asks for one itself then.
+        const usage = await this.#readUsage().catch((error) => {
+          reportError("Reading the usage after a cap change failed", error);
+          return undefined;
+        });
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          ...(usage === undefined ? {} : { usage }),
         });
         return;
       }

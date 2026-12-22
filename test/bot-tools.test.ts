@@ -56,7 +56,7 @@ import {
   ChannelBindings,
   ConversationMeta,
 } from "../src/agent/conversations.ts";
-import { Proactive, RUN_ROUND_LIMIT } from "../src/agent/proactive.ts";
+import { CAP_NOTICE, Proactive, RUN_ROUND_LIMIT } from "../src/agent/proactive.ts";
 import { SPEND_NOTICE, Spend } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
@@ -1832,9 +1832,7 @@ describe("main bot tools", () => {
             expect((await harness.snapshot(BotReplies, ctx))?.pending ?? []).toEqual([]);
             break;
           case "daily-cap":
-            expect(texts).toContain(
-              "Daily limit for scheduled runs reached; they resume tomorrow.",
-            );
+            expect(texts).toContain(CAP_NOTICE);
             expect(delegated).toBe(1);
             expect((await harness.snapshot(BotReplies, ctx))?.pending ?? []).toEqual([]);
             break;

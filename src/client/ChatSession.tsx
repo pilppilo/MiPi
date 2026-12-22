@@ -1134,6 +1134,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                     options: session.options,
                     onRefresh: session.refreshUsage,
                     onLeave: session.leaveUsage,
+                    ...(session.capabilities.has("usage.configure")
+                      ? { onSaveCaps: session.updateDailyCaps }
+                      : {}),
                   }
                 : undefined
             }

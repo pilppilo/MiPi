@@ -9,6 +9,7 @@ import type {
   ProviderUsage,
   SessionHolds,
   UsageCounters,
+  UsageReadout,
 } from "../protocol.ts";
 import { modelOptions } from "./models-settings.ts";
 
@@ -16,6 +17,22 @@ import { modelOptions } from "./models-settings.ts";
 export interface HoldNotice {
   readonly key: string;
   readonly text: string;
+}
+
+const SPEND_CAP_HOLD =
+  "Daily spend cap reached: reminders and bot work stop until tomorrow, unless you raise it in Settings → Usage.";
+
+/** Why reminders and bot work stop for the round cap, or undefined while it has room. */
+export function roundCapNotice(runs: UsageReadout["runs"]): HoldNotice | undefined {
+  if (runs.cap === 0) {
+    return { key: "run-cap", text: "Reminders and bot work are paused: the daily round cap is 0." };
+  }
+  return runs.used >= runs.cap
+    ? {
+        key: "run-cap",
+        text: "Daily round cap reached: reminders and bot work stop until tomorrow.",
+      }
+    : undefined;
 }
 
 /** What holds MiPi, one line each, with no figures. A provider's limit speaks for itself when it has a line. */
@@ -31,10 +48,7 @@ export function holdNotices(holds: SessionHolds | undefined): HoldNotice[] {
     case "paused":
       return [{ key: held, text: "MiPi is paused." }, ...limits];
     case "spend-cap":
-      return [
-        { key: held, text: "Daily spend cap reached; scheduled runs wait until tomorrow." },
-        ...limits,
-      ];
+      return [{ key: held, text: SPEND_CAP_HOLD }, ...limits];
     case "provider-limit":
       return limits.length > 0
         ? limits

@@ -1300,6 +1300,11 @@ button.ui-row:disabled {
 
 /* ── Usage ───────────────────────────────────────────────────────────────────────────────────────────────── */
 
+/* Why work is on hold is the point of the row: it wraps rather than being cut off. */
+.usage-today .ui-row-detail {
+  white-space: normal;
+}
+
 .usage-summary {
   margin-block-start: 20px;
 }

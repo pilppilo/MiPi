@@ -912,6 +912,59 @@ describe("models and providers settings (COD-273)", () => {
     expect(client.getState().session.error).toBeUndefined();
   });
 
+  it("saves the daily caps, shows the result's usage, and drops a read that may carry the old caps (MIPI-180)", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(["usage", "models.configure"]));
+    transport.clear();
+    // An agent that only shows its caps.
+    await expect(client.updateDailyCaps({ dailyRunCap: { kind: "default" } })).resolves.toEqual({
+      ok: false,
+      message: "This agent can't change its daily caps here.",
+    });
+    expect(transport.sent).toEqual([]);
+
+    transport.receive(snapshot(["usage", "usage.configure"]));
+    const readout = (cap: number) => ({
+      day: "2026-12-21",
+      spent: 0,
+      runs: { used: 5, cap },
+      providers: [],
+      models: [],
+    });
+    const frame = (command: string, requestId: unknown, cap: number) => ({
+      type: "command.result",
+      command,
+      requestId,
+      ok: true,
+      usage: readout(cap),
+    });
+    client.refreshUsage();
+    const read = transport.sent.at(-1)!;
+    const saving = client.updateDailyCaps({ dailyRunCap: { kind: "value", value: 200 } });
+    const save = transport.sent.at(-1)!;
+    expect(save).toMatchObject({
+      type: "usage.caps.update",
+      dailyRunCap: { kind: "value", value: 200 },
+    });
+    transport.receive(frame("usage.caps.update", save.requestId, 200));
+    await expect(saving).resolves.toEqual({ ok: true });
+    transport.receive(frame("usage.read", read.requestId, 50));
+    expect(client.getState()).toMatchObject({ usage: { runs: { cap: 200 } }, usageLoading: false });
+
+    // Saved, but its readout failed: the page reads again.
+    const again = client.updateDailyCaps({ dailySpendCap: { kind: "off" } });
+    const second = transport.sent.at(-1)!;
+    transport.receive(result(second.requestId, "usage.caps.update", true));
+    await expect(again).resolves.toEqual({ ok: true });
+    expect(transport.sent.at(-1)).toMatchObject({ type: "usage.read" });
+
+    const refused = client.updateDailyCaps({ dailyRunCap: { kind: "value", value: 1.5 } });
+    transport.receive(result(transport.sent.at(-1)!.requestId, "usage.caps.update", false));
+    await expect(refused).resolves.toMatchObject({ ok: false });
+    expect(client.getState().session.error).toBeUndefined();
+  });
+
   it("refuses the settings commands on an agent without models.configure, and settles them on a close", async () => {
     const { client, transport } = setup();
     transport.connected();

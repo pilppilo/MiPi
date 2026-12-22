@@ -113,48 +113,63 @@ export class AnswerSettlement implements WakeSource {
     this.#closed = true;
   }
 
+  /**
+   * A cap changed (MIPI-180): replies held for it are looked at again now, not at the time they were held until. In the
+   * queue, because a reconcile in flight may still be about to hold them until midnight under the old cap.
+   */
+  releaseHeldReplies(): Promise<void> {
+    return this.#queue.run("reconcile", () => {
+      // Due now rather than unset: if the look fails, the alarm still comes back for them.
+      if (this.#replyDue !== undefined) this.#replyDue = this.#now();
+      return this.#reconcile();
+    });
+  }
+
   /** Turns every settled input into its messages, in the commit that clears it. */
   reconcile(): Promise<void> {
-    return this.#queue.run("reconcile", async () => {
-      if (this.#closed) return;
-      const now = this.#now();
-      let events: DiagInput[] = [];
-      const queued = await this.#commit((tx) => {
-        // Collected afresh on each try of the commit, and emitted only once it stands.
-        events = [];
-        return reconcileAnswers(
-          tx,
-          now,
-          this.#options.connectors,
-          this.#options.providers,
-          events,
-          this.#options.untrustedTools,
-          this.#options.watched,
-        );
-      });
-      for (const event of events) this.#options.connectors.diag.emit(event);
-      if (this.#closed) return;
-      if (queued) this.#options.onQueued?.();
-      if (queued || this.#replyDue === undefined || this.#replyDue <= now) {
-        const replies = (await this.#options.harness.snapshot(BotReplies, context))?.pending ?? [];
-        if (this.#closed) return;
-        if (replies.length === 0) {
-          await this.#setReplyDue(undefined);
-          return;
-        }
-        // Keep an alarm armed if an admission throws before we can compute the next deadline.
-        this.#replyDue = now + HEARTBEAT_MS;
-        await this.#options.onWakeChange();
-        if (this.#closed) return;
-        const next = await deliverBotReplies(
-          this.#options.harness,
-          replies,
-          this.#options.connectors.delivery,
-          now,
-        );
-        await this.#setReplyDue(next === Infinity ? undefined : next);
-      }
+    return this.#queue.run("reconcile", () => this.#reconcile());
+  }
+
+  /** One reconcile, inside the queue. */
+  async #reconcile(): Promise<void> {
+    if (this.#closed) return;
+    const now = this.#now();
+    let events: DiagInput[] = [];
+    const queued = await this.#commit((tx) => {
+      // Collected afresh on each try of the commit, and emitted only once it stands.
+      events = [];
+      return reconcileAnswers(
+        tx,
+        now,
+        this.#options.connectors,
+        this.#options.providers,
+        events,
+        this.#options.untrustedTools,
+        this.#options.watched,
+      );
     });
+    for (const event of events) this.#options.connectors.diag.emit(event);
+    if (this.#closed) return;
+    if (queued) this.#options.onQueued?.();
+    if (queued || this.#replyDue === undefined || this.#replyDue <= now) {
+      const replies = (await this.#options.harness.snapshot(BotReplies, context))?.pending ?? [];
+      if (this.#closed) return;
+      if (replies.length === 0) {
+        await this.#setReplyDue(undefined);
+        return;
+      }
+      // Keep an alarm armed if an admission throws before we can compute the next deadline.
+      this.#replyDue = now + HEARTBEAT_MS;
+      await this.#options.onWakeChange();
+      if (this.#closed) return;
+      const next = await deliverBotReplies(
+        this.#options.harness,
+        replies,
+        this.#options.connectors.delivery,
+        now,
+      );
+      await this.#setReplyDue(next === Infinity ? undefined : next);
+    }
   }
 
   async #setReplyDue(at: number | undefined): Promise<void> {
