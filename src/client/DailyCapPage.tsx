@@ -2,7 +2,7 @@
  * Settings → Usage → a daily cap (MIPI-180): the round cap or the spend cap on an edit page of its own. It starts from
  * the cap in force, says whether that is the lane's default or the owner's own, and saves only the one cap.
  */
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 import {
   type DailyCapsChange,
   runCapProblem,
@@ -65,7 +65,9 @@ export function capChange(
   | { readonly ok: true; readonly change: DailyCapsChange }
   | { readonly ok: false; readonly reason: string } {
   if (kind === "spend" && off) return { ok: true, change: { dailySpendCap: { kind: "off" } } };
-  const text = amount.trim().replace(kind === "spend" ? /^\$/ : "", "");
+  const typed = amount.trim().replace(kind === "spend" ? /^\$\s*/ : "", "");
+  // Commas only as this page writes them, between thousands: "1,50" is refused, never read as 150.
+  const text = /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(typed) ? typed.replaceAll(",", "") : typed;
   // An empty field is no number, never 0, which would hold everything.
   const value = /^\d+(?:\.\d+)?$|^\.\d+$/.test(text) ? Number(text) : Number.NaN;
   const reason = kind === "rounds" ? runCapProblem(value) : spendCapProblem(value);
@@ -97,6 +99,8 @@ export function DailyCapPage({
   const current = formOf(kind, usage);
   const [edited, setEdited] = useState<CapForm>();
   const [busy, setBusy] = useState(false);
+  // Beside the state, which a second submit before the next render would still read as free.
+  const sending = useRef(false);
   const [error, setError] = useState<string>();
   // Untouched, the page follows the cap in force (a read that lands while it is open).
   const form = edited ?? current;
@@ -107,7 +111,8 @@ export function DailyCapPage({
     setEdited({ ...form, ...change });
   };
   const send = async (change: DailyCapsChange): Promise<void> => {
-    if (busy) return;
+    if (sending.current) return;
+    sending.current = true;
     setBusy(true);
     setError(undefined);
     try {
@@ -117,6 +122,7 @@ export function DailyCapPage({
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
@@ -191,29 +197,31 @@ export function DailyCapPage({
           Raising it lets waiting bot replies through and new work start; work the cap already
           stopped doesn't start again.
         </Footnote>
-        <Group label="Default">
-          {laneDefault === undefined ? null : (
-            <InfoRow
-              title="Default for this lane"
-              detail={custom ? "You set your own cap." : "In use now."}
-              value={laneDefault}
-            />
-          )}
-          {custom ? (
-            <ActionRow
-              disabled={disabled || busy}
-              onClick={() =>
-                void send(
-                  rounds
-                    ? { dailyRunCap: { kind: "default" } }
-                    : { dailySpendCap: { kind: "default" } },
-                )
-              }
-            >
-              Reset to default
-            </ActionRow>
-          ) : null}
-        </Group>
+        {laneDefault === undefined && !custom ? null : (
+          <Group label="Default">
+            {laneDefault === undefined ? null : (
+              <InfoRow
+                title="Default for this lane"
+                detail={custom ? "You set your own cap." : "In use now."}
+                value={laneDefault}
+              />
+            )}
+            {custom ? (
+              <ActionRow
+                disabled={disabled || busy}
+                onClick={() =>
+                  void send(
+                    rounds
+                      ? { dailyRunCap: { kind: "default" } }
+                      : { dailySpendCap: { kind: "default" } },
+                  )
+                }
+              >
+                Reset to default
+              </ActionRow>
+            ) : null}
+          </Group>
+        )}
       </form>
     </Page>
   );

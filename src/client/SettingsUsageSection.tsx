@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import type {
   DailyCapsChange,
   Options,
@@ -66,6 +66,16 @@ export function SettingsUsageSection({ onLeave, ...view }: UsageSectionProps) {
 function UsagePages({ onSaveCaps, ...view }: Omit<UsageSectionProps, "onLeave">) {
   const { pages, open, back } = usePages<CapKind>();
   const { usage, disabled } = view;
+  // The page on top, and none once the section is gone: a save can end after its page was left, and must not take off
+  // whatever is there by then (another cap's page, Usage itself, Settings).
+  const top = useRef<number | undefined>(undefined);
+  const topKey = pages.at(-1)?.key;
+  useLayoutEffect(() => {
+    top.current = topKey;
+    return () => {
+      top.current = undefined;
+    };
+  }, [topKey]);
   return (
     <PageStack>
       {[
@@ -89,7 +99,9 @@ function UsagePages({ onSaveCaps, ...view }: Omit<UsageSectionProps, "onLeave">)
                 usage={usage}
                 disabled={disabled}
                 onSave={onSaveCaps}
-                onDone={() => back({ discard: true })}
+                onDone={() => {
+                  if (top.current === key) back({ discard: true });
+                }}
               />
             ),
           ),

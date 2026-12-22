@@ -162,6 +162,8 @@ describe("replies a cap held", () => {
         { id: "answer:1", target: mainId, name: "Walker", text: "Done.", hop: 1 },
       ] as never;
     });
+    const alarms: Array<number | undefined> = [];
+    const look = { fails: false };
     const reached = Promise.withResolvers<void>();
     const go = Promise.withResolvers<void>();
     /** Stops a look after it read the old cap and before it stores the time it holds the reply until. */
@@ -169,6 +171,7 @@ describe("replies a cap held", () => {
       get(target, key) {
         if (key === "commit") {
           return async (change: (tx: Tx) => unknown, context: typeof ctx) => {
+            if (look.fails) throw new Error("Storage is busy");
             const result = await target.commit(change, context);
             if (typeof result === "number" && result > Date.now()) {
               reached.resolve();
@@ -181,10 +184,10 @@ describe("replies a cap held", () => {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
-    const answers = new AnswerSettlement({
+    const answers: AnswerSettlement = new AnswerSettlement({
       harness: paused,
       connectors,
-      onWakeChange: () => {},
+      onWakeChange: () => void alarms.push(answers.wake().at),
       report: (message, error) => {
         throw new Error(message, { cause: error });
       },
@@ -193,6 +196,8 @@ describe("replies a cap held", () => {
     return {
       ...opened,
       answers,
+      alarms,
+      look,
       reached,
       go,
       waiting,
@@ -215,6 +220,25 @@ describe("replies a cap held", () => {
       await Promise.all([looking, released]);
       expect(await agent.waiting()).toBe(0);
       expect(agent.answers.wake().at).toBeUndefined();
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("have the alarm come back for them when the look at a changed cap fails", async () => {
+    const agent = await held(1);
+    agent.go.resolve();
+    try {
+      await agent.answers.reconcile();
+      expect(agent.alarms.at(-1)).toBeGreaterThan(Date.now());
+      agent.look.fails = true;
+      await expect(agent.answers.releaseHeldReplies()).rejects.toThrow("Storage is busy");
+      // What the alarm was last set for, not only what this instance remembers.
+      expect(agent.alarms.at(-1)).toBeLessThanOrEqual(Date.now());
+      agent.look.fails = false;
+      await agent.commit((tx) => setRunCap(tx, 50, Date.now(), { kind: "default" }));
+      await agent.answers.run();
+      expect(await agent.waiting()).toBe(0);
     } finally {
       await agent.close();
     }

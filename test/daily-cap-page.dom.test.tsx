@@ -1,5 +1,6 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { capChange } from "../src/client/DailyCapPage.tsx";
 import { SettingsPanel, openSettingsEntry, settingsDepth } from "../src/client/SettingsPanel.tsx";
 import { PHONE_LAYOUT } from "../src/client/marks.tsx";
 import type { MutationResult } from "../src/client/session/session-client.ts";
@@ -26,7 +27,7 @@ const settings = (
     readonly usage?: UsageReadout;
     readonly phone?: boolean;
     readonly editable?: boolean;
-    readonly answer?: MutationResult;
+    readonly answer?: MutationResult | Promise<MutationResult>;
   } = {},
 ) => {
   const { usage = base, phone = false, editable = true, answer = { ok: true } } = options;
@@ -44,6 +45,10 @@ const settings = (
     window.history.replaceState({ mipiSettings: depth }, "", window.location.href);
     window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
   });
+  vi.spyOn(window.history, "go").mockImplementation((delta = 0) => {
+    for (let step = delta; step < 0; step++) window.history.back();
+  });
+  const onClose = vi.fn();
   const onSaveCaps = vi.fn(async (_change: DailyCapsChange) => answer);
   const node = (disabled: boolean) => (
     <SettingsPanel
@@ -51,7 +56,7 @@ const settings = (
       disabled={disabled}
       onOpen={vi.fn()}
       onRestore={vi.fn()}
-      onClose={vi.fn()}
+      onClose={onClose}
       usage={{
         usage,
         loading: false,
@@ -65,7 +70,7 @@ const settings = (
   );
   const ui = mount(node(false));
   click(button("Usage"));
-  return { onSaveCaps, disconnect: () => ui.rerender(node(true)) };
+  return { onSaveCaps, onClose, unmount: ui.unmount, disconnect: () => ui.rerender(node(true)) };
 };
 
 const buttons = () => [...document.querySelectorAll<HTMLButtonElement>("button")];
@@ -152,6 +157,90 @@ describe("editing the daily caps in Settings → Usage (MIPI-180)", () => {
     expect(alertText()).toContain("spend cap must be");
     await act(async () => button("Reset to default").click());
     expect(page.onSaveCaps.mock.calls).toEqual([[{ dailySpendCap: { kind: "default" } }]]);
+  });
+
+  describe("a save that ends after its page was left", () => {
+    /** Saves the round cap, and leaves its page while the save is still out. */
+    const leaveWhileSaving = async () => {
+      const saved = Promise.withResolvers<MutationResult>();
+      const page = settings({ answer: saved.promise });
+      click(button("Daily round cap"));
+      type(amount(), "200");
+      await save();
+      click(button("Back to Usage"));
+      click(button("Discard"));
+      expect(document.querySelector("form")).toBeNull();
+      return { ...page, finish: () => act(async () => saved.resolve({ ok: true })) };
+    };
+
+    it("leaves Usage and Settings open", async () => {
+      const { finish, onClose } = await leaveWhileSaving();
+      await finish();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(button("Daily round cap")).toBeDefined();
+    });
+
+    it("leaves the other cap's page open, with what was typed there", async () => {
+      const { finish } = await leaveWhileSaving();
+      click(button("Daily spend cap"));
+      type(amount(), "3");
+      await finish();
+      expect(amount().value).toBe("3");
+      click(button("Back to Usage"));
+      expect(document.body.textContent).toContain("Discard changes?");
+    });
+
+    it("goes back nowhere once Settings itself is gone", async () => {
+      const saved = Promise.withResolvers<MutationResult>();
+      const { unmount } = settings({ answer: saved.promise });
+      click(button("Daily round cap"));
+      type(amount(), "200");
+      await save();
+      unmount();
+      await act(async () => saved.resolve({ ok: true }));
+      expect(window.history.back).not.toHaveBeenCalled();
+    });
+  });
+
+  it("sends once and goes back once for two presses before the page redraws", async () => {
+    const { onSaveCaps, onClose } = settings({
+      usage: { ...base, runs: { ...base.runs, cap: 200, custom: true } },
+    });
+    click(button("Daily round cap"));
+    const reset = button("Reset to default");
+    await act(async () => {
+      reset.click();
+      reset.click();
+    });
+    expect(onSaveCaps).toHaveBeenCalledTimes(1);
+    expect(window.history.back).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("reads amounts as the page writes them, and no others", () => {
+    const value = (kind: "rounds" | "spend", typed: string) => {
+      const checked = capChange(kind, { amount: typed, off: false });
+      if (!checked.ok) return undefined;
+      const change = checked.change.dailyRunCap ?? checked.change.dailySpendCap;
+      return change?.kind === "value" ? change.value : undefined;
+    };
+    expect(["1,000", "1,000,000", " 200 "].map((typed) => value("rounds", typed))).toEqual([
+      1_000, 1_000_000, 200,
+    ]);
+    expect(["$ 2.50", "$1,000.5", ".5"].map((typed) => value("spend", typed))).toEqual([
+      2.5, 1_000.5, 0.5,
+    ]);
+    // A decimal comma isn't thousands: 1,50 must not become $150.
+    for (const typed of ["1,50", "1,5", ",5", "10,00"])
+      expect(value("spend", typed)).toBeUndefined();
+    expect(value("rounds", "$5")).toBeUndefined();
+  });
+
+  it("has no Default group when the agent names no default", () => {
+    const { capDefault: _default, ...rest } = base;
+    settings({ usage: rest });
+    click(button("Daily spend cap"));
+    expect(document.querySelector('[aria-label="Default"]')).toBeNull();
   });
 
   it("asks before leaving unsaved changes, and can't save while disconnected", () => {
