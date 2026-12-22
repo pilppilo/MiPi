@@ -257,7 +257,7 @@ function ProviderFigures({ provider }: { readonly provider: ProviderUsage }) {
 
 function Today({ usage }: { readonly usage: UsageReadout }) {
   const rounds = roundCapNotice(usage.runs);
-  const holds = [...holdNotices(usage), ...(rounds === undefined ? [] : [rounds])];
+  const holds = [...holdNotices(usage, "usage"), ...(rounds === undefined ? [] : [rounds])];
   return (
     <Group
       caption={`Today (${usage.day}, Chicago)`}

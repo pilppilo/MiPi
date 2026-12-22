@@ -212,7 +212,11 @@ describe("Settings → Usage", () => {
     expect(readout({ runs: { used: 0, cap: 0 } })).toContain("the daily round cap is 0");
     const capped = readout({ cap: 0.5, held: "spend-cap" });
     expect(capped).toContain("$0.50 of $0.50 daily cap");
-    expect(capped).toContain("Daily spend cap reached");
+    expect(capped).toContain(
+      "Daily spend cap reached: reminders and bot work stop until tomorrow.",
+    );
+    // The chat's line says where to raise it; this is that page.
+    expect(capped).not.toContain("Settings → Usage");
     expect(readout({ held: "paused" })).toContain("MiPi is paused.");
   });
 

@@ -29,6 +29,7 @@ import { SUPPORTED_SCHEMA_VERSION } from "../src/agent/pi/storage.ts";
 import { DIAG_TABLE } from "../src/agent/diag.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import worker from "../src/worker/index.ts";
+import type { DailyCapsChange } from "../src/protocol.ts";
 import { MIPI_VERSION, PI_DURABLE_VERSION } from "../src/version.ts";
 import type { Fixture } from "./fixture-capture.test.ts";
 import { withSpikeToken } from "./spike.ts";
@@ -320,6 +321,46 @@ describe("export and restore", () => {
     expect(socket.status).toBe(101);
     socket.webSocket!.accept();
     socket.webSocket!.close(1000, "done");
+  });
+
+  it("brings the owner's daily caps back with a backup, a spend cap turned off included (MIPI-180)", async () => {
+    const owner = "restore-caps";
+    const { call, ownerEnv } = forOwner(owner);
+    /** Changes the caps as Settings → Usage does. */
+    const change = async (caps: DailyCapsChange) => {
+      const response = await worker.fetch(
+        withSpikeToken(`${base}/api/sessions/${owner}`, { headers: { Upgrade: "websocket" } }),
+        ownerEnv,
+      );
+      const socket = response.webSocket!;
+      const answered = new Promise<{ ok: boolean }>((resolve) => {
+        socket.addEventListener("message", ({ data }) => {
+          const frame = JSON.parse(String(data)) as { requestId?: string; ok: boolean };
+          if (frame.requestId === "caps") resolve(frame);
+        });
+      });
+      socket.accept();
+      socket.send(JSON.stringify({ type: "usage.caps.update", requestId: "caps", ...caps }));
+      expect((await answered).ok).toBe(true);
+      socket.close(1000, "done");
+    };
+    const usage = async () => (await call<AdminStatus>("GET", "/api/admin/status")).usage;
+    await seed(owner, "hello");
+    await change({ dailyRunCap: { kind: "value", value: 7 }, dailySpendCap: { kind: "off" } });
+    const exported = await exportAll(call);
+    await change({ dailyRunCap: { kind: "default" }, dailySpendCap: { kind: "default" } });
+    expect(await usage()).toMatchObject({ cap: 1, runs: { cap: 50 } });
+
+    await call("POST", "/api/admin/restore/begin", {
+      header: exported.header,
+      confirm: MIPI_VERSION,
+    });
+    await call("POST", "/api/admin/restore/rows", { rows: exported.rows });
+    await call("POST", "/api/admin/restore/end", { rows: countsOf(exported.rows) });
+    const restored = await usage();
+    expect(restored).toMatchObject({ capCustom: true, runs: { cap: 7, custom: true } });
+    // Off, not the lane's $1 that every start applies.
+    expect(restored?.cap).toBeUndefined();
   });
 
   it("reopens after exports and a restore with each wake source registered once", async () => {

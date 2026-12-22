@@ -16,6 +16,8 @@ import { Proactive, setRunCap } from "../src/agent/proactive.ts";
 import { setSpendCap, Spend } from "../src/agent/spend.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
+import { WebPushOutbox } from "../src/doors/web-push/outbox.ts";
+import { WebPushSubscriptions } from "../src/doors/web-push/state.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { parseClientCommand } from "../src/protocol.ts";
 
@@ -28,7 +30,11 @@ async function open() {
   faux.setResponses(Array.from({ length: 20 }, () => fauxAssistantMessage([fauxText("Noted.")])));
   const models = createModels();
   models.setProvider(faux.provider);
-  const composition = composeMipi({ models, model: { provider: "faux", modelId: "faux-1" } });
+  const composition = composeMipi({
+    models,
+    model: { provider: "faux", modelId: "faux-1" },
+    webPushEnabled: () => true,
+  });
   const harness = await Harness.open(new MemoryStorage(), composition.options, ctx);
   await ensureBots(harness, composition.profiles, NOON);
   const commit = <T>(change: (tx: Tx) => Promise<T>) => harness.commit(change, ctx);
@@ -85,6 +91,9 @@ describe("a raised cap reached again the same day", () => {
     const day = chicagoDay(NOON);
     const ids = async () =>
       (await harness.snapshot(TelegramOutbox, ctx))?.replies.map(({ id }) => id) ?? [];
+    /** The cap notices queued for the owner's device; the owner's own warning goes only where they wrote. */
+    const pushes = async () =>
+      (await harness.snapshot(WebPushOutbox, ctx))?.items.map(({ id }) => id) ?? [];
     /** All three notices, each as a door or a held run asks for it. */
     const tell = async (now: number) => {
       await commit(async (tx) => {
@@ -103,6 +112,16 @@ describe("a raised cap reached again the same day", () => {
     try {
       await commit(async (tx) => {
         (await tx.doc(TelegramChannel)).lastChat = CHAT;
+        (await tx.doc(WebPushSubscriptions)).subscriptions = [
+          {
+            id: "phone",
+            endpoint: "https://push.example/phone",
+            p256dh: "key",
+            auth: "auth",
+            label: "Phone",
+            createdAt: NOON,
+          },
+        ];
         (await tx.doc(Proactive)).cap = { day, count: 50, noticeSent: false };
         Object.assign(await tx.doc(Spend), { day, spent: 3, lastTotal: 0 });
       });
@@ -129,6 +148,9 @@ describe("a raised cap reached again the same day", () => {
       await tell(NOON);
       const second = [`cap:${day}:1`, `spend-cap:${day}:1`, `spend-owner:${day}:1`];
       expect(await ids()).toEqual([...first, ...second]);
+      expect(await pushes()).toEqual(
+        [first[0], first[1], second[0], second[1]].map((id) => `${id}@phone`),
+      );
 
       // The next day starts with plain ids.
       const next = chicagoDay(NOON + DAY);

@@ -19,8 +19,7 @@ export interface HoldNotice {
   readonly text: string;
 }
 
-const SPEND_CAP_HOLD =
-  "Daily spend cap reached: reminders and bot work stop until tomorrow, unless you raise it in Settings → Usage.";
+const SPEND_CAP_HOLD = "Daily spend cap reached: reminders and bot work stop until tomorrow";
 
 /** Why reminders and bot work stop for the round cap, or undefined while it has room. */
 export function roundCapNotice(runs: UsageReadout["runs"]): HoldNotice | undefined {
@@ -35,8 +34,14 @@ export function roundCapNotice(runs: UsageReadout["runs"]): HoldNotice | undefin
     : undefined;
 }
 
-/** What holds MiPi, one line each, with no figures. A provider's limit speaks for itself when it has a line. */
-export function holdNotices(holds: SessionHolds | undefined): HoldNotice[] {
+/**
+ * What holds MiPi, one line each, with no figures. A provider's limit speaks for itself when it has a line. The chat
+ * also says where to raise a cap; Settings → Usage (`place`) is that page.
+ */
+export function holdNotices(
+  holds: SessionHolds | undefined,
+  place: "chat" | "usage" = "chat",
+): HoldNotice[] {
   const limits = (holds?.limits ?? []).map(({ provider, text }) => ({
     key: `limit:${provider}`,
     text,
@@ -48,7 +53,13 @@ export function holdNotices(holds: SessionHolds | undefined): HoldNotice[] {
     case "paused":
       return [{ key: held, text: "MiPi is paused." }, ...limits];
     case "spend-cap":
-      return [{ key: held, text: SPEND_CAP_HOLD }, ...limits];
+      return [
+        {
+          key: held,
+          text: `${SPEND_CAP_HOLD}${place === "usage" ? "" : ", unless you raise it in Settings → Usage"}.`,
+        },
+        ...limits,
+      ];
     case "provider-limit":
       return limits.length > 0
         ? limits
