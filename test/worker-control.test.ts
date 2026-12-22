@@ -1693,6 +1693,7 @@ describe("what a worker Stop or Redirect cancels (MIPI-157, the owner's rules)",
       expect(results.at(-1)).toContain("Dropped undelivered answers to: A.");
       expect(results.at(-1)).toContain("Your other work there goes on: B.");
       expect(results.at(-1)).not.toContain("nothing was running");
+      expect(results.at(-1)).not.toContain("nothing of yours to stop");
     } finally {
       await agent.harness.close(ctx);
     }

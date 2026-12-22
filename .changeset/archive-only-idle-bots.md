@@ -2,7 +2,7 @@
 "mipi": patch
 ---
 
-MIPI-183: "Stop" can no longer archive a bot, and archiving from chat never cancels work.
+MIPI-183: Archiving from chat never cancels work, and `stop_bot` is now `archive_bot`.
 
 **Changed**
 
