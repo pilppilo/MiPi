@@ -2388,7 +2388,8 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
         : { list: "list_cobots", stop: "stop_cobot_run", message: "message_cobot" };
     const started = Promise.withResolvers<void>();
     const results: string[] = [];
-    let script: (Step | (() => Promise<Step>))[] = [];
+    /** `"done"` answers without a tool: what follows it plays in the next turn. */
+    let script: (Step | "done" | (() => Promise<Step>))[] = [];
     const agent = await open(async ({ messages }, options) => {
       const text = lastText(messages);
       if (text.includes("work A")) {
@@ -2402,7 +2403,7 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
       }
       if (messages.at(-1)?.role === "toolResult") results.push(text);
       const next = script.shift();
-      if (next === undefined) return say("Done.");
+      if (next === undefined || next === "done") return say("Done.");
       const step = typeof next === "function" ? await next() : next;
       return Array.isArray(step)
         ? tool(...step)
@@ -2684,6 +2685,67 @@ describe("a vague stop never works through a worker's assignments (MIPI-182)", (
           }
         },
       );
+
+      it.each<Record<string, string | boolean>>([{}, { all: true }, { expectedAssignmentId: "A" }])(
+        "asks again about a new vague stop (%o) after the owner said to keep the work going",
+        async (stop) => {
+          const agent = await walker(kind);
+          try {
+            // Staging, on #212's build: asked which, "never mind, keep them all going", then "stop" cancelled them all.
+            await agent.turn(agent.stop(stop));
+            await agent.turn();
+            const [refused] = await agent.turn(agent.stop({ all: true }));
+            expect(refused).toContain("all would cancel 2 assignments");
+            expect(await agent.cancelled()).toEqual([]);
+            await agent.turn();
+            const [named] = await agent.turn(agent.stop({ expectedAssignmentId: "B" }));
+            expect(named).toContain("Nothing was stopped yet: Walker has 2 assignments from you.");
+            expect(await agent.cancelled()).toEqual([]);
+
+            // That is a new list: the owner's answer to it, in the next message, stops the one meant at once.
+            const [stopped] = await agent.turn(agent.stop({ expectedAssignmentId: "B" }));
+            expect(stopped).toContain("Stopped Walker's work from you.");
+            expect(await agent.cancelled()).toEqual([["B"]]);
+          } finally {
+            await agent.close();
+          }
+        },
+      );
+
+      it("takes the owner's choice sent in two messages that one turn answers", async () => {
+        const agent = await walker(kind);
+        const { parent } = agent;
+        try {
+          let choice: Promise<unknown> | undefined;
+          await agent.turn(
+            agent.stop({}),
+            async () => {
+              // Both wait for this turn to end, and start the next one together.
+              const [first, second] = await Promise.all(
+                ["all", "of them"].map((content) =>
+                  parent.submit(
+                    {
+                      type: "input",
+                      requestId: `web:choice-${content}`,
+                      content,
+                      whenBusy: "followUp",
+                    },
+                    ctx,
+                  ),
+                ),
+              );
+              choice = Promise.all([first!.wait(ctx), second!.wait(ctx)]);
+              return [agent.names.list];
+            },
+            "done",
+            agent.stop({ all: true }),
+          );
+          await choice;
+          expect(await agent.cancelled()).toEqual([["A", "B"]]);
+        } finally {
+          await agent.close();
+        }
+      });
 
       it("lets all through once the owner's message joins the turn that was refused it", async () => {
         const agent = await walker(kind);

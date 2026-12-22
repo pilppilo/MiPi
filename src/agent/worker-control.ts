@@ -50,6 +50,7 @@ import {
   type ConversationId,
   type Cursor,
   defineDoc,
+  type EntryId,
   type Harness,
   InboxDoc,
   keepQueuedInputs,
@@ -59,6 +60,7 @@ import {
   type SubmissionId,
   takeQueuedInputs,
   type Tx,
+  UserEntry,
 } from "./pi/durable.ts";
 import { Proactive } from "./proactive.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
@@ -73,7 +75,10 @@ import { QUEUE_RESUMED_KIND, WORK_CANCELLED_KIND } from "../protocol.ts";
 /** Finished controls kept for a retried call: how many, and for how long. Unfinished ones are always kept. */
 const MAX_FINISHED = 16;
 const FINISHED_TTL_MS = 10 * 60_000;
-/** How long a list given to a parent counts as shown: time for the owner to answer. After it, a Stop lists again. */
+/**
+ * The longest a list given to a parent counts as shown, and is kept: time for the owner to answer. It ends sooner, once
+ * the parent's chat has moved past the next message (`movedOn`). After it, a Stop lists again.
+ */
 const LISTED_TTL_MS = 60 * 60_000;
 
 /** The replacement a Redirect admits once the worker's run is aborted: everything `admitBotInput` needs but its ids. */
@@ -495,7 +500,7 @@ async function sameTurn(
 /**
  * What the parent was shown of its work on the worker, before the answer `askedIn`. A list given to another call of the
  * same answer doesn't count: the model wrote both calls before it could read it. Nor does one a reset or compaction of
- * the parent's chat has since taken out of its context.
+ * the parent's chat has since taken out of its context, nor one from before the last turn (`movedOn`).
  */
 async function shownTo(
   tx: Tx,
@@ -508,7 +513,39 @@ async function shownTo(
     return new Set();
   }
   const head = (await tx.latestHeadMarker(parent as ConversationId))?.head;
-  return new Set(head !== undefined && list.askedIn < head ? [] : list.ids);
+  if (head !== undefined && list.askedIn < head) return new Set();
+  return new Set((await movedOn(tx, parent, list.askedIn)) ? [] : list.ids);
+}
+
+/**
+ * Whether the parent answered another message between the answer `since` and its run now (MIPI-182). A list is for the
+ * turn that got it and the next one, which may bring the owner's choice. After "never mind, keep them going", a vague
+ * "stop" is a new question: with the old list still counted, it cancelled everything at once.
+ */
+async function movedOn(tx: Tx, parent: number, since: number): Promise<boolean> {
+  // What the run is answering: the owner may have sent the choice in several messages, or as a steer.
+  const current = new Set<number>();
+  for (const id of await runInputsOf(tx, parent)) {
+    const entry = (await tx.submission(id as SubmissionId))?.entry;
+    if (entry !== undefined) current.add(Number(entry));
+  }
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanEntries(
+      {
+        conversationId: parent as ConversationId,
+        minEntryId: (since + 1) as EntryId,
+        order: "descending",
+      },
+      RAW_ENTRY_BATCH,
+      cursor,
+    );
+    if (page.items.some((entry) => UserEntry.is(entry) && !current.has(Number(entry.id)))) {
+      return true;
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return false;
 }
 
 /**
