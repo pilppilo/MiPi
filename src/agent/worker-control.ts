@@ -183,7 +183,7 @@ export type WorkerTargetRefusal =
   | { readonly kind: "choose"; readonly assignments: readonly WorkerAssignment[] }
   /** `all` was asked for, but the caller hasn't been shown all it would cancel. */
   | { readonly kind: "confirm"; readonly assignments: readonly WorkerAssignment[] }
-  /** One of several was named, but the caller hasn't been shown it among the others. */
+  /** One of several was named, but the caller hasn't been shown all of them. */
   | { readonly kind: "unlisted"; readonly assignments: readonly WorkerAssignment[] }
   /** The caller already stopped work there, and its chat got no new message since. */
   | { readonly kind: "again"; readonly assignments: readonly WorkerAssignment[] }
@@ -299,6 +299,29 @@ export async function openAssignments(
   return [...assignments.values()].filter(({ state }) => state !== "finished");
 }
 
+/** What the worker answers together with `id`, in one run or already in one reply: cancelling one takes all of them. */
+function answeredWith(work: ParentWork, id: string): Set<string> {
+  const groups = [
+    [...work.running.values()],
+    ...work.answers.values(),
+    ...work.replies.values(),
+    ...work.inbox.values(),
+  ];
+  const together = new Set(groups.filter((ids) => ids.includes(id)).flat());
+  together.delete(id);
+  return together;
+}
+
+/** The assignments as a refusal lists them, each with what is answered together with it. */
+const listedOf = (
+  work: ParentWork,
+  assignments: readonly WorkerAssignment[],
+): readonly WorkerAssignment[] =>
+  assignments.map((assignment) => {
+    const others = [...answeredWith(work, assignment.id)];
+    return others.length === 0 ? assignment : { ...assignment, together: others };
+  });
+
 /** Which of the parent's assignments a control cancels, or why it cancels none. */
 function selectTarget(
   work: ParentWork,
@@ -311,55 +334,44 @@ function selectTarget(
   shown: ReadonlySet<string>,
 ): { readonly kind: "target"; readonly ids: ReadonlySet<string> } | WorkerTargetRefusal {
   const every = [...work.assignments.values()];
-  // Answered together, in one run or already in one reply: cancelling one would take the others with it.
-  const groups = [
-    [...work.running.values()],
-    ...work.answers.values(),
-    ...work.replies.values(),
-    ...work.inbox.values(),
-  ];
-  const answeredWith = (id: string) => {
-    const together = new Set(groups.filter((ids) => ids.includes(id)).flat());
-    together.delete(id);
-    return together;
-  };
-  const withOthers = (assignment: WorkerAssignment): WorkerAssignment => {
-    const others = [...answeredWith(assignment.id)];
-    return others.length === 0 ? assignment : { ...assignment, together: others };
-  };
   if (all === true) {
     // Several: only once the caller has seen each of them. Work that ended since then needs no new list.
     return every.length > 1 && every.some(({ id }) => !shown.has(id))
-      ? { kind: "confirm", assignments: every.map(withOthers) }
+      ? { kind: "confirm", assignments: listedOf(work, every) }
       : { kind: "target", ids: new Set(work.assignments.keys()) };
   }
   // "Stop it" means what it is doing or will do; with nothing left to do, the answer it hasn't delivered.
   const live = every.filter(({ state }) => state !== "finished");
+  const candidates = live.length > 0 ? live : every;
   let id = expectedAssignmentId;
   if (id === undefined) {
-    const candidates = live.length > 0 ? live : every;
     if (candidates.length > 1) {
       // All answered together: naming one would only be refused, so the question is whether to stop them all.
       const [first] = candidates;
-      const together = answeredWith(first!.id).add(first!.id);
+      const together = answeredWith(work, first!.id).add(first!.id);
       if (candidates.every((candidate) => together.has(candidate.id))) {
         return { kind: "merged", assignments: candidates };
       }
-      return { kind: "choose", assignments: candidates.map(withOthers) };
+      return { kind: "choose", assignments: listedOf(work, candidates) };
     }
     id = candidates[0]?.id;
     if (id === undefined) return { kind: "target", ids: new Set() };
   } else if (!work.assignments.has(id)) {
     return { kind: "stale" };
   }
-  const together = answeredWith(id).add(id);
+  const together = answeredWith(work, id).add(id);
   if (together.size > 1) {
     return { kind: "merged", assignments: every.filter(({ id: other }) => together.has(other)) };
   }
   // An ID the model picked by itself, from a list tool or an earlier message, isn't the owner's choice: a Stop of one of
   // several first gets the words that say when to ask. A Redirect names its replacement, so it says which it means.
-  if (kind === "stop" && live.length > 1 && !shown.has(id)) {
-    return { kind: "unlisted", assignments: every.map(withOthers) };
+  // Each of them must have been shown, as for `all`: work added since can change which one is meant.
+  if (
+    kind === "stop" &&
+    candidates.length > 1 &&
+    candidates.some((candidate) => !shown.has(candidate.id))
+  ) {
+    return { kind: "unlisted", assignments: listedOf(work, every) };
   }
   return { kind: "target", ids: together };
 }
@@ -538,7 +550,7 @@ export async function beginWorkerControl(
     choice.kind !== "stale" &&
     work.assignments.size > 0 &&
     (await stoppedAlready(tx, request, now))
-      ? { kind: "again", assignments: [...work.assignments.values()] }
+      ? { kind: "again", assignments: listedOf(work, [...work.assignments.values()]) }
       : choice;
   if (selected.kind !== "target") {
     await noteListed(tx, request, selected, now);
@@ -547,11 +559,14 @@ export async function beginWorkerControl(
   const { ids } = selected;
   if (ids.size === 0 && request.kind === "stop") return { kind: "nothing" };
   if (request.kind === "stop") {
+    // No live run, no turn to hold a second Stop in: only the expired entries go.
     const inputs = await runInputsOf(tx, parent);
-    state.stoppedIn = {
-      ...liveStops(state.stoppedIn, now),
-      [listKey(worker, parent)]: { inputs, at: now },
-    };
+    if (inputs.length > 0 || state.stoppedIn !== undefined) {
+      state.stoppedIn = {
+        ...liveStops(state.stoppedIn, now),
+        ...(inputs.length === 0 ? {} : { [listKey(worker, parent)]: { inputs, at: now } }),
+      };
+    }
   }
   // The list was for this choice: a later Stop of several asks again.
   if (state.listed !== undefined) {
