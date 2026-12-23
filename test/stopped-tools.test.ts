@@ -18,7 +18,7 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { awaitApproval } from "../src/agent/approvals.ts";
+import { approvalsIn, awaitApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import { admitBotInput } from "../src/agent/bot-messages.ts";
 import { createBot, createCobot, ensureBots } from "../src/agent/bots.ts";
@@ -73,13 +73,15 @@ function tools() {
     ...hangs("asks", "unsafe"),
     approval: { kind: "gate", describe },
   };
+  const act = hangs("asksItself", "unsafe");
   const asksItself: ToolRegistration = {
-    ...hangs("asksItself", "unsafe"),
+    ...act,
     approval: { kind: "self", describe },
-    execute: async (_args, api, context) => {
+    execute: async (args, api, context) => {
       const step = await awaitApproval(api, context);
       if (step.kind === "park") return step.park;
-      throw new Error("Nobody answers in these tests.");
+      if (step.kind !== "approved") throw new Error("Refused.");
+      return act.execute(args, api, context);
     },
   };
   const extension: MipiExtension = {
@@ -150,6 +152,12 @@ const results = async (chat: Conversation) =>
     return message?.role === "toolResult" ? [JSON.stringify(message.content)] : [];
   });
 
+const taskGraph = async (harness: Harness) => {
+  const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+  observation.detach();
+  return observation.value;
+};
+
 const runControl = (harness: Harness) =>
   new RunControl({
     harness,
@@ -208,6 +216,30 @@ describe("a tool call the owner stops", () => {
       expect(said).toContain("Tool acts was stopped while it was running");
       expect(said).toContain("Tool writes was stopped while it was running");
       expect(said).toContain("Tool reads was aborted");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it.each(["asks", "asksItself"])("says it for %s, stopped after the owner's yes", async (tool) => {
+    const { harness, main, started } = await open(tool);
+    try {
+      await main.submit({ type: "input", content: "use the tool", requestId: "web:1" }, ctx);
+      await expect.poll(async () => approvalsIn(await taskGraph(harness)).length).toBe(1);
+      const graph = await taskGraph(harness);
+      expect(
+        await resolveApproval(
+          harness,
+          graph,
+          approvalsIn(graph)[0]!.id,
+          { decision: "approve", decidedBy: "owner" },
+          Date.now(),
+          ctx,
+        ),
+      ).toEqual({ kind: "resolved" });
+      await started;
+      await stop(harness, main);
+      expect((await results(main))[0]).toContain(`Tool ${tool} was stopped while it was running`);
     } finally {
       await harness.close(ctx);
     }
@@ -310,12 +342,14 @@ describe("a tool call a parent stops on its worker", () => {
     }
   });
 
-  // After the abort, the call has ended. Before it, whichever comes first ends the call: the Stop, taken up again, or
-  // the tool's own recovery, in Pi Durable's words.
+  // After the abort, the call has ended. Before it (just before, or as soon as the Stop is stored), whichever comes first
+  // ends the call: the Stop, taken up again, or the tool's own recovery, in Pi Durable's words.
   it.each([
     ["after the abort", "the Stop"],
     ["before the abort", "the Stop"],
     ["before the abort", "the tool"],
+    ["once it is stored", "the Stop"],
+    ["once it is stored", "the tool"],
   ] as const)(
     "still knows what may have gone through when a restart comes %s, and %s goes on first",
     async (when, first) => {
@@ -379,9 +413,11 @@ describe("a tool call a parent stops on its worker", () => {
           },
         }),
       };
-      await expect(
-        finishWorkerControl(cutShort, requestId, ctx, { queue: new KeyedSerialQueue() }),
-      ).rejects.toThrow("Restarted.");
+      if (when !== "once it is stored") {
+        await expect(
+          finishWorkerControl(cutShort, requestId, ctx, { queue: new KeyedSerialQueue() }),
+        ).rejects.toThrow("Restarted.");
+      }
       await harness.close(ctx);
 
       const reopened = await Harness.open(storage, options, ctx);
