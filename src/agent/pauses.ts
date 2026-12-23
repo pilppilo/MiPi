@@ -23,18 +23,12 @@ import {
 } from "./pi/durable.ts";
 import type { Message } from "./pi/ai.ts";
 import { cuttableStream } from "./pi/cut-stream.ts";
-import { PAUSE_CALL } from "../protocol.ts";
+import { isPauseCall, PAUSE_CALL } from "../protocol.ts";
 
 type Models = Exclude<HarnessOptions["models"], () => unknown>;
 
 /** What the made-up call's result says: only a compaction's summary request ever reads it. */
 export const PAUSE_RESULT = "The answer stopped here to read a new message.";
-
-/**
- * Whether a call is one core made up, by its id (`cut-stream.ts`), which no provider gives a call. A model that calls
- * the name by itself made an ordinary mistake: an error to it, a round like any other, and sent back as it was.
- */
-export const isPauseCall = (id: string): boolean => id.startsWith(`${PAUSE_CALL}_`);
 
 /** Whether a message is a response cut short to read a new message. The made-up call is always its only one. */
 export const isPause = (message: Message | undefined): boolean =>

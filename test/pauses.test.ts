@@ -11,7 +11,7 @@ import {
   fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEvent, Message } from "@earendil-works/pi-ai";
 import {
   type Conversation,
   type ConversationView,
@@ -551,6 +551,41 @@ describe("a stream's own cut", () => {
     } as unknown as Parameters<Pauses["observe"]>[0]);
     expect(await second.result()).toMatchObject({ stopReason: "toolUse" });
   });
+
+  it.each(["done", "error"] as const)(
+    "leaves a response that ended as it is, when the message lands right after its %s",
+    async (type) => {
+      let cut: (() => void) | undefined;
+      let request: AbortSignal | undefined;
+      const message = fauxAssistantMessage([fauxText("Whole.")], {
+        stopReason: type === "done" ? "stop" : "error",
+      });
+      const stream = cuttableStream(
+        fauxProvider().getModel(),
+        undefined,
+        (signal) => {
+          request = signal;
+          return (async function* (): AsyncGenerator<AssistantMessageEvent> {
+            yield { type: "text_start", contentIndex: 0, partial: message };
+            const hook = cut;
+            if (type === "done") yield { type, reason: "stop", message };
+            else yield { type, reason: "error", error: message };
+            // The provider's iterator is still winding down.
+            hook?.();
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          })();
+        },
+        { callName: PAUSE_CALL, listen: (next) => (cut = next), waiting: async () => false },
+      );
+      const events: string[] = [];
+      for await (const event of stream) events.push(event.type);
+      expect(events).toEqual(["text_start", type]);
+      expect(await stream.result()).toBe(message);
+      // pi-ai drops what follows the end by itself; the request isn't cut off after it either.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(request?.aborted).toBe(false);
+    },
+  );
 
   it("sends nothing when the message lands while it looks for one", async () => {
     let asked: (() => void) | undefined;

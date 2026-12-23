@@ -116,12 +116,16 @@ export function cuttableStream(
             }
             const { done, value } = await next;
             if (done === true) return;
-            if (value.type !== "done" && value.type !== "error") {
-              partial = value.partial;
-              if (cuttable && startedToolCall(partial)) {
-                cuttable = false;
-                cut.listen(undefined);
-              }
+            if (value.type === "done" || value.type === "error") {
+              // It ended: nothing may follow, though the provider's iterator is still winding down.
+              cut.listen(undefined);
+              yield value;
+              return;
+            }
+            partial = value.partial;
+            if (cuttable && startedToolCall(partial)) {
+              cuttable = false;
+              cut.listen(undefined);
             }
             yield value;
           }

@@ -250,6 +250,12 @@ export const WORK_CANCELLED_KIND = "app.work-cancelled";
  */
 export const PAUSE_CALL = "mipi_pause";
 
+/**
+ * Whether a call is that one, by its id (`cut-stream.ts`), which no provider gives a call. A model that calls the name by
+ * itself made an ordinary mistake: an error to it, a round like any other, sent back as it was and shown.
+ */
+export const isPauseCall = (callId: string): boolean => callId.startsWith(`${PAUSE_CALL}_`);
+
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
 export interface QueuedInput {
   readonly imageCount?: number;

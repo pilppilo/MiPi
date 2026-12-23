@@ -4,7 +4,7 @@ import {
   parseScheduledInstruction,
   parseStamp,
   queuedInputs,
-  PAUSE_CALL,
+  isPauseCall,
   QUEUE_RESUMED_KIND,
   WORK_CANCELLED_KIND,
   ResetEntry,
@@ -343,7 +343,7 @@ export function conversationSnapshot(
     gaps: view.items.filter((item): item is TranscriptGap => item.kind === "gap"),
     live: liveConversation(live.run !== undefined, partial, live.generation?.retry),
     tools: (live.tools ?? [])
-      .filter(({ name }) => name !== PAUSE_CALL)
+      .filter(({ callId }) => !isPauseCall(callId))
       .map((slot) => ({
         callId: slot.callId,
         name: slot.name,
@@ -417,10 +417,10 @@ function liveConversation(
  */
 function isEmptyPause(entry: EntryRecord): boolean {
   const message = entry.model?.[0];
-  if (message?.role === "toolResult") return message.toolName === PAUSE_CALL;
+  if (message?.role === "toolResult") return isPauseCall(message.toolCallId);
   return (
     message?.role === "assistant" &&
-    message.content.some((part) => part.type === "toolCall" && part.name === PAUSE_CALL) &&
+    message.content.some((part) => part.type === "toolCall" && isPauseCall(part.id)) &&
     assistantText(message.content).length === 0
   );
 }
@@ -514,7 +514,7 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
   const toolCalls =
     first?.role === "assistant"
       ? first.content.flatMap((part) =>
-          part.type === "toolCall" && part.name !== PAUSE_CALL
+          part.type === "toolCall" && !isPauseCall(part.id)
             ? [{ callId: part.id, name: part.name, args: part.arguments }]
             : [],
         )
