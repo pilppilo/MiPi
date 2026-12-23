@@ -81,6 +81,11 @@ export async function openAgent(
   /** Whether the owner is looking at MiPi (MIPI-134). Default: watching, so web answers alert nothing. */
   watched: () => boolean = () => true,
   webPushEnabled = false,
+  /**
+   * Whether a waiting message cuts the model's response short, as in the Durable Object (MIPI-157). Off for a test about
+   * a message that arrives while a tool runs: a response held back by the test stands for that round.
+   */
+  pauses = true,
 ): Promise<Agent> {
   const faux = fauxProvider();
   faux.setResponses([...responses]);
@@ -185,7 +190,10 @@ export async function openAgent(
     close: () => door.close(),
   });
   harness.observeCommits({
-    advance: (publication) => sources.observe(publication),
+    advance: (publication) => {
+      sources.observe(publication);
+      if (pauses) composition.pauses.observe(publication);
+    },
     end: () => {},
   });
   const channel: TestDoor = {
@@ -223,7 +231,7 @@ export async function openAgent(
     },
     restart: async (next = []) => {
       await agent.close();
-      return openAgent(storage, next, disableRetry, planResetAt, watched, webPushEnabled);
+      return openAgent(storage, next, disableRetry, planResetAt, watched, webPushEnabled, pauses);
     },
     close: async () => {
       sources.close();

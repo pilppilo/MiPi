@@ -1,0 +1,155 @@
+/**
+ * Reading a message quickly (MIPI-157 PR 5a-2). A message that steers a run (the owner's from any door, or a parent's
+ * steer of a worker) is read by Pi Durable only between tool rounds, so one sent while the model thinks or writes would
+ * wait for the whole answer. Core cuts the response short instead and ends it as a made-up tool call (`cut-stream.ts`):
+ * the run goes on, and its next step reads the message. Core code: it names no door.
+ *
+ * Nothing is aborted, so nothing has to be handed over: every input of the run keeps its submission, and whoever waits
+ * for it (a parent, Telegram, the relay, a reminder) still gets the run's one answer. Nothing is stored either: the
+ * message in `pi.inbox` is the only record, so a restart, a retry or a slow start is covered by looking there when a
+ * response starts.
+ *
+ * The made-up call never reaches a provider (`withoutPauses`), is never offered as a tool, and is never shown.
+ */
+import {
+  type CommitPublication,
+  defineExtension,
+  GenerationTask,
+  type HarnessOptions,
+  hook,
+  InboxDoc,
+  ProviderDoc,
+  ToolTask,
+} from "./pi/durable.ts";
+import type { Message } from "./pi/ai.ts";
+import { cuttableStream } from "./pi/cut-stream.ts";
+import { PAUSE_CALL } from "../protocol.ts";
+
+type Models = Exclude<HarnessOptions["models"], () => unknown>;
+
+/** What the made-up call's result says: only a compaction's summary request ever reads it. */
+export const PAUSE_RESULT = "The answer stopped here to read a new message.";
+
+/** Whether a message is a response cut short to read a new message. */
+export const isPause = (message: Message | undefined): boolean =>
+  message?.role === "assistant" &&
+  message.content.some((part) => part.type === "toolCall" && part.name === PAUSE_CALL);
+
+/**
+ * The messages as a provider gets them: a cut response is what the model said, as plain text, without the made-up call
+ * and its result. Some providers refuse a call they didn't make (Gemini wants its signature on it, others its tool in
+ * the request). The text stays, since the owner may have written about it ("shorter"); a cut response without any is
+ * left out. The same bytes every time, for the prompt cache.
+ */
+export function withoutPauses(messages: readonly Message[]): readonly Message[] {
+  if (!messages.some(isPause)) return messages;
+  const isResult = (message: Message) =>
+    message.role === "toolResult" && message.toolName === PAUSE_CALL;
+  const last = messages.findLastIndex((message) => message.role !== "system" && !isResult(message));
+  return messages.flatMap((message, index): Message[] => {
+    if (isResult(message)) return [];
+    if (message.role !== "assistant" || !isPause(message)) return [message];
+    const content = message.content.filter((part) => part.type !== "toolCall");
+    // Nothing came after it: the message it stopped for was taken back. The model answers again from the start, since
+    // a request can't end in the model's own words.
+    if (content.length === 0 || index === last) return [];
+    return [{ ...message, content, stopReason: "stop" }];
+  });
+}
+
+type Inbox = { readonly items: readonly { readonly mode: string }[] };
+
+/** Whether a message waits that steers the run. A follow-up (the relay's, a reminder's, new bot work) waits its turn. */
+const steers = (inbox: Inbox | undefined): boolean =>
+  inbox?.items.some(({ mode }) => mode === "steer") === true;
+
+/** The agent's running responses, by conversation, and how a waiting message cuts one. One per composition. */
+export class Pauses {
+  /** Responses that can be cut now. A conversation has one at a time. */
+  readonly #running = new Map<number, () => void>();
+  /**
+   * The conversation each provider session is about to answer in: set as the request is prepared and taken as it starts,
+   * so only an answer is ever cut. Compaction and side calls use the same session, and don't come through here.
+   */
+  readonly #next = new Map<string, { id: number; waiting: () => Promise<boolean> }>();
+  readonly #wrapped = new WeakMap<Models, Models>();
+
+  /** Cuts the response of every conversation where a commit left a message waiting to steer it. */
+  observe(publication: Pick<CommitPublication, "changes">): void {
+    if (this.#running.size === 0) return;
+    for (const change of publication.changes) {
+      if (change.type !== "document" || change.kind !== "change") continue;
+      if (change.conversationId === undefined) continue;
+      if (change.record.kind !== InboxDoc.definition.kind) continue;
+      if (steers(change.value as unknown as Inbox)) this.#running.get(change.conversationId)?.();
+    }
+  }
+
+  /** `models` with every answer's stream cuttable, and no made-up call sent to any provider. */
+  wrap(models: Models): Models {
+    const existing = this.#wrapped.get(models);
+    if (existing !== undefined) return existing;
+    const streamSimple: Models["streamSimple"] = (model, context, options) => {
+      const request = { ...context, messages: [...withoutPauses(context.messages)] };
+      const session = options?.sessionId;
+      const next = session === undefined ? undefined : this.#next.get(session);
+      if (session === undefined || next === undefined) {
+        return models.streamSimple(model, request, options);
+      }
+      this.#next.delete(session);
+      return cuttableStream(
+        model,
+        options?.signal,
+        (signal) => models.streamSimple(model, request, { ...options, signal }),
+        {
+          callName: PAUSE_CALL,
+          waiting: next.waiting,
+          listen: (cut) => {
+            if (cut === undefined) this.#running.delete(next.id);
+            else this.#running.set(next.id, cut);
+          },
+        },
+      );
+    };
+    const proxy = new Proxy(models, {
+      get(target, key) {
+        if (key === "streamSimple") return streamSimple;
+        const value = Reflect.get(target, key, target);
+        // Bound to the real instance, so `completeSimple` (compaction, side calls) never comes back through here.
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    this.#wrapped.set(models, proxy);
+    return proxy;
+  }
+
+  /** Core's own: names the conversation a request belongs to, and settles the made-up call without an error. */
+  extension() {
+    return defineExtension({
+      name: "pauses",
+      hooks: [
+        hook(GenerationTask, {
+          beforeRequest: async (_request, api, context) => {
+            const { conversationId } = api;
+            const provider = await api.snapshot(ProviderDoc, conversationId, context);
+            if (provider !== undefined) {
+              this.#next.set(provider.sessionId, {
+                id: conversationId,
+                waiting: async () => steers(await api.snapshot(InboxDoc, conversationId, context)),
+              });
+            }
+            return undefined;
+          },
+        }),
+        hook(ToolTask, {
+          // pi-ledger L27. No tool has the name, so Pi Durable settles the call as an error ("not available"): left as
+          // one, a worker's answer would open with a failed tool.
+          afterTool: (call) =>
+            call.name === PAUSE_CALL
+              ? { output: [{ type: "text", text: PAUSE_RESULT }], isError: false }
+              : undefined,
+        }),
+      ],
+    });
+  }
+}

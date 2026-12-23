@@ -311,21 +311,15 @@ describe("proactive runs", () => {
   it("answers a message and a reminder that shared a run once, never with NO_SEND", () =>
     inObject(async (storage) => {
       clock.now = NOON;
-      const release = Promise.withResolvers<void>();
-      const held: FauxResponseStep = async () => {
-        await release.promise;
-        return fauxAssistantMessage([fauxText("About your message…")]);
+      const started = Promise.withResolvers<void>();
+      const thinking: FauxResponseStep = () => {
+        started.resolve();
+        return new Promise(() => {});
       };
-      const agent = await openAgent(storage, [held, ...said("NO_SEND")]);
+      const agent = await openAgent(storage, [...said("Hello."), thinking, ...said("NO_SEND")]);
       try {
         await agent.channel.admit(text(1, "Hi"));
-        clock.now += BATCH_WINDOW_MS;
-        agent.harness.resume();
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        await agent.channel.recover();
-        // A second message and a reminder of the chat's conversation arrive while the first turn runs: they wait
-        // together and get one answer.
-        await agent.channel.admit(text(2, "And another thing"));
+        await agent.settle();
         await remind(
           agent.harness,
           "reminder:m",
@@ -336,12 +330,12 @@ describe("proactive runs", () => {
         );
         clock.now += 60_000;
         agent.harness.resume();
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        release.resolve();
+        await started.promise;
+        // Read in the reminder's own run, while the model thinks (MIPI-157): both get one answer.
+        await agent.channel.admit(text(2, "And another thing"));
         await agent.settle();
-        expect(sentTexts(agent)).toEqual(["About your message…", MIXED_FALLBACK]);
+        expect(sentTexts(agent)).toEqual(["Hello.", MIXED_FALLBACK]);
       } finally {
-        release.resolve();
         await agent.close();
       }
     }));

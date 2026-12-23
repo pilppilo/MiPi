@@ -263,6 +263,13 @@ export function guardedStream(
             if (echoesKey(JSON.stringify(event))) throw refused();
             // Checked whole, the event shows the held text anyway: forward it first, in order.
             yield* flush();
+            // The provider fills in one message, ahead of the events read here: a block's start may hold its first
+            // pieces already, which come again as deltas. It starts empty here, or they would show twice.
+            if (event.type === "text_start" || event.type === "thinking_start") {
+              const block = event.partial.content[event.contentIndex];
+              if (block?.type === "text") block.text = "";
+              else if (block?.type === "thinking" && block.redacted !== true) block.thinking = "";
+            }
             if (event.type !== "done" && event.type !== "error") partial = event.partial;
             yield event;
           }

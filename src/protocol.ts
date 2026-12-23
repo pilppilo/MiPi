@@ -244,6 +244,12 @@ export const QUEUE_RESUMED_KIND = "app.queue-resumed";
  */
 export const WORK_CANCELLED_KIND = "app.work-cancelled";
 
+/**
+ * The made-up tool call that ends a response cut short to read a new message (MIPI-157, `src/agent/pauses.ts`). No tool
+ * has this name, no provider gets it, and no view shows it.
+ */
+export const PAUSE_CALL = "mipi_pause";
+
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
 export interface QueuedInput {
   readonly imageCount?: number;
@@ -1197,7 +1203,7 @@ export type ClientCommand =
       readonly requestId: string;
       readonly conversationId: number;
       readonly content: string;
-      /** While a run is going. Default `followUp`. `steer` needs `run.control`. */
+      /** While a run is going. Default `steer`: read within the run (MIPI-157). `followUp` waits for it to end. */
       readonly mode?: PromptMode;
     }
   | {

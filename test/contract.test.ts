@@ -159,6 +159,42 @@ describe("Pi seam contract", () => {
     );
   });
 
+  it("never shows the first piece of a block twice, though the provider is ahead of its events", async () => {
+    const model = goModels()[0]!;
+    const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const partial = {
+      role: "assistant" as const,
+      // As pi-ai's providers do: the block's start and its first piece are pushed in one go, on one message.
+      content: [{ type: "text" as const, text: "Got it" }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: { ...zero, totalTokens: 0, cost: { ...zero, total: 0 } },
+      stopReason: "stop" as const,
+      timestamp: 1,
+    };
+    const stream = guardedStream(
+      model,
+      "fixture-provider-credential",
+      undefined,
+      async function* () {
+        yield { type: "text_start", contentIndex: 0, partial };
+        yield { type: "text_delta", contentIndex: 0, delta: "Got it", partial };
+        yield { type: "text_end", contentIndex: 0, content: "Got it", partial };
+        yield { type: "done", reason: "stop", message: partial };
+      },
+    );
+    const shown = [];
+    for await (const event of stream) {
+      if (event.type !== "done" && event.type !== "error") shown.push(event.partial.content[0]);
+    }
+    expect(shown.map((block) => (block?.type === "text" ? block.text : undefined))).toEqual([
+      "",
+      "Got it",
+      "Got it",
+    ]);
+  });
+
   describe("guarded streams (COD-271)", () => {
     const key = "fixture-provider-credential-0123";
     const model = goModels()[0]!;

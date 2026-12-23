@@ -42,6 +42,8 @@ describe("bare core", () => {
       "approvals",
       // What a stopped call may have done (MIPI-157): core's, for every tool that isn't safe to run again.
       "stopped-tools",
+      // Reads a message at once while the model thinks or writes (MIPI-157): core's, for every conversation.
+      "pauses",
       // The tool image guard (MIPI-155): a core gate too, after approvals, so no unverified image settles.
       "tool-image-guard",
     ]);

@@ -42,7 +42,8 @@ import type { Delivery, DeliveryDestination, DeliveryMessage } from "./delivery.
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
-import type { DailyCapsChange } from "../protocol.ts";
+import { type DailyCapsChange, PAUSE_CALL } from "../protocol.ts";
+import { isPause } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
 import {
   ProviderLimits,
@@ -396,8 +397,12 @@ export const RoundBudget = defineTask<
   phases: {
     count: async (task, runtime, taskContext) => {
       const failed: Array<{ tool: string; reason: string }> = [];
+      // A response cut short to read a message (`pauses.ts`) ends in a round of its own that did no work: it is never
+      // charged or counted against the run's limit here, though a hold still ends the run.
+      let paused = false;
       for (const id of task.input.results) {
         const message = (await runtime.entry(id as never, taskContext))?.model?.[0];
+        if (message?.role === "toolResult" && message.toolName === PAUSE_CALL) paused = true;
         if (message?.role !== "toolResult" || !message.isError) continue;
         const text = message.content
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
@@ -437,11 +442,11 @@ export const RoundBudget = defineTask<
             : "provider-limit");
         // The run's own limit first: a round it won't take is never charged to the day.
         const reason: StopReason | undefined =
-          (run?.turns ?? 0) >= RUN_ROUND_LIMIT
+          !paused && (run?.turns ?? 0) >= RUN_ROUND_LIMIT
             ? "run-limit"
             : hold !== undefined
               ? hold
-              : !takeRound(state, now)
+              : !paused && !takeRound(state, now)
                 ? "daily-cap"
                 : undefined;
         if (reason === undefined) {
@@ -619,6 +624,8 @@ async function saidMidRun(
       // A failed or cut-off response isn't something it said: the retry says it again.
       if (message?.role !== "assistant" || message.stopReason !== "toolUse") continue;
       begun = true;
+      // Cut short to read a message: the answer comes again, whole.
+      if (isPause(message)) continue;
       const text = joined ? answerText(entry).trim() : "";
       if (text.length > 0 && !isNoSend(text)) said.push(text);
     }

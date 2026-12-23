@@ -197,6 +197,7 @@ export {
 } from "@earendil-works/pi-durable";
 
 export type {
+  CommitPublication,
   CompactionSettings,
   Conversation,
   ConversationId,

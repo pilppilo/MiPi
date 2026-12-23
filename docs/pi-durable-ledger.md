@@ -233,6 +233,15 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
   - **A call that parks after it acted.** A `sleep` or `wait` sets the slot to `sleeping` or `waiting`. No tool does this today: every park is `awaitApproval`, before the tool acts. A tool that starts outside work and then parks (MIPI-25's `sandbox_exec`, a polling tool) must be told apart from one still waiting for a yes before it ships.
 - **Remove when:** Pi Durable says that an aborted call that had started may have partially run, going by the task's checkpoint (`execute`, or `parked` after it acted) and not the slot. A checkpoint on `HookApi` would close the gaps here too.
 
+### L27 · A response is cut short with a made-up tool call
+
+- **Kind:** workaround
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.10.0 places a steer only after a tool round or a final answer, never while the model thinks or writes, and has no pause: an abort ends the run and settles every input it answers.
+- **MiPi:** when a steer waits, `cuttableStream` (`src/agent/pi/cut-stream.ts`, MIPI-157) stops the provider's response and ends it as one call to `mipi_pause`, a tool that doesn't exist, so the ordinary tool round places the message in the same run. `src/agent/pauses.ts` decides when, wraps `streamSimple` of the agent's models and takes the call and its result out of every request; its `afterTool` hook turns the "not available" error into a plain result. `RoundBudget` doesn't charge the round, and the web's session state hides it. It relies on `classify` starting a round for `toolUse`, on a call to a tool the request didn't offer still settling through `afterTool`, on `beforeRequest` running before each attempt's `streamSimple` with the chat's `pi.provider` session, and on `completeSimple` (compaction, side calls) calling the inner models' own `streamSimple`.
+- **Known gaps:** the round counts in `pi.live.run.turns`, so it uses one of a reminder's or bot's 8 rounds. A compaction's summary request, which Pi Durable writes as text, names the call. A response cut short reports little or no usage, so its tokens are missing from the spend, as for a Stop.
+- **Remove when:** Pi Durable can place a steer while a response streams, keeping the run.
+
 ## Closed
 
 None yet.

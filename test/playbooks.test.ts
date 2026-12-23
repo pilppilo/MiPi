@@ -78,7 +78,7 @@ describe("playbook texts", () => {
       expect(text, name).not.toMatch(/codemode|searchTools|tool search/iu);
       expect(text, name).not.toMatch(/HTTPS address|header secret|on a card/iu);
       // Crisp: a few sentences each. The plug management part carries every MIPI-95 and MIPI-144 rule, so it runs longer.
-      const cap = name === "plugsManage" ? 12 : name === "working" ? 7 : 4;
+      const cap = name === "plugsManage" ? 12 : name === "working" ? 8 : 4;
       expect(text.split(/(?<=[.!?])\s/u).length, name).toBeLessThanOrEqual(cap);
     }
     // Web fetch stays independent of the optional web search.

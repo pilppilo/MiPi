@@ -30,6 +30,7 @@ import { BACKGROUND_CONTEXT } from "../src/agent/pi/context.ts";
 import type { ConversationId, ToolRegistration } from "../src/agent/pi/durable.ts";
 import type { ProfileTable } from "../src/agent/profiles.ts";
 import { RunControl } from "../src/agent/run-control.ts";
+import { outcomeUnknownSince } from "../src/agent/stopped-tools.ts";
 import {
   beginWorkerControl,
   finishWorkerControl,
@@ -432,4 +433,23 @@ describe("a tool call a parent stops on its worker", () => {
       }
     },
   );
+});
+
+describe("what an earlier Stop is told about", () => {
+  it("leaves out a later run's tool when the work it meant had answered by itself first", async () => {
+    const { harness, main, started } = await open("acts");
+    try {
+      const first = await main.submit({ type: "input", content: "hello", requestId: "web:1" }, ctx);
+      const { answer } = (await first.wait(ctx)) as { answer: number };
+      await main.submit({ type: "input", content: "use the tool", requestId: "web:2" }, ctx);
+      await started;
+      await stop(harness, main);
+      const names = (end?: number) =>
+        harness.commit((tx) => outcomeUnknownSince(tx, main.id, 0, end), ctx);
+      expect(await names()).toEqual(["acts"]);
+      expect(await names(answer)).toEqual([]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
 });

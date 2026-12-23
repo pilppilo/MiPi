@@ -27,6 +27,6 @@ The deploy stops with an error naming what is missing if only some are set.
 
 ## Messages while MiPi is working
 
-A message you send while MiPi is working reaches it after the step it is on, as in the web app, and never cancels the work by itself. If MiPi is already writing its answer, your message is read right after it.
+A message you send while MiPi is working is read within a few seconds, as in the web app, and never cancels the work by itself. If MiPi is thinking or writing its answer, it stops there to read your message and goes on from it; if it is using a tool, it reads your message when that step ends.
 
 Telegram gets one reply when the whole task ends. An answer to a side question comes with that reply, at the top, together with anything else MiPi said after your question. Only what the final answer repeats line for line is left out. The web app shows it at once.
