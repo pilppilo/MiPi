@@ -827,7 +827,8 @@ export class SessionClient {
     const tail = transcript.newest;
     const merged = transcript.merge(view);
     if (tail !== undefined && view.before !== undefined && view.before > tail) {
-      const gap = merged.items.find((item) => item.kind === "gap" && item.after === tail);
+      // The gap that reaches past what was known: a new one, or one that ended there and that this view widened.
+      const gap = merged.items.find((item) => item.kind === "gap" && item.upTo > tail);
       if (gap?.kind === "gap")
         this.#liveGaps.set(conversationId, [...(this.#liveGaps.get(conversationId) ?? []), gap]);
     }

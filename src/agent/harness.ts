@@ -237,7 +237,6 @@ export interface AgentComposition {
  * provider supports (Anthropic-format: 1h `cache_control`; OpenAI-format: `prompt_cache_retention: 24h`), and is
  * ignored where it isn't (DeepSeek on Go caches identical prefixes on its own). Compaction requests use `none`.
  */
-// pi-ledger L6: "long" is a 5-minute TTL for Go's Anthropic-format models until pi-ai adds the flag.
 export const CACHE_RETENTION = "long" as const;
 
 /** MiPi's agent composition: platform-independent, so tests can open it beside the Durable Object. */

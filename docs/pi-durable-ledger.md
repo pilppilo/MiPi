@@ -58,13 +58,6 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Upstream:** after compaction the conversation starts with a new summary, so the cached prefix no longer matches and the next turn is a full cache miss. Pi Durable is working on this (noted 2026-11-22).
 - **MiPi:** nothing yet. When it lands, check that the Cached share recovers on the turn after a compaction.
 
-### L6 · No long cache retention for Go's Anthropic-format models
-
-- **Kind:** watch
-- **Since:** 0.1.0-alpha.5
-- **Upstream:** pi-ai 1.6.0's OpenCode Go compat for Claude, Qwen and MiniMax has no long-retention flag, so `cacheRetention: "long"` falls back to the default 5-minute `cache_control`.
-- **MiPi:** asks for `long` once, in `CACHE_RETENTION`. Nothing to change on MiPi's side; it takes effect when pi-ai adds the flag.
-
 ### L7 · Daily caps are checked at admission and after each tool round
 
 - **Kind:** workaround
@@ -198,9 +191,9 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 
 - **Kind:** workaround
 - **Since:** 0.2.0-alpha.1
-- **Upstream:** Pi Durable 1.8.0 resumes with original messages when beforeRequest throws. Its imageLimits helper lives in the tools barrel.
-- **MiPi:** The image seam mirrors the resize defaults per field (2000 pixels, 4.5 MiB base64) before clamping to local limits. The generation hook projects older images for each attempt. Both stream methods check the resulting messages independently before dispatch.
-- **Remove when:** Pi exposes the defaults separately and offers a mandatory request budget gate that survives hook failure.
+- **Upstream:** Pi Durable 1.8.0 resumes with original messages when beforeRequest throws.
+- **MiPi:** The image seam takes Pi's `imageLimits` for the model and clamps them to MiPi's own. The generation hook projects older images for each attempt. Both stream methods check the resulting messages independently before dispatch.
+- **Remove when:** Pi offers a mandatory request budget gate that survives hook failure.
 
 ### L24 · Guard tool images before tool settlement
 
@@ -245,4 +238,8 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 
 ## Closed
 
-None yet.
+### L6 · No long cache retention for Go's Anthropic-format models
+
+- **Kind:** watch
+- **Since:** 0.1.0-alpha.5
+- **Closed:** 0.2.0-alpha.1. pi-ai asks for the long retention (`cache_control` with `ttl: "1h"`) unless a model's compat turns it off, and none of OpenCode Go's Anthropic-format models does: seen in the requests of pi-ai 1.10.0 and 1.11.0. `CACHE_RETENTION` already asks for it, so there was no code to remove.

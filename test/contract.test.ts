@@ -1533,7 +1533,9 @@ it("clamps per-field model limits and fits a real PNG through the image seam", a
   ).toBe(8);
   const limits = fitLimits();
   expect(limits).toEqual({ maxWidth: 1568, maxHeight: 1568, maxBytes: 1048576 });
-  expect(fitLimits({ inputLimits: { images: { resize: { maxWidth: 500 } } } })).toEqual({
+  expect(
+    fitLimits({ ...goModels()[0]!, inputLimits: { images: { resize: { maxWidth: 500 } } } }),
+  ).toEqual({
     ...limits,
     maxWidth: 500,
   });
