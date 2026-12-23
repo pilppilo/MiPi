@@ -14,6 +14,10 @@
 //      `scanLines`, `readTextFile`) plus escaping symlink and `.env` refusals.
 //   7. `exec` (`echo mipi-check` + streamed output).
 //   8. `FRAME.cancel` terminating a running `sleep` process while the channel WebSocket stays open.
+//   9. `pi-env uninstall` revoking its grant at `REVOKE_PATH` with the form `revokedToken` accepts, then removing itself.
+//
+// On Windows (MIPI-186) it runs 1-4, an `exec` through Git Bash, 9, and a cancel that must end what Git Bash started:
+// before pi-env 1.11.0 a `sleep` kept running. The file rules are covered on Linux.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -42,17 +46,19 @@ import {
   HOST_PROTOCOL,
   OWNER_PRINCIPAL,
 } from "../src/extensions/optional/computers/relay.ts";
-import { SERVER_ID } from "../src/extensions/optional/computers/routes.ts";
+import { revokedToken } from "../src/extensions/optional/computers/device.ts";
+import { REVOKE_PATH, SERVER_ID } from "../src/extensions/optional/computers/routes.ts";
 import { PiEnvError, PiEnvSession } from "../src/extensions/optional/computers/session.ts";
 
-if (process.platform !== "linux") {
+const windows = process.platform === "win32";
+if (!windows && process.platform !== "linux") {
   throw new Error(
-    `pi-env-protocol-smoke.mjs runs on Linux (ubuntu-latest CI); current platform is ${process.platform}.`,
+    `pi-env-protocol-smoke.mjs runs on Linux and Windows; current platform is ${process.platform}.`,
   );
 }
 const arch = process.arch === "x64" ? "x64" : process.arch === "arm64" ? "arm64" : undefined;
 if (arch === undefined) {
-  throw new Error(`Unsupported Linux architecture for pi-env: ${process.arch}.`);
+  throw new Error(`Unsupported architecture for pi-env: ${process.arch}.`);
 }
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -274,8 +280,10 @@ try {
 
   const tgzPath = join(workDir, "pi-env.tgz");
   writeFileSync(tgzPath, archiveBytes);
-  const entry = `package/bin/pi-env-linux-${arch}/pi-env`;
-  execFileSync("tar", ["-xzf", tgzPath, "-C", workDir, entry]);
+  const entry = `package/bin/pi-env-${windows ? "windows" : "linux"}-${arch}/pi-env${windows ? ".exe" : ""}`;
+  // Windows' own tar: Git's, which may come first, takes `C:` for a host.
+  const tar = windows ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+  execFileSync(tar, ["-xzf", tgzPath, "-C", workDir, entry]);
   const binary = join(workDir, entry);
   chmodSync(binary, 0o755);
 
@@ -290,10 +298,14 @@ try {
   mkdirSync(join(homeDir, ".ssh"), { recursive: true });
   writeFileSync(join(outsideDir, "secret.txt"), "outside-secret\n");
   writeFileSync(join(rootDir, ".env"), "SECRET=1\n");
-  symlinkSync(outsideDir, join(rootDir, "escape-link"));
-  symlinkSync(outsideDir, join(homeDir, "home-link"));
+  if (!windows) {
+    symlinkSync(outsideDir, join(rootDir, "escape-link"));
+    symlinkSync(outsideDir, join(homeDir, "home-link"));
+  }
 
   const isolatedEnv = {
+    // Windows programs need more than PATH (SystemRoot, TEMP), and pi-env finds Git Bash through ProgramFiles.
+    ...(windows ? { ...process.env, USERPROFILE: homeDir } : {}),
     PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: homeDir,
     XDG_DATA_HOME: join(workDir, "xdg-data"),
@@ -310,6 +322,7 @@ try {
   hostConnected.promise.catch(() => {});
   idlePingReceived.promise.catch(() => {});
   const waitingChannels = new Map();
+  const revoked = [];
   let hostSocket;
 
   server = createServer(async (request, res) => {
@@ -340,6 +353,12 @@ try {
         organization_id: OWNER_PRINCIPAL.organization_id,
         principal_id: OWNER_PRINCIPAL.id,
       });
+      return;
+    }
+    if (request.method === "POST" && request.url === REVOKE_PATH) {
+      const token = revokedToken(new URLSearchParams(body));
+      revoked.push(token);
+      json(token === undefined ? 400 : 200, {});
       return;
     }
     json(404, { error: "Not found" });
@@ -486,12 +505,57 @@ try {
     }
   }
 
+  /** Windows: a command run through Git Bash, cancelled, must take the `sleep` it started with it (MIPI-153). */
+  async function checkGitBashCancel(session) {
+    const pcEnv = new PiEnvExecutionEnv({
+      computer: { id: serverId, name: "Smoke PC" },
+      root: rootDir,
+      connect: async () => session,
+    });
+    // A length of its own, to find this `sleep` among any others. Windows knows it by its command line.
+    const seconds = 100_000 + Math.floor(Math.random() * 100_000);
+    const sleeping = () =>
+      execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          `@(Get-CimInstance Win32_Process -Filter "Name = 'sleep.exe'" | Where-Object { $_.CommandLine -match '${seconds}' }).Count`,
+        ],
+        { encoding: "utf8" },
+      ).trim();
+    const until = async (count, label) => {
+      const deadline = Date.now() + CANCEL_POLL_TIMEOUT_MS * 2;
+      while (sleeping() !== count) {
+        assert.ok(Date.now() < deadline, label);
+        await sleep(250);
+      }
+    };
+    const abort = new AbortController();
+    // Not the last command, or bash would become the `sleep` instead of starting it.
+    const running = pcEnv.exec(`sleep ${seconds}; echo done`, undefined, {
+      ...BACKGROUND_CONTEXT,
+      abortSignal: abort.signal,
+    });
+    await until("1", "sleep never started under Git Bash");
+    abort.abort();
+    const cancelled = await withTimeout(running, 10_000, "cancelled exec result");
+    assert.equal(cancelled.ok, false);
+    assert.equal(cancelled.error.code, "aborted");
+    await until("0", "sleep kept running after FRAME.cancel");
+    console.log("hello, exec through Git Bash and FRAME.cancel with its children: passed.");
+  }
+
   // 7. Run protocol 1 ops, browseFolders, PiEnvExecutionEnv file ops/refusals, exec, and FRAME.cancel.
   await withSession(async (session) => {
     const helloReply = await session.request("hello", { protocol: 1 }, { timeoutMs: 15_000 });
     assert.equal(helloReply.json.version, version, "hello.version must match PI_ENV_VERSION");
     assert.equal(helloReply.json.protocol, 1, "hello.protocol must be 1");
     assert.equal(helloReply.json.home, homeDir, "hello.home must match isolated HOME");
+    if (windows) {
+      await checkGitBashCancel(session);
+      return;
+    }
 
     const pcInfo = await hello(session);
     const listed = await browseFolders(session, pcInfo, undefined);
@@ -632,6 +696,25 @@ try {
     console.log("hello, browseFolders, file ops/refusals, exec and FRAME.cancel: passed.");
   });
 
+  // 9. Uninstall: the agent is stopped first, as its service would be, so that its exit isn't taken for a failure.
+  shuttingDown = true;
+  agentChild.kill();
+  await withTimeout(
+    new Promise((resolve) => {
+      if (agentChild.exitCode !== null || agentChild.signalCode !== null) resolve();
+      else agentChild.once("exit", resolve);
+    }),
+    10_000,
+    "the agent's exit",
+  );
+  const uninstalled = await runCommand(binary, ["uninstall", "--state", stateDir], {
+    env: isolatedEnv,
+  });
+  assert.equal(uninstalled.code, 0, `pi-env uninstall failed:\n${uninstalled.output}`);
+  assert.deepEqual(revoked, [refreshToken], "uninstall must revoke its refresh token, once");
+  assert.equal(existsSync(join(stateDir, "agent.json")), false);
+  console.log("uninstall revoked its grant and removed its state: passed.");
+
   if (agentLogs.length > 0 && process.env.DEBUG_PI_ENV_SMOKE) {
     console.log(agentLogs);
   }
@@ -642,7 +725,7 @@ try {
   throw error;
 } finally {
   shuttingDown = true;
-  if (agentChild !== undefined && agentChild.exitCode === null) {
+  if (agentChild !== undefined && agentChild.exitCode === null && agentChild.signalCode === null) {
     agentChild.kill("SIGTERM");
     await Promise.race([
       new Promise((resolve) => agentChild.once("exit", resolve)),

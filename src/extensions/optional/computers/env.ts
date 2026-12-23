@@ -15,7 +15,7 @@
  * What the five tools don't use answers `not_supported`, so a Pi upgrade that starts using more fails closed.
  *
  * pi-ledger L25: protocol 1's `lstat`, `open`, `pread`, `fstat`, `scanLines`, `write`, `close` and `exec` with `window`
- * (pi-env 1.10.0, `packages/env/docs/protocol.md`).
+ * (pi-env 1.11.0, `packages/env/docs/protocol.md`).
  */
 import type { Context } from "../../../agent/pi/context.ts";
 import {
@@ -556,7 +556,7 @@ function lineScan(json: FrameJson): LineScan {
 }
 
 /**
- * One decoder per stream, so a character split between two chunks survives. `pi-env` 1.10.0 sends whole characters, but
+ * One decoder per stream, so a character split between two chunks survives. `pi-env` 1.11.0 sends whole characters, but
  * its protocol only says the text is UTF-8.
  */
 const outputDecoders = () => ({

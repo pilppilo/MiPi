@@ -96,12 +96,16 @@ export type ToolRegistration = PiToolRegistration & {
  * `Conversation.abort()` (COD-198): withdraws the queued inputs (but those submitted with `onAbort: "keep"`), aborts the
  * run and waits until the conversation is idle. Background tasks (reminders) survive. Named here so an upgrade that
  * changes it fails in this folder.
+ *
+ * Pi's answer, the inputs it withdrew, is dropped on purpose: there are none to give back. A web message waits behind a
+ * Stop (`RunControl.exclusive`), every other door's is kept, and MiPi takes the ones it withdraws in its own commit
+ * before this (ledger L18), so that a restart in between can't lose them.
  */
-export function abortConversation(
+export async function abortConversation(
   conversation: Pick<Conversation, "abort">,
   context: Context,
 ): Promise<void> {
-  return conversation.abort(context);
+  await conversation.abort(context);
 }
 
 /** An input waiting in `pi.inbox`, taken out of it. */
@@ -190,6 +194,7 @@ export {
   InboxDoc,
   LiveDoc,
   ProviderDoc,
+  recordUsage,
   section,
   ToolTask,
   UsageDoc,

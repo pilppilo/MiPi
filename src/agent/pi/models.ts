@@ -781,6 +781,18 @@ export function lookupCatalogModel(
   return undefined;
 }
 
+/**
+ * How a custom model on Google's API takes thinking, tool call ids and strict tools, from the catalog. Without it pi-ai
+ * goes by the version in the ID, and one without a version (`gemini-helium`) would be sent a token budget. Only for this
+ * API: the other APIs' flags are also about the endpoint, which here is the owner's.
+ */
+// pi-ledger L20: the catalog's facts about the model, whichever provider serves it.
+function geminiCompat(id: string, provider: string, api: string): Model<Api>["compat"] {
+  if (api !== "google-generative-ai") return undefined;
+  const known = lookupCatalogModel(id, provider)?.model;
+  return known?.api === api ? known.compat : undefined;
+}
+
 /** Facts for a typed or discovered ID. Only an exact match on the target provider keeps its API. */
 export function discoveredModelDefaults(
   id: string,
@@ -1074,6 +1086,7 @@ export class ProviderRuntime {
       );
     }
     const thinkingLevelMap = thinkingLevelMapFor(model.reasoning, model.supportedThinkingLevels);
+    const compat = geminiCompat(model.id, model.provider, api);
     return {
       id: model.id,
       name: model.name,
@@ -1086,6 +1099,7 @@ export class ProviderRuntime {
       cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
+      ...(compat === undefined ? {} : { compat }),
       ...(custom?.headers === undefined ? {} : { headers: { ...custom.headers } }),
     };
   }

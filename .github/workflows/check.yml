@@ -50,3 +50,8 @@ jobs:
           node-version-file: .node-version
       - name: Install, reinstall and fail to reinstall pi-env
         run: node test/windows-install-smoke.mjs
+      # MIPI-153: a Stop must end what Git Bash started, which only Windows can show. This one imports Pi Durable.
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Smoke-test the pinned pi-env protocol
+        run: node test/pi-env-protocol-smoke.mjs

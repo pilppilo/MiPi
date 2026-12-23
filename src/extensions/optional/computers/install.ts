@@ -1,7 +1,7 @@
 /** pi-ledger L25: official npm archive and its published SHA-512 integrity, pinned together. */
-export const PI_ENV_VERSION = "1.10.0";
+export const PI_ENV_VERSION = "1.11.0";
 const PI_ENV_INTEGRITY =
-  "fAcnNifV7dR/glxukumXCOtFKEjKH2+ToX66oCZwwZypAuZ9eekLTJnxw5wVOkTN3zk83s2uqRLSoVLJvPV59w==";
+  "ti0A3TBF1Ihuay76Lz1RXu9r0Cx/D+hXUlM39VQg7Jq/TXbjQo7mf/PrVIcsKtqTGBBcGhMg0I2q3L+rUpofRw==";
 const archiveUrl = `https://registry.npmjs.org/@earendil-works/pi-env/-/pi-env-${PI_ENV_VERSION}.tgz`;
 const sha512 = Array.from(atob(PI_ENV_INTEGRITY), (byte) =>
   byte.charCodeAt(0).toString(16).padStart(2, "0"),
@@ -18,6 +18,10 @@ export function installScript(os: "linux" | "windows", origin: string): Response
 }
 
 /**
+ * Both scripts run `pi-env install --force`: the PC gets the pinned version and a restarted agent each time. Without it,
+ * from pi-env 1.11.0, an install over the same version with its service running changes nothing, and one over a newer
+ * version keeps that (after a rollback, or from another app of Pi's), so neither would repair or match the pin.
+ *
  * Both scripts take an optional pairing code (a revoked PC's recovery code) from a variable, `MIPI_CODE` or `$MipiCode`
  * (`src/lib/computer-install.ts`), clear it, and hand it to pi-env on stdin: never in a process's arguments.
  */
@@ -44,15 +48,15 @@ binary="package/bin/pi-env-linux-$arch/pi-env"
 tar -xzf "$work/pi-env.tgz" -C "$work" "$binary"
 gateway='${origin.replaceAll("'", "'\\''")}'
 if [ -n "$code" ]; then
-  printf '%s' "$code" | "$work/$binary" install --gateway "$gateway" --code-stdin
+  printf '%s' "$code" | "$work/$binary" install --force --gateway "$gateway" --code-stdin
 else
-  "$work/$binary" install --gateway "$gateway"
+  "$work/$binary" install --force --gateway "$gateway"
 fi
 `;
 }
 
 /**
- * pi-ledger L25: on Windows pi-env 1.10.0 ends the old agent's task but never waits for it to exit, so replacing its
+ * pi-ledger L25: on Windows pi-env 1.11.0 ends the old agent's task but never waits for it to exit, so replacing its
  * running `pi-env.exe` fails (os error 5), and then it leaves the task stopped. So the script stops the installed agent
  * and waits first, and starts its task again if anything after that fails or is cancelled. It uses the ScheduledTasks
  * cmdlets because Windows PowerShell 5.1 turns `schtasks`' stderr into an error under `Stop`.
@@ -100,8 +104,8 @@ try {
   while (@(& $oldAgents).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
   if (@(& $oldAgents).Count) { throw 'The installed pi-env did not stop.' }
   $gateway = '${origin.replaceAll("'", "''")}'
-  if ($code) { $code | & $piEnv install --gateway $gateway --code-stdin }
-  else { & $piEnv install --gateway $gateway }
+  if ($code) { $code | & $piEnv install --force --gateway $gateway --code-stdin }
+  else { & $piEnv install --force --gateway $gateway }
   if ($LASTEXITCODE -ne 0) { throw "pi-env install exited with code $LASTEXITCODE." }
   $installed = $true
 } finally {

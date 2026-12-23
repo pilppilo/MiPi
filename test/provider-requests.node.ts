@@ -71,7 +71,7 @@ test("OpenCode Muse requests send the owner identity and the selected reasoning 
   const cases = [
     [MODEL_PROVIDER, ember, "xhigh", true],
     [MODEL_PROVIDER, ember, "max", true],
-    [MODEL_PROVIDER, "muse-spark-1.2-contributor", "high", true],
+    [MODEL_PROVIDER, "muse-ember-1.1", "high", true],
     [MODEL_PROVIDER, "gpt-6-luna", "high", false],
     ["proxy", ember, undefined, false],
   ] as const;
@@ -110,4 +110,60 @@ test("OpenCode Muse requests send the owner identity and the selected reasoning 
     );
     assert.match(reply.errorMessage ?? "", /checked payload/);
   }
+});
+
+test("a custom Gemini model with no version in its ID gets a thinking level, as the catalog says (MIPI-186)", async () => {
+  const models = createGoModels(() => "test-key");
+  const runtime = new ProviderRuntime(models);
+  const custom = (id: string) =>
+    ({
+      kind: "custom",
+      provider: "gemini-proxy",
+      id,
+      name: id,
+      contextWindow: 1_000_000,
+      maxTokens: 65_536,
+      reasoning: true,
+      supportedThinkingLevels: ["low", "high"],
+      input: ["text"],
+    }) as const;
+  runtime.apply({
+    providers: [
+      {
+        kind: "custom",
+        id: "gemini-proxy",
+        name: "Gemini proxy",
+        api: "google-generative-ai",
+        baseUrl: "https://proxy.example/v1beta",
+        enabled: true,
+      },
+    ],
+    models: [custom("gemini-helium"), custom("gemini-2.5-flash"), custom("someones-own-model")],
+  });
+  const thinking = async (id: string) => {
+    let sent: { thinkingLevel?: string; thinkingBudget?: number } | undefined;
+    await models.completeSimple(
+      models.getModel("gemini-proxy", id)!,
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "test-key",
+        reasoning: "high",
+        maxRetries: 0,
+        fetch: async (_input, init) => {
+          const body = JSON.parse(String(init?.body)) as {
+            generationConfig?: { thinkingConfig?: typeof sent };
+          };
+          sent = body.generationConfig?.thinkingConfig;
+          return Response.json({ error: { message: "checked payload" } }, { status: 400 });
+        },
+      },
+    );
+    return sent;
+  };
+  const helium = await thinking("gemini-helium");
+  assert.equal(helium?.thinkingLevel, "HIGH");
+  assert.equal(helium?.thinkingBudget, undefined);
+  // A model the catalog gives a budget keeps it, and one it doesn't know is left to pi-ai.
+  assert.equal((await thinking("gemini-2.5-flash"))?.thinkingLevel, undefined);
+  assert.equal(models.getModel("gemini-proxy", "someones-own-model")?.compat, undefined);
 });

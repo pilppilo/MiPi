@@ -29,6 +29,7 @@ import {
   InboxDoc,
   LiveDoc,
   UserEntry,
+  recordUsage,
 } from "../../../agent/pi/durable.ts";
 import {
   addLesson,
@@ -48,7 +49,7 @@ import {
   runsOff,
   runsOffNow,
 } from "../../../agent/gates.ts";
-import { recordUsage, sideCall } from "../../../agent/side-calls.ts";
+import { sideCall, usageKey } from "../../../agent/side-calls.ts";
 import { listVisible, OWNER_SCOPE, visiblePage } from "../../../agent/visibility.ts";
 import { afterNextChicagoMidnight, chicagoDay } from "../../../lib/cap-day.ts";
 import { entryTouches } from "../../../agent/untrusted.ts";
@@ -621,7 +622,10 @@ export class MemoryPassRuntime {
       const { model, reply } = call;
       planLimited = call.planLimited;
       if (this.#closed) return;
-      await harness.commit((tx) => recordUsage(tx, conversationId, model, reply.usage), context);
+      await harness.commit(
+        (tx) => recordUsage(tx, conversationId, "models", usageKey(model), reply.usage),
+        context,
+      );
       const text = reply.content
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("");

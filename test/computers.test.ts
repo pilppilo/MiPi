@@ -17,6 +17,7 @@ import { matchRoute } from "../src/extensions/optional/computers/routes.ts";
 import { HOST_PING, HOST_PONG } from "../src/extensions/optional/computers/relay.ts";
 import { DEVICE_GRANT } from "../src/extensions/optional/computers/device.ts";
 import { rootProblem } from "../src/extensions/optional/computers/admin.ts";
+import { PI_ENV_VERSION } from "../src/extensions/optional/computers/install.ts";
 import {
   newRefreshToken,
   relayKeyProblem,
@@ -218,7 +219,7 @@ function fakeDaemon(
             channel.send(
               encodeFrame(FRAME.result, frame.id, {
                 protocol: 1,
-                version: "1.10.0",
+                version: PI_ENV_VERSION,
                 os: "linux",
                 arch: "x86_64",
                 home: "/home/test",
@@ -507,7 +508,7 @@ describe("host socket and sessions", () => {
     const check = await l.admin("POST", "/check", { computer: machine.id });
     expect(check.status).toBe(200);
     expect(check.body).toMatchObject({
-      hello: { version: "1.10.0", expectedVersion: "1.10.0", os: "linux", protocol: 1 },
+      hello: { version: PI_ENV_VERSION, expectedVersion: PI_ENV_VERSION, os: "linux", protocol: 1 },
       exec: { exitCode: 0, output: "mipi-check\n" },
     });
     expect(seen.map(({ op }) => op)).toEqual(["hello", "exec"]);
@@ -1075,13 +1076,16 @@ describe("Settings → Computers (/api/computers)", () => {
       expect(response.headers.get("Content-Type")).toContain("text/plain");
       const script = await response.text();
       expect(script).toContain(
-        "https://registry.npmjs.org/@earendil-works/pi-env/-/pi-env-1.10.0.tgz",
+        `https://registry.npmjs.org/@earendil-works/pi-env/-/pi-env-${PI_ENV_VERSION}.tgz`,
       );
       expect(script).toContain("gateway='https://mipi.example'".slice(ext === "ps1" ? 8 : 0));
       // A pairing code goes to pi-env on stdin, never as an argument.
       expect(script).toContain("--code-stdin");
       expect(script).not.toMatch(/--code\s/);
       expect(script).toMatch(/[0-9a-f]{128}/);
+      // With and without a code: from 1.11.0 an install without `--force` leaves a running agent as it is.
+      expect(script.match(/ install --force --gateway /g)).toHaveLength(2);
+      expect(script).not.toContain(" install --gateway ");
     }
   });
 
@@ -1261,7 +1265,7 @@ describe("Settings → Computers (/api/computers)", () => {
       }),
     );
     expect(code.status).toBe(200);
-    expect(await code.json()).toMatchObject({ gateway: base, piEnvVersion: "1.10.0" });
+    expect(await code.json()).toMatchObject({ gateway: base, piEnvVersion: PI_ENV_VERSION });
     const bad = await l.call(
       withSpikeToken(`${base}/api/computers/pair`, { method: "POST", headers: same, body: "{" }),
     );
