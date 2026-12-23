@@ -18,7 +18,7 @@ MIPI-157 PR 5a-2: MiPi reads your message within seconds, also while it thinks o
 
 **Pi Durable**
 
-- No version change (1.10.0). Ledger: L27 added, a response is cut short with a made-up tool call.
+- No version change (1.11.0). Ledger: L27 added, a response is cut short with a made-up tool call.
 
 **Migration**
 
