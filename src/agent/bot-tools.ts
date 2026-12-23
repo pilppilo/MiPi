@@ -40,7 +40,6 @@ import { contextTouched, untrustedToolNames } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 import {
-  answerOfCall,
   beginWorkerControl,
   finishWorkerControl,
   replacementOf,
@@ -179,7 +178,7 @@ const notIdleText = (busy: readonly string[]): string =>
 /**
  * Archives what `pick` names if it is idle, its live cobots included, once per task: a replay returns without doing it
  * again. Otherwise changes nothing and returns why (MIPI-183). It never cancels work, so "stop" sent here by mistake
- * ends nothing, and an archive is no way around the stop tools' rules (MIPI-182). The check is in the commit that
+ * ends nothing. The check is in the commit that
  * archives, and an archived chat takes no new work. `guard` runs first: the caller and the turn's authority.
  */
 async function archiveIdle(
@@ -323,7 +322,7 @@ function cancelledLabel(stopped: BotToolReceiptState["stopped"]): string {
     ...(stopped.continuing === undefined
       ? []
       : [
-          `Your other work there goes on: ${stopped.continuing.join(", ")}. Leave it running unless the owner asks to stop it.`,
+          `Your other work there goes on: ${stopped.continuing.join(", ")}. Leave it running unless the owner meant that too.`,
         ]),
   ];
   return parts.length === 0 ? "" : ` ${parts.join(" ")}`;
@@ -336,7 +335,7 @@ const staleAssignment =
 const workWords = (text: string) =>
   text === "" ? "" : `: ${JSON.stringify(clipForCard(text.slice(0, 160)))}`;
 
-/** Why a Stop or Redirect cancelled nothing, and what to ask before trying again. */
+/** Why a Stop or Redirect cancelled nothing, and how to go on. */
 function refusalText(refusal: WorkerTargetRefusal, name: string): string {
   if (refusal.kind === "stale") return staleAssignment;
   const list = refusal.assignments
@@ -348,17 +347,9 @@ function refusalText(refusal: WorkerTargetRefusal, name: string): string {
     .join("\n");
   switch (refusal.kind) {
     case "choose":
-      return `Nothing was stopped: ${name} has ${refusal.assignments.length} assignments from you. If the owner already said which one to stop, such as by its subject, call this again with its expectedAssignmentId; no need to ask. Otherwise ask the owner which of these to stop, or all of them, and wait for the answer: all is refused until a new message arrives. Don't pick one yourself. Ones answered together can't be stopped one at a time.\n${list}`;
-    case "confirm":
-      return `Nothing was stopped: all would cancel ${refusal.assignments.length} assignments ${name} has from you. If the owner asked in so many words to stop everything, call this again with all set to true. If they only said to stop ${name}, or it, that doesn't say which: ask the owner which of these to stop, or all of them, and wait for the answer.\n${list}`;
-    case "unlisted":
-      return `Nothing was stopped yet: ${name} has ${refusal.assignments.length} assignments from you. If the owner said which one to stop, such as by its subject, call this again with that expectedAssignmentId; no need to ask. If they only said to stop ${name}, or it, that doesn't say which: ask the owner which of these to stop, or all of them, and wait for the answer: all is refused until a new message arrives. Don't pick one yourself, even the running one.\n${list}`;
-    case "again":
-      return `Nothing more was stopped: you already stopped work of ${name}'s for the owner's last message, and this is what is left. Leave it running and tell the owner what you stopped and what goes on. Ask whether to stop this too, and wait for the answer.\n${list}`;
-    case "askAll":
-      return `Nothing was stopped: all is refused until a new message arrives, because an earlier call for this message didn't ask for it. Don't call this again now. Tell the owner what ${name} has from you, ask the owner which of these to stop, or all of them, and wait for the answer.\n${list}`;
+      return `Nothing was stopped yet: ${name} has ${refusal.assignments.length} assignments from you. Work out from the conversation which the owner means, then call this again with its expectedAssignmentId, or with all if they mean all of it. Ask only if you can't tell.\n${list}`;
     case "merged":
-      return `Nothing was stopped: ${name} answers several of these together, as the list says, so one of those can't be cancelled alone. Ask the owner whether to stop all of ${name}'s work from you, which is everything listed here, or leave it running, and wait for the answer. Only then use the stop tool with all set to true: it is refused until a new message arrives.\n${list}`;
+      return `Nothing was stopped: ${name} answers several of these together, as the list says, so one of those can't be cancelled alone. To drop just one that is running, message ${name} with mode steer and that expectedAssignmentId: say which to drop and to finish the rest. If it already finished, leave it out when the answer comes. Use the stop tool with all set to true only if the owner means everything listed here.\n${list}`;
     default: {
       const _: never = refusal;
       return staleAssignment;
@@ -445,16 +436,7 @@ async function staleTarget(
         : undefined;
     case "redirect": {
       if (assignmentId === undefined) return result(staleAssignment);
-      const parent = api.conversationId;
-      const askedIn = await answerOfCall(tx, parent, api.callId);
-      const refusal = await workerTargetRefusal(
-        tx,
-        target,
-        parent,
-        assignmentId,
-        askedIn,
-        api.now(),
-      );
+      const refusal = await workerTargetRefusal(tx, target, api.conversationId, assignmentId);
       return refusal === undefined ? undefined : result(refusalText(refusal, name));
     }
     case "followUp":
@@ -573,7 +555,6 @@ async function sendBotWork(
             parent: api.conversationId,
             worker: to.id,
             expectedAssignmentId: work.expectedAssignmentId,
-            askedIn: await answerOfCall(tx, api.conversationId, api.callId),
             replacement: replacementOf(assignmentId!, input),
           },
           now,
@@ -652,11 +633,9 @@ const idleAfterStop = (name: string) =>
 
 /**
  * Stops one assignment this chat handed a worker, or `all` of them (MIPI-157), and leaves the worker live: running work
- * is aborted, queued work withdrawn, and an answer not yet delivered dropped (`worker-control.ts`). With several and none
- * named it stops nothing and says to ask; one of several, or `all` of them, stops nothing either until a stop tool gave
- * the caller their list in an earlier answer, and a second Stop there waits for a new message, as does `all` after a
- * call that was refused without it (MIPI-182). Core can't
- * judge the owner's words, so the list says when to ask. Never gated: a Stop sends nothing anywhere, and a gate would
+ * is aborted, queued work withdrawn, and an answer not yet delivered dropped (`worker-control.ts`). It does what it is
+ * asked: which task the owner means is for the model to work out, never for rules here (MIPI-184). With several and none
+ * named it gives the list to pick from. Never gated: a Stop sends nothing anywhere, and a gate would
  * refuse it on a turn with a bot's reply, when a runaway worker most needs one. Once per call: a replay finishes the
  * same control and never begins another.
  */
@@ -690,7 +669,6 @@ async function stopWorkerRun(
         worker,
         expectedAssignmentId: expected,
         all,
-        askedIn: await answerOfCall(tx, api.conversationId, api.callId),
       },
       api.now(),
     );
@@ -737,12 +715,12 @@ const stopTarget = opt(
 const stopAll = opt(
   bool({
     description:
-      'Stop everything you handed it. Only when the owner asked for everything to stop, never for just "stop" and its name. Not together with expectedAssignmentId.',
+      "Stop everything you handed it, when that is what the owner means. Not together with expectedAssignmentId.",
   }),
 );
 /** What both stop tools say about their target. */
 const STOP_TARGETING =
-  "With one assignment there, that one stops. With several, the first call stops nothing and gives you the list, with when to ask the owner; then stop one with expectedAssignmentId. When the owner asked for everything to stop, set all from the first call: after a call without it, all waits for the owner's next message. After a stop, a second one of the same worker waits for the owner's next message.";
+  "Use it whenever the owner wants that work ended, however they put it. With one assignment there, that one stops. With several, work out from the conversation which the owner means and give its expectedAssignmentId, or all if they mean all of it; with neither, nothing stops and you get the list. Ask the owner only if you can't tell.";
 
 /** The caller's name, when it is MiPi or a live purpose bot: only one of those makes and messages cobots (MIPI-136). */
 async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
