@@ -2303,7 +2303,43 @@ describe("a stop does what it is asked, with no rules of its own (MIPI-184)", ()
         }
       });
 
-      it("stops work answered together only as one, in the same turn", async () => {
+      it("drops one of two answered together by telling the bot, and the rest goes on", async () => {
+        const agent = await walker(kind);
+        try {
+          await agent.assign("C");
+          await agent.turn(agent.stop({ expectedAssignmentId: "A" }));
+          const inputs = async () =>
+            (await agent.harness.snapshot(LiveDoc, agent.workerId, ctx))?.run?.inputs ?? [];
+          await eventually(async () => (await inputs()).length === 2, "B and C to run together");
+          await agent.assign("D");
+          const running = await inputs();
+          const [merged, steered] = await agent.turn(agent.stop({ expectedAssignmentId: "B" }), [
+            agent.names.message,
+            {
+              name: "Walker",
+              text: "Drop work B, finish the rest",
+              mode: "steer",
+              expectedAssignmentId: "B",
+            },
+          ]);
+          expect(merged).toContain("message Walker with mode steer");
+          expect(steered).toContain("Steered Walker's work");
+          // The run goes on with the message on its way to it, and D still waits behind it.
+          expect(await agent.cancelled()).toEqual([["A"]]);
+          expect(await inputs()).toEqual(running);
+          const waiting = queuedInputs(
+            await agent.harness.snapshot(InboxDoc, agent.workerId, ctx),
+          ).map(({ mode, text }) => [mode, text]);
+          expect(waiting).toEqual([
+            ["followUp", expect.stringContaining("work D")],
+            ["steer", expect.stringContaining("Drop work B, finish the rest")],
+          ]);
+        } finally {
+          await agent.close();
+        }
+      });
+
+      it("stops work answered together as one with all, in the same turn", async () => {
         const agent = await walker(kind);
         try {
           await agent.assign("C");
