@@ -7,10 +7,10 @@
  */
 import type { MutableModels } from "./pi/ai.ts";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
-import type { ConversationId, Harness } from "./pi/durable.ts";
+import { type ConversationId, type Harness, recordUsage } from "./pi/durable.ts";
 import { ConversationMeta } from "./conversations.ts";
 import { holdNow } from "./gates.ts";
-import { recordUsage, sideCall } from "./side-calls.ts";
+import { sideCall, usageKey } from "./side-calls.ts";
 import {
   cleanTitle,
   firstTitle,
@@ -62,7 +62,7 @@ export async function writeTitle(
       reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
     );
     return await harness.commit(async (tx) => {
-      await recordUsage(tx, conversationId, model, reply.usage);
+      await recordUsage(tx, conversationId, "models", usageKey(model), reply.usage);
       // Only a reply that ended by itself: one cut off at the token limit is a model that went on, not a title.
       if (title === undefined || reply.stopReason !== "stop") return false;
       const meta = await tx.doc(ConversationMeta, conversationId);

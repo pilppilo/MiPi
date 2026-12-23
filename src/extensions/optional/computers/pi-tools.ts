@@ -354,6 +354,9 @@ const LIMITS = {
   command: { maxBytes: OUTPUT_BYTES, maxLines: OUTPUT_LINES, retain: "tail" },
 } as const;
 
+/** What Pi's own tools cut their output to: the limits the descriptions below give, whatever Pi's defaults become. */
+const PI_LIMITS = { maxBytes: OUTPUT_BYTES, maxLines: OUTPUT_LINES } as const;
+
 /** Everything about a wrapped tool but its name and what it says of itself. */
 const wrapped = (
   kind: CallKind,
@@ -430,7 +433,7 @@ export function createPcTools(workspaceOf: WorkspaceOf): ToolRegistration[] {
     description:
       `Read a text file on the owner's computer. Returns up to ${OUTPUT_LINES} lines or ${OUTPUT_BYTES / 1024} KB; read on ` +
       `with offset (a line number) and limit. Images and other binary files are not read. ${IN_FOLDER}`,
-    ...wrapped("read", createReadTool(), workspaceOf),
+    ...wrapped("read", createReadTool(PI_LIMITS), workspaceOf),
   };
   const edit: ToolRegistration = {
     name: "edit",
@@ -453,13 +456,18 @@ export function createPcTools(workspaceOf: WorkspaceOf): ToolRegistration[] {
     name: "bash",
     label: "Run on a computer",
     description: shellDescription("bash"),
-    ...wrapped("command", createBashTool(), workspaceOf, shellParameters("bash")),
+    ...wrapped("command", createBashTool(PI_LIMITS), workspaceOf, shellParameters("bash")),
   };
   const powershell: ToolRegistration = {
     name: "powershell",
     label: "Run on a computer",
     description: shellDescription("PowerShell"),
-    ...wrapped("command", createPowerShellTool(), workspaceOf, shellParameters("PowerShell")),
+    ...wrapped(
+      "command",
+      createPowerShellTool(PI_LIMITS),
+      workspaceOf,
+      shellParameters("PowerShell"),
+    ),
   };
   return [read, edit, write, bash, powershell];
 }

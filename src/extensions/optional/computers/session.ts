@@ -7,7 +7,7 @@
  * ends a session (killing what it started) after 30 seconds of silence, so a session lives only as long as the calls
  * that use it and MiPi pings while it is open.
  *
- * pi-ledger L25: the env channel's head and sync (`packages/env/docs/agent.md`, "Env channels", pi-env 1.10.0).
+ * pi-ledger L25: the env channel's head and sync (`packages/env/docs/agent.md`, "Env channels", pi-env 1.11.0).
  */
 import {
   concat,

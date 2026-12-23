@@ -3,7 +3,7 @@
  * workerd. Every frame is `u32 length | u8 type | u32 id | u32 jsonLength | json | payload`, big-endian, at most
  * 16 MiB. Over a channel, message boundaries mean nothing: the decoder takes bytes as they come.
  *
- * pi-ledger L25: pi-env's wire protocol 1 (`packages/env/docs/protocol.md`, pi-env 1.10.0).
+ * pi-ledger L25: pi-env's wire protocol 1 (`packages/env/docs/protocol.md`, pi-env 1.11.0).
  */
 
 export const FRAME = {

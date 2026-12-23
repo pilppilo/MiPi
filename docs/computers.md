@@ -46,17 +46,17 @@ curl -fsSL 'https://mipi-staging.example.com/v1/pair/install.sh' | sh
 Invoke-Expression (Invoke-RestMethod 'https://mipi-staging.example.com/v1/pair/install.ps1')
 ```
 
-The installers use `curl` and `tar` to download and unpack the official pi-env 1.10.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows, install Git for Windows first if you use a MiPi feature that runs Git Bash. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
+The installers use `curl` and `tar` to download and unpack the official pi-env 1.11.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows, install Git for Windows first if you use a MiPi feature that runs Git Bash. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
 
-When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code**, name the computer if you like, then approve it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer. Run the same one-liner again to update or repair the installation. On Windows it stops the installed pi-env first and waits for it to exit, and starts it again if the installation fails.
+When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code**, name the computer if you like, then approve it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer. Run the same one-liner again to update the installation, or to start pi-env again if it stopped. It keeps an installed pi-env of the same or a newer version. If pi-env runs on Linux but misbehaves, restart it with `systemctl --user restart pi-env`: the one-liner leaves a running one alone. On Windows it stops the installed pi-env first and waits for it to exit, and starts it again if the installation fails.
 
 ### Bring back a revoked PC
 
-Running the plain one-liner on a revoked PC changes nothing, though it reports success: pi-env keeps its old login. Instead, choose **Pair again with a recovery code** on that PC in Settings → Computers, and run the command it shows on the PC within 15 minutes. It is the same install script with a one-time code for that PC, which keeps its id, name and folders. On Windows it stops and restarts pi-env like any reinstall.
+Running the plain one-liner on a revoked PC doesn't bring it back, though it reports success: pi-env keeps its old login. Instead, choose **Pair again with a recovery code** on that PC in Settings → Computers, and run the command it shows on the PC within 15 minutes. It is the same install script with a one-time code for that PC, which keeps its id, name and folders. On Windows it stops and restarts pi-env like any reinstall.
 
 ### Pair a PC you removed
 
-A removed PC still has its old login, so the one-liner changes nothing there either. Delete `credentials.json` in pi-env's data folder (Linux: `~/.local/share/pi/env`, Windows: `%LOCALAPPDATA%\Pi\Env`; `pi-env paths` prints it), then run the one-liner. It joins as a new computer, without its old folders.
+A removed PC still has its old login, so the one-liner doesn't bring it back either. Delete `credentials.json` in pi-env's data folder (Linux: `~/.local/share/pi/env`, Windows: `%LOCALAPPDATA%\Pi\env`; `pi-env paths` prints it), then run the one-liner. It joins as a new computer, without its old folders.
 
 ### From the command line
 
@@ -100,7 +100,7 @@ pnpm computers revoke --computer <id>      # its connection drops and its tokens
 pnpm computers remove --computer <id>      # revoked and forgotten
 ```
 
-**Uninstalling pi-env on the PC** (`pi-env uninstall`, there) is separate from removing it here. From pi-env 1.11.0 it signs the PC out of MiPi first, also while Computers is off, so the PC then shows as revoked with its name and folders kept; choose **Remove** to forget it. pi-env 1.10.0 only removes itself: the PC shows as offline until you revoke or remove it. If MiPi can't be reached, 1.11.0 removes nothing and says so; `pi-env uninstall --force` goes on anyway, and you then revoke or remove the PC here.
+**Uninstalling pi-env on the PC** (`pi-env uninstall`, there) is separate from removing it here. From pi-env 1.11.0 it signs the PC out of MiPi first, also while Computers is off, so the PC then shows as revoked with its name and folders kept; choose **Remove** to forget it. An installation that still has pi-env 1.10.0 only removes itself: the PC shows as offline until you revoke or remove it. If MiPi can't be reached, 1.11.0 removes nothing and says so; `pi-env uninstall --force` goes on anyway, and you then revoke or remove the PC here.
 
 A wrong or missing option prints the problem and the usage line and exits with code 2; missing credentials print one line and exit with code 1.
 

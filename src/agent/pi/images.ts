@@ -1,16 +1,17 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { imageLimits } from "@earendil-works/pi-durable/tools";
 import { MAX_IMAGE, MAX_SIDE } from "../../lib/chat-images.ts";
 export { createCloudflarePiImages } from "@earendil-works/pi-durable/images/pi-images/cloudflare";
 export { fitImage } from "@earendil-works/pi-durable/images/fit";
 export type { ImageContent } from "@earendil-works/pi-ai";
 
-// pi-ledger L23: mirror the per-field defaults of imageLimits without importing the tools barrel.
-export function fitLimits(model?: Pick<Model<Api>, "inputLimits">) {
-  const resize = model?.inputLimits?.images?.resize;
+/** Pi's limits for images sent to `model`, never above MiPi's own. */
+export function fitLimits(model?: Model<Api>) {
+  const { maxWidth, maxHeight, maxBytes } = imageLimits(model);
   return {
-    maxWidth: Math.min(MAX_SIDE, resize?.maxWidth ?? 2000),
-    maxHeight: Math.min(MAX_SIDE, resize?.maxHeight ?? 2000),
-    maxBytes: Math.min(MAX_IMAGE, resize?.maxBytes ?? 4.5 * 1024 * 1024),
+    maxWidth: Math.min(MAX_SIDE, maxWidth),
+    maxHeight: Math.min(MAX_SIDE, maxHeight),
+    maxBytes: Math.min(MAX_IMAGE, maxBytes),
   };
 }
 

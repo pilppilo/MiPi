@@ -9,7 +9,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { Usage } from "@earendil-works/pi-ai";
-import { type Harness, UsageDoc } from "@earendil-works/pi-durable";
+import { type Harness, recordUsage, UsageDoc } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { afterNextChicagoMidnight, CAP_NOTICE, Proactive } from "../src/agent/proactive.ts";
 import {
@@ -24,7 +24,6 @@ import {
 } from "../src/agent/spend.ts";
 import { BATCH_WINDOW_MS } from "../src/doors/telegram/channel.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
-import { recordUsage } from "../src/agent/side-calls.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import {
   type ReminderInput,
@@ -216,7 +215,7 @@ describe("measuring", () => {
         await spendOn(harness, child.id, 0.02);
         // A title's side call counts in its conversation, as the memory pass's does.
         await harness.commit(
-          (tx) => recordUsage(tx, other.id, { provider: "faux", id: "title" }, usageWorth(0.01)),
+          (tx) => recordUsage(tx, other.id, "models", "faux/title", usageWorth(0.01)),
           ctx,
         );
         expect((await measure(harness)).spent).toBeCloseTo(0.18, 10);
