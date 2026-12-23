@@ -67,8 +67,8 @@ export function stoppedToolsExtension(tools: () => ReadonlyMap<string, ToolRegis
 
 /**
  * The tools stopped or cut off while they ran, by the results a conversation got after the entry `after`: each name once.
- * `answer` is set when the run meant had answered by itself: what came after it, and after the results of its own calls,
- * belongs to later runs.
+ * `answer` is set when the run meant had answered by itself: what came after it belongs to later runs. Not the results
+ * right after it, though: a run that a cap ended has its last tool calls as its answer (`RoundBudget`).
  */
 export async function outcomeUnknownSince(
   tx: Tx,

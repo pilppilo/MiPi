@@ -30,7 +30,8 @@ import { composeMipi } from "../src/agent/composition.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { Halts } from "../src/agent/halts.ts";
 import { Origins } from "../src/agent/origin.ts";
-import { isPause, withoutPauses } from "../src/agent/pauses.ts";
+import { isPause, Pauses, withoutPauses } from "../src/agent/pauses.ts";
+import { cuttableStream } from "../src/agent/pi/cut-stream.ts";
 import type { ConversationId } from "../src/agent/pi/durable.ts";
 import { Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { RunControl } from "../src/agent/run-control.ts";
@@ -448,13 +449,13 @@ describe("what can't be cut", () => {
 describe("what a provider gets", () => {
   const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
   const cut = (...content: AssistantMessage["content"]): AssistantMessage => ({
-    ...fauxAssistantMessage([...content, fauxToolCall(PAUSE_CALL, {}, { id: "p" })], {
+    ...fauxAssistantMessage([...content, fauxToolCall(PAUSE_CALL, {}, { id: `${PAUSE_CALL}_1` })], {
       stopReason: "toolUse",
     }),
   });
   const result: Message = {
     role: "toolResult",
-    toolCallId: "p",
+    toolCallId: `${PAUSE_CALL}_1`,
     toolName: PAUSE_CALL,
     content: [{ type: "text", text: "x" }],
     isError: false,
@@ -482,6 +483,96 @@ describe("what a provider gets", () => {
 
   it("never ends in the model's own words when the message was taken back", () => {
     expect(withoutPauses([user("a"), cut(fauxText("b")), result])).toEqual([user("a")]);
+    // Also behind a second one that said nothing.
+    expect(
+      withoutPauses([user("a"), cut(fauxText("b")), result, cut(), result, cut(fauxText("c"))]),
+    ).toEqual([user("a")]);
+  });
+
+  it("never gets a result whose call is gone", () => {
+    expect(withoutPauses([user("a"), result, user("b")])).toEqual([user("a"), user("b")]);
+  });
+
+  it("gets a call of that name back when the model made it itself, beside its real ones", () => {
+    const own = fauxAssistantMessage(
+      [fauxToolCall("schedule", {}, { id: "1" }), fauxToolCall(PAUSE_CALL, {}, { id: "2" })],
+      { stopReason: "toolUse" },
+    );
+    const messages = [user("a"), own, { ...result, toolCallId: "2" }];
+    expect(withoutPauses(messages)).toBe(messages);
+  });
+});
+
+describe("a stream's own cut", () => {
+  it("outlives an older stream of the same chat that ends late", async () => {
+    const pauses = new Pauses();
+    const faux = fauxProvider({ tokensPerSecond: 400 });
+    faux.setResponses([long(), long()]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const wrapped = pauses.wrap(models);
+    const snapshot = async (token: unknown) =>
+      token === ProviderDoc ? { sessionId: "chat" } : { items: [] };
+    const [generation] = pauses.extension().hooks!;
+    const { beforeRequest } = generation!.handlers as {
+      beforeRequest: (request: object, api: object, context: object) => Promise<unknown>;
+    };
+    const begin = async (signal: AbortSignal) => {
+      await beforeRequest({ messages: [] }, { conversationId: 1, snapshot }, ctx);
+      const stream = wrapped.streamSimple(
+        faux.getModel(),
+        { messages: [{ role: "user", content: "write", timestamp: 1 }] },
+        { sessionId: "chat", signal },
+      );
+      const writing = Promise.withResolvers<void>();
+      void (async () => {
+        for await (const event of stream) if (event.type === "text_delta") writing.resolve();
+      })();
+      await writing.promise;
+      return stream;
+    };
+    const [older, newer] = [new AbortController(), new AbortController()];
+    const first = await begin(older.signal);
+    const second = await begin(newer.signal);
+    older.abort();
+    expect(await first.result()).toMatchObject({ stopReason: "aborted" });
+    // Its own clean-up comes after its last event.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    pauses.observe({
+      changes: [
+        {
+          type: "document",
+          kind: "change",
+          conversationId: 1,
+          record: { kind: "pi.inbox" },
+          value: { items: [{ mode: "steer" }] },
+        },
+      ],
+    } as unknown as Parameters<Pauses["observe"]>[0]);
+    expect(await second.result()).toMatchObject({ stopReason: "toolUse" });
+  });
+
+  it("sends nothing when the message lands while it looks for one", async () => {
+    let asked: (() => void) | undefined;
+    let started = false;
+    const stream = cuttableStream(
+      fauxProvider().getModel(),
+      undefined,
+      () => {
+        started = true;
+        return (async function* () {})();
+      },
+      {
+        callName: PAUSE_CALL,
+        listen: (cut) => (asked = cut ?? asked),
+        waiting: async () => {
+          asked?.();
+          return false;
+        },
+      },
+    );
+    expect(await stream.result()).toMatchObject({ stopReason: "toolUse" });
+    expect(started).toBe(false);
   });
 });
 

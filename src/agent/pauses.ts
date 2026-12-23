@@ -30,10 +30,20 @@ type Models = Exclude<HarnessOptions["models"], () => unknown>;
 /** What the made-up call's result says: only a compaction's summary request ever reads it. */
 export const PAUSE_RESULT = "The answer stopped here to read a new message.";
 
-/** Whether a message is a response cut short to read a new message. */
+/**
+ * Whether a call is one core made up, by its id (`cut-stream.ts`), which no provider gives a call. A model that calls
+ * the name by itself made an ordinary mistake: an error to it, a round like any other, and sent back as it was.
+ */
+export const isPauseCall = (id: string): boolean => id.startsWith(`${PAUSE_CALL}_`);
+
+/** Whether a message is a response cut short to read a new message. The made-up call is always its only one. */
 export const isPause = (message: Message | undefined): boolean =>
   message?.role === "assistant" &&
-  message.content.some((part) => part.type === "toolCall" && part.name === PAUSE_CALL);
+  message.content.some((part) => part.type === "toolCall" && isPauseCall(part.id));
+
+/** Whether a message is the made-up call's result. */
+export const isPauseResult = (message: Message | undefined): boolean =>
+  message?.role === "toolResult" && isPauseCall(message.toolCallId);
 
 /**
  * The messages as a provider gets them: a cut response is what the model said, as plain text, without the made-up call
@@ -42,19 +52,24 @@ export const isPause = (message: Message | undefined): boolean =>
  * left out. The same bytes every time, for the prompt cache.
  */
 export function withoutPauses(messages: readonly Message[]): readonly Message[] {
-  if (!messages.some(isPause)) return messages;
-  const isResult = (message: Message) =>
-    message.role === "toolResult" && message.toolName === PAUSE_CALL;
-  const last = messages.findLastIndex((message) => message.role !== "system" && !isResult(message));
-  return messages.flatMap((message, index): Message[] => {
-    if (isResult(message)) return [];
+  if (!messages.some((message) => isPause(message) || isPauseResult(message))) return messages;
+  const cut = new Set<Message>();
+  const shown = messages.flatMap((message): Message[] => {
+    if (isPauseResult(message)) return [];
     if (message.role !== "assistant" || !isPause(message)) return [message];
-    const content = message.content.filter((part) => part.type !== "toolCall");
-    // Nothing came after it: the message it stopped for was taken back. The model answers again from the start, since
-    // a request can't end in the model's own words.
-    if (content.length === 0 || index === last) return [];
-    return [{ ...message, content, stopReason: "stop" }];
+    const content = message.content.filter((part) => part.type === "text");
+    if (content.length === 0) return [];
+    const said: Message = { ...message, content, stopReason: "stop" };
+    cut.add(said);
+    return [said];
   });
+  // Nothing came after them: the message they stopped for was taken back. The model answers again from the start, since
+  // a request can't end in the model's own words.
+  for (;;) {
+    const last = shown.findLastIndex(({ role }) => role !== "system");
+    if (last === -1 || !cut.has(shown[last]!)) return shown;
+    shown.splice(last, 1);
+  }
 }
 
 type Inbox = { readonly items: readonly { readonly mode: string }[] };
@@ -97,6 +112,7 @@ export class Pauses {
         return models.streamSimple(model, request, options);
       }
       this.#next.delete(session);
+      let current: (() => void) | undefined;
       return cuttableStream(
         model,
         options?.signal,
@@ -105,8 +121,13 @@ export class Pauses {
           callName: PAUSE_CALL,
           waiting: next.waiting,
           listen: (cut) => {
-            if (cut === undefined) this.#running.delete(next.id);
-            else this.#running.set(next.id, cut);
+            if (cut !== undefined) {
+              current = cut;
+              this.#running.set(next.id, cut);
+            } else if (this.#running.get(next.id) === current) {
+              // Only its own: a stream that ends late never takes a newer one's away.
+              this.#running.delete(next.id);
+            }
           },
         },
       );
@@ -145,7 +166,7 @@ export class Pauses {
           // pi-ledger L27. No tool has the name, so Pi Durable settles the call as an error ("not available"): left as
           // one, a worker's answer would open with a failed tool.
           afterTool: (call) =>
-            call.name === PAUSE_CALL
+            isPauseCall(call.id)
               ? { output: [{ type: "text", text: PAUSE_RESULT }], isError: false }
               : undefined,
         }),

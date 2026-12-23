@@ -42,8 +42,8 @@ import type { Delivery, DeliveryDestination, DeliveryMessage } from "./delivery.
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
-import { type DailyCapsChange, PAUSE_CALL } from "../protocol.ts";
-import { isPause } from "./pauses.ts";
+import type { DailyCapsChange } from "../protocol.ts";
+import { isPause, isPauseResult } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
 import {
   ProviderLimits,
@@ -402,7 +402,7 @@ export const RoundBudget = defineTask<
       let paused = false;
       for (const id of task.input.results) {
         const message = (await runtime.entry(id as never, taskContext))?.model?.[0];
-        if (message?.role === "toolResult" && message.toolName === PAUSE_CALL) paused = true;
+        if (isPauseResult(message)) paused = true;
         if (message?.role !== "toolResult" || !message.isError) continue;
         const text = message.content
           .flatMap((part) => (part.type === "text" ? [part.text] : []))

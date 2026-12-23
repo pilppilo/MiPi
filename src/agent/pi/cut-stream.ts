@@ -14,7 +14,7 @@ import {
 } from "@earendil-works/pi-ai";
 
 export interface StreamCut {
-  /** The name of the made-up call. No tool has it. */
+  /** The name of the made-up call, which its id starts with. No tool has it. */
   readonly callName: string;
   /** Whether a message waits already: then nothing is sent to the provider at all. */
   readonly waiting: () => Promise<boolean>;
@@ -82,8 +82,13 @@ export function cuttableStream(
         });
         try {
           // Listening before looking: a message stored in between is caught by one or the other.
-          cut.listen(() => asked.resolve("cut"));
-          if ((await cut.waiting()) && signal?.aborted !== true) {
+          let heard = false;
+          cut.listen(() => {
+            heard = true;
+            asked.resolve("cut");
+          });
+          const waiting = await cut.waiting();
+          if ((waiting || heard) && signal?.aborted !== true) {
             yield ended();
             return;
           }

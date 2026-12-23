@@ -112,9 +112,15 @@ async function open(
   const { extension, started } = tools();
   const faux = fauxProvider();
   const requests: string[] = [];
-  const answer: FauxResponseStep = (request) => {
+  const asked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const answer: FauxResponseStep = async (request) => {
     const last = JSON.stringify(request.messages.at(-1));
     requests.push(JSON.stringify(request.messages));
+    if (last.includes("take your time")) {
+      asked.resolve();
+      await release.promise;
+    }
     if (callOff !== undefined && last.includes("call it off")) {
       return fauxAssistantMessage([fauxToolCall(...callOff)], { stopReason: "toolUse" });
     }
@@ -144,7 +150,9 @@ async function open(
   await ensureBots(harness, composition.profiles, Date.now());
   const mainId = (await harness.snapshot(Bots, ctx))!.mainId as ConversationId;
   const main = (await harness.conversation(mainId, ctx))!;
-  return { harness, main, started, requests, ...composition };
+  /** A model told to "take your time" answers only once released. */
+  const slow = { asked: asked.promise, release: () => release.resolve() };
+  return { harness, main, started, slow, requests, ...composition };
 }
 
 const results = async (chat: Conversation) =>
@@ -448,6 +456,77 @@ describe("what an earlier Stop is told about", () => {
         harness.commit((tx) => outcomeUnknownSince(tx, main.id, 0, end), ctx);
       expect(await names()).toEqual(["acts"]);
       expect(await names(answer)).toEqual([]);
+      // A run that a cap ended has its last tool calls as its answer: what they did is still told.
+      const calls = (await main.entries({ order: "ascending" }, 100, undefined, ctx)).items.find(
+        (entry) => entry.model?.[0]?.role === "assistant" && entry.id > answer,
+      );
+      expect(await names(Number(calls!.id))).toEqual(["acts"]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("names nothing from the next work, stopped before the earlier Stop was finished", async () => {
+    const { harness, main, started, slow, profiles } = await open("acts");
+    try {
+      const workerId = await harness.commit(
+        (tx) =>
+          createCobot(
+            tx,
+            main.id,
+            { name: "Scout", purpose: "Study notes", profile: "default" },
+            profiles,
+          ),
+        ctx,
+      );
+      const worker = (await harness.conversation(workerId, ctx))!;
+      const assignment = await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${main.id}:work`,
+              sender: "MiPi",
+              text: "take your time",
+              hop: 1,
+              destination: {
+                kind: BOT_REPLY_KIND,
+                conversationId: main.id,
+                name: "Scout",
+                hop: 1,
+              },
+              assignmentId: "A",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await slow.asked;
+      const requestId = `bot:${main.id}:stop`;
+      await harness.commit(
+        (tx) =>
+          beginWorkerControl(
+            tx,
+            { requestId, kind: "stop", parent: main.id, worker: workerId },
+            Date.now(),
+          ),
+        ctx,
+      );
+      // The work ends by itself before the Stop gets to it, and the owner's own next work is stopped too.
+      slow.release();
+      expect(await (await harness.submission(assignment, ctx))!.wait(ctx)).toMatchObject({
+        status: "done",
+      });
+      await worker.submit({ type: "input", content: "use the tool", requestId: "web:1" }, ctx);
+      await started;
+      await stop(harness, worker);
+      expect((await results(worker))[0]).toContain("may have happened anyway");
+      const record = await finishWorkerControl(harness, requestId, ctx, {
+        queue: new KeyedSerialQueue(),
+      });
+      expect(record).toMatchObject({ phase: "done", aborts: [assignment] });
+      expect(record).not.toHaveProperty("uncertain");
     } finally {
       await harness.close(ctx);
     }
