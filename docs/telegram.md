@@ -24,3 +24,9 @@ The deploy stops with an error naming what is missing if only some are set.
 - Open the bot, press **Start**, send `hi`: one reply. `/version` answers the version, `/new` opens a side chat of your own, under no bot, and answers "Started a new side chat." Use `/new <name>` to name it.
 - `curl -X POST <worker>/api/telegram` answers 401 `{"error":"Unauthorized"}` (the Worker's own check, so the bypass works); a `GET` answers 405.
 - A message from another account, or in a group, gets no answer.
+
+## Messages while MiPi is working
+
+A message you send while MiPi is working reaches it after the step it is on, as in the web app, and never cancels the work by itself. If MiPi is already writing its answer, your message is read right after it.
+
+Telegram gets one reply when the whole task ends. An answer to a side question comes with that reply, at the top, together with anything else MiPi said after your question. Only what the final answer repeats line for line is left out. The web app shows it at once.

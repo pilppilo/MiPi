@@ -17,6 +17,8 @@ import {
   botsSectionText,
   COBOTS_SECTION_TEXT,
   CORE_PREAMBLE,
+  WORKING_SECTION_TEXT,
+  workingSectionText,
 } from "../src/agent/harness.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { HISTORY_SEARCH_SECTION_TEXT } from "../src/extensions/builtin/history-search/index.ts";
@@ -39,6 +41,7 @@ import {
 const ctx = BACKGROUND_CONTEXT;
 
 const PLAYBOOKS = {
+  working: WORKING_SECTION_TEXT,
   bots: BOTS_SECTION_TEXT,
   cobots: COBOTS_SECTION_TEXT,
   plugs: PLUGS_SECTION_TEXT,
@@ -58,7 +61,12 @@ describe("playbook texts", () => {
     expect(CORE_PREAMBLE).toContain(
       "Reply with NO_SEND only when the bot asked for a report just in some case",
     );
-    for (const text of [CORE_PREAMBLE, BOTS_SECTION_TEXT, COBOTS_SECTION_TEXT]) {
+    for (const text of [
+      CORE_PREAMBLE,
+      WORKING_SECTION_TEXT,
+      BOTS_SECTION_TEXT,
+      COBOTS_SECTION_TEXT,
+    ]) {
       expect(text).not.toMatch(/plug|web.search|bitwarden|opencode/iu);
     }
   });
@@ -70,11 +78,24 @@ describe("playbook texts", () => {
       expect(text, name).not.toMatch(/codemode|searchTools|tool search/iu);
       expect(text, name).not.toMatch(/HTTPS address|header secret|on a card/iu);
       // Crisp: a few sentences each. The plug management part carries every MIPI-95 and MIPI-144 rule, so it runs longer.
-      const cap = name === "plugsManage" ? 12 : 4;
+      const cap = name === "plugsManage" ? 12 : name === "working" ? 7 : 4;
       expect(text.split(/(?<=[.!?])\s/u).length, name).toBeLessThanOrEqual(cap);
     }
     // Web fetch stays independent of the optional web search.
     expect(WEB_FETCH_SECTION_TEXT).not.toMatch(/web_search/u);
+  });
+
+  it("say how to take a message mid-run wherever there are tools, and nowhere else (MIPI-157)", () => {
+    expect(workingSectionText([])).toBeUndefined();
+    expect(workingSectionText(["schedule"])).toBe(WORKING_SECTION_TEXT);
+    // The rule the run depends on: an answer without a tool call ends it.
+    expect(WORKING_SECTION_TEXT).toContain("in the same message as your next tool call");
+    // "Stop" means a task, in whatever words: ending it can take a tool call, and other work goes on.
+    expect(WORKING_SECTION_TEXT).toContain("go by what the owner means, not by single words");
+    expect(WORKING_SECTION_TEXT).toContain(
+      "also where you handed it to another bot, leave other work alone",
+    );
+    expect(WORKING_SECTION_TEXT).not.toContain("no more tool calls");
   });
 
   it("split the bots and plugs playbooks by the tools offered", () => {
@@ -177,6 +198,7 @@ describe("playbooks in the prompt", () => {
       const expectations: Record<keyof typeof ids, readonly (keyof typeof PLAYBOOKS)[]> = {
         main: Object.keys(PLAYBOOKS) as (keyof typeof PLAYBOOKS)[],
         purpose: [
+          "working",
           "cobots",
           "plugs",
           "plugsManage",
@@ -186,8 +208,8 @@ describe("playbooks in the prompt", () => {
           "webSearch",
           "historySearch",
         ],
-        cobot: ["plugs", "vault", "reminders", "webFetch", "webSearch", "historySearch"],
-        side: ["reminders", "webFetch", "webSearch", "historySearch"],
+        cobot: ["working", "plugs", "vault", "reminders", "webFetch", "webSearch", "historySearch"],
+        side: ["working", "reminders", "webFetch", "webSearch", "historySearch"],
         quiet: [],
       };
       for (const [kind, id] of Object.entries(ids) as [keyof typeof ids, ConversationId][]) {
@@ -212,7 +234,7 @@ describe("playbooks in the prompt", () => {
         );
       });
       const order = Object.keys((await sectionsOf(ids.purpose)).sections);
-      expect(order.slice(0, 2)).toEqual(["preamble", "bots"]);
+      expect(order.slice(0, 3)).toEqual(["preamble", "working", "bots"]);
       expect(order).toContain("memory");
       for (const name of [
         "plugs",

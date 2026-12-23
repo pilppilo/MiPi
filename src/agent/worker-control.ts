@@ -66,6 +66,7 @@ import { Proactive } from "./proactive.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
+import { outcomeUnknownSince } from "./stopped-tools.ts";
 import { holdsCall } from "./untrusted.ts";
 import { bumpWorkerEpoch, isSuperseded, workerEpoch } from "./worker-epochs.ts";
 import { quoted } from "../lib/fence.ts";
@@ -129,6 +130,13 @@ export type WorkerControlRecord = {
   readonly othersEnded?: number;
   /** Queued inputs marked to outlast the abort, to unmark after it (`keepQueuedInputs`). */
   readonly kept?: number[];
+  /**
+   * The worker's newest entry at Begin, when there is a run to abort: the results after it tell which tools the abort
+   * stopped, or a restart cut off before it.
+   */
+  readonly abortedAfter?: number;
+  /** Tools stopped or cut off while they ran, whose effect may have happened anyway (`stopped-tools.ts`). */
+  readonly uncertain?: string[];
   readonly replacement?: WorkerReplacement;
   /** The replacement's submission, once admitted. */
   readonly submission?: number;
@@ -742,6 +750,11 @@ export async function beginWorkerControl(
   const aborts = [...work.running].flatMap(([id, assignment]) => (ids.has(assignment) ? [id] : []));
   // A Stop of the worker's run ends what the owner allowed it for a while, as the web's Stop does (`halts.ts`).
   if (aborts.length > 0) await noteHalt(tx, worker);
+  // Stored with the record: after a restart the tool's own recovery can end the run before the Stop is taken up again.
+  const newest =
+    aborts.length === 0
+      ? undefined
+      : (await tx.scanEntries({ conversationId: worker, order: "descending" }, 1)).items[0];
   const dropped = inState(["finished"], true);
   const continuing = inState(["running", "queued"], false);
   const record: WorkerControlRecord = {
@@ -752,6 +765,7 @@ export async function beginWorkerControl(
     at: now,
     epoch,
     aborts,
+    ...(newest === undefined ? {} : { abortedAfter: Number(newest.id) }),
     superseded: inState(["running", "queued"], true),
     ...(dropped.length === 0 ? {} : { dropped }),
     ...(continuing.length === 0 ? {} : { continuing }),
@@ -826,9 +840,13 @@ export async function finishWorkerControl(
       }
       const next = record.replacement === undefined ? "restarting" : "admitting";
       record = await host.commit(async (tx) => {
-        const kept = (await findRecord(tx, requestId))?.kept ?? [];
-        if (worker !== undefined) await releaseQueuedInputs(tx, worker.id, kept);
-        return setPhase(tx, requestId, next);
+        const stored = await findRecord(tx, requestId);
+        const uncertain =
+          worker === undefined || stored?.abortedAfter === undefined
+            ? []
+            : await outcomeUnknownSince(tx, worker.id, stored.abortedAfter);
+        if (worker !== undefined) await releaseQueuedInputs(tx, worker.id, stored?.kept ?? []);
+        return setPhase(tx, requestId, next, uncertain.length === 0 ? {} : { uncertain });
       }, context);
     }
     await options.arm?.();
@@ -1010,7 +1028,7 @@ async function setPhase(
   tx: Tx,
   requestId: string,
   phase: "restarting" | "admitting" | "done",
-  end: Pick<WorkerControlRecord, "submission" | "skipped" | "reason"> = {},
+  end: Pick<WorkerControlRecord, "submission" | "skipped" | "reason" | "uncertain"> = {},
 ): Promise<WorkerControlRecord | undefined> {
   return updateRecord(tx, requestId, (record) => ({ ...record, phase, ...end }));
 }

@@ -75,6 +75,15 @@ An extension (`MipiExtension`, `src/agent/extensions.ts`) is a Pi Durable extens
 | Extension routes                  | `routes.ts`                                         | Extensions (`routes`: a prefix under `/api/`, an optional OAuth callback path, optional public paths and a body limit), checked for every installed extension; core keeps its own subtrees (`CORE_API_PREFIXES`)  | The Worker forwards an owner's unmatched `/api/*` request to `handleExtensionRoute` (MIPI-140), which dispatches to the active extension, with core's same-origin, size and reply rules. A read of a declared public path (MIPI-148, `PUBLIC_EXTENSION_PATHS` from the composition root) goes there before any sign-in, marked public, and only such a path answers it                                           |
 | Gateways                          | `gateways.ts`                                       | Extensions (`gateways`: a top-level prefix outside `/api`, an edge check, a runtime; MIPI-153), checked for every installed extension; the computers' relay under `/v1`                                           | The Worker runs a gateway's edge before any sign-in and forwards to the agent, which hands the request and every event of the gateway's sockets (tagged `gw:<owner>`; the web door's are tagged `web`) to its runtime. Its `app_private_*` tables are never exported. The admin API reaches it at `/api/admin/gateways/<owner>/`, and the extension's own tools and routes through `Connectors.gateway(<owner>)` |
 
+### When a tool is stopped
+
+A Stop (the owner's, a parent's Stop or Redirect of a worker, an archive) aborts a call that is running; an ordinary message never does. What a tool that acts outside MiPi owes on a stop (MIPI-157):
+
+- **End what it started.** `context.abortSignal` fires. The tool stops its own work there, such as a command or a container's process, then throws.
+- **Leave what it knows.** What it reported with `api.output()` and `api.diagnostic()` stays in the stored result.
+- **Declare `replay: "unsafe"`** (Pi Durable's default). Core then adds that the call may have happened anyway (`stopped-tools.ts`, ledger L26), and a parent that stopped its worker is told the same. A call still waiting for the owner's yes never ran, so it says nothing.
+- **Don't park after acting** (`sleep` or `wait`) without extending `stopped-tools.ts`. Core reads "running" off the call's slot, and a parked call looks like one still waiting for a yes, so a Stop would say only that it was aborted. A restart within about a second of a call's start can hide the same thing. Both are in ledger L26.
+
 The vault's design, phases and decisions are in [the vault plan](vault-plan.md); Linear (COD-254 to COD-261) is the
 source of truth for its issues.
 

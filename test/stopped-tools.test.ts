@@ -1,0 +1,435 @@
+/**
+ * What a stopped tool call says it may have done (MIPI-157 PR 5a-1), on MiPi's real harness options and a faux model: the
+ * owner's Stop, a parent's Stop and Redirect of a worker, and the calls that say nothing of the kind.
+ */
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  fauxAssistantMessage,
+  type FauxResponseStep,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import {
+  type Conversation,
+  defineExtension,
+  Harness,
+  LiveDoc,
+  MemoryStorage,
+} from "@earendil-works/pi-durable";
+import { describe, expect, it } from "vitest";
+import { approvalsIn, awaitApproval, resolveApproval } from "../src/agent/approvals.ts";
+import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
+import { admitBotInput } from "../src/agent/bot-messages.ts";
+import { createBot, createCobot, ensureBots } from "../src/agent/bots.ts";
+import { composeMipi } from "../src/agent/composition.ts";
+import { Bots } from "../src/agent/conversations.ts";
+import type { MipiExtension } from "../src/agent/extensions.ts";
+import { Origins } from "../src/agent/origin.ts";
+import { BACKGROUND_CONTEXT } from "../src/agent/pi/context.ts";
+import type { ConversationId, ToolRegistration } from "../src/agent/pi/durable.ts";
+import type { ProfileTable } from "../src/agent/profiles.ts";
+import { RunControl } from "../src/agent/run-control.ts";
+import {
+  beginWorkerControl,
+  finishWorkerControl,
+  WorkerControlDoc,
+  type WorkerControlHost,
+} from "../src/agent/worker-control.ts";
+import { KeyedSerialQueue } from "../src/lib/serial.ts";
+import { webDoor } from "../src/doors/web/index.ts";
+import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
+import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const TOOLS = ["acts", "writes", "reads", "asks", "asksItself"];
+const object = { type: "object", properties: {}, additionalProperties: false } as const;
+
+/** Keeps the stored tables when a harness closes, for the next one. */
+class ReopenableMemoryStorage extends MemoryStorage {
+  override async close() {}
+}
+
+/** Tools that hang until they are stopped, and two that wait for the owner's yes: by core's gate, or on their own. */
+function tools() {
+  const started = Promise.withResolvers<void>();
+  const hangs = (name: string, replay: "safe" | "unsafe"): ToolRegistration => ({
+    name,
+    description: name,
+    parameters: object as never,
+    replay,
+    execute: (_args, api, context) => {
+      api.output("Half of it is out.");
+      started.resolve();
+      return new Promise((_resolve, reject) => {
+        const stop = () => reject(new DOMException("Stopped", "AbortError"));
+        if (context.abortSignal?.aborted) stop();
+        else context.abortSignal?.addEventListener("abort", stop, { once: true });
+      });
+    },
+  });
+  const describe = () => ({ summary: "Do it", reason: "It acts" });
+  const asks: ToolRegistration = {
+    ...hangs("asks", "unsafe"),
+    approval: { kind: "gate", describe },
+  };
+  const act = hangs("asksItself", "unsafe");
+  const asksItself: ToolRegistration = {
+    ...act,
+    approval: { kind: "self", describe },
+    execute: async (args, api, context) => {
+      const step = await awaitApproval(api, context);
+      if (step.kind === "park") return step.park;
+      if (step.kind !== "approved") throw new Error("Refused.");
+      return act.execute(args, api, context);
+    },
+  };
+  const extension: MipiExtension = {
+    name: "test-hanging",
+    tier: "builtin",
+    pi: defineExtension({
+      name: "test-hanging",
+      tools: [
+        hangs("acts", "unsafe"),
+        hangs("writes", "unsafe"),
+        hangs("reads", "safe"),
+        asks,
+        asksItself,
+      ],
+    }),
+  };
+  return { extension, started: started.promise };
+}
+
+async function open(
+  /** What the model calls when told to "use the tool": one, or several in one answer. */
+  tool: string | readonly string[],
+  /** What a parent told to "call it off" does. */
+  callOff?: readonly [string, Parameters<typeof fauxToolCall>[1]],
+  storage: MemoryStorage = new MemoryStorage(),
+) {
+  const { extension, started } = tools();
+  const faux = fauxProvider();
+  const requests: string[] = [];
+  const answer: FauxResponseStep = (request) => {
+    const last = JSON.stringify(request.messages.at(-1));
+    requests.push(JSON.stringify(request.messages));
+    if (callOff !== undefined && last.includes("call it off")) {
+      return fauxAssistantMessage([fauxToolCall(...callOff)], { stopReason: "toolUse" });
+    }
+    // The note about cancelled work quotes it.
+    return last.includes("use the tool") && !last.includes("was cancelled")
+      ? fauxAssistantMessage(
+          [tool].flat().map((name) => fauxToolCall(name, {})),
+          { stopReason: "toolUse" },
+        )
+      : fauxAssistantMessage([fauxText("ok")]);
+  };
+  faux.setResponses(Array.from({ length: 40 }, () => answer));
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const composition = composeMipi({
+    models,
+    model: { provider: "faux", modelId: "faux-1" },
+    extensions: [...BUILT_IN_EXTENSIONS, extension],
+    profiles: Object.fromEntries(
+      Object.entries(PROFILE_TABLE).map(([name, entry]) => [
+        name,
+        name === "empty" ? entry : { ...entry, tools: [...entry.tools, ...TOOLS] },
+      ]),
+    ) as unknown as ProfileTable,
+  });
+  const harness = await Harness.open(storage, composition.options, ctx);
+  await ensureBots(harness, composition.profiles, Date.now());
+  const mainId = (await harness.snapshot(Bots, ctx))!.mainId as ConversationId;
+  const main = (await harness.conversation(mainId, ctx))!;
+  return { harness, main, started, requests, ...composition };
+}
+
+const results = async (chat: Conversation) =>
+  (await chat.entries({ order: "ascending" }, 100, undefined, ctx)).items.flatMap((entry) => {
+    const message = entry.model?.[0];
+    return message?.role === "toolResult" ? [JSON.stringify(message.content)] : [];
+  });
+
+const taskGraph = async (harness: Harness) => {
+  const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+  observation.detach();
+  return observation.value;
+};
+
+const runControl = (harness: Harness) =>
+  new RunControl({
+    harness,
+    queue: new KeyedSerialQueue(),
+    origins: new Origins(webDoor.origins ?? []),
+    arm: async () => {},
+  });
+
+const stop = (harness: Harness, chat: Conversation) => runControl(harness).stop(chat, "stop-1");
+
+describe("a tool call the owner stops", () => {
+  it("says its outcome is unknown when it can't safely run again, and keeps what it reported", async () => {
+    const { harness, main, started, requests } = await open("acts");
+    try {
+      await main.submit({ type: "input", content: "use the tool", requestId: "web:1" }, ctx);
+      await started;
+      await stop(harness, main);
+      const [result] = await results(main);
+      expect(result).toContain("Tool acts was stopped while it was running");
+      expect(result).toContain("may have happened anyway");
+      expect(result).toContain("Half of it is out.");
+      expect(result).not.toContain("was aborted");
+      // The model reads it with the owner's next message.
+      await (
+        await main.submit({ type: "input", content: "did it work?", requestId: "web:2" }, ctx)
+      ).wait(ctx);
+      expect(requests.at(-1)).toContain("may have happened anyway");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("claims nothing for a tool that is safe to run again", async () => {
+    const { harness, main, started } = await open("reads");
+    try {
+      await main.submit({ type: "input", content: "use the tool", requestId: "web:1" }, ctx);
+      await started;
+      await stop(harness, main);
+      expect((await results(main))[0]).toContain("Tool reads was aborted");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("says it for each of several tools stopped in one round, and only for those", async () => {
+    const { harness, main } = await open(["acts", "reads", "writes"]);
+    try {
+      await main.submit({ type: "input", content: "use the tool", requestId: "web:1" }, ctx);
+      await expect
+        .poll(async () =>
+          (await harness.snapshot(LiveDoc, main.id, ctx))?.tools?.map(({ status }) => status),
+        )
+        .toEqual(["running", "running", "running"]);
+      await stop(harness, main);
+      const said = (await results(main)).join("\n");
+      expect(said).toContain("Tool acts was stopped while it was running");
+      expect(said).toContain("Tool writes was stopped while it was running");
+      expect(said).toContain("Tool reads was aborted");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it.each(["asks", "asksItself"])("says it for %s, stopped after the owner's yes", async (tool) => {
+    const { harness, main, started } = await open(tool);
+    try {
+      await main.submit({ type: "input", content: "use the tool", requestId: "web:1" }, ctx);
+      await expect.poll(async () => approvalsIn(await taskGraph(harness)).length).toBe(1);
+      const graph = await taskGraph(harness);
+      expect(
+        await resolveApproval(
+          harness,
+          graph,
+          approvalsIn(graph)[0]!.id,
+          { decision: "approve", decidedBy: "owner" },
+          Date.now(),
+          ctx,
+        ),
+      ).toEqual({ kind: "resolved" });
+      await started;
+      await stop(harness, main);
+      expect((await results(main))[0]).toContain(`Tool ${tool} was stopped while it was running`);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  // `asks` waits at core's gate, before it runs; `asksItself` runs, then sleeps until the owner answers.
+  it.each(["asks", "asksItself"])(
+    "claims nothing for %s, still waiting for a yes",
+    async (tool) => {
+      const { harness, main } = await open(tool);
+      try {
+        await main.submit({ type: "input", content: "use the tool", requestId: "web:1" }, ctx);
+        await expect
+          .poll(async () =>
+            (await harness.inspect(ctx)).tasks.some(
+              ({ record }) => record.kind === "pi.tool" && record.state.status === "sleeping",
+            ),
+          )
+          .toBe(true);
+        await stop(harness, main);
+        expect((await results(main))[0]).toContain(`Tool ${tool} was aborted`);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+});
+
+describe("a tool call a parent stops on its worker", () => {
+  const stops = ["stop_cobot_run", { name: "Scout" }] as const;
+  const redirects = [
+    "message_cobot",
+    { name: "Scout", text: "other work", mode: "redirect", expectedAssignmentId: "A" },
+  ] as const;
+
+  it.each([
+    ["a Stop", stops, "acts", true],
+    ["a Redirect", redirects, "acts", true],
+    ["a Stop", stops, "reads", false],
+  ] as const)("%s says what may have gone through (%#)", async (_what, call, tool, unknown) => {
+    const { harness, started, profiles } = await open(tool, call);
+    try {
+      const parentId = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "Porter", profile: "default", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      );
+      const workerId = await harness.commit(
+        (tx) =>
+          createCobot(
+            tx,
+            parentId,
+            { name: "Scout", purpose: "Study notes", profile: "default" },
+            profiles,
+          ),
+        ctx,
+      );
+      const parent = (await harness.conversation(parentId, ctx))!;
+      const worker = (await harness.conversation(workerId, ctx))!;
+      await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${parentId}:work`,
+              sender: "Porter",
+              text: "use the tool",
+              hop: 1,
+              destination: {
+                kind: BOT_REPLY_KIND,
+                conversationId: parentId,
+                name: "Scout",
+                hop: 1,
+              },
+              assignmentId: "A",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await started;
+      await (
+        await parent.submit({ type: "input", content: "call it off", requestId: "web:1" }, ctx)
+      ).wait(ctx);
+      const [said] = await results(parent);
+      expect(said).toContain("Cancelled assignment IDs: A.");
+      if (unknown) {
+        expect(said).toContain(`in the middle of using ${tool}`);
+        expect((await results(worker))[0]).toContain("may have happened anyway");
+      } else {
+        expect(said).not.toContain("in the middle of using");
+      }
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  // After the abort, the call has ended. Before it (just before, or as soon as the Stop is stored), whichever comes first
+  // ends the call: the Stop, taken up again, or the tool's own recovery, in Pi Durable's words.
+  it.each([
+    ["after the abort", "the Stop"],
+    ["before the abort", "the Stop"],
+    ["before the abort", "the tool"],
+    ["once it is stored", "the Stop"],
+    ["once it is stored", "the tool"],
+  ] as const)(
+    "still knows what may have gone through when a restart comes %s, and %s goes on first",
+    async (when, first) => {
+      const storage = new ReopenableMemoryStorage();
+      const { harness, main, started, options, profiles } = await open("acts", undefined, storage);
+      const workerId = await harness.commit(
+        (tx) =>
+          createCobot(
+            tx,
+            main.id,
+            { name: "Scout", purpose: "Study notes", profile: "default" },
+            profiles,
+          ),
+        ctx,
+      );
+      const worker = (await harness.conversation(workerId, ctx))!;
+      await harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${main.id}:work`,
+              sender: "MiPi",
+              text: "use the tool",
+              hop: 1,
+              destination: {
+                kind: BOT_REPLY_KIND,
+                conversationId: main.id,
+                name: "Scout",
+                hop: 1,
+              },
+              assignmentId: "A",
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await started;
+      const requestId = `bot:${main.id}:stop`;
+      await harness.commit(
+        (tx) =>
+          beginWorkerControl(
+            tx,
+            { requestId, kind: "stop", parent: main.id, worker: workerId },
+            Date.now(),
+          ),
+        ctx,
+      );
+      let aborted = false;
+      const cutShort: WorkerControlHost = {
+        commit: (change, context) =>
+          aborted ? Promise.reject(new Error("Restarted.")) : harness.commit(change, context),
+        conversation: async () => ({
+          id: workerId,
+          admit: (...args: Parameters<Conversation["admit"]>) => worker.admit(...args),
+          abort: async (...args: Parameters<Conversation["abort"]>) => {
+            if (when === "after the abort") await worker.abort(...args);
+            aborted = true;
+            if (when === "before the abort") throw new Error("Restarted.");
+          },
+        }),
+      };
+      if (when !== "once it is stored") {
+        await expect(
+          finishWorkerControl(cutShort, requestId, ctx, { queue: new KeyedSerialQueue() }),
+        ).rejects.toThrow("Restarted.");
+      }
+      await harness.close(ctx);
+
+      const reopened = await Harness.open(storage, options, ctx);
+      try {
+        reopened.resume();
+        if (first === "the tool") await reopened.waitForIdle(ctx);
+        await runControl(reopened).resume();
+        const [record] = (await reopened.snapshot(WorkerControlDoc, ctx))!.records;
+        expect(record).toMatchObject({ requestId, phase: "done", uncertain: ["acts"] });
+      } finally {
+        await reopened.close(ctx);
+      }
+    },
+  );
+});

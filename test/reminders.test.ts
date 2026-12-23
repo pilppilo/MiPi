@@ -263,7 +263,7 @@ describe("reminders", () => {
       }
     }));
 
-  it("keeps a reminder made by a web turn on the web while a Telegram message waits behind it", () =>
+  it("keeps a reminder made by a web turn on the web when a Telegram message joins that turn after it", () =>
     inObject(async (storage) => {
       const release = Promise.withResolvers<void>();
       const heldSchedule: FauxResponseStep = async () => {
@@ -275,7 +275,7 @@ describe("reminders", () => {
       };
       const agent = await openAgent(storage, [
         heldSchedule,
-        ...said("Scheduled from the web.", "Answering Telegram."),
+        ...said("Scheduled from the web, and your answer."),
       ]);
       try {
         // The chat's conversation exists; a web turn runs in it.
@@ -289,13 +289,15 @@ describe("reminders", () => {
         const conversationId = await boundId(agent.harness);
         const conversation = await agent.harness.conversation(conversationId as never, ctx);
         await conversation!.submit({ type: "input", content: "remind me from the web" }, ctx);
-        // A Telegram message arrives while it runs: queued behind it.
+        // A Telegram message arrives while it runs: read after the tool round, and answered with it (MIPI-157).
         await agent.channel.admit(text(2, "and a question from Telegram"));
         release.resolve();
         await agent.settle();
         const [reminder] = await reminders(agent.harness);
         expect(reminder!.input.destination).toEqual({ kind: "web", conversationId });
-        expect(agent.sent.map(({ text: sent }) => sent)).toContain("Answering Telegram.");
+        expect(agent.sent.map(({ text: sent }) => sent)).toContain(
+          "Scheduled from the web, and your answer.",
+        );
       } finally {
         release.resolve();
         await agent.close();

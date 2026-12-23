@@ -40,6 +40,8 @@ describe("bare core", () => {
       "provider-limits",
       // The approval gate (COD-173): core's, last, so it sees the arguments a call runs with.
       "approvals",
+      // What a stopped call may have done (MIPI-157): core's, for every tool that isn't safe to run again.
+      "stopped-tools",
       // The tool image guard (MIPI-155): a core gate too, after approvals, so no unverified image settles.
       "tool-image-guard",
     ]);
