@@ -492,6 +492,8 @@ export const DEFAULT_MODEL_MAX_TOKENS = 16_000;
 
 /** One model a provider's `/models` list answered with (MIPI-93), with pi-ai's facts when its catalog has it. */
 export interface DiscoveredModel {
+  /** Only present for a complete, explicit effort list from this endpoint. Never inferred from catalog defaults. */
+  readonly publishedEfforts?: ThinkingLevelMap;
   readonly id: string;
   readonly name: string;
   readonly api?: ProviderApi;

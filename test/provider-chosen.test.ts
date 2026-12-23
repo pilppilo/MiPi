@@ -755,3 +755,60 @@ describe("live model discovery", () => {
     }
   });
 });
+
+it("offers explicit live efforts for the same shipped ID but not for incomplete or ID-only discovery", async () => {
+  const id = "deepseek-v4.1-flash";
+  const find = (effort?: unknown) =>
+    parseDiscoveredModels(
+      {
+        data: [
+          {
+            id,
+            ...(effort === undefined
+              ? {}
+              : { capabilities: { reasoning: { supported: true, effort } } }),
+          },
+        ],
+      },
+      MODEL_PROVIDER,
+    )[0]!;
+  for (const effort of [undefined, [], ["high", "future"], ["none"], "low"]) {
+    expect(find(effort).publishedEfforts).toBeUndefined();
+  }
+  const found = find(["low", "max"]);
+  expect(found.publishedEfforts).toEqual({
+    off: null,
+    minimal: null,
+    low: "low",
+    medium: null,
+    high: null,
+    xhigh: null,
+    max: "max",
+  });
+  expect(found.inCatalog).toBe(true);
+  const models = createGoModels(() => "fake-test-key");
+  const runtime = new ProviderRuntime(models);
+  runtime.apply({
+    providers: [],
+    models: [
+      {
+        kind: "override",
+        provider: MODEL_PROVIDER,
+        modelId: id,
+        thinkingLevelMap: found.publishedEfforts,
+      },
+    ],
+  });
+  const list = new ModelList(
+    [{ provider: MODEL_PROVIDER, label: "Test", catalog: () => [], liveIds: async () => [id] }],
+    fetch,
+    undefined,
+    runtime,
+  );
+  expect((await list.models()).models).toEqual([
+    expect.objectContaining({ id, supportedThinkingLevels: ["low", "max"] }),
+  ]);
+  expect((await list.require({ provider: MODEL_PROVIDER, modelId: id })).compat).toMatchObject({
+    thinkingFormat: "deepseek",
+  });
+});

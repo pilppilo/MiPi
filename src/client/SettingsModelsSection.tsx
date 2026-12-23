@@ -30,6 +30,7 @@ import {
   type DiscoveredModel,
   type ModelSetting,
   type ModelThinkingLevel,
+  type ThinkingLevelMap,
   type ProviderSetting,
   type VaultLock,
 } from "../protocol.ts";
@@ -686,6 +687,13 @@ type ModelDetails = Pick<
   "contextWindow" | "maxTokens" | "input" | "reasoning" | "supportedThinkingLevels"
 >;
 
+/** Published effort maps are complete. Partial owner overrides still need the active catalog facts. */
+function completeEfforts(map: ThinkingLevelMap | undefined) {
+  return map !== undefined && MODEL_THINKING_LEVELS.every((level) => map[level] !== undefined)
+    ? MODEL_THINKING_LEVELS.filter((level) => map[level] !== null)
+    : undefined;
+}
+
 function ModelFacts({ model }: { readonly model: ModelDetails }) {
   const levels = MODEL_THINKING_LEVELS.filter((level) =>
     model.supportedThinkingLevels?.includes(level),
@@ -876,6 +884,9 @@ export function ProviderEditor({
   const [removeKey, setRemoveKey] = useState(false);
   const [chosen, setChosen] = useState<readonly string[]>();
   const [models, setModels] = useState<ReadonlyMap<string, ModelSetting | null>>(new Map());
+  const [removedCustom, setRemovedCustom] = useState<
+    ReadonlyMap<string, Extract<ModelSetting, { kind: "custom" }>>
+  >(new Map());
   const [modelEditor, setModelEditor] = useState<ModelDraftEditor>();
   // Each opening of a chosen model's Fine-tune starts from its current limits: the page stays mounted under the
   // model page, so a new key drops whatever was typed and left there.
@@ -931,6 +942,20 @@ export function ProviderEditor({
     if (model?.kind === "custom") customModels.set(modelId, model);
     if (model === null) customModels.delete(modelId);
   }
+  // A formerly custom ID may also be selected in the new catalog. Display and edit the effective row only once.
+  const savedCustom = new Set(
+    modelSettings.filter((model) => model.kind === "custom").map((model) => model.id),
+  );
+  const pickedCatalog = picked.filter((modelId) => !savedCustom.has(modelId));
+  const isCatalog = (model: DiscoveredModel) =>
+    !custom && model.inCatalog && !savedCustom.has(model.id);
+  function effectiveCustom(model: Extract<ModelSetting, { kind: "custom" }>) {
+    if (!model.reasoning || model.supportedThinkingLevels !== undefined) return model;
+    const active = currentModels.find((item) => item.id === model.id && item.source === "custom");
+    return active === undefined
+      ? model
+      : { ...model, supportedThinkingLevels: active.supportedThinkingLevels };
+  }
   const controlsDisabled = disabled || busy || discovering;
   const editingDisabled = controlsDisabled || remaining !== undefined;
 
@@ -952,6 +977,7 @@ export function ProviderEditor({
     setChosen(undefined);
     setDiscoveredCatalog(new Map());
     setModels(new Map());
+    setRemovedCustom(new Map());
     setModelEditor(undefined);
     resetDiscovery();
   }
@@ -1013,6 +1039,16 @@ export function ProviderEditor({
 
   function stageModel(modelId: string, model: ModelSetting | null) {
     if (remaining === undefined) {
+      const previous = customModels.get(modelId);
+      if (model === null && previous?.kind === "custom") {
+        setRemovedCustom((removed) => new Map(removed).set(modelId, previous));
+      } else if (model !== null && removedCustom.has(modelId)) {
+        setRemovedCustom((removed) => {
+          const next = new Map(removed);
+          next.delete(modelId);
+          return next;
+        });
+      }
       setModels((previous) => new Map(previous).set(modelId, model));
       return;
     }
@@ -1167,9 +1203,14 @@ export function ProviderEditor({
 
   /** A chosen catalog model's facts with the staged override, else the saved one, applied. */
   function chosenModel(modelId: string) {
-    const facts = catalog.get(modelId) ?? discoveredCatalog.get(modelId);
+    const base = catalog.get(modelId) ?? discoveredCatalog.get(modelId);
     const staged = models.get(modelId);
     const override = staged?.kind === "override" ? staged : overrideOf(options, id, modelId);
+    const levels = completeEfforts(override?.thinkingLevelMap);
+    const facts =
+      base === undefined || levels === undefined
+        ? base
+        : { ...base, supportedThinkingLevels: levels };
     const contextWindow = override?.contextWindow ?? facts?.contextWindow;
     const maxTokens = override?.maxTokens ?? facts?.maxTokens;
     const model: ModelWithLimits | undefined =
@@ -1231,9 +1272,22 @@ export function ProviderEditor({
       return undefined;
     }
     // Before a lookup and before Fine-tune opens: a model already on this provider isn't added again.
-    if (customModels.has(modelId) || picked.includes(modelId)) {
+    if (customModels.has(modelId) || pickedCatalog.includes(modelId)) {
       setModelError("A model with this ID is already selected.");
       return undefined;
+    }
+    const removed = removedCustom.get(modelId);
+    if (removed !== undefined) {
+      const restored = {
+        ...draft,
+        editing: true,
+        form: {
+          ...customModelForm(effectiveCustom(removed)),
+          name: draft.form.name.trim() || removed.name,
+        },
+      };
+      setModelEditor(restored);
+      return restored;
     }
     const existing = currentModels.find((model) => model.id === modelId);
     let defaults: Omit<DiscoveredModel, "api"> | undefined =
@@ -1295,7 +1349,7 @@ export function ProviderEditor({
     if (resolved === undefined) return;
     const { form, defaults } = resolved;
     const modelId = form.id.trim();
-    if (!draft.editing && (customModels.has(modelId) || picked.includes(modelId))) {
+    if (!resolved.editing && (customModels.has(modelId) || pickedCatalog.includes(modelId))) {
       setModelError("A model with this ID is already selected.");
       return;
     }
@@ -1321,7 +1375,20 @@ export function ProviderEditor({
         sub.show("model-fine-tune");
         return;
       }
-      stageModel(modelId, checked.value);
+      const removed = removedCustom.get(modelId);
+      let setting = checked.value;
+      // Restoring a row as it was should not pin previously inherited effort defaults.
+      if (
+        setting.kind === "custom" &&
+        removed?.reasoning === true &&
+        removed.supportedThinkingLevels === undefined &&
+        setting.supportedThinkingLevels?.join() ===
+          customModelForm(effectiveCustom(removed)).levels.join()
+      ) {
+        const { supportedThinkingLevels: _levels, ...inherited } = setting;
+        setting = inherited;
+      }
+      stageModel(modelId, setting);
     }
     setTouched(true);
     sub.back();
@@ -1329,7 +1396,7 @@ export function ProviderEditor({
 
   function toggleDiscovered(model: DiscoveredModel, checked: boolean) {
     setTouched(true);
-    if (!custom && model.inCatalog) {
+    if (isCatalog(model)) {
       selectCatalog(model.id, checked);
       return;
     }
@@ -1337,7 +1404,7 @@ export function ProviderEditor({
       stageModel(model.id, null);
       return;
     }
-    const saved = modelSettings.find((item) => item.kind === "custom" && item.id === model.id);
+    const saved = removedCustom.get(model.id);
     if (saved !== undefined) {
       stageModel(model.id, saved);
       return;
@@ -1468,6 +1535,7 @@ export function ProviderEditor({
                       setIdentity(event.currentTarget.value);
                       setKey("");
                       setModels(new Map());
+                      setRemovedCustom(new Map());
                       setModelEditor(undefined);
                       resetDiscovery();
                     }}
@@ -1571,7 +1639,7 @@ export function ProviderEditor({
         <section aria-label="Selected models">
           <Caption>Models</Caption>
           <div className="ui-group" role="group" aria-label="Models">
-            {picked.map((modelId) => {
+            {pickedCatalog.map((modelId) => {
               const { facts, contextWindow, maxTokens, model } = chosenModel(modelId);
               return (
                 <div key={modelId} className="models-row" data-model={id + "/" + modelId}>
@@ -1620,14 +1688,18 @@ export function ProviderEditor({
                         <ModelFacts
                           model={{
                             ...model,
-                            supportedThinkingLevels: customModelForm(model).levels,
+                            supportedThinkingLevels: customModelForm(effectiveCustom(model)).levels,
                           }}
                         />
                       </>
                     }
                     disabled={!modelRevisable(model.id)}
                     onClick={() =>
-                      editModel({ kind: "custom", editing: true, form: customModelForm(model) })
+                      editModel({
+                        kind: "custom",
+                        editing: true,
+                        form: customModelForm(effectiveCustom(model)),
+                      })
                     }
                   />
                 </div>
@@ -1739,6 +1811,64 @@ export function ProviderEditor({
     </Page>
   );
 
+  // A refresh proposes changes, never writes them. The normal Save path applies only the rows the owner accepts.
+  const effortUpdates = (discovered ?? []).flatMap((found) => {
+    const levels = completeEfforts(found.publishedEfforts);
+    if (levels === undefined || found.publishedEfforts === undefined) return [];
+    const own = customModels.get(found.id);
+    const { facts, override } = chosenModel(found.id);
+    const current =
+      own?.kind === "custom"
+        ? customModelForm(effectiveCustom(own)).levels
+        : isCatalog(found) && picked.includes(found.id)
+          ? facts?.supportedThinkingLevels
+          : undefined;
+    if (current === undefined || current.join() === levels.join()) return [];
+    // Keep deliberate wire aliases on levels that are still supported.
+    const thinkingLevelMap = { ...found.publishedEfforts };
+    for (const level of levels) {
+      const alias = override?.thinkingLevelMap?.[level];
+      if (typeof alias === "string") thinkingLevelMap[level] = alias;
+    }
+    const update: ModelSetting =
+      own?.kind === "custom"
+        ? { ...own, reasoning: true, supportedThinkingLevels: levels }
+        : {
+            ...override,
+            kind: "override",
+            provider: id,
+            modelId: found.id,
+            thinkingLevelMap,
+          };
+    return [
+      <ActionRow
+        key={found.id}
+        disabled={editingDisabled}
+        onClick={() => {
+          setTouched(true);
+          stageModel(found.id, update);
+        }}
+      >
+        Use provider efforts for {found.id}: {current.map(effortName).join(", ") || "Off"} →{" "}
+        {levels.map(effortName).join(", ")}
+      </ActionRow>,
+    ];
+  });
+
+  function discoveryFacts(found: DiscoveredModel): ModelDetails {
+    const selected = customModels.get(found.id);
+    const customRow = selected ?? removedCustom.get(found.id);
+    if (customRow?.kind === "custom") {
+      return {
+        ...customRow,
+        supportedThinkingLevels: customModelForm(effectiveCustom(customRow)).levels,
+      };
+    }
+    // For catalog rows show the efforts that selecting the row actually uses. Any published
+    // difference is shown separately for review, never silently applied by the checkbox.
+    return isCatalog(found) ? (chosenModel(found.id).model ?? found) : found;
+  }
+
   const discovery = (
     <Page title="Available models" backLabel={title} onBack={sub.back}>
       <section aria-label="Available models">
@@ -1765,6 +1895,9 @@ export function ProviderEditor({
                 />
               </FieldRow>
             </Group>
+            {effortUpdates.length > 0 ? (
+              <Group label="Effort changes · choose which to save">{effortUpdates}</Group>
+            ) : null}
             <Group label="Models found">
               {discovered
                 .filter((model) =>
@@ -1778,12 +1911,12 @@ export function ProviderEditor({
                       <>
                         <span className="ui-mono">{model.id}</span>
                         {" · "}
-                        <ModelFacts model={catalog.get(model.id) ?? model} />
+                        <ModelFacts model={discoveryFacts(model)} />
                       </>
                     }
                     checked={
-                      !custom && model.inCatalog
-                        ? picked.includes(model.id)
+                      isCatalog(model)
+                        ? pickedCatalog.includes(model.id)
                         : customModels.has(model.id)
                     }
                     disabled={editingDisabled}

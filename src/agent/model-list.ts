@@ -114,9 +114,15 @@ export class ModelList {
     this.#generations.set(provider, (this.#generations.get(provider) ?? 0) + 1);
   }
 
+  /** A live catalog already read for this provider. Configuration writes do not fetch a new one. */
+  cachedLiveIds(provider: string, now: number = Date.now()): ReadonlySet<string> | undefined {
+    const cached = this.#live.get(provider);
+    return cached !== undefined && now - cached.at < CACHE_MS ? cached.ids : undefined;
+  }
+
   async #liveIds(source: ModelListSource, now: number): Promise<ReadonlySet<string>> {
-    const cached = this.#live.get(source.provider);
-    if (cached !== undefined && now - cached.at < CACHE_MS) return cached.ids;
+    const cached = this.cachedLiveIds(source.provider, now);
+    if (cached !== undefined) return cached;
     const generation = this.#generations.get(source.provider);
     let live: string[];
     const key = await this.#readKey?.(source.provider);

@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import { Vault } from "../src/agent/vault.ts";
 import { toBase64 } from "../src/lib/vault-key.ts";
 import worker from "../src/worker/index.ts";
-import { PROVIDER_SETTINGS_CHANGED, type VaultItem, type VaultList } from "../src/protocol.ts";
+import {
+  type DiscoveredModel,
+  PROVIDER_SETTINGS_CHANGED,
+  type VaultItem,
+  type VaultList,
+} from "../src/protocol.ts";
 
 const PERSONAL = "/api/vault/personal";
 const PERSONAL_ITEMS = PERSONAL + "/items";
@@ -237,18 +242,45 @@ describe("the owner Vault API", () => {
       const brandNew = builtin.models.find(({ id }) => id === "brand-new-model");
       expect(brandNew).toMatchObject({ name: "Brand new", inCatalog: false });
       // A custom draft, OpenAI-shaped.
-      answer = () => Response.json({ data: [{ id: "big-model" }] });
-      expect(
-        await metadata(
-          await post({
-            kind: "custom",
-            baseUrl: "https://llm.example.com/v1",
-            api: "openai-completions",
-            apiKey: draftKey,
-          }),
-          200,
-        ),
-      ).toMatchObject({ models: [{ id: "big-model", name: "big-model", inCatalog: false }] });
+      answer = () =>
+        Response.json({
+          data: [
+            {
+              id: "big-model",
+              capabilities: { reasoning: { supported: true, effort: ["none", "high"] } },
+            },
+            { id: "id-only" },
+          ],
+        });
+      const customDraft = await metadata<{ models: DiscoveredModel[] }>(
+        await post({
+          kind: "custom",
+          baseUrl: "https://llm.example.com/v1",
+          api: "openai-completions",
+          apiKey: draftKey,
+        }),
+        200,
+      );
+      expect(customDraft).toMatchObject({
+        models: [
+          {
+            id: "big-model",
+            name: "big-model",
+            inCatalog: false,
+            publishedEfforts: {
+              off: "none",
+              minimal: null,
+              low: null,
+              medium: null,
+              high: "high",
+              xhigh: null,
+              max: null,
+            },
+          },
+          { id: "id-only" },
+        ],
+      });
+      expect(customDraft.models[1]).not.toHaveProperty("publishedEfforts");
       expect(seen.at(-1)).toMatchObject({
         url: "https://llm.example.com/v1/models",
         auth: `Bearer ${draftKey}`,
