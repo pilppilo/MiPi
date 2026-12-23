@@ -538,6 +538,15 @@ export async function beginWorkerControl(
   return { kind: "begun", record: copy(record) };
 }
 
+/** The answer of the run a control meant to abort, when it ended by itself first. */
+async function ownAnswer(tx: Tx, aborts: readonly number[]): Promise<number | undefined> {
+  for (const id of aborts) {
+    const settled = await tx.submission(id as SubmissionId);
+    if (settled?.type === "input" && settled.status === "done") return settled.answer;
+  }
+  return undefined;
+}
+
 type WorkerHandle = Pick<Conversation, "id" | "admit" | "abort">;
 
 /** What drives a control: a tool's execution API, or the harness after a restart. */
@@ -596,7 +605,12 @@ export async function finishWorkerControl(
         const uncertain =
           worker === undefined || stored?.abortedAfter === undefined
             ? []
-            : await outcomeUnknownSince(tx, worker.id, stored.abortedAfter);
+            : await outcomeUnknownSince(
+                tx,
+                worker.id,
+                stored.abortedAfter,
+                await ownAnswer(tx, stored.aborts),
+              );
         if (worker !== undefined) await releaseQueuedInputs(tx, worker.id, stored?.kept ?? []);
         return setPhase(tx, requestId, next, uncertain.length === 0 ? {} : { uncertain });
       }, context);

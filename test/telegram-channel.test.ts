@@ -210,6 +210,7 @@ async function openAgent(
     advance: (publication) => {
       if (answers.observes(publication)) answers.refresh();
       if (isTelegramChange(publication)) channel.refresh();
+      composition.pauses.observe(publication);
     },
     end: () => {},
   });
@@ -1049,7 +1050,7 @@ describe("Telegram bursts (COD-174)", () => {
   it("answers three quick idle messages with one turn, and later input can't stretch the window", () =>
     inObject(async (storage) => {
       const agent = await openAgent(storage, {
-        responses: answers("All three", "And the late one"),
+        responses: answers("All four"),
       });
       try {
         const start = clock.now;
@@ -1062,7 +1063,8 @@ describe("Telegram bursts (COD-174)", () => {
           { firstUpdateId: 1, deadline: start + BATCH_WINDOW_MS },
         ]);
         expect(agent.channel.wake()).toEqual({ active: true, at: start + BATCH_WINDOW_MS });
-        // Past the deadline, before any alarm: the late window goes out first, then this message on its own.
+        // Past the deadline, before any alarm: the late window goes out first, then this message on its own, which the
+        // same run reads (MIPI-157).
         clock.now = start + 2_500;
         await agent.channel.admit(text(4, "four"));
         await agent.settle();
@@ -1071,17 +1073,26 @@ describe("Telegram bursts (COD-174)", () => {
           "one\n\ntwo\n\nthree",
           "four",
         ]);
-        expect(agent.sent.map(({ text: sent }) => sent)).toEqual(["All three", "And the late one"]);
+        expect(agent.sent.map(({ text: sent }) => sent)).toEqual(["All four"]);
       } finally {
         await agent.close();
       }
     }));
 
-  it("sends messages that arrive during a run with the next turn, and answers them once", () =>
+  /** Answers only a request that holds `word`; any other hangs, as a model that is still thinking. */
+  const onceRead =
+    (word: string, answer: ReturnType<typeof fauxAssistantMessage>): FauxResponseStep =>
+    ({ messages }) =>
+      JSON.stringify(messages.filter(({ role }) => role !== "system")).includes(word)
+        ? answer
+        : new Promise(() => {});
+
+  it("reads messages that arrive during a run in that run, and answers them once (MIPI-157)", () =>
     inObject(async (storage) => {
-      const release = Promise.withResolvers<void>();
       const agent = await openAgent(storage, {
-        responses: [held(release.promise, "First"), fauxAssistantMessage([fauxText("Rest")])],
+        responses: Array.from({ length: 5 }, () =>
+          onceRead("four", fauxAssistantMessage([fauxText("For all.")])),
+        ),
       });
       try {
         await agent.channel.admit(text(1, "first"));
@@ -1096,22 +1107,15 @@ describe("Telegram bursts (COD-174)", () => {
         }
         expect((await channelState(agent.harness)).staged ?? []).toEqual([]);
         expect((await channelState(agent.harness)).inputs).toHaveLength(4);
-        release.resolve();
         await agent.settle();
         const conversationId = (await boundId(agent.harness))!;
-        // The run was only writing its answer, so they come next, in one turn: `steeringMode: "all"`.
         expect(await userTexts(agent.harness, conversationId)).toEqual([
           "first",
           "two",
           "three",
           "four",
         ]);
-        const conversation = await agent.harness.conversation(conversationId as never, ctx);
-        const page = await conversation!.entries({ order: "ascending" }, 50, undefined, ctx);
-        expect(page.items.filter((entry) => entry.model?.[0]?.role === "assistant")).toHaveLength(
-          2,
-        );
-        expect(agent.sent.map(({ text: sent }) => sent)).toEqual(["First", "Rest"]);
+        expect(agent.sent.map(({ text: sent }) => sent)).toEqual(["For all."]);
       } finally {
         await agent.close();
       }
@@ -1119,21 +1123,20 @@ describe("Telegram bursts (COD-174)", () => {
 
   it("sends one notice when the turn several messages joined fails", () =>
     inObject(async (storage) => {
-      const release = Promise.withResolvers<void>();
-      const failing: FauxResponseStep = () =>
-        fauxAssistantMessage([], { stopReason: "error", errorMessage: "provider down" });
+      const failure = fauxAssistantMessage([], {
+        stopReason: "error",
+        errorMessage: "provider down",
+      });
       const agent = await openAgent(storage, {
-        responses: [held(release.promise, "First"), ...Array.from({ length: 8 }, () => failing)],
+        responses: Array.from({ length: 12 }, () => onceRead("three", failure)),
       });
       try {
         await agent.channel.admit(text(1, "first"));
         await endWindow(agent);
         await agent.channel.admit(text(2, "two"));
         await agent.channel.admit(text(3, "three"));
-        release.resolve();
         await agent.settle();
-        const [answer, notice, ...rest] = agent.sent.map(({ text: sent }) => sent);
-        expect(answer).toBe("First");
+        const [notice, ...rest] = agent.sent.map(({ text: sent }) => sent);
         expect(notice).toMatch(/^I couldn't answer that/);
         expect(rest).toEqual([]);
       } finally {
@@ -1164,14 +1167,12 @@ describe("Telegram bursts (COD-174)", () => {
       }
     }));
 
-  it("answers the window next when a web turn started during the wait and is writing its answer", () =>
+  it("answers the window in the web turn that started during the wait (MIPI-157)", () =>
     inObject(async (storage) => {
-      const release = Promise.withResolvers<void>();
       const agent = await openAgent(storage, {
-        responses: [
-          held(release.promise, "Web answer"),
-          fauxAssistantMessage([fauxText("Telegram answer")]),
-        ],
+        responses: Array.from({ length: 3 }, () =>
+          onceRead("from telegram", fauxAssistantMessage([fauxText("For both.")])),
+        ),
       });
       try {
         await agent.channel.admit(text(1, "from telegram"));
@@ -1179,14 +1180,13 @@ describe("Telegram bursts (COD-174)", () => {
         const conversation = await agent.harness.conversation(conversationId as never, ctx);
         await conversation!.submit({ type: "input", content: "from the web" }, ctx);
         await endWindow(agent);
-        release.resolve();
         await agent.settle();
         expect(await userTexts(agent.harness, conversationId)).toEqual([
           "from the web",
           "from telegram",
         ]);
-        // Telegram gets the answer to its own message, not the web's.
-        expect(agent.sent.map(({ text: sent }) => sent)).toEqual(["Telegram answer"]);
+        // Written after its message was read, so Telegram gets no answer that was only the web's.
+        expect(agent.sent.map(({ text: sent }) => sent)).toEqual(["For both."]);
       } finally {
         await agent.close();
       }

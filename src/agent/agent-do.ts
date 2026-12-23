@@ -2293,6 +2293,8 @@ export class MipiAgent extends DurableObject<Env> {
         advance: (publication) => {
           // Each source decides which commits make it look again (`WakeSource.observes`).
           this.#wakeSources.observe(publication);
+          // A message waiting to steer a run is read at once, not after the whole answer (MIPI-157).
+          composition.pauses.observe(publication);
           // Each conversation's newest stored entry: the list's unread dots, from the commit itself (COD-197).
           const heads = new Map<number, number>();
           for (const change of publication.changes) {
@@ -3569,7 +3571,8 @@ export class MipiAgent extends DurableObject<Env> {
               type: "input",
               content: prepared ? [{ type: "text", text }, ...prepared.parts] : text,
               requestId,
-              whenBusy: command.mode ?? "followUp",
+              // A tab that didn't know yet that a run had begun names no mode: read soon, as every other owner message.
+              whenBusy: command.mode ?? "steer",
             });
             return { id };
           }, BACKGROUND_CONTEXT),

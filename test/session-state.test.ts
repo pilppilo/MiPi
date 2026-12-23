@@ -15,6 +15,7 @@ import {
   parseClientCommand,
   parseServerEventEnvelope,
   type ConversationSummary,
+  PAUSE_CALL,
 } from "../src/protocol.ts";
 
 const usage = {
@@ -286,6 +287,121 @@ describe("session state", () => {
         toolCalls: [{ callId: "call-1", name: "get_weather", args: { location: "Vienna" } }],
       }),
     ]);
+  });
+
+  it("shows what a response cut short had said, and nothing of how it was cut (MIPI-157)", () => {
+    const cut = (id: number, text: string) => ({
+      type: "entry" as const,
+      id,
+      conversationId: 1,
+      kind: "pi.assistant",
+      model: [
+        {
+          ...assistant(text),
+          stopReason: "toolUse" as const,
+          content: [
+            ...(text === "" ? [] : [{ type: "text" as const, text }]),
+            {
+              type: "toolCall" as const,
+              id: `${PAUSE_CALL}_${id}`,
+              name: PAUSE_CALL,
+              arguments: {},
+            },
+          ],
+        },
+      ],
+    });
+    const result = (id: number) => ({
+      type: "entry" as const,
+      id,
+      conversationId: 1,
+      kind: "pi.tool-result",
+      data: { diagnostics: [] },
+      model: [
+        {
+          role: "toolResult" as const,
+          toolCallId: `${PAUSE_CALL}_${id - 1}`,
+          toolName: PAUSE_CALL,
+          content: [{ type: "text" as const, text: "The answer stopped here." }],
+          isError: false,
+          timestamp: 1,
+        },
+      ],
+    });
+    const state = show(
+      initialSessionState,
+      viewOf([cut(3, "The first half"), result(4), cut(5, ""), result(6)], {
+        "pi.live": {
+          run: { taskId: 5, inputs: [3], turns: 1 },
+          tools: [{ callId: `${PAUSE_CALL}_5`, name: PAUSE_CALL, status: "running", taskId: 8 }],
+        },
+      }),
+    );
+    const { entries, tools } = state.snapshots[1]!;
+    expect(entries).toEqual([
+      expect.objectContaining({ role: "assistant", text: "The first half" }),
+    ]);
+    expect(entries[0]).not.toHaveProperty("toolCalls");
+    expect(entries[0]).not.toHaveProperty("ended");
+    expect(tools).toEqual([]);
+  });
+
+  it("shows a call of that name the model made itself, beside its real one (MIPI-157)", () => {
+    const call = (id: string, name: string) => ({
+      type: "toolCall" as const,
+      id,
+      name,
+      arguments: {},
+    });
+    const failed = {
+      type: "entry" as const,
+      id: 4,
+      conversationId: 1,
+      kind: "pi.tool-result",
+      data: { diagnostics: [] },
+      model: [
+        {
+          role: "toolResult" as const,
+          toolCallId: "call-2",
+          toolName: PAUSE_CALL,
+          content: [{ type: "text" as const, text: "Not available" }],
+          isError: true,
+          timestamp: 1,
+        },
+      ],
+    };
+    const state = show(
+      initialSessionState,
+      viewOf(
+        [
+          {
+            type: "entry" as const,
+            id: 3,
+            conversationId: 1,
+            kind: "pi.assistant",
+            model: [
+              {
+                ...assistant(""),
+                stopReason: "toolUse" as const,
+                content: [call("call-1", "schedule"), call("call-2", PAUSE_CALL)],
+              },
+            ],
+          },
+          failed,
+        ],
+        {
+          "pi.live": {
+            run: { taskId: 5, inputs: [3], turns: 1 },
+            tools: [{ callId: "call-2", name: PAUSE_CALL, status: "done", taskId: 8 }],
+          },
+        },
+      ),
+    );
+    const { entries, tools } = state.snapshots[1]!;
+    expect(entries.map(({ role }) => role)).toEqual(["assistant", "tool"]);
+    expect(entries[0]!.toolCalls!.map(({ name }) => name)).toEqual(["schedule", PAUSE_CALL]);
+    expect(entries[1]!.toolResult).toMatchObject({ callId: "call-2", isError: true });
+    expect(tools.map(({ callId }) => callId)).toEqual(["call-2"]);
   });
 
   it("shows tool progress, compactions, the agent, and usage from the view's documents", () => {

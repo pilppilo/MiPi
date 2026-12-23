@@ -119,9 +119,17 @@ const queued = async ({ harness }: Agent, chat: Conversation) =>
 const texts = async ({ harness }: Agent, chat: Conversation) =>
   (await userTexts(harness, chat.id)).map((message) => message.replace(/^\[[^\]\n]*\]\n/, ""));
 
-const withAgent = (responses: FauxResponseStep[], test: (agent: Agent) => Promise<void>) =>
+/**
+ * `pauses` off (the default here): a message sent while a response is `held` is read after that response's tools, as
+ * one that arrives while a tool runs. Reading one while the model thinks or writes is in `pauses.test.ts`.
+ */
+const withAgent = (
+  responses: FauxResponseStep[],
+  test: (agent: Agent) => Promise<void>,
+  pauses = false,
+) =>
   inObject(async (storage) => {
-    const agent = await openAgent(storage, responses);
+    const agent = await openAgent(storage, responses, false, undefined, () => true, false, pauses);
     try {
       await test(agent);
     } finally {
@@ -465,18 +473,22 @@ describe("steering (MIPI-71)", () => {
     });
   });
 
-  it("answers a steer next when the run is only writing its answer", async () => {
+  it("answers a steer in the same run when that is only writing its answer (MIPI-157 PR 5a-2)", async () => {
     const writing = held(fauxAssistantMessage([fauxText("First.")]));
-    await withAgent([writing.step, ...said("Second.")], async (agent) => {
-      const chat = await main(agent.harness);
-      const first = await web(chat, "long");
-      await writing.started;
-      const steered = await web(chat, "also this", "steer");
-      writing.release();
-      const [one, two] = [await first.wait(ctx), await steered.wait(ctx)];
-      expect([one.status, two.status]).toEqual(["done", "done"]);
-      expect((one as { answer: number }).answer).not.toBe((two as { answer: number }).answer);
-    });
+    await withAgent(
+      [writing.step, ...said("For both.")],
+      async (agent) => {
+        const chat = await main(agent.harness);
+        const first = await web(chat, "long");
+        await writing.started;
+        // Never released: the message doesn't wait for the answer.
+        const steered = await web(chat, "also this", "steer");
+        const [one, two] = [await first.wait(ctx), await steered.wait(ctx)];
+        expect([one.status, two.status]).toEqual(["done", "done"]);
+        expect((one as { answer: number }).answer).toBe((two as { answer: number }).answer);
+      },
+      true,
+    );
   });
 
   it("still answers Telegram when a web steer joins a run Telegram started", async () => {

@@ -51,6 +51,7 @@ import { approvalsExtension } from "./approvals.ts";
 import type { ChatImages } from "./chat-images.ts";
 import { ToolImages } from "./tool-images.ts";
 import { toolImageGuardExtension } from "./tool-image-guard.ts";
+import { Pauses } from "./pauses.ts";
 import { stoppedToolsExtension } from "./stopped-tools.ts";
 import type { DiagSink } from "./diag.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
@@ -136,7 +137,9 @@ export const WORKING_SECTION_TEXT =
   "a comment or asking how it is going, answer briefly and carry on with the work. A message without a tool call " +
   "ends your turn, so while work is left, write that answer in the same message as your next tool call, never by " +
   "itself. For work of several steps, open with a line on what you are about to do, add a short update when there " +
-  "is news, and end with the full result, worded for whoever asked for the work.";
+  "is news, and end with the full result, worded for whoever asked for the work. If a new message cut your answer " +
+  "short, whoever asked hasn't received it: once you have dealt with the message, give the whole answer again, unless " +
+  "it is no longer wanted.";
 
 /** Only where there are tools to work with. Static per tool set (pi-ledger L3). */
 export const workingSectionText = (toolNames: readonly string[]): string | undefined =>
@@ -202,6 +205,8 @@ export interface AgentComposition {
   /** Origin, delivery and the doors' pending inputs, as the doors and extensions registered them. */
   readonly connectors: Connectors;
   readonly toolImages: ToolImages;
+  /** Cuts a response short for a waiting message: the Durable Object shows it every stored commit. */
+  readonly pauses: Pauses;
   /** The provider pieces (usage readers, model lists) the extensions in use registered. */
   readonly providers: Providers;
   readonly modelPayload: ModelPayloadTransform | undefined;
@@ -240,9 +245,12 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const core = coreExtensions(() => profiles);
   // The approval gate (COD-173) runs after every other `beforeTool` hook, on the arguments the call will run with.
   const toolImages = new ToolImages(config.toolImages);
+  // A message that arrives while the model thinks or writes is read at once (MIPI-157).
+  const pauses = new Pauses();
   const gates = [
     approvalsExtension(() => extensions.tools),
     stoppedToolsExtension(() => extensions.tools),
+    pauses.extension(),
     toolImageGuardExtension(toolImages, () => extensions.untrustedTools),
   ];
   const extensions = resolveExtensions(core, config.extensions, gates);
@@ -341,8 +349,8 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const options: HarnessOptions = {
     models:
       typeof models === "function"
-        ? () => guardImages(models(), imageDiag)
-        : guardImages(models, imageDiag),
+        ? () => pauses.wrap(guardImages(models(), imageDiag))
+        : pauses.wrap(guardImages(models, imageDiag)),
     registry,
     settings: {
       // The default selection, in the order core fixes: a conversation edits it only by `{ remove }`.
@@ -380,6 +388,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     profiles,
     connectors,
     toolImages,
+    pauses,
     providers,
     modelPayload,
     vaultProviders,

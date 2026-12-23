@@ -65,15 +65,20 @@ export function stoppedToolsExtension(tools: () => ReadonlyMap<string, ToolRegis
   });
 }
 
-/** The tools stopped or cut off while they ran, by the results a conversation got after the entry `after`: each name once. */
+/**
+ * The tools stopped or cut off while they ran, by the results a conversation got after the entry `after`: each name once.
+ * `answer` is set when the run meant had answered by itself: what came after it belongs to later runs. Not the results
+ * right after it, though: a run that a cap ended has its last tool calls as its answer (`RoundBudget`).
+ */
 export async function outcomeUnknownSince(
   tx: Tx,
   conversationId: ConversationId,
   after: number,
+  answer?: number,
 ): Promise<string[]> {
   const names = new Set<string>();
   let cursor: Cursor | undefined;
-  do {
+  scan: do {
     const page = await tx.scanEntries(
       { conversationId, minEntryId: (after + 1) as EntryId, order: "ascending" },
       RAW_ENTRY_BATCH,
@@ -81,6 +86,7 @@ export async function outcomeUnknownSince(
     );
     for (const entry of page.items) {
       const message = entry.model?.[0];
+      if (answer !== undefined && entry.id > answer && message?.role !== "toolResult") break scan;
       if (!ToolResultEntry.is(entry) || message?.role !== "toolResult") continue;
       if (
         entry.data.diagnostics.some(({ code }) => code === OUTCOME_UNKNOWN || code === INTERRUPTED)
