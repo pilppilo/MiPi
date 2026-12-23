@@ -736,13 +736,22 @@ describe("host socket and sessions", () => {
       }
     });
 
-    it("answers 200 for a token nobody has, and revokes nothing", async () => {
+    it("answers 200 for a token nobody has, and revokes and logs nothing", async () => {
       const l = lane();
       const machine = await pair(l);
       for (const token of [newRefreshToken(), machine.access, "mpr1_short", "junk"]) {
         expect((await revoke(l, form(token))).status, token).toBe(200);
       }
       expect(await paired(l, machine.id)).toMatchObject({ paired: true });
+      const revocations = async () =>
+        (await runInDurableObject(l.stub, (agent) => agent.diagEvents())).filter(
+          ({ kind }) => kind === "pc.revoked",
+        );
+      expect(await revocations()).toEqual([]);
+      // One is logged for a token that is a machine's, and none for the same token again.
+      await revoke(l, form(machine.refresh));
+      await revoke(l, form(machine.refresh));
+      expect(await revocations()).toHaveLength(1);
     });
 
     it("answers anything but pi-env's request at the edge, without waking the agent", async () => {
