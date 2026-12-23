@@ -35,6 +35,9 @@ jobs:
       # then a save in one container restored into the next.
       - name: Build and smoke-test the sandbox image
         run: node test/sandbox-image-smoke.mjs
+      # MIPI-153: the real pinned pi-env daemon against MiPi's relay constants, session client and ExecutionEnv.
+      - name: Smoke-test the pinned pi-env protocol
+        run: node test/pi-env-protocol-smoke.mjs
 
   # MIPI-164: the Windows one-liner against the real pinned pi-env and its scheduled task, which no other job can run.
   windows-install:
