@@ -3,6 +3,7 @@ import { LineScanner } from "@earendil-works/pi-durable/env";
 import { expect } from "vitest";
 import type { Requester } from "../../src/extensions/optional/computers/files.ts";
 import type { FrameJson } from "../../src/extensions/optional/computers/frames.ts";
+import { PI_ENV_VERSION } from "../../src/extensions/optional/computers/install.ts";
 import { parsePath } from "../../src/extensions/optional/computers/paths.ts";
 import { PiEnvError, type Reply } from "../../src/extensions/optional/computers/session.ts";
 
@@ -108,7 +109,7 @@ export class FakePc implements Requester {
     });
     switch (op) {
       case "hello":
-        return done({ protocol: 1, version: "1.10.0", os: this.os, home: this.home });
+        return done({ protocol: 1, version: PI_ENV_VERSION, os: this.os, home: this.home });
       case "realpath":
         return done({ path: this.#resolve(json.path as string) });
       case "opendir": {

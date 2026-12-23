@@ -284,6 +284,7 @@ describe("Pi seam contract", () => {
       "hook",
       "hookTask",
       "keepQueuedInputs",
+      "recordUsage",
       "releaseQueuedInputs",
       "section",
       "settleWithdrawn",
@@ -372,7 +373,7 @@ describe("Pi seam contract", () => {
       return { result, used: [...new Set(used)] };
     };
     const read = await run(piTools.createReadTool(), { path: "/w/a" });
-    expect(read.used).toEqual(["absolutePath", "exists", "openBinaryReader"]);
+    expect(read.used).toEqual(["absolutePath", "openBinaryReader"]);
     expect(read.result).toMatchObject({ code: "permission_denied" });
     const edit = await run(piTools.createEditTool(), {
       path: "/w/a",
@@ -392,6 +393,45 @@ describe("Pi seam contract", () => {
       expect(ran.used).toEqual(["exec"]);
       expect(ran.result.message).toBe("Command timed out after 3 seconds");
     }
+  });
+
+  it("asks the environment to place every spelling of a path that read and edit try (MIPI-186)", async () => {
+    // MiPi's folder and denylist rules are in `absolutePath` (`computers/env.ts`): a spelling that skipped it would skip them.
+    const placed: string[] = [];
+    const opened: string[] = [];
+    const stop = (path: string) => {
+      opened.push(path);
+      return { ok: false, error: new piTools.FileError("permission_denied", "stop here") };
+    };
+    const environment = {
+      id: "fake",
+      cwd: "/w",
+      absolutePath: async (path: string) => {
+        placed.push(path);
+        return { ok: true, value: path };
+      },
+      exists: async (path: string) => ({ ok: true, value: path === "/w/it\u2019s" }),
+      canonicalPath: async (path: string) => stop(path),
+      fileInfo: async (path: string) => stop(path),
+      openBinaryReader: async (path: string) => stop(path),
+    };
+    const run = async (tool: { execute(...args: any[]): Promise<any> }, args: object) => {
+      placed.length = 0;
+      opened.length = 0;
+      await tool.execute(args, { env: environment }, ctx).catch(() => undefined);
+      return { placed: [...new Set(placed)], opened: [...new Set(opened)] };
+    };
+    const edits = [{ oldText: "one", newText: "two" }];
+    // The name on disk has a curly apostrophe; the model typed a plain one.
+    const found = { placed: ["/w/it's", "/w/it\u2019s"], opened: ["/w/it\u2019s"] };
+    expect(await run(piTools.createReadTool(), { path: "/w/it's" })).toEqual(found);
+    expect(await run(piTools.createEditTool(), { path: "/w/it's", edits })).toEqual(found);
+    // `write` never respells, and none of them drops a leading `@` any more.
+    const written = await run(piTools.createWriteTool(), { path: "@types/it's", content: "x" });
+    expect(written.placed).toEqual(["@types/it's"]);
+    expect((await run(piTools.createReadTool(), { path: "@types/a" })).opened).toEqual([
+      "@types/a",
+    ]);
   });
 
   it("builds runtime providers through pi-ai's provider API (COD-270)", async () => {
@@ -659,6 +699,26 @@ describe("Pi seam contract", () => {
         expect(
           Object.keys((await harness.snapshot(durable.UsageDoc, root.id, ctx))?.models ?? {}),
         ).toEqual(["faux/faux-1"]);
+        // Side calls add theirs beside it, every counter a provider reports included.
+        const spent = {
+          input: 3,
+          output: 2,
+          cacheRead: 0,
+          cacheWrite: 4,
+          cacheWrite1h: 4,
+          reasoning: 1,
+          totalTokens: 9,
+          cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 1, total: 3 },
+        };
+        for (let calls = 0; calls < 2; calls += 1) {
+          await harness.commit(
+            (tx) => durable.recordUsage(tx, root.id, "models", "faux/side", spent),
+            ctx,
+          );
+        }
+        expect(
+          (await harness.snapshot(durable.UsageDoc, root.id, ctx))?.models["faux/side"],
+        ).toMatchObject({ reasoning: 2, cacheWrite1h: 8, totalTokens: 18, cost: { total: 6 } });
 
         const entries = (await root.entries({}, 50, undefined, ctx)).items;
         // `run.first` is the run's first entry: the user message the echo call answers.
@@ -1437,7 +1497,9 @@ it("clamps per-field model limits and fits a real PNG through the image seam", a
   ).toBe(8);
   const limits = fitLimits();
   expect(limits).toEqual({ maxWidth: 1568, maxHeight: 1568, maxBytes: 1048576 });
-  expect(fitLimits({ inputLimits: { images: { resize: { maxWidth: 500 } } } })).toEqual({
+  expect(
+    fitLimits({ ...goModels()[0]!, inputLimits: { images: { resize: { maxWidth: 500 } } } }),
+  ).toEqual({
     ...limits,
     maxWidth: 500,
   });

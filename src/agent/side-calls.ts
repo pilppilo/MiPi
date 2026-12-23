@@ -6,44 +6,11 @@
  *
  */
 import { observeSideResponse } from "./limits.ts";
-import type { AssistantMessage, MutableModels, Usage } from "./pi/ai.ts";
+import type { AssistantMessage, MutableModels } from "./pi/ai.ts";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
-import { type ConversationId, type Harness, ProviderDoc, UsageDoc } from "./pi/durable.ts";
+import { type ConversationId, type Harness, ProviderDoc } from "./pi/durable.ts";
 
 const context = BACKGROUND_CONTEXT;
-
-const zeroUsage = (): Usage => ({
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-});
-
-function addUsage(total: Usage, usage: Usage): void {
-  total.input += usage.input;
-  total.output += usage.output;
-  total.cacheRead += usage.cacheRead;
-  total.cacheWrite += usage.cacheWrite;
-  total.totalTokens += usage.totalTokens;
-  for (const key of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) {
-    total.cost[key] += usage.cost[key];
-  }
-}
-
-/** Adds a request's spend to the conversation's `pi.usage`, in the caller's commit, as Pi Durable's own requests do. */
-export async function recordUsage(
-  tx: Parameters<Parameters<Harness["commit"]>[0]>[0],
-  conversationId: ConversationId,
-  model: { readonly provider: string; readonly id: string },
-  usage: Usage,
-): Promise<void> {
-  const ledger = await tx.doc(UsageDoc, conversationId);
-  const key = `${model.provider}/${model.id}`;
-  ledger.models[key] ??= zeroUsage();
-  addUsage(ledger.models[key] as Usage, usage);
-}
 
 /** The conversation's identity with the provider (OpenCode Go refuses a request without one), given if it has none. */
 export async function providerSession(
@@ -59,12 +26,15 @@ export async function providerSession(
   );
 }
 
-/** The model a side call used, as `recordUsage` keys it. */
+/** The model a side call used. */
 export type SideCallModel = { readonly provider: string; readonly id: string };
+
+/** The key of a side call's spend among the conversation's models in `pi.usage`, as Pi Durable's own requests have it. */
+export const usageKey = ({ provider, id }: SideCallModel): string => `${provider}/${id}`;
 
 /**
  * Asks the conversation's model one user message. Resolves undefined when the conversation or its model is gone;
- * throws what the provider throws. The caller records `reply.usage` with `recordUsage`, in the commit that uses the
+ * throws what the provider throws. The caller records `reply.usage` with Pi's `recordUsage` (`usageKey`), in the commit that uses the
  * reply, so the spend and what it bought are stored together.
  */
 export async function sideCall(

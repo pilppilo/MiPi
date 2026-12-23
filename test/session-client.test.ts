@@ -1400,6 +1400,39 @@ describe("drafts and instant send (MIPI-129)", () => {
       expect(transcript?.entries.map(({ id }) => id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
   });
+  it("keeps healing a live gap that a later view widens (MIPI-186)", async () => {
+    // From Pi Durable 1.11.0 a missing run is one gap: a view further on widens the one already there.
+    const { client, transport } = open();
+    transport.receive(snapshot([...CONTROL, "chat.boundedHistory"]));
+    transport.receive(displayed([1, 2, 3, 4]));
+    const empty = displayed([]);
+    transport.receive({ ...empty, view: { ...empty.view, before: 6 } });
+    const later = displayed([10, 11]);
+    transport.receive({ ...later, view: { ...later.view, before: 9 } });
+    const pages = () => transport.sent.filter((frame) => frame.type === "conversation.entries");
+    for (const ids of [
+      [5, 6],
+      [7, 8, 9],
+    ]) {
+      await turn();
+      const page = pages().at(-1)!;
+      expect(page).toMatchObject({ minEntryId: ids[0], order: "ascending" });
+      transport.receive({
+        type: "command.result",
+        command: "conversation.entries",
+        requestId: page.requestId,
+        ok: true,
+        conversationId: 1,
+        page: { items: displayed(ids).view.entries },
+      });
+    }
+    await turn();
+    expect(pages()).toHaveLength(2);
+    expect(client.getState().session.snapshots[1]?.gaps).toEqual([]);
+    expect(client.getState().session.snapshots[1]?.entries.map(({ id }) => id)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    ]);
+  });
   const connectedImages = () => {
     const made = open();
     made.transport.receive(snapshot([...CONTROL, "chat.images"]));

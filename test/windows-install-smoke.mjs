@@ -5,7 +5,7 @@
 // installs pi-env for the current user, so it refuses to run outside CI.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -132,7 +132,10 @@ try {
   assert.notEqual(thirdAgent, secondAgent);
   assert.equal(enrollment().serverId, id, "the recovery code changed the computer's id");
 
-  // A folder where pi-env writes the new binary makes the replacement fail after the old agent has stopped.
+  // As pi-env 1.10.0 leaves it, with no version recorded: from 1.11.0 an install over the same version keeps the binary,
+  // and this one must replace it. A folder where pi-env writes the new one makes that fail, after the old agent stopped.
+  const { version: _recorded, ...older } = enrollment();
+  writeFileSync(join(data, "agent.json"), JSON.stringify(older));
   mkdirSync(join(data, "bin", "pi-env.new"));
   const failed = await oneLiner();
   assert.notEqual(failed.code, 0, "the install should have failed");

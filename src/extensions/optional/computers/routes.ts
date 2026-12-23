@@ -4,7 +4,7 @@
  * installer scripts. Matched exactly, case-sensitively, on the raw path
  * (`new URL(request.url).pathname`, never decoded), so `%2F` inside an id stays encoded and matches nothing.
  *
- * pi-ledger L25: the paths of pi-env's relay protocol (`packages/env/docs/agent.md`, pi-env 1.10.0).
+ * pi-ledger L25: the paths of pi-env's relay protocol (`packages/env/docs/agent.md`, pi-env 1.11.0).
  */
 
 /** A lowercase UUIDv4: the server id pi-env makes when it enrolls. Any other form is refused at the token endpoint. */

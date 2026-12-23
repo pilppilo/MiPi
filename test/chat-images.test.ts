@@ -2,6 +2,7 @@ import { GO_MODELS_URL } from "../src/extensions/optional/opencode-go/models.ts"
 import { admitChecked, checkInbox, FULL } from "../src/agent/admission.ts";
 import { expect, it, vi } from "vitest";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { goModels } from "../src/agent/pi/models.ts";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { type Op, applyImmutable } from "@earendil-works/chord/delta";
 import { createHarnessOptions } from "../src/agent/composition.ts";
@@ -606,7 +607,11 @@ it.each([
   const conversationId = 1 as Parameters<ToolImages["checkActive"]>[1];
   const commit = vi.fn();
   const result = await new ToolImages(fitter).prepare(
-    { conversationId, model: { input: ["text", "image"] }, images: [{ data: "AAAA" }] },
+    {
+      conversationId,
+      model: { ...goModels()[0]!, input: ["text", "image"] },
+      images: [{ data: "AAAA" }],
+    },
     { taskId: 1, conversationId, commit } as unknown as Parameters<ToolImages["prepare"]>[1],
     ctx,
   );

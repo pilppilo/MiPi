@@ -407,9 +407,11 @@ describe("a tool call a parent stops on its worker", () => {
           id: workerId,
           admit: (...args: Parameters<Conversation["admit"]>) => worker.admit(...args),
           abort: async (...args: Parameters<Conversation["abort"]>) => {
-            if (when === "after the abort") await worker.abort(...args);
+            const result =
+              when === "after the abort" ? await worker.abort(...args) : { withdrawn: [] };
             aborted = true;
             if (when === "before the abort") throw new Error("Restarted.");
+            return result;
           },
         }),
       };

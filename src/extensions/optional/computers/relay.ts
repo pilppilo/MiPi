@@ -14,7 +14,7 @@
  * Every socket and session lives in this Durable Object's memory while a call runs: an eviction or deploy ends them,
  * and the call fails clearly instead of running again.
  *
- * pi-ledger L25: Radius' host protocol v5 and its OAuth answers, as pi-env 1.10.0 speaks them
+ * pi-ledger L25: Radius' host protocol v5 and its OAuth answers, as pi-env 1.11.0 speaks them
  * (`packages/env/daemon/src/agent/relay.rs`, `oauth.rs`, `channel.rs`).
  */
 import type {
