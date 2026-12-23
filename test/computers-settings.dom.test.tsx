@@ -426,4 +426,30 @@ describe("Settings → Computers", () => {
       "Remove farmland (7f7a6359)?",
     );
   });
+
+  it("warns with waiting tone when Check reports a pi-env version mismatch", async () => {
+    const computer = {
+      id: "6e7a6359-0000-4000-8000-000000000000",
+      name: "Desk PC",
+      roots: [],
+      paired: true,
+      online: true,
+    };
+    vi.stubGlobal("fetch", async (input: string) => {
+      if (input === "/api/computers/check") {
+        return Response.json({
+          hello: { version: "1.9.1", expectedVersion: "1.10.0" },
+          exec: { exitCode: 0, output: "mipi-check\n" },
+          milliseconds: 42,
+        });
+      }
+      return Response.json({ enabled: true, computers: [computer] });
+    });
+    await show();
+    await press("Check");
+    const detail = document.querySelector(".ui-row-detail--waiting");
+    expect(detail?.closest(".ui-row")?.querySelector(".ui-row-title")?.textContent).toBe("Status");
+    expect(detail?.textContent).toContain("pi-env 1.9.1 differs from expected 1.10.0");
+    expect(detail?.textContent).toContain("re-run the install command");
+  });
 });
