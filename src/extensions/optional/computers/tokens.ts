@@ -182,6 +182,9 @@ const random = (bytes: number): Uint8Array<ArrayBuffer> =>
 /** A new refresh token. */
 export const newRefreshToken = (): string => `mpr1_${base64url(random(32))}`;
 
+/** What `newRefreshToken` makes, so the edge can tell any other text was never one of MiPi's. */
+export const REFRESH_TOKEN = /^mpr1_[A-Za-z0-9_-]{43}$/;
+
 /** The device code is private to the waiting daemon. Its shorter user code is typed by the owner. */
 export const newDeviceCode = (): string => base64url(random(32));
 
