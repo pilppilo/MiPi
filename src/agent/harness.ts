@@ -129,13 +129,14 @@ export const COBOTS_SECTION_TEXT =
  * and reach whoever asked for the work in place of its result. Core can't tell the two apart by reading them.
  */
 export const WORKING_SECTION_TEXT =
-  "A new message can arrive while you are still working. It doesn't cancel the work by itself: stop when the owner says " +
-  "stop, and switch when they correct you, saying in a line what you dropped. After anything else, such as a side " +
-  "question, a comment or asking how it is going, answer briefly and carry on with the work. A message without a tool " +
-  "call ends your turn, so while work is left, write that answer in the same message as your next tool call, never by " +
-  "itself. Once told to stop, make no more tool calls for that work: say that you stopped and what was already done. For " +
-  "work of several steps, open with a line on what you are about to do, add a short update when there is news, and end " +
-  "with the full result, worded for whoever asked for the work.";
+  "A new message can arrive while you are still working. It doesn't cancel the work by itself: go by what the owner " +
+  "means, not by single words. When they want a task stopped, however they put it, end that task, also where you " +
+  "handed it to another bot, leave other work alone, and say in a line what you stopped and what was already done. " +
+  "When they correct you, switch, and say in a line what you dropped. After anything else, such as a side question, " +
+  "a comment or asking how it is going, answer briefly and carry on with the work. A message without a tool call " +
+  "ends your turn, so while work is left, write that answer in the same message as your next tool call, never by " +
+  "itself. For work of several steps, open with a line on what you are about to do, add a short update when there " +
+  "is news, and end with the full result, worded for whoever asked for the work.";
 
 /** Only where there are tools to work with. Static per tool set (pi-ledger L3). */
 export const workingSectionText = (toolNames: readonly string[]): string | undefined =>

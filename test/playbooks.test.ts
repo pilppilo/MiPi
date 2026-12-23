@@ -90,7 +90,12 @@ describe("playbook texts", () => {
     expect(workingSectionText(["schedule"])).toBe(WORKING_SECTION_TEXT);
     // The rule the run depends on: an answer without a tool call ends it.
     expect(WORKING_SECTION_TEXT).toContain("in the same message as your next tool call");
-    expect(WORKING_SECTION_TEXT).toContain("Once told to stop, make no more tool calls");
+    // "Stop" means a task, in whatever words: ending it can take a tool call, and other work goes on.
+    expect(WORKING_SECTION_TEXT).toContain("go by what the owner means, not by single words");
+    expect(WORKING_SECTION_TEXT).toContain(
+      "also where you handed it to another bot, leave other work alone",
+    );
+    expect(WORKING_SECTION_TEXT).not.toContain("no more tool calls");
   });
 
   it("split the bots and plugs playbooks by the tools offered", () => {
