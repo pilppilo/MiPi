@@ -4,6 +4,7 @@ import {
   parseScheduledInstruction,
   parseStamp,
   queuedInputs,
+  isPauseCall,
   QUEUE_RESUMED_KIND,
   WORK_CANCELLED_KIND,
   ResetEntry,
@@ -336,19 +337,21 @@ export function conversationSnapshot(
   return {
     id,
     entries: view.items.flatMap((item) =>
-      item.kind === "entry" ? [transcriptEntry(item.entry, id)] : [],
+      item.kind === "entry" && !isEmptyPause(item.entry) ? [transcriptEntry(item.entry, id)] : [],
     ),
     earlier: view.items[0]?.kind === "earlier",
     gaps: view.items.filter((item): item is TranscriptGap => item.kind === "gap"),
     live: liveConversation(live.run !== undefined, partial, live.generation?.retry),
-    tools: (live.tools ?? []).map((slot) => ({
-      callId: slot.callId,
-      name: slot.name,
-      status: slot.status,
-      ...(slot.output === undefined ? {} : { output: slot.output }),
-      ...(slot.details === undefined ? {} : { details: slot.details }),
-      ...(slot.diagnostics === undefined ? {} : { diagnostics: slot.diagnostics }),
-    })),
+    tools: (live.tools ?? [])
+      .filter(({ callId }) => !isPauseCall(callId))
+      .map((slot) => ({
+        callId: slot.callId,
+        name: slot.name,
+        status: slot.status,
+        ...(slot.output === undefined ? {} : { output: slot.output }),
+        ...(slot.details === undefined ? {} : { details: slot.details }),
+        ...(slot.diagnostics === undefined ? {} : { diagnostics: slot.diagnostics }),
+      })),
     compactions: (live.compactions ?? []).map(({ taskId, trigger, blocking }) => ({
       taskId,
       reason: trigger,
@@ -406,6 +409,20 @@ function liveConversation(
     text: partial === undefined ? "" : assistantText(partial.content),
     ...(retry === undefined ? {} : { retry }),
   };
+}
+
+/**
+ * The parts of a response cut short to read a new message (MIPI-157) that say nothing: the made-up call's result, and
+ * the response itself when it had no text yet. What it did say shows as an ordinary message.
+ */
+function isEmptyPause(entry: EntryRecord): boolean {
+  const message = entry.model?.[0];
+  if (message?.role === "toolResult") return isPauseCall(message.toolCallId);
+  return (
+    message?.role === "assistant" &&
+    message.content.some((part) => part.type === "toolCall" && isPauseCall(part.id)) &&
+    assistantText(message.content).length === 0
+  );
 }
 
 function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry {
@@ -497,7 +514,7 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
   const toolCalls =
     first?.role === "assistant"
       ? first.content.flatMap((part) =>
-          part.type === "toolCall"
+          part.type === "toolCall" && !isPauseCall(part.id)
             ? [{ callId: part.id, name: part.name, args: part.arguments }]
             : [],
         )
