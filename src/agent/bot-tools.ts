@@ -349,7 +349,7 @@ function refusalText(refusal: WorkerTargetRefusal, name: string): string {
     case "choose":
       return `Nothing was stopped yet: ${name} has ${refusal.assignments.length} assignments from you. Work out from the conversation which the owner means, then call this again with its expectedAssignmentId, or with all if they mean all of it. Ask only if you can't tell.\n${list}`;
     case "merged":
-      return `Nothing was stopped: ${name} answers several of these together, as the list says, so one of those can't be cancelled alone. To drop just one that is running, message ${name} with mode steer and that expectedAssignmentId: say which to drop and to finish the rest. If it already finished, leave it out when the answer comes. Set all to true only if the owner means everything listed here.\n${list}`;
+      return `Nothing was stopped: ${name} answers several of these together, as the list says, so one of those can't be cancelled alone. To drop just one that is running, message ${name} with mode steer and that expectedAssignmentId: say which to drop and to finish the rest. If it already finished, leave it out when the answer comes. Use the stop tool with all set to true only if the owner means everything listed here.\n${list}`;
     default: {
       const _: never = refusal;
       return staleAssignment;

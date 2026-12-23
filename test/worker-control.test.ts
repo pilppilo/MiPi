@@ -2323,6 +2323,8 @@ describe("a stop does what it is asked, with no rules of its own (MIPI-184)", ()
             },
           ]);
           expect(merged).toContain("message Walker with mode steer");
+          // Named, since a Redirect gets this text too, and the message tools have no `all`.
+          expect(merged).toContain("Use the stop tool with all set to true only if");
           expect(steered).toContain("Steered Walker's work");
           // The run goes on with the message on its way to it, and D still waits behind it.
           expect(await agent.cancelled()).toEqual([["A"]]);
