@@ -18,6 +18,7 @@ import { HOST_PING, HOST_PONG } from "../src/extensions/optional/computers/relay
 import { DEVICE_GRANT } from "../src/extensions/optional/computers/device.ts";
 import { rootProblem } from "../src/extensions/optional/computers/admin.ts";
 import {
+  newRefreshToken,
   relayKeyProblem,
   signAccess,
   tokenKey,
@@ -272,6 +273,7 @@ describe("relay paths", () => {
     const id = "0123abcd-4567-4890-abcd-ef0123456789";
     expect(matchRoute("/v1/oauth/token")).toEqual({ kind: "token" });
     expect(matchRoute("/v1/oauth/device")).toEqual({ kind: "device" });
+    expect(matchRoute("/v1/oauth/revoke")).toEqual({ kind: "revoke" });
     expect(matchRoute("/v1/pair/install.sh")).toEqual({ kind: "install", os: "linux" });
     expect(matchRoute("/v1/pair/install.ps1")).toEqual({ kind: "install", os: "windows" });
     expect(matchRoute(`/v1/servers/${id}/connect`)).toEqual({ kind: "host", serverId: id });
@@ -295,6 +297,8 @@ describe("relay paths", () => {
       "/v1/oauth/device/",
       "/v1/pair/install.sh/",
       "/v1/oauth/token/",
+      "/v1/oauth/revoke/",
+      "/v1/oauth/REVOKE",
     ]) {
       expect(matchRoute(path), path).toBeUndefined();
     }
@@ -646,6 +650,139 @@ describe("host socket and sessions", () => {
         await l.token({ grant_type: "refresh_token", refresh_token: machine.refresh })
       ).json()) as object,
     ).toMatchObject({ error: "invalid_grant" });
+  });
+
+  describe("a machine signs itself out, as pi-env uninstall does (MIPI-185)", () => {
+    const revoke = (l: Lane, fields: Record<string, string>, method = "POST") =>
+      l.call(
+        new Request(`${base}/v1/oauth/revoke`, {
+          method,
+          ...(method === "POST"
+            ? {
+                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams(fields).toString(),
+              }
+            : {}),
+        }),
+      );
+    /** The form pi-env 1.11.0 sends. */
+    const form = (token: string) => ({
+      token,
+      client_id: "pi-env",
+      token_type_hint: "refresh_token",
+    });
+    const paired = async (l: Lane, id: string) =>
+      (await l.admin("GET", "/computers")).body.computers.find(
+        (computer: { id: string }) => computer.id === id,
+      );
+
+    it("closes its socket, ends its tokens, and keeps its record and folders", async () => {
+      const l = lane();
+      const [machine, other] = [await pair(l), await pair(l, serverId(), "Other PC")];
+      await l.admin("POST", "/roots", { computer: machine.id, roots: ["/srv/project"] });
+      const host = await connectHost(l, machine);
+      const response = await revoke(l, form(machine.refresh));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await host.box.close()).toMatchObject({ code: 1008 });
+      expect(
+        (await l.token({ grant_type: "refresh_token", refresh_token: machine.refresh })).status,
+      ).toBe(400);
+      expect(
+        (await l.upgrade(`/v1/servers/${machine.id}/connect`, machine.access, "pi-server.host.v5"))
+          .status,
+      ).toBe(401);
+      expect(await paired(l, machine.id)).toMatchObject({
+        name: "Test PC",
+        roots: ["/srv/project"],
+        paired: false,
+        online: false,
+      });
+      expect(await paired(l, other.id)).toMatchObject({ paired: true });
+      // Again, as after an answer that was lost: still done.
+      expect((await revoke(l, form(machine.refresh))).status).toBe(200);
+    });
+
+    it("works while Computers is paused, and leaves it paused", async () => {
+      const l = lane();
+      const machine = await pair(l);
+      await l.admin("POST", "/switch", { enabled: false });
+      expect((await revoke(l, form(machine.refresh))).status).toBe(200);
+      expect((await l.admin("GET", "/computers")).body).toMatchObject({ enabled: false });
+      expect(await paired(l, machine.id)).toMatchObject({ paired: false });
+    });
+
+    it("takes an expired token and the one before the last, which can't refresh any more", async () => {
+      for (const which of ["expired", "previous"] as const) {
+        const l = lane();
+        const machine = await pair(l);
+        if (which === "previous") {
+          await l.token({ grant_type: "refresh_token", refresh_token: machine.refresh });
+        }
+        await runInDurableObject(l.stub, (_agent, state) => {
+          state.storage.sql.exec(
+            which === "expired"
+              ? `UPDATE ${GRANTS_TABLE} SET refresh_expires_at = 1`
+              : `UPDATE ${GRANTS_TABLE} SET previous_until = 1`,
+          );
+        });
+        expect(
+          (await l.token({ grant_type: "refresh_token", refresh_token: machine.refresh })).status,
+          which,
+        ).toBe(400);
+        expect(await paired(l, machine.id), which).toMatchObject({ paired: true });
+        expect((await revoke(l, form(machine.refresh))).status, which).toBe(200);
+        expect(await paired(l, machine.id), which).toMatchObject({ paired: false });
+      }
+    });
+
+    it("answers 200 for a token nobody has, and revokes nothing", async () => {
+      const l = lane();
+      const machine = await pair(l);
+      for (const token of [newRefreshToken(), machine.access, "mpr1_short", "junk"]) {
+        expect((await revoke(l, form(token))).status, token).toBe(200);
+      }
+      expect(await paired(l, machine.id)).toMatchObject({ paired: true });
+    });
+
+    it("answers anything but pi-env's request at the edge, without waking the agent", async () => {
+      let woken = 0;
+      const l = lane({}, { on: false });
+      const laneEnv = {
+        ...l.laneEnv,
+        AGENT: new Proxy(env.AGENT, {
+          get(target, name) {
+            if (name === "getByName" || name === "get") woken += 1;
+            const value = Reflect.get(target, name, target) as unknown;
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }),
+      } as Env;
+      const ask = async (body: string, method = "POST") =>
+        (
+          await worker.fetch(
+            new Request(`${base}/v1/oauth/revoke`, {
+              method,
+              ...(method === "POST"
+                ? { headers: { "Content-Type": "application/x-www-form-urlencoded" }, body }
+                : {}),
+            }),
+            laneEnv,
+          )
+        ).status;
+      const token = newRefreshToken();
+      expect(await ask("", "GET")).toBe(405);
+      expect(await ask(`token=${token}`)).toBe(400);
+      expect(await ask(`token=${token}&client_id=other`)).toBe(400);
+      expect(await ask("client_id=pi-env")).toBe(400);
+      expect(await ask("client_id=pi-env&token=")).toBe(400);
+      expect(await ask(`client_id=pi-env&token=${token}&token=${token}`)).toBe(400);
+      expect(await ask(`client_id=pi-env&token=${"x".repeat(5000)}`)).toBe(413);
+      expect(await ask("client_id=pi-env&token=junk")).toBe(200);
+      expect(woken).toBe(0);
+      expect(await ask(`client_id=pi-env&token=${token}`)).toBe(200);
+      expect(woken).toBeGreaterThan(0);
+    });
   });
 
   it("never sends the web door's events to a machine's socket", async () => {

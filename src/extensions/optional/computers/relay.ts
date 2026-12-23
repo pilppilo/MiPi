@@ -5,6 +5,7 @@
  *
  * - `POST /v1/oauth/device`: start an owner-approved device pairing.
  * - `POST /v1/oauth/token`: exchange an approved device code, recovery code or refresh token for tokens.
+ * - `POST /v1/oauth/revoke`: `pi-env uninstall` (from 1.11.0) signs its machine out, also while computers are paused.
  * - `GET /v1/servers/<serverId>/connect` (`pi-server.host.v5`): the machine's one host socket, kept open while it is
  *   on. Its idle `ping` is answered by the runtime's auto-response, so an idle machine never wakes the agent.
  * - `GET /v1/servers/<serverId>/channels/<connectionId>` (`pi-server.channel.v1`): a channel MiPi announced, one per
@@ -32,6 +33,7 @@ import {
   DEVICE_TTL_SECONDS,
   oauthForm,
   requestedComputer,
+  revokedToken,
 } from "./device.ts";
 import { PiEnvSession } from "./session.ts";
 import { ComputerStore, type SessionGrant } from "./store.ts";
@@ -172,6 +174,12 @@ export class ComputersRuntime implements GatewayRuntime {
     if (route === undefined) return notFound();
     const key = await this.key();
     if (key.kind !== "key") return notFound();
+    // Before the switch is asked: an uninstall while computers are paused must still sign the machine out.
+    if (route.kind === "revoke") {
+      return request.method === "POST"
+        ? this.#revoke(request)
+        : json({ error: "Method not allowed" }, 405, { Allow: "POST" });
+    }
     if (!this.store.enabled()) return paused();
     switch (route.kind) {
       case "install":
@@ -659,6 +667,20 @@ export class ComputersRuntime implements GatewayRuntime {
       expiresAt: Math.floor(now / 1000) + ACCESS_TTL_SECONDS,
     });
     return json(tokenReply(accessToken, refreshToken), 200);
+  }
+
+  /**
+   * A machine signs itself out (RFC 7009). `200` also for a token that is nobody's: there is nothing left to revoke, and
+   * pi-env removes nothing from the PC until it hears `200`. The machine's record stays until the owner removes it.
+   */
+  async #revoke(request: Request): Promise<Response> {
+    const form = await oauthForm(request);
+    if (form === undefined) return json({ error: "invalid_request" }, 413);
+    const token = revokedToken(form);
+    if (token === undefined) return oauthError("invalid_request", "Invalid revocation request.");
+    const computer = this.store.computerByAnyRefresh(await hashSecret(token));
+    if (computer !== undefined) this.revoke(computer, "pi-env was uninstalled on it");
+    return json({}, 200);
   }
 
   /** A new grant for a machine, with its first tokens. */

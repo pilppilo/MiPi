@@ -412,6 +412,20 @@ export class ComputerStore {
       : { computer: row.computer, grantId: row.grant_id, issuedAt: row.issued_at };
   }
 
+  /**
+   * The machine whose grant a refresh token (by hash) belongs to, for its revocation: also an expired token, and the one
+   * before the last whatever its grace. Neither may refresh any more, but the PC that holds it must still be signed out.
+   */
+  computerByAnyRefresh(hash: string): string | undefined {
+    return this.#tables()
+      .exec<{ computer: string }>(
+        `SELECT computer FROM ${GRANTS_TABLE} WHERE refresh_hash = ? OR previous_hash = ?`,
+        hash,
+        hash,
+      )
+      .toArray()[0]?.computer;
+  }
+
   /** Rotates a grant's refresh token; the one used stays valid for a short grace. */
   rotateRefresh(computer: string, usedHash: string, newHash: string, now: number): void {
     this.#tables().exec(
