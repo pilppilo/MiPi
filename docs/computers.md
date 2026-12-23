@@ -100,6 +100,8 @@ pnpm computers revoke --computer <id>      # its connection drops and its tokens
 pnpm computers remove --computer <id>      # revoked and forgotten
 ```
 
+**Uninstalling pi-env on the PC** (`pi-env uninstall`, there) is separate from removing it here. From pi-env 1.11.0 it signs the PC out of MiPi first, also while Computers is off, so the PC then shows as revoked with its name and folders kept; choose **Remove** to forget it. pi-env 1.10.0 only removes itself: the PC shows as offline until you revoke or remove it. If MiPi can't be reached, 1.11.0 removes nothing and says so; `pi-env uninstall --force` goes on anyway, and you then revoke or remove the PC here.
+
 A wrong or missing option prints the problem and the usage line and exits with code 2; missing credentials print one line and exit with code 1.
 
 A revoked PC reports `revoked` in `pi-env status` and tries again every 5 minutes. To bring it back, pair it again with `pnpm computers pair --computer <id>`: a code bound to that PC, which keeps its id, name and roots. Roots must be absolute folders, never a drive, `/`, a home folder or a path with `..`.

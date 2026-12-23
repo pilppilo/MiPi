@@ -1,4 +1,4 @@
-/** pi-ledger L25: pi-env's RFC 8628 device request and token grant. */
+/** pi-ledger L25: pi-env's RFC 8628 device request and token grant, and its RFC 7009 revocation. */
 import { readCapped } from "../../../lib/read-capped.ts";
 import { SERVER_ID } from "./routes.ts";
 
@@ -28,4 +28,12 @@ export function requestedComputer(form: URLSearchParams): string | undefined {
   )
     return undefined;
   return id;
+}
+
+/** The token a revocation names, or undefined when it isn't pi-env's request: answered `400`, never as revoked. */
+export function revokedToken(form: URLSearchParams): string | undefined {
+  const client = form.getAll("client_id");
+  const token = form.getAll("token");
+  if (client.length !== 1 || client[0] !== "pi-env" || token.length !== 1) return undefined;
+  return token[0] === "" ? undefined : token[0];
 }
