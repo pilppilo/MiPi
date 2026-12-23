@@ -627,6 +627,20 @@ async function saidMidRun(
   return said;
 }
 
+/**
+ * Whether an answer already holds what was said earlier, as whole lines of its own. Never by a looser match: a short
+ * side answer ("No") is also part of other words ("Note"), and losing it is worse than saying something twice.
+ */
+function repeats(answer: string, part: string): boolean {
+  const lines = (value: string) =>
+    value
+      .trim()
+      .split("\n")
+      .map((line) => `${line.trim()}\n`)
+      .join("");
+  return `\n${lines(answer)}`.includes(`\n${lines(part)}`);
+}
+
 type Settled =
   | {
       readonly source: "direct";
@@ -900,7 +914,7 @@ export async function reconcileAnswers(
         answer,
       );
       const parts = [
-        ...said.filter((part) => !text.includes(part)),
+        ...said.filter((part) => !repeats(text, part)),
         ...(nothing || (text.length === 0 && said.length > 0) ? [] : [text]),
       ];
       await send(destination, {

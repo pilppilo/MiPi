@@ -12,11 +12,11 @@ MIPI-157 PR 5a-1: Carrying on after a side question, Telegram messages that reac
 **Changed**
 
 - A Telegram message sent while MiPi works is read after the current step instead of after the whole task. While MiPi is writing its answer, the message still waits for that answer.
-- Telegram still gets one reply when the task ends. What MiPi said after a message that arrived midway, such as the answer to a side question, now comes with that reply. Before, only the final answer was delivered.
+- Telegram still gets one reply when the task ends. What MiPi said after a message that arrived midway, such as the answer to a side question, now comes with that reply, unless the final answer repeats it line for line. Before, only the final answer was delivered.
 
 **Pi Durable**
 
-- No version change (1.10.0). Ledger: L26 added, a stopped tool call says its outcome is unknown.
+- No version change (1.10.0). Ledger: L26 added, a stopped tool call says its outcome is unknown, with the two cases it can't see.
 
 **Migration**
 

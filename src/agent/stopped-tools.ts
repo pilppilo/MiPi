@@ -24,6 +24,12 @@ import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 /** The diagnostic code of a call stopped while it ran, in its stored result (persisted). */
 export const OUTCOME_UNKNOWN = "outcome_unknown";
 
+/**
+ * pi-ledger L26. Pi Durable's own code for a call that a restart cut off while it ran ("may have partially run"): what a
+ * call gets when its recovery ends it before a Stop that the same restart cut short is taken up again.
+ */
+const INTERRUPTED = "interrupted";
+
 export const outcomeUnknownText = (tool: string): string =>
   `Tool ${tool} was stopped while it was running. What it was doing may have happened anyway, in full or in part. Don't say that it didn't happen, and check before doing it again.`;
 
@@ -42,7 +48,9 @@ export function stoppedToolsExtension(tools: () => ReadonlyMap<string, ToolRegis
           const slot = [...(live?.tools ?? []), ...(live?.nestedTools ?? [])].find(
             ({ taskId }) => taskId === api.taskId,
           );
-          // Only once it ran: one still waiting for the owner's yes did nothing.
+          // Only once it ran: one still waiting for the owner's yes did nothing. Two calls that did run are missed, since
+          // a hook can't read the task's own checkpoint: one parked after it acted (no tool does that yet), and one whose
+          // `running` a restart lost, as Pi Durable stores it up to a second late.
           if (slot?.status !== "running") return undefined;
           return {
             ...result,
@@ -57,7 +65,7 @@ export function stoppedToolsExtension(tools: () => ReadonlyMap<string, ToolRegis
   });
 }
 
-/** The tools stopped while they ran, by the results a conversation got after the entry `after`: each name once. */
+/** The tools stopped or cut off while they ran, by the results a conversation got after the entry `after`: each name once. */
 export async function outcomeUnknownSince(
   tx: Tx,
   conversationId: ConversationId,
@@ -74,7 +82,9 @@ export async function outcomeUnknownSince(
     for (const entry of page.items) {
       const message = entry.model?.[0];
       if (!ToolResultEntry.is(entry) || message?.role !== "toolResult") continue;
-      if (entry.data.diagnostics.some(({ code }) => code === OUTCOME_UNKNOWN)) {
+      if (
+        entry.data.diagnostics.some(({ code }) => code === OUTCOME_UNKNOWN || code === INTERRUPTED)
+      ) {
         names.add(message.toolName);
       }
     }

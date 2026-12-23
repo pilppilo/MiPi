@@ -82,6 +82,7 @@ A Stop (the owner's, a parent's Stop or Redirect of a worker, an archive) aborts
 - **End what it started.** `context.abortSignal` fires. The tool stops its own work there, such as a command or a container's process, then throws.
 - **Leave what it knows.** What it reported with `api.output()` and `api.diagnostic()` stays in the stored result.
 - **Declare `replay: "unsafe"`** (Pi Durable's default). Core then adds that the call may have happened anyway (`stopped-tools.ts`, ledger L26), and a parent that stopped its worker is told the same. A call still waiting for the owner's yes never ran, so it says nothing.
+- **Don't park after acting** (`sleep` or `wait`) without extending `stopped-tools.ts`. Core reads "running" off the call's slot, and a parked call looks like one still waiting for a yes, so a Stop would say only that it was aborted. A restart within about a second of a call's start can hide the same thing. Both are in ledger L26.
 
 The vault's design, phases and decisions are in [the vault plan](vault-plan.md); Linear (COD-254 to COD-261) is the
 source of truth for its issues.

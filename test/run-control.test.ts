@@ -526,19 +526,44 @@ describe("steering (MIPI-71)", () => {
     });
   });
 
-  it("doesn't repeat a side answer the final answer already holds", async () => {
-    const [one, two] = [working("On it."), working("All green.")];
-    await withAgent([one.step, two.step, ...said("Done. All green.")], async (agent) => {
+  /** What Telegram gets when `side` is said beside a tool call after its question, and `final` ends the run. */
+  const answeredWith = async (side: string, final: string) => {
+    const [one, two] = [working("On it."), working(side)];
+    let sent: unknown;
+    await withAgent([one.step, two.step, ...said(final)], async (agent) => {
       await agent.channel.admit(text(1, "Review the plan"));
       const settled = agent.settle();
       await one.started;
-      await agent.channel.admit(text(2, "How is GitHub?"));
+      await agent.channel.admit(text(2, "Is GitHub red?"));
       one.release();
       two.release();
       await settled;
       await agent.settle();
-      expect(agent.sent).toEqual([{ chatId: CHAT, text: "Done. All green." }]);
+      sent = agent.sent;
     });
+    return sent;
+  };
+
+  it.each([
+    ["No", "Note: the review is done."],
+    ["No", "Nothing else is open."],
+    ["Yes", "Yesterday's build is reviewed."],
+    ["3", "All 13 checks were read."],
+    ["Done", "Done with the review."],
+    ["No.", "The review is done. No. 4 needs a test."],
+  ])("keeps the side answer %j when the final answer is %j", async (side, final) => {
+    expect(await answeredWith(side, final)).toEqual([
+      { chatId: CHAT, text: `${side}\n\n${final}` },
+    ]);
+  });
+
+  it.each([
+    ["All green.", "All green."],
+    ["All green.", "All green.\n\nThe review is done."],
+    ["All green.", "The review is done.\nAll green."],
+    ["All green.\nNo flakes.", "All green.  \nNo flakes.\n\nThe review is done."],
+  ])("doesn't repeat the side answer %j in the final answer %j", async (side, final) => {
+    expect(await answeredWith(side, final)).toEqual([{ chatId: CHAT, text: final }]);
   });
 
   it("sends a side answer given in a reminder's run that then stays quiet", async () => {
