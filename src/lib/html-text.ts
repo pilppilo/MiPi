@@ -133,12 +133,13 @@ export async function htmlLinks(html: string, pageUrl: string, max: number): Pro
         });
       },
       text(chunk) {
-        if (open !== undefined && open.text.length < MAX_LINK_TEXT) open.text += chunk.text;
+        if (open !== undefined && open.text.length < 10 * MAX_LINK_TEXT) open.text += chunk.text;
       },
     });
   await reader.transform(withoutSkipped(html)).arrayBuffer();
   return [...links].map(([url, { text }]) => ({
-    text: tidyText(decodeEntities(text.slice(0, MAX_LINK_TEXT))).replace(/\s+/g, " "),
+    // Decoded before it is cut, so no entity is left in half.
+    text: tidyText(decodeEntities(text)).replace(/\s+/g, " ").slice(0, MAX_LINK_TEXT),
     url,
   }));
 }

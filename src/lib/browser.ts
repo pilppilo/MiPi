@@ -64,7 +64,7 @@ export interface BrowserStarted {
  * - `takeover`: `browser_ask_owner` needs the owner in the browser on `site` (the tab's real host). Approve is Done.
  * - `enable`: a browser tool needs the browser turned on; approving chooses `backendId` in Settings → Browser. Under
  *   the egress lock (MIPI-119), `lockedFrom` names the hosts the chat's private data came from (as other cards name
- *   them), and the card shows the lock's warning in full from it, never from the summary, which is cut to fit.
+ *   them), and the card says so in full from it, never from the summary, which is cut to fit.
  */
 export type BrowserRequest =
   | { readonly kind: "takeover"; readonly site: string; readonly reason: string }
@@ -80,12 +80,13 @@ export type BrowserRequest =
 export const BROWSER_ENABLE_REASON =
   "The browser is off. Approving turns it on in Settings → Browser, where it uses container hours, and opens this page.";
 
-/**
- * Why typing asks while the chat holds private data (MIPI-119). The web's turn-on card shows it too, where that chat's
- * first page would open.
- */
+/** Why typing asks while the chat holds private data (MIPI-119). */
 export const BROWSER_LOCK_REASON =
-  "This chat holds data read with a vault secret or site login. Opening a page, clicking or typing can carry that data to a site, and the page's own scripts can send it on. Approve only if you expected this step.";
+  "This chat holds data read with a vault secret or site login. Typing can carry that data to the site, and the page's own scripts can send it on. Approve only if you expected this step.";
+
+/** What the web's turn-on card adds in such a chat, after the sites the data came from. */
+export const BROWSER_ENABLE_LOCK_REASON =
+  "A page open in the browser runs its own scripts. Approve only if you expected this step.";
 
 /** `POST /api/browser/release`: hand the browser back, and answer the `browser_ask_owner` card that asked, if any. */
 export interface BrowserRelease {

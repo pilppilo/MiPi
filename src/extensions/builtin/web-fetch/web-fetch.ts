@@ -32,7 +32,7 @@ import {
   readerRequest,
   withPageAddresses,
 } from "./reader.ts";
-import { MAX_TEXT, MAX_URL_LENGTH, webFetchDefinition } from "./definition.ts";
+import { DEFAULT_QUESTION, MAX_TEXT, MAX_URL_LENGTH, webFetchDefinition } from "./definition.ts";
 
 export { MAX_TEXT, MAX_URL_LENGTH, WEB_FETCH_TOOL_NAME } from "./definition.ts";
 // The URL rules and limits live in core since COD-255, shared with the vault; re-exported so callers keep one import.
@@ -195,7 +195,8 @@ export function createWebFetchTool(options: WebFetchOptions): ToolRegistration {
     // The fragment stays here: a request never carries it.
     action: (args) => ({ kind: "open", address: String(args["url"]).trim().split("#", 1)[0]! }),
     execute: async (args, api, context) => {
-      const { url, question } = args as { url: string; question: string };
+      // No question: a call from before there was one, woken from its card.
+      const { url, question = DEFAULT_QUESTION } = args as { url: string; question?: string };
       const address = url.trim();
       const ownHosts = [
         ...(options.ownHosts ?? []),

@@ -140,6 +140,7 @@ async function current(
   const written = new Set(doc.written ?? []);
   let writtenFull = doc.writtenFull === true;
   let carried = (doc.carried ?? []).map(([hash, at]): [string, number] => [hash, at]);
+  let brought = new Set(carried.map(([hash]) => hash));
   let scannedTo = doc.scannedTo;
   const add = (url: URL): void => {
     for (const hash of hashesOf(url)) {
@@ -164,6 +165,7 @@ async function current(
         written.clear();
         writtenFull = false;
         carried = carried.filter(([, at]) => at >= id);
+        brought = new Set(carried.map(([hash]) => hash));
         continue;
       }
       const owners = ownersText(entry, sources.owner);
@@ -178,7 +180,8 @@ async function current(
             if (part.type !== "toolCall" || sources.tools.get(part.name) === "found") continue;
             for (const url of addressesWritten(part.arguments)) {
               const { exact, path } = addressKeys(url);
-              if (!seen.has(hashOf(exact))) written.add(hashOf(path));
+              if (!seen.has(hashOf(exact)) && !brought.has(hashOf(exact)))
+                written.add(hashOf(path));
             }
           }
           writtenFull ||= written.size > MAX_WRITTEN;

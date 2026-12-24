@@ -136,12 +136,19 @@ const percentDecoded = (text: string): string =>
     ),
   );
 
-/** What a text may stand for once a service has decoded it: as written, percent-decoded up to three times, as HTML. */
+/**
+ * What a text may stand for once a service has read it: as written, percent-decoded up to three times, each also as
+ * HTML, and each without characters that show as nothing or in a wide form.
+ */
 function readings(text: string): string[] {
   const decoded = [text];
   for (let round = 0; round < 3; round += 1) decoded.push(percentDecoded(decoded.at(-1)!));
-  return [...new Set(decoded.flatMap((one) => [one, decodeEntities(one)]))];
+  const plain = decoded.flatMap((one) => [one, decodeEntities(one)]);
+  return [...new Set(plain.flatMap((one) => [one, one.normalize("NFKC").replace(/\p{Cf}/gu, "")]))];
 }
+
+/** Whether a text names a web address in any of its readings. */
+const mayName = (text: string): boolean => readings(text).some(namesWebAddress);
 
 /**
  * What makes two addresses the same: host, port, path and query, and for `exact` the fragment too, which a page's own
@@ -170,55 +177,61 @@ export type NamedAddresses = {
   readonly unclear: boolean;
 };
 
-/** More punctuation than this after an address is no sentence's: it could spell something out. */
-const MAX_TRIMMED = 3;
-
-/** An address at the end of a word, however the word starts (`site:example.com/x`). */
-const TO_WORD_END = new RegExp(`https?:\\/\\/.+|${HOST_START}${BARE_HOST}(?:[/?#].*)?`, "iu");
+/** An address with nothing in it that a parser drops or rewrites, but its scheme and one closing slash. */
+const asWritten = (address: string): string =>
+  percentDecoded(address)
+    .replace(/^https?:\/\//, "")
+    .replace(/\/$/, "");
 
 /**
- * The addresses in a call's arguments, at any depth. Stricter than `addressesIn`, since a service may read an argument
- * whole: a value that is one address counts to its last character, and what can't be read out makes it `unclear`.
+ * The address a text is, if it is one written as its parser writes it, and nothing else. Tabs, soft hyphens, capitals in
+ * the host, `/a/../` and the like all parse to the same address, but the text goes on as it was given, and how they are
+ * placed could spell something out.
+ */
+function plainAddress(text: string): URL | undefined {
+  const url = parseAddress(text);
+  return url !== undefined && asWritten(text) === asWritten(url.href) ? url : undefined;
+}
+
+/** What a sentence may put around an address, and no more: how much of it there is could spell something out. */
+const OPENING = /^[(["'<“‘«]{0,2}/;
+const CLOSING = /[)\]"'>”’».,;:!?]{0,3}$/;
+
+/** The address a word is, with at most a sentence's punctuation around it. */
+function addressOfWord(word: string): URL | undefined {
+  const opened = word.replace(OPENING, "");
+  const closing = CLOSING.exec(opened)?.[0].length ?? 0;
+  // The longest that is an address without its sentence: a bracket it opened itself stays (`/wiki/Foo_(bar)`).
+  for (let end = opened.length; end >= opened.length - closing; end -= 1) {
+    const text = opened.slice(0, end);
+    if (trimmed(text) === text && !/["'>”’»]$/.test(text)) return plainAddress(text);
+  }
+  return undefined;
+}
+
+/**
+ * The addresses in a call's arguments, at any depth. The arguments go on as they were given, so this never picks an
+ * address out of what stands around it: a value or a word that names one has to be that address, written plainly, or
+ * the whole is `unclear`.
  */
 export function namedAddresses(value: unknown): NamedAddresses {
   const urls: URL[] = [];
   let unclear = false;
-  const read = (text: string): boolean => {
-    const url = parseAddress(text);
-    if (url !== undefined) urls.push(url);
-    return url !== undefined;
+  const take = (url: URL | undefined): void => {
+    if (url === undefined) unclear = true;
+    else urls.push(url);
   };
-  const leaf = (given: string, isAddress: boolean): void => {
-    const text = given.trim();
-    if (text === "") return;
-    if (!isAddress && !namesWebAddress(text)) {
-      if (readings(text).some(namesWebAddress)) unclear = true;
-      return;
-    }
-    if ((isAddress || /^https?:/i.test(text) || !/\s/.test(text)) && read(text)) return;
-    if (isAddress) {
-      unclear = true;
-      return;
-    }
+  const leaf = (text: string, isAddress: boolean): void => {
+    if (text.trim() === "" || (!isAddress && !mayName(text))) return;
+    // A service could take each of these whole as the address, to the last character.
+    if (isAddress || /^\s*https?:/i.test(text)) return take(plainAddress(text));
     const rest: string[] = [];
     for (const word of text.split(/\s+/)) {
-      if (!namesWebAddress(word)) {
-        rest.push(word);
-        continue;
-      }
-      const match = TO_WORD_END.exec(word);
-      const address = match === null ? "" : trimmed(match[0]);
-      if (
-        match === null ||
-        match[0].length - address.length > MAX_TRIMMED ||
-        namesWebAddress(word.slice(0, match.index)) ||
-        !read(address)
-      ) {
-        unclear = true;
-      }
+      if (mayName(word)) take(addressOfWord(word));
+      else rest.push(word);
     }
-    // One address in the clear never speaks for another that is encoded beside it.
-    if (readings(rest.join(" ")).some(namesWebAddress)) unclear = true;
+    // One in pieces, which no word names by itself.
+    if (mayName(rest.join(" "))) unclear = true;
   };
   const walk = (inner: unknown, isAddress: boolean): void => {
     if (typeof inner === "string") leaf(inner, isAddress);

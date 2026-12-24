@@ -7,6 +7,9 @@ export { MAX_TEXT };
 export const MAX_URL_LENGTH = 2048;
 export const MAX_QUESTION_LENGTH = 2000;
 
+/** For a call without a question: one that a build before MIPI-202 stored, still waiting on its card. */
+export const DEFAULT_QUESTION = "What does this page say? Give its main points and its key links.";
+
 export const webFetchDefinition = {
   name: WEB_FETCH_TOOL_NAME,
   description:

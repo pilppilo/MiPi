@@ -48,6 +48,9 @@ import {
   refusedUrl,
   textType,
 } from "../src/extensions/builtin/web-fetch/web-fetch.ts";
+import { withPermissions } from "../src/agent/permission.ts";
+import type { ToolExecutionApi } from "../src/agent/pi/durable.ts";
+import { DEFAULT_QUESTION } from "../src/extensions/builtin/web-fetch/definition.ts";
 import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
 import {
   ADDRESS_REMOVED,
@@ -164,13 +167,13 @@ describe("HTML to text", () => {
         `<template><base href="https://evil.example/"><a href="/t">T</a></template>
          <noscript><a href="/n">N</a></noscript>
          <a href="/a">A<svg><text>icon</text></svg><style>b{}</style> page</a>
-         <a href="/long">${"x".repeat(5_000)}</a>`,
+         <a href="/long">${"x".repeat(298)}&amp;&amp;&amp;${"x".repeat(5_000)}</a>`,
         "https://example.com/",
         5,
       ),
     ).toEqual([
       { text: "A page", url: "https://example.com/a" },
-      { text: "x".repeat(300), url: "https://example.com/long" },
+      { text: `${"x".repeat(298)}&&`, url: "https://example.com/long" },
     ]);
     expect(
       await htmlLinks('<base href="/docs/"><a href="x">X</a>', "https://example.com/a/b", 5),
@@ -562,6 +565,59 @@ describe("web_fetch on the harness", () => {
     } finally {
       await harness.close(ctx);
     }
+  });
+});
+
+describe("a card from before the upgrade (MIPI-202)", () => {
+  /** A call stored with an address only, woken by the owner's answer. */
+  const wake = async (decision: "approve" | "deny", routes: Record<string, Route>) => {
+    const net = network(routes);
+    const asked: string[] = [];
+    const extension = withPermissions(
+      defineExtension({
+        name: "test-fetch",
+        tools: [
+          createWebFetchTool({
+            fetch: net.fetch,
+            ask: async (_api, _context, { text }) => {
+              asked.push(text);
+              return { text: "Read.", cut: false };
+            },
+          }),
+        ],
+      }),
+    );
+    const api = {
+      taskId: 1,
+      now: () => 0,
+      wake: { reason: "signal" },
+      snapshot: async () => undefined,
+      readSignal: async () => ({
+        kind: "value",
+        value: { decision, decidedBy: "web:owner", decidedAt: 0 },
+      }),
+    } as unknown as ToolExecutionApi;
+    const run = () => extension.tools![0]!.execute({ url: "https://a.example/x" }, api, ctx);
+    return { asked, net, run };
+  };
+
+  it("still runs on a yes, with a question of its own, and keeps to the site the owner saw", async () => {
+    const { asked, run } = await wake("approve", {
+      "https://a.example/x": () => html("<p>Hello</p>"),
+    });
+    expect(JSON.stringify(await run())).toContain("Read.");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain(DEFAULT_QUESTION);
+
+    const away = await wake("approve", {
+      "https://a.example/x": () => redirect("https://b.example/"),
+    });
+    await expect(away.run()).rejects.toThrow("the owner approved only https://a.example");
+    expect(away.net.requests).toHaveLength(1);
+
+    const denied = await wake("deny", {});
+    expect(await denied.run()).toMatchObject({ isError: true });
+    expect(denied.net.requests).toHaveLength(0);
   });
 });
 

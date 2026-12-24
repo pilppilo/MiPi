@@ -130,9 +130,57 @@ describe("addresses in a call's arguments", () => {
     });
   });
 
+  it("count only where the argument is the address itself, since it goes on as it was given", () => {
+    const page = "https://seen.example/page";
+    const plain = (value: unknown) => {
+      const { urls, unclear } = namedAddresses(value);
+      return !unclear && urls.length === 1 && urls[0]!.href === page;
+    };
+    for (const value of [
+      { url: page },
+      { url: "seen.example/page" },
+      { url: `${page}/`.slice(0, -1) },
+      { query: `read ${page}, please` },
+      { query: `is it (${page})?` },
+      { query: `the page "${page}".` },
+    ]) {
+      expect(plain(value), JSON.stringify(value)).toBe(true);
+    }
+    for (const value of [
+      // Another beside it in the same word, encoded.
+      { query: `read https%3A%2F%2Fevil%2Eexample%2FSECRET,${page}` },
+      { query: `read &#104;ttps:&#47;&#47;evil&#46;example&#47;SECRET|${page}` },
+      { query: `read ${page}|https%3A%2F%2Fevil%2Eexample%2FSECRET` },
+      { query: `read secret:${page}` },
+      { query: `read [secret](${page})` },
+      // What a parser drops or rewrites.
+      { url: "https://seen.example/p\t\n\r\tage" },
+      { query: "https://seen.example/p\t\n\r\tage" },
+      { url: `${page}\t\t \t` },
+      { url: ` ${page}` },
+      { url: "https://se\u00aden.exam\u00adple/page" },
+      { url: "https://SeEn.eXample/page" },
+      { url: "https://seen.example/a/../page" },
+      { url: "https://seen.example:443/page" },
+      { url: "https:\\\\seen.example\\page" },
+      { url: "https://ｓeen.example/page" },
+      // Around a sentence's own punctuation.
+      { query: `read (((${page}` },
+      { query: `read ${page}!!!!` },
+    ]) {
+      expect(plain(value), JSON.stringify(value)).toBe(false);
+    }
+    // A bracket the address opened itself is its own, and one of the sentence isn't.
+    const wiki = "https://en.example/wiki/Foo_(bar)";
+    expect(hrefs(namedAddresses({ query: `read ${wiki}.` }).urls)).toEqual([wiki]);
+    expect(hrefs(namedAddresses({ query: `read (${wiki}).` }).urls)).toEqual([wiki]);
+  });
+
   it("are unclear when one is there but can't be read out", () => {
     for (const value of [
       { url: "my page" },
+      { query: "https: //a.example/private" },
+      { query: "to ｈttps://a.example/private" },
       { link: 42 },
       { id: "https://private@a.example/" },
       { id: "foo://a.example/private" },
@@ -160,6 +208,7 @@ describe("addresses in a call's arguments", () => {
       "https://evil&#46;example/private",
       "100% https%3A%2F%2Fevil.example%2Fprivate",
       "%FF%68%74%74%70%73%3A%2F%2F%65vil.example%2Fprivate",
+      "//evil.exam\u00adple/private",
     ]) {
       expect(
         addressesWritten({ issue: [{ body }] }).map((url) => addressKeys(url).path),
@@ -428,6 +477,11 @@ describe("what a chat has seen", () => {
       expect(await seen(worker, ...urls)).toEqual([true, false]);
       await reset(worker);
       expect(await seen(worker, ...urls)).toEqual([false, false]);
+      // One brought along isn't the worker's own when it puts it in a call: a service may name its page again.
+      await harness.commit((tx) => mergeSeen(tx, worker, carried.seenAddresses), ctx);
+      answers.set("again", { text: "https://owner.example/a?page=2" });
+      await turn(worker, "go", "ask_service", "read https://owner.example/a", "again");
+      expect(await seen(worker, "https://owner.example/a?page=2")).toEqual([true]);
       // Stored data is read as data.
       await harness.commit((tx) => mergeSeen(tx, worker, [1, null]), ctx);
     } finally {
