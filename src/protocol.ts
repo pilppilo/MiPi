@@ -1092,6 +1092,9 @@ export interface ApprovalChoice {
 }
 
 /** One tool call waiting for the owner's approval (COD-173), as the web shows it. */
+/** The shape of a card's reason code (`ApprovalSummary.reasonCode`): lower-case words with dashes. */
+export const APPROVAL_REASON_CODE = /^[a-z][a-z-]{0,39}$/;
+
 export interface ApprovalSummary {
   /** What `approval.decide` names. */
   readonly id: string;
@@ -2840,7 +2843,7 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
     summary: value.summary,
     reason: value.reason,
     // Additive (MIPI-154): a code this build can't read is left out, never a reason to drop the list.
-    ...(typeof value.reasonCode === "string" && /^[a-z][a-z-]{0,39}$/.test(value.reasonCode)
+    ...(typeof value.reasonCode === "string" && APPROVAL_REASON_CODE.test(value.reasonCode)
       ? { reasonCode: value.reasonCode }
       : {}),
     arguments: value.arguments,

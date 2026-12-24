@@ -16,6 +16,7 @@ import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../protocol.ts";
 import {
   ApprovalSummaryDoc,
   awaitApproval,
+  CARD_REASON,
   cardArguments,
   DEFAULT_APPROVAL_TTL_MS,
 } from "./approvals.ts";
@@ -123,7 +124,9 @@ export async function untrustedGate(
       origins.length === 0
         ? own
         : `${own ?? options.baseSummary?.() ?? "Run this call"}. This chat holds private data from ${describeOrigins(origins)}.`;
-    if (summary !== undefined) (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary = summary;
+    const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
+    if (summary !== undefined) card.summary = summary;
+    card.reasonCode = origins.length > 0 ? CARD_REASON.privateData : CARD_REASON.outsideContent;
     await options.beforeAsking?.(tx);
     return { kind: "ask" };
   }, context);

@@ -253,6 +253,7 @@ describe("main bot tools", () => {
           const card = await describeApproval(harness, ref, extensions.tools, ctx);
           expect(card?.summary).toContain(summary);
           if (locked) expect(card?.summary).toContain("mail.example");
+          expect(card?.reasonCode).toBe(locked ? "private-data" : "outside-content");
           return { submission, ...asked, ref };
         };
         const approve = async (asked: Awaited<ReturnType<typeof ask>>) => {

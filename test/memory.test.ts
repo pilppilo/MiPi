@@ -354,6 +354,7 @@ describe("the fetch gate", () => {
         tool: "remember",
         summary: 'Save memory: "The owner hates tea."',
         reason: expect.stringContaining("read outside content"),
+        reasonCode: "outside-content",
       });
       expect((await submission.wait(ctx)).status).toBe("done");
       expect((await memory(agent.harness)).lessons).toEqual([]);
@@ -486,7 +487,11 @@ describe("forget after a page (MIPI-120)", () => {
       const submission = await sendOnly(agent.harness, chat.id, "read example.com", "web:1");
       const asked = await answerApproval(agent.harness, "deny");
       // The card names the lesson by its text.
-      expect(asked).toMatchObject({ tool: "forget", summary: 'Forget memory m1: "Likes tea."' });
+      expect(asked).toMatchObject({
+        tool: "forget",
+        summary: 'Forget memory m1: "Likes tea."',
+        reasonCode: "outside-content",
+      });
       expect((await submission.wait(ctx)).status).toBe("done");
       expect((await memory(agent.harness)).lessons.map(({ id }) => id)).toEqual(["m1"]);
       expect(await toolResults(agent.harness, chat.id)).toContain("Denied by the owner.");

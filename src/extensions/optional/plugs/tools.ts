@@ -658,6 +658,7 @@ export const plugCallTool: ToolRegistration = {
         const doc = await tx.doc(ApprovalSummaryDoc, api.taskId);
         doc.reason = `The bot wants to call ${clip(tool.name, 80)} on the plug ${clip(plug.name, 80)}, with the arguments below. ${reasonText(reason, { plug, tool: tool.name, hosts, externalSources: facts.externalSources })}`;
         doc.reasonCode = reason;
+        doc.service = { name: plug.name, tool: tool.name };
       }, context);
       const step = await awaitApproval(api, context);
       if (step.kind === "park") return step.park;
