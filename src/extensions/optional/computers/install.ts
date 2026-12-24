@@ -112,9 +112,11 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $oldTask = $null
 $installed = $false
 function Get-Agent { Get-Process -Name 'pi-env' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $oldBinary } }
+function Test-Running($task) { $task -and (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue).State -eq 'Running' }
 function Stop-Agent($task) {
   if ($task) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
   $deadline = (Get-Date).AddSeconds(10)
+  while ((Test-Running $task) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
   while (@(Get-Agent).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
   Get-Agent | Stop-Process -Force -ErrorAction SilentlyContinue
   $deadline = (Get-Date).AddSeconds(5)
@@ -134,8 +136,12 @@ function Get-AgentTask {
 }
 function Hide-Agent($task) {
   $launcher = Join-Path $data 'launch.js'
+  $arguments = '//B //Nologo "' + $launcher + '"'
   $stock = @((Get-ScheduledTask -TaskName $task).Actions)[0]
-  if ($stock.Execute -like '*wscript.exe' -and (Test-Path -LiteralPath $launcher)) { Start-Agent $task; return }
+  if ($stock.Execute -like '*\\wscript.exe' -and $stock.Arguments -eq $arguments -and (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+    Start-Agent $task
+    return
+  }
   $program = $stock.Execute.Trim('"')
   if ($program.StartsWith('\\\\?\\')) { $program = $program.Substring(4) }
   if ([IO.Path]::GetFullPath($program) -ne [IO.Path]::GetFullPath($oldBinary)) {
@@ -149,7 +155,7 @@ function Hide-Agent($task) {
 ${WINDOWS_LAUNCHER}'@
   $hidden = @{
     Execute = Join-Path $env:SystemRoot 'System32\\wscript.exe'
-    Argument = '//B //Nologo "' + $launcher + '"'
+    Argument = $arguments
   }
   if ($stock.WorkingDirectory) { $hidden.WorkingDirectory = $stock.WorkingDirectory }
   try {
@@ -159,6 +165,8 @@ ${WINDOWS_LAUNCHER}'@
     Start-Agent $task
   } catch {
     $problem = $_
+    # Windows ignores a start while the task still runs, so a launcher that hangs is ended first.
+    try { Stop-Agent $task } catch { Write-Warning $_ }
     Set-ScheduledTask -TaskName $task -Action $stock -ErrorAction Continue | Out-Null
     Start-ScheduledTask -TaskName $task -ErrorAction Continue
     throw $problem

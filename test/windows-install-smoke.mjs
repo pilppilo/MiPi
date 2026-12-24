@@ -21,6 +21,8 @@ if (process.platform !== "win32" || !process.env.CI) {
 const requests = [];
 let serverId;
 let redeemed;
+/** What `install.ps1` is served with: a test can break the launcher in it. */
+let served = (script) => script;
 const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
@@ -30,7 +32,7 @@ const server = createServer(async (request, response) => {
   switch (request.url) {
     case "/v1/pair/install.ps1":
       response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-      response.end(await installScript("windows", origin).text());
+      response.end(served(await installScript("windows", origin).text()));
       return;
     case "/v1/oauth/device":
       serverId = new URLSearchParams(body).get("server_id");
@@ -194,6 +196,23 @@ try {
   );
   assert.equal(action.trim().toLowerCase(), binary.toLowerCase());
   rmSync(launcher, { recursive: true });
+
+  // The launcher runs but never starts pi-env: its task is ended first, or Windows would ignore the start of pi-env's own.
+  served = (script) => {
+    const hangs = script.replace("shell.Run(command, 0, true)", "WScript.Sleep(600000)");
+    assert.notEqual(hangs, script);
+    return hangs;
+  };
+  const hung = await oneLiner();
+  served = (script) => script;
+  assert.notEqual(hung.code, 0, "the install should have said pi-env did not start");
+  assert.match(hung.output, /pi-env did not start/);
+  await runningAgent("the launcher hung");
+  const { output: restoredAction } = await powershell(
+    `@((Get-ScheduledTask -TaskName '${task}').Actions)[0].Execute`,
+  );
+  assert.equal(restoredAction.trim().toLowerCase(), binary.toLowerCase());
+
   const hidden = await oneLiner();
   assert.equal(hidden.code, 0, hidden.output);
   const hiddenAgent = await runningAgent("hidden again");

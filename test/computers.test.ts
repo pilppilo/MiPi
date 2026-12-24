@@ -1324,7 +1324,7 @@ describe("Settings → Computers (/api/computers)", () => {
       (await l.call(new Request(`${base}/v1/pair/install.${ext}`))).text();
     const windows = await script("ps1");
     expect(windows).toContain("Join-Path $env:SystemRoot 'System32\\wscript.exe'");
-    expect(windows).toContain(`Argument = '//B //Nologo "' + $launcher + '"'`);
+    expect(windows).toContain(`$arguments = '//B //Nologo "' + $launcher + '"'`);
     expect(windows).toContain("Set-ScheduledTask -TaskName $task -Action");
     // The task's name is the one pi-env recorded, never a fixed one.
     expect(windows).toContain("$service.name");
