@@ -373,6 +373,13 @@ export interface SecretCall {
    */
   readonly allowlisted?: boolean;
   /**
+   * The call only reads, though it is a `POST` (MIPI-199): set only when core's decider let it run (`permissionOf`),
+   * never from what a server or the model says. It goes without a card, also while the chat holds private data; "Always
+   * ask" still asks, every other check still applies, and it is audited. As with `allowlisted`, the owner already
+   * approved the destination.
+   */
+  readonly reads?: boolean;
+  /**
    * The caller connected this secret as an OAuth sign-in and expects one (MIPI-139). An OAuth item refuses any call
    * without it, so the generic secret tools (which never set it) can't use one; and a call with it refuses any other
    * item, so a caller can't send a header secret where it expected a sign-in it renews itself.
@@ -2150,6 +2157,7 @@ export class Vault implements AgentVault, EphemeralRows {
                     : { targetSourceId: call.targetSourceId }),
                   ...(call.sharePolicy === undefined ? {} : { sharePolicy: call.sharePolicy }),
                 },
+                call.reads === true && method === "POST",
               );
     const decision = reason === undefined ? "allow" : "ask";
     // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go

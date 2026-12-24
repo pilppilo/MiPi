@@ -1,8 +1,9 @@
 /**
  * Fails when one extension imports another, when the web session core (`src/client/session/`) imports React,
  * PartySocket or the rest of the client, or when a script a workflow runs without `pnpm install` loads anything
- * outside `scripts/`, when Worker-side code asks fetch for `redirect: "error"`, or when core outside the model seam
- * names an optional extension (`scripts/boundaries.ts`). Part of `pnpm check`.
+ * outside `scripts/`, when Worker-side code asks fetch for `redirect: "error"`, when core outside the model seam names an
+ * optional extension, or when an extension decides for itself whether to ask the owner (`scripts/boundaries.ts`). Part of
+ * `pnpm check`.
  *
  *   node scripts/check-boundaries.ts
  */
@@ -12,6 +13,7 @@ import {
   boundaryProblems,
   type BoundaryProblem,
   coreProviderProblems,
+  permissionProblems,
   redirectErrorProblems,
   sessionCoreProblems,
   standaloneProblems,
@@ -19,7 +21,7 @@ import {
 } from "./boundaries.ts";
 import { extractRepo, formatDiagnostic } from "./ts-extract.ts";
 
-/** Scripts a workflow runs with Node alone (`heartbeat.yml` has no `pnpm install` step). */
+/** Scripts a workflow job runs with Node alone, with no `pnpm install` step (`heartbeat.yml`, `plane-sync.yml`, `check.yml`). */
 const STANDALONE_SCRIPTS = [
   "scripts/heartbeat.ts",
   "scripts/plane-sync.ts",
@@ -54,6 +56,12 @@ report(
   boundaryProblems(extensionFiles),
   "extension boundary",
   `Extension boundaries hold (${extensionFiles.length} files).`,
+);
+
+report(
+  permissionProblems(extensionFiles),
+  "permission",
+  "No extension outside the allowed ones asks the owner itself.",
 );
 
 const sessionFiles = under("src/client/session/");

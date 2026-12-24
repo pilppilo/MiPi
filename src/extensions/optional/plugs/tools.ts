@@ -3,10 +3,11 @@
  * of their tools. All three are untrusted: a server writes its tools' names, descriptions and schemas as well as its
  * results, so whatever the model reads from a plug is data, fenced, and keeps the chat out of memory.
  *
- * Only a bot (MiPi, a purpose bot, or a cobot for its bot) uses plugs, and only those the owner granted it. Each tool is
- * Allow, Ask first or Block, as with MCP connectors in Claude: an allowed tool runs whoever started the turn and whatever
- * the chat read, unless the chat holds private data its destination may not take (the egress lock, MIPI-119, weighed by
- * each plug's trust, MIPI-154: `plugDecision`). A signed-in plug's call
+ * Only a bot (MiPi, a purpose bot, or a cobot for its bot) uses plugs, and only those the owner granted it. `plug_call`
+ * declares whether a call only reads (`reads.ts`), and core lets such a call run unless the owner blocked the tool
+ * (MIPI-199). Until MIPI-201 the tool still asks for the rest itself. Each tool is Allow, Ask first or Block: an allowed
+ * change runs whoever started the turn and whatever the chat read, unless the chat holds private data its destination may
+ * not take (the egress lock, MIPI-119, weighed by each plug's trust, MIPI-154: `plugDecision`). A signed-in plug's call
  * goes through the Vault (`fetchWithSecret`), which applies the secret's own policy, asks for it, audits it and scrubs
  * it; a public plug's goes out directly, by the same outbound rules.
  */
@@ -23,6 +24,7 @@ import { TOOL_IMAGE_NOTICE } from "../../../lib/chat-images.ts";
 import type { ImageContent } from "../../../agent/pi/images.ts";
 import type {
   ApprovalDescribeContext,
+  CallAction,
   CallArguments,
   ToolExecutionApi,
   ToolExecutionResult,
@@ -40,9 +42,12 @@ import {
   type SecretCaller,
   vaultOf,
 } from "../../../agent/vault.ts";
+import { permissionOf } from "../../../agent/permission.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
+import { namesWebAddress } from "../../../lib/web-address.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
+import { callReads, toolReads } from "./reads.ts";
 import {
   argumentProblem,
   callTargetOf,
@@ -64,15 +69,11 @@ import {
   PlugTools,
   staticHeadersOf,
 } from "./state.ts";
+import { toolText } from "./text.ts";
 
 export const PLUG_LIST_TOOL = "plug_list";
 export const PLUG_SCHEMA_TOOL = "plug_schema";
 export const PLUG_CALL_TOOL = "plug_call";
-
-export const toolText = (text: string, isError = false): ToolExecutionResult => ({
-  output: [{ type: "text", text }],
-  ...(isError ? { isError } : {}),
-});
 
 const blockedText = (plug: PlugConfig, tool: string): ToolExecutionResult =>
   toolText(`Plug call refused: the owner blocked ${tool} on ${plug.name}.`, true);
@@ -201,8 +202,33 @@ function vaultAlwaysAsk(api: ToolExecutionApi, plug: PlugConfig): boolean {
   );
 }
 
-/** How `plug_list` marks a tool that won't simply run on this turn: it asks, or it is refused. */
-function listMark(decision: PlugDecision): string {
+/**
+ * How `plug_list` marks a tool that won't simply run on this turn: it asks, or it is refused. `reads` is whether a call
+ * to it can be a plain read, which core lets run whatever else holds, but for a sign-in set to "Always ask".
+ */
+function listMark(decision: PlugDecision, reads: ReturnType<typeof toolReads>): string {
+  if (decision.kind === "ask" && decision.reason === "vault-always-ask") return ALWAYS_ASK_MARK;
+  switch (reads) {
+    case "always":
+      return "";
+    case "some": {
+      const mark = changeMark(decision);
+      if (mark === "") return "";
+      const what = mark.slice(" (".length);
+      return ` (reading runs; a change ${decision.kind === "refuse" ? `is ${what}` : what}`;
+    }
+    case "never":
+      return changeMark(decision);
+    default: {
+      const _: never = reads;
+      return changeMark(decision);
+    }
+  }
+}
+
+const ALWAYS_ASK_MARK = " (asks the owner: its sign-in is set to Always ask)";
+
+function changeMark(decision: PlugDecision): string {
   switch (decision.kind) {
     case "allow":
     case "block":
@@ -214,7 +240,7 @@ function listMark(decision: PlugDecision): string {
         case "external-turn":
           return " (asks the owner: this turn didn't come from the owner)";
         case "vault-always-ask":
-          return " (asks the owner: its sign-in is set to Always ask)";
+          return ALWAYS_ASK_MARK;
         case "data-going-outside":
           return ` (asks the owner: this chat's private data from ${describeOrigins(decision.hosts)} would leave the owner's services)`;
         case "non-plug-source":
@@ -265,7 +291,8 @@ export const plugListTool: ToolRegistration = {
           : tools
               // A blocked tool isn't offered at all; the others say whether the owner is asked, by the same decision
               // plug_call makes (MIPI-154).
-              .flatMap(({ name, description }) => {
+              .flatMap((tool) => {
+                const { name, description } = tool;
                 const decision = plugDecision({
                   plug,
                   tool: name,
@@ -276,7 +303,7 @@ export const plugListTool: ToolRegistration = {
                 return decision.kind === "block"
                   ? []
                   : [
-                      `- ${name}${listMark(decision)}: ${clip(description.replace(/\s+/g, " "), 200)}`,
+                      `- ${name}${listMark(decision, toolReads(plug, tool))}: ${clip(description.replace(/\s+/g, " "), 200)}`,
                     ];
               })
               .join("\n");
@@ -485,10 +512,25 @@ async function shapeCallResult(
   }
 }
 
+/** What a call does: it reads, or it may change something. A call the tool refuses anyway is a change. */
+async function callAction(
+  args: CallArguments,
+  api: ToolExecutionApi,
+  context: Context,
+): Promise<CallAction> {
+  const call = args as CallArgs;
+  const toolArgs = call.arguments ?? {};
+  const plug = findPlug((await botView(api, context)).plugs, call.plug);
+  if (plug === undefined) return { kind: "change" };
+  const tool = (await toolsOf(api, context, plug)).find(({ name }) => name === call.tool);
+  if (tool === undefined || !callReads(plug, tool, toolArgs)) return { kind: "change" };
+  return { kind: "read", namesAddress: namesWebAddress(toolArgs) };
+}
+
 export const plugCallTool: ToolRegistration = {
   name: PLUG_CALL_TOOL,
   description:
-    "Call one tool on a plug (a remote service the owner connected). Check its arguments with plug_schema first. A tool marked (asks the owner) in plug_list waits for the owner's approval, one marked (refused on this turn) is refused, and the others run. If the plug refuses, report its reason as given.",
+    "Call one tool on a plug (a remote service the owner connected). Check its arguments with plug_schema first. A call that only reads runs, unless its arguments name a web address. Otherwise go by the tool's mark in plug_list: (asks the owner) waits for the owner's approval, (refused on this turn) is refused, and no mark runs. If the plug refuses, report its reason as given.",
   parameters: obj({
     plug: str({ minLength: 1, maxLength: 128, description: "The plug's name, from plug_list" }),
     tool: str({ minLength: 1, maxLength: 128, description: "The tool's name, from plug_list" }),
@@ -497,6 +539,7 @@ export const plugCallTool: ToolRegistration = {
     ),
   }),
   replay: "unsafe",
+  action: callAction,
   writesOutside: true,
   approval: { kind: "self", describe: describeCall },
   execute: async (args, api, context) => {
@@ -573,16 +616,19 @@ export const plugCallTool: ToolRegistration = {
       context,
     );
     // The one decision plug_list shows too (MIPI-154): the tool's setting, weighed against the private data this chat
-    // holds, where it came from, and who started the turn. An approved call already passed it.
-    const decision: PlugDecision = approved
-      ? { kind: "allow" }
-      : plugDecision({
-          plug,
-          tool: tool.name,
-          plugs: view.all,
-          facts,
-          vaultAlwaysAsk: vaultAlwaysAsk(api, plug),
-        });
+    // holds, where it came from, and who started the turn. An approved call already passed it, and one core let run
+    // isn't weighed here at all.
+    const runs = permissionOf(api).kind === "run";
+    const decision: PlugDecision =
+      approved || runs
+        ? { kind: "allow" }
+        : plugDecision({
+            plug,
+            tool: tool.name,
+            plugs: view.all,
+            facts,
+            vaultAlwaysAsk: vaultAlwaysAsk(api, plug),
+          });
     if (decision.kind === "block") return blockedText(plug, tool.name);
     if (decision.kind === "refuse") {
       return toolText(
@@ -629,7 +675,7 @@ export const plugCallTool: ToolRegistration = {
           secretId,
           plug.url,
           // After the owner's yes the call is audited as approved, not as the owner's standing Allow.
-          !approved && asked === undefined,
+          !approved && !runs && asked === undefined,
           approved,
           plug.auth.kind === "oauth",
           {
@@ -640,6 +686,7 @@ export const plugCallTool: ToolRegistration = {
             ownHosts,
           },
           callTargetOf(plug, view.all),
+          runs,
         );
         break;
       }
@@ -701,6 +748,8 @@ export function vaultPost(
   caller: SecretCaller,
   /** Which held data the plug may take (MIPI-154): its own, and for one of the owner's services, theirs. */
   target: CallTarget = {},
+  /** Core let the call run because it only reads (`permissionOf`). */
+  reads = false,
 ): McpPost {
   const vault = vaultOf(api.registry);
   return async (body, headers, maxRawBytes) => {
@@ -713,6 +762,7 @@ export function vaultPost(
         body,
         headers,
         allowlisted,
+        reads,
         ...(maxRawBytes === undefined ? {} : { maxRawBytes }),
         ...(oauth ? { oauth } : {}),
         ...(target.targetSourceId === undefined ? {} : { targetSourceId: target.targetSourceId }),

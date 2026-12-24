@@ -197,6 +197,56 @@ export function redirectErrorProblems(files: Facts): BoundaryProblem[] {
   return problems;
 }
 
+/**
+ * The extensions whose own cards stay (MIPI-198): the Vault's secrets and logins, the owner's computers, and the
+ * browser's sign-in and hand-over.
+ */
+const CARD_OWNERS = ["builtin/vault", "optional/computers", "builtin/browser"];
+
+/** Still asking for themselves until their step of MIPI-198 moves them. Only ever shrinks, and MIPI-204 removes it. */
+const NOT_MOVED_YET = [
+  // MIPI-201 (changes), MIPI-203 (setup)
+  "optional/plugs",
+  // MIPI-202
+  "builtin/web-fetch",
+  // MIPI-203
+  "builtin/reminders",
+  "builtin/memory",
+];
+
+/** What a tool needs to ask the owner, or to decide that it must: names, so a re-export or a renamed import counts too. */
+const ASKING = [
+  "approval",
+  "awaitApproval",
+  "ApprovalSignal",
+  "ApprovalSummaryDoc",
+  "untrustedGate",
+];
+
+/**
+ * Features never decide permission (MIPI-198, `AGENTS.md`): an extension's tool declares what a call does (`action`) and
+ * `src/agent/permission.ts` decides whether it runs. So no extension names what a card is made of, but for the ones above.
+ */
+export function permissionProblems(files: Facts): BoundaryProblem[] {
+  const allowed = [...CARD_OWNERS, ...NOT_MOVED_YET].map((name) => `src/extensions/${name}`);
+  const problems: BoundaryProblem[] = [];
+  for (const file of files) {
+    const own = extensionOf(file.path);
+    if (own === undefined || allowed.includes(own)) continue;
+    for (const name of ASKING) {
+      const hit = file.words.find(({ value }) => value === name);
+      if (hit === undefined) continue;
+      problems.push({
+        file: file.path,
+        line: hit.line,
+        specifier: name,
+        reason: `${own} asks the owner itself: declare the tool's \`action\` and let core decide (src/agent/permission.ts)`,
+      });
+    }
+  }
+  return problems;
+}
+
 const CORE = "src/agent/";
 /** The model seam: the one place in core that wires a provider into Pi (`src/agent/pi/models.ts`). */
 const MODEL_SEAM = "src/agent/pi/";

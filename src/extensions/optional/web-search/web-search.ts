@@ -3,16 +3,13 @@
  * Exa, Tavily, TinyFish and SearXNG the lane's bindings configure, tried in order (`WEB_SEARCH_PROVIDERS` can change
  * it): a quota, rate limit, refused key, outage, timeout or redirect moves on to the next, and each move is logged.
  *
- * A query can carry data out as a URL can, so it follows `web_fetch`'s egress lock (MIPI-119): while the chat holds
- * data read with a vault secret or site login, every search asks the owner first. Settings and the query are checked
- * before that card, so the owner is never asked about a search that can't run.
+ * It never asks (MIPI-199). A query can carry something the chat read to the search service, but not to whoever wrote a
+ * page. The results are still outside content, so what the bot does with them is checked as before.
  */
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import type { ReadEnv } from "../../../agent/pi/models.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
-import { ApprovalSummaryDoc, awaitApproval, clipForCard } from "../../../agent/approvals.ts";
 import { connectorsOf, diagOf } from "../../../agent/connectors.ts";
-import { describeOrigins, readOrigins } from "../../../agent/egress-lock.ts";
 import type { NoRedirectFetcher } from "../../../lib/fetch-no-redirect.ts";
 import { clampCount, MAX_QUERY_LENGTH, webSearchDefinition } from "./definition.ts";
 import { fencedResults } from "./fenced.ts";
@@ -29,22 +26,11 @@ import {
 
 export const DIAG_SOURCE = "ext:web-search";
 
-/** Why a search asks while the chat holds private data (MIPI-119). */
-export const SEARCH_LOCK_REASON =
-  "This chat holds data read with a vault secret or site login. A search query can carry that data out to the search service. Approve only if you expected this search.";
-
 export interface WebSearchOptions {
   readonly fetch?: NoRedirectFetcher;
   readonly timeoutMs?: number;
   /** Tests only: the bindings, in place of the agent's (`Connectors.readEnv`). */
   readonly readEnv?: ReadEnv;
-}
-
-/** What the card names: the query, clipped. */
-function describeSearch(query: unknown): string {
-  return typeof query === "string" && query.trim() !== ""
-    ? `Search the web for "${clipForCard(query.trim().replace(/\s+/g, " "))}"`
-    : "Search the web";
 }
 
 /** The query as given, trimmed, or the reason it is never sent. */
@@ -61,57 +47,19 @@ export function createWebSearchTool(options: WebSearchOptions = {}): ToolRegistr
   return {
     ...webSearchDefinition,
     label: "Web search",
-    // A search changes nothing, so a rerun after a restart searches again.
+    // A search changes nothing, so a rerun after a restart searches again, and core lets it run (MIPI-199).
     replay: "safe",
-    // The egress lock (MIPI-119): asks only while the chat holds private data; otherwise a search goes straight out.
-    approval: {
-      kind: "self",
-      describe: (args) => ({ summary: describeSearch(args["query"]), reason: SEARCH_LOCK_REASON }),
-    },
+    action: () => ({ kind: "read" }),
     execute: async (args, api, context) => {
       const { query: asked, count: wanted } = args as { query: unknown; count?: unknown };
       const query = checkQuery(asked);
       const count = clampCount(wanted);
       const diag = diagOf(api.registry);
       const readEnv = options.readEnv ?? connectorsOf(api.registry).readEnv;
-      // Read when it is used: before the card (to refuse a search that can't run) and again once the owner approved,
-      // since a deploy in between can change the bindings. The owner's answer is honoured first.
-      const settings = async () =>
-        readSearchConfig(readEnv, (await api.snapshot(AgentSettings, context))?.ownHosts ?? []);
-      let config: SearchConfig | undefined;
-      if (api.wake !== undefined) {
-        // Woken from the park below: the owner answered this call, or the time ran out.
-        const step = await awaitApproval(api, context);
-        switch (step.kind) {
-          case "approved":
-            break;
-          case "refused":
-            return step.result;
-          case "park":
-            return step.park;
-          default: {
-            const _: never = step;
-            throw new Error("Unknown approval step");
-          }
-        }
-      } else {
-        // Refused before any card: the owner is never asked about a search that can't run.
-        config = usable(await settings(), diag);
-        const locked = await api.commit(async (tx) => {
-          const origins = await readOrigins(tx, api.conversationId);
-          if (origins.length === 0) return false;
-          (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
-            `${describeSearch(query)}. This chat holds private data from ${describeOrigins(origins)}.`;
-          return true;
-        }, context);
-        if (locked) {
-          const step = await awaitApproval(api, context);
-          if (step.kind === "park") return step.park;
-          throw new Error("Not searched: the owner's approval could not be asked for.");
-        }
-      }
-      config ??= usable(await settings(), diag);
-      // Once per search that runs: a parked call logs its ignored settings when it runs, not when it asks.
+      const config = usable(
+        readSearchConfig(readEnv, (await api.snapshot(AgentSettings, context))?.ownHosts ?? []),
+        diag,
+      );
       noteIgnored(config, diag);
 
       const tried: string[] = [];

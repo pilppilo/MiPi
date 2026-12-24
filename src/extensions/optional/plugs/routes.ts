@@ -895,8 +895,8 @@ function firstConnectMessage(
       return {
         requestId,
         label,
-        plain: `${words} It offers ${tools.length} tool${tools.length === 1 ? "" : "s"}, each set to Ask first.${noted}`,
-        text: `${words} Its tools, each set to Ask first until the owner allows it in Settings → Plugs:\n${fenceToolList(plug, tools)}\n${DATA_NOTE}${noted} Tell the owner it's connected and what it offers.`,
+        plain: `${words} It offers ${tools.length} tool${tools.length === 1 ? "" : "s"}, each set to Ask first: reading runs, changes wait for you.${noted}`,
+        text: `${words} Its tools, each set to Ask first until the owner allows it in Settings → Plugs (reading runs without asking):\n${fenceToolList(plug, tools)}\n${DATA_NOTE}${noted} Tell the owner it's connected and what it offers.`,
         fromHost: plugHost(plug),
         ...(source === undefined ? {} : { fromSource: source }),
       };

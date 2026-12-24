@@ -17,6 +17,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
 import {
   askDecision,
+  askReason,
   checkPolicy,
   headerRefusal,
   keptApprovals,
@@ -598,6 +599,24 @@ describe("a change the owner allowed outright (MIPI-139)", () => {
     expect(askDecision("first-use", "read", OWNER_FACTS, false, "api.example.com", true)).toBe(
       "ask",
     );
+  });
+
+  it("lets a call core counts as a read go with private data in the chat, never under approve (MIPI-199)", () => {
+    const facts: AskFacts = {
+      ...OWNER_FACTS,
+      untrustedRun: true,
+      nonOwnerInput: true,
+      externalInput: true,
+      privateOrigins: ["computer:6ea90136", "vault.example.com"],
+    };
+    const ask = (access: "auto" | "first-use" | "approve", allowlisted: boolean, reads: boolean) =>
+      askReason(access, "change", facts, false, "api.example.com", allowlisted, {}, reads);
+    expect(ask("auto", false, true)).toBeUndefined();
+    expect(ask("first-use", false, true)).toBeUndefined();
+    expect(ask("approve", true, true)).toBe("always-ask");
+    // A change the owner allowed is weighed as before.
+    expect(ask("auto", true, false)).toBe("cross-host");
+    expect(ask("auto", false, false)).toBe("not-allowlisted");
   });
 
   it("sends an allowlisted POST without asking and audits it under the caller's tool; other methods still ask", async () => {

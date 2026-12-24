@@ -208,6 +208,11 @@ export type PlugDirectoryEntry = {
    * when the owner trusts the plug or lets new tools run, and when a refresh brings one in.
    */
   readonly publicWriteTools?: readonly string[];
+  /**
+   * Its tools, or values of a tool's `action` or `method`, that only read although their names don't say so (MIPI-199).
+   * MiPi's own list: a service's read-only label never counts.
+   */
+  readonly readTools?: readonly string[];
 };
 
 /** The directory entry a plug's address belongs to: the same host. */

@@ -133,12 +133,12 @@ export function trustNote(
     suggested === undefined || suggested === trust
       ? ""
       : ` For this service, MiPi suggests ${trustLabel(suggested)}.`;
-  return `My service lets data the chat read from one of your services go to another without asking, never to an outside service, the web or the browser. Vault logins and secrets stay with their own site.${hint}`;
+  return `My service lets a change take data the chat read from one of your services to another without asking, never to an outside service, the web or the browser. Vault logins and secrets stay with their own site.${hint}`;
 }
 
 const TOOL_CHOICES: readonly { value: ToolPermission; label: string; detail: string }[] = [
-  { value: "allow", label: "Allow", detail: "Runs without asking" },
-  { value: "ask", label: "Ask first", detail: "Waits for your approval" },
+  { value: "allow", label: "Allow", detail: "Changes run without asking" },
+  { value: "ask", label: "Ask first", detail: "Reading runs; changes wait for you" },
   { value: "block", label: "Block", detail: "Never runs" },
 ];
 
@@ -1106,8 +1106,9 @@ function PlugForm({
           />
         </Group>
         <Footnote>
-          For tools without a setting of their own, including any the service adds later. Even an
-          allowed tool asks you before private data in the chat would go somewhere it may not.
+          For tools without a setting of their own, including any the service adds later. A call
+          that only reads never waits for you, unless you block the tool. Even an allowed tool asks
+          you before a change takes private data in the chat somewhere it may not go.
         </Footnote>
 
         <Group caption="Data trust">
