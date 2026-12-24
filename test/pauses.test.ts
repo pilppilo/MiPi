@@ -30,12 +30,14 @@ import { composeMipi } from "../src/agent/composition.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { Halts } from "../src/agent/halts.ts";
 import { Origins } from "../src/agent/origin.ts";
-import { isPause, Pauses, withoutPauses } from "../src/agent/pauses.ts";
+import { CUT_NOTE, isPause, Pauses, withoutPauses } from "../src/agent/pauses.ts";
 import { cuttableStream } from "../src/agent/pi/cut-stream.ts";
 import type { ConversationId } from "../src/agent/pi/durable.ts";
-import { Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
+import { answerText, Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { RunControl } from "../src/agent/run-control.ts";
 import { Spend } from "../src/agent/spend.ts";
+import { RelayDoc } from "../src/doors/relay/relay.ts";
+import { TelegramChannel } from "../src/doors/telegram/state.ts";
 import { webDoor } from "../src/doors/web/index.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { KeyedSerialQueue } from "../src/lib/serial.ts";
@@ -49,6 +51,8 @@ class ReopenableMemoryStorage extends MemoryStorage {
 
 const LONG = "LONG ".repeat(4000);
 const long = (): AssistantMessage => fauxAssistantMessage([fauxText(LONG)]);
+const thinking = (): AssistantMessage =>
+  fauxAssistantMessage([fauxThinking("HMM ".repeat(4000)), fauxText("Done.")]);
 
 async function open(
   answer: (messages: string, count: number) => AssistantMessage,
@@ -163,59 +167,55 @@ const status = (agent: Opened, id: number) =>
   agent.harness.commit((tx) => tx.submission(id as never), ctx);
 
 describe("a message while the model writes", () => {
-  it("is read in the same run, and the parent still gets one whole answer", async () => {
+  it("is read in the same run, and the model is told where it stopped", async () => {
     await withOpen(
       (messages) =>
         messages.includes("shorter") ? fauxAssistantMessage([fauxText("Short.")]) : long(),
       async (agent) => {
-        const worker = await agent.cobot();
-        const assignment = await agent.work(worker, "A", "Write an essay");
-        await agent.until(worker, "text");
-        const run = (await agent.harness.snapshot(LiveDoc, worker.id, ctx))!.run!;
+        const first = await agent.say(agent.main, "Write an essay");
+        await agent.until(agent.main, "text");
         const sent = Date.now();
-        const asked = await agent.say(worker, "shorter");
-        expect(await asked.wait(ctx)).toMatchObject({ status: "done" });
+        const settled = await (await agent.say(agent.main, "shorter")).wait(ctx);
         // The whole answer takes ten seconds or more.
         expect(Date.now() - sent).toBeLessThan(3000);
-        expect(await status(agent, assignment)).toMatchObject({ status: "done" });
-        expect(await agent.replies()).toEqual([["A", "Short."]]);
-        // One round for the work: reading the message wasn't charged.
-        expect(await agent.rounds()).toBe(1);
-        expect((await agent.harness.snapshot(Proactive, ctx))!.toolErrors).toEqual([]);
+        expect(await first.wait(ctx)).toMatchObject({
+          status: "done",
+          answer: (settled as { answer: number }).answer,
+        });
         // Not a halt: what the owner allowed for a while stays allowed.
-        expect((await agent.harness.snapshot(Halts, worker.id, ctx))?.count ?? 0).toBe(0);
-        expect((await agent.harness.snapshot(LiveDoc, worker.id, ctx))!.runFailure).toBeUndefined();
-        expect(run.inputs).toEqual([assignment]);
-        // The model still sees what the owner was reading, as its own plain text.
+        expect((await agent.harness.snapshot(Halts, agent.main.id, ctx))?.count ?? 0).toBe(0);
+        expect(
+          (await agent.harness.snapshot(LiveDoc, agent.main.id, ctx))!.runFailure,
+        ).toBeUndefined();
         const seen = agent.requests.at(-1)!.filter(({ role }) => role !== "system");
         expect(seen.map(({ role }) => role)).toEqual(["user", "assistant", "user"]);
-        const own = seen[1] as AssistantMessage;
-        expect(own.stopReason).toBe("stop");
-        expect(own.content).toEqual([{ type: "text", text: expect.stringMatching(/^LONG /) }]);
+        // Its own words as they were, with nothing added to them; the message that cut them says so.
+        expect((seen[1] as AssistantMessage).content).toEqual([
+          { type: "text", text: expect.stringMatching(/^(LONG ?)+[LONG]*$/) },
+        ]);
+        expect(seen[2]!.content).toBe(`shorter\n\n${CUT_NOTE}`);
+        // What is stored, and shown, is the message as it was sent.
+        expect(JSON.stringify(await agent.entries(agent.main))).not.toContain(CUT_NOTE);
       },
     );
   });
 
-  it("is read the same way when a parent steers its worker, and when a second message follows", async () => {
+  it("keeps every request a continuation of the one before, for the prompt cache", async () => {
     await withOpen(
       (messages) =>
-        messages.includes("only the kites") ? fauxAssistantMessage([fauxText("Kites.")]) : long(),
+        messages.includes("third") ? fauxAssistantMessage([fauxText("Done.")]) : long(),
       async (agent) => {
-        const worker = await agent.cobot();
-        await agent.work(worker, "A", "Kites and trains");
-        await agent.until(worker, "text");
-        await agent.say(worker, "how is it going?");
+        await agent.say(agent.main, "first");
+        await agent.until(agent.main, "text");
+        await agent.say(agent.main, "second");
         while (agent.requests.length < 2) await new Promise((r) => setTimeout(r, 10));
-        await agent.until(worker, "text");
-        const steer = await agent.work(worker, "A", "only the kites", true);
-        await (await agent.harness.submission(steer, ctx))!.wait(ctx);
-        expect(await agent.replies()).toEqual([["A", "Kites."]]);
-        expect((await agent.entries(worker)).filter((e) => isPause(e.model?.[0])).length).toBe(2);
-        // The same bytes for the first turn in every request, for the prompt cache.
-        const [, second, third] = agent.requests.map((messages) =>
-          messages.filter(({ role }) => role !== "system").map((m) => JSON.stringify(m)),
-        );
-        expect(third!.slice(0, second!.length)).toEqual(second);
+        await agent.until(agent.main, "text");
+        await (await agent.say(agent.main, "third")).wait(ctx);
+        await (await agent.say(agent.main, "fourth, third")).wait(ctx);
+        const sent = agent.requests.map((messages) => messages.map((m) => JSON.stringify(m)));
+        expect(sent).toHaveLength(4);
+        for (const [index, before] of sent.slice(0, -1).entries())
+          expect(sent[index + 1]!.slice(0, before.length)).toEqual(before);
       },
     );
   });
@@ -257,10 +257,10 @@ describe("a message while the model writes", () => {
   });
 
   it("still ends a bot's run when MiPi was paused meanwhile", async () => {
-    await withOpen(long, async (agent) => {
+    await withOpen(thinking, async (agent) => {
       const worker = await agent.cobot();
       const assignment = await agent.work(worker, "A", "Write an essay");
-      await agent.until(worker, "text");
+      await agent.until(worker, "thinking");
       await agent.harness.commit(async (tx) => {
         (await tx.doc(Spend)).paused = true;
       }, ctx);
@@ -270,6 +270,158 @@ describe("a message while the model writes", () => {
         submissionId: assignment,
         reason: "paused",
       });
+    });
+  });
+});
+
+/**
+ * What a real model may do with a message that lands in the middle of its answer. It is the model's choice, so nothing
+ * here may depend on it: the staging failure of MIPI-157 was `goes on`, which no test had tried.
+ */
+describe("whatever the model does next", () => {
+  const section = (n: number) => `## Section ${n}\n${`body${n} `.repeat(25)}\n\n`;
+  const sections = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, index) => section(from + index)).join("");
+  const headings = (text: string) =>
+    [...text.matchAll(/## Section (\d+)/g)].map(([, number]) => Number(number));
+  const upTo = (n: number) => Array.from({ length: n }, (_, index) => index + 1);
+  const WHOLE = 14;
+
+  const behaviours = [
+    ["goes on", "Biggest kite festival? Then carry on.", `Weifang.\n\n${sections(5, WHOLE)}`],
+    ["starts again", "Biggest kite festival?", `Weifang.\n\n${sections(1, WHOLE)}`],
+    ["changes subject", "Scratch that, write about tea", "Tea it is."],
+    ["stops", "stop", "Stopped."],
+  ] as const;
+
+  /** Waits until the model is writing section 4. */
+  const midway = async (agent: Opened, chat: Conversation) => {
+    for (;;) {
+      const part = (
+        await agent.harness.snapshot(LiveDoc, chat.id, ctx)
+      )?.generation?.message?.content.at(-1);
+      if (part?.type === "text" && part.text.includes("## Section 4\nbody4")) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const shown = async (agent: Opened, chat: Conversation) =>
+    (await agent.entries(chat)).flatMap(({ model }) =>
+      model?.[0]?.role === "assistant"
+        ? model[0].content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+        : [],
+    );
+  const answers = (next: string) => (_: string, count: number) =>
+    fauxAssistantMessage([fauxText(count === 1 ? sections(1, WHOLE) : next)]);
+
+  it.each(behaviours)("in a chat, keeps what was written and what follows: %s", async (...row) => {
+    const [, message, next] = row;
+    await withOpen(answers(next), async (agent) => {
+      await agent.say(agent.main, "Write it");
+      await midway(agent, agent.main);
+      await (await agent.say(agent.main, message)).wait(ctx);
+      const [before, after, ...more] = await shown(agent, agent.main);
+      expect(headings(before!)).toEqual([1, 2, 3, 4]);
+      expect(after).toBe(next);
+      expect(more).toEqual([]);
+      // Only a model that doesn't do as the note says writes a section twice.
+      if (next === behaviours[0][2]) expect(headings(before! + after!)).toEqual(upTo(WHOLE));
+      expect(agent.requests).toHaveLength(2);
+      expect(agent.requests[1]!.at(-1)!.content).toBe(`${message}\n\n${CUT_NOTE}`);
+    });
+  });
+
+  it.each(behaviours)("a bot's answer to another bot arrives whole: %s", async (...row) => {
+    const [, message, next] = row;
+    await withOpen(answers(next), async (agent) => {
+      const worker = await agent.cobot();
+      const assignment = await agent.work(worker, "A", "Write it");
+      await midway(agent, worker);
+      const asked = await agent.say(worker, message);
+      await asked.wait(ctx);
+      expect(await status(agent, assignment)).toMatchObject({ status: "done" });
+      const [[id, reply] = [], ...others] = await agent.replies();
+      expect([id, others]).toEqual(["A", []]);
+      expect(headings(reply!)).toEqual(upTo(WHOLE));
+      // Nothing of what the owner asked on the side, and the owner's answer came right after.
+      expect(reply).not.toContain(next);
+      expect((await shown(agent, worker)).at(-1)).toBe(next);
+      expect((await agent.entries(worker)).some((e) => isPause(e.model?.[0]))).toBe(false);
+      expect(JSON.stringify(agent.requests)).not.toContain(CUT_NOTE);
+      expect((await agent.harness.snapshot(Proactive, ctx))!.toolErrors).toEqual([]);
+    });
+  });
+
+  it("reads a parent's correction right after the answer it was too late for", async () => {
+    await withOpen(answers("Kites only."), async (agent) => {
+      const worker = await agent.cobot();
+      await agent.work(worker, "A", "Kites and trains");
+      await midway(agent, worker);
+      const steer = await agent.work(worker, "A", "only the kites", true);
+      await (await agent.harness.submission(steer, ctx))!.wait(ctx);
+      const replies = await agent.replies();
+      expect(replies.map(([id]) => id)).toEqual(["A", "A"]);
+      expect(headings(replies[0]![1]!)).toEqual(upTo(WHOLE));
+      expect(replies[1]![1]).toBe("Kites only.");
+    });
+  });
+
+  it.each(["telegram", "relay"])("an answer that goes out by %s arrives whole", async (door) => {
+    await withOpen(answers("Weifang."), async (agent) => {
+      const conversationId = Number(agent.main.id);
+      // In one commit, as the doors do: the answer never starts before its door is known.
+      const id = await agent.harness.commit(async (tx) => {
+        const submissionId = Number(
+          await agent.main.admit(tx, {
+            type: "input",
+            content: "Write it",
+            requestId: `${door === "telegram" ? "tg" : "relay"}:1`,
+            whenBusy: "followUp",
+          }),
+        );
+        if (door === "telegram") {
+          const state = await tx.doc(TelegramChannel);
+          state.inputs = [{ updateId: 1, chatId: CHAT, conversationId, submissionId }];
+        } else {
+          const state = await tx.doc(RelayDoc);
+          state.receipts = [{ key: "1", hash: "h", conversationId, submissionId, at: 1 }];
+        }
+        return submissionId;
+      }, ctx);
+      await midway(agent, agent.main);
+      const asked = await agent.say(agent.main, "Biggest kite festival?");
+      await asked.wait(ctx);
+      const { answer } = (await status(agent, id)) as unknown as { answer: number };
+      const entries = await agent.entries(agent.main);
+      expect(headings(answerText(entries.find((entry) => Number(entry.id) === answer)))).toEqual(
+        upTo(WHOLE),
+      );
+      expect(entries.some((entry) => isPause(entry.model?.[0]))).toBe(false);
+      expect(JSON.stringify(agent.requests)).not.toContain(CUT_NOTE);
+    });
+  });
+
+  it("cuts a chat's own answer about what another bot sent it", async () => {
+    await withOpen(answers("Weifang."), async (agent) => {
+      await agent.harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            agent.main,
+            {
+              requestId: "bot:reply:answer:1",
+              sender: "Scout",
+              text: "Here is the essay",
+              hop: 1,
+              assignmentId: null,
+              destination: agent.connectors.delivery.transcriptOf(agent.main.id),
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await midway(agent, agent.main);
+      await (await agent.say(agent.main, "Biggest kite festival?")).wait(ctx);
+      expect((await agent.entries(agent.main)).some((e) => isPause(e.model?.[0]))).toBe(true);
     });
   });
 });
@@ -296,6 +448,28 @@ describe("a message while the model thinks", () => {
         const seen = agent.requests.at(-1)!.filter(({ role }) => role !== "system");
         expect(seen.map(({ role }) => role)).toEqual(["user", "user"]);
         expect(JSON.stringify(await agent.entries(agent.main))).not.toContain("HMM");
+      },
+    );
+  });
+
+  it("is read at once also when the answer goes to another bot, which gets it whole", async () => {
+    await withOpen(
+      (messages) =>
+        messages.includes("shorter") ? fauxAssistantMessage([fauxText("Short.")]) : thinking(),
+      async (agent) => {
+        const worker = await agent.cobot();
+        const assignment = await agent.work(worker, "A", "Write an essay");
+        await agent.until(worker, "thinking");
+        const sent = Date.now();
+        await (await agent.say(worker, "shorter")).wait(ctx);
+        expect(Date.now() - sent).toBeLessThan(3000);
+        expect(await status(agent, assignment)).toMatchObject({ status: "done" });
+        expect(await agent.replies()).toEqual([["A", "Short."]]);
+        // One round for the work: reading the message wasn't charged.
+        expect(await agent.rounds()).toBe(1);
+        expect((await agent.harness.snapshot(Proactive, ctx))!.toolErrors).toEqual([]);
+        // Nothing had been written, so there is nothing to go on from.
+        expect(JSON.stringify(agent.requests)).not.toContain(CUT_NOTE);
       },
     );
   });
@@ -479,6 +653,19 @@ describe("what a provider gets", () => {
     ]);
     expect(shown.map(({ role }) => role)).toEqual(["user", "assistant", "user", "user"]);
     expect(shown[1]).toMatchObject({ content: [{ type: "text", text: "b" }], stopReason: "stop" });
+    // Said once, to the first message after the text: the second one cut nothing that was written.
+    expect(shown.slice(2).map(({ content }) => content)).toEqual([`c\n\n${CUT_NOTE}`, "d"]);
+  });
+
+  it("says so after a message's images too", () => {
+    const image = { type: "image" as const, data: "x", mimeType: "image/png" };
+    const shown = withoutPauses([
+      user("a"),
+      cut(fauxText("b")),
+      result,
+      { role: "user", content: [image], timestamp: 1 },
+    ]);
+    expect(shown.at(-1)!.content).toEqual([image, { type: "text", text: CUT_NOTE }]);
   });
 
   it("never ends in the model's own words when the message was taken back", () => {
@@ -487,6 +674,27 @@ describe("what a provider gets", () => {
     expect(
       withoutPauses([user("a"), cut(fauxText("b")), result, cut(), result, cut(fauxText("c"))]),
     ).toEqual([user("a")]);
+  });
+
+  it("leaves a cut answer out for good when the model answered from the start after it", () => {
+    const full = fauxAssistantMessage([fauxText("full")]);
+    const before = withoutPauses([user("a"), cut(fauxText("b")), result]);
+    const after = [user("a"), cut(fauxText("b")), result, full, user("c")];
+    // The later message cut nothing, and the request still begins with the one before it.
+    expect(withoutPauses(after)).toEqual([...before, full, user("c")]);
+    // Cut again instead: only the answer the message did cut is there.
+    const twice = [user("a"), cut(fauxText("b")), result, cut(fauxText("d")), result, user("c")];
+    expect(withoutPauses(twice)).toEqual([
+      user("a"),
+      expect.objectContaining({ content: [{ type: "text", text: "d" }] }),
+      user(`c\n\n${CUT_NOTE}`),
+    ]);
+  });
+
+  it("leaves a cut answer out too when the model was only thinking again as a message came", () => {
+    expect(
+      withoutPauses([user("a"), cut(fauxText("b")), result, cut(), result, user("c")]),
+    ).toEqual([user("a"), user("c")]);
   });
 
   it("never gets a result whose call is gone", () => {
@@ -505,7 +713,7 @@ describe("what a provider gets", () => {
 
 describe("a stream's own cut", () => {
   it("outlives an older stream of the same chat that ends late", async () => {
-    const pauses = new Pauses();
+    const pauses = new Pauses(async () => false);
     const faux = fauxProvider({ tokensPerSecond: 400 });
     faux.setResponses([long(), long()]);
     const models = createModels();
@@ -575,7 +783,12 @@ describe("a stream's own cut", () => {
             await new Promise((resolve) => setTimeout(resolve, 5));
           })();
         },
-        { callName: PAUSE_CALL, listen: (next) => (cut = next), waiting: async () => false },
+        {
+          callName: PAUSE_CALL,
+          listen: (next) => (cut = next),
+          waiting: async () => false,
+          whole: async () => false,
+        },
       );
       const events: string[] = [];
       for await (const event of stream) events.push(event.type);
@@ -604,6 +817,7 @@ describe("a stream's own cut", () => {
           asked?.();
           return false;
         },
+        whole: async () => false,
       },
     );
     expect(await stream.result()).toMatchObject({ stopReason: "toolUse" });
@@ -711,6 +925,8 @@ describe("in the Durable Object, with a real provider's client", () => {
       expect(sent.map(({ role }) => role).filter((role) => role !== "system")).toEqual(
         doing === "writes" ? ["user", "assistant", "user"] : ["user", "user"],
       );
+      // On the wire: the message says that it cut the answer, only when there was one.
+      expect(JSON.stringify(sent.at(-1)!.content).includes(CUT_NOTE)).toBe(doing === "writes");
       // What it had said is kept once, though the key guard rebuilds the text piece by piece.
       if (doing === "writes")
         expect(sent.at(-2)!.content).toMatch(/^What I found about 176 so fa?r?$/);

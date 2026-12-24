@@ -18,12 +18,17 @@ export interface StreamCut {
   readonly callName: string;
   /** Whether a message waits already: then nothing is sent to the provider at all. */
   readonly waiting: () => Promise<boolean>;
+  /** Whether the answer goes somewhere besides the chat: then it is never cut once its text has begun. */
+  readonly whole: () => Promise<boolean>;
   /** Called with what cuts the response, once it can be cut; `undefined` when it no longer can. */
   readonly listen: (cut: (() => void) | undefined) => void;
 }
 
 const startedToolCall = (message: AssistantMessage | undefined): boolean =>
   message?.content.some(({ type }) => type === "toolCall") === true;
+
+const startedText = (message: AssistantMessage | undefined): boolean =>
+  message?.content.some((part) => part.type === "text" && part.text.trim().length > 0) === true;
 
 /**
  * The response as cut: its text so far and the made-up call. Partial thinking is left out, and so are text signatures:
@@ -60,8 +65,8 @@ function cutMessage(
 
 /**
  * Streams `start`'s response, which `cut` can end early while the model thinks or writes. Never once a tool call has
- * begun: that response runs its course, and the message is read after its tools. A response that had ended already, or
- * was aborted, is left as it is.
+ * begun, or the text of an answer that must stay whole: that response runs its course, and the message is read after
+ * it. A response that had ended already, or was aborted, is left as it is.
  */
 export function cuttableStream(
   model: Model<Api>,
@@ -87,7 +92,9 @@ export function cuttableStream(
             heard = true;
             asked.resolve("cut");
           });
-          const waiting = await cut.waiting();
+          const [waiting, whole] = await Promise.all([cut.waiting(), cut.whole()]);
+          const mustFinish = (message: AssistantMessage | undefined) =>
+            startedToolCall(message) || (whole && startedText(message));
           if ((waiting || heard) && signal?.aborted !== true) {
             yield ended();
             return;
@@ -103,8 +110,9 @@ export function cuttableStream(
             const first = cuttable ? await Promise.race([next, asked.promise]) : await next;
             if (first === "cut") {
               // The provider goes on filling in the same message, so it may be ahead of the events read here.
-              if (startedToolCall(partial) || signal?.aborted === true) {
+              if (mustFinish(partial) || signal?.aborted === true) {
                 cuttable = false;
+                cut.listen(undefined);
               } else {
                 // Made before the request ends, which may change the message.
                 const event = ended(partial);
@@ -123,7 +131,7 @@ export function cuttableStream(
               return;
             }
             partial = value.partial;
-            if (cuttable && startedToolCall(partial)) {
+            if (cuttable && mustFinish(partial)) {
               cuttable = false;
               cut.listen(undefined);
             }

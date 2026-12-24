@@ -35,7 +35,7 @@ import {
   Profiles,
   type ProfileTable,
 } from "./profiles.ts";
-import { proactiveExtension } from "./proactive.ts";
+import { answerLeavesChat, proactiveExtension } from "./proactive.ts";
 import { bindUntrustedTools, CORE_EXTENSION_NAME } from "./untrusted.ts";
 import {
   bindConnectors,
@@ -137,9 +137,7 @@ export const WORKING_SECTION_TEXT =
   "a comment or asking how it is going, answer briefly and carry on with the work. A message without a tool call " +
   "ends your turn, so while work is left, write that answer in the same message as your next tool call, never by " +
   "itself. For work of several steps, open with a line on what you are about to do, add a short update when there " +
-  "is news, and end with the full result, worded for whoever asked for the work. If a new message cut your answer " +
-  "short, whoever asked hasn't received it: once you have dealt with the message, give the whole answer again, unless " +
-  "it is no longer wanted.";
+  "is news, and end with the full result, worded for whoever asked for the work.";
 
 /** Only where there are tools to work with. Static per tool set (pi-ledger L3). */
 export const workingSectionText = (toolNames: readonly string[]): string | undefined =>
@@ -245,7 +243,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   // The approval gate (COD-173) runs after every other `beforeTool` hook, on the arguments the call will run with.
   const toolImages = new ToolImages(config.toolImages);
   // A message that arrives while the model thinks or writes is read at once (MIPI-157).
-  const pauses = new Pauses();
+  const pauses = new Pauses((api) => answerLeavesChat(api, connectors));
   const gates = [
     approvalsExtension(() => extensions.tools),
     stoppedToolsExtension(() => extensions.tools),
