@@ -619,9 +619,10 @@ function activityLine(
 ): string | undefined {
   const names = (ids: readonly string[]): string =>
     [...new Set(ids.map((id) => toolName(id, options)))].join(", ");
+  if (live?.active !== true) return undefined;
   const running = tools.filter(({ status }) => status !== "done");
   if (running.length > 0) return below ? names(running.map(({ name }) => name)) : undefined;
-  if (live?.active !== true || live.text.length > 0) return undefined;
+  if (live.text.length > 0) return undefined;
   const calling = (partial?.content ?? []).flatMap((part) =>
     part.type === "toolCall" && !isPauseCall(part.id) ? [part.name] : [],
   );

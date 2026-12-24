@@ -102,7 +102,7 @@ MIPI-129 split `src/client/ChatSession.tsx` (1,877 lines) into these files, so s
   - Add `conversation.stop` and optional `mode?: "followUp" | "steer"` on `prompt.submit`; validate in `parseClientCommand`; refuse on archived conversations.
   - Add `queued.steer` for **Send now**, and `withdrawable` on `queuedInputs`: true for owner web inputs, false for Telegram, reminder, relay, and bot inputs (those submitted with `onAbort: "keep"`). It is a display hint; core checks the real origin.
 - **Send now (withdraw and steer in one commit, ledger L18):**
-  - The web app offers no **Send now** since MIPI-157; the command stays for tabs open on an older version. It works only on queued inputs sent by the owner from the web door, and enforce the same web-owner check in core.
+  - The web app offers no **Send now** since MIPI-157; the command stays for tabs open on an older version. It works only on queued inputs sent by the owner from the web door, and core enforces the same web-owner check.
   - In one commit, take the queued input out of `pi.inbox`, admit its text **without its stamp** as a `steer` under a new request id (core stamps it once), then settle the old input. If a run already took it, or it has finished, refuse and send nothing.
   - One commit means no failure can lose the text or send it twice. `Submission.abort` is not used: it is a commit of its own, and tools have no submission handle.
 - **Core multi-door Stop & Archive (`src/agent/`):**
