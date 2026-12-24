@@ -38,6 +38,7 @@ import {
   type DailyCapsChange,
   type UsageReadout,
   type BotPersonality,
+  type WorkerSummary,
 } from "../../protocol.ts";
 import { CommandOutbox, type RetriableCommand } from "./command-outbox.ts";
 import {
@@ -74,7 +75,12 @@ export type CreationRefusal = (message: string) => boolean;
 
 /** How a Stop ended (MIPI-71): the queued web messages it withdrew, oldest first, to put back in a draft. */
 export type StopResult =
-  | { readonly ok: true; readonly withdrawn: readonly string[] }
+  | {
+      readonly ok: true;
+      readonly withdrawn: readonly string[];
+      /** The messages on their way there stay: the bot goes on reading them. */
+      readonly kept?: boolean;
+    }
   | Extract<DecisionResult, { readonly ok: false }>;
 
 /** Sent only to an agent with `run.control`: an older one would refuse the frame and close the socket. */
@@ -82,6 +88,8 @@ const RUN_CONTROL_COMMANDS: ReadonlySet<RetriableCommand["type"]> = new Set([
   "conversation.stop",
   "queued.steer",
 ]);
+/** The same for `workers` (MIPI-157 PR 4). */
+const WORKER_COMMANDS: ReadonlySet<RetriableCommand["type"]> = new Set(["worker.stop"]);
 const RUN_CONTROL_UNAVAILABLE = "This version of MiPi can't stop a reply or send into one.";
 const RUN_CONTROL_OFFLINE =
   "You're offline, so MiPi didn't get that. Try again once it's connected.";
@@ -171,6 +179,8 @@ type PendingPage = {
 
 const terminalProtocolClose = (code: number): boolean => code === 1002 || code === 1009;
 
+const NO_WORKERS: readonly WorkerSummary[] = [];
+
 const CONNECTION_FAILED = "The session connection failed.";
 
 /** Everything a view draws of the session. A new object on every change, the same one otherwise. */
@@ -186,6 +196,8 @@ export interface SessionClientState {
   /** The diagnostic events and health Settings → Diagnostics shows (COD-236), apart from the transcript's state. */
   readonly diag: DiagState;
   readonly approvals: readonly ApprovalSummary[];
+  /** The work bots are doing for one another (MIPI-157 PR 4), of every parent. */
+  readonly workers: readonly WorkerSummary[];
   /** One unsent text per conversation (`drafts.ts`). */
   readonly drafts: Drafts;
   readonly pictures: ReadonlyMap<number, readonly Attachment[]>;
@@ -232,6 +244,7 @@ export class SessionClient {
     usageError: undefined,
     diag: initialDiagState,
     approvals: NO_APPROVALS,
+    workers: NO_WORKERS,
     drafts: NO_DRAFTS,
     pictures: new Map(),
     sending: [],
@@ -498,6 +511,11 @@ export class SessionClient {
     }
   }
 
+  #setWorkers(workers: readonly WorkerSummary[]): void {
+    const next = workers.length === 0 ? NO_WORKERS : workers;
+    if (next !== this.#state.workers) this.#update({ ...this.#state, workers: next });
+  }
+
   /** No usage read is in flight or waiting any more; the last readout and error stay. */
   #cancelUsage(): void {
     this.#usageRequest = undefined;
@@ -595,6 +613,10 @@ export class SessionClient {
         const approvals = parsed.approvals.length === 0 ? NO_APPROVALS : parsed.approvals;
         if (approvals !== this.#state.approvals) this.#update({ ...this.#state, approvals });
       }
+      return;
+    }
+    if (parsed.type === "workers.list") {
+      if (this.#capabilities.has("workers")) this.#setWorkers(parsed.workers);
       return;
     }
     if (parsed.type === "command.result" && this.#mutations.has(parsed.requestId)) {
@@ -712,6 +734,7 @@ export class SessionClient {
       this.#capabilities = new Set(parsed.session.capabilities ?? []);
       for (const pending of this.#pendingImages.values()) pending.lookup = undefined;
       if (!this.#capabilities.has("approvals")) this.#resetApprovals(APPROVALS_UNAVAILABLE);
+      if (!this.#capabilities.has("workers")) this.#setWorkers(NO_WORKERS);
       if (!this.#capabilities.has("usage")) {
         this.#cancelUsage();
         if (this.#state.usage !== undefined || this.#state.usageError !== undefined) {
@@ -754,6 +777,7 @@ export class SessionClient {
       // watching the newest acknowledged conversation rather than the pre-disconnect one.
       // Another build may answer now (a rollback): what it doesn't know would close the socket.
       if (!this.#capabilities.has("run.control")) this.#outbox.drop(RUN_CONTROL_COMMANDS);
+      if (!this.#capabilities.has("workers")) this.#outbox.drop(WORKER_COMMANDS);
       this.#outbox.replay((command) => {
         if (
           command.type === "prompt.submit" &&
@@ -1571,39 +1595,48 @@ export class SessionClient {
    */
   readonly stopRun = async (conversationId: number): Promise<boolean> => {
     if (this.#state.stopping.has(conversationId)) return false;
+    return this.#stopping(conversationId, () => {
+      this.#returnUnsent(conversationId);
+      return this.stopConversation(conversationId);
+    });
+  };
+
+  /**
+   * The strip's Stop (MIPI-157 PR 4): ends everything the parent has open on the bot. The owner's unread messages there
+   * go back to that bot's draft when its run was stopped. A failure shows on the session's error line.
+   */
+  readonly stopWorker = async (parentId: number, conversationId: number): Promise<boolean> => {
+    if (this.#state.stopping.has(conversationId)) return false;
+    const stop = async (): Promise<StopResult> => {
+      const result = await this.#runControl({
+        type: "worker.stop",
+        requestId: this.#platform.randomId(),
+        conversationId,
+        parentId,
+      });
+      if (!result.ok) return result;
+      const withdrawn = result.result.withdrawn ?? [];
+      return { ok: true, withdrawn, kept: withdrawn.length === 0 };
+    };
+    // Work that only waits is taken out at once, and the bot goes on with what it is doing: nothing there is stopping.
+    const queued = this.#state.workers.some(
+      (worker) =>
+        worker.conversationId === conversationId &&
+        worker.parentId === parentId &&
+        worker.activity.kind === "queued",
+    );
+    if (!queued) return this.#stopping(conversationId, stop);
+    return this.#takeBack(conversationId, stop);
+  };
+
+  /** Runs a Stop with the conversation marked as stopping, for every view of it. */
+  async #stopping(conversationId: number, stop: () => Promise<StopResult>): Promise<boolean> {
     this.#update({
       ...this.#state,
       stopping: new Set([...this.#state.stopping, conversationId]),
     });
     try {
-      this.#returnUnsent(conversationId);
-      const hadImages =
-        [...this.#pendingImages.values()].some((p) => p.conversationId === conversationId) ||
-        this.#state.sending.some(
-          (m) => m.conversationId === conversationId && m.images && m.state === "accepted",
-        ) ||
-        this.#state.session.snapshots[conversationId]?.queued.some(
-          (q) => q.withdrawable && q.imageCount,
-        );
-      const result = await this.stopConversation(conversationId);
-      if (!result.ok) {
-        this.#dispatch({ type: "error", message: result.message });
-        return false;
-      }
-      for (const [id, pending] of this.#pendingImages)
-        if (pending.conversationId === conversationId) this.#pendingImages.delete(id);
-      this.#dropSending(
-        (message) => message.conversationId === conversationId && message.state === "accepted",
-      );
-      this.#setDrafts(
-        withReturned(this.#state.drafts, conversationId, result.withdrawn.filter(Boolean)),
-      );
-      if (hadImages && result.withdrawn.length)
-        this.#dispatch({
-          type: "error",
-          message: "Reattach images before resending stopped messages.",
-        });
-      return true;
+      return await this.#takeBack(conversationId, stop);
     } finally {
       // An idle view can arrive before the stop receipt. Keep sends blocked until its
       // withdrawn drafts and image receipts have been reconciled.
@@ -1612,7 +1645,41 @@ export class SessionClient {
         stopping: new Set([...this.#state.stopping].filter((id) => id !== conversationId)),
       });
     }
-  };
+  }
+
+  /** Runs a Stop, and puts the messages it withdrew back in that conversation's draft. */
+  async #takeBack(conversationId: number, stop: () => Promise<StopResult>): Promise<boolean> {
+    const sent = stop();
+    const hadImages =
+      [...this.#pendingImages.values()].some((p) => p.conversationId === conversationId) ||
+      this.#state.sending.some(
+        (m) => m.conversationId === conversationId && m.images && m.state === "accepted",
+      ) ||
+      this.#state.session.snapshots[conversationId]?.queued.some(
+        (q) => q.withdrawable && q.imageCount,
+      );
+    const result = await sent;
+    if (!result.ok) {
+      this.#dispatch({ type: "error", message: result.message });
+      return false;
+    }
+    // Nothing withdrawn by the strip's Stop: its run may go on, and so do the messages on their way there.
+    if (result.kept === true) return true;
+    for (const [id, pending] of this.#pendingImages)
+      if (pending.conversationId === conversationId) this.#pendingImages.delete(id);
+    this.#dropSending(
+      (message) => message.conversationId === conversationId && message.state === "accepted",
+    );
+    this.#setDrafts(
+      withReturned(this.#state.drafts, conversationId, result.withdrawn.filter(Boolean)),
+    );
+    if (hadImages && result.withdrawn.length)
+      this.#dispatch({
+        type: "error",
+        message: "Reattach images before resending stopped messages.",
+      });
+    return true;
+  }
 
   /** A queued message's Send now. A failure shows on the session's error line. */
   readonly sendNow = async (conversationId: number, submissionId: number): Promise<void> => {
@@ -1622,7 +1689,10 @@ export class SessionClient {
   };
 
   #runControl(
-    command: Extract<RetriableCommand, { readonly type: "conversation.stop" | "queued.steer" }>,
+    command: Extract<
+      RetriableCommand,
+      { readonly type: "conversation.stop" | "worker.stop" | "queued.steer" }
+    >,
   ): Promise<
     | { readonly ok: true; readonly result: Extract<CommandResult, { readonly ok: true }> }
     | Extract<DecisionResult, { readonly ok: false }>
@@ -1630,7 +1700,7 @@ export class SessionClient {
     if (this.#open() === undefined) {
       return Promise.resolve({ ok: false, message: RUN_CONTROL_OFFLINE });
     }
-    if (!this.#capabilities.has("run.control")) {
+    if (!this.#capabilities.has(command.type === "worker.stop" ? "workers" : "run.control")) {
       return Promise.resolve({ ok: false, message: RUN_CONTROL_UNAVAILABLE });
     }
     return new Promise((resolve) => {

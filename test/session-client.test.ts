@@ -1111,6 +1111,79 @@ describe("drafts and instant send (MIPI-129)", () => {
     view: { conversation: { id: 1 }, entries: [], docs: { "pi.live": active ? { run: {} } : {} } },
   });
 
+  describe("the strip's Stop (MIPI-157 PR 4)", () => {
+    const row = (kind: string) => ({
+      conversationId: 6,
+      parentId: 1,
+      task: "Fix the test",
+      more: 0,
+      activity: { kind },
+    });
+    const working = (kind = "thinking") => {
+      const made = open();
+      made.transport.receive(snapshot([...CONTROL, "workers"]));
+      made.transport.receive({ type: "workers.list", workers: [row(kind)] });
+      made.transport.clear();
+      return made;
+    };
+    const sent = (made: Made) => made.transport.sent.find(({ type }) => type === "worker.stop")!;
+    const reply = (made: Made, withdrawn: string[]) =>
+      made.transport.receive({
+        type: "command.result",
+        command: "worker.stop",
+        requestId: sent(made).requestId,
+        ok: true,
+        conversationId: 6,
+        withdrawn,
+      });
+
+    it("puts the unread messages back in that bot's draft, and marks it as stopping meanwhile", async () => {
+      const made = working();
+      made.client.setDraft(6, "typed since");
+      const stopped = made.client.stopWorker(1, 6);
+      expect(sent(made)).toMatchObject({ conversationId: 6, parentId: 1 });
+      expect(made.client.getState().stopping.has(6)).toBe(true);
+      expect(await made.client.stopWorker(1, 6)).toBe(false);
+      reply(made, ["Make it short"]);
+      expect(await stopped).toBe(true);
+      expect(made.client.getState().stopping.size).toBe(0);
+      expect(draft(made, 6)).toBe("Make it short\n\ntyped since");
+      expect(draft(made)).toBeUndefined();
+    });
+
+    it("marks nothing as stopping when the work only waits: the bot's own run goes on", async () => {
+      const made = working("queued");
+      const stopped = made.client.stopWorker(1, 6);
+      expect(made.client.getState().stopping.size).toBe(0);
+      reply(made, []);
+      expect(await stopped).toBe(true);
+    });
+
+    it("sends it again after a reconnect, and gives it up on an agent that doesn't know it", async () => {
+      const made = working();
+      const stopped = made.client.stopWorker(1, 6);
+      const { requestId } = sent(made);
+      made.transport.drop();
+      made.transport.clear();
+      made.transport.receive(snapshot([...CONTROL, "workers"]));
+      expect(sent(made)).toMatchObject({ requestId });
+      made.transport.drop();
+      made.transport.clear();
+      made.transport.receive(snapshot(CONTROL));
+      expect(await stopped).toBe(false);
+      expect(sent(made)).toBeUndefined();
+      expect(made.client.getState().workers).toEqual([]);
+      expect(await made.client.stopWorker(1, 6)).toBe(false);
+      expect(sent(made)).toBeUndefined();
+    });
+
+    it("reads an activity a newer agent added as plain work", () => {
+      expect(working("dreaming").client.getState().workers[0]?.activity).toEqual({
+        kind: "thinking",
+      });
+    });
+  });
+
   it.each([false, true])(
     "sends a busy draft as a steer (image: %s) only with run control",
     async (image) => {

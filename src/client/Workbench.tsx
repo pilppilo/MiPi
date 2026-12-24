@@ -40,10 +40,12 @@ export interface WorkbenchProps {
   readonly onDecideApproval: SessionClient["decideApproval"];
   readonly onOpenBot: (conversationId: number) => void;
   /**
-   * Stop (MIPI-71), when the agent advertises `run.control` and this screen may use it: stops a conversation's run.
-   * True once the agent took the stop.
+   * Stop (MIPI-71), when the agent advertises `run.control` and this screen may use it: stops a conversation's run. A
+   * failure shows on the session's error line.
    */
-  readonly onStop?: (conversationId: number) => Promise<boolean>;
+  readonly onStop?: (conversationId: number) => void;
+  /** The conversations being stopped, wherever Stop was pressed (MIPI-178): their cards say "Stopping…". */
+  readonly stopping: ReadonlySet<number>;
   /**
    * The Browser (MIPI-118 PR 3c), when the agent has one: its panel, which view shows, and how to switch. Without it
    * the Workbench is the activity alone.
@@ -129,9 +131,6 @@ function useFirstSeen(ids: readonly string[]): ReadonlyMap<string, number> {
   return seen;
 }
 
-const without = (set: ReadonlySet<number>, value: number): ReadonlySet<number> =>
-  new Set([...set].filter((entry) => entry !== value));
-
 const stepMark: Record<ToolProgress["status"], string> = {
   pending: "Queued",
   running: "Running",
@@ -155,6 +154,7 @@ export function Workbench({
   onDecideApproval,
   onOpenBot,
   onStop,
+  stopping,
   browser,
 }: WorkbenchProps) {
   const waitingOnOwner = approvalsForBot(conversations, approvals, bot.id);
@@ -167,26 +167,9 @@ export function Workbench({
   const others = bots.filter(({ id }) => id !== bot.id);
   const name = label(bot);
   const firstSeen = useFirstSeen(running.map(({ id }) => String(id)));
-  // Stop pressed: the card says "Stopping…" until its run ends.
-  const [stopping, setStopping] = useState<ReadonlySet<number>>(new Set());
-  const runningIn = new Set<number>(running.map(({ conversationId }) => conversationId));
-  if ([...stopping].some((id) => !runningIn.has(id))) {
-    setStopping(new Set([...stopping].filter((id) => runningIn.has(id))));
-  }
   /** Stop is for the owner's own runs: the bot's and its cobots', never a helper's (MIPI-130). */
   const stoppable = (task: TaskGraphNode): boolean =>
     onStop !== undefined && canStop(conversations, task);
-  const stop = (conversationId: number): void => {
-    if (onStop === undefined) return;
-    setStopping((current) => new Set([...current, conversationId]));
-    // Refused or lost: the card offers Stop again, and the session's error line says why.
-    void onStop(conversationId).then(
-      (taken) => {
-        if (!taken) setStopping((current) => without(current, conversationId));
-      },
-      () => setStopping((current) => without(current, conversationId)),
-    );
-  };
 
   /** A task run in a conversation of this bot other than its own: says which kind. */
   const whereText = (conversationId: number) => {
@@ -318,7 +301,7 @@ export function Workbench({
                       <Pill
                         className="workbench-stop"
                         aria-label={`Stop ${taskName(task.kind).toLowerCase()}`}
-                        onClick={() => stop(task.conversationId)}
+                        onClick={() => onStop?.(task.conversationId)}
                       >
                         Stop
                       </Pill>

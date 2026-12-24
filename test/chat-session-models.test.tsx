@@ -24,6 +24,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     marks: new Map(),
     drafts: new Map(),
     sending: [],
+    stopping: new Set(),
+    workers: [],
     capabilities: capabilities.current,
     conversations: [
       { id: 4, kind: "main", name: "MiPi" },

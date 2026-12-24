@@ -216,6 +216,7 @@ import { HISTORY_SEARCH_SCAN_LIMIT, searchConversations } from "./history-search
 import { listVisible, OWNER_ALL_SCOPE, OWNER_SCOPE } from "./visibility.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
+import { readWorkers, WorkerWatch } from "./worker-status.ts";
 import { BrowserMeter } from "./browser-meter.ts";
 import { BrowserControl, BrowserMeterSource } from "./browser-control.ts";
 import { browserSettingsOf, BrowserSettingsDoc } from "./browser-settings.ts";
@@ -568,6 +569,8 @@ export class MipiAgent extends DurableObject<Env> {
   readonly #providerStatus = new Map<string, ProviderConnectionStatus>();
   /** Stop and steer (MIPI-71), set while the harness is open. */
   #runControl: RunControl | undefined;
+  /** What bots are doing for one another, for the web's strip (MIPI-157 PR 4). */
+  #workers: WorkerWatch | undefined;
   /** The container-hours meter (MIPI-118 PR 3b), on this object's storage; its tables are made when the agent opens. */
   readonly #browserMeter = new BrowserMeter(this.ctx.storage.sql);
   /** Settings → Browser and the meter's wake, once the harness is open. */
@@ -784,6 +787,7 @@ export class MipiAgent extends DurableObject<Env> {
     this.#relay?.close();
     this.#relay = undefined;
     this.#runControl = undefined;
+    this.#workers = undefined;
     this.#browser = undefined;
     // Calls in flight end with a clear error, and the gateways close their sockets: a peer reconnects once reopened.
     for (const [owner, runtime] of this.#gateways ?? []) {
@@ -2283,6 +2287,19 @@ export class MipiAgent extends DurableObject<Env> {
           this.#broadcast({ type: "approvals.list", approvals: list.map(wireApprovalSummary) }),
       });
       this.#approvals = approvals;
+      const workers = new WorkerWatch({
+        read: () => harness.commit(readWorkers, BACKGROUND_CONTEXT),
+        watched: () => this.#connections().length > 0,
+        onList: (list) => {
+          if (this.#harness === harness) this.#broadcast({ type: "workers.list", workers: list });
+        },
+        report: (error) => {
+          if (this.#harness === harness && this.#state.kind === "open") {
+            reportError("Refreshing the bots' work failed", error);
+          }
+        },
+      });
+      this.#workers = workers;
       activity = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
       this.#activity = activity;
       // A watch delivers only later frames: what is pending at open comes from its value.
@@ -2300,6 +2317,8 @@ export class MipiAgent extends DurableObject<Env> {
           this.#wakeSources.observe(publication);
           // A message waiting to steer a run is read at once, not after the whole answer (MIPI-157).
           composition.pauses.observe(publication);
+          const refreshed = workers.observe(publication);
+          if (refreshed !== undefined) this.ctx.waitUntil(refreshed);
           // Each conversation's newest stored entry: the list's unread dots, from the commit itself (COD-197).
           const heads = new Map<number, number>();
           for (const change of publication.changes) {
@@ -2597,6 +2616,8 @@ export class MipiAgent extends DurableObject<Env> {
         .catch((error) => reportError("Starting the Telegram door failed", error));
       // A Stop a lost instance left halfway, or whose queue a pause held (MIPI-71).
       void runControl.resume().catch((error) => reportError("Finishing a Stop failed", error));
+      // Sockets that slept through a hibernation: their list may be old, and later commits are judged against this one.
+      if (this.#connections().length > 0) this.ctx.waitUntil(workers.refresh());
       // Held reminders a restore left (cut short, or paused then): sent now, if MiPi isn't paused (COD-198).
       void replayHeld(harness, undefined, Date.now(), BACKGROUND_CONTEXT, () =>
         this.#alarm.schedule({ ...harness.wake(), active: true }),
@@ -2618,6 +2639,7 @@ export class MipiAgent extends DurableObject<Env> {
       this.#relay?.close();
       this.#relay = undefined;
       this.#runControl = undefined;
+      this.#workers = undefined;
       this.#browser = undefined;
       await activity?.stop();
       await harness.close(BACKGROUND_CONTEXT);
@@ -3147,6 +3169,10 @@ export class MipiAgent extends DurableObject<Env> {
       approvals: (this.#approvals?.list ?? []).map(wireApprovalSummary),
     });
     this.#send(server, { type: "bot.marks", marks: await readBotMarks(this.#harness) });
+    this.#send(server, {
+      type: "workers.list",
+      workers: (await this.#workers?.refresh()) ?? [],
+    });
     await this.#watchConversation(server, bound);
   }
 
@@ -3613,6 +3639,23 @@ export class MipiAgent extends DurableObject<Env> {
           requestId: command.requestId,
           ok: true,
           conversationId: conversation.id,
+          withdrawn,
+        });
+        return;
+      }
+      case "worker.stop": {
+        const worker = await this.#requireConversation(command.conversationId as ConversationId);
+        const withdrawn = await this.#runControl!.stopWorker(
+          worker,
+          command.parentId,
+          command.requestId,
+        );
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId: worker.id,
           withdrawn,
         });
         return;

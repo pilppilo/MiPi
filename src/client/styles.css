@@ -3026,6 +3026,64 @@ kbd {
   font-weight: 500;
 }
 
+/* The bots working for the open chat (MIPI-157 PR 4), one row each. Many scroll, so the chat keeps its room. */
+.worker-strip {
+  display: grid;
+  inline-size: min(calc(100% - 2rem), 45rem);
+  max-block-size: 11rem;
+  margin: 0.375rem auto;
+  padding: 0;
+  overflow-y: auto;
+  border-radius: 18px;
+  background: var(--group);
+  list-style: none;
+}
+
+.worker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 7px 14px;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.worker-row + .worker-row {
+  border-block-start: 1px solid var(--line);
+}
+
+.worker-row-text {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.worker-row-task,
+.worker-row-now {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worker-row-now {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@media (width < 44rem) {
+  .worker-strip {
+    max-block-size: 8.5rem;
+  }
+
+  .worker-row {
+    gap: 8px;
+  }
+
+  .worker-row .ui-pill {
+    padding: 0 12px;
+  }
+}
+
 .workbench-empty {
   margin: 0;
   padding: 14px 16px;

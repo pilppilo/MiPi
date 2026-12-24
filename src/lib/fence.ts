@@ -30,7 +30,7 @@ export function attribute(value: string): string {
 }
 
 /** A short single-line snippet of a text (pi-pocket `projection.ts`, inlined). */
-function snippet(text: string, max: number): string {
+export function snippet(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }

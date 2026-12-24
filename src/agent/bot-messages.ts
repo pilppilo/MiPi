@@ -66,6 +66,12 @@ export const answeredBy = (reply: Readonly<BotReply>): string[] => [
 /** The request ids of the work `parent` hands other bots: `bot:<parent>:<call>` (`sendBotWork`). */
 export const parentRequestPrefix = (parent: number): string => `bot:${parent}:`;
 
+/** The parent whose work a request id is (`parentRequestPrefix`); undefined for any other, a bot's reply included. */
+export function workParent(requestId: string | undefined): number | undefined {
+  const parent = /^bot:([1-9]\d*):/.exec(requestId ?? "")?.[1];
+  return parent === undefined ? undefined : Number(parent);
+}
+
 // pi-ledger L12: settlement queues replies durably. Each admission is a separate transaction.
 export const BotReplies = defineDoc<{ pending: BotReply[] }>({
   kind: "app.bot-replies",
