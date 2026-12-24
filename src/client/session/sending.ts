@@ -3,7 +3,7 @@ import type { Attachment } from "../../lib/chat-images.ts";
  * Messages on their way (MIPI-129): shown at once, and until the agent's own copy arrives, as an entry or in the queue.
  * Images use the durable submission and placement IDs (pi-ledger L8). Only text sends use the legacy caption match.
  */
-import type { PromptMode, QueuedInput } from "../../protocol.ts";
+import type { PromptMode, QueuedInput, Stamp } from "../../protocol.ts";
 import type { ConversationSnapshot } from "./session-state.ts";
 
 export interface SendingMessage {
@@ -40,7 +40,7 @@ export function sendingMessage(
 /**
  * The messages still to show after `snapshot`: each one whose copy it holds is gone, and one copy answers one message,
  * so the same text sent twice keeps two. A queued copy counts only while a run is going; without one it is about to
- * become an entry, and the message stays where it is.
+ * become an entry, and the message stays where it is. A photo stays until it is an entry.
  */
 export function stillSending(
   sending: readonly SendingMessage[],
@@ -56,18 +56,12 @@ export function stillSending(
       continue;
     }
     if (message.images) {
+      // Queued, it stays: only this tab has its pictures, and the queue's copy has none (`pendingRows` shows one row).
       const queued = queuedCopy(message, snapshot.queued, takenQueued);
-      if (queued) takenQueued.add(queued.submissionId);
-      else if (
-        message.entryId === undefined ||
-        (!snapshot.entries.some((entry) => entry.id === message.entryId) &&
-          !(
-            snapshot.earlier &&
-            snapshot.entries.length > 0 &&
-            snapshot.entries[0]!.id > message.entryId
-          ))
-      )
-        left.push(message);
+      if (queued !== undefined) takenQueued.add(queued.submissionId);
+      const entryId = queued === undefined ? placedPhoto(message, snapshot, takenEntry) : undefined;
+      if (entryId === undefined) left.push(message);
+      else takenEntry = Math.max(takenEntry, entryId);
       continue;
     }
     const after = Math.max(message.afterEntry, takenEntry);
@@ -105,10 +99,38 @@ export function stillSending(
   );
 }
 
+/**
+ * The entry a photo message became. By the agent's receipt when it named one (also an entry above the loaded ones), else
+ * by what it holds: the view that places a queued photo comes before the answer that names its entry (pi-ledger L8), and
+ * until then the photo would show twice.
+ */
+function placedPhoto(
+  { entryId, submissionId, afterEntry, text, images }: SendingMessage,
+  { entries, earlier }: ConversationSnapshot,
+  takenEntry: number,
+): number | undefined {
+  if (entryId !== undefined) {
+    const oldest = entries[0]?.id;
+    return entries.some(({ id }) => id === entryId) ||
+      (earlier && oldest !== undefined && oldest > entryId)
+      ? entryId
+      : undefined;
+  }
+  if (submissionId === undefined) return undefined;
+  const after = Math.max(afterEntry, takenEntry);
+  return entries.find(
+    (entry) =>
+      entry.id > after &&
+      entry.role === "user" &&
+      entry.images?.length === images?.length &&
+      (entry.caption ?? "").trim() === text,
+  )?.id;
+}
+
 const queuedCopy = (
   message: SendingMessage,
   queued: readonly QueuedInput[],
-  taken: ReadonlySet<number>,
+  taken: { readonly has: (submissionId: number) => boolean },
 ): QueuedInput | undefined =>
   queued.find(({ submissionId, text, imageCount }) =>
     message.images
@@ -119,16 +141,35 @@ const queuedCopy = (
         text.trim() === message.text,
   );
 
-/** The queue as the composer lists it: without the copies of messages still shown as on their way. */
-export function queuedRows(
+/** A message the chat shows below the reply until a run takes it: this tab's own, with its pictures, or only the queue's. */
+export type PendingRow =
+  | { readonly kind: "own"; readonly message: SendingMessage; readonly stamp?: Stamp | undefined }
+  | { readonly kind: "queued"; readonly input: QueuedInput };
+
+/**
+ * The messages no run has taken yet, each once, in the order they will be read (MIPI-157): the steers as they wait, what
+ * is still on its way, then the inputs that wait for the run's end (reminders, the relay, bots).
+ */
+export function pendingRows(
   snapshot: ConversationSnapshot,
   sending: readonly SendingMessage[],
-): readonly QueuedInput[] {
-  const shown = new Set<number>();
+): readonly PendingRow[] {
+  const own = new Map<number, SendingMessage>();
+  const onTheWay: PendingRow[] = [];
   for (const message of sending) {
     if (message.conversationId !== snapshot.id) continue;
-    const copy = queuedCopy(message, snapshot.queued, shown);
-    if (copy !== undefined) shown.add(copy.submissionId);
+    const copy = queuedCopy(message, snapshot.queued, own);
+    if (copy === undefined) onTheWay.push({ kind: "own", message });
+    else own.set(copy.submissionId, message);
   }
-  return snapshot.queued.filter(({ submissionId }) => !shown.has(submissionId));
+  const waiting = (mode: QueuedInput["mode"]): readonly PendingRow[] =>
+    snapshot.queued
+      .filter((input) => input.mode === mode)
+      .map((input) => {
+        const message = own.get(input.submissionId);
+        return message === undefined
+          ? { kind: "queued", input }
+          : { kind: "own", message, stamp: input.stamp };
+      });
+  return [...waiting("steer"), ...onTheWay, ...waiting("followUp")];
 }

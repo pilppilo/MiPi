@@ -11,7 +11,13 @@ import { createPortal, flushSync } from "react-dom";
 import { useModalLayer } from "./modal-layer.ts";
 import { useMedia } from "./useMedia.ts";
 import { Markdown } from "./Markdown.tsx";
-import type { Options, Stamp, ToolDiagnostic } from "../protocol.ts";
+import {
+  isPauseCall,
+  type Options,
+  parseScheduledInstruction,
+  type Stamp,
+  type ToolDiagnostic,
+} from "../protocol.ts";
 import {
   CheckIcon,
   ChevronIcon,
@@ -23,6 +29,8 @@ import {
 } from "./marks.tsx";
 import { toolName } from "./names.ts";
 import { isNoSend } from "../lib/proactive-text.ts";
+import { seenEntry } from "./session/seen.ts";
+import { type PendingRow, pendingRows } from "./session/sending.ts";
 import {
   type ConversationSnapshot,
   readableError,
@@ -101,6 +109,9 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const jumpScrollCleanupRef = useRef<(() => void) | undefined>(undefined);
   const markedRef = useRef<{ row: HTMLElement; timer: number } | undefined>(undefined);
   const { activeConversation, activeConversationId } = session;
+  /** Below the reply: what no run has taken yet. */
+  const waiting =
+    activeConversation === undefined ? [] : pendingRows(activeConversation, session.sending);
   // The finger is still down as a message lifts: moving it must not scroll the chat behind.
   const lifted = held !== undefined;
   useEffect(() => {
@@ -137,13 +148,18 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     const entry = activeConversation?.entries.find(
       ({ id }) => String(id) === message.closest("[data-entry-id]")?.getAttribute("data-entry-id"),
     );
+    const row = message.closest("[data-pending-id]")?.getAttribute("data-pending-id");
+    const pressed = waiting.find((each) => pendingId(each) === row);
+    const images = entry?.images ?? (pressed === undefined ? undefined : ownPictures(pressed));
     const text =
       entry?.caption ??
       entry?.text ??
-      (message.classList.contains("transcript-message--live")
-        ? activeConversation?.live?.text
-        : session.sending.find(({ id }) => id === message.getAttribute("data-sending-id"))?.text);
-    if (text === undefined || (text.length === 0 && !entry?.images?.length)) return;
+      (pressed === undefined
+        ? message.classList.contains("transcript-message--live")
+          ? activeConversation?.live?.text
+          : undefined
+        : pendingText(pressed));
+    if (text === undefined || (text.length === 0 && !images?.length)) return;
     const assistant = message.classList.contains("transcript-message--assistant");
     const timer = setTimeout(() => {
       pending.current = undefined;
@@ -154,7 +170,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
           conversationId: activeConversationId,
           text,
           assistant,
-          images: entry?.images,
+          images,
           from: message.getBoundingClientRect(),
         });
       }
@@ -168,16 +184,16 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const jumpReady =
     jump !== undefined && jump.status === "ready" && jump.conversationId === activeConversationId;
   const live = activeConversation?.live ?? null;
-  // Behind a running reply, a message on its way shows in the composer's queue instead.
-  const sending =
-    live?.active === true
-      ? []
-      : session.sending.filter(({ conversationId }) => conversationId === activeConversationId);
   // The failed reply's own line already says why, in the quiet chat.
   const failureInChat = !showSystem && activeConversation?.entries.at(-1)?.ended === "failed";
-  const toolRunning = activeConversation?.tools.some(({ status }) => status !== "done") === true;
-  const thinking =
-    sending.length > 0 || (live?.active === true && live.text.length === 0 && !toolRunning);
+  // Sent from here, and no run has begun yet: one is about to.
+  const starting = live?.active !== true && waiting.some(({ kind }) => kind === "own");
+  const doing =
+    activeConversation === undefined || live?.retry !== undefined
+      ? undefined
+      : starting
+        ? "Thinking"
+        : activityLine(activeConversation, waiting.length > 0, session.options);
 
   const stopAutoScroll = (): void => {
     if (autoScrollFrameRef.current !== undefined) cancelAnimationFrame(autoScrollFrameRef.current);
@@ -416,7 +432,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
       ) : null}
       {activeConversation === undefined ? (
         <p className="transcript-empty transcript-empty--loading">Loading conversation…</p>
-      ) : activeConversation.entries.length === 0 && live === null && sending.length === 0 ? (
+      ) : activeConversation.entries.length === 0 && live === null && waiting.length === 0 ? (
         <>
           {phone && here !== undefined && (here.kind === "main" || here.kind === "bot") ? (
             <div className="transcript-start-mark">
@@ -444,7 +460,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
             gaps={activeConversation.gaps}
             tools={activeConversation.tools}
             runActive={live !== null}
-            settled={live === null && sending.length === 0}
+            settled={live === null && waiting.length === 0}
             options={session.options}
             // No forking from the web until forks are cobots (COD-200): a fork is a plain chat, which the bots
             // list doesn't show, so it would strand the owner in a chat they can't find again.
@@ -452,24 +468,6 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
             onFillGap={(gap) => session.fillGap(activeConversation.id, gap)}
           />
         </>
-      )}
-
-      {sending.length === 0 ? null : (
-        <ol className="transcript-list transcript-sending">
-          {sending.map(({ id, text, images }) => (
-            <li key={id}>
-              <article
-                className="transcript-message transcript-message--user transcript-message--sending"
-                data-sending-id={id}
-              >
-                <span className="visually-hidden">You</span>
-                <MessageText
-                  text={images ? (text + " [Image]".repeat(images.length)).trimStart() : text}
-                />
-              </article>
-            </li>
-          ))}
-        </ol>
       )}
 
       {live === null || (live.text.length === 0 && live.retry === undefined) ? null : (
@@ -487,12 +485,22 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
         </article>
       )}
 
-      {thinking && live?.retry === undefined ? (
+      {waiting.length === 0 ? null : (
+        <ol className="transcript-list">
+          {waiting.map((row) => (
+            <li key={pendingId(row)} data-pending-id={pendingId(row)}>
+              <PendingMessage row={row} showStamp={showSystem} />
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {doing === undefined ? null : (
         <p className="thinking" role="status">
           <span className="thinking-dot" aria-hidden="true" />
-          Thinking
+          {doing}
         </p>
-      ) : null}
+      )}
 
       {activeConversation === undefined || activeConversation.compactions.length === 0 ? null : (
         <p className="compaction-status" role="status">
@@ -501,7 +509,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
       )}
 
       {activeConversation?.failure === undefined ||
-      sending.length > 0 ||
+      starting ||
       failureInChat ? null : activeConversation.failure.stopped === true ? (
         <p className="transcript-note" role="status">
           Stopped
@@ -537,6 +545,80 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
       ) : null}
     </section>
   );
+}
+
+/** A photo's row stays the same one as it joins the queue: the message names it, not the queue. */
+const pendingId = (row: PendingRow): string =>
+  row.kind === "own" ? row.message.id : `queued-${row.input.submissionId}`;
+
+const ownPictures = (row: PendingRow): readonly string[] | undefined =>
+  row.kind === "own"
+    ? row.message.images?.map(({ mimeType, data }) => `data:${mimeType};base64,${data}`)
+    : undefined;
+
+/** Its words, with `[Image]` for each picture only the agent has: the queue carries their number. */
+function pendingText(row: PendingRow): string {
+  if (row.kind === "own") return row.message.text;
+  const { text, imageCount = 0 } = row.input;
+  return `${text}${" [Image]".repeat(imageCount)}`.trimStart();
+}
+
+/** A message waiting to be read, as it will look once it is: a reminder as a reminder, the rest in a bubble. */
+function PendingMessage({
+  row,
+  showStamp,
+}: {
+  readonly row: PendingRow;
+  readonly showStamp: boolean;
+}) {
+  const text = pendingText(row);
+  const stamp = row.kind === "own" ? row.stamp : row.input.stamp;
+  const scheduled = row.kind === "queued" ? parseScheduledInstruction(text) : undefined;
+  const shownStamp = showStamp && stamp !== undefined ? <MessageStamp stamp={stamp} /> : null;
+  if (scheduled !== undefined) {
+    return (
+      <article className="transcript-message transcript-message--scheduled">
+        <strong>{roleLabel.scheduled}</strong>
+        {shownStamp}
+        <MessageText text={scheduled} />
+      </article>
+    );
+  }
+  return (
+    <article
+      className={`transcript-message transcript-message--user${
+        row.kind === "own" ? " transcript-message--sending" : ""
+      }`}
+    >
+      <span className="visually-hidden">You</span>
+      {shownStamp}
+      {ownPictures(row)?.map((src, index) => (
+        <img key={index} className="chat-thumbnail" src={src} alt={`Attachment ${index + 1}`} />
+      ))}
+      {text.length === 0 ? null : <MessageText text={text} />}
+    </article>
+  );
+}
+
+/**
+ * What the agent is doing, for the line under the chat (MIPI-157), or nothing when the chat already shows it: a reply as
+ * it is written, or a running tool, whose own line has a dot and its name. That line is out of sight above messages
+ * waiting `below` it, so the tool is named again there.
+ */
+function activityLine(
+  { live, tools, partial }: ConversationSnapshot,
+  below: boolean,
+  options: Options | undefined,
+): string | undefined {
+  const names = (ids: readonly string[]): string =>
+    [...new Set(ids.map((id) => toolName(id, options)))].join(", ");
+  const running = tools.filter(({ status }) => status !== "done");
+  if (running.length > 0) return below ? names(running.map(({ name }) => name)) : undefined;
+  if (live?.active !== true || live.text.length > 0) return undefined;
+  const calling = (partial?.content ?? []).flatMap((part) =>
+    part.type === "toolCall" && !isPauseCall(part.id) ? [part.name] : [],
+  );
+  return names(calling) || "Thinking";
 }
 
 /** As long as its way out in `phone.css`. */
@@ -771,6 +853,7 @@ export function TranscriptList({
   const gapsAfter = new Map<number, TranscriptGap>(gaps.map((gap) => [gap.after, gap]));
   const quiet = quietAnswers(entries);
   const lastReply = settled ? entries.findLast(isReply)?.id : undefined;
+  const seen = seenEntry(entries);
   const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter) : undefined;
 
   return (
@@ -909,6 +992,7 @@ export function TranscriptList({
             last={entry.id === lastReply}
             onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
           />
+          {entry.id === seen ? <Seen /> : null}
         </li>
       );
     }
@@ -920,9 +1004,15 @@ export function TranscriptList({
           showStamp={!hideSystem}
           onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
         />
+        {entry.id === seen ? <Seen /> : null}
       </li>
     );
   }
+}
+
+/** Beside the message, never in it: Copy and Quote take the message alone. */
+function Seen() {
+  return <p className="message-seen">Seen</p>;
 }
 
 /**
@@ -1523,6 +1613,7 @@ function Pictures({ entry }: { entry: TranscriptEntry }) {
   return entry.images?.map((src, index) => (
     <span key={src}>
       <button
+        className="chat-picture"
         type="button"
         aria-label={"Open image " + (index + 1)}
         onClick={(event) => {

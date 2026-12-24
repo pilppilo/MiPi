@@ -29,9 +29,7 @@ function composer(setPictures: ReturnType<typeof vi.fn>, id = 1, vision = true, 
       models: [{ id: "model", provider: "test", input: vision ? ["text", "image"] : ["text"] }],
     },
   } as unknown as PiSession;
-  return (
-    <Composer session={session} name="Chat" readOnly={false} showSystem={false} promptRef={null} />
-  );
+  return <Composer session={session} name="Chat" readOnly={false} promptRef={null} />;
 }
 function attach(method: string) {
   const event = new Event(method, { bubbles: true, cancelable: true });
