@@ -15,10 +15,13 @@ import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
   type Conversation,
   type ConversationId,
+  defineExtension,
   Harness,
+  hook,
   InboxDoc,
   LiveDoc,
   MemoryStorage,
+  ToolTask,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
@@ -26,8 +29,9 @@ import { admitBotInput } from "../src/agent/bot-messages.ts";
 import { createBot, ensureBots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { Bots } from "../src/agent/conversations.ts";
+import type { MipiExtension } from "../src/agent/extensions.ts";
 import { Origins } from "../src/agent/origin.ts";
-import { CUT_NOTE } from "../src/agent/pauses.ts";
+import { CUT_NOTE, isPause } from "../src/agent/pauses.ts";
 import { RunControl, RunControlDoc } from "../src/agent/run-control.ts";
 import { Spend } from "../src/agent/spend.ts";
 import { stampInput } from "../src/agent/stamp.ts";
@@ -69,6 +73,7 @@ const control = (harness: Harness) =>
 async function open(
   answer: (last: string) => AssistantMessage | Promise<AssistantMessage>,
   storage: MemoryStorage = new ReopenableMemoryStorage(),
+  extensions: readonly MipiExtension[] = [],
 ) {
   const faux = fauxProvider({ tokensPerSecond: 400 });
   const requests: Message[][] = [];
@@ -82,7 +87,7 @@ async function open(
   const composition = composeMipi({
     models,
     model: { provider: "faux", modelId: "faux-1" },
-    extensions: BUILT_IN_EXTENSIONS,
+    extensions: [...BUILT_IN_EXTENSIONS, ...extensions],
   });
   const settings = composition.options.settings;
   const harness = await Harness.open(
@@ -423,7 +428,8 @@ describe("one note and one half answer per Stop (MIPI-196)", () => {
       expect(agent.asked()).toEqual([["user", "a river"]]);
     }));
 
-  it("never stops a run that started after the stopped one had ended", () =>
+  // A run has no inputs left once it answered and only its last tasks still run.
+  it.each(["answering", "answered"])("never stops a newer run that is %s", (state) =>
     withOpen(desert, async (agent) => {
       const first = await agent.say("a river");
       await first.wait(ctx);
@@ -431,6 +437,7 @@ describe("one note and one half answer per Stop (MIPI-196)", () => {
       await agent.until("text");
       // As stored by a Stop of the first run, whose answer came before the abort did.
       await agent.harness.commit(async (tx) => {
+        if (state === "answered") (await tx.doc(LiveDoc, agent.main.id)).run!.inputs = [];
         (await tx.doc(RunControlDoc)).stops = [
           {
             requestId: "stop-1",
@@ -445,9 +452,11 @@ describe("one note and one half answer per Stop (MIPI-196)", () => {
       }, ctx);
       await agent.runs.resume();
       expect(await newer.status(ctx)).toMatchObject({ status: "placed" });
+      expect((await agent.harness.snapshot(LiveDoc, agent.main.id, ctx))?.run).toBeDefined();
       expect(await agent.left()).toEqual({ notes: 0, edits: [] });
       await agent.runs.stop(agent.main, "stop-2");
-    }));
+    }),
+  );
 
   it("starts what a failed run left waiting, without a note", async () => {
     const release = Promise.withResolvers<void>();
@@ -501,6 +510,59 @@ describe("a note beside an answer cut to read a message (MIPI-196)", () => {
         ["user", `shorter\n\n${CUT_NOTE}`],
       ]);
     }));
+
+  it("ends the cut answer when the owner stops before the message is read", async () => {
+    // Holds the round that reads the message until the run is told to stop.
+    const held = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const hold: MipiExtension = {
+      name: "test-hold",
+      tier: "builtin",
+      pi: defineExtension({
+        name: "test-hold",
+        hooks: [
+          hook(ToolTask, {
+            afterTool: async () => {
+              reached.resolve();
+              await held.promise;
+              return undefined;
+            },
+          }),
+        ],
+      }),
+    };
+    const agent = await open(desert, undefined, [hold]);
+    try {
+      await agent.say("a desert story");
+      await agent.until("text");
+      await agent.say("shorter", { steer: true });
+      await reached.promise;
+      const stopping: Conversation = new Proxy(agent.main, {
+        get(target, key) {
+          if (key === "abort") {
+            return () => {
+              const aborted = target.abort(ctx);
+              setTimeout(() => held.resolve(), 50);
+              return aborted;
+            };
+          }
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      expect(await agent.runs.stop(stopping, "stop-1")).toEqual(["shorter"]);
+      // It was the cut that ended the answer, not the abort: nothing to give back.
+      expect((await agent.entries()).some(({ model }) => isPause(model?.[0] as Message))).toBe(
+        true,
+      );
+      expect(await agent.left()).toEqual({ notes: 1, edits: [0] });
+      await (await agent.say("a river")).wait(ctx);
+      expect(agent.asked()).toEqual([...STORY, ["user", "a river"]]);
+    } finally {
+      held.resolve();
+      await agent.harness.close(ctx);
+    }
+  });
 
   it("knows each note from what somebody wrote", () => {
     const said = (speaker: string, text: string) =>

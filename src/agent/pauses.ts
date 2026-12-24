@@ -95,9 +95,27 @@ export function withoutPauses(messages: readonly Message[]): readonly Message[] 
       open = shown.push({ ...message, content, stopReason: "stop" }) - 1;
     } else if (message.role === "user" && open !== undefined) {
       const note = noteKind(message);
-      if (note === "cancelled") leaveOut();
-      shown.push(note === undefined ? withCutNote(message) : message);
-      if (note !== "other") open = undefined;
+      switch (note) {
+        case undefined:
+          shown.push(withCutNote(message));
+          open = undefined;
+          break;
+        case "stopped":
+          shown.push(message);
+          open = undefined;
+          break;
+        case "cancelled":
+          leaveOut();
+          shown.push(message);
+          break;
+        case "other":
+          shown.push(message);
+          break;
+        default: {
+          const _: never = note;
+          throw new Error(`Unknown note: ${String(_)}`);
+        }
+      }
     } else {
       if (message.role !== "system") leaveOut();
       shown.push(message);

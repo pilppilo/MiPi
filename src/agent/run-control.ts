@@ -380,8 +380,9 @@ export class RunControl {
     return this.#harness.commit(async (tx) => {
       const { run } = await tx.doc(LiveDoc, conversation.id);
       if (run === undefined) return false;
-      // Its answer is settled and only its last tasks still run: nothing was cut off.
-      if (run.inputs.length === 0) return true;
+      // Its answer is settled and only its last tasks still run: nothing was cut off. Only when the Stop found it so:
+      // otherwise the stopped run answered since, or this is a newer one.
+      if (run.inputs.length === 0) return aborts.length === 0;
       if (!run.inputs.some((id) => aborts.includes(id))) return false;
       await queueStopNote(tx, conversation, stopNoteId(stop), STOPPED_NOTE, this.#now());
       return true;
