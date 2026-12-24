@@ -11,13 +11,14 @@ function toolApi(
   completeSimple: (model: unknown, request: unknown, options: Options) => Promise<unknown>,
   model: Record<string, unknown> = {},
 ) {
-  const commit = vi.fn(async () => "session");
+  const commit = vi.fn(async () => undefined);
   const api = {
     conversationId: 1,
     now: () => 0,
     registry: { extension: () => undefined },
     agent: async () => ({ model: { provider: "p", modelId: "m" } }),
     commit,
+    snapshot: async () => ({ sessionId: "session" }),
     models: {
       getModel: () => ({ provider: "p", id: "m", reasoning: false, maxTokens: 100_000, ...model }),
       completeSimple,
@@ -92,8 +93,7 @@ describe("a tool's side request", () => {
       });
       const context = { ...BACKGROUND_CONTEXT, abortSignal: stop.signal } as Context;
       await expect(ask(api, context)).rejects.toThrow("it was stopped");
-      // Only the read of the provider identity, from before the request.
-      expect(commit).toHaveBeenCalledTimes(1);
+      expect(commit).not.toHaveBeenCalled();
     }
     expect(logged).not.toHaveBeenCalled();
   });

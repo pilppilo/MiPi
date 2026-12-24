@@ -91,10 +91,10 @@ describe("addresses in text", () => {
 
   it("compare by host, port, path, query and fragment, whatever the scheme and closing slash", () => {
     const exact = (url: string) => addressKeys(new URL(url)).exact;
-    expect(exact("http://A.example./x/")).toBe(exact("https://a.example/x"));
+    expect(exact("http://A.example/x/")).toBe(exact("https://a.example/x"));
     // A page the bot wrote is told however a service hands it back.
     const path = (url: string) => addressKeys(new URL(url)).path;
-    expect(path("https://a.example/%53ecret//?utm=1#x")).toBe(path("https://a.example/secret"));
+    expect(path("https://a.example./%53ecret//?utm=1#x")).toBe(path("https://a.example/secret"));
     for (const other of [
       "https://a.example/x?d=1",
       "https://a.example/x#1",
@@ -102,6 +102,9 @@ describe("addresses in text", () => {
       "https://b.a.example/x",
       "https://a.example/X",
       "https://a.example/x//",
+      "https://a.example./x",
+      "https://a.example/x?",
+      "https://a.example/x#",
       "https://a.example/x////",
     ]) {
       expect(exact(other), other).not.toBe(exact("https://a.example/x"));
@@ -117,13 +120,6 @@ describe("addresses in a call's arguments", () => {
     expect(
       hrefs(namedAddresses({ query: "read https://a.example/x, then b.example/y" }).urls),
     ).toEqual(["https://a.example/x", "https://b.example/y"]);
-    // Nothing after the address is dropped where it is the whole argument.
-    expect(hrefs(namedAddresses({ id: 'https://a.example/x"private' }).urls)).toEqual([
-      "https://a.example/x%22private",
-    ]);
-    expect(hrefs(namedAddresses({ id: "https://a.example/x private" }).urls)).toEqual([
-      "https://a.example/x%20private",
-    ]);
     expect(namedAddresses({ query: "what is next.js", path: "src/a.ts" })).toEqual({
       urls: [],
       unclear: false,
@@ -162,18 +158,89 @@ describe("addresses in a call's arguments", () => {
       { url: "https://SeEn.eXample/page" },
       { url: "https://seen.example/a/../page" },
       { url: "https://seen.example:443/page" },
+      { url: "https://%73%65%65%6e%2e%65%78%61%6d%70%6c%65/page" },
+      { query: "read https://%73een.example/page" },
+      { url: "https://seen.example/p%61ge" },
+      // Whole, whatever the field is called, and with the scheme or without.
+      { id: `${page} SECRET` },
+      { id: "seen.example/page SECRET" },
+      { id: `${page}"SECRET` },
       { url: "https:\\\\seen.example\\page" },
       { url: "https://ｓeen.example/page" },
-      // Around a sentence's own punctuation.
+      // More around it than a sentence needs.
       { query: `read (((${page}` },
+      { query: `read ${page})` },
+      { query: `read (${page}` },
+      { query: `read "${page})` },
+      { query: `read ((${page}))` },
+      { query: `read ${page}.,` },
+      { query: `see ${page}.,;:!?.,; now` },
       { query: `read ${page}!!!!` },
     ]) {
       expect(plain(value), JSON.stringify(value)).toBe(false);
     }
+    // Encoded or as a browser shows it, but no mix of the two.
+    const cafe = "https://a.example/%C3%A9/%C3%A9?q=%20";
+    for (const url of [cafe, "a.example/é/é?q=%20"]) {
+      const { urls, unclear } = namedAddresses({ url });
+      expect([hrefs(urls), unclear], url).toEqual(url === cafe ? [[cafe], false] : [[], true]);
+    }
+    expect(hrefs(namedAddresses({ url: "https://a.example/é/é" }).urls)).toEqual([
+      "https://a.example/%C3%A9/%C3%A9",
+    ]);
+    expect(namedAddresses({ url: "https://a.example/é/%C3%A9" }).unclear).toBe(true);
     // A bracket the address opened itself is its own, and one of the sentence isn't.
     const wiki = "https://en.example/wiki/Foo_(bar)";
     expect(hrefs(namedAddresses({ query: `read ${wiki}.` }).urls)).toEqual([wiki]);
     expect(hrefs(namedAddresses({ query: `read (${wiki}).` }).urls)).toEqual([wiki]);
+  });
+
+  it("let no other spelling of a seen address through: any character put in or swapped at any place", () => {
+    const page = "https://seen.example/page?a=1";
+    const { exact } = addressKeys(new URL(page));
+    const passes = (raw: string): boolean =>
+      [{ url: raw }, { id: raw }, { query: `read ${raw} now` }].some((value) => {
+        const { urls, unclear } = namedAddresses(value);
+        return !unclear && urls.some((one) => addressKeys(one).exact === exact);
+      });
+    /** Most changes are another address, which is never the seen one: only those that parse to it are worth a look. */
+    const parsesToIt = (raw: string): boolean => {
+      const url = URL.parse(raw);
+      return url !== null && url.hostname.replace(/\.$/, "") === "seen.example";
+    };
+    const through = new Set<string>();
+    const tried = (raw: string) => {
+      if (raw !== page && parsesToIt(raw) && passes(raw)) through.add(raw);
+    };
+    // ASCII, Latin, combining marks, general punctuation, letterlike and wide forms: all a parser drops or rewrites.
+    const ranges = [
+      [0x00, 0x370],
+      [0x2000, 0x2150],
+      [0xfe00, 0xffff],
+    ] as const;
+    for (let at = 0; at <= page.length; at += 1) {
+      for (const [from, to] of ranges) {
+        for (let code = from; code <= to; code += 1) {
+          const char = String.fromCharCode(code);
+          // Spacing around the address in a sentence is no part of it.
+          if ((at === 0 || at === page.length) && /\s/.test(char)) continue;
+          tried(page.slice(0, at) + char + page.slice(at));
+          tried(page.slice(0, at) + char + page.slice(at + 1));
+        }
+      }
+      if (at === page.length) break;
+      const hex = page.charCodeAt(at).toString(16);
+      for (const encoded of [`%${hex}`, `%${hex.toUpperCase()}`, `%25${hex}`]) {
+        tried(page.slice(0, at) + encoded + page.slice(at + 1));
+      }
+    }
+    // The scheme and one closing slash are all that may differ.
+    for (const other of ["http://seen.example/page?a=1", "seen.example/page?a=1", `${page}/`]) {
+      expect(passes(other), other).toBe(true);
+      through.delete(other);
+    }
+    // And in a sentence, the one mark that ends it.
+    expect([...through].sort()).toEqual([..."!,.:;?"].map((mark) => page + mark));
   });
 
   it("are unclear when one is there but can't be read out", () => {
@@ -188,11 +255,11 @@ describe("addresses in a call's arguments", () => {
       { query: "https%3A%2F%2Fa.example%2Fprivate" },
       { query: "https%253A%252F%252Fa.example%252Fprivate" },
       { query: "https:&#47;&#47;a.example&#47;private" },
+      { query: "https&#37;3A&#37;2F&#37;2Fa.example&#37;2Fprivate" },
       // Beside one in the clear, and beside what can't be decoded.
       { query: "see https://seen.example/page https%3A%2F%2Fa.example%2Fprivate" },
       { query: "100% https%3A%2F%2Fa.example%2Fprivate" },
       { query: "%FF%68%74%74%70%73%3A%2F%2F%61.example%2Fprivate" },
-      { query: "see https://seen.example/page.,;:!?.,; now" },
     ]) {
       expect(namedAddresses(value).unclear, JSON.stringify(value)).toBe(true);
     }

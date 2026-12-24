@@ -99,10 +99,13 @@ export async function askAside(
   const { model: ref } = await api.agent(callContext);
   const model = ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId);
   if (model === undefined) throw new Error("this chat's model isn't available");
-  const sessionId = await api.commit(
-    async (tx) => (await tx.doc(ProviderDoc, api.conversationId)).sessionId,
-    callContext,
-  );
+  // As `providerSession`: written only for a conversation that has none yet.
+  const sessionId =
+    (await api.snapshot(ProviderDoc, api.conversationId, callContext))?.sessionId ??
+    (await api.commit(
+      async (tx) => (await tx.doc(ProviderDoc, api.conversationId)).sessionId,
+      callContext,
+    ));
   const deadline = AbortSignal.timeout(ASIDE_TIMEOUT_MS);
   const { abortSignal } = callContext;
   // As little thinking as the model allows. Where it can't be switched off, it takes its tokens from the same allowance.

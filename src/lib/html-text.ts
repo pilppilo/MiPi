@@ -96,6 +96,8 @@ export async function htmlToText(html: string): Promise<string> {
   return tidyText(decodeEntities(parts.join("")));
 }
 
+const isWeb = (url: URL): boolean => url.protocol === "http:" || url.protocol === "https:";
+
 /** The most of a link's words that are kept. */
 const MAX_LINK_TEXT = 300;
 
@@ -111,21 +113,21 @@ export async function htmlLinks(html: string, pageUrl: string, max: number): Pro
   const reader = new HTMLRewriter()
     .on("base[href]", {
       element(element) {
-        base ??= URL.parse(
-          decodeEntities(element.getAttribute("href") ?? "").trim(),
-          pageUrl,
-        )?.toString();
+        if (base !== undefined) return;
+        const url = URL.parse(decodeEntities(element.getAttribute("href") ?? "").trim(), pageUrl);
+        if (url !== null && isWeb(url)) base = url.toString();
       },
     })
     .on("a[href]", {
       element(element) {
         open = undefined;
-        if (links.size >= max) return;
         const href = decodeEntities(element.getAttribute("href") ?? "").trim();
         const url = URL.parse(href, base ?? pageUrl);
-        if (url === null || (url.protocol !== "http:" && url.protocol !== "https:")) return;
-        if (links.has(url.toString())) return;
-        const link = { text: "" };
+        if (url === null || !isWeb(url)) return;
+        if (links.size >= max && !links.has(url.toString())) return;
+        // A picture often comes before its title, with the same link: the first words any of them shows are kept.
+        const link = links.get(url.toString()) ?? { text: "" };
+        if (link.text.trim() !== "") return;
         links.set(url.toString(), link);
         open = link;
         element.onEndTag(() => {

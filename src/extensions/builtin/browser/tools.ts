@@ -46,6 +46,7 @@ import { connectorsOf } from "../../../agent/connectors.ts";
 import { describeOrigins, readOrigins } from "../../../agent/egress-lock.ts";
 import { askFacts, cardFacts, resolveBotId, vaultOf } from "../../../agent/vault.ts";
 import { refusedUrl } from "../../../agent/outbound.ts";
+import { permissionOf } from "../../../agent/permission.ts";
 import {
   type BrowserDriver,
   BrowserError,
@@ -473,7 +474,11 @@ export const browserOpenTool: ToolRegistration = {
   replay: "unsafe",
   // A page load can change things on a site (a sign-out link, a tracking address), and it carries the address out.
   writesOutside: true,
-  action: (args) => ({ kind: "open", address: String(args["url"]).trim() }),
+  // Another sender's call is refused by the tool, which says nothing about the address: the address rule would.
+  action: async (args, api, context) =>
+    (await ownerRefusal(api, context, "opened")) === undefined
+      ? { kind: "open", address: String(args["url"]).trim() }
+      : { kind: "change" },
   // The card asks only to turn the browser on.
   approval: {
     kind: "self",
@@ -489,6 +494,8 @@ export const browserOpenTool: ToolRegistration = {
     } else {
       const refusal = await ownerRefusal(api, context, "opened");
       if (refusal !== undefined) return fail(refusal);
+      // The owner joined the turn after core looked: the address was never weighed.
+      if (permissionOf(api).kind !== "run") return fail("Not opened; try again.");
     }
     let parsed: URL;
     try {

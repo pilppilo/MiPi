@@ -1321,9 +1321,8 @@ describe("the browser tools on the harness", () => {
   it("under the egress lock, still refuses a relay turn outright, with no card", () => {
     const sandbox = new FakeSandbox();
     return withAgent("locked-relay", sandbox, async (agent) => {
-      const { from, graph, harness, main, ownerNames, turn } = agent;
+      const { from, graph, harness, main, turn } = agent;
       await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
-      ownerNames("https://example.com/");
       from.door = "relay";
       const results = await turn(
         main,
@@ -1334,6 +1333,8 @@ describe("the browser tools on the harness", () => {
       expect(results.map(({ isError }) => isError)).toEqual([true, true, true]);
       for (const { text } of results)
         expect(text).toContain("only the owner's own message can use the browser");
+      // Not a word on whether the chat holds private data, or has seen the address (MIPI-202).
+      expect(results[0]!.text).not.toMatch(/private|seen/);
       expect(approvalsIn(await graph())).toEqual([]);
       expect(sandbox.calls).toEqual([]);
     });

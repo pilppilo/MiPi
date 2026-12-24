@@ -175,6 +175,19 @@ describe("HTML to text", () => {
       { text: "A page", url: "https://example.com/a" },
       { text: `${"x".repeat(298)}&&`, url: "https://example.com/long" },
     ]);
+    // A picture's link gets the words of the title after it, also once the list is full; a base that is no web address
+    // changes nothing.
+    expect(
+      await htmlLinks(
+        `<base href="javascript:alert(1)"><a href="/post"><img src="p.png"></a><a href="/b">B</a>
+         <a href="/post">The title</a><a href="/c">C</a>`,
+        "https://example.com/",
+        2,
+      ),
+    ).toEqual([
+      { text: "The title", url: "https://example.com/post" },
+      { text: "B", url: "https://example.com/b" },
+    ]);
     expect(
       await htmlLinks('<base href="/docs/"><a href="x">X</a>', "https://example.com/a/b", 5),
     ).toEqual([{ text: "X", url: "https://example.com/docs/x" }]);
