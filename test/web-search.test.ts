@@ -1,6 +1,6 @@
 /**
  * `web_search` (MIPI-145): each backend's request and answer shape, the settings, failover and its diagnostics, the
- * fence, and the tool on a real harness beside the egress lock (MIPI-119) and the untrusted-content gate.
+ * fence, and the tool on a real harness: it never asks (MIPI-199), and what it found still gates what the turn does next.
  */
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -16,11 +16,12 @@ import {
 import { defineExtension, Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
-import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
+import { approvalsIn, awaitApproval, resolveApproval } from "../src/agent/approvals.ts";
+import type { ToolRegistration } from "../src/agent/pi/durable.ts";
 import { createBot, createSideChat } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import type { DiagInput } from "../src/agent/diag.ts";
-import { mergeOriginEntries, mergeOrigins } from "../src/agent/egress-lock.ts";
+import { mergeOriginEntries } from "../src/agent/egress-lock.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
@@ -47,6 +48,11 @@ const KEYS = {
   TAVILY_API_KEY: "tvly-secret-key",
   TINYFISH_API_KEY: "tf-secret-key",
 } as const;
+
+/** Keeps its data when a harness closes, so the next build can open it. */
+class KeptStorage extends MemoryStorage {
+  override async close() {}
+}
 
 const envOf =
   (values: Record<string, string>) =>
@@ -336,12 +342,19 @@ type Network = Record<
   (url: URL, init: RequestInit | undefined) => Response | Promise<Response>
 >;
 
-async function openAgent(settings: Record<string, string>, network: Network) {
+/** `sent` is shared by the builds a test opens on one `storage`; `own` stands in for `web_search`. */
+type Build = {
+  readonly storage?: MemoryStorage;
+  readonly own?: ToolRegistration;
+  readonly sent?: { url: string; init: RequestInit | undefined }[];
+};
+
+async function openAgent(settings: Record<string, string>, network: Network, build: Build = {}) {
   // Read live, so a test can change a binding between a park and its wake (a deploy in between).
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
-  const sent: { url: string; init: RequestInit | undefined }[] = [];
+  const sent = build.sent ?? [];
   const events: DiagInput[] = [];
   const tool = createWebSearchTool({
     readEnv: envOf(settings),
@@ -366,7 +379,7 @@ async function openAgent(settings: Record<string, string>, network: Network) {
               ...extension,
               pi: defineExtension({
                 name: extension.name,
-                tools: [tool],
+                tools: [build.own ?? tool],
                 sections: extension.pi!.sections ?? [],
               }),
             }
@@ -375,7 +388,7 @@ async function openAgent(settings: Record<string, string>, network: Network) {
     ],
   });
   const harness = await Harness.open(
-    new MemoryStorage(),
+    build.storage ?? new MemoryStorage(),
     { ...composition.options, onWake: () => {} },
     ctx,
   );
@@ -452,7 +465,23 @@ async function openAgent(settings: Record<string, string>, network: Network) {
       ),
     ).toEqual({ kind: "resolved" });
   };
-  return { bot, composition, decide, events, harness, pending, sent, settings, systems, turn };
+  /** Another build on the same bindings and network. */
+  const open = (storage: MemoryStorage, own?: ToolRegistration) =>
+    openAgent(settings, network, { storage, sent, ...(own === undefined ? {} : { own }) });
+  return {
+    bot,
+    composition,
+    decide,
+    events,
+    faux,
+    harness,
+    open,
+    pending,
+    sent,
+    settings,
+    systems,
+    turn,
+  };
 }
 
 type Agent = Awaited<ReturnType<typeof openAgent>>;
@@ -604,14 +633,13 @@ describe("web_search on the harness", () => {
       },
     ));
 
-  it("refuses with setup guidance when nothing is set, before any card, even in a locked chat", () =>
+  it("refuses with setup guidance when nothing is set", () =>
     withAgent(
       "unset",
       { EXA_API_KEY: "off", SEARXNG_URL: "http://plain.example" },
       {},
       async (agent) => {
         const reader = await agent.bot("Reader");
-        await agent.harness.commit((tx) => mergeOrigins(tx, reader, ["api.example.com"]), ctx);
         const [result] = await (await agent.turn(reader, [search()]))();
         expect(result!.isError).toBe(true);
         expect(result!.text).toContain(
@@ -635,48 +663,25 @@ describe("web_search on the harness", () => {
       expect(agent.sent).toEqual([]);
     }));
 
-  it("asks before every search while the chat holds private data, and honours the answer (MIPI-119)", () =>
+  it("never asks, also while the chat holds private data and has read outside content (MIPI-199)", () =>
     withAgent("locked", KEYS, { "api.exa.ai": exaOk }, async (agent) => {
-      const reader = await agent.bot("Reader");
-      await agent.harness.commit((tx) => mergeOrigins(tx, reader, ["api.example.com"]), ctx);
-      let done = await agent.turn(reader, [search("my order 12345")]);
-      let request = await agent.pending();
-      expect(
-        (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
-      ).toBe(
-        'Search the web for "my order 12345". This chat holds private data from api.example.com.',
-      );
-      await agent.decide(request, "deny");
-      expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
-      expect(agent.sent).toEqual([]);
-
-      done = await agent.turn(reader, [search("public docs")]);
-      request = await agent.pending();
-      await agent.decide(request, "approve");
-      expect(await done()).toMatchObject([{ isError: false }]);
-      expect(agent.sent).toHaveLength(1);
-    }));
-
-  it("asks before a search while the chat holds data only from one of the owner's own services (MIPI-154)", () =>
-    withAgent("locked-mine", KEYS, { "api.exa.ai": exaOk }, async (agent) => {
       const reader = await agent.bot("Reader");
       await agent.harness.commit(
         (tx) =>
           mergeOriginEntries(tx, reader, [
+            { host: "computer:6ea90136" },
             { host: "mcp.linear.app", sourceId: "plg_linear", shareGroup: "owner-service" },
           ]),
         ctx,
       );
-      const done = await agent.turn(reader, [search("my order 12345")]);
-      const request = await agent.pending();
-      expect(
-        (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
-      ).toBe(
-        'Search the web for "my order 12345". This chat holds private data from mcp.linear.app.',
-      );
-      await agent.decide(request, "deny");
-      expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
-      expect(agent.sent).toEqual([]);
+      // The second and third come after the first one's results are in the chat.
+      const results = await (
+        await agent.turn(reader, [search("one")], [search("two"), search("three")])
+      )();
+      expect(results.map(({ isError }) => isError)).toEqual([false, false, false]);
+      expect(agent.sent).toHaveLength(3);
+      const tool = agent.composition.extensions.tools.get("web_search");
+      expect(tool?.approval).toBeUndefined();
     }));
 
   it("says when WEB_SEARCH_PROVIDERS leaves out every configured provider", () =>
@@ -695,41 +700,72 @@ describe("web_search on the harness", () => {
       },
     ));
 
-  it("honours a denial after the keys were removed, and logs an ignored setting once per search", () =>
+  it("logs an ignored setting once per search", () =>
     withAgent(
-      "wake-first",
+      "ignored-once",
       { ...KEYS, WEB_SEARCH_PROVIDERS: "exa,bing" },
       { "api.exa.ai": exaOk },
       async (agent) => {
         const reader = await agent.bot("Reader");
-        await agent.harness.commit((tx) => mergeOrigins(tx, reader, ["api.example.com"]), ctx);
-        const ignored = () =>
-          agent.events.filter(({ kind }) => kind === "web_search.setting_ignored").length;
-
-        // Approved: the ignored name is logged when the search runs, not also when it asked.
-        let done = await agent.turn(reader, [search("first")]);
-        await agent.decide(await agent.pending(), "approve");
-        expect(await done()).toMatchObject([{ isError: false }]);
-        expect(ignored()).toBe(1);
-
-        // A deploy removes every key while the card waits: the owner's no is still the answer.
-        done = await agent.turn(reader, [search("second")]);
-        const request = await agent.pending();
-        for (const name of Object.keys(KEYS)) delete agent.settings[name];
-        await agent.decide(request, "deny");
-        expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
-
-        // An approval after the keys went refuses with the setup message, sending nothing.
-        agent.settings["EXA_API_KEY"] = KEYS.EXA_API_KEY;
-        done = await agent.turn(reader, [search("third")]);
-        const third = await agent.pending();
-        agent.settings["EXA_API_KEY"] = "off";
-        await agent.decide(third, "approve");
-        const [refused] = await done();
-        expect(refused!.text).toContain("Web search isn't set up on this MiPi");
-        expect(agent.sent).toHaveLength(1);
+        expect(await (await agent.turn(reader, [search()]))()).toMatchObject([{ isError: false }]);
+        expect(
+          agent.events.filter(({ kind }) => kind === "web_search.setting_ignored"),
+        ).toHaveLength(1);
       },
     ));
+
+  it("answers a card that was waiting when the upgrade took them away (MIPI-199)", () =>
+    withAgent("upgrade", KEYS, { "api.exa.ai": exaOk }, async (agent) => {
+      for (const decision of ["deny", "approve"] as const) {
+        // The build before: its web_search parks on a card.
+        const storage = new KeptStorage();
+        const before = await agent.open(storage, {
+          name: "web_search",
+          description: "Search",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+          replay: "safe",
+          approval: { kind: "self", describe: () => ({ summary: "Search", reason: "Locked" }) },
+          execute: async (_args, api, context) => {
+            const step = await awaitApproval(api, context);
+            if (step.kind === "park") return step.park;
+            throw new Error("The old build never wakes in this test");
+          },
+        });
+        const reader = await before.bot("Reader");
+        await before.turn(reader, [search("waiting")]);
+        await before.pending();
+        await before.harness.close(ctx);
+
+        // This build opens the same data: the owner's answer still counts, and nothing was sent before it.
+        const after = await agent.open(storage);
+        const sent = agent.sent.length;
+        const request = await after.pending();
+        expect(agent.sent).toHaveLength(sent);
+        const answered = Promise.withResolvers<{ text: string; isError: boolean }>();
+        after.faux.setResponses([
+          ({ messages }: { messages: Message[] }) => {
+            const result = messages.findLast(({ role }) => role === "toolResult");
+            if (result?.role === "toolResult") {
+              const [part] = result.content;
+              answered.resolve({
+                text: part?.type === "text" ? part.text : "",
+                isError: result.isError,
+              });
+            }
+            return fauxAssistantMessage([fauxText("Done.")]);
+          },
+        ]);
+        await after.decide(request, decision);
+        const result = await answered.promise;
+        expect(agent.sent).toHaveLength(decision === "approve" ? sent + 1 : sent);
+        expect(result).toMatchObject(
+          decision === "approve"
+            ? { isError: false }
+            : { isError: true, text: "Denied by the owner." },
+        );
+        await after.harness.close(ctx);
+      }
+    }));
 
   it("puts its static section in every request where the tool is offered, and none on empty", () =>
     withAgent("section", KEYS, { "api.exa.ai": exaOk }, async (agent) => {

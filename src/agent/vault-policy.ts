@@ -967,6 +967,11 @@ export function askReason(
   allowlisted = false,
   /** Which held data the destination may take beside its own host (MIPI-154). */
   call: CallTarget = {},
+  /**
+   * Core let the call run because it only reads (`SecretCall.reads`, MIPI-199), though it is sent as a change: it goes
+   * unasked, private data in the chat or not, unless the secret is "Always ask".
+   */
+  reads = false,
 ): VaultAskReason | undefined {
   const cross = crossHost(facts, target, call);
   // The owner allowed this kind of call outright (a plug tool set to Allow): it goes whoever started the turn and
@@ -974,6 +979,7 @@ export function askReason(
   // which is the secret's own setting.
   if (intent === "change") {
     if (botAccess === "approve") return "always-ask";
+    if (reads) return undefined;
     if (!allowlisted) return "not-allowlisted";
     return cross ? "cross-host" : undefined;
   }

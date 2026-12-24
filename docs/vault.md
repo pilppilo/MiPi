@@ -140,8 +140,10 @@ grants, and your side chats never use the Vault) and when MiPi asks you:
 - **No bot access**: nobody may use it until you allow a bot.
 
 Whatever you choose, changes (POST, PUT, PATCH and DELETE) always ask, except a call to a plug tool you set to Allow
-([Plugs](plugs.md); never under **Ask every time**, and never to carry private data to another site). That Allow
-counts as your approval of the plug's address, so a secret that lists no sites doesn't ask for it as a new site first. Any other use
+([Plugs](plugs.md); never under **Ask every time**, and never to carry private data to another site), and a plug call that
+only reads, which asks only under **Ask every time**. That Allow
+counts as your approval of the plug's address, so a secret that lists no sites doesn't ask for it as a new site first. A plug call that only reads doesn't either:
+you approved that address when you connected the plug. Any other use
 asks in a turn that came from a
 reminder, the relay or another bot, or in a chat where MiPi can still see untrusted content: a web page, or the
 response to an earlier secret request, read in this turn or an earlier one. That lasts until a fresh chat (`/new`), not
@@ -225,6 +227,8 @@ chat (`/new`). While it does, MiPi asks you before anything that could carry the
   address you approved (another host, plain `http`, or another port) is refused.
 - **A secret or login on another site** than the ones the chat holds data from, even one set to **Allow reads without
   asking** or a site you approved.
+- **A plug call that changes something**, unless the data may go there ([Plugs](plugs.md#data-trust)). One that only
+  reads goes without asking, and so does a web search.
 - **Scheduling, messaging another bot and forgetting a lesson**, with the sites named on the card. In a turn that came
   from the relay or another bot these are refused outright.
 

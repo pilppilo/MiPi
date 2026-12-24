@@ -18,9 +18,7 @@ export const webSearchDefinition = {
   name: WEB_SEARCH_TOOL_NAME,
   description:
     "Search the web and get a short ranked list of results (title, address, snippet). Use it to find pages, docs, " +
-    "official addresses or current facts; then read a result in full with web_fetch. " +
-    "Once this chat has read a response through a vault secret or site login, every search asks the owner first, " +
-    "until the chat is reset.",
+    "official addresses or current facts; then read a result in full with web_fetch.",
   parameters: obj({
     query: str({
       minLength: 1,

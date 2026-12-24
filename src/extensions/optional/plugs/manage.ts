@@ -72,7 +72,8 @@ import {
   PlugTools,
   staticHeadersOf,
 } from "./state.ts";
-import { DATA_NOTE, fenceToolList, findPlug, toolText, turnWarnings, vaultPost } from "./tools.ts";
+import { toolText } from "./text.ts";
+import { DATA_NOTE, fenceToolList, findPlug, turnWarnings, vaultPost } from "./tools.ts";
 
 export const PLUG_ADD_TOOL = "plug_add";
 export const PLUG_CONNECT_TOOL = "plug_connect";
@@ -385,7 +386,7 @@ function listedText(
           : []),
         ...(listed.more ? ["The service had more tools than MiPi reads."] : []),
       ];
-      return `${lead} Its tools, each set to Ask first until the owner allows it in Settings → Plugs:\n${fenceToolList(plug, tools)}\n${DATA_NOTE}${notes.length === 0 ? "" : ` ${notes.join(" ")}`}`;
+      return `${lead} Its tools, each set to Ask first until the owner allows it in Settings → Plugs (reading runs without asking):\n${fenceToolList(plug, tools)}\n${DATA_NOTE}${notes.length === 0 ? "" : ` ${notes.join(" ")}`}`;
     }
     case "ask":
       return `${lead} Listing its tools needs the owner's approval in the Vault: the owner chooses Get tools on it in Settings → Plugs.`;
@@ -649,7 +650,7 @@ function describeAdd(args: CallArguments, context?: ApprovalDescribeContext) {
   const warnings = turnWarnings(context);
   return {
     summary: `Add the plug ${plug} (${clip(host, 80)})`,
-    reason: `The bot wants to add ${plug} at ${address} as a plug ${forWhom} and list its tools. ${how} Every tool starts on Ask first.${warnings.length === 0 ? "" : ` ${warnings.join(" ")}`}`,
+    reason: `The bot wants to add ${plug} at ${address} as a plug ${forWhom} and list its tools. ${how} Every tool starts on Ask first: reading runs without asking, a change waits for you.${warnings.length === 0 ? "" : ` ${warnings.join(" ")}`}`,
   };
 }
 
@@ -800,7 +801,7 @@ async function addListed(
 export const plugAddTool: ToolRegistration = {
   name: PLUG_ADD_TOOL,
   description:
-    'Add a remote MCP server (an HTTPS address) as a plug, then list its tools. The owner approves on a card first. Name it after the service (GitHub, Cloudflare), never a nickname; left out, MiPi names it. auth: "auto" (the default) connects after approval and finds out how the service signs in: a public one is added, one with OAuth is added and its sign-in started (you get a link to send the owner), and one that needs an API key is not added but you are told which Vault secret to use. "none" for a public server; "secret" with secret naming a Vault header secret this bot can use (from vault_list; never ask for a key in chat: use vault_request_secret if there is none) plus any other headers the service needs, such as a workspace slug; "oauth" for OAuth, which also starts the sign-in (connect false to sign in later with plug_connect). Every new tool starts on Ask first.',
+    'Add a remote MCP server (an HTTPS address) as a plug, then list its tools. The owner approves on a card first. Name it after the service (GitHub, Cloudflare), never a nickname; left out, MiPi names it. auth: "auto" (the default) connects after approval and finds out how the service signs in: a public one is added, one with OAuth is added and its sign-in started (you get a link to send the owner), and one that needs an API key is not added but you are told which Vault secret to use. "none" for a public server; "secret" with secret naming a Vault header secret this bot can use (from vault_list; never ask for a key in chat: use vault_request_secret if there is none) plus any other headers the service needs, such as a workspace slug; "oauth" for OAuth, which also starts the sign-in (connect false to sign in later with plug_connect). Every new tool starts on Ask first: reading runs, a change waits for the owner.',
   parameters: obj({
     name: opt(
       str({

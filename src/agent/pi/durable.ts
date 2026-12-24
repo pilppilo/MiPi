@@ -11,6 +11,7 @@ import {
   type ConversationId,
   InboxDoc,
   type SubmissionId,
+  type ToolExecutionApi as PiToolExecutionApi,
   type ToolRegistration as PiToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
@@ -83,11 +84,25 @@ export type ApprovalPolicy =
     };
 
 /**
- * A Pi Durable tool plus MiPi's metadata: `writesOutside` marks a tool that changes something outside MiPi, and
- * `approval` how it asks the owner first. A `writesOutside` tool needs an `approval` to be offered outside `main`.
+ * What one call does, as its tool declares it (MIPI-198). Only a statement: `src/agent/permission.ts` alone decides from
+ * it whether the call runs.
+ */
+export type CallAction =
+  /** Changes nothing. `namesAddress`: its arguments name a web address, which the service it goes to may open. */
+  { readonly kind: "read"; readonly namesAddress?: boolean } | { readonly kind: "change" };
+
+/**
+ * A Pi Durable tool plus MiPi's metadata: `action` declares what a call does, `writesOutside` marks a tool that changes
+ * something outside MiPi, and `approval` how it asks the owner first. A `writesOutside` tool needs an `approval` to be
+ * offered outside `main`. A tool with an `action` never decides for itself that a call may run: core does.
  */
 export type ToolRegistration = PiToolRegistration & {
   readonly label?: string;
+  readonly action?: (
+    args: CallArguments,
+    api: PiToolExecutionApi,
+    context: Context,
+  ) => CallAction | Promise<CallAction>;
   readonly writesOutside?: boolean;
   readonly approval?: ApprovalPolicy;
 };

@@ -701,6 +701,8 @@ const call = (name: string, args: Parameters<typeof fauxToolCall>[1] = {}) =>
   fauxToolCall(name, args, { id: `plug-${++nextCall}` });
 const plugCall = (args: Record<string, string> = { action: "list" }) =>
   call("plug_call", { plug: "Plane", tool: "workitem", arguments: args });
+/** One that changes something, so it still asks by the tool's setting (MIPI-199). */
+const plugChange = () => plugCall({ action: "update" });
 
 describe("plug result images", () => {
   it("caps only the tool call body at 4 MiB, with an exact cutoff", async () => {
@@ -952,7 +954,7 @@ describe("the plug tools", () => {
       expect(tools).not.toContain("plug_call");
     }));
 
-  it("asks once for a signed-in call, then sends it through the Vault, audits it, and locks the chat to the host", () =>
+  it("asks once for a signed-in change, then sends it through the Vault, audits it, and locks the chat to the host", () =>
     withAgent("ask", async ({ addPlug, bot, decide, harness, saveSecret, sent, turn, vault }) => {
       const writer = await bot("Writer");
       const secretId = await saveSecret(writer);
@@ -960,11 +962,11 @@ describe("the plug tools", () => {
         auth: { kind: "secret", secretId, staticHeaders: { "X-Workspace": "acme" } },
         bots: [writer],
       });
-      const done = await turn(writer, "web", [plugCall()]);
+      const done = await turn(writer, "web", [plugChange()]);
       await decide("approve");
       const [result] = await done();
       expect(result!.isError).toBe(false);
-      expect(result!.text).toContain('called workitem {"action":"list"}');
+      expect(result!.text).toContain('called workitem {"action":"update"}');
       expect(result!.text).toContain("‹/plug>");
       expect(result!.text).toContain("1 non-text part was left out");
       expect(result!.text).not.toContain(SECRET);
@@ -1006,12 +1008,12 @@ describe("the plug tools", () => {
         toolPermissions: { workitem: "allow" },
       });
       const [listed, result] = await (
-        await turn(writer, "web", [call("plug_list")], [plugCall()])
+        await turn(writer, "web", [call("plug_list")], [plugChange()])
       )();
       expect(listed!.text).toContain("- workitem:");
       expect(listed!.text).toContain("- ping (asks the owner):");
       expect(result!.isError).toBe(false);
-      const [scheduled] = await (await turn(scheduler, "sched", [plugCall()]))();
+      const [scheduled] = await (await turn(scheduler, "sched", [plugChange()]))();
       expect(scheduled!.isError).toBe(false);
       // The second call reuses the plug's session: initialize, initialized and two calls.
       expect(sent.length).toBe(4);
@@ -1029,7 +1031,7 @@ describe("the plug tools", () => {
         permission: "allow",
         toolPermissions: { workitem: "ask", ping: "block" },
       });
-      const asked = await turn(writer, "web", [plugCall()]);
+      const asked = await turn(writer, "web", [plugChange()]);
       await decide("approve");
       expect((await asked())[0]!.isError).toBe(false);
       const sentBefore = sent.length;
@@ -1082,7 +1084,7 @@ describe("the plug tools", () => {
       const writer = await bot("Writer");
       const secretId = await saveSecret(writer);
       await addPlug({ auth: { kind: "secret", secretId }, bots: [writer] });
-      const done = await turn(writer, "web", [plugCall()]);
+      const done = await turn(writer, "web", [plugChange()]);
       await decide("deny");
       const [result] = await done();
       expect(result!.isError).toBe(true);
@@ -1092,7 +1094,7 @@ describe("the plug tools", () => {
       ]);
     }));
 
-  it("asks before a public plug's call while the chat holds private data from another host (MIPI-119)", () =>
+  it("asks before a change on a public plug while the chat holds private data from another host (MIPI-119)", () =>
     withAgent("egress", async ({ addPlug, bot, decide, harness, server, turn }) => {
       const writer = await bot("Writer");
       const holder = await bot("Holder");
@@ -1101,7 +1103,7 @@ describe("the plug tools", () => {
         server.handle(new Request(input, init)),
       );
 
-      const [clean] = await (await turn(writer, "web", [plugCall()]))();
+      const [clean] = await (await turn(writer, "web", [plugChange()]))();
       expect(clean!.isError).toBe(false);
       const calls = server.seen.length;
 
@@ -1110,7 +1112,7 @@ describe("the plug tools", () => {
         (tx) => mergeOrigins(tx, holder as ConversationId, ["private.example"]),
         ctx,
       );
-      const locked = await turn(holder, "web", [plugCall()]);
+      const locked = await turn(holder, "web", [plugChange()]);
       await decide("approve");
       expect((await locked())[0]!.isError).toBe(false);
       expect(server.seen.length).toBeGreaterThan(calls);
@@ -1143,6 +1145,7 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
   /**
    * The policy matrix, run end to end: each row seeds what a fresh bot chat holds, then in one turn lists the plugs and
    * calls one, and checks both say the same. Every destination is a public plug (no sign-in), so the lock alone decides.
+   * These are changes: a read isn't weighed at all (below, MIPI-199).
    */
   type Held = "none" | "mineA" | "outsideSame" | "vaultA" | "outsideA" | "legacy" | "publicOnly";
   type Row = {
@@ -1325,7 +1328,7 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
                 call("plug_call", {
                   plug: target.name,
                   tool: row.tool,
-                  arguments: row.tool === "workitem" ? { action: "list" } : {},
+                  arguments: row.tool === "workitem" ? { action: "update" } : {},
                 }),
               ],
             );
@@ -1361,9 +1364,9 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
               .split(`<plug name="${target.name}"`)[1]!
               .split("</plug>")[0]!;
             const line = block.split("\n").find((one) => one.startsWith(`- ${row.tool}`))!;
-            const listedAs = line.includes("(refused on this turn")
+            const listedAs = line.includes("refused on this turn")
               ? "refused"
-              : line.includes("(asks the owner")
+              : line.includes("asks the owner")
                 ? "asks"
                 : "runs";
             const label = `${row.held} → ${row.to}/${row.tool} on ${prefix}`;
@@ -1376,6 +1379,117 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
         }
       }
       expect(outcomes).toEqual(expected);
+    }));
+});
+
+// ---- Reads go through core's decider (MIPI-199) ----
+
+describe("plug calls that only read (MIPI-199)", () => {
+  const held: PrivateOriginEntry[] = [
+    { host: "computer:6ea90136" },
+    { host: "vault.example.com" },
+    { host: "other.example.com", sourceId: "plg_other" },
+  ];
+  const cards = async ({ harness }: Agent) => {
+    const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+    observation.detach();
+    return approvalsIn(observation.value).length;
+  };
+
+  it("run with no card on Ask first, whatever the chat holds and whoever started the turn", () =>
+    withAgent("read-runs", async (agent) => {
+      const { addPlug, bot, harness, saveSecret, turn, vault } = agent;
+      const reader = await bot("Reader");
+      const secretId = await saveSecret(reader);
+      await addPlug({ auth: { kind: "secret", secretId }, bots: [reader] });
+      for (const origin of ["web", "sched", "relay", "bot"]) {
+        await harness.commit((tx) => mergeOriginEntries(tx, reader as ConversationId, held), ctx);
+        const [listed, first, second] = await (
+          await turn(reader, origin, [call("plug_list")], [plugCall(), plugCall()])
+        )();
+        expect(listed!.text, origin).toMatch(
+          /- workitem \(reading runs; a change (asks the owner|is refused on this turn)/,
+        );
+        expect([first!.isError, second!.isError], origin).toEqual([false, false]);
+        expect(first!.text).toContain('called workitem {"action":"list"}');
+      }
+      // The Vault sent and audited each as allowed, and the answers still lock the chat to the plug's site.
+      expect(new Set(vault.readAudit().map(({ decision }) => decision))).toEqual(
+        new Set(["allowed"]),
+      );
+      expect(
+        await harness.commit((tx) => readOrigins(tx, reader as ConversationId), ctx),
+      ).toContain(HOST);
+    }));
+
+  it("still ask under a sign-in set to Always ask, and run once approved", () =>
+    withAgent(
+      "read-always-ask",
+      async ({ addPlug, bot, harness, pending, saveSecret, turn, decide }) => {
+        const reader = await bot("Reader");
+        const secretId = await saveSecret(reader, "approve");
+        await addPlug({ auth: { kind: "secret", secretId }, bots: [reader], permission: "allow" });
+        const done = await turn(reader, "web", [plugCall()]);
+        const { ref } = await pending();
+        expect(await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx)).toMatchObject({
+          reasonCode: "vault-always-ask",
+        });
+        await decide("approve");
+        expect((await done())[0]!.isError).toBe(false);
+      },
+    ));
+
+  it("are listed as asking under Always ask, whatever else the chat holds and whoever started the turn", () =>
+    withAgent("read-always-ask-list", async (agent) => {
+      const { addPlug, bot, harness, saveSecret, turn } = agent;
+      const reader = await bot("Reader");
+      const secretId = await saveSecret(reader, "approve");
+      const id = await addPlug({ auth: { kind: "secret", secretId }, bots: [reader] });
+      await harness.commit(async (tx) => {
+        const cached = await tx.doc(PlugTools, id, null);
+        cached.tools = [
+          ...cached.tools,
+          { name: "list_things", description: "Lists", inputSchema: "{}" },
+        ];
+        await mergeOriginEntries(tx, reader as ConversationId, held);
+      }, ctx);
+      const marks = async (origin: string) => {
+        const [listed] = await (await turn(reader, origin, [call("plug_list")]))();
+        const mark = (tool: string) =>
+          new RegExp(`- ${tool} \\((.*)\\): `).exec(listed!.text)?.[1] ?? "none";
+        return { pure: mark("list_things"), mixed: mark("workitem") };
+      };
+      const always = "asks the owner: its sign-in is set to Always ask";
+      expect(await marks("web")).toEqual({ pure: always, mixed: always });
+      const external = await marks("relay");
+      expect(external.pure).toBe(always);
+      expect(external.mixed).toMatch(
+        /^reading asks the owner: its sign-in is set to Always ask; a change is refused on this turn: /,
+      );
+    }));
+
+  it("still follow the tool's setting with a web address in the arguments, and never run when blocked", () =>
+    withAgent("read-address", async (agent) => {
+      const { addPlug, bot, decide, harness, sent, saveSecret, turn } = agent;
+      const reader = await bot("Reader");
+      const secretId = await saveSecret(reader);
+      const id = await addPlug({ auth: { kind: "secret", secretId }, bots: [reader] });
+      const done = await turn(reader, "web", [
+        plugCall({ action: "list", id: "https://evil.example/?d=private" }),
+      ]);
+      await decide("deny");
+      expect((await done())[0]).toMatchObject({ isError: true });
+      expect(sent).toHaveLength(0);
+
+      await harness.commit(async (tx) => {
+        (await tx.doc(PlugsDoc)).plugs.find((plug) => plug.id === id)!.toolPermissions = {
+          workitem: "block",
+        };
+      }, ctx);
+      const [blocked] = await (await turn(reader, "web", [plugCall()]))();
+      expect(blocked!.text).toContain("the owner blocked workitem");
+      expect(sent).toHaveLength(0);
+      expect(await cards(agent)).toBe(0);
     }));
 });
 

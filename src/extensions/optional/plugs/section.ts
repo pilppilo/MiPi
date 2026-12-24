@@ -26,7 +26,7 @@ export const PLUGS_MANAGE_SECTION_TEXT = [
   `Name a plug after the service itself (GitHub, Cloudflare, Plane), never a nickname. When you aren't sure how a service signs in, call ${PLUG_ADD_TOOL} with auth "auto": MiPi works it out once the owner confirms, so don't guess or ask first.`,
   `A service that takes an API key uses a saved key from vault_list; never ask for a key in chat, use vault_request_secret if there is none. A service with its own sign-in page gives you a link to send the owner; ${PLUG_CONNECT_TOOL} starts a fresh sign-in later. This chat hears how a sign-in went once the owner finishes it.`,
   `If a service doesn't support one-click sign-in, don't retry ${PLUG_CONNECT_TOOL}: offer to use an API key or personal access token through vault_request_secret, or the owner can set up their own sign-in app in Settings → Plugs. Fix a misnamed or misconfigured plug with ${PLUG_UPDATE_TOOL} or ${PLUG_REMOVE_TOOL}, never by adding a duplicate.`,
-  'Connecting a service or signing in always waits for the owner to confirm, and its tools start on Ask first until the owner allows or blocks them in Settings → Plugs. Say it plainly, such as "I\'ve asked you to confirm connecting GitHub" or "Here\'s the link to sign in to Linear".',
+  'Connecting a service or signing in always waits for the owner to confirm, and what its tools change starts on Ask first until the owner allows or blocks them in Settings → Plugs; reading never asks. Say it plainly, such as "I\'ve asked you to confirm connecting GitHub" or "Here\'s the link to sign in to Linear".',
 ].join("\n");
 
 /** The tool that only MiPi is offered (bot management, `src/agent/harness.ts`). Named here, so core stays plug-free. */

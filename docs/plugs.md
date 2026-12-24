@@ -38,7 +38,7 @@ A service that signs in with OAuth but doesn't let MiPi register itself (GitHub,
 
 What stays in Settings:
 
-- Every new tool starts on **Ask first**. Allowing or blocking tools is yours, in **Settings → Plugs**.
+- Every new tool starts on **Ask first** for what it changes. Allowing or blocking tools is yours, in **Settings → Plugs**.
 - A purpose bot adds plugs for itself only, and changes or removes only plugs that are its own alone. MiPi adds them for itself, or for the live bots you name, and may change or remove any plug. Cobots and side chats can't add, change or remove plugs.
 - A service whose OAuth client needs a client secret is connected in **Settings → Plugs → Advanced**: a secret never goes through chat.
 - Signing in from chat needs MiPi to know its own web address, which it learns the first time you open it in a browser. Until then the bot says so, and you can connect in Settings.
@@ -99,15 +99,26 @@ A service can change its tools whenever it likes: a new description, new argumen
 
 ## Permissions
 
-Plugs work like MCP connectors in Claude: each tool has a setting of its own.
+**Reading never waits for you.** A call that only reads runs, whoever started the turn and whatever the chat holds, unless you blocked the tool. Two things still ask: a Vault sign-in set to **Ask every time**, and a call with a web address in its arguments, which follows the tool's setting below.
 
-- **Allow**: the tool runs without asking. For a signed-in plug, this also counts as approving the plug's address for its Vault secret: a secret that lists no sites won't ask about the site first. List the plug's host on the secret if you want the Vault to refuse every other site.
-- **Ask first**: it waits for your yes on a card that shows the plug, the tool and its arguments.
+MiPi tells a read by its name, in its own code, and never by the service's claim that a tool is read-only:
+
+- The name starts with a word such as get, list, read, search, find or fetch, after the service's own name (`notion-fetch`), and holds no word such as create, update, delete, send or run.
+- For a tool that takes an action (Plane's `workitem`, GitHub's `issue_read`), the action decides: `list` reads, `create` doesn't.
+- A tool that takes code, SQL or a command is never a plain read.
+- MiPi's directory names a few reads these rules miss, such as Context7's `query-docs`.
+
+Anything else counts as a change, so MiPi may ask about a tool that only reads, if its name doesn't say so.
+
+For changes, plugs work like MCP connectors in Claude: each tool has a setting of its own.
+
+- **Allow**: its changes run without asking. For a signed-in plug, this also counts as approving the plug's address for its Vault secret: a secret that lists no sites won't ask about the site first. List the plug's host on the secret if you want the Vault to refuse every other site.
+- **Ask first**: a change waits for your yes on a card that shows the plug, the tool and its arguments.
 - **Block**: it never runs, and bots don't see it: not in the plug's list, and not its description or schema, even if a bot asks for it by name.
 
-Open a plug and set each tool under **Tools**; a change saves at once. **New tools** is the plug's default for any tool without a setting of its own, including ones the service adds later. It starts on **Ask first**. MiPi never trusts a service's own claim that a tool is read-only.
+Open a plug and set each tool under **Tools**; a change saves at once. **New tools** is the plug's default for any tool without a setting of its own, including ones the service adds later. It starts on **Ask first**.
 
-An allowed tool runs whoever started the turn (you, a reminder, or another bot) and whatever the chat read before, unless the private-data lock below asks or refuses. A Vault secret set to **Ask every time** always asks too: that's the secret's own setting, and it wins.
+An allowed tool's changes run whoever started the turn (you, a reminder, or another bot) and whatever the chat read before, unless the private-data lock below asks or refuses. A Vault secret set to **Ask every time** always asks too: that's the secret's own setting, and it wins.
 
 The card says why it asks, one reason, the most serious first: a turn the relay or another bot started, data that would leave your services, data that can't be shared, the Vault's own setting, then the tool's **Ask first**.
 
@@ -115,7 +126,7 @@ A call whose arguments are too long to show on a card is refused instead of aske
 
 ## Data trust
 
-Each plug has a **Data trust**, under its settings. It decides what the chat's private data may do around it (MIPI-154):
+Each plug has a **Data trust**, under its settings. It decides whether its answers count as private data, and what private data a change may carry to it (MIPI-154). A read isn't weighed (above):
 
 | Trust                   | Its answers                                                              | What it may be sent                                                                     |
 | ----------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
@@ -123,12 +134,12 @@ Each plug has a **Data trust**, under its settings. It decides what the chat's p
 | **My service**          | Private data that may move to your other services set to My service      | Data from your other services, without asking. A Vault item's or an outside one's asks. |
 | **Public results only** | Not private data at all (web search results): reading them locks nothing | Like Outside: anything the chat holds asks.                                             |
 
-- Data never leaves for an outside or public plug, `web_fetch`, web search or the browser without your yes, wherever it came from.
+- A change never carries data to an outside or public plug without your yes, wherever it came from, nor does `web_fetch` or the browser. A plug read or a web search can: what it sends goes to a service you connected.
 - Vault logins and secrets stay with their own site, even when a plug of yours is on the same host.
 - A plug's answer is recorded with its trust when it arrives. Setting a plug to **My service** later frees nothing a chat already read; setting it back, moving it to another host or removing it locks its data again at once.
 - Moving a plug to another host sets it back to **Outside**, unless you choose a trust in the same save.
 - **A reminder or a sign-in's return** counts as yours: it runs allowed tools as you would, and asks (with a notice) where you would be asked.
-- **The relay or another bot** may only ask, on one of your services with only your services' data in the chat. Anything else while the chat holds private data is refused.
+- **A change from the relay or another bot** may only ask, on one of your services with only your services' data in the chat. Any other change while the chat holds private data is refused.
 - Only you set trust, in Settings. A bot adding or changing a plug from chat can't.
 - The directory suggests **My service** for Linear, GitHub, Plane and Cloudflare, and **Public results only** for Exa. It only suggests: every plug starts **Outside**.
 - Setting a plug to **My service**, or letting a trusted plug's new tools run, asks you to confirm first. It lists what would run without asking, and for GitHub offers **Set write / publishing tools to Ask first**, ticked by default.

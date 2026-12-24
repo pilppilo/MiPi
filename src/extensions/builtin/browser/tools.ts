@@ -349,7 +349,7 @@ async function cardRequestOf(api: Api, context: Context): Promise<BrowserRequest
 }
 
 /**
- * A call woken from its card: the owner's answer, read before anything else (as `web_search`), so a deny or no answer
+ * A call woken from its card: the owner's answer, read before anything else, so a deny or no answer
  * is reported as such even if a deploy changed the browser or the address rules while the card waited. A turn-on card
  * approved turns the browser on here (if it is still off and its backend still runs on this lane). Undefined when the
  * owner approved; the tool then runs its own checks again before acting.

@@ -8,6 +8,7 @@ import {
   boundaryProblems,
   coreProviderProblems,
   extensionOf,
+  permissionProblems,
   redirectErrorProblems,
   sessionCoreProblems,
   standaloneProblems,
@@ -261,6 +262,40 @@ describe("providers at the edge (MIPI-77)", () => {
         ["src/agent/b.ts", 1],
         ["src/agent/e.ts", 1],
         ["src/agent/f.ts", 2],
+      ],
+    );
+  });
+});
+
+describe("features never decide permission (MIPI-198)", () => {
+  const files = facts([
+    {
+      path: "src/extensions/optional/notes/index.ts",
+      text: [
+        'import { awaitApproval as wait } from "../../../agent/approvals.ts";',
+        "// ApprovalSummaryDoc in a comment is fine, and so is the text below.",
+        'export const text = "This needs the owner\'s approval.";',
+        'export const tool = { name: "n", approval: { kind: "gate" } };',
+        "export const go = wait;",
+      ].join("\n"),
+    },
+    {
+      path: "src/extensions/builtin/vault/tools.ts",
+      text: 'import { awaitApproval } from "../../../agent/approvals.ts";\nexport const a = awaitApproval;',
+    },
+    {
+      path: "src/extensions/optional/web-search/index.ts",
+      text: 'export const tool = { name: "s", action: () => ({ kind: "read" }) };',
+    },
+    { path: "src/agent/approvals.ts", text: "export const awaitApproval = 1;" },
+  ]);
+
+  test("refuse an extension that asks the owner itself, but for the Vault, the computers and the browser", () => {
+    deepEqual(
+      permissionProblems(files).map(({ file, line, specifier }) => [file, line, specifier]),
+      [
+        ["src/extensions/optional/notes/index.ts", 4, "approval"],
+        ["src/extensions/optional/notes/index.ts", 1, "awaitApproval"],
       ],
     );
   });

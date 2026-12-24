@@ -38,7 +38,7 @@ Removing a secret and deploying turns that backend off: the deploy writes it as 
 
 ## Privacy
 
-A search query goes to the search service, so it follows the same rule as `web_fetch` (MIPI-119): once a chat has read
-data through a vault secret or site login, every search asks you first on a card that shows the query, until the chat
-is reset. Search results are written by strangers: they reach the model fenced as data, and a turn that searched can't
+A search never asks you first, also when the chat holds private data (MIPI-199). The query goes to the search service
+you set up, and could hold something the chat read; the people behind the pages it finds don't see it. Opening a page
+with `web_fetch` still asks while the chat holds private data, since an address can carry data to its site. Search results are written by strangers: they reach the model fenced as data, and a turn that searched can't
 save a lesson or act on other bots without your approval, as after `web_fetch`.

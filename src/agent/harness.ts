@@ -52,6 +52,7 @@ import type { ChatImages } from "./chat-images.ts";
 import { ToolImages } from "./tool-images.ts";
 import { toolImageGuardExtension } from "./tool-image-guard.ts";
 import { Pauses } from "./pauses.ts";
+import { mipiWithPermissions, withPermissions } from "./permission.ts";
 import { stoppedToolsExtension } from "./stopped-tools.ts";
 import type { DiagSink } from "./diag.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
@@ -239,7 +240,8 @@ export const CACHE_RETENTION = "long" as const;
 
 /** MiPi's agent composition: platform-independent, so tests can open it beside the Durable Object. */
 export function composeAgent(config: HarnessConfig): AgentComposition {
-  const core = coreExtensions(() => profiles);
+  // Core decides whether a call runs (MIPI-198): in front of the tools before anything keeps them.
+  const core = coreExtensions(() => profiles).map(withPermissions);
   // The approval gate (COD-173) runs after every other `beforeTool` hook, on the arguments the call will run with.
   const toolImages = new ToolImages(config.toolImages);
   // A message that arrives while the model thinks or writes is read at once (MIPI-157).
@@ -250,7 +252,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     pauses.extension(),
     toolImageGuardExtension(toolImages, () => extensions.untrustedTools),
   ];
-  const extensions = resolveExtensions(core, config.extensions, gates);
+  const extensions = resolveExtensions(core, config.extensions.map(mipiWithPermissions), gates);
   bindUntrustedTools(core[0]!, extensions.untrustedTools);
   // A replaced extension isn't running, so its browser backends aren't made (as with vault providers).
   const browsers = new BrowserLane(

@@ -16,7 +16,7 @@ MiPi runs in your own Cloudflare account, so your conversations stay with you an
 - **Alert your devices.** With Web Push set up, a reminder, an approval waiting for you or a cap being reached shows as a notification on your phone or computer while MiPi isn't open, naming only the bot, never what it said. [Notifications](docs/web-push.md).
 - **Look back.** Ask what you decided about something last month, and it searches your past conversations for the answer.
 - **Use bot secrets on approved sites.** Grant a bot access to an API key or token in Settings → Vault so it can make requests within the rules you set. Requests that change data ask you first, unless they are a plug tool you set to Allow. [Using bot secrets](docs/vault.md).
-- **Connect remote services.** Add a service's MCP address in Settings → Plugs, such as Plane, and choose which bots may use it. A plug can sign in with a Vault secret, and you set each of its tools to Allow, Ask first or Block, as with connectors in Claude. [Plugs](docs/plugs.md).
+- **Connect remote services.** Add a service's MCP address in Settings → Plugs, such as Plane, and choose which bots may use it. A plug can sign in with a Vault secret, and you set each of its tools to Allow, Ask first or Block, as with connectors in Claude. Calls that only read don't ask. [Plugs](docs/plugs.md).
 
 MiPi only does what it has been given tools for. It can't reach your files or run programs on your computer unless you set that up:
 
