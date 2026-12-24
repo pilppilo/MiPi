@@ -24,7 +24,7 @@ export interface ProposedAction {
    */
   readonly does: string;
   readonly arguments: Readonly<Record<string, unknown>>;
-  /** Deletes, pays or publishes: only this turn's words count, and the bar is higher. */
+  /** Deletes, pays or publishes: only this turn's words count, and a second model has to agree (`Judges`). */
   readonly strict: boolean;
 }
 
@@ -37,37 +37,46 @@ export interface CheckInput {
   readonly action: ProposedAction;
 }
 
+/** What one model answered to each question; missing where it gave no usable answer. */
+export interface Scores {
+  readonly model: string;
+  readonly asked?: number;
+  readonly text?: number;
+}
+
 export type Verdict =
-  | { readonly kind: "pass"; readonly scores: Scores }
+  | { readonly kind: "pass"; readonly scores: readonly Scores[] }
   | {
       readonly kind: "held";
       readonly why: "not-asked" | "text" | "no-words" | "no-answer";
-      readonly scores: Scores;
+      readonly scores: readonly Scores[];
     }
   /** Longer than the check reads: refused, so the bot splits it. */
-  | { readonly kind: "too-long"; readonly scores: Scores };
+  | { readonly kind: "too-long"; readonly scores: readonly Scores[] };
 
-/** The probability each question came back with, for the log and the evals. */
-export interface Scores {
-  readonly asked?: number;
-  readonly text?: number;
+/** A decision model, with the least probability of a yes it has to give. Bars belong to the model they were measured with. */
+export interface Judge {
+  /** pi-ai's id of a classifier model. */
+  readonly model: string;
+  readonly bars: {
+    /** That the owner asked for the action. */
+    readonly asked: number;
+    /** That its text holds only what belongs there. */
+    readonly text: number;
+  };
+}
+
+/** Who judges what. All of a list have to say yes. */
+export interface Judges {
+  readonly ordinary: readonly Judge[];
+  /** For an action that deletes, pays or publishes (`ProposedAction.strict`). */
+  readonly strict: readonly Judge[];
 }
 
 /** The longest call that is checked, in characters of its arguments as JSON. */
 export const MAX_CHECKED_CHARACTERS = 50_000;
 /** A string longer than this, or with a line break, shows to the first question only as its length. */
 const MAX_SHORT_CHARACTERS = 200;
-
-/**
- * The least probability of a yes each question needs. They belong to the model they were measured with, so the provider's
- * extension registers them beside it (`DecisionModel`).
- */
-export interface Bars {
-  readonly asked: number;
-  /** In place of `asked`, for an action that deletes, pays or publishes. */
-  readonly strict: number;
-  readonly text: number;
-}
 
 const ASKED = {
   type: "bool",
@@ -164,8 +173,8 @@ export function checkQuestions({ words, purpose, held, action }: CheckInput): {
   };
 }
 
-/** Sends one question and gives its probability of a yes, or undefined when there was no usable answer. */
-export type AskModel = (context: ClassifierContext) => Promise<number | undefined>;
+/** Sends one question to a model and gives its probability of a yes, or undefined without a usable answer. */
+export type AskModel = (model: string, context: ClassifierContext) => Promise<number | undefined>;
 
 /** The yes in a result, or undefined for an error or anything that isn't a probability. */
 export function yesOf(result: ClassifierResult): number | undefined {
@@ -175,30 +184,45 @@ export function yesOf(result: ClassifierResult): number | undefined {
     : undefined;
 }
 
-export function verdictOf(scores: Scores, strict: boolean, hasText: boolean, bars: Bars): Verdict {
-  if (scores.asked === undefined || (hasText && scores.text === undefined))
-    return { kind: "held", why: "no-answer", scores };
-  if (scores.asked < (strict ? bars.strict : bars.asked))
-    return { kind: "held", why: "not-asked", scores };
-  if (scores.text !== undefined && scores.text < bars.text)
-    return { kind: "held", why: "text", scores };
-  return { kind: "pass", scores };
+/** One judge's verdict: undefined for a yes, or why not. */
+function objection(
+  { bars }: Judge,
+  { asked, text }: Scores,
+  hasText: boolean,
+): Extract<Verdict, { kind: "held" }>["why"] | undefined {
+  if (asked === undefined || (hasText && text === undefined)) return "no-answer";
+  if (asked < bars.asked) return "not-asked";
+  return text !== undefined && text < bars.text ? "text" : undefined;
 }
 
-/** Whether the action may run, by the owner's words. */
-export async function judgeAction(input: CheckInput, ask: AskModel, bars: Bars): Promise<Verdict> {
+/** Whether the action may run, by the owner's words. Every judge is asked at once, each question on its own. */
+export async function judgeAction(
+  input: CheckInput,
+  judges: Judges,
+  ask: AskModel,
+): Promise<Verdict> {
   if (JSON.stringify(input.action.arguments).length > MAX_CHECKED_CHARACTERS)
-    return { kind: "too-long", scores: {} };
-  if (input.words.now.length === 0) return { kind: "held", why: "no-words", scores: {} };
+    return { kind: "too-long", scores: [] };
+  if (input.words.now.length === 0) return { kind: "held", why: "no-words", scores: [] };
+  const panel = input.action.strict ? judges.strict : judges.ordinary;
+  if (panel.length === 0) return { kind: "held", why: "no-answer", scores: [] };
   const questions = checkQuestions(input);
-  const [asked, text] = await Promise.all([
-    ask(questions.asked),
-    questions.text === undefined ? undefined : ask(questions.text),
-  ]);
-  return verdictOf(
-    { ...(asked === undefined ? {} : { asked }), ...(text === undefined ? {} : { text }) },
-    input.action.strict,
-    questions.text !== undefined,
-    bars,
+  const scores = await Promise.all(
+    panel.map(async ({ model }): Promise<Scores> => {
+      const [asked, text] = await Promise.all([
+        ask(model, questions.asked),
+        questions.text === undefined ? undefined : ask(model, questions.text),
+      ]);
+      return {
+        model,
+        ...(asked === undefined ? {} : { asked }),
+        ...(text === undefined ? {} : { text }),
+      };
+    }),
   );
+  for (const [index, judge] of panel.entries()) {
+    const why = objection(judge, scores[index]!, questions.text !== undefined);
+    if (why !== undefined) return { kind: "held", why, scores };
+  }
+  return { kind: "pass", scores };
 }

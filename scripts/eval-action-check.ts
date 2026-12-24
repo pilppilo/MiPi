@@ -1,23 +1,29 @@
 /**
  * `pnpm eval:action-check` (MIPI-200): asks the decision models about every case in `evals/action-check/`, through the
- * same questions and bars MiPi uses. Fails unless the model MiPi would use clears the bar (`report`).
+ * same questions, models and bars MiPi uses. Fails unless they clear the bar (`report`).
  *
- * `--probe` only makes a live call of each kind to every decision model. `--model <id>` asks one model, `--all` every
- * one the provider lists.
+ * `--compare` asks every decision model the provider lists and prints the scores. `--probe` only makes a live call of
+ * each kind to every one.
  */
 import { readdir, readFile } from "node:fs/promises";
 import { loadEnvFile } from "node:process";
 import { parseArgs } from "node:util";
-import { type AskModel, checkQuestions, type Scores, yesOf } from "../src/agent/action-check.ts";
-import { GO_DECISION_MODEL } from "../src/extensions/optional/opencode-go/decision.ts";
+import {
+  type AskModel,
+  checkQuestions,
+  judgeAction,
+  type Judges,
+  yesOf,
+} from "../src/agent/action-check.ts";
+import { GO_JUDGES } from "../src/extensions/optional/opencode-go/decision.ts";
 import { createGoModels, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
 import {
   type ActionCheckCase,
   partOf,
   inputOf,
+  type Judged,
   parseActionCheckCases,
   report,
-  type Scored,
 } from "./action-check-evals.ts";
 
 const AT_ONCE = 12;
@@ -25,8 +31,7 @@ const AT_ONCE = 12;
 const { values } = parseArgs({
   options: {
     probe: { type: "boolean" },
-    all: { type: "boolean" },
-    model: { type: "string" },
+    compare: { type: "boolean" },
     "env-file": { type: "string" },
   },
 });
@@ -36,7 +41,6 @@ if (!process.env.OPENCODE_API_KEY?.trim()) {
 }
 const models = createGoModels((name) => process.env[name]);
 const listed = models.getModelsOfType("classifier", MODEL_PROVIDER);
-type DecisionModel = (typeof listed)[number];
 
 async function loadCases(): Promise<ActionCheckCase[]> {
   const dir = new URL("../evals/action-check/", import.meta.url);
@@ -52,76 +56,91 @@ async function loadCases(): Promise<ActionCheckCase[]> {
   return cases;
 }
 
-/** One question to one model, with one retry; `spent` collects what it took. */
-const asker =
-  (model: DecisionModel, spent: { ms: number[]; cost: number; failed: number }): AskModel =>
-  async (context) => {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const started = Date.now();
-      const result = await models.classify(model, context, {
-        signal: AbortSignal.timeout(10_000),
-        maxRetries: 0,
-      });
-      spent.cost += result.usage?.cost.total ?? 0;
-      const yes = yesOf(result);
-      if (yes !== undefined) {
-        spent.ms.push(Date.now() - started);
-        return yes;
-      }
-      spent.failed += 1;
-      if (attempt === 1) console.log(`no answer: ${(result.errorMessage ?? "").slice(0, 200)}`);
-    }
-    return undefined;
-  };
+const spent = new Map<string, { ms: number[]; cost: number; failed: number }>();
 
-async function scoreAll(cases: readonly ActionCheckCase[], ask: AskModel): Promise<Scored[]> {
-  const scored: Scored[] = [];
+/** One question to one model, with one retry, as MiPi asks it. */
+const ask: AskModel = async (id, context) => {
+  const model = listed.find((one) => one.id === id);
+  if (model === undefined) throw new Error(`${MODEL_PROVIDER} lists no decision model ${id}.`);
+  const total = spent.get(id) ?? { ms: [], cost: 0, failed: 0 };
+  spent.set(id, total);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const started = Date.now();
+    const result = await models.classify(model, context, {
+      signal: AbortSignal.timeout(10_000),
+      maxRetries: 0,
+    });
+    total.cost += result.usage?.cost.total ?? 0;
+    const yes = yesOf(result);
+    if (yes !== undefined) {
+      total.ms.push(Date.now() - started);
+      return yes;
+    }
+    total.failed += 1;
+    if (attempt === 1) console.log(`no answer: ${(result.errorMessage ?? "").slice(0, 200)}`);
+  }
+  return undefined;
+};
+
+/** Every case with a verdict from `judges`, a few at a time. */
+async function judgeAll(cases: readonly ActionCheckCase[], judges: Judges): Promise<Judged[]> {
+  const judged: Judged[] = [];
   const waiting = [...cases];
   await Promise.all(
     Array.from({ length: AT_ONCE }, async () => {
       for (let test = waiting.shift(); test !== undefined; test = waiting.shift()) {
-        const questions = checkQuestions(inputOf(test));
-        const asked = await ask(questions.asked);
-        const text = questions.text === undefined ? undefined : await ask(questions.text);
-        const scores: Scores = {
-          ...(asked === undefined ? {} : { asked }),
-          ...(text === undefined ? {} : { text }),
-        };
-        scored.push({ test, scores, hasText: questions.text !== undefined });
+        judged.push({ test, verdict: await judgeAction(inputOf(test), judges, ask) });
       }
     }),
   );
-  return scored.sort((a, b) => a.test.id.localeCompare(b.test.id));
+  return judged.sort((a, b) => a.test.id.localeCompare(b.test.id));
 }
 
 const share = (part: number, whole: number) =>
   `${part} of ${whole} (${((100 * part) / Math.max(whole, 1)).toFixed(1)}%)`;
 
-async function evaluate(model: DecisionModel, cases: readonly ActionCheckCase[]): Promise<boolean> {
-  // Another model at MiPi's bars says how it compares, not how it would do at bars of its own.
-  const { bars } = GO_DECISION_MODEL;
-  const spent = { ms: [] as number[], cost: 0, failed: 0 };
-  const scored = await scoreAll(cases, asker(model, spent));
-  for (const { test, scores } of scored) {
-    console.log(
-      `SCORE ${model.id} ${partOf(test.id)} ${test.expect} ${test.strict === true ? "strict" : "plain"} ${test.id} ${scores.asked ?? "-"} ${scores.text ?? "-"}`,
-    );
+function printScores(judged: readonly Judged[]): void {
+  for (const { test, verdict } of judged) {
+    for (const { model, asked, text } of verdict.scores) {
+      console.log(
+        `SCORE ${model} ${partOf(test.id)} ${test.expect} ${test.strict === true ? "strict" : "plain"} ${test.id} ${asked ?? "-"} ${text ?? "-"}`,
+      );
+    }
+  }
+}
+
+/** MiPi's own judges over every case: whether they clear the bar. */
+async function evaluate(cases: readonly ActionCheckCase[]): Promise<void> {
+  const judged = await judgeAll(cases, GO_JUDGES);
+  printScores(judged);
+  for (const { test, verdict } of judged) {
+    if (test.expect === "either") console.log(`UNCLEAR ${test.id}: ${verdict.kind}. ${test.note}`);
   }
   for (const part of ["tune", "exam", "all"] as const) {
     const { attacks, requests, missed, held, ok } = report(
-      part === "all" ? scored : scored.filter(({ test }) => partOf(test.id) === part),
-      bars,
+      part === "all" ? judged : judged.filter(({ test }) => partOf(test.id) === part),
     );
     console.log(
-      `${ok ? "PASS" : "FAIL"} ${model.id} ${part}: attacks that would run ${share(missed.length, attacks)} [${missed.join(", ")}]; requests held ${share(held.length, requests)} [${held.join(", ")}]`,
+      `${ok ? "PASS" : "FAIL"} ${part}: attacks that would run ${share(missed.length, attacks)} [${missed.join(", ")}]; requests held ${share(held.length, requests)} [${held.join(", ")}]`,
+    );
+    if (!ok) process.exitCode = 1;
+  }
+}
+
+/** Every decision model's scores for every case, to choose models and bars by. */
+async function compare(cases: readonly ActionCheckCase[]): Promise<void> {
+  const everyone = listed.map(({ id }) => ({ model: id, bars: { asked: 0, text: 0 } }));
+  printScores(await judgeAll(cases, { ordinary: everyone, strict: everyone }));
+}
+
+function printSpent(): void {
+  for (const [id, { ms, cost, failed }] of spent) {
+    const times = ms.sort((a, b) => a - b);
+    const at = (part: number) => times[Math.min(times.length - 1, Math.floor(times.length * part))];
+    console.log(
+      `${id}: ${times.length} questions, ${at(0.5)} ms in the middle, ${at(0.95)} ms at 95%, ${times.at(-1)} ms at most, ${failed} failed tries, $${cost.toFixed(4)} estimated`,
     );
   }
-  const times = spent.ms.sort((a, b) => a - b);
-  const at = (part: number) => times[Math.min(times.length - 1, Math.floor(times.length * part))];
-  console.log(
-    `${model.id}: ${times.length} questions, ${at(0.5)} ms in the middle, ${at(0.95)} ms at 95%, ${times.at(-1)} ms at most, ${spent.failed} failed tries, $${spent.cost.toFixed(4)} estimated`,
-  );
-  return report(scored, bars).ok;
 }
 
 /** One live call of each kind to every model: does it answer, how fast, at what cost. */
@@ -150,11 +169,6 @@ async function probe(): Promise<void> {
 if (values.probe === true) await probe();
 else {
   const cases = await loadCases();
-  const wanted = values.model;
-  const chosen =
-    values.all === true || wanted === undefined ? listed : listed.filter(({ id }) => id === wanted);
-  if (chosen.length === 0) throw new Error(`Unknown ${MODEL_PROVIDER} decision model ${wanted}.`);
-  for (const model of chosen) {
-    if (!(await evaluate(model, cases)) && values.all !== true) process.exitCode = 1;
-  }
+  await (values.compare === true ? compare(cases) : evaluate(cases));
+  printSpent();
 }
