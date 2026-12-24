@@ -20,7 +20,11 @@ import {
 import { extractRepo, formatDiagnostic } from "./ts-extract.ts";
 
 /** Scripts a workflow runs with Node alone (`heartbeat.yml` has no `pnpm install` step). */
-const STANDALONE_SCRIPTS = ["scripts/heartbeat.ts", "scripts/plane-sync.ts"];
+const STANDALONE_SCRIPTS = [
+  "scripts/heartbeat.ts",
+  "scripts/plane-sync.ts",
+  "scripts/sandbox-image-changed.ts",
+];
 
 // One extraction for every check, the same one `pnpm arch:map` draws (`scripts/ts-extract.ts`).
 const extraction = extractRepo(".");

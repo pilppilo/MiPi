@@ -1,5 +1,7 @@
 name: check
 
+# deploy.yml starts the staging deploy from this workflow's result, so everything that must pass before a deploy is a job
+# here: one failed job fails the workflow. The jobs run side by side (MIPI-197).
 on:
   pull_request:
   push:
@@ -15,7 +17,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -27,15 +29,62 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Check (format, Worker types, tsc, build, deploy dry run)
         run: pnpm check
+      - name: Test what needs Node itself
+        run: pnpm test:node
+
+  # The rest of `pnpm test`, split over runners. Each shard gets as many test files as the others.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      # A failing shard doesn't hide what fails in the others.
+      fail-fast: false
+      matrix:
+        shard: [1/3, 2/3, 3/3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
       - name: Test (Pi Durable for real, model faked)
-        run: pnpm test
-      # MIPI-25: `pnpm check`'s dry run skips container images (no Docker needed locally), so the image is built here,
-      # where the runner has Docker, before a merge deploys it to staging. Nothing is pushed.
-      # MIPI-118: the smoke test builds that image, then runs real Chromium and profile-sync.sh: a stop before launch,
-      # then a save in one container restored into the next.
+        run: pnpm exec vitest --run --shard=${{ matrix.shard }}
+
+  # MIPI-25: `pnpm check`'s dry run skips container images (no Docker needed locally), so the image is built here,
+  # where the runner has Docker, before a merge deploys it to staging. Nothing is pushed.
+  # MIPI-118: the smoke test builds that image, then runs real Chromium and profile-sync.sh: a stop before launch,
+  # then a save in one container restored into the next.
+  # MIPI-197: always on main; on a pull request only when it changes the image's files. Nothing here needs an install.
+  sandbox-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request's merge commit and its two parents: what the next step compares.
+          fetch-depth: 2
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Look for changes to the image
+        id: image
+        run: node scripts/sandbox-image-changed.ts
       - name: Build and smoke-test the sandbox image
+        if: steps.image.outputs.build != 'false'
         run: node test/sandbox-image-smoke.mjs
-      # MIPI-153: the real pinned pi-env daemon against MiPi's relay constants, session client and ExecutionEnv.
+
+  # MIPI-153: the real pinned pi-env daemon against MiPi's relay constants, session client and ExecutionEnv.
+  pi-env:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
       - name: Smoke-test the pinned pi-env protocol
         run: node test/pi-env-protocol-smoke.mjs
 
