@@ -142,7 +142,7 @@ function Hide-Agent($task) {
   }
   $command = ('"' + $program + '" ' + $stock.Arguments).Trim()
   $literal = -join ($command.ToCharArray() | ForEach-Object {
-    if ($_ -cmatch '[A-Za-z0-9 .:_-]') { $_ } else { '\u{0:x4}' -f [int]$_ }
+    if ($_ -cmatch '[A-Za-z0-9 .:_-]') { $_ } else { '\\u{0:x4}' -f [int]$_ }
   })
   $js = 'var command = "' + $literal + '";' + [char]10 + @'
 ${WINDOWS_LAUNCHER}'@
