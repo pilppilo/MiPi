@@ -76,7 +76,14 @@ export type BrowserRequest =
       readonly lockedFrom?: string;
     };
 
-/** Why opening, clicking or typing asks while the chat holds private data (MIPI-119). Shared with the web card. */
+/** Why `browser_open` asks while the browser is off (PR 3c). The web's card adds which browser, and the hours. */
+export const BROWSER_ENABLE_REASON =
+  "The browser is off. Approving turns it on in Settings → Browser, where it uses container hours, and opens this page.";
+
+/**
+ * Why typing asks while the chat holds private data (MIPI-119). The web's turn-on card shows it too, where that chat's
+ * first page would open.
+ */
 export const BROWSER_LOCK_REASON =
   "This chat holds data read with a vault secret or site login. Opening a page, clicking or typing can carry that data to a site, and the page's own scripts can send it on. Approve only if you expected this step.";
 

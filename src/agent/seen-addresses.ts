@@ -93,7 +93,8 @@ export const SeenAddresses = defineDoc<SeenAddressesState>({
   version: 1,
   scope: "conversation",
   history: "latest",
-  // A fork reads its own visible history on its first look, as with `UntrustedMark`.
+  // A fork reads its own visible history on its first look, as with `UntrustedMark`. What another bot's message brought
+  // along isn't in it, so there the fork is told to search for the address again.
   fork: "initial",
   initial: () => ({ seen: [] }),
   checkpointWhen: () => true,

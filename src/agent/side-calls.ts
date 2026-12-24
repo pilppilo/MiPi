@@ -15,6 +15,7 @@ import {
   recordUsage,
   type ToolExecutionApi,
 } from "./pi/durable.ts";
+import { clampThinkingLevel } from "./pi/models.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -82,6 +83,8 @@ export async function sideCall(
 
 /** One deadline for a tool's side request, beside whatever stops the tool itself. */
 export const ASIDE_TIMEOUT_MS = 90_000;
+/** Added to the answer's own allowance for a model that always thinks. */
+export const THINKING_ROOM_TOKENS = 8192;
 
 /**
  * Asks the calling conversation's model one message from inside a tool (MIPI-202), apart from the chat: with no tools
@@ -102,22 +105,43 @@ export async function askAside(
   );
   const deadline = AbortSignal.timeout(ASIDE_TIMEOUT_MS);
   const { abortSignal } = callContext;
-  const reply = await api.models.completeSimple(
-    model,
-    {
-      messages: [
-        { role: "user", content: [{ type: "text", text: request.text }], timestamp: api.now() },
-      ],
-    },
-    {
-      maxTokens: request.maxTokens,
-      cacheRetention: "none",
-      sessionId,
-      // Beside the chat's own requests on the same identity: it must not take the place of what they continue from.
-      disableContinuation: true,
-      signal: abortSignal === undefined ? deadline : AbortSignal.any([abortSignal, deadline]),
-    },
-  );
+  // As little thinking as the model allows. Where it can't be switched off, it takes its tokens from the same allowance.
+  const thinking = clampThinkingLevel(model, "off");
+  const maxTokens = request.maxTokens + (thinking === "off" ? 0 : THINKING_ROOM_TOKENS);
+  /** Says what went wrong without the provider's own words, which can hold anything. */
+  const failed = (detail: unknown): Error => {
+    if (deadline.aborted) {
+      return new Error(`the model gave no answer within ${ASIDE_TIMEOUT_MS / 1000} seconds`);
+    }
+    console.error("side-call.aside", String(detail));
+    return new Error("the model request failed");
+  };
+  let reply: AssistantMessage;
+  try {
+    reply = await api.models.completeSimple(
+      model,
+      {
+        messages: [
+          { role: "user", content: [{ type: "text", text: request.text }], timestamp: api.now() },
+        ],
+      },
+      {
+        maxTokens: Math.min(maxTokens, model.maxTokens),
+        ...(thinking === "off" ? {} : { reasoning: thinking }),
+        cacheRetention: "none",
+        sessionId,
+        // Beside the chat's own requests on the same identity: it must not take the place of what they continue from.
+        disableContinuation: true,
+        signal: abortSignal === undefined ? deadline : AbortSignal.any([abortSignal, deadline]),
+      },
+    );
+  } catch (error) {
+    // Stopped by the owner: no failure, and nothing to log.
+    if (abortSignal?.aborted === true) throw new Error("it was stopped");
+    throw failed(error);
+  }
+  // Nothing more can be stored for a call that was stopped.
+  if (abortSignal?.aborted === true) throw new Error("it was stopped");
   await observeToolResponse(api.registry, reply, api.now());
   await api.commit(
     (tx) => recordUsage(tx, api.conversationId, "models", usageKey(model), reply.usage),
@@ -133,11 +157,6 @@ export async function askAside(
       if (text === "") throw new Error("the model gave no answer");
       return { text, cut: reply.stopReason === "length" };
     default:
-      if (deadline.aborted) {
-        throw new Error(`the model gave no answer within ${ASIDE_TIMEOUT_MS / 1000} seconds`);
-      }
-      // The provider's own words can hold anything, so only what kind of failure it was is passed on.
-      console.error("side-call.aside", reply.stopReason, reply.errorMessage);
-      throw new Error("the model request failed");
+      throw failed(`${reply.stopReason}: ${reply.errorMessage ?? "no message"}`);
   }
 }

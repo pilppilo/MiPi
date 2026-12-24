@@ -158,6 +158,20 @@ describe("HTML to text", () => {
       { text: "C", url: "https://c.example/" },
     ]);
     expect(await htmlLinks(page, "https://example.com/dir/", 1)).toHaveLength(1);
+    // Only from what a reader sees, as with the text: nothing in a template moves the page's links.
+    expect(
+      await htmlLinks(
+        `<template><base href="https://evil.example/"><a href="/t">T</a></template>
+         <noscript><a href="/n">N</a></noscript>
+         <a href="/a">A<svg><text>icon</text></svg><style>b{}</style> page</a>
+         <a href="/long">${"x".repeat(5_000)}</a>`,
+        "https://example.com/",
+        5,
+      ),
+    ).toEqual([
+      { text: "A page", url: "https://example.com/a" },
+      { text: "x".repeat(300), url: "https://example.com/long" },
+    ]);
     expect(
       await htmlLinks('<base href="/docs/"><a href="x">X</a>', "https://example.com/a/b", 5),
     ).toEqual([{ text: "X", url: "https://example.com/docs/x" }]);
@@ -220,6 +234,16 @@ describe("fetching", () => {
     expect(request!.method).toBe("GET");
     expect(request!.redirect).toBe("manual");
     expect(request!.headers.get("User-Agent")).toBe(`mipi/${MIPI_VERSION}`);
+  });
+
+  it("leaves the fragment out of what it says it fetched, a redirect's too (MIPI-202)", async () => {
+    const net = network({
+      "https://a.example/x": () => html("<p>X</p>"),
+      "https://a.example/go": () => redirect("/x#from-the-page"),
+    });
+    for (const address of ["https://a.example/x#private", "https://a.example/go#private"]) {
+      expect((await fetchPage(address, { fetch: net.fetch })).url).toBe("https://a.example/x");
+    }
   });
 
   it("follows relative and absolute redirects, checking each one", async () => {

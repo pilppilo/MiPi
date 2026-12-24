@@ -97,6 +97,9 @@ export function checkAddress(address: string, ownHosts?: readonly string[]): URL
   }
   const refused = refusedUrl(url, ownHosts);
   if (refused !== undefined) throw new Error(`Not fetched: ${refused}.`);
+  // Never sent, so never part of what was fetched: the result names this address, which makes it one MiPi has seen, and
+  // a page's own script could read the fragment once the browser opens it (MIPI-202).
+  url.hash = "";
   return url;
 }
 
@@ -139,6 +142,7 @@ export async function fetchPage(address: string, options: WebFetchOptions): Prom
           throw new Error(`Not fetched: more than ${MAX_REDIRECTS} redirects.`);
         try {
           url = new URL(location, url);
+          url.hash = "";
         } catch {
           throw new Error("Not fetched: the page redirects to an address that isn't a URL.");
         }

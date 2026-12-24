@@ -64,6 +64,7 @@ import {
 } from "../src/agent/egress-lock.ts";
 import { cardRunOf, Vault } from "../src/agent/vault.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
+import { BROWSER_ENABLE_REASON } from "../src/lib/browser.ts";
 import { stampInput } from "../src/agent/stamp.ts";
 import {
   BROWSER_LOCK_REASON,
@@ -1283,7 +1284,9 @@ describe("the browser tools on the harness", () => {
       const typing = tools.get("browser_type")?.approval;
       expect(typing?.kind).toBe("self");
       expect(typing?.describe({ ref: "e1", text: "hi" }).reason).toBe(BROWSER_LOCK_REASON);
-      expect(tools.get("browser_open")?.approval?.kind).toBe("self");
+      const opening = tools.get("browser_open")?.approval;
+      expect(opening?.kind).toBe("self");
+      expect(opening?.describe({ url: "https://example.com/" }).reason).toBe(BROWSER_ENABLE_REASON);
       // Reading sends nothing, and a click only what the page holds: they never ask.
       for (const name of ["browser_click", "browser_snapshot", "browser_screenshot"]) {
         expect(tools.get(name)?.approval, name).toBeUndefined();

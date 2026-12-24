@@ -62,7 +62,11 @@ import {
   readBrowserSettings,
   writeBrowserSettings,
 } from "../../../agent/browser-settings.ts";
-import { BROWSER_LOCK_REASON, type BrowserRequest } from "../../../lib/browser.ts";
+import {
+  BROWSER_ENABLE_REASON,
+  BROWSER_LOCK_REASON,
+  type BrowserRequest,
+} from "../../../lib/browser.ts";
 import { attribute, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { TOOL_IMAGE_NOTICE } from "../../../lib/chat-images.ts";
@@ -473,7 +477,7 @@ export const browserOpenTool: ToolRegistration = {
   // The card asks only to turn the browser on.
   approval: {
     kind: "self",
-    describe: (args) => ({ summary: describeOpen(args["url"]), reason: BROWSER_LOCK_REASON }),
+    describe: (args) => ({ summary: describeOpen(args["url"]), reason: BROWSER_ENABLE_REASON }),
   },
   execute: async (args, api, context) => {
     const { url } = args as { url: string };

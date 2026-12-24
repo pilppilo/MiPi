@@ -126,9 +126,30 @@ function matched(text: string, pattern: RegExp): FoundAddress[] {
 }
 
 /**
+ * A text with its percent-encoding read, each run by itself and a byte that is no text left as a mark, so one stray `%`
+ * or `%FF` can't keep the rest from being read.
+ */
+const percentDecoded = (text: string): string =>
+  text.replace(/(?:%[0-9a-f]{2})+/gi, (run) =>
+    new TextDecoder().decode(
+      Uint8Array.from(run.slice(1).split("%"), (byte) => Number.parseInt(byte, 16)),
+    ),
+  );
+
+/** What a text may stand for once a service has decoded it: as written, percent-decoded up to three times, as HTML. */
+function readings(text: string): string[] {
+  const decoded = [text];
+  for (let round = 0; round < 3; round += 1) decoded.push(percentDecoded(decoded.at(-1)!));
+  return [...new Set(decoded.flatMap((one) => [one, decodeEntities(one)]))];
+}
+
+/**
  * What makes two addresses the same: host, port, path and query, and for `exact` the fragment too, which a page's own
- * script can read. The scheme and a closing slash don't count. `path` leaves the query out, `home` is the site's front
- * page.
+ * script can read. Only the scheme and one closing slash don't count: how many there are could spell something out.
+ * `home` is the site's front page.
+ *
+ * `path` is for telling a page the bot wrote when a service hands it back, so it is loose the other way: without the
+ * query, and whatever the case, the encoding and the closing slashes.
  */
 export function addressKeys(url: URL): {
   readonly exact: string;
@@ -136,9 +157,9 @@ export function addressKeys(url: URL): {
   readonly path: string;
   readonly home: string;
 } {
-  const home = url.hostname.replace(/\.+$/, "") + (url.port === "" ? "" : `:${url.port}`);
-  const path = home + url.pathname.replace(/\/+$/, "");
-  const page = path + url.search;
+  const home = url.hostname.replace(/\.$/, "") + (url.port === "" ? "" : `:${url.port}`);
+  const page = home + url.pathname.replace(/\/$/, "") + url.search;
+  const path = home + percentDecoded(url.pathname).toLowerCase().replace(/\/+$/, "");
   return { exact: page + url.hash, page, path, home };
 }
 
@@ -149,13 +170,8 @@ export type NamedAddresses = {
   readonly unclear: boolean;
 };
 
-const percentDecoded = (text: string): string => {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    return text;
-  }
-};
+/** More punctuation than this after an address is no sentence's: it could spell something out. */
+const MAX_TRIMMED = 3;
 
 /** An address at the end of a word, however the word starts (`site:example.com/x`). */
 const TO_WORD_END = new RegExp(`https?:\\/\\/.+|${HOST_START}${BARE_HOST}(?:[/?#].*)?`, "iu");
@@ -176,7 +192,7 @@ export function namedAddresses(value: unknown): NamedAddresses {
     const text = given.trim();
     if (text === "") return;
     if (!isAddress && !namesWebAddress(text)) {
-      if (namesWebAddress(percentDecoded(text))) unclear = true;
+      if (readings(text).some(namesWebAddress)) unclear = true;
       return;
     }
     if ((isAddress || /^https?:/i.test(text) || !/\s/.test(text)) && read(text)) return;
@@ -184,17 +200,25 @@ export function namedAddresses(value: unknown): NamedAddresses {
       unclear = true;
       return;
     }
+    const rest: string[] = [];
     for (const word of text.split(/\s+/)) {
-      if (!namesWebAddress(word)) continue;
+      if (!namesWebAddress(word)) {
+        rest.push(word);
+        continue;
+      }
       const match = TO_WORD_END.exec(word);
+      const address = match === null ? "" : trimmed(match[0]);
       if (
         match === null ||
+        match[0].length - address.length > MAX_TRIMMED ||
         namesWebAddress(word.slice(0, match.index)) ||
-        !read(trimmed(match[0]))
+        !read(address)
       ) {
         unclear = true;
       }
     }
+    // One address in the clear never speaks for another that is encoded beside it.
+    if (readings(rest.join(" ")).some(namesWebAddress)) unclear = true;
   };
   const walk = (inner: unknown, isAddress: boolean): void => {
     if (typeof inner === "string") leaf(inner, isAddress);
@@ -221,10 +245,7 @@ const WRITTEN = new RegExp(
 /** Every address in a call's arguments, read generously: also one that is percent-encoded or written as HTML. */
 export function addressesWritten(value: unknown): URL[] {
   if (typeof value === "string") {
-    const decoded = percentDecoded(value);
-    return [...new Set([value, decoded, percentDecoded(decoded), decodeEntities(value)])].flatMap(
-      (text) => matched(text, WRITTEN).map(({ url }) => url),
-    );
+    return readings(value).flatMap((text) => matched(text, WRITTEN).map(({ url }) => url));
   }
   if (Array.isArray(value)) return value.flatMap(addressesWritten);
   if (value === null || typeof value !== "object") return [];

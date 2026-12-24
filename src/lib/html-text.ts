@@ -55,18 +55,20 @@ export function tidyText(text: string): string {
 }
 
 /**
- * The readable text of an HTML document, in two passes. The first removes the elements that aren't text, whole: a
- * count of open ones would stick on a self-closing one (`<svg />`), which never fires its end tag, and drop the rest of
- * the page. The second reads the text of what is left, with line breaks at blocks.
+ * An HTML document without the elements that aren't text, removed whole: a count of open ones would stick on a
+ * self-closing one (`<svg />`), which never fires its end tag, and drop the rest of the page.
  */
-export async function htmlToText(html: string): Promise<string> {
-  const stripped = new HTMLRewriter()
+const withoutSkipped = (html: string): Response =>
+  new HTMLRewriter()
     .on(SKIPPED.join(", "), {
       element(element) {
         element.remove();
       },
     })
     .transform(new Response(html));
+
+/** The readable text of an HTML document: what is left without the skipped elements, with line breaks at blocks. */
+export async function htmlToText(html: string): Promise<string> {
   const parts: string[] = [];
   const reader = new HTMLRewriter()
     .on("br", {
@@ -90,51 +92,53 @@ export async function htmlToText(html: string): Promise<string> {
         parts.push(chunk.text);
       },
     });
-  await reader.transform(stripped).arrayBuffer();
+  await reader.transform(withoutSkipped(html)).arrayBuffer();
   return tidyText(decodeEntities(parts.join("")));
 }
 
+/** The most of a link's words that are kept. */
+const MAX_LINK_TEXT = 300;
+
 /**
  * The http(s) links of an HTML document, in page order, each address once, at most `max`. `htmlToText` keeps only the
- * words, so whoever reads the text needs these beside it. Relative ones are resolved against the page's `<base>`, or
- * its address.
+ * words, so whoever reads the text needs these beside it, from the same parts of the page. Relative ones are resolved
+ * against the page's `<base>`, which stands before them, or its address.
  */
 export async function htmlLinks(html: string, pageUrl: string, max: number): Promise<PageLink[]> {
-  const found: { href: string; text: string }[] = [];
+  const links = new Map<string, { text: string }>();
   let base: string | undefined;
-  let open: { href: string; text: string } | undefined;
+  let open: { text: string } | undefined;
   const reader = new HTMLRewriter()
     .on("base[href]", {
       element(element) {
-        base ??= decodeEntities(element.getAttribute("href") ?? "");
+        base ??= URL.parse(
+          decodeEntities(element.getAttribute("href") ?? "").trim(),
+          pageUrl,
+        )?.toString();
       },
     })
     .on("a[href]", {
       element(element) {
-        const link = { href: decodeEntities(element.getAttribute("href") ?? ""), text: "" };
-        found.push(link);
+        open = undefined;
+        if (links.size >= max) return;
+        const href = decodeEntities(element.getAttribute("href") ?? "").trim();
+        const url = URL.parse(href, base ?? pageUrl);
+        if (url === null || (url.protocol !== "http:" && url.protocol !== "https:")) return;
+        if (links.has(url.toString())) return;
+        const link = { text: "" };
+        links.set(url.toString(), link);
         open = link;
         element.onEndTag(() => {
           if (open === link) open = undefined;
         });
       },
       text(chunk) {
-        if (open !== undefined) open.text += chunk.text;
+        if (open !== undefined && open.text.length < MAX_LINK_TEXT) open.text += chunk.text;
       },
     });
-  await reader.transform(new Response(html)).arrayBuffer();
-  const root = (base === undefined ? undefined : URL.parse(base, pageUrl)?.toString()) ?? pageUrl;
-  const links = new Map<string, PageLink>();
-  for (const { href, text } of found) {
-    if (links.size >= max) break;
-    const url = URL.parse(href.trim(), root);
-    if (url === null || (url.protocol !== "http:" && url.protocol !== "https:")) continue;
-    const address = url.toString();
-    if (links.has(address)) continue;
-    links.set(address, {
-      text: tidyText(decodeEntities(text)).replace(/\s+/g, " "),
-      url: address,
-    });
-  }
-  return [...links.values()];
+  await reader.transform(withoutSkipped(html)).arrayBuffer();
+  return [...links].map(([url, { text }]) => ({
+    text: tidyText(decodeEntities(text.slice(0, MAX_LINK_TEXT))).replace(/\s+/g, " "),
+    url,
+  }));
 }
