@@ -88,13 +88,21 @@ export type ApprovalPolicy =
  * it whether the call runs.
  */
 export type CallAction =
-  /** Changes nothing. `namesAddress`: its arguments name a web address, which the service it goes to may open. */
-  { readonly kind: "read"; readonly namesAddress?: boolean } | { readonly kind: "change" };
+  /**
+   * Changes nothing. `mentions`: arguments that may name a web address, which the service they go to may open. `schema`:
+   * the JSON Schema of those arguments, as text, which can say which of them are for an address.
+   */
+  | { readonly kind: "read"; readonly mentions?: unknown; readonly schema?: string }
+  /** Opens one web address, as the tool will send it. */
+  | { readonly kind: "open"; readonly address: string }
+  /** The next step on a page that is already open, such as a click: it sends only what that page holds. */
+  | { readonly kind: "step" }
+  | { readonly kind: "change" };
 
 /**
  * A Pi Durable tool plus MiPi's metadata: `action` declares what a call does, `writesOutside` marks a tool that changes
- * something outside MiPi, and `approval` how it asks the owner first. A `writesOutside` tool needs an `approval` to be
- * offered outside `main`. A tool with an `action` never decides for itself that a call may run: core does.
+ * something outside MiPi, and `approval` how it asks the owner first. A `writesOutside` tool needs an `action` or an
+ * `approval` to be offered outside `main`. A tool with an `action` never decides for itself that a call may run: core does.
  */
 export type ToolRegistration = PiToolRegistration & {
   readonly label?: string;

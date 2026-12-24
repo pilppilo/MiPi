@@ -21,9 +21,10 @@ import {
 import { createBot, createCobot, renameBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { MAX_TEXT } from "../src/agent/outbound.ts";
+import { stampInput } from "../src/agent/stamp.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import { Vault } from "../src/agent/vault.ts";
-import { ApprovalSummaryDoc, loggedCard } from "../src/agent/approvals.ts";
+import { loggedCard } from "../src/agent/approvals.ts";
 import {
   inheritOrigins,
   mergeOriginEntries,
@@ -76,6 +77,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
       fetched.push(request.url);
       return new Response("page text", { headers: { "Content-Type": "text/plain" } });
     },
+    ask: async () => ({ text: "page text", cut: false }),
   });
   const composition = composeMipi({
     vault: () => vault,
@@ -114,6 +116,12 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
     return result.id;
   };
   let sequence = 0;
+  /** What the next turns' message says. */
+  const input = { text: "go" };
+  /** The owner names an address in the next turns' messages, so MiPi has seen it (MIPI-202). */
+  const ownerNames = (url: string) => {
+    input.text = stampInput("owner", `Read ${url}`, undefined);
+  };
   const turn = async (
     id: ConversationId,
     origin: string,
@@ -142,7 +150,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
       },
     ]);
     const submission = await chat.submit(
-      { type: "input", content: "go", requestId: `${origin}:${current}` },
+      { type: "input", content: input.text, requestId: `${origin}:${current}` },
       ctx,
     );
     return async () => {
@@ -184,6 +192,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
     faux,
     fetched,
     harness,
+    ownerNames,
     pending,
     save,
     sent,
@@ -405,7 +414,10 @@ describe("vault tools", () => {
       withAgent(source, async ({ bot, decide, pending, save, sent, turn, vault }) => {
         const reader = await bot("Reader");
         const id = await save(reader);
-        const web = call("web_fetch", { url: "https://example.com/untrusted" });
+        const web = call("web_fetch", {
+          url: "https://example.com/untrusted",
+          question: "What does it say?",
+        });
         const done =
           source === "web_fetch"
             ? await turn(reader, "web", [web], [get(id)])
@@ -445,7 +457,9 @@ describe("vault tools", () => {
         const reader = await bot("Reader");
         const id = await save(reader);
         await (
-          await turn(reader, "web", [call("web_fetch", { url: "https://example.com/p" })])
+          await turn(reader, "web", [
+            call("web_fetch", { url: "https://example.com/p", question: "What does it say?" }),
+          ])
         )();
         // A clean owner turn, but the page from the last one is still in the chat's context.
         const done = await turn(reader, "web", [get(id)]);
@@ -494,7 +508,9 @@ describe("vault tools", () => {
         // In a fresh chat, a page read in one turn makes a read on the approved site ask in the next.
         await fresh();
         await (
-          await turn(reader, "web", [call("web_fetch", { url: "https://example.com/p" })])
+          await turn(reader, "web", [
+            call("web_fetch", { url: "https://example.com/p", question: "What does it say?" }),
+          ])
         )();
         done = await turn(reader, "web", [get(id)]);
         const request = await pending();
@@ -844,7 +860,8 @@ describe("several accounts for one site (MIPI-111)", () => {
 });
 
 describe("the egress lock (MIPI-119)", () => {
-  const page = (address = "https://news.example/today?q=1") => call("web_fetch", { url: address });
+  const page = (address = "https://news.example/today?q=1") =>
+    call("web_fetch", { url: address, question: "What does it say?" });
 
   it("fetches without asking in a chat that read no secret", () =>
     withAgent("lock-clean", async ({ bot, fetched, harness, turn }) => {
@@ -870,50 +887,42 @@ describe("the egress lock (MIPI-119)", () => {
       expect(await harness.snapshot(PrivateOrigins, reader, ctx)).toMatchObject({ hosts: [host] });
     }));
 
-  it("asks before every fetch once the chat read a secret, the same host too, until a fresh chat", () =>
-    withAgent("lock-fetch", async ({ bot, decide, fetched, harness, pending, save, turn }) => {
+  it("fetches only an address MiPi has seen once the chat read a secret, until a fresh chat (MIPI-202)", () =>
+    withAgent("lock-fetch", async ({ bot, fetched, harness, ownerNames, save, turn }) => {
       const reader = await bot("Reader");
       const id = await save(reader);
       expect(await (await turn(reader, "web", [get(id)]))()).toMatchObject([{ isError: false }]);
       expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([host]);
-      // A later turn, the same host: still asks, and a denial fetches nothing.
-      let done = await turn(reader, "web", [page(`https://${host}/projects/list`)]);
-      let request = await pending();
-      expect((await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary).toBe(
-        `Fetch ${host}/projects/list. This chat holds private data from ${host}.`,
-      );
-      await decide(request, "deny");
-      expect(await done()).toMatchObject([{ isError: true }]);
+      // One the bot made up is refused, on the secret's own host too, with no card and nothing fetched.
+      const made = await (
+        await turn(reader, "web", [page(`https://${host}/projects/list`)], [page()])
+      )();
+      expect(made).toMatchObject([
+        { isError: true, text: expect.stringContaining("MiPi hasn't seen this address") },
+        { isError: true, text: expect.stringContaining("MiPi hasn't seen this address") },
+      ]);
       expect(fetched).toEqual([]);
-      // Another host, approved: fetched.
-      done = await turn(reader, "web", [page()]);
-      request = await pending();
-      expect((await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary).toBe(
-        `Fetch news.example/today (with a query). This chat holds private data from ${host}.`,
-      );
-      expect(await loggedCard(harness, request.ref, ctx)).toEqual({
-        tool: "web_fetch",
-        reason: "private-data",
-      });
-      await decide(request, "approve");
-      expect(await done()).toMatchObject([{ isError: false }]);
+      // The owner gives it: fetched, and still with no card.
+      ownerNames("https://news.example/today?q=1");
+      expect(await (await turn(reader, "web", [page()]))()).toMatchObject([{ isError: false }]);
       expect(fetched).toEqual(["https://news.example/today?q=1"]);
       // A handoff reset carries text the model wrote: still locked.
       await (await harness.conversation(reader, ctx))!.reset("Carry on with the projects.", ctx);
       expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([host]);
-      // A plain reset starts a fresh context: no longer asks.
+      // A plain reset starts a fresh context: any address again.
       await (await harness.conversation(reader, ctx))!.reset(undefined, ctx);
-      expect(await (await turn(reader, "web", [page()]))()).toMatchObject([{ isError: false }]);
+      const other = page("https://made.example/up");
+      expect(await (await turn(reader, "web", [other]))()).toMatchObject([{ isError: false }]);
       expect(fetched).toHaveLength(2);
       expect(await harness.commit((tx) => readOrigins(tx, reader), ctx)).toEqual([]);
     }));
 
-  it("refuses an address that can't be fetched without asking", () =>
+  it("says why for an address that can never be fetched", () =>
     withAgent("lock-refused", async ({ bot, harness, turn }) => {
       const reader = await bot("Reader");
       await harness.commit((tx) => mergeOrigins(tx, reader, [host]), ctx);
       expect(await (await turn(reader, "web", [page("http://127.0.0.1/")]))()).toMatchObject([
-        { isError: true, text: expect.stringContaining("Not fetched") },
+        { isError: true, text: expect.stringContaining("IP addresses are refused") },
       ]);
     }));
 
@@ -993,8 +1002,8 @@ describe("the egress lock (MIPI-119)", () => {
       expect(await harness.snapshot(PrivateOrigins, reader, ctx)).not.toHaveProperty("sources");
     }));
 
-  it("asks before a fetch while the chat holds data from one of the owner's services (MIPI-154)", () =>
-    withAgent("lock-mine", async ({ bot, fetched, harness, pending, decide, turn }) => {
+  it("holds a fetch to seen addresses for data from one of the owner's own services too (MIPI-154)", () =>
+    withAgent("lock-mine", async ({ bot, fetched, harness, turn }) => {
       const reader = await bot("Reader");
       await harness.commit(
         (tx) =>
@@ -1007,13 +1016,7 @@ describe("the egress lock (MIPI-119)", () => {
           ]),
         ctx,
       );
-      const done = await turn(reader, "web", [page()]);
-      const request = await pending();
-      expect((await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary).toBe(
-        "Fetch news.example/today (with a query). This chat holds private data from mcp.linear.app.",
-      );
-      await decide(request, "deny");
-      expect(await done()).toMatchObject([{ isError: true }]);
+      expect(await (await turn(reader, "web", [page()]))()).toMatchObject([{ isError: true }]);
       expect(fetched).toEqual([]);
     }));
 

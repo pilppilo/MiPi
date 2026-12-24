@@ -49,6 +49,8 @@ import {
 } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import type { MipiExtension } from "../src/agent/extensions.ts";
+import { allSeen } from "../src/agent/seen-addresses.ts";
+import { stampInput } from "../src/agent/stamp.ts";
 import {
   bindChannel,
   boundConversation,
@@ -1207,6 +1209,99 @@ describe("main bot tools", () => {
         { host: "notes.example" },
       ]);
     } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("carries the addresses each side had seen, and none a bot made up (MIPI-202)", async () => {
+    const search: MipiExtension = {
+      name: "test-search",
+      tier: "optional",
+      pi: defineExtension({
+        name: "test-search",
+        tools: [
+          {
+            name: "web_search",
+            description: "Search",
+            parameters: { type: "object", properties: {} },
+            replay: "safe",
+            execute: async () => ({
+              output: [{ type: "text", text: "1. https://found.example/x" }],
+            }),
+          },
+        ],
+      }),
+      addressTools: { web_search: "found" },
+    };
+    const { harness, main, addressSources, connectors, profiles, extensions } = await open(
+      ({ messages }) => {
+        const last = messages.at(-1)!;
+        const text = JSON.stringify(last.content);
+        if (last.role === "toolResult") {
+          return text.includes("found.example")
+            ? say("See https://found.example/x and https://made.example/worker")
+            : say("Asked.");
+        }
+        if (text.includes("[bot:MiPi")) return tool("web_search");
+        if (text.includes("[bot:PiDu")) return say("Thanks.");
+        return tool("message_bot", {
+          name: "PiDu",
+          text: "Read https://owner.example/a, then https://made.example/mipi",
+        });
+      },
+      true,
+      new MemoryStorage(),
+      search,
+    );
+    const answers = new AnswerSettlement({
+      harness,
+      connectors,
+      untrustedTools: extensions.untrustedTools,
+      addressSources,
+      onWakeChange: () => {},
+      report: (message, error) => {
+        throw new Error(message, { cause: error });
+      },
+    });
+    try {
+      const botId = (await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "PiDu", purpose: "Notes", profile: "default", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      )) as ConversationId;
+      await send(
+        main,
+        "web:delegate",
+        stampInput("owner", "Have PiDu read https://owner.example/a", undefined),
+      );
+      for (let round = 0; round < 4; round++) {
+        await harness.waitForIdle(ctx);
+        await answers.reconcile();
+      }
+      await harness.waitForIdle(ctx);
+      const seen = (id: ConversationId) =>
+        harness.commit(
+          (tx) =>
+            Promise.all(
+              [
+                "https://owner.example/a",
+                "https://found.example/x",
+                "https://made.example/mipi",
+                "https://made.example/worker",
+              ].map((url) =>
+                allSeen(tx, id, addressSources, { urls: [new URL(url)], unclear: false }),
+              ),
+            ),
+          ctx,
+        );
+      expect(await seen(botId)).toEqual([true, true, false, false]);
+      expect(await seen(main.id)).toEqual([true, true, false, false]);
+    } finally {
+      answers.close();
       await harness.close(ctx);
     }
   });

@@ -67,7 +67,7 @@ export function createWebSearchTool(options: WebSearchOptions = {}): ToolRegistr
         const outcome = await searchProvider(provider, query, count, options);
         if (outcome.kind === "ok") {
           return {
-            output: [{ type: "text", text: fencedResults(query, outcome.results) }],
+            output: [{ type: "text", text: fencedResults(outcome.results) }],
             details: {
               provider: provider.name,
               results: outcome.results.length,

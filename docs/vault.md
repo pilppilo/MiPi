@@ -220,22 +220,41 @@ without asking. For a secret that lists no sites, a site you haven't approved fo
 
 Once a chat has read a response through a secret or a login (a saved one, or one entered on a card), MiPi remembers
 which sites that data came from, for as long as the assistant can see it: across turns and compaction, until a fresh
-chat (`/new`). While it does, MiPi asks you before anything that could carry the data somewhere else (MIPI-119):
+chat (`/new`). While it does, MiPi guards everything that could carry the data somewhere else (MIPI-119).
 
-- **Every web page fetch**, the same site too, since an address can hold the data in its query. The card names the page
-  (host and path, and whether it has a query) and the sites the chat holds data from. A redirect that leaves the
-  address you approved (another host, plain `http`, or another port) is refused.
+It never asks you about a web page. An address can hold data, so a bot may open only **an address MiPi has already
+seen** (MIPI-202): one from your own message or a reminder, a search result, a page it read, or the answer of a plug or
+a Vault request. The front page of a site seen that way counts too. Any other address is refused, and the bot searches
+for the page or asks you for the link. Addresses it wrote itself don't count, also when a service repeats them, and nor
+does a site such as `docs.example.com` that only the bot brought up, whatever page of it the service names. The same
+goes for opening a page in the browser.
+
+A plug call that only reads can hand an address to a service, so MiPi checks its arguments too: every field for a web
+address or a host, by its name (`url`, `domain`) or by the format the tool gives for it, and every `https://` link
+anywhere else. In a field for a host a plain name such as `github.com` passes, and `docs.example.com` or an IP address
+only if MiPi has seen it. Other text, such as a search or a file's path, is never refused for looking like an address.
+
+It asks you first before:
+
 - **A secret or login on another site** than the ones the chat holds data from, even one set to **Allow reads without
   asking** or a site you approved.
 - **A plug call that changes something**, unless the data may go there ([Plugs](plugs.md#data-trust)). One that only
   reads goes without asking, and so does a web search.
+- **Typing into a page in the browser**, with the text on the card. Clicking doesn't ask: it sends only what the page
+  already holds.
 - **Scheduling, messaging another bot and forgetting a lesson**, with the sites named on the card. In a turn that came
   from the relay or another bot these are refused outright.
 
 The data travels with the text: a bot you message holds what the sending chat holds, a bot's answer brings back what
 its chat holds (and whether it read a web page, which then counts as one read in the receiving chat), a history search
 takes on what each chat it matched holds, and a fork starts with its parent's. A chat that never read a secret's
-response fetches pages without asking, as before.
+response opens any address.
+
+What this doesn't stop: a page can offer many links, and which one a bot opens can give a little away. And a bot could
+put an address together in several edits through a plug tool you set to **Allow**, then read it back. Keep such tools on
+**Ask first** if that matters to you. In a plug read, an address written without `https://`, or encoded, in a field that
+isn't for one goes through. If a plug has a tool that opens whatever address it finds in a plain text field, and doesn't
+say so in that field's format, set that tool to **Block**.
 
 ## When a bot needs a secret
 

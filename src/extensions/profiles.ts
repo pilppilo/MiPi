@@ -28,8 +28,9 @@ const PLUG_TOOLS = ["plug_list", "plug_schema", "plug_call"] as const;
 
 /**
  * The browser (MIPI-118): MiPi only, for now. `browser_open`, `browser_click` and `browser_type` can change things on
- * sites, and ask first only under the egress lock (MIPI-119), so they run without a card in a clean chat. Their
- * approval policy lets `Profiles` compose them anywhere, so this table alone keeps them on `main`. `browser_ask_owner`
+ * sites and run without a card in a clean chat. Once the chat holds private data, opening goes only to an address MiPi
+ * has seen (MIPI-202) and typing asks first (MIPI-119). `Profiles` would compose them anywhere, so this table alone
+ * keeps them on `main`. `browser_ask_owner`
  * (PR 3c) always asks: it hands the browser to the owner and waits for Done. `browser_sign_in` (PR 3d) signs in with a
  * Vault login, asking as the Vault decides (always, after MiPi read a page).
  */

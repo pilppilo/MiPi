@@ -39,6 +39,7 @@ import { Origins } from "../src/agent/origin.ts";
 import { Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { RunControl, RunControlDoc } from "../src/agent/run-control.ts";
+import { SeenAddresses } from "../src/agent/seen-addresses.ts";
 import {
   beginOwnerStop,
   beginWorkerControl,
@@ -575,6 +576,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
                 replacement: replacementOf("replacement-assignment", {
                   sender: "MiPi",
                   text: "replacement work",
+                  seenAddresses: ["seen-by-parent"],
                   hop: 1,
                   destination,
                 }),
@@ -602,6 +604,10 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
           ctx,
         );
         expect(replacement).toBeDefined();
+        // What the parent had seen comes along, also when a restart admits it.
+        expect((await reopened.snapshot(SeenAddresses, workerId, ctx))?.carried).toEqual([
+          ["seen-by-parent", expect.any(Number)],
+        ]);
         expect((await reopened.snapshot(WorkerControlDoc, ctx))!.records).toEqual([
           expect.objectContaining({ requestId, phase: "done", submission: replacement!.id }),
         ]);

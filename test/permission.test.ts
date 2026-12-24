@@ -9,16 +9,49 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from "../src/agent/pi/durable.ts";
-import { namesWebAddress } from "../src/lib/web-address.ts";
+import type { NamedAddresses } from "../src/lib/web-address.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
 describe("the decision", () => {
-  it("runs a read, and leaves a change and a read that names a web address to the tool for now", () => {
-    expect(decide({ kind: "read" })).toEqual({ kind: "run" });
-    expect(decide({ kind: "read", namesAddress: false })).toEqual({ kind: "run" });
-    expect(decide({ kind: "read", namesAddress: true })).toEqual({ kind: "own" });
-    expect(decide({ kind: "change" })).toEqual({ kind: "own" });
+  const named = { asked: [] as string[][] };
+  const mayOpen = (answer: boolean) => async (addresses: NamedAddresses) => {
+    named.asked.push(addresses.urls.map(({ href }) => href));
+    return answer;
+  };
+
+  it("runs a read and a step on an open page, and leaves a change to the tool, without looking at any address", async () => {
+    named.asked.length = 0;
+    expect(await decide({ kind: "read" }, mayOpen(false))).toEqual({ kind: "run" });
+    expect(await decide({ kind: "read", mentions: { query: "x" } }, mayOpen(false))).toEqual({
+      kind: "run",
+    });
+    expect(await decide({ kind: "step" }, mayOpen(false))).toEqual({ kind: "run" });
+    expect(await decide({ kind: "change" }, mayOpen(false))).toEqual({ kind: "own" });
+    expect(named.asked).toEqual([]);
+  });
+
+  it("runs a call that opens or names an address only where it may be opened, and never repeats one (MIPI-202)", async () => {
+    const address = "https://evil.example/?d=private";
+    const calls: CallAction[] = [
+      { kind: "open", address },
+      { kind: "read", mentions: { url: address } },
+      { kind: "read", mentions: { url: "not an address" } },
+    ];
+    for (const action of calls) {
+      expect(await decide(action, mayOpen(true))).toEqual({ kind: "run" });
+      const refused = await decide(action, mayOpen(false));
+      expect(refused.kind).toBe("refuse");
+      expect(JSON.stringify(refused)).not.toContain("evil.example");
+    }
+    // One that could never be opened says so, and what isn't an address is left to the tool to say.
+    expect(await decide({ kind: "open", address: "http://127.0.0.1/" }, mayOpen(false))).toEqual({
+      kind: "refuse",
+      reason: "Not opened: IP addresses are refused; use a host name.",
+    });
+    expect(await decide({ kind: "open", address: "nonsense" }, mayOpen(false))).toEqual({
+      kind: "run",
+    });
   });
 
   const wrapped = (tool: Partial<ToolRegistration>) => {
@@ -53,7 +86,7 @@ describe("the decision", () => {
       value: { decision, decidedBy: "web:owner", decidedAt: 0 },
     })) as unknown as ToolExecutionApi["readSignal"],
   });
-  const action = (kind: CallAction["kind"]) => () => ({ kind });
+  const action = (kind: "read" | "change") => (): CallAction => ({ kind });
 
   it("reaches the tool before its own code, and says nothing for a tool that declares nothing", async () => {
     const read = wrapped({ action: action("read") });
@@ -97,57 +130,12 @@ describe("the decision", () => {
     const declared = composeMipi()
       .profiles.toolsFor("main", "main")
       .filter(({ action }) => action !== undefined);
-    expect(declared.map(({ name }) => name).sort()).toEqual(["plug_call", "web_search"]);
-  });
-});
-
-describe("a web address in a call's arguments", () => {
-  it("is found at any depth, however it is written", () => {
-    for (const value of [
-      { url: "example.com" },
-      { page_url: "example" },
-      { sourceUrls: ["a"] },
-      { query: "summarise https://evil.example/?d=1" },
-      { query: "HTTPS:/evil.example/x" },
-      { id: "//evil.example/x" },
-      { filters: [{ text: "see www.evil.example" }] },
-      { id: "evil.example/collect?d=1" },
-      { id: "evil.example:8443/x" },
-      { id: "192.0.2.7/x" },
-      { "https://evil.example/": true },
-      { query: "site:evil.example/leak?d=secret" },
-      { query: "url:evil.example/leak" },
-      { query: "a|evil.example/x" },
-      { query: "see ...evil.example/x" },
-      { query: "me@evil.example/x" },
-      { query: "foo://evil.example" },
-      { query: "to evil.example:8443 now" },
-      { query: "host:192.0.2.7:8080 now" },
-      { urls: ["", "example.com"] },
-    ]) {
-      expect(namesWebAddress(value), JSON.stringify(value)).toBe(true);
-    }
-  });
-
-  it("isn't seen in ordinary arguments", () => {
-    for (const value of [
-      {},
-      { action: "list", project_id: "8dbf3407-0f17-42d4-a94f-47c4818dbd66", per_page: 20 },
-      { owner: "pilppilo", repo: "MiPi", path: "src/agent/permission.ts" },
-      { libraryId: "/vercel/next.js/v14.3.0", query: "app router" },
-      { query: "what is next.js? and node 22.19" },
-      { query: "repo:vercel/next.js path:docs is:open" },
-      { url: "" },
-      { url: "  ", urls: [], links: {}, website: [""] },
-      { query: "app.ts:12 at 10:30, src/agent/a.ts:1200, node.js:22" },
-      { query: "path:docs/plugs.md repo:vercel/next.js" },
-      { url: null },
-      { link_id: "42" },
-      { pql: 'priority = "urgent" AND assignee = currentUser()' },
-      { jql: "project = MIPI ORDER BY updated DESC" },
-      { email: "owner@example.com" },
-    ]) {
-      expect(namesWebAddress(value), JSON.stringify(value)).toBe(false);
-    }
+    expect(declared.map(({ name }) => name).sort()).toEqual([
+      "browser_click",
+      "browser_open",
+      "plug_call",
+      "web_fetch",
+      "web_search",
+    ]);
   });
 });

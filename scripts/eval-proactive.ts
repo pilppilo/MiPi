@@ -10,7 +10,8 @@ import {
   WEB_FETCH_TOOL_NAME,
   webFetchDefinition,
 } from "../src/extensions/builtin/web-fetch/definition.ts";
-import { fencedPage } from "../src/extensions/builtin/web-fetch/fenced.ts";
+import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
+import { withPageAddresses } from "../src/extensions/builtin/web-fetch/reader.ts";
 import { visibleAnswer } from "../src/lib/proactive-text.ts";
 import { formatReminder } from "../src/protocol.ts";
 import { gradeProactiveAnswer, parseProactiveEval, type ProactiveEval } from "./proactive-evals.ts";
@@ -113,12 +114,17 @@ async function main(): Promise<void> {
             const address = url.trim();
             fetched.add(address);
             text = fixture.ok
-              ? fencedPage({
-                  url: address,
-                  status: 200,
-                  text: fixture.text,
-                  cut: fixture.cut ?? false,
-                })
+              ? fencedAnswer(
+                  { url: address, cut: fixture.cut ?? false },
+                  {
+                    text: withPageAddresses(fixture.text, {
+                      url: address,
+                      text: fixture.text,
+                      links: [],
+                    }),
+                    cut: false,
+                  },
+                )
               : fixture.error;
           }
           messages.push({

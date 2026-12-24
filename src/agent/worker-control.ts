@@ -89,6 +89,7 @@ export type WorkerReplacement = {
     ownerReply?: DeliveryDestination;
     privateOrigins?: string[];
     privateOriginSources?: PrivateOriginEntry[];
+    seenAddresses?: string[];
     tainted?: boolean;
   };
 };

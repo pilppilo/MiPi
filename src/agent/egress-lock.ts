@@ -3,9 +3,9 @@ import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
  * The egress lock (MIPI-119): which hosts a conversation holds private data from. A response a vault secret fetched
  * (a saved secret, a saved login, a login entered on a card) stays in the model's context, and a later request can
  * carry it out, in a query string or a message to another bot. So once a conversation has read one, its destination
- * hosts are recorded here, and a request that could leak it asks the owner first: `web_fetch` (any host, the same one
- * too), a secret used on another host, and the gated tools (`untrusted-gate.ts`), which refuse it outright on a relay
- * or bot turn.
+ * hosts are recorded here, and what could leak it is held back: a web address is opened only if MiPi has already seen
+ * it (`permission.ts`, MIPI-202), and a secret used on another host, typing into a page and the gated tools
+ * (`untrusted-gate.ts`) ask the owner first. The gated tools refuse outright on a relay or bot turn.
  *
  * The set lasts as long as the data can be in the context: across turns and compaction (a summary is written from the
  * data too) and a handoff reset (it carries text the model wrote), until a plain reset starts a fresh context. It

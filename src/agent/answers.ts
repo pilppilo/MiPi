@@ -16,6 +16,7 @@ import type { CommitChanges, SourceWake, WakeSource } from "./wake-sources.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { BotReplies, deliverBotReplies } from "./bot-messages.ts";
 import { HEARTBEAT_MS } from "./alarm.ts";
+import type { AddressSources } from "./seen-addresses.ts";
 import type { DiagInput } from "./diag.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -26,6 +27,8 @@ export interface AnswerSettlementOptions {
   readonly providers?: Providers;
   /** The composition's untrusted tools: a bot's answer carries whether its chat could still see them (MIPI-119). */
   readonly untrustedTools?: ReadonlySet<string>;
+  /** Where addresses come from: a bot's answer takes along those in it that its chat had seen (MIPI-202). */
+  readonly addressSources?: AddressSources;
   /** Messages were enqueued: the doors may send them now rather than at the next alarm. */
   readonly onQueued?: () => void;
   /** Persists the alarm for the settlement's current `wake()`. */
@@ -147,6 +150,7 @@ export class AnswerSettlement implements WakeSource {
         events,
         this.#options.untrustedTools,
         this.#options.watched,
+        this.#options.addressSources,
       );
     });
     for (const event of events) this.#options.connectors.diag.emit(event);

@@ -36,6 +36,7 @@ import {
   type ProfileTable,
 } from "./profiles.ts";
 import { answerLeavesChat, proactiveExtension } from "./proactive.ts";
+import { type AddressSources, bindAddressSources } from "./seen-addresses.ts";
 import { bindUntrustedTools, CORE_EXTENSION_NAME } from "./untrusted.ts";
 import {
   bindConnectors,
@@ -55,6 +56,7 @@ import { Pauses } from "./pauses.ts";
 import { mipiWithPermissions, withPermissions } from "./permission.ts";
 import { stoppedToolsExtension } from "./stopped-tools.ts";
 import type { DiagSink } from "./diag.ts";
+import { ownerName } from "../lib/identity.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
 import { createGateways, type Gateways } from "./gateways.ts";
 import { createBrowserBackends, type ReadBinding } from "./browser.ts";
@@ -200,6 +202,8 @@ export interface AgentComposition {
   readonly options: HarnessOptions;
   readonly fallbackModel: NonNullable<HarnessConfig["model"]>;
   readonly extensions: ResolvedExtensions;
+  /** Where the addresses a chat has seen come from (`seen-addresses.ts`), for the answer settlement. */
+  readonly addressSources: AddressSources;
   readonly profiles: Profiles;
   /** Origin, delivery and the doors' pending inputs, as the doors and extensions registered them. */
   readonly connectors: Connectors;
@@ -254,6 +258,11 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   ];
   const extensions = resolveExtensions(core, config.extensions.map(mipiWithPermissions), gates);
   bindUntrustedTools(core[0]!, extensions.untrustedTools);
+  const addressSources: AddressSources = {
+    tools: extensions.addressTools,
+    owner: ownerName(config.readEnv?.("MIPI_OWNER")),
+  };
+  bindAddressSources(core[0]!, addressSources);
   // A replaced extension isn't running, so its browser backends aren't made (as with vault providers).
   const browsers = new BrowserLane(
     createBrowserBackends(
@@ -384,6 +393,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     options,
     fallbackModel,
     extensions,
+    addressSources,
     profiles,
     connectors,
     toolImages,

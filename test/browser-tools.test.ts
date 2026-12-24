@@ -56,9 +56,16 @@ import { createBot } from "../src/agent/bots.ts";
 import { ChatImages } from "../src/agent/chat-images.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { TOOL_IMAGE_NOTICE } from "../src/lib/chat-images.ts";
-import { mergeOriginEntries, mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
+import {
+  mergeOriginEntries,
+  mergeOrigins,
+  type PrivateOriginEntry,
+  readOrigins,
+} from "../src/agent/egress-lock.ts";
 import { cardRunOf, Vault } from "../src/agent/vault.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
+import { BROWSER_ENABLE_REASON } from "../src/lib/browser.ts";
+import { stampInput } from "../src/agent/stamp.ts";
 import {
   BROWSER_LOCK_REASON,
   BROWSER_TYPE_TOOL,
@@ -881,7 +888,11 @@ async function openAgent(
   );
   let sequence = 0;
   /** The door the next turn's input comes through: `relay` makes it an external turn. */
-  const from = { door: "web" };
+  const from: { door: string; text: string } = { door: "web", text: "go" };
+  /** The owner names an address in the next turns' messages, so MiPi has seen it (MIPI-202). */
+  const ownerNames = (url: string) => {
+    from.text = stampInput("owner", `Open ${url}`, undefined);
+  };
   /** Starts a turn that makes `calls`, and returns what waits for it to end with their results. */
   const start = async (id: ConversationId, ...calls: ReturnType<typeof fauxToolCall>[]) => {
     const chat = (await harness.conversation(id, ctx))!;
@@ -909,7 +920,7 @@ async function openAgent(
       },
     ]);
     const submission = await chat.submit(
-      { type: "input", content: "go", requestId: `${from.door}:${++sequence}` },
+      { type: "input", content: from.text, requestId: `${from.door}:${++sequence}` },
       ctx,
     );
     return async () => {
@@ -949,7 +960,19 @@ async function openAgent(
       ),
     ).toEqual({ kind: "resolved" });
   };
-  return { composition, decide, from, graph, harness, main, meter, pending, start, turn };
+  return {
+    composition,
+    decide,
+    from,
+    graph,
+    harness,
+    main,
+    meter,
+    ownerNames,
+    pending,
+    start,
+    turn,
+  };
 }
 
 function withAgent(
@@ -1078,18 +1101,6 @@ describe("the browser tools on the harness", () => {
 
   it.each([
     [
-      "opening",
-      () => call("browser_open", { url: "https://example.com/start?q=1" }),
-      "Open example.com/start in the browser (with a query)",
-      "open https://example.com/start?q=1",
-    ],
-    [
-      "clicking",
-      () => call("browser_click", { ref: "e1" }),
-      "Click e1 on the page open in the browser",
-      "click e1",
-    ],
-    [
       "typing",
       () => call("browser_type", { ref: "e2", text: "my order 12345", submit: true }),
       'Type "my order 12345" into e2 and press Enter',
@@ -1126,11 +1137,7 @@ describe("the browser tools on the harness", () => {
     },
   );
 
-  it.each([
-    ["opening", () => call("browser_open", { url: "https://shop.example/orders" })],
-    ["clicking", () => call("browser_click", { ref: "e1" })],
-    ["typing", () => call("browser_type", { ref: "e2", text: "x", submit: false })],
-  ])(
+  it.each([["typing", () => call("browser_type", { ref: "e2", text: "x", submit: false })]])(
     "asks before %s while the chat holds data only from one of the owner's own services (MIPI-154)",
     (name, make) => {
       const sandbox = runningSandbox();
@@ -1155,36 +1162,89 @@ describe("the browser tools on the harness", () => {
     },
   );
 
-  it("under the egress lock, reports the owner's answer first, then checks the address again once approved", () => {
-    const sandbox = new FakeSandbox();
-    return withAgent("locked-wake-order", sandbox, async (agent) => {
-      const { harness, main } = agent;
+  it.each<[string, PrivateOriginEntry]>([
+    ["a vault site", { host: "api.example.com" }],
+    [
+      "one of the owner's own services",
+      { host: "mcp.linear.app", sourceId: "plg_linear", shareGroup: "owner-service" },
+    ],
+  ])(
+    "opens only an address MiPi has seen while the chat holds data from %s, and never asks (MIPI-202)",
+    (name, origin) => {
+      const sandbox = runningSandbox();
+      return withAgent(`locked-open-${name}`, sandbox, async (agent) => {
+        const { graph, harness, main, ownerNames, turn } = agent;
+        await harness.commit((tx) => mergeOriginEntries(tx, main, [origin]), ctx);
+        ownerNames("https://shop.example/orders?page=2");
+        const results = await turn(
+          main,
+          call("browser_open", { url: "https://shop.example/orders?page=2&d=private" }),
+          call("browser_open", { url: "https://shop.example/orders?page=2#private" }),
+          call("browser_open", { url: "https://private.shop.example/" }),
+          call("browser_open", { url: "https://shop.example/orders?page=2" }),
+          // The front page of a site it has seen, and the address the browser itself reported.
+          call("browser_open", { url: "http://shop.example" }),
+        );
+        expect(results.map(({ isError }) => isError)).toEqual([true, true, true, false, false]);
+        for (const { text } of results.slice(0, 3)) {
+          expect(text).toContain("MiPi hasn't seen this address");
+          expect(text).not.toContain("shop.example");
+        }
+        expect(sandbox.calls).toEqual([
+          "open https://shop.example/orders?page=2",
+          "open http://shop.example/",
+        ]);
+        expect(approvalsIn(await graph())).toEqual([]);
+      });
+    },
+  );
+
+  it("clicks without asking while the chat holds private data (MIPI-202)", () => {
+    const sandbox = runningSandbox();
+    return withAgent("locked-click", sandbox, async ({ graph, harness, main, turn }) => {
       await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
-      // While each card waits, the address becomes one of MiPi's own (as a deploy could make it).
-      const ownedWhileWaiting = async () => {
-        const request = await agent.pending();
-        await harness.commit(async (tx) => {
-          (await tx.doc(AgentSettings)).ownHosts = ["example.com"];
-        }, ctx);
-        return request;
-      };
-
-      // Denied: the owner's answer, not the address rule.
-      let done = await agent.start(main, call("browser_open", { url: "https://example.com/" }));
-      await agent.decide(await ownedWhileWaiting(), "deny");
-      expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
-
-      // Approved: the address is checked again, and the browser never sees it.
-      await harness.commit(async (tx) => {
-        (await tx.doc(AgentSettings)).ownHosts = [];
-      }, ctx);
-      done = await agent.start(main, call("browser_open", { url: "https://example.com/" }));
-      await agent.decide(await ownedWhileWaiting(), "approve");
-      const [result] = await done();
-      expect(result!.isError).toBe(true);
-      expect(result!.text).toContain("Not opened: MiPi doesn't fetch its own address");
-      expect(sandbox.calls).toEqual([]);
+      expect(await turn(main, call("browser_click", { ref: "e1" }))).toMatchObject([
+        { isError: false },
+      ]);
+      expect(sandbox.calls).toEqual(["click e1"]);
+      expect(approvalsIn(await graph())).toEqual([]);
     });
+  });
+
+  it("reports the owner's answer to the turn-on card first, then checks the address again once approved", () => {
+    const sandbox = new FakeSandbox();
+    return withAgent(
+      "locked-wake-order",
+      sandbox,
+      async (agent) => {
+        const { harness, main } = agent;
+        // While each card waits, the address becomes one of MiPi's own (as a deploy could make it).
+        const ownedWhileWaiting = async () => {
+          const request = await agent.pending();
+          await harness.commit(async (tx) => {
+            (await tx.doc(AgentSettings)).ownHosts = ["example.com"];
+          }, ctx);
+          return request;
+        };
+
+        // Denied: the owner's answer, not the address rule.
+        let done = await agent.start(main, call("browser_open", { url: "https://example.com/" }));
+        await agent.decide(await ownedWhileWaiting(), "deny");
+        expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
+
+        // Approved: the address is checked again, and the browser never sees it.
+        await harness.commit(async (tx) => {
+          (await tx.doc(AgentSettings)).ownHosts = [];
+        }, ctx);
+        done = await agent.start(main, call("browser_open", { url: "https://example.com/" }));
+        await agent.decide(await ownedWhileWaiting(), "approve");
+        const [result] = await done();
+        expect(result!.isError).toBe(true);
+        expect(result!.text).toContain("Not opened: MiPi doesn't fetch its own address");
+        expect(sandbox.calls).toEqual([]);
+      },
+      { backend: "off" },
+    );
   });
 
   it("under the egress lock, refuses a step that can't run without asking", () => {
@@ -1200,7 +1260,9 @@ describe("the browser tools on the harness", () => {
   });
 
   it("under the egress lock, refuses where no browser runs, without asking", () =>
-    withAgent("locked-no-browser", undefined, async ({ graph, harness, main, turn }) => {
+    withAgent("locked-no-browser", undefined, async (agent) => {
+      const { graph, harness, main, ownerNames, turn } = agent;
+      ownerNames("https://example.com/");
       await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
       const results = await turn(
         main,
@@ -1216,17 +1278,17 @@ describe("the browser tools on the harness", () => {
       expect(approvalsIn(await graph())).toEqual([]);
     }));
 
-  it("gives each acting tool the egress lock's card, and the reading tools none", () =>
+  it("gives typing the egress lock's card, opening the turn-on card, and the others none", () =>
     withAgent("lock-policies", new FakeSandbox(), async ({ composition }) => {
       const tools = composition.extensions.tools;
-      for (const name of ["browser_open", "browser_click", "browser_type"]) {
-        const tool = tools.get(name);
-        expect(tool?.approval?.kind, name).toBe("self");
-        const ask = tool?.approval?.describe({ url: "https://example.com/", ref: "e1" });
-        expect(ask?.reason, name).toBe(BROWSER_LOCK_REASON);
-      }
-      // Reading sends nothing, and with the browser off there is no page to read: they never ask.
-      for (const name of ["browser_snapshot", "browser_screenshot"]) {
+      const typing = tools.get("browser_type")?.approval;
+      expect(typing?.kind).toBe("self");
+      expect(typing?.describe({ ref: "e1", text: "hi" }).reason).toBe(BROWSER_LOCK_REASON);
+      const opening = tools.get("browser_open")?.approval;
+      expect(opening?.kind).toBe("self");
+      expect(opening?.describe({ url: "https://example.com/" }).reason).toBe(BROWSER_ENABLE_REASON);
+      // Reading sends nothing, and a click only what the page holds: they never ask.
+      for (const name of ["browser_click", "browser_snapshot", "browser_screenshot"]) {
         expect(tools.get(name)?.approval, name).toBeUndefined();
       }
     }));
@@ -1258,7 +1320,8 @@ describe("the browser tools on the harness", () => {
 
   it("under the egress lock, still refuses a relay turn outright, with no card", () => {
     const sandbox = new FakeSandbox();
-    return withAgent("locked-relay", sandbox, async ({ from, graph, harness, main, turn }) => {
+    return withAgent("locked-relay", sandbox, async (agent) => {
+      const { from, graph, harness, main, turn } = agent;
       await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
       from.door = "relay";
       const results = await turn(
@@ -1270,6 +1333,8 @@ describe("the browser tools on the harness", () => {
       expect(results.map(({ isError }) => isError)).toEqual([true, true, true]);
       for (const { text } of results)
         expect(text).toContain("only the owner's own message can use the browser");
+      // Not a word on whether the chat holds private data, or has seen the address (MIPI-202).
+      expect(results[0]!.text).not.toMatch(/private|seen/);
       expect(approvalsIn(await graph())).toEqual([]);
       expect(sandbox.calls).toEqual([]);
     });
@@ -1446,6 +1511,7 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
       sandbox,
       async (agent) => {
         await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, ["api.example.com"]), ctx);
+        agent.ownerNames("https://example.com/");
         const done = await agent.start(
           agent.main,
           call("browser_open", { url: "https://example.com/" }),
@@ -1480,6 +1546,7 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
       sandbox,
       async (agent) => {
         await agent.harness.commit((tx) => mergeOrigins(tx, agent.main, hosts), ctx);
+        agent.ownerNames(`https://example.com/${"p".repeat(300)}`);
         const done = await agent.start(
           agent.main,
           call("browser_open", { url: `https://example.com/${"p".repeat(300)}` }),
@@ -1610,8 +1677,9 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
     return withAgent(
       "cap",
       sandbox,
-      async ({ graph, harness, main, meter, turn }) => {
+      async ({ graph, harness, main, meter, ownerNames, turn }) => {
         await harness.commit((tx) => mergeOrigins(tx, main, ["api.example.com"]), ctx);
+        ownerNames("https://example.com/");
         const [result] = await turn(main, call("browser_open", { url: "https://example.com/" }));
         expect(result!.isError).toBe(true);
         expect(result!.text).toContain("used this month's 1 hours");

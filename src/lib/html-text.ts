@@ -4,6 +4,9 @@
  * are decoded: HTMLRewriter hands text chunks over as they appear in the source.
  */
 
+import { decodeEntities } from "./entities.ts";
+import type { PageLink } from "./web-address.ts";
+
 /** Elements whose content is never text a person reads. */
 const SKIPPED = ["script", "style", "noscript", "svg", "template", "iframe", "object"];
 /** Elements that start and end a line. */
@@ -40,46 +43,6 @@ const BLOCKS = [
   "hr",
 ];
 
-const NAMED: Readonly<Record<string, string>> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: " ",
-  ndash: "–",
-  mdash: "—",
-  hellip: "…",
-  lsquo: "‘",
-  rsquo: "’",
-  ldquo: "“",
-  rdquo: "”",
-  copy: "©",
-  reg: "®",
-  trade: "™",
-  middot: "·",
-  bull: "•",
-};
-
-/** Decodes numeric entities and the common named ones; anything else is left as written. */
-export function decodeEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, name: string) => {
-    if (name.startsWith("#")) {
-      const code =
-        name[1] === "x" || name[1] === "X"
-          ? parseInt(name.slice(2), 16)
-          : parseInt(name.slice(1), 10);
-      return Number.isInteger(code) &&
-        code > 0 &&
-        code <= 0x10ffff &&
-        (code < 0xd800 || code > 0xdfff)
-        ? String.fromCodePoint(code)
-        : whole;
-    }
-    return NAMED[name.toLowerCase()] ?? whole;
-  });
-}
-
 /** Lines trimmed, runs of spaces made one, and at most one empty line in a row. */
 export function tidyText(text: string): string {
   return text
@@ -92,18 +55,20 @@ export function tidyText(text: string): string {
 }
 
 /**
- * The readable text of an HTML document, in two passes. The first removes the elements that aren't text, whole: a
- * count of open ones would stick on a self-closing one (`<svg />`), which never fires its end tag, and drop the rest of
- * the page. The second reads the text of what is left, with line breaks at blocks.
+ * An HTML document without the elements that aren't text, removed whole: a count of open ones would stick on a
+ * self-closing one (`<svg />`), which never fires its end tag, and drop the rest of the page.
  */
-export async function htmlToText(html: string): Promise<string> {
-  const stripped = new HTMLRewriter()
+const withoutSkipped = (html: string): Response =>
+  new HTMLRewriter()
     .on(SKIPPED.join(", "), {
       element(element) {
         element.remove();
       },
     })
     .transform(new Response(html));
+
+/** The readable text of an HTML document: what is left without the skipped elements, with line breaks at blocks. */
+export async function htmlToText(html: string): Promise<string> {
   const parts: string[] = [];
   const reader = new HTMLRewriter()
     .on("br", {
@@ -127,6 +92,56 @@ export async function htmlToText(html: string): Promise<string> {
         parts.push(chunk.text);
       },
     });
-  await reader.transform(stripped).arrayBuffer();
+  await reader.transform(withoutSkipped(html)).arrayBuffer();
   return tidyText(decodeEntities(parts.join("")));
+}
+
+const isWeb = (url: URL): boolean => url.protocol === "http:" || url.protocol === "https:";
+
+/** The most of a link's words that are kept. */
+const MAX_LINK_TEXT = 300;
+
+/**
+ * The http(s) links of an HTML document, in page order, each address once, at most `max`. `htmlToText` keeps only the
+ * words, so whoever reads the text needs these beside it, from the same parts of the page. Relative ones are resolved
+ * against the page's `<base>`, which stands before them, or its address.
+ */
+export async function htmlLinks(html: string, pageUrl: string, max: number): Promise<PageLink[]> {
+  const links = new Map<string, { text: string }>();
+  let base: string | undefined;
+  let open: { text: string } | undefined;
+  const reader = new HTMLRewriter()
+    .on("base[href]", {
+      element(element) {
+        if (base !== undefined) return;
+        const url = URL.parse(decodeEntities(element.getAttribute("href") ?? "").trim(), pageUrl);
+        if (url !== null && isWeb(url)) base = url.toString();
+      },
+    })
+    .on("a[href]", {
+      element(element) {
+        open = undefined;
+        const href = decodeEntities(element.getAttribute("href") ?? "").trim();
+        const url = URL.parse(href, base ?? pageUrl);
+        if (url === null || !isWeb(url)) return;
+        if (links.size >= max && !links.has(url.toString())) return;
+        // A picture often comes before its title, with the same link: the first words any of them shows are kept.
+        const link = links.get(url.toString()) ?? { text: "" };
+        if (decodeEntities(link.text).trim() !== "") return;
+        links.set(url.toString(), link);
+        open = link;
+        element.onEndTag(() => {
+          if (open === link) open = undefined;
+        });
+      },
+      text(chunk) {
+        if (open !== undefined && open.text.length < 10 * MAX_LINK_TEXT) open.text += chunk.text;
+      },
+    });
+  await reader.transform(withoutSkipped(html)).arrayBuffer();
+  return [...links].map(([url, { text }]) => ({
+    // Decoded before it is cut, so no entity is left in half.
+    text: tidyText(decodeEntities(text)).replace(/\s+/g, " ").slice(0, MAX_LINK_TEXT),
+    url,
+  }));
 }

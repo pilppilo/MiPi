@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { BROWSER_LOCK_REASON } from "../src/lib/browser.ts";
+import { BROWSER_ENABLE_LOCK_REASON } from "../src/lib/browser.ts";
 import { ApprovalCard } from "../src/client/ApprovalCard.tsx";
 
 const approval = {
@@ -126,7 +126,7 @@ describe("the approval card", () => {
       />,
     );
     expect(html.replaceAll("&#x27;", "'")).toContain(
-      `This chat holds private data from api.example.com and 2 more. ${BROWSER_LOCK_REASON}`,
+      `This chat holds private data from api.example.com and 2 more. ${BROWSER_ENABLE_LOCK_REASON}`,
     );
   });
 

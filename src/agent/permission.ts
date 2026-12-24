@@ -6,32 +6,86 @@
  * A wrapper and not a `beforeTool` hook: a hook's api can't commit, and a decision will have to (an action held for the
  * owner, what a check cost).
  *
- * What it decides today (MIPI-199):
+ * What it decides today (MIPI-199, MIPI-202):
  *
  * - A read runs, whoever started the turn, whatever the chat read and whatever private data it holds. What the read
  *   brings back is still marked as outside content, and as private data where it is.
- * - A read whose arguments name a web address is left to the tool, and so is a change: both still ask as they did
- *   before, until the address rule (MIPI-202) and the action check (MIPI-201, MIPI-203) decide them here.
+ * - The address rule: while the chat holds private data (`egress-lock.ts`), a call that opens a web address, or a read
+ *   whose arguments name one, runs only if MiPi has already seen that address (`seen-addresses.ts`). Any other is
+ *   refused, since the bot could have put the data in it. In a chat with no private data, every address is fine.
+ * - A step on a page that is already open runs.
+ * - A change is left to the tool, which still asks as it did before, until MIPI-201 and MIPI-203 decide it here.
  *
  * Core code: it names no tool, door or extension.
  */
+import { namedAddresses, type NamedAddresses } from "../lib/web-address.ts";
 import { awaitApproval } from "./approvals.ts";
+import { readOrigins } from "./egress-lock.ts";
 import type { MipiExtension } from "./extensions.ts";
-import type { CallAction, Extension, ToolExecutionApi, ToolRegistration } from "./pi/durable.ts";
+import { refusedUrl } from "./outbound.ts";
+import type {
+  CallAction,
+  Extension,
+  ToolExecutionApi,
+  ToolExecutionResult,
+  ToolRegistration,
+} from "./pi/durable.ts";
+import { addressSourcesOf, allSeen } from "./seen-addresses.ts";
 
 export type Permission =
-  /** Core let the call run: the tool asks nobody and weighs nothing. */
-  | { readonly kind: "run" }
+  /**
+   * Core let the call run: the tool asks nobody and weighs nothing. `approved`: because the owner said yes to it, so a
+   * redirect may not take it to another site than the one they saw.
+   */
+  | { readonly kind: "run"; readonly approved?: true }
+  /** Refused: the tool isn't called, and the bot is told why. */
+  | { readonly kind: "refuse"; readonly reason: string }
   /** Not decided here yet: the tool asks for itself. Goes with the last tool that does (MIPI-203). */
   | { readonly kind: "own" };
 
 const RUN: Permission = { kind: "run" };
 const OWN: Permission = { kind: "own" };
 
-export function decide(action: CallAction): Permission {
+const NEXT_STEP =
+  "Search for the page and open one of the results, follow a link from a page you read, or ask the owner to send the address.";
+
+/** What the bot is told when an address is refused. It never repeats the address. */
+export const UNSEEN_ADDRESS =
+  "Not opened: this chat holds private data, and MiPi hasn't seen this address in a search result, a page or the owner's message, so it could carry that data out. " +
+  NEXT_STEP;
+export const UNSEEN_ADDRESS_IN_ARGUMENTS =
+  "Not sent: this chat holds private data, and the arguments name a web address MiPi hasn't seen in a search result, a page or the owner's message, so it could carry that data out. Leave the address out, or give one MiPi has seen, exactly as it was written and with nothing attached to it. " +
+  NEXT_STEP;
+
+/**
+ * The decision. `mayOpen` says whether these addresses may be opened from this chat: it is asked only about a call that
+ * names one.
+ */
+export async function decide(
+  action: CallAction,
+  mayOpen: (named: NamedAddresses) => Promise<boolean>,
+): Promise<Permission> {
   switch (action.kind) {
-    case "read":
-      return action.namesAddress === true ? OWN : RUN;
+    case "read": {
+      const named = namedAddresses(action.mentions, action.schema);
+      if (named.urls.length === 0 && !named.unclear) return RUN;
+      return (await mayOpen(named)) ? RUN : { kind: "refuse", reason: UNSEEN_ADDRESS_IN_ARGUMENTS };
+    }
+    case "open": {
+      const url = URL.parse(action.address);
+      // Not an address: the tool says so, and can't open it either.
+      if (url === null) return RUN;
+      const unclear = url.username !== "" || url.password !== "";
+      if (await mayOpen({ urls: [url], unclear })) return RUN;
+      // Searching for it wouldn't help where it can never be opened.
+      const never = refusedUrl(url);
+      return {
+        kind: "refuse",
+        reason: never === undefined ? UNSEEN_ADDRESS : `Not opened: ${never}.`,
+      };
+    }
+    case "step":
+      return RUN;
     case "change":
       return OWN;
     default: {
@@ -40,6 +94,22 @@ export function decide(action: CallAction): Permission {
     }
   }
 }
+
+/** The address rule for the running call: any address in a chat with no private data, otherwise only a seen one. */
+const addressRule =
+  (api: ToolExecutionApi, context: Parameters<ToolExecutionApi["commit"]>[1]) =>
+  (named: NamedAddresses): Promise<boolean> =>
+    api.commit(
+      async (tx) =>
+        (await readOrigins(tx, api.conversationId)).length === 0 ||
+        (await allSeen(tx, api.conversationId, addressSourcesOf(api.registry), named)),
+      context,
+    );
+
+const refusal = (reason: string): ToolExecutionResult => ({
+  output: [{ type: "text", text: reason }],
+  isError: true,
+});
 
 /** Kept beside the call's own api object, so nothing but this file can say that a call was let through. */
 const decided = new WeakMap<object, Permission>();
@@ -52,7 +122,12 @@ function withDecision(tool: ToolRegistration): ToolRegistration {
   if (action === undefined) return tool;
   const execute: ToolRegistration["execute"] = async (args, api, context) => {
     if (api.wake === undefined) {
-      decided.set(api, decide(await action(args as Parameters<typeof action>[0], api, context)));
+      const permission = await decide(
+        await action(args as Parameters<typeof action>[0], api, context),
+        addressRule(api, context),
+      );
+      if (permission.kind === "refuse") return refusal(permission.reason);
+      decided.set(api, permission);
       return tool.execute(args, api, context);
     }
     // Woken from a card. A tool that still asks for itself reads the owner's answer itself.
@@ -61,7 +136,7 @@ function withDecision(tool: ToolRegistration): ToolRegistration {
     const step = await awaitApproval(api, context);
     switch (step.kind) {
       case "approved":
-        decided.set(api, RUN);
+        decided.set(api, { kind: "run", approved: true });
         return tool.execute(args, api, context);
       case "refused":
         return step.result;

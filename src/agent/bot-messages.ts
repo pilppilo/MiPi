@@ -19,6 +19,7 @@ import { BOT_ORIGIN } from "./bot-hops.ts";
 import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
 import { carriedEntries, mergeOriginEntries, type PrivateOriginEntry } from "./egress-lock.ts";
+import { mergeSeen } from "./seen-addresses.ts";
 import { markInputUntrusted } from "./untrusted.ts";
 import { isSuperseded, workerEpoch } from "./worker-epochs.ts";
 
@@ -45,6 +46,8 @@ type BotReply = {
   privateOrigins?: string[];
   /** The same, with where each came from (MIPI-154). Optional: older builds wrote none, and each host reads locked. */
   privateOriginSources?: PrivateOriginEntry[];
+  /** The addresses in the text its chat had seen, as hashes (MIPI-202). Optional: older builds wrote none. */
+  seenAddresses?: string[];
   /**
    * Which worker answered, for which assignment, under which epoch (MIPI-157). Optional: older builds wrote none, and a
    * reply without them is never dropped as superseded.
@@ -152,6 +155,9 @@ export const botReplyDelivery: DeliveryAdapter = {
         ...(message.privateOriginSources === undefined || message.privateOriginSources.length === 0
           ? {}
           : { privateOriginSources: message.privateOriginSources.map((entry) => ({ ...entry })) }),
+        ...(message.seenAddresses === undefined || message.seenAddresses.length === 0
+          ? {}
+          : { seenAddresses: [...message.seenAddresses] }),
         ...(message.botAssignment === undefined
           ? {}
           : {
@@ -191,6 +197,8 @@ export type BotWorkInput = {
   /** The same with provenance (MIPI-154): read back through `carriedEntries`, each host locked where it has none. */
   readonly privateOriginSources?: readonly PrivateOriginEntry[] | undefined;
   readonly tainted?: boolean | undefined;
+  /** The addresses in the text the sender's chat had seen, as hashes (MIPI-202): the target has then seen them too. */
+  readonly seenAddresses?: readonly string[] | undefined;
 };
 
 // pi-ledger L12: every bot input is admitted with its hop and answer expectation in the same commit.
@@ -237,6 +245,7 @@ export async function admitBotInput(
     conversation.id,
     carriedEntries(input.privateOrigins ?? [], input.privateOriginSources),
   );
+  await mergeSeen(tx, conversation.id, input.seenAddresses);
   if (input.tainted === true) await markInputUntrusted(tx, conversation.id, requestId);
   const submissionId = await admitChecked(conversation, tx, {
     type: "input",
@@ -324,6 +333,7 @@ export async function deliverBotReplies(
               ? { privateOriginSources: reply.privateOriginSources }
               : {}),
             tainted: reply.tainted === true,
+            ...(Array.isArray(reply.seenAddresses) ? { seenAddresses: reply.seenAddresses } : {}),
           },
           now,
         );

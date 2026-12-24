@@ -40,5 +40,6 @@ Removing a secret and deploying turns that backend off: the deploy writes it as 
 
 A search never asks you first, also when the chat holds private data (MIPI-199). The query goes to the search service
 you set up, and could hold something the chat read; the people behind the pages it finds don't see it. Opening a page
-with `web_fetch` still asks while the chat holds private data, since an address can carry data to its site. Search results are written by strangers: they reach the model fenced as data, and a turn that searched can't
+never asks either, but while the chat holds private data only an address MiPi has already seen can be opened, and a
+search result is one (MIPI-202). So a bot that is refused an address searches for the page. Search results are written by strangers: they reach the model fenced as data, and a turn that searched can't
 save a lesson or act on other bots without your approval, as after `web_fetch`.

@@ -55,6 +55,7 @@ import {
 import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
+import { type AddressSources, NO_ADDRESS_SOURCES, seenToCarry } from "./seen-addresses.ts";
 import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, maxBotHop } from "./bot-hops.ts";
 import { isSuperseded } from "./worker-epochs.ts";
 
@@ -753,6 +754,8 @@ export async function reconcileAnswers(
    * transcript is alerted by the doors that alert (Web Push): redacted, never as a message, never in another chat.
    */
   watched: () => boolean = () => true,
+  /** Where addresses come from: a bot's answer takes along those in it that its chat had seen (MIPI-202). */
+  addressSources: AddressSources = NO_ADDRESS_SOURCES,
 ): Promise<boolean> {
   const { delivery, origins } = connectors;
   const sources: Array<{
@@ -1017,6 +1020,7 @@ export async function reconcileAnswers(
             ? { tainted: true as const }
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
+          ...(await seenToCarry(tx, input.conversationId as ConversationId, addressSources, text)),
           ...botAssignmentOf(input, await alsoAnswered(input, group)),
         });
         continue;
