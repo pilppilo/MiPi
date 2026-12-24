@@ -172,13 +172,16 @@ const PAIRS: Readonly<Record<string, string>> = {
   "«": "»",
 };
 
+/** A link in a text, up to the next space. `http://` alone is a word like any other. */
+const LINK = /https?:\/\/(?=\S*[\p{L}\p{N}])\S*/giu;
+
 /**
  * The `http(s)://` addresses in a text, each up to the next space. The text goes on as it was given, so one counts only
  * where it is written plainly, with no more after it than a sentence needs: one mark, and the bracket or quote that
  * closes one opened before it. Undefined for any other.
  */
 function linksIn(text: string): (URL | undefined)[] {
-  return Array.from(text.matchAll(/https?:\/\/\S*/gi), ({ 0: raw, index }) => {
+  return Array.from(text.matchAll(LINK), ({ 0: raw, index }) => {
     const link = raw.replace(/[.,;:!?]$/, "");
     const last = link.at(-1) ?? "";
     // `(see https://example.com/x)`: a round or square one that the address itself didn't open.
@@ -237,20 +240,25 @@ class ArgumentSchema {
   /** The nodes for an object's field. */
   field(nodes: readonly SchemaNode[], name: string): SchemaNode[] {
     return this.#all(
-      nodes.map(({ properties, additionalProperties }) =>
-        isNode(properties) && Object.hasOwn(properties, name)
-          ? properties[name]
-          : additionalProperties,
-      ),
+      nodes.flatMap(({ properties, patternProperties, additionalProperties }) => {
+        if (isNode(properties) && Object.hasOwn(properties, name)) return [properties[name]];
+        // Which pattern fits isn't looked at: the service wrote it, and it could be a slow one.
+        const byPattern = isNode(patternProperties) ? Object.values(patternProperties) : [];
+        return [...byPattern, additionalProperties];
+      }),
     );
   }
 
   /** The nodes for one place in a list. */
   item(nodes: readonly SchemaNode[], at: number): SchemaNode[] {
     return this.#all(
-      nodes.map(({ prefixItems, items }) =>
-        Array.isArray(prefixItems) && at < prefixItems.length ? prefixItems[at] : items,
-      ),
+      nodes.map(({ prefixItems, items, additionalItems }) => {
+        // Older schemas list the first places in `items` itself.
+        const [places, others] = Array.isArray(items)
+          ? [items, additionalItems]
+          : [prefixItems, items];
+        return Array.isArray(places) && at < places.length ? places[at] : others;
+      }),
     );
   }
 
@@ -315,8 +323,10 @@ export function namedAddresses(value: unknown, schemaText?: string): NamedAddres
     if (field === "address") return take(plainAddress(text));
     linksIn(text).forEach(take);
     if (field !== "host") return;
-    // One host, or several with marks between them.
-    for (const host of text.split(/[\s,;|]+/)) if (saysMore(host)) take(plainAddress(host));
+    // One host, or several with marks between them. A link can hold such marks itself.
+    for (const host of text.replace(LINK, " ").split(/[\s,;|]+/)) {
+      if (saysMore(host)) take(plainAddress(host) ?? plainAddress(`[${host}]`));
+    }
   };
   const walk = (
     inner: unknown,

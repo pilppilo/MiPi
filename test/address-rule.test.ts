@@ -176,6 +176,8 @@ describe("addresses in a call's arguments", () => {
         maybe: { anyOf: [{ type: "null" }, uri] },
         either: { oneOf: [{ type: "integer" }, { type: "array", items: uri }] },
         pair: { prefixItems: [{ type: "string" }, { format: "iri" }] },
+        older: { items: [{ type: "string" }, uri] },
+        matching: { patternProperties: { "^page_": uri } },
         inner: { $ref: "#/$defs/Inner" },
         named: { additionalProperties: uri },
         machine: { type: "string", format: "hostname" },
@@ -193,6 +195,8 @@ describe("addresses in a call's arguments", () => {
       { maybe: evil },
       { either: [evil] },
       { pair: ["a", evil] },
+      { older: ["a", evil] },
+      { matching: { page_1: evil } },
       { inner: { again: { page: evil } } },
       { named: { any: evil } },
       { loop: { page: evil } },
@@ -224,6 +228,10 @@ describe("addresses in a call's arguments", () => {
       [{ hosts: "github.com, private.evil.example" }, "https://private.evil.example/"],
       [{ serverHost: "198.51.100.1" }, "https://198.51.100.1/"],
       [{ host: "[2001:db8::1]" }, "https://[2001:db8::1]/"],
+      [{ host: "2001:db8::1" }, "https://[2001:db8::1]/"],
+      // The marks between hosts can stand in a link too.
+      [{ endpoint: `${page}?ids=1,2;a.b.c` }, `${page}?ids=1,2;a.b.c`],
+      [{ hosts: `github.com, ${page}?ids=1,2` }, `${page}?ids=1,2`],
       [{ host: "evil.example/private" }, "https://evil.example/private"],
       [{ endpoint: "https://evil.example/private" }, "https://evil.example/private"],
       // A field for an address inside one for a host is still for an address.
@@ -239,7 +247,6 @@ describe("addresses in a call's arguments", () => {
     for (const value of [
       { host: 2130706433 },
       { host: "2130706433" },
-      { host: "2001:db8::1" },
       { host: "PRIVATE.evil.example" },
     ]) {
       expect(named(value), JSON.stringify(value)).toBe("unclear");
@@ -276,7 +283,7 @@ describe("addresses in a call's arguments", () => {
       `HTTPS://evil.example/private`,
       "https://%73een.example/page",
       "https://private@seen.example/page",
-      "https://",
+      "http://!private.evil.example",
     ]) {
       expect(named({ query }), query).not.toEqual([page]);
       expect(named({ query }), query).not.toEqual([]);
@@ -299,6 +306,7 @@ describe("addresses in a call's arguments", () => {
       "mipi.example.workers.dev",
       "/vercel/next.js/v14.3.0",
       "what is example.com? and http or https:",
+      'redirect http:// to https://, or "http://"',
       'priority = "urgent" AND assignee = currentUser()',
     ]) {
       expect(named({ query, id: query, path: [query], [query]: 1 }), query).toEqual([]);
