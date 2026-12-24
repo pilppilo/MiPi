@@ -98,17 +98,30 @@ export async function htmlToText(html: string): Promise<string> {
 
 const isWeb = (url: URL): boolean => url.protocol === "http:" || url.protocol === "https:";
 
+const withoutFragment = (address: string): string => address.split("#", 1)[0]!;
+
 /** The most of a link's words that are kept. */
 const MAX_LINK_TEXT = 300;
 
+/** Where a page keeps its menus. */
+const MENUS = ["nav", "header", "footer", "aside"];
+
+/** What a link is worth to a reader, best first: the content's own, a menu's, one that only jumps within the page. */
+type LinkRank = 0 | 1 | 2;
+
 /**
- * The http(s) links of an HTML document, in page order, each address once, at most `max`. `htmlToText` keeps only the
- * words, so whoever reads the text needs these beside it, from the same parts of the page. Relative ones are resolved
- * against the page's `<base>`, which stands before them, or its address.
+ * The http(s) links of an HTML document, each address once, at most `max`. `htmlToText` keeps only the words, so
+ * whoever reads the text needs these beside it, from the same parts of the page. Relative ones are resolved against the
+ * page's `<base>`, which stands before them, or its address.
+ *
+ * The content's links come first, then those in menus, then those to a part of the page itself, each in page order: a
+ * long page can hold hundreds of the last two before its first paragraph, and only so many are read (MIPI-215).
  */
 export async function htmlLinks(html: string, pageUrl: string, max: number): Promise<PageLink[]> {
-  const links = new Map<string, { text: string }>();
+  const links = new Map<string, { text: string; rank: LinkRank }>();
+  const own = withoutFragment(pageUrl);
   let base: string | undefined;
+  let inMenu = false;
   let open: { text: string } | undefined;
   const reader = new HTMLRewriter()
     .on("base[href]", {
@@ -118,17 +131,31 @@ export async function htmlLinks(html: string, pageUrl: string, max: number): Pro
         if (url !== null && isWeb(url)) base = url.toString();
       },
     })
+    // Before the next one, which runs for the same link right after it.
+    .on(MENUS.map((menu) => `${menu} a[href]`).join(", "), {
+      element() {
+        inMenu = true;
+      },
+    })
     .on("a[href]", {
       element(element) {
+        const menu = inMenu;
+        inMenu = false;
         open = undefined;
         const href = decodeEntities(element.getAttribute("href") ?? "").trim();
         const url = URL.parse(href, base ?? pageUrl);
         if (url === null || !isWeb(url)) return;
-        if (links.size >= max && !links.has(url.toString())) return;
+        const address = url.toString();
+        const rank: LinkRank = withoutFragment(address) === own ? 2 : menu ? 1 : 0;
         // A picture often comes before its title, with the same link: the first words any of them shows are kept.
-        const link = links.get(url.toString()) ?? { text: "" };
+        const link = links.get(address) ?? { text: "", rank };
+        if (rank < link.rank) {
+          // In a menu first and in the content later: it stands where the content has it.
+          link.rank = rank;
+          links.delete(address);
+        }
+        links.set(address, link);
         if (decodeEntities(link.text).trim() !== "") return;
-        links.set(url.toString(), link);
         open = link;
         element.onEndTag(() => {
           if (open === link) open = undefined;
@@ -139,7 +166,9 @@ export async function htmlLinks(html: string, pageUrl: string, max: number): Pro
       },
     });
   await reader.transform(withoutSkipped(html)).arrayBuffer();
-  return [...links].map(([url, { text }]) => ({
+  // `sort` keeps the page's order within a rank.
+  const best = [...links].sort(([, a], [, b]) => a.rank - b.rank).slice(0, max);
+  return best.map(([url, { text }]) => ({
     // Decoded before it is cut, so no entity is left in half.
     text: tidyText(decodeEntities(text)).replace(/\s+/g, " ").slice(0, MAX_LINK_TEXT),
     url,
