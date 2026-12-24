@@ -54,7 +54,7 @@ export const UNSEEN_ADDRESS =
   "Not opened: this chat holds private data, and MiPi hasn't seen this address in a search result, a page or the owner's message, so it could carry that data out. " +
   NEXT_STEP;
 export const UNSEEN_ADDRESS_IN_ARGUMENTS =
-  "Not sent: this chat holds private data, and the arguments name a web address MiPi hasn't seen in a search result, a page or the owner's message, so it could carry that data out. Leave the address out, or give one MiPi has seen, exactly as it was written, not encoded and with nothing attached to it. " +
+  "Not sent: this chat holds private data, and the arguments name a web address MiPi hasn't seen in a search result, a page or the owner's message, so it could carry that data out. Leave the address out, or give one MiPi has seen, exactly as it was written and with nothing attached to it. " +
   NEXT_STEP;
 
 /**
@@ -67,7 +67,7 @@ export async function decide(
 ): Promise<Permission> {
   switch (action.kind) {
     case "read": {
-      const named = namedAddresses(action.mentions);
+      const named = namedAddresses(action.mentions, action.schema);
       if (named.urls.length === 0 && !named.unclear) return RUN;
       return (await mayOpen(named)) ? RUN : { kind: "refuse", reason: UNSEEN_ADDRESS_IN_ARGUMENTS };
     }

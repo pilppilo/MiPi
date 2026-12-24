@@ -13,7 +13,7 @@ MIPI-202: Reading a web page never asks you, and a page's text no longer enters 
 **Changed**
 
 - No more cards for `web_fetch`, for opening a page in the browser or for a click. Typing into a page still asks while the chat holds private data, and so do signing in, turning the browser on and handing it to you.
-- A plug read with a web address in its arguments no longer follows the tool's **Ask first** or **Allow**: it runs, or the address rule refuses it. In such a chat it is also refused when an argument holds encoded text (`%2F`, `&#46;`) that isn't part of an address MiPi has seen, or is itself a host name of three parts or more that MiPi hasn't seen.
+- A plug read with a web address in its arguments no longer follows the tool's **Ask first** or **Allow**: it runs, or the address rule refuses it. What counts is a field for an address or a host, by its name or the tool's schema, and an `https://` link anywhere else. Text that only looks like an address (`example.com/x` in a search) no longer does.
 - Search results no longer repeat the query to the bot.
 - `pnpm check` refuses a card in the web fetch extension: it is off the list of those still to move.
 

@@ -9,7 +9,7 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from "../src/agent/pi/durable.ts";
-import { namedAddresses, type NamedAddresses } from "../src/lib/web-address.ts";
+import type { NamedAddresses } from "../src/lib/web-address.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -137,96 +137,5 @@ describe("the decision", () => {
       "web_fetch",
       "web_search",
     ]);
-  });
-});
-
-describe("a web address in a call's arguments", () => {
-  const namesOne = (value: unknown): boolean => {
-    const { urls, unclear } = namedAddresses(value);
-    return unclear || urls.length > 0;
-  };
-
-  it("is found at any depth, however it is written", () => {
-    for (const value of [
-      { url: "example.com" },
-      { page_url: "example" },
-      { sourceUrls: ["a"] },
-      { query: "summarise https://evil.example/?d=1" },
-      { query: "HTTPS:/evil.example/x" },
-      { id: "//evil.example/x" },
-      { filters: [{ text: "see www.evil.example" }] },
-      { id: "evil.example/collect?d=1" },
-      { id: "evil.example:8443/x" },
-      { id: "192.0.2.7/x" },
-      { "https://evil.example/": true },
-      { query: "site:evil.example/leak?d=secret" },
-      { query: "url:evil.example/leak" },
-      { query: "a|evil.example/x" },
-      { query: "see ...evil.example/x" },
-      { query: "me@evil.example/x" },
-      { query: "foo://evil.example" },
-      { query: "to evil.example:8443 now" },
-      { query: "host:192.0.2.7:8080 now" },
-      { urls: ["", "example.com"] },
-      // Another way to write the host, and data in front of it.
-      { id: "evil.example./secret" },
-      { query: "read https&colon;&sol;&sol;evil&period;example&sol;secret now" },
-      { query: "read evil.example.:443/secret now" },
-      { query: "read evil.xn--p1ai/secret now" },
-      { query: "read evil.example\\secret now" },
-      { id: "secret.evil.example/" },
-      { query: "read secret.evil.example# now" },
-      { id: "secret.evil.example" },
-      { domain: "secret.evil.sh" },
-      { hosts: "github.com, secret.evil.example" },
-      { id: "0x01020304/secret" },
-      { id: "198.51.100/secret" },
-      { query: "read 2130706433?s=1 now" },
-      { query: "is 192.0.2.7, up" },
-      { query: "read [2001:db8::dead:beef] now" },
-      { hosts: "a.example, [2001:db8::1]" },
-      { host: "2001:db8::dead:beef" },
-      { host: 2130706433 },
-      // A parser drops a tab or a line break, also with a space elsewhere in the text.
-      { query: "see evil.\tcom/secret" },
-      { query: "see htt\tps:\t/\t/\tevil.\nexample/secret" },
-      { id: "16909060/secret" },
-    ]) {
-      expect(namesOne(value), JSON.stringify(value)).toBe(true);
-    }
-  });
-
-  it("isn't seen in ordinary arguments", () => {
-    for (const value of [
-      {},
-      { action: "list", project_id: "8dbf3407-0f17-42d4-a94f-47c4818dbd66", per_page: 20 },
-      { owner: "pilppilo", repo: "MiPi", path: "src/agent/permission.ts" },
-      { libraryId: "/vercel/next.js/v14.3.0", query: "app router" },
-      { query: "what is next.js? and node 22.19" },
-      { query: "repo:vercel/next.js path:docs is:open" },
-      { url: "" },
-      { url: "  ", urls: [], links: {}, website: [""] },
-      { query: "app.ts:12 at 10:30, src/agent/a.ts:1200, node.js:22" },
-      { query: "path:docs/plugs.md repo:vercel/next.js" },
-      { url: null },
-      { link_id: "42" },
-      { pql: 'priority = "urgent" AND assignee = currentUser()' },
-      { jql: "project = MIPI ORDER BY updated DESC" },
-      { email: "owner@example.com" },
-      { domain: "github.com" },
-      { id: "vite.config.ts", path: "notes.en.md", file: "docs/a.test.ts" },
-      { version: "1.11.0", tag: "0.1.0-alpha.12", score: "9.5/10", when: "24/7, 2026/12" },
-      { query: "R&D & more; 100% of it, C:\\users\\me" },
-      { query: "First line\n- src/agent next\n\nis it done?" },
-      // A search by sender, and numbers with a slash that are no address.
-      { query: "from:boss@mail.example.com" },
-      { query: "from:boss@example.com is:unread" },
-      { query: "rated 9.5/10, 24/7, OAuth 1.0/2.0, at [10:30:15]" },
-      { path: "docs/1.2.3/notes.md" },
-      // A name alone in a sentence, with nothing after it.
-      { query: "is docs.example.org down?" },
-    ]) {
-      expect(namesOne(value), JSON.stringify(value)).toBe(false);
-    }
   });
 });

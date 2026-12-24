@@ -179,11 +179,12 @@ async function current(
             // What a `found` tool is given never comes back as its result.
             if (part.type !== "toolCall" || sources.tools.get(part.name) === "found") continue;
             const known = (key: string) => seen.has(hashOf(key)) || brought.has(hashOf(key));
-            for (const { exact, paths, home, site } of addressesWritten(part.arguments)) {
+            for (const url of addressesWritten(part.arguments)) {
+              const { exact, path, home, site } = addressKeys(url);
               if (known(exact)) continue;
               // The host itself is the bot's own too: a service may answer with just a link's site, or its icon.
               if (site !== undefined && !known(home)) written.add(hashOf(site));
-              for (const path of paths) written.add(hashOf(path));
+              written.add(hashOf(path));
             }
           }
           writtenFull ||= written.size > MAX_WRITTEN;

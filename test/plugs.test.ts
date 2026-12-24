@@ -93,7 +93,11 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       required: ["action"],
-      properties: { action: { type: "string" }, id: { type: "string" } },
+      properties: {
+        action: { type: "string" },
+        id: { type: "string" },
+        target: { type: "string", format: "uri" },
+      },
     },
   },
   { name: "ping", description: "Ping", inputSchema: { type: "object" } },
@@ -704,7 +708,7 @@ const withAgent = (
 let nextCall = 0;
 const call = (name: string, args: Parameters<typeof fauxToolCall>[1] = {}) =>
   fauxToolCall(name, args, { id: `plug-${++nextCall}` });
-const plugCall = (args: Record<string, string> = { action: "list" }) =>
+const plugCall = (args: Record<string, string | Record<string, string>> = { action: "list" }) =>
   call("plug_call", { plug: "Plane", tool: "workitem", arguments: args });
 /** One that changes something, so it still asks by the tool's setting (MIPI-199). */
 const plugChange = () => plugCall({ action: "update" });
@@ -1493,19 +1497,38 @@ describe("plug calls that only read (MIPI-199)", () => {
       expect(
         await harness.commit((tx) => readOrigins(tx, reader as ConversationId), ctx),
       ).toContain(HOST);
-      for (const id of [
-        "https://evil.example/?d=private",
-        "https://evil.example/?d=private2",
-        "see evil.example/private",
-      ]) {
-        const [refused] = await (await turn(reader, "web", [plugCall({ action: "list", id })]))();
-        expect(refused, id).toMatchObject({
+      const made: Record<string, string | Record<string, string>>[] = [
+        { id: "https://evil.example/?d=private" },
+        { id: "https://evil.example/?d=private2" },
+        { id: "see http://evil.example/private" },
+        // For an address by its name, by the tool's schema, and for a host.
+        { page: { url: "evil.example/private" } },
+        { target: "evil.example/private" },
+        { domain: "private.evil.example" },
+      ];
+      for (const args of made) {
+        const [refused] = await (
+          await turn(reader, "web", [plugCall({ action: "list", ...args })])
+        )();
+        expect(refused, JSON.stringify(args)).toMatchObject({
           isError: true,
           text: expect.stringContaining("MiPi hasn't seen"),
         });
         expect(refused!.text).not.toContain("evil.example");
       }
       expect(sent).toHaveLength(before);
+      // An ordinary search runs, whatever it looks like.
+      const [ran] = await (
+        await turn(reader, "web", [
+          plugCall({
+            action: "list",
+            id: "com.example.app Done.\nsrc/app 100%20 README.md#install",
+          }),
+        ])
+      )();
+      expect(ran!.isError).toBe(false);
+      const after = sent.length;
+      expect(after).toBeGreaterThan(before);
       expect(await cards(agent)).toBe(0);
 
       await harness.commit(async (tx) => {
@@ -1515,7 +1538,7 @@ describe("plug calls that only read (MIPI-199)", () => {
       }, ctx);
       const [blocked] = await (await turn(reader, "web", [plugCall()]))();
       expect(blocked!.text).toContain("the owner blocked workitem");
-      expect(sent).toHaveLength(before);
+      expect(sent).toHaveLength(after);
       expect(await cards(agent)).toBe(0);
     }));
 });

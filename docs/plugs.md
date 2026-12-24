@@ -99,7 +99,7 @@ A service can change its tools whenever it likes: a new description, new argumen
 
 ## Permissions
 
-**Reading never waits for you.** A call that only reads runs, whoever started the turn and whatever the chat holds, unless you blocked the tool. One thing still asks: a Vault sign-in set to **Ask every time**. And while the chat holds private data, a read may name only a web address MiPi has already seen, in your message, a search result, a page or a service's answer. One with any other address is refused, since the address could carry that data out ([When a chat holds private data](vault.md#when-a-chat-holds-private-data)).
+**Reading never waits for you.** A call that only reads runs, whoever started the turn and whatever the chat holds, unless you blocked the tool. One thing still asks: a Vault sign-in set to **Ask every time**. And while the chat holds private data, a read may name only a web address MiPi has already seen, in your message, a search result, a page or a service's answer. MiPi looks at the fields for an address or a host, and at `https://` links anywhere else. A read with any other address is refused, since the address could carry that data out ([When a chat holds private data](vault.md#when-a-chat-holds-private-data)).
 
 MiPi tells a read by its name, in its own code, and never by the service's claim that a tool is read-only:
 

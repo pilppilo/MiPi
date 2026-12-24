@@ -534,7 +534,7 @@ async function callAction(
   // A blocked one is refused by the tool, before anything about its arguments is weighed.
   if (tool !== undefined && toolPermission(plug, tool.name) === "block") return { kind: "change" };
   if (tool === undefined || !callReads(plug, tool, toolArgs)) return { kind: "change" };
-  return { kind: "read", mentions: toolArgs };
+  return { kind: "read", mentions: toolArgs, schema: tool.inputSchema };
 }
 
 export const plugCallTool: ToolRegistration = {

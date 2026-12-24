@@ -88,8 +88,11 @@ export type ApprovalPolicy =
  * it whether the call runs.
  */
 export type CallAction =
-  /** Changes nothing. `mentions`: arguments that may name a web address, which the service they go to may open. */
-  | { readonly kind: "read"; readonly mentions?: unknown }
+  /**
+   * Changes nothing. `mentions`: arguments that may name a web address, which the service they go to may open. `schema`:
+   * the JSON Schema of those arguments, as text, which can say which of them are for an address.
+   */
+  | { readonly kind: "read"; readonly mentions?: unknown; readonly schema?: string }
   /** Opens one web address, as the tool will send it. */
   | { readonly kind: "open"; readonly address: string }
   /** The next step on a page that is already open, such as a click: it sends only what that page holds. */
