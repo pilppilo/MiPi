@@ -950,7 +950,6 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             session={session}
             readOnly={readOnly}
             name={activeSummary === undefined ? undefined : conversationLabel(activeSummary)}
-            showSystem={showSystem}
             promptRef={promptRef}
           />
         </main>

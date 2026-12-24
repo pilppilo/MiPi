@@ -87,15 +87,7 @@ function composer({
     configureConversation: configure,
     clearError,
   } as unknown as PiSession;
-  return (
-    <Composer
-      session={session}
-      name="Scout"
-      readOnly={readOnly}
-      showSystem={false}
-      promptRef={null}
-    />
-  );
+  return <Composer session={session} name="Scout" readOnly={readOnly} promptRef={null} />;
 }
 
 /** Mounts into the app's own root, which a sheet makes inert. */
@@ -133,8 +125,9 @@ describe("the message box on a phone", () => {
         queued: [{ submissionId: 7, mode: "followUp", text: "Later", withdrawable: true }],
       }),
     );
-    expect(isOpen(ui)).toBe(true);
-    expect(ui.host.textContent).toContain("Later");
+    // Sent, so it is in the chat: the box closes again (MIPI-157).
+    expect(isOpen(ui)).toBe(false);
+    expect(ui.host.textContent).not.toContain("Later");
   });
 
   it("shows Send only with something to send, Stop while a reply runs, and both when both apply", () => {
@@ -152,7 +145,7 @@ describe("the message box on a phone", () => {
   });
 
   it.each([true, false])(
-    "labels steers, queued inputs and stopping, and offers both sends (phone: %s)",
+    "sends one way while a reply runs, and not while it stops (phone: %s)",
     (narrow) => {
       phone = narrow;
       const sendDraft = vi.fn(() => false);
@@ -160,27 +153,18 @@ describe("the message box on a phone", () => {
         running: true,
         draft: "Hi",
         sendDraft,
-        queued: [
-          { submissionId: 7, mode: "steer" as const, text: "Correction", withdrawable: true },
-          { submissionId: 8, mode: "followUp" as const, text: "Later", withdrawable: true },
-        ],
       };
       const ui = open(given);
-      expect(ui.host.textContent).toContain("Steering");
-      expect(ui.host.textContent).toContain("Queued");
-      click(ui.host.querySelector(".prompt-queue-action button")!);
-      expect(sendDraft).toHaveBeenLastCalledWith(1, { mode: "followUp" });
+      expect(button("Send")?.title).toBe("Send");
       press("Enter", ui.host.querySelector("textarea"));
-      expect(sendDraft).toHaveBeenLastCalledWith(1, undefined);
+      expect(sendDraft).toHaveBeenLastCalledWith(1);
       ui.rerender(composer({ ...given, stopping: true }));
       expect(button("Stopping")?.disabled).toBe(true);
       expect(ui.host.querySelector('[role="status"]')?.textContent).toBe("Stopping");
-      expect(ui.host.querySelector(".prompt-queue-action")).toBeNull();
       ui.rerender(composer({ ...given, running: false, stopping: true }));
       expect(button("Stopping")?.disabled).toBe(true);
       expect(button("Send")?.disabled).toBe(true);
       expect(ui.host.querySelector('[role="status"]')?.textContent).toBe("Stopping");
-      expect(ui.host.querySelector(".prompt-queue-action")).toBeNull();
       sendDraft.mockClear();
       press("Enter", ui.host.querySelector("textarea"));
       expect(sendDraft).not.toHaveBeenCalled();
@@ -188,7 +172,7 @@ describe("the message box on a phone", () => {
       expect(button("Stopping")).toBeNull();
       expect(button("Send")?.disabled).toBe(false);
       press("Enter", ui.host.querySelector("textarea"));
-      expect(sendDraft).toHaveBeenLastCalledWith(1, undefined);
+      expect(sendDraft).toHaveBeenLastCalledWith(1);
     },
   );
 

@@ -9,14 +9,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { MAX_PROMPT_CHARACTERS, type PromptMode } from "../protocol.ts";
+import { MAX_PROMPT_CHARACTERS } from "../protocol.ts";
 import { ConversationEffortPicker, ConversationModelPicker } from "./ConversationDetails.tsx";
 import { sendsMessage } from "./keys.ts";
 import { PHONE_LAYOUT, PlusIcon, SendIcon, StopIcon } from "./marks.tsx";
 import { effortLevels, effortName, findModel, modelOptions } from "./models-settings.ts";
 import { ModelSheet, runningModel } from "./ModelSheet.tsx";
-import { queuedRows } from "./session/sending.ts";
-import { MessageStamp } from "./Transcript.tsx";
 import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
 import type { PiSession } from "./usePiSession.ts";
 
@@ -26,7 +24,6 @@ interface ComposerProps {
   readonly name: string | undefined;
   /** The open conversation is archived: nothing can be sent. */
   readonly readOnly: boolean;
-  readonly showSystem: boolean;
   readonly promptRef: Ref<HTMLTextAreaElement>;
 }
 
@@ -40,13 +37,14 @@ const typingLabel = (usernames: readonly string[]): string => {
 };
 
 /**
- * The message box (MIPI-129): the conversation's draft, what is queued behind a running reply, its model and thinking,
- * and Send and Stop. While a reply runs, Stop shows alone, and beside Send once there is text, so a phone can queue.
+ * The message box (MIPI-129): the conversation's draft, its model and thinking, and Send and Stop. While a reply runs,
+ * Stop shows alone, and beside Send once there is text. Send is the one way to send (MIPI-157): the agent reads the
+ * message soon and works out what it means, and the chat shows it meanwhile.
  *
  * On a phone (MIPI-168) it is one line at rest, and opens while it is typed in or holds something. Its model and
  * thinking are one pill, which opens a sheet.
  */
-export function Composer({ session, name, readOnly, showSystem, promptRef }: ComposerProps) {
+export function Composer({ session, name, readOnly, promptRef }: ComposerProps) {
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const typingConversationRef = useRef<number | undefined>(undefined);
   const { activeConversation, activeConversationId, options } = session;
@@ -149,10 +147,9 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
 
   useEffect(() => () => stopTyping(), [activeConversationId, isConnected]);
 
-  const send = (mode?: PromptMode): void => {
+  const send = (): void => {
     if (activeConversationId === undefined || readOnly || disabled || stopping) return;
-    if (session.sendDraft(activeConversationId, mode === undefined ? undefined : { mode }))
-      stopTyping();
+    if (session.sendDraft(activeConversationId)) stopTyping();
   };
 
   const submit = (event: SubmitEvent<HTMLFormElement>): void => {
@@ -166,13 +163,6 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
     // Held down, it would send again and again.
     if (!event.repeat) event.currentTarget.form?.requestSubmit();
   };
-
-  const queued =
-    activeConversation === undefined ? [] : queuedRows(activeConversation, session.sending);
-  // Behind a running reply, a message on its way is on its way to the queue.
-  const joining = running
-    ? session.sending.filter(({ conversationId }) => conversationId === activeConversationId)
-    : [];
 
   const now = phone ? runningModel(options, activeConversation) : undefined;
   const canChooseModel = now !== undefined && activeConversation !== undefined;
@@ -194,13 +184,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
   // A current agent with none to pick: a lone thinking menu would say nothing.
   const noModels = phone && known?.models.length === 0;
   const openOnPhone =
-    (typingHere && !readOnly) ||
-    sheetOpen ||
-    hasText ||
-    busy ||
-    error !== "" ||
-    stopping ||
-    queued.length + joining.length > 0;
+    (typingHere && !readOnly) || sheetOpen || hasText || busy || error !== "" || stopping;
 
   return (
     <form
@@ -270,52 +254,6 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
           Stopping
         </span>
       )}
-      {queued.length + joining.length === 0 ? null : (
-        <ol className="queued-inputs" aria-label="Queued messages">
-          {queued.map((input) => (
-            <li key={input.submissionId}>
-              <div className="queued-text">
-                {showSystem && input.stamp !== undefined ? (
-                  <MessageStamp stamp={input.stamp} />
-                ) : null}
-                {input.text}
-                {input.imageCount
-                  ? (input.text ? " " : "") + "[Image] ".repeat(input.imageCount).trimEnd()
-                  : null}
-              </div>
-              <span className="queued-state">{input.mode === "steer" ? "Steering" : "Queued"}</span>
-              {input.mode !== "steer" && canStop && !stopping && input.withdrawable ? (
-                <button
-                  className="queued-send"
-                  type="button"
-                  disabled={!isConnected}
-                  title="Steer at the next turn boundary"
-                  onClick={() => void session.sendNow(activeConversation!.id, input.submissionId)}
-                >
-                  Send now
-                </button>
-              ) : null}
-            </li>
-          ))}
-          {joining.map((message) => (
-            <li key={message.id}>
-              <div className="queued-text">
-                {message.text}
-                {message.images
-                  ? (message.text ? " " : "") + "[Image] ".repeat(message.images.length).trimEnd()
-                  : null}
-              </div>
-              <span className="queued-state">
-                {message.mode === "steer"
-                  ? "Steering"
-                  : message.mode === "followUp"
-                    ? "Queued"
-                    : "Sending"}
-              </span>
-            </li>
-          ))}
-        </ol>
-      )}
       <label className="visually-hidden" htmlFor="prompt">
         Message
       </label>
@@ -338,18 +276,6 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
         aria-keyshortcuts={touch ? "Meta+Enter Control+Enter" : "Enter Meta+Enter Control+Enter"}
         disabled={activeConversationId === undefined || readOnly}
       />
-      {canStop && hasText && !stopping && (
-        <div className="prompt-queue-action">
-          <button
-            className="queued-send"
-            type="button"
-            disabled={!isConnected || disabled}
-            onClick={() => send("followUp")}
-          >
-            Queue for later
-          </button>
-        </div>
-      )}
       <div className="prompt-controls">
         {available && (
           <>
@@ -458,9 +384,7 @@ export function Composer({ session, name, readOnly, showSystem, promptRef }: Com
               stopping
             }
             aria-label="Send"
-            title={
-              canStop ? "Steer at the next turn boundary" : running ? "Queue for later" : "Send"
-            }
+            title="Send"
           >
             <SendIcon />
           </button>

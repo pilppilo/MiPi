@@ -45,7 +45,6 @@ function render({
       session: session as PiSession,
       name: "MiPi",
       readOnly,
-      showSystem: false,
       promptRef: null,
     }),
   );
@@ -62,30 +61,23 @@ describe("the composer while a reply runs (MIPI-129)", () => {
     expect(buttons(render({ running: false }))).toEqual({ stop: false, send: true });
   });
 
-  it("offers no Stop or Send now from an agent without run control, or in an archived chat", () => {
-    for (const html of [
-      render({ control: false, inbox: [queued(7)] }),
-      render({ readOnly: true, inbox: [queued(7)] }),
-    ]) {
+  it("offers no Stop from an agent without run control, or in an archived chat", () => {
+    for (const html of [render({ control: false }), render({ readOnly: true })]) {
       expect(buttons(html)).toEqual({ stop: false, send: true });
-      expect(html).not.toContain("Send now");
-      expect(html).toContain("Message 7");
     }
   });
 
-  it("offers Queue for later while busy and shows Stopping until settlement", () => {
-    expect(render({ draft: "next" })).toContain("Queue for later");
-    expect(render({ draft: "next", running: false })).not.toContain("Queue for later");
-    const html = render({ draft: "next", stopping: true });
-    expect(html).toContain('role="status">Stopping');
-    expect(html).not.toContain("Queue for later");
+  it("offers one way to send, and shows Stopping until settlement", () => {
+    for (const running of [true, false]) {
+      const html = render({ draft: "next", running });
+      expect(html).toContain('aria-label="Send" title="Send"');
+      expect(html).not.toMatch(/Queue|Send now|Steer/);
+    }
+    expect(render({ draft: "next", stopping: true })).toContain('role="status">Stopping');
   });
 
-  it("offers Send now only on the owner's own web messages still waiting", () => {
-    const html = render({
-      inbox: [queued(7), queued(8, { withdrawable: false }), queued(9, { mode: "steer" })],
-    });
-    expect(html.match(/>Send now</g)).toHaveLength(1);
-    expect(html).toMatch(/Message 7.*Queued.*Send now.*Message 8.*Queued.*Message 9.*Steering/);
+  it("leaves waiting messages to the chat (MIPI-157)", () => {
+    const html = render({ inbox: [queued(7), queued(8, { mode: "steer" })] });
+    expect(html).not.toMatch(/Message [78]|Queued|Steering/);
   });
 });

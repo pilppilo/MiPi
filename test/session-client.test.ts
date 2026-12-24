@@ -10,6 +10,7 @@ import {
   mergeDiagEvents,
 } from "../src/client/session/diag-buffer.ts";
 import type { Platform, TimerHandle, Visibility } from "../src/client/session/platform.ts";
+import { pendingRows } from "../src/client/session/sending.ts";
 import { SessionClient } from "../src/client/session/session-client.ts";
 import type {
   Transport,
@@ -1488,7 +1489,14 @@ describe("drafts and instant send (MIPI-129)", () => {
     expect(made.client.getState().session.snapshots[1]?.queued).toHaveLength(0);
     made.transport.receive(receipt(id, "pending"));
     await turn();
-    expect(shown(made)).toEqual([]);
+    // It keeps its pictures here; the chat shows it and its queued copy as one row (`pendingRows`).
+    expect(shown(made)).toEqual([""]);
+    const state = made.client.getState();
+    const rows = pendingRows(state.session.snapshots[1]!, state.sending);
+    expect(rows).toMatchObject([
+      { kind: "own", message: { id } },
+      { kind: "queued", input: { submissionId: 5 } },
+    ]);
     expect(made.client.getState().session.snapshots[1]?.queued.map((q) => q.submissionId)).toEqual([
       4, 5,
     ]);

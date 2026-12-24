@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { queuedRows, sendingMessage, stillSending } from "../src/client/session/sending.ts";
+import {
+  pendingRows,
+  type SendingMessage,
+  sendingMessage,
+  stillSending,
+} from "../src/client/session/sending.ts";
 import type { ConversationSnapshot } from "../src/client/session/session-state.ts";
+import type { QueuedInput } from "../src/protocol.ts";
 
 const chat = (
   entries: readonly [id: number, text: string][],
@@ -31,6 +37,12 @@ const chat = (
 });
 const sent = (id: string, text: string, at: ConversationSnapshot) =>
   ({ ...sendingMessage(id, 1, text, at), state: "sent" }) as const;
+
+/** The rows below the reply: this tab's own by their id, the queue's by submission. */
+const shown = (snapshot: ConversationSnapshot, sending: readonly SendingMessage[]) =>
+  pendingRows(snapshot, sending).map((row) =>
+    row.kind === "own" ? row.message.id : row.input.submissionId,
+  );
 
 describe("messages on their way (MIPI-129)", () => {
   const before = chat([[3, "yes"]]);
@@ -75,9 +87,100 @@ describe("messages on their way (MIPI-129)", () => {
     const idle = chat([[3, "yes"]], [[9, "next"]]);
     expect(stillSending(sending, idle)).toBe(sending);
     // Not listed twice meanwhile.
-    expect(queuedRows(idle, sending)).toEqual([]);
+    expect(shown(idle, sending)).toEqual(["a"]);
     const busy = chat([[3, "yes"]], [[9, "next"]], true);
     expect(stillSending(sending, busy)).toEqual([]);
-    expect(queuedRows(busy, [])).toHaveLength(1);
+    expect(shown(busy, [])).toEqual([9]);
+  });
+});
+
+describe("photos and waiting messages in the chat (MIPI-157)", () => {
+  const picture = { mimeType: "image/png", data: "AA==" };
+  const photo = (id: string, submissionId: number, more: Partial<SendingMessage> = {}) =>
+    ({
+      ...sendingMessage(id, 1, "", chat([[3, "hi"]])),
+      state: "accepted",
+      images: [picture],
+      submissionId,
+      ...more,
+    }) satisfies SendingMessage;
+  const waiting = (submissionId: number, more: Partial<QueuedInput> = {}): QueuedInput => ({
+    submissionId,
+    mode: "steer",
+    text: "",
+    withdrawable: true,
+    ...more,
+  });
+  const view = (
+    placed: readonly (readonly [id: number, caption: string, images?: number])[],
+    queued: readonly QueuedInput[] = [],
+  ): ConversationSnapshot => {
+    const base = chat([[3, "hi"]], [], true);
+    return {
+      ...base,
+      queued,
+      entries: [
+        ...base.entries,
+        ...placed.map(([id, caption, images = 1]) => ({
+          ...base.entries[0]!,
+          id,
+          text: "[Image]",
+          caption,
+          images: Array.from({ length: images }, (_, index) => `/images/${id}/${index}`),
+        })),
+      ],
+    };
+  };
+
+  it("keeps a photo while it waits, and drops it in the view that places it", () => {
+    const sending = [photo("p", 7)];
+    const queued = view([], [waiting(7, { imageCount: 1 })]);
+    expect(stillSending(sending, queued)).toBe(sending);
+    expect(shown(queued, sending)).toEqual(["p"]);
+    // Its entry isn't named yet: that answer comes after this view.
+    expect(stillSending(sending, view([[9, ""]]))).toEqual([]);
+  });
+
+  it("takes no other photo for it: an older one, another caption or number, or a named entry's", () => {
+    const sending = [photo("p", 7)];
+    expect(stillSending(sending, view([]))).toBe(sending);
+    expect(stillSending(sending, view([[2, ""]]))).toBe(sending);
+    expect(stillSending(sending, view([[9, "other"]]))).toBe(sending);
+    expect(stillSending(sending, view([[9, "", 2]]))).toBe(sending);
+    const named = [photo("p", 7, { entryId: 10 })];
+    expect(stillSending(named, view([[9, ""]]))).toBe(named);
+    // Not accepted yet: nothing says which copy is its own.
+    const sentPhoto = [photo("p", 7, { state: "sent", submissionId: undefined })];
+    expect(stillSending(sentPhoto, view([[9, ""]]))).toBe(sentPhoto);
+  });
+
+  it("gives each placed photo to one message, also across views", () => {
+    const first = view([[9, ""]]);
+    const left = stillSending([photo("a", 7, { entryId: 9 }), photo("b", 8)], first);
+    expect(left.map(({ id }) => id)).toEqual(["b"]);
+    expect(stillSending(left, first)).toBe(left);
+    expect(
+      stillSending(
+        left,
+        view([
+          [9, ""],
+          [11, ""],
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  it("shows each message once, in the order it will be read", () => {
+    const snapshot = view(
+      [],
+      [
+        waiting(5, { mode: "followUp", text: "relay" }),
+        waiting(7, { imageCount: 1 }),
+        waiting(8, { text: "about the photo" }),
+      ],
+    );
+    const next = sent("next", "and this", snapshot);
+    expect(shown(snapshot, [photo("p", 7), next])).toEqual(["p", 8, "next", 5]);
+    expect(shown({ ...snapshot, id: 2 }, [next])).toEqual([7, 8, 5]);
   });
 });
