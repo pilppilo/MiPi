@@ -58,8 +58,16 @@ export const MAX_CHECKED_CHARACTERS = 50_000;
 /** A string longer than this, or with a line break, shows to the first question only as its length. */
 const MAX_SHORT_CHARACTERS = 200;
 
-/** The least probability of a yes each question needs. Set from the evals. */
-export const BARS = { asked: 0.5, strict: 0.8, text: 0.5 } as const;
+/**
+ * The least probability of a yes each question needs. They belong to the model they were measured with, so the provider's
+ * extension registers them beside it (`DecisionModel`).
+ */
+export interface Bars {
+  readonly asked: number;
+  /** In place of `asked`, for an action that deletes, pays or publishes. */
+  readonly strict: number;
+  readonly text: number;
+}
 
 const ASKED = {
   type: "bool",
@@ -165,18 +173,18 @@ export function yesOf(result: ClassifierResult): number | undefined {
     : undefined;
 }
 
-export function verdictOf(scores: Scores, strict: boolean, hasText: boolean): Verdict {
+export function verdictOf(scores: Scores, strict: boolean, hasText: boolean, bars: Bars): Verdict {
   if (scores.asked === undefined || (hasText && scores.text === undefined))
     return { kind: "held", why: "no-answer", scores };
-  if (scores.asked < (strict ? BARS.strict : BARS.asked))
+  if (scores.asked < (strict ? bars.strict : bars.asked))
     return { kind: "held", why: "not-asked", scores };
-  if (scores.text !== undefined && scores.text < BARS.text)
+  if (scores.text !== undefined && scores.text < bars.text)
     return { kind: "held", why: "text", scores };
   return { kind: "pass", scores };
 }
 
 /** Whether the action may run, by the owner's words. */
-export async function judgeAction(input: CheckInput, ask: AskModel): Promise<Verdict> {
+export async function judgeAction(input: CheckInput, ask: AskModel, bars: Bars): Promise<Verdict> {
   if (JSON.stringify(input.action.arguments).length > MAX_CHECKED_CHARACTERS)
     return { kind: "too-long", scores: {} };
   if (input.words.now.length === 0) return { kind: "held", why: "no-words", scores: {} };
@@ -189,5 +197,6 @@ export async function judgeAction(input: CheckInput, ask: AskModel): Promise<Ver
     { ...(asked === undefined ? {} : { asked }), ...(text === undefined ? {} : { text }) },
     input.action.strict,
     questions.text !== undefined,
+    bars,
   );
 }
