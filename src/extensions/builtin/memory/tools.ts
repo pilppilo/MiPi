@@ -13,7 +13,7 @@ import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { str, obj } from "../../../agent/pi/schema.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
 import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
-import { awaitApproval } from "../../../agent/approvals.ts";
+import { ApprovalSummaryDoc, awaitApproval, CARD_REASON } from "../../../agent/approvals.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import {
   cardArguments,
@@ -101,9 +101,10 @@ export const rememberTool: ToolRegistration = {
       const untrusted = untrustedToolNames(api.registry);
       if (!approved && (await contextTouched(tx, api.conversationId, untrusted))) {
         // As `untrustedGate`: arguments the card can't show in full are refused, never asked (MIPI-120 review).
-        return cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS
-          ? { kind: "unshowable" as const }
-          : { kind: "ask" as const };
+        if (cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS)
+          return { kind: "unshowable" as const };
+        (await tx.doc(ApprovalSummaryDoc, api.taskId)).reasonCode = CARD_REASON.outsideContent;
+        return { kind: "ask" as const };
       }
       const { source } = await origins.runOrigin(tx, api.conversationId);
       return addLesson(

@@ -1108,6 +1108,9 @@ describe("the browser tools on the harness", () => {
         expect(
           (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
         ).toBe(`${summary}. This chat holds private data from api.example.com.`);
+        expect(
+          (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.reasonCode,
+        ).toBe("private-data");
         expect(sandbox.calls).toEqual([]);
         await agent.decide(request, "deny");
         expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
@@ -1413,6 +1416,7 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
           backendLabel: "Cloud browser",
           hoursPerMonth: 50,
         });
+        expect(doc?.reasonCode).toBe("browser-off");
         expect(doc?.summary).toBe("Turn on the browser to open example.com/.");
         await agent.decide(request, "deny");
         expect(await done()).toMatchObject([{ isError: true, text: "Denied by the owner." }]);
@@ -2703,6 +2707,9 @@ describe("signing in in the browser with a vault login (PR 3d)", () => {
       expect(
         (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary,
       ).toBe("Sign in with App (jerome) on app.example.com/login in the browser");
+      expect(
+        (await agent.harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.reasonCode,
+      ).toMatch(/^vault-[a-z-]+$/);
       expect(sandbox.fills).toEqual([]);
       await agent.decide(request, "approve");
       const results = await done();

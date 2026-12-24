@@ -299,6 +299,8 @@ export type BrowserSignInResult =
       readonly account?: string;
       readonly host: string;
       readonly path: string;
+      /** Why it asks, for the log (MIPI-206). */
+      readonly reason: VaultAskReason;
     }
   | {
       readonly kind: "signed-in";
@@ -1879,6 +1881,7 @@ export class Vault implements AgentVault, EphemeralRows {
           ...(account === undefined ? {} : { account }),
           host: passed.host,
           path: passed.path,
+          reason: passed.reason,
         };
       }
       // A gate never sends: fail closed should that change.

@@ -30,6 +30,7 @@ import { describe, expect, it } from "vitest";
 import {
   ApprovalNotices,
   ApprovalSignal,
+  ApprovalSummaryDoc,
   approvalsIn,
   ApprovalTracker,
   ApprovalWatch,
@@ -881,6 +882,74 @@ describe("the approval watch", () => {
       expect(await describeApproval(agent.harness, ref!, new Map([["post", postTool]]), ctx)).toBe(
         undefined,
       );
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("logs which tool asked and why, and never what the call says (MIPI-206)", async () => {
+    const service = { name: "Tracker", tool: "create_issue" };
+    const stamps = [
+      { stamp: undefined, logged: { reason: "always-asks" } },
+      {
+        stamp: { reasonCode: "tool-ask-first", service },
+        logged: { reason: "tool-ask-first", service: "Tracker", serviceTool: "create_issue" },
+      },
+      // Not a code: left out, not logged.
+      { stamp: { reasonCode: "See https://private.example/plan" }, logged: {} },
+    ];
+    for (const { stamp, logged } of stamps) {
+      const agent = await openAgent([call("post", { text: "private plan" }), say("Posted.")]);
+      try {
+        const chat = await conversation(agent.harness);
+        await send(agent.harness, chat.id, "post private plan");
+        const graph = await pending(agent.harness);
+        const [ref] = approvalsIn(graph);
+        if (stamp !== undefined) {
+          await agent.harness.commit(async (tx) => {
+            Object.assign(await tx.doc(ApprovalSummaryDoc, ref!.taskId), {
+              summary: 'Post "private plan"',
+              reason: "private words",
+              ...stamp,
+            });
+          }, ctx);
+        }
+        const into = seen();
+        await approvalWatch(agent.harness, into).observe(graph, ctx);
+        expect(into.events).toHaveLength(1);
+        expect(into.events[0]!.detail).toEqual({
+          tool: "post",
+          ...logged,
+          expiresAt: ref!.expiresAt,
+        });
+        expect(JSON.stringify(into.events)).not.toContain("private");
+      } finally {
+        await agent.close();
+      }
+    }
+  });
+
+  it("logs a request before its answer, with its tool, when it was answered at once (MIPI-206)", async () => {
+    const agent = await openAgent([call("post", { text: "quick" }), say("Posted.")]);
+    try {
+      const chat = await conversation(agent.harness);
+      const submission = await send(agent.harness, chat.id, "post quick");
+      const graph = await pending(agent.harness);
+      const [ref] = approvalsIn(graph);
+      await resolveApproval(agent.harness, graph, ref!.id, answer("approve"), agent.clock.now, ctx);
+      await submission.wait(ctx);
+      const into = seen();
+      const watch = approvalWatch(agent.harness, into);
+      // Not awaited: both frames come before the first is logged, and the call has already ended.
+      void watch.observe(graph, ctx);
+      watch.answered(ref!.id);
+      await watch.observe(await graphOf(agent.harness), ctx);
+      expect(into.events.map(({ kind, detail }) => [kind, detail?.["tool"]])).toEqual([
+        ["approval.requested", "post"],
+        ["approval.resolved", undefined],
+      ]);
+      // What its tool stamped may be gone with the task: no reason is made up.
+      expect(into.events[0]!.detail).not.toHaveProperty("reason");
     } finally {
       await agent.close();
     }

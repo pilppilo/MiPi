@@ -24,7 +24,12 @@ import {
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
+import {
+  ApprovalSummaryDoc,
+  approvalsIn,
+  loggedCard,
+  resolveApproval,
+} from "../src/agent/approvals.ts";
 import { createBot, createSideChat } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { admitChecked } from "../src/agent/admission.ts";
@@ -1433,6 +1438,12 @@ describe("plug calls that only read (MIPI-199)", () => {
         const { ref } = await pending();
         expect(await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx)).toMatchObject({
           reasonCode: "vault-always-ask",
+        });
+        expect(await loggedCard(harness, ref, ctx)).toMatchObject({
+          tool: "plug_call",
+          reason: "vault-always-ask",
+          service: expect.any(String),
+          serviceTool: expect.any(String),
         });
         await decide("approve");
         expect((await done())[0]!.isError).toBe(false);

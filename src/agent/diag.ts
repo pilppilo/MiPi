@@ -20,13 +20,20 @@ import {
 } from "../protocol.ts";
 
 export const DIAG_TABLE = "app_diag_events";
-/** Rows kept in all: the oldest go as new ones come in. */
+/** Rows kept in all, but for the approval cards below: the oldest go as new ones come in. */
 export const DIAG_MAX_ROWS = 1_000;
 /**
  * Of those, the most `debug` rows kept. Debug rows are trimmed on their own, so a noisy one (`alarm.fired`, every
  * minute while work runs) never pushes out a warning or a fault.
  */
 export const DIAG_MAX_DEBUG_ROWS = 200;
+/** An approval card shown to the owner (`emitApprovalChange`). */
+export const APPROVAL_REQUESTED_KIND = "approval.requested";
+/**
+ * Approval cards kept, on their own beside the rest (MIPI-206): they are counted over days of use, and the messages of a
+ * busy day would push them out.
+ */
+export const DIAG_MAX_APPROVAL_ROWS = 500;
 export const DIAG_DEFAULT_LIMIT = 200;
 export const DIAG_MAX_LIMIT = 500;
 
@@ -214,10 +221,12 @@ export interface DiagLogOptions {
   readonly canWrite?: () => boolean;
   /** Each stored event, after the write (the live tail, COD-235). */
   readonly onEmit?: (event: DiagEvent) => void;
-  /** Rows kept other than `debug`. Default `DIAG_MAX_ROWS - DIAG_MAX_DEBUG_ROWS`. */
+  /** Rows kept other than `debug` and approval cards. Default `DIAG_MAX_ROWS - DIAG_MAX_DEBUG_ROWS`. */
   readonly maxRows?: number;
   /** `debug` rows kept. Default `DIAG_MAX_DEBUG_ROWS`. */
   readonly maxDebugRows?: number;
+  /** Approval cards kept. Default `DIAG_MAX_APPROVAL_ROWS`. */
+  readonly maxApprovalRows?: number;
   readonly now?: () => number;
 }
 
@@ -273,8 +282,8 @@ const COLUMNS =
   "id, ts, level, source, kind, outcome, summary, req_id, conv_id, task_id, duration_ms, detail";
 
 /**
- * The agent's diagnostic log, in raw Durable Object SQLite (`app_diag_events`), trimmed in two tiers: `debug` rows
- * and the rest each keep their own newest rows. The table is made on the first write,
+ * The agent's diagnostic log, in raw Durable Object SQLite (`app_diag_events`), trimmed in three tiers: `debug` rows,
+ * approval cards and the rest each keep their own newest rows. The table is made on the first write,
  * never by a read, so reading a fresh database writes nothing. `AUTOINCREMENT` keeps ids rising after the oldest rows
  * are trimmed and after a restart, so a reader's cursor never sees an id twice.
  */
@@ -284,6 +293,7 @@ export class DiagLog implements DiagSink {
   readonly #onEmit: ((event: DiagEvent) => void) | undefined;
   readonly #maxRows: number;
   readonly #maxDebugRows: number;
+  readonly #maxApprovalRows: number;
   readonly #now: () => number;
   #ready = false;
   #warned = false;
@@ -294,6 +304,10 @@ export class DiagLog implements DiagSink {
     this.#onEmit = options.onEmit;
     this.#maxRows = Math.max(1, Math.trunc(options.maxRows ?? DIAG_MAX_ROWS - DIAG_MAX_DEBUG_ROWS));
     this.#maxDebugRows = Math.max(1, Math.trunc(options.maxDebugRows ?? DIAG_MAX_DEBUG_ROWS));
+    this.#maxApprovalRows = Math.max(
+      1,
+      Math.trunc(options.maxApprovalRows ?? DIAG_MAX_APPROVAL_ROWS),
+    );
     this.#now = options.now ?? Date.now;
   }
 
@@ -326,12 +340,16 @@ export class DiagLog implements DiagSink {
         )
         .one();
       // Keeps the newest rows of the new one's tier (debug, or the rest): deletes the row `cap` back from the newest
-      // of that tier, and everything older in it. The other tier is left alone.
-      const debug = clean.level === "debug";
-      const tier = debug ? "level = 'debug'" : "level <> 'debug'";
+      // of that tier, and everything older in it. The other tiers are left alone.
+      const [tier, cap]: readonly [string, number] =
+        clean.level === "debug"
+          ? ["level = 'debug'", this.#maxDebugRows]
+          : clean.kind === APPROVAL_REQUESTED_KIND
+            ? [`level <> 'debug' AND kind = '${APPROVAL_REQUESTED_KIND}'`, this.#maxApprovalRows]
+            : [`level <> 'debug' AND kind <> '${APPROVAL_REQUESTED_KIND}'`, this.#maxRows];
       this.#sql.exec(
         `DELETE FROM ${DIAG_TABLE} WHERE ${tier} AND id <= (SELECT id FROM ${DIAG_TABLE} WHERE ${tier} ORDER BY id DESC LIMIT 1 OFFSET ?)`,
-        debug ? this.#maxDebugRows : this.#maxRows,
+        cap,
       );
       event = { id, ...clean };
     } catch (error) {

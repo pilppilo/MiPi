@@ -23,7 +23,7 @@ import { composeMipi } from "../src/agent/composition.ts";
 import { MAX_TEXT } from "../src/agent/outbound.ts";
 import { AgentSettings } from "../src/agent/settings.ts";
 import { Vault } from "../src/agent/vault.ts";
-import { ApprovalSummaryDoc } from "../src/agent/approvals.ts";
+import { ApprovalSummaryDoc, loggedCard } from "../src/agent/approvals.ts";
 import {
   inheritOrigins,
   mergeOriginEntries,
@@ -422,11 +422,15 @@ describe("vault tools", () => {
   );
 
   it("asks on a second secret read in the same turn", () =>
-    withAgent("second-read", async ({ bot, decide, pending, save, sent, turn, vault }) => {
+    withAgent("second-read", async ({ bot, decide, harness, pending, save, sent, turn, vault }) => {
       const reader = await bot("Reader");
       const id = await save(reader);
       const done = await turn(reader, "web", [get(id)], [get(id)]);
       const request = await pending();
+      expect(await loggedCard(harness, request.ref, ctx)).toEqual({
+        tool: "secret_get",
+        reason: "vault-untrusted-run",
+      });
       expect(sent).toHaveLength(1);
       await decide(request, "approve");
       expect(await done()).toMatchObject([{ isError: false }, { isError: false }]);
@@ -887,6 +891,10 @@ describe("the egress lock (MIPI-119)", () => {
       expect((await harness.snapshot(ApprovalSummaryDoc, request.ref.taskId, ctx))?.summary).toBe(
         `Fetch news.example/today (with a query). This chat holds private data from ${host}.`,
       );
+      expect(await loggedCard(harness, request.ref, ctx)).toEqual({
+        tool: "web_fetch",
+        reason: "private-data",
+      });
       await decide(request, "approve");
       expect(await done()).toMatchObject([{ isError: false }]);
       expect(fetched).toEqual(["https://news.example/today?q=1"]);

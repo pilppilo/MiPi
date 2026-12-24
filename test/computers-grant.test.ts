@@ -226,6 +226,7 @@ describe("the owner's time-limited yes (MIPI-153 Milestone 4)", () => {
       const asked = await agent.turn([["bash", { command: "rm -rf build" }]]);
       const card = await agent.card();
       expect(card.summary).toBe("Change files and run commands on Desk PC (0123abcd)");
+      expect(card.reasonCode).toBe("no-grant");
       expect(card.reason).toContain(`Folders: ${ROOT}.`);
       expect(card.reason).toContain("full permissions");
       expect(card.reason).toContain("MiPi can't see what they send");

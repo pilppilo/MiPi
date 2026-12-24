@@ -36,6 +36,7 @@ import { AgentSettings } from "../../../agent/settings.ts";
 import {
   ApprovalSummaryDoc,
   awaitApproval,
+  CARD_REASON,
   cardArguments,
   clipForCard,
 } from "../../../agent/approvals.ts";
@@ -245,8 +246,9 @@ async function askUnderLock(
     const origins = await readOrigins(tx, api.conversationId);
     if (origins.length === 0) return "clean";
     if (cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS) return "too-long";
-    (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
-      `${summary}. This chat holds private data from ${describeOrigins(origins)}.`;
+    const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
+    card.summary = `${summary}. This chat holds private data from ${describeOrigins(origins)}.`;
+    card.reasonCode = CARD_REASON.privateData;
     return "ask";
   }, context);
   switch (check) {
@@ -318,6 +320,7 @@ async function offerToTurnOn(
     const doc = await tx.doc(ApprovalSummaryDoc, api.taskId);
     doc.summary = summary;
     doc.browserRequest = request;
+    doc.reasonCode = "browser-off";
     return "ask";
   }, context);
   switch (check) {
@@ -1064,7 +1067,9 @@ export const browserSignInTool: ToolRegistration = {
         await api.memo<SignInBound>(SIGN_IN_BOUND, binding, context);
         await api.commit(async (tx) => {
           // The account too, so the owner can tell two logins for one site apart (MIPI-111).
-          (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
+          const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
+          card.reasonCode = `vault-${result.reason}`;
+          card.summary =
             `Sign in with ${result.secretName}${result.account === undefined ? "" : ` (${result.account})`} ` +
             `on ${clipForCard(result.host + result.path)} in the browser`;
         }, context);

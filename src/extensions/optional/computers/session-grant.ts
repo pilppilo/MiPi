@@ -138,6 +138,7 @@ export async function requireSessionGrant(
       card.summary = `Change files and run commands on ${visible(computer.name)} (${computer.id.slice(0, 8)})`;
       const folders = clipForCard(computer.roots.map(visible).join(", ") || "none", 600);
       const touched = await contextTouched(tx, conversationId, untrustedToolNames(api.registry));
+      card.reasonCode = "no-grant";
       card.reason = `${touched ? UNTRUSTED : ""}Folders: ${folders}. ${RISK}`;
     }, context);
     const step = await awaitApproval(api, context);

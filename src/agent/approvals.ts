@@ -48,7 +48,7 @@ import {
   type ApprovalSummary,
   MAX_APPROVAL_ARGUMENTS_CHARACTERS,
 } from "../protocol.ts";
-import type { DiagSink } from "./diag.ts";
+import { APPROVAL_REQUESTED_KIND, type DiagSink } from "./diag.ts";
 import type { Origins } from "./origin.ts";
 
 /** The name of core's approvals extension: the gate. */
@@ -89,6 +89,19 @@ export function deniedText(note: string | undefined): string {
   const said = note?.trim();
   return said ? `Denied by the owner. Their note: ${said}` : "Denied by the owner.";
 }
+
+/**
+ * Why a card was shown, as the log counts it (MIPI-206), for reasons more than one tool has. A tool with a reason of its
+ * own stamps its own code (`ApprovalSummaryDoc.reasonCode`): lower-case words with dashes, never anything from the call.
+ */
+export const CARD_REASON = {
+  /** The tool asks every time. Logged for a card whose tool stamped no code. */
+  always: "always-asks",
+  /** The chat holds private data (the egress lock). */
+  privateData: "private-data",
+  /** The chat read outside content that the model can still see. */
+  outsideContent: "outside-content",
+} as const;
 
 export const EXPIRED_TEXT = "Approval timed out without an answer; the action was not run.";
 
@@ -281,6 +294,15 @@ async function callOf(
   const record = await harness.getTask(taskId, context);
   // `getTask` keeps ended tasks: only one still waiting is asking.
   if (record === undefined || record.state.status !== "sleeping") return undefined;
+  return callIn(harness, record, context);
+}
+
+/** The call in a tool task's record, whether or not the task still waits. */
+async function callIn(
+  harness: Harness,
+  record: NonNullable<Awaited<ReturnType<Harness["getTask"]>>>,
+  context: Context,
+): Promise<{ readonly name: string; readonly arguments: CallArguments } | undefined> {
   // pi-ledger L14: a tool task's input is Pi Durable's `ToolTaskInput`; the graph names the task but not its call.
   const input = record.input as ToolTaskInput;
   switch (input.kind) {
@@ -317,6 +339,11 @@ export const ApprovalSummaryDoc = defineDoc<{
    */
   reason?: string;
   reasonCode?: string;
+  /**
+   * For a call to a tool of an outside service: the service and that tool, by the names MiPi has stored for them, never
+   * as the model wrote them. For the log (MIPI-206); additive, so the version stays.
+   */
+  service?: { name: string; tool: string };
   browserRequest?: BrowserRequest;
 }>({
   kind: "app.approval-summary",
@@ -370,6 +397,48 @@ export async function describeApproval(
     ...(typeof doc?.reason === "string" ? { reason: doc.reason } : {}),
     ...(typeof doc?.reasonCode === "string" ? { reasonCode: doc.reasonCode } : {}),
     ...(browserRequest === undefined ? {} : { browserRequest }),
+  };
+}
+
+/** What the log keeps of a card (MIPI-206): which tool asked and why. Never its arguments, its words or an address. */
+export type LoggedCard = {
+  readonly tool: string;
+  readonly reason?: string;
+  readonly service?: string;
+  readonly serviceTool?: string;
+};
+
+const REASON_SHAPE = /^[a-z][a-z-]{0,39}$/;
+
+/**
+ * Which tool shows the card for `ref`, and why. Also for a card already answered or ended, whose tool is still known;
+ * its reason is left out when what the tool stamped went with the task. Undefined when the call can't be read.
+ */
+export async function loggedCard(
+  harness: Harness,
+  ref: ApprovalRef,
+  context: Context,
+): Promise<LoggedCard | undefined> {
+  const record = await harness.getTask(ref.taskId, context);
+  if (record === undefined) return undefined;
+  const call = await callIn(harness, record, context);
+  if (call === undefined) return undefined;
+  const doc = await harness.snapshot(ApprovalSummaryDoc, ref.taskId, context);
+  // Stored data: checked. A code that isn't one is no reason to log its text.
+  const stamped = doc?.reasonCode;
+  const reason =
+    typeof stamped === "string" && REASON_SHAPE.test(stamped)
+      ? stamped
+      : stamped === undefined && record.state.status === "sleeping"
+        ? CARD_REASON.always
+        : undefined;
+  const service = doc?.service;
+  return {
+    tool: call.name,
+    ...(reason === undefined ? {} : { reason }),
+    ...(typeof service?.name === "string" && typeof service.tool === "string"
+      ? { service: service.name, serviceTool: service.tool }
+      : {}),
   };
 }
 
@@ -521,8 +590,13 @@ export class ApprovalTracker {
   }
 }
 
-/** The diagnostic event for one change. */
-export function emitApprovalChange(diag: DiagSink, change: ApprovalChange, now: number): void {
+/** The diagnostic event for one change. `card` says which tool asked and why, for a request (MIPI-206). */
+export function emitApprovalChange(
+  diag: DiagSink,
+  change: ApprovalChange,
+  now: number,
+  card?: LoggedCard,
+): void {
   const { ref } = change;
   const base = {
     source: "gate",
@@ -534,10 +608,13 @@ export function emitApprovalChange(diag: DiagSink, change: ApprovalChange, now: 
     diag.emit({
       ...base,
       level: "info",
-      kind: "approval.requested",
+      kind: APPROVAL_REQUESTED_KIND,
       outcome: "held",
       summary: "A tool call waits for the owner's approval",
-      ...(ref.expiresAt === undefined ? {} : { detail: { expiresAt: ref.expiresAt } }),
+      detail: {
+        ...card,
+        ...(ref.expiresAt === undefined ? {} : { expiresAt: ref.expiresAt }),
+      },
     });
     return;
   }
@@ -905,11 +982,10 @@ export class ApprovalWatch {
 
   /** Takes one graph update; the promise settles when its notices are sent (for `waitUntil`). Never rejects. */
   observe(graph: TaskGraph, context: Context): Promise<void> {
-    const { diag, now } = this.#options;
-    const at = now();
+    const at = this.#options.now();
     const changes = this.#tracker.update(graph, at);
     if (changes.length === 0) return this.#queue;
-    for (const change of changes) emitApprovalChange(diag, change, at);
+    this.#log(changes, at, context);
     return this.#notice(
       changes.flatMap((change) => (change.kind === "requested" ? [change.ref] : [])),
       context,
@@ -919,6 +995,29 @@ export class ApprovalWatch {
   /** Settles when every queued notice has: awaited before the harness closes. */
   settled(): Promise<void> {
     return this.#queue;
+  }
+
+  /**
+   * Logs `changes` in their order, on the queue: which tool asked and why is read off the call first (MIPI-206). A
+   * request is logged even when that can't be read, and never holds up its card for longer than the read.
+   */
+  #log(changes: readonly ApprovalChange[], at: number, context: Context): void {
+    const { harness, diag, report } = this.#options;
+    this.#queue = this.#queue
+      .then(async () => {
+        for (const change of changes) {
+          let card: LoggedCard | undefined;
+          if (change.kind === "requested") {
+            try {
+              card = await loggedCard(harness, change.ref, context);
+            } catch (error) {
+              report(error);
+            }
+          }
+          emitApprovalChange(diag, change, at, card);
+        }
+      })
+      .catch(report);
   }
 
   #notice(requested: readonly ApprovalRef[], context: Context): Promise<void> {

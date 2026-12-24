@@ -12,7 +12,12 @@ import { clip } from "../../../lib/fence.ts";
 import { htmlToText, tidyText } from "../../../lib/html-text.ts";
 import { MIPI_VERSION } from "../../../version.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
-import { ApprovalSummaryDoc, awaitApproval, clipForCard } from "../../../agent/approvals.ts";
+import {
+  ApprovalSummaryDoc,
+  awaitApproval,
+  CARD_REASON,
+  clipForCard,
+} from "../../../agent/approvals.ts";
 import { describeOrigins, readOrigins } from "../../../agent/egress-lock.ts";
 import {
   FETCH_TIMEOUT_MS,
@@ -212,8 +217,9 @@ export function createWebFetchTool(options: WebFetchOptions): ToolRegistration {
         const locked = await api.commit(async (tx) => {
           const origins = await readOrigins(tx, api.conversationId);
           if (origins.length === 0) return false;
-          (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
-            `${describeFetch(address)}. This chat holds private data from ${describeOrigins(origins)}.`;
+          const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
+          card.summary = `${describeFetch(address)}. This chat holds private data from ${describeOrigins(origins)}.`;
+          card.reasonCode = CARD_REASON.privateData;
           return true;
         }, context);
         if (locked) {

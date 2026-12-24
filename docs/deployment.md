@@ -151,13 +151,25 @@ Run [`spike-probe.yml`](../.github/workflows/spike-probe.yml) manually to check 
 
 ## Diagnostic events
 
-The agent keeps its last 1,000 diagnostic events (hops, holds and faults, never message text) in its own SQLite, outside backups. Debug events have their own 200 of those rows, so frequent ones can't push out warnings and errors. Read them with the admin credentials:
+The agent keeps its last 1,000 diagnostic events (hops, holds and faults, never message text) in its own SQLite, outside backups. Debug events have their own 200 of those rows, so frequent ones can't push out warnings and errors. Approval cards (`approval.requested`) keep another 500 rows of their own. Read them with the admin credentials:
 
 ```
 GET /api/admin/events?after=<id>&source=<source>&level=warn,error&limit=<1-500>
 ```
 
 Every parameter is optional; `limit` defaults to 100. The answer is `{ events, health }`, oldest event first. It works whatever the agent's state, refused or in maintenance included, and writes nothing. A request the Worker refuses before it reaches the agent (a wrong webhook secret, relay token or admin token, a cross-site WebSocket) is never stored. It goes to Cloudflare's logs as a `"source":"worker"` event.
+
+Each approval card shown is one `approval.requested` event with `source=gate`. Its `detail` says which tool asked (`tool`) and why (`reason`), and for a plug call also the plug (`service`) and its tool (`serviceTool`). It never holds the call's arguments, the card's words or an address. A few of the reasons:
+
+- `private-data`: the chat holds private data.
+- `outside-content`: the chat read outside content.
+- `always-asks`: the tool asks every time.
+- `no-grant`: a computer has no time allowed yet.
+- `browser-off`: the browser has to be turned on first.
+- `vault-…`: the Vault's own reason, such as `vault-first-use`.
+- `tool-ask-first`: a plug's tool is set to Ask first.
+
+To count cards, read with `source=gate&limit=500`, and page with `after` until nothing comes back.
 
 ## Scheduled checks
 
