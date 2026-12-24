@@ -180,6 +180,16 @@ describe("a web address in a call's arguments", () => {
       { domain: "secret.evil.sh" },
       { hosts: "github.com, secret.evil.example" },
       { id: "0x01020304/secret" },
+      { id: "198.51.100/secret" },
+      { query: "read 2130706433?s=1 now" },
+      { query: "is 192.0.2.7, up" },
+      { query: "read [2001:db8::dead:beef] now" },
+      { hosts: "a.example, [2001:db8::1]" },
+      { host: "2001:db8::dead:beef" },
+      { host: 2130706433 },
+      // A parser drops a tab or a line break, also with a space elsewhere in the text.
+      { query: "see evil.\tcom/secret" },
+      { query: "see htt\tps:\t/\t/\tevil.\nexample/secret" },
       { id: "16909060/secret" },
     ]) {
       expect(namesOne(value), JSON.stringify(value)).toBe(true);
@@ -207,7 +217,12 @@ describe("a web address in a call's arguments", () => {
       { id: "vite.config.ts", path: "notes.en.md", file: "docs/a.test.ts" },
       { version: "1.11.0", tag: "0.1.0-alpha.12", score: "9.5/10", when: "24/7, 2026/12" },
       { query: "R&D & more; 100% of it, C:\\users\\me" },
-      { query: "First line.\nsrc/agent next\n\nis it done?" },
+      { query: "First line\n- src/agent next\n\nis it done?" },
+      // A search by sender, and numbers with a slash that are no address.
+      { query: "from:boss@mail.example.com" },
+      { query: "from:boss@example.com is:unread" },
+      { query: "rated 9.5/10, 24/7, OAuth 1.0/2.0, at [10:30:15]" },
+      { path: "docs/1.2.3/notes.md" },
       // A name alone in a sentence, with nothing after it.
       { query: "is docs.example.org down?" },
     ]) {

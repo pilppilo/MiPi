@@ -217,6 +217,8 @@ export function createWebFetchTool(options: WebFetchOptions): ToolRegistration {
           maxTokens: MAX_ANSWER_TOKENS,
         });
       } catch (error) {
+        // Stopped by the owner: nothing to try again.
+        if (context.abortSignal?.aborted === true) throw error;
         // Never the page itself in its place: the chat asked for an answer so that the page stays out of it.
         throw new Error(
           `The page was fetched but not read: ${error instanceof Error ? error.message : "the model request failed"}. Try again.`,

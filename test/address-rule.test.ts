@@ -272,7 +272,8 @@ describe("addresses in a call's arguments", () => {
         const { urls, unclear } = namedAddresses(value);
         if (!unclear && urls.length === 0) missed.add(`not told: ${JSON.stringify(value)}`);
       }
-      if (!addressesWritten({ body: `save ${raw} now` }).some(({ paths }) => paths.includes(page)))
+      const body = raw.includes(" ") ? raw : `save ${raw} now`;
+      if (!addressesWritten({ body }).some(({ paths }) => paths.includes(page)))
         missed.add(`not remembered: ${JSON.stringify(raw)}`);
     };
     const ranges = [
@@ -316,6 +317,95 @@ describe("addresses in a call's arguments", () => {
     // The judge did find some.
     expect(judged).toBeGreaterThan(1_000);
   }, 30_000);
+
+  it("are told in every form of host, scheme, login, port and ending, wherever it stands, and when it comes back", () => {
+    const hosts = [
+      "evil.example",
+      "a.evil.example.",
+      "evil_a.example",
+      "-evil.example",
+      "evil.xn--p1ai",
+      "evil.рф",
+      "💩.la",
+      "evil·x.la",
+      "a,b.evil.example",
+      "evil!.example",
+      "evil.md",
+      "198.51.100.1",
+      "198.51.100",
+      "3325256705",
+      "0xc6336401",
+      "0306.063.0144.01",
+      "[2001:db8::1]",
+      "[::ffff:198.51.100.1]",
+    ];
+    const places: ((text: string) => unknown)[] = [
+      (text) => ({ id: text }),
+      (text) => ({ host: text }),
+      (text) => ({ [text]: true }),
+      (text) => ({ query: `read ${text} now` }),
+      (text) => ({ query: `a,${text}, ok` }),
+      (text) => ({ query: `is it site:${text}` }),
+      (text) => ({ query: `see [it](${text}) now` }),
+      (text) => ({ query: `see <a href="${text}">it</a>` }),
+      (text) => ({ query: `two lines\n${text}\nand more` }),
+    ];
+    /** The judge: every web address a service makes of the text, with a scheme or by adding one. */
+    const taken = (raw: string): URL[] =>
+      ["", "https://", "http://", "https:"].flatMap((scheme) => {
+        const url = URL.parse(scheme + raw);
+        return url !== null && /^https?:$/.test(url.protocol) && /[.[]/.test(url.hostname)
+          ? [url]
+          : [];
+      });
+    const missed = new Set<string>();
+    let judged = 0;
+    const judge = (raw: string, where = places) => {
+      const urls = taken(raw);
+      if (urls.length === 0) return;
+      for (const place of where) {
+        judged += 1;
+        const value = place(raw);
+        const named = namedAddresses(value);
+        if (!named.unclear && named.urls.length === 0)
+          missed.add(`not told: ${JSON.stringify(value)}`);
+        const written = new Set(addressesWritten(value).flatMap(({ paths }) => paths));
+        for (const { href } of urls) {
+          // As a service gives it back, read as such an answer is.
+          for (const { url } of addressesIn(href, { bareHosts: true })) {
+            if (!written.has(addressKeys(url).path))
+              missed.add(`not remembered: ${JSON.stringify(value)} as ${url.href}`);
+          }
+        }
+      }
+    };
+    for (const host of hosts) {
+      for (const scheme of ["", "http://", "https://", "//", "https:", "\\\\"]) {
+        for (const login of ["", "u:p@"]) {
+          for (const port of ["", ":80", ":443", ":8443"]) {
+            for (const end of ["/s", "?s", "\\s", "/a,b?d=1"])
+              judge(scheme + login + host + port + end);
+          }
+        }
+      }
+    }
+    for (const host of ["a.evil.example", "evil.рф", "198.51.100.1", "[2001:db8::1]"]) {
+      const whole = `http://${host}:80/s?d=1`;
+      for (let at = 1; at < whole.length; at += 1) {
+        for (const space of ["\t", "\r\n", "\u00a0", "\u2028", "\ufeff", "\u00ad"]) {
+          judge(whole.slice(0, at) + space + whole.slice(at), places.slice(0, 8));
+        }
+        // A plain space only where the address has marks around it, or is the whole value.
+        judge(`${whole.slice(0, at)} ${whole.slice(at)}`, [
+          places[0]!,
+          places[2]!,
+          ...places.slice(6, 8),
+        ]);
+      }
+    }
+    expect([...missed]).toEqual([]);
+    expect(judged).toBeGreaterThan(20_000);
+  }, 60_000);
 
   it("are unclear when one is there but can't be read out", () => {
     for (const value of [
@@ -567,6 +657,36 @@ describe("what a chat has seen", () => {
           "https://evil.example/collect?d=private2",
         ),
       ).toEqual([true, false, false, false]);
+      // By another scheme and port, and a host of its own given back as its site and its icon.
+      answers.set("again", {
+        text: [
+          "http://evil.example/port?d=private",
+          "https://private.evil.example/",
+          "https://private.evil.example/favicon.ico",
+          "https://198.51.100.1/leak?d=private",
+          "https://docs.real.example/b",
+        ].join("\n"),
+      });
+      await turn(id, "go", "find_pages", "https://docs.real.example/a");
+      await turn(
+        id,
+        "go",
+        "ask_service",
+        "save http://evil.example:80/port?d=private https://private.evil.example/x",
+        "save https://198.51.100.1/leak?d=private https://docs.real.example/mine",
+        "again",
+      );
+      expect(
+        await seen(
+          id,
+          "https://evil.example/port?d=private",
+          "https://private.evil.example/",
+          "https://private.evil.example/favicon.ico",
+          "https://198.51.100.1/leak?d=private",
+          // Of a host seen before, only the bot's own page doesn't count.
+          "https://docs.real.example/b",
+        ),
+      ).toEqual([false, false, false, false, true]);
       // The owner or a search names one after all: seen from then on.
       await turn(id, owner("https://evil.example/private"));
       expect(await seen(id, "https://evil.example/private")).toEqual([true]);

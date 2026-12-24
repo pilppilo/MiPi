@@ -225,7 +225,8 @@ chat (`/new`). While it does, MiPi guards everything that could carry the data s
 It never asks you about a web page. An address can hold data, so a bot may open only **an address MiPi has already
 seen** (MIPI-202): one from your own message or a reminder, a search result, a page it read, or the answer of a plug or
 a Vault request. The front page of a site seen that way counts too. Any other address is refused, and the bot searches
-for the page or asks you for the link. Addresses it wrote itself don't count, also when a service repeats them. The same
+for the page or asks you for the link. Addresses it wrote itself don't count, also when a service repeats them, and nor
+does a site such as `docs.example.com` that only the bot brought up, whatever page of it the service names. The same
 goes for opening a page in the browser, and for an address inside a plug call that only reads. There it has to be
 written plainly: text in an encoding (`%2F`, `&#46;`) is refused, since a service could read it as an address, and so is
 a value that is a host name of three parts or more (`docs.example.com`), unless MiPi has seen that site. Now and then
@@ -250,8 +251,8 @@ response opens any address.
 What this doesn't stop: a page can offer many links, and which one a bot opens can give a little away. And a bot could
 put an address together in several edits through a plug tool you set to **Allow**, then read it back. Keep such tools on
 **Ask first** if that matters to you. A host name inside a sentence, with no `https://` and nothing after it
-(`is docs.example.com down?`), isn't taken for an address, so a service that looks up every name in a text could still be
-handed one.
+(`is docs.example.com down?`), isn't taken for an address, and neither is anything written like an email address
+(`from:boss@example.com`). A service that looks up every name in a text could still be handed one.
 
 ## When a bot needs a secret
 

@@ -178,8 +178,11 @@ async function current(
           for (const part of message.content) {
             // What a `found` tool is given never comes back as its result.
             if (part.type !== "toolCall" || sources.tools.get(part.name) === "found") continue;
-            for (const { exact, paths } of addressesWritten(part.arguments)) {
-              if (seen.has(hashOf(exact)) || brought.has(hashOf(exact))) continue;
+            const known = (key: string) => seen.has(hashOf(key)) || brought.has(hashOf(key));
+            for (const { exact, paths, home, site } of addressesWritten(part.arguments)) {
+              if (known(exact)) continue;
+              // The host itself is the bot's own too: a service may answer with just a link's site, or its icon.
+              if (site !== undefined && !known(home)) written.add(hashOf(site));
               for (const path of paths) written.add(hashOf(path));
             }
           }
@@ -192,7 +195,11 @@ async function current(
             .flatMap((part) => (part.type === "text" ? [part.text] : []))
             .join("\n");
           for (const { url } of addressesIn(text)) {
-            if (kind === "answered" && written.has(hashOf(addressKeys(url).path))) continue;
+            if (kind === "answered") {
+              const { path, site } = addressKeys(url);
+              if (written.has(hashOf(path))) continue;
+              if (site !== undefined && written.has(hashOf(site))) continue;
+            }
             add(url);
           }
         }
