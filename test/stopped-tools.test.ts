@@ -225,6 +225,18 @@ describe("a tool call the owner stops", () => {
         await main.submit({ type: "input", content: "did it work?", requestId: "web:2" }, ctx)
       ).wait(ctx);
       expect(requests.at(-1)).toContain("may have happened anyway");
+      // Then that the owner stopped it (MIPI-196), after the tool's result.
+      const asked = (JSON.parse(requests.at(-1)!) as { role: string; content: unknown }[]).filter(
+        ({ role }) => role !== "system",
+      );
+      expect(asked.map(({ role }) => role)).toEqual([
+        "user",
+        "assistant",
+        "toolResult",
+        "user",
+        "user",
+      ]);
+      expect(asked[3]!.content).toContain("The owner stopped your reply");
     } finally {
       await harness.close(ctx);
     }

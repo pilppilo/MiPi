@@ -11,17 +11,25 @@ import type { ImageContent } from "./pi/images.ts";
  * in the record), abort the run, then start what stayed queued. The record (`app.run-control`) makes a retried command
  * return the same text without stopping a newer run, and lets the next start finish a Stop that a restart cut short.
  *
+ * The model has to know about it too (MIPI-196), or it goes back to the stopped request later. The commit just before
+ * the abort queues a note that says so (`stop-notes.ts`), and the one after it gives the model back the text it had
+ * written, which Pi Durable leaves out and the owner still sees ("carry on", "make that shorter").
+ *
  * A run that answers work a parent (MiPi or a purpose bot) handed this bot is stopped through that work's own control
  * (`worker-control.ts`, MIPI-157 PR 4), begun in the same commit: it tells the bot's model the work is cancelled, drops
  * a late answer and tells the parent. Never the two one after the other: whichever came first would start what the other
  * is about to stop. `stopWorker` is the Stop from the parent's chat, for all the parent has there.
  */
+import type { AssistantMessage } from "./pi/ai.ts";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
   abortConversation,
+  AssistantEntry,
   type Conversation,
   type ConversationId,
+  type Cursor,
   defineDoc,
+  type EntryId,
   type Harness,
   InboxDoc,
   LiveDoc,
@@ -32,10 +40,12 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { archivedRefusal, isArchived } from "./archive.ts";
+import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 import { isPaused } from "./gates.ts";
 import { noteHalt } from "./halts.ts";
 import type { Origins } from "./origin.ts";
 import { PAUSED_REPLY } from "./spend.ts";
+import { queueStopNote, STOPPED_NOTE } from "./stop-notes.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { beginOwnerStop, driveWorkerControl, resumeWorkerControls } from "./worker-control.ts";
 import { parseStamp, QUEUE_RESUMED_KIND, userInputText } from "../protocol.ts";
@@ -54,6 +64,10 @@ type StopRecord = {
   withdrawn: string[];
   /** `stopping`: the run is still to abort. `restarting`: what stayed queued is still to start. */
   readonly phase: "stopping" | "restarting" | "done";
+  /** The inputs of the run to abort, for the note. Unset when none ran, and in an older build's Stop, which has none. */
+  readonly aborts?: number[];
+  /** That run's first entry, which stays its own: it tells the run from a newer one, and where its entries begin. */
+  readonly first?: number;
   /** The workers' controls that end the run in this Stop's place, by request id. An older build aborts it itself. */
   readonly controls?: string[];
 };
@@ -78,8 +92,35 @@ const textOf = ({ content }: TakenInput): string =>
 const copyStop = (stop: StopRecord): StopRecord => ({
   ...stop,
   withdrawn: [...stop.withdrawn],
+  ...(stop.aborts === undefined ? {} : { aborts: [...stop.aborts] }),
   ...(stop.controls === undefined ? {} : { controls: [...stop.controls] }),
 });
+
+const stopNoteId = ({ requestId }: StopRecord): string => `stopped:${requestId}`;
+
+/** What an abort left of an answer, as the model gets it back: its text alone, as an answer that ended there. */
+function halfAnswer(message: AssistantMessage): AssistantMessage | undefined {
+  // As a cut response (`cut-stream.ts`): a provider can refuse partial thinking, or a text signature, back.
+  const content = message.content.flatMap((part) =>
+    part.type === "text" && part.text.trim().length > 0
+      ? [{ type: "text" as const, text: part.text }]
+      : [],
+  );
+  if (content.length === 0) return undefined;
+  const { api, provider, model, timestamp } = message;
+  const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  return {
+    role: "assistant",
+    api,
+    provider,
+    model,
+    timestamp,
+    content,
+    stopReason: "stop",
+    // None: Pi Durable sizes the context by the newest answer's usage, and an unfinished one's may be only a part of it.
+    usage: { ...zero, totalTokens: 0, cost: { ...zero, total: 0 } },
+  };
+}
 
 export interface RunControlOptions {
   readonly harness: Harness;
@@ -156,12 +197,18 @@ export class RunControl {
           parent !== undefined && !work.aborts
             ? []
             : await takeQueuedInputs(tx, conversation.id, (id) => this.#takesBack(tx, id));
+        const run =
+          parent === undefined && work.controls.length === 0
+            ? (await tx.doc(LiveDoc, conversation.id)).run
+            : undefined;
         const record: StopRecord = {
           requestId,
           conversationId: conversation.id,
           at: now,
           withdrawn: taken.map(textOf),
-          phase: parent !== undefined && work.controls.length === 0 ? "done" : "stopping",
+          phase: firstPhase(parent, work.controls.length > 0, run !== undefined),
+          ...(run === undefined ? {} : { aborts: [...run.inputs] }),
+          ...(run?.first === undefined ? {} : { first: Number(run.first) }),
           ...(work.controls.length === 0 ? {} : { controls: [...work.controls] }),
         };
         const finished = state.stops
@@ -290,28 +337,98 @@ export class RunControl {
       return;
     }
     if (stop.phase === "stopping") {
-      await abortConversation(conversation, context);
+      if (await this.#prepareAbort(conversation, stop)) {
+        await abortConversation(conversation, context);
+      }
       await this.#harness.commit((tx) => setPhase(tx, stop.requestId, "restarting"), context);
     }
     await this.#arm();
     await this.#harness.commit(async (tx) => {
-      // Paused holds every model call: the next start without the pause goes on from here.
-      if (await isPaused(tx)) return;
-      const waiting = (await tx.doc(InboxDoc, conversation.id)).items.some(
-        ({ mode }) => mode !== "write",
-      );
+      const { items } = await tx.doc(InboxDoc, conversation.id);
+      // Paused holds every model call: the next start without the pause goes on from here. Notes alone start none.
+      if (items.some(({ mode }) => mode !== "write") && (await isPaused(tx))) return;
       const running = (await tx.doc(LiveDoc, conversation.id)).run !== undefined;
-      if (waiting && !running && !(await isArchived(tx, conversation.id))) {
-        // pi-ledger L19: a write with empty `edits` runs the queue. A continue would join the run's inputs, and a
-        // reminder's run would no longer count as one for the daily cap.
-        await admitChecked(conversation, tx, {
+      const edits = await this.#keepHalfAnswer(tx, conversation.id, stop);
+      // With only the note there, that is placed and nothing runs: left queued, the chat would count as busy.
+      const waiting = items.length > 0 && !running;
+      if ((waiting || edits.length > 0) && !(await isArchived(tx, conversation.id))) {
+        // pi-ledger L19: a write with `edits`, also empty ones, runs the queue. A continue would join the run's inputs,
+        // and a reminder's run would no longer count as one for the daily cap.
+        // Not `admitChecked`: a full queue must never stop a Stop.
+        await conversation.admit(tx, {
           type: "write",
-          entry: { kind: QUEUE_RESUMED_KIND, edits: [] },
+          entry: { kind: QUEUE_RESUMED_KIND, edits },
         });
       }
       await setPhase(tx, stop.requestId, "done");
     }, context);
   }
+
+  /**
+   * The commit just before the abort. Whether there is still something to abort: the run may have ended by itself since
+   * the Stop, and one that started after it is not the owner's to lose. While it goes on, its model gets the note.
+   */
+  #prepareAbort(conversation: Conversation, stop: StopRecord): Promise<boolean> {
+    const { aborts, first } = stop;
+    // Begun by an older build, which only aborts.
+    if (aborts === undefined) return Promise.resolve(true);
+    return this.#harness.commit(async (tx) => {
+      const { run } = await tx.doc(LiveDoc, conversation.id);
+      if (run === undefined || (first !== undefined && run.first !== first)) return false;
+      // Its answer is settled and only its last tasks still run: nothing was cut off. Only when the Stop found it so:
+      // one that answered since goes on to its end.
+      if (run.inputs.length === 0) return aborts.length === 0;
+      if (!run.inputs.some((id) => aborts.includes(id))) return false;
+      await queueStopNote(tx, conversation, stopNoteId(stop), STOPPED_NOTE, this.#now());
+      return true;
+    }, context);
+  }
+
+  /**
+   * The edit that gives the model the text of the answer this Stop cut off, or none. Pi Durable keeps that answer as an
+   * `aborted` entry, which the chat shows and no request has. Only up to the Stop's own note: what comes after is a
+   * later run's. A host that restarted meanwhile may have left several pieces, also before the Stop: the last one with
+   * text is what was on screen, unless the model wrote a whole message after it.
+   */
+  async #keepHalfAnswer(tx: Tx, conversationId: ConversationId, stop: StopRecord) {
+    const note = await tx.submissionByRequest(conversationId, stopNoteId(stop));
+    // No note, nothing to go with: the run had ended, or a reset takes all of it away.
+    if (note === undefined || stop.first === undefined) return [];
+    const placed = note.type === "write" && note.status === "done" ? note.entry : undefined;
+    const query = {
+      conversationId,
+      order: "descending" as const,
+      minEntryId: stop.first as EntryId,
+      ...(placed === undefined ? {} : { maxEntryId: placed }),
+    };
+    let cursor: Cursor | undefined;
+    do {
+      const page = await tx.scanEntries(query, RAW_ENTRY_BATCH, cursor);
+      for (const entry of page.items) {
+        const message = AssistantEntry.is(entry) ? entry.model?.[0] : undefined;
+        if (message?.role !== "assistant") continue;
+        if (message.stopReason !== "aborted") return [];
+        const kept = halfAnswer(message);
+        // pi-ledger L28: an `aborted` message is left out of the context, so the text comes back as an edit.
+        if (kept !== undefined) {
+          return [{ target: entry.id, action: "replace" as const, messages: [kept] }];
+        }
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return [];
+  }
+}
+
+/** Where a Stop begins. With no run there is nothing to abort, but what a failed run left queued still starts. */
+function firstPhase(
+  parent: number | undefined,
+  controlled: boolean,
+  running: boolean,
+): StopRecord["phase"] {
+  if (controlled) return "stopping";
+  if (parent !== undefined) return "done";
+  return running ? "stopping" : "restarting";
 }
 
 async function setPhase(tx: Tx, requestId: string, phase: "restarting" | "done"): Promise<void> {

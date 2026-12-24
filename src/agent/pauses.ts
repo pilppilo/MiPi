@@ -29,6 +29,7 @@ import {
 } from "./pi/durable.ts";
 import type { Message } from "./pi/ai.ts";
 import { cuttableStream } from "./pi/cut-stream.ts";
+import { noteKind } from "./stop-notes.ts";
 import { isPauseCall, PAUSE_CALL } from "../protocol.ts";
 
 type Models = Exclude<HarnessOptions["models"], () => unknown>;
@@ -71,6 +72,10 @@ export const isPauseResult = (message: Message | undefined): boolean =>
  *
  * A cut response that no message follows is left out, now and in every later request: the message it stopped for was
  * taken back, so the model answered again from the start. So is one without any text.
+ *
+ * A note of MiPi's own never cut an answer, though a boundary places it before the message that did, so it never says
+ * so (MIPI-196). The owner's Stop ends the cut response, whose text stays as after any Stop; a note of cancelled work
+ * ends it and takes its text away; any other note is passed over.
  */
 export function withoutPauses(messages: readonly Message[]): readonly Message[] {
   if (!messages.some((message) => isPause(message) || isPauseResult(message))) return messages;
@@ -89,8 +94,28 @@ export function withoutPauses(messages: readonly Message[]): readonly Message[] 
       if (content.length === 0) continue;
       open = shown.push({ ...message, content, stopReason: "stop" }) - 1;
     } else if (message.role === "user" && open !== undefined) {
-      shown.push(withCutNote(message));
-      open = undefined;
+      const note = noteKind(message);
+      switch (note) {
+        case undefined:
+          shown.push(withCutNote(message));
+          open = undefined;
+          break;
+        case "stopped":
+          shown.push(message);
+          open = undefined;
+          break;
+        case "cancelled":
+          leaveOut();
+          shown.push(message);
+          break;
+        case "other":
+          shown.push(message);
+          break;
+        default: {
+          const _: never = note;
+          throw new Error(`Unknown note: ${String(_)}`);
+        }
+      }
     } else {
       if (message.role !== "system") leaveOut();
       shown.push(message);

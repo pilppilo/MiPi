@@ -36,6 +36,8 @@ import type { ConversationId } from "../src/agent/pi/durable.ts";
 import { answerText, Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { RunControl } from "../src/agent/run-control.ts";
 import { Spend } from "../src/agent/spend.ts";
+import { stampInput } from "../src/agent/stamp.ts";
+import { cancelledNote, STOPPED_NOTE } from "../src/agent/stop-notes.ts";
 import { RelayDoc } from "../src/doors/relay/relay.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
 import { webDoor } from "../src/doors/web/index.ts";
@@ -695,6 +697,25 @@ describe("what a provider gets", () => {
     expect(
       withoutPauses([user("a"), cut(fauxText("b")), result, cut(), result, user("c")]),
     ).toEqual([user("a"), user("c")]);
+  });
+
+  it("never says a note of MiPi's own cut the answer (MIPI-196)", () => {
+    const note = (words: string) => user(stampInput("system", words, undefined, 1));
+    const half = expect.objectContaining({ content: [{ type: "text", text: "b" }] });
+    const shown = (words: string) =>
+      withoutPauses([user("a"), cut(fauxText("b")), result, note(words), user("c")]);
+    // The owner's Stop came before the message was read: the answer stays as it was left, and nothing goes on.
+    expect(shown(STOPPED_NOTE)).toEqual([user("a"), half, note(STOPPED_NOTE), user("c")]);
+    // Another bot's work: nothing of it stays.
+    const cancelled = cancelledNote(["kites"], false);
+    expect(shown(cancelled)).toEqual([user("a"), note(cancelled), user("c")]);
+    // Anything else was only placed first: the message after it is the one that cut.
+    expect(shown("By the way.")).toEqual([
+      user("a"),
+      half,
+      note("By the way."),
+      user(`c\n\n${CUT_NOTE}`),
+    ]);
   });
 
   it("never gets a result whose call is gone", () => {
