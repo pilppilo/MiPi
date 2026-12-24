@@ -269,7 +269,7 @@ describe("provider settings: validation", () => {
 describe("provider settings: changes and the default model", () => {
   it("saves, replaces and deletes a custom provider with its models", () => {
     let config = saveProvider(EMPTY_PROVIDER_CONFIG, gateway, context());
-    config = saveModel(config, gatewayModel);
+    config = saveModel(config, gatewayModel, context());
     config = saveProvider(config, { ...gateway, name: "Renamed" }, context());
     expect(config.providers).toEqual([{ ...gateway, name: "Renamed" }]);
     expect(deleteProvider(config, "gateway", context())).toEqual(EMPTY_PROVIDER_CONFIG);
@@ -285,7 +285,7 @@ describe("provider settings: changes and the default model", () => {
     ).toThrow("is the lane's default model: pick another default model first");
 
     let config = saveProvider(EMPTY_PROVIDER_CONFIG, gateway, context());
-    config = saveModel(config, gatewayModel);
+    config = saveModel(config, gatewayModel, context());
     const onGateway = context({
       protectedRefs: [
         { ref: { provider: "gateway", modelId: "big-model" }, name: "the agent's default model" },
@@ -310,7 +310,7 @@ describe("provider settings: changes and the default model", () => {
 
   it("refuses a model's values with a reason: ranges, efforts, prices", () => {
     const config = saveProvider(EMPTY_PROVIDER_CONFIG, gateway, context());
-    const refused = (model: ModelSetting) => () => saveModel(config, model);
+    const refused = (model: ModelSetting) => () => saveModel(config, model, context());
     expect(refused({ ...gatewayModel, maxTokens: 500_000 })).toThrow(
       "maxTokens can't exceed contextWindow",
     );
@@ -334,12 +334,16 @@ describe("provider settings: changes and the default model", () => {
 
   it("puts a custom model on a built-in provider only on an API that provider streams", () => {
     const on = (provider: string, api?: (typeof PROVIDER_APIS)[number]) =>
-      saveModel(EMPTY_PROVIDER_CONFIG, {
-        ...gatewayModel,
-        provider,
-        id: "custom-x",
-        ...(api === undefined ? {} : { api }),
-      });
+      saveModel(
+        EMPTY_PROVIDER_CONFIG,
+        {
+          ...gatewayModel,
+          provider,
+          id: "custom-x",
+          ...(api === undefined ? {} : { api }),
+        },
+        context(),
+      );
     expect(builtinApis("anthropic")).toEqual(["anthropic-messages"]);
     expect(() => on("anthropic", "openai-completions")).toThrow(
       "anthropic streams anthropic-messages, not openai-completions",
@@ -373,29 +377,41 @@ describe("provider settings: changes and the default model", () => {
   it("checks models against the catalog: an override needs a catalog model, a custom model must not be one", () => {
     const catalog = goModels()[0]!;
     expect(() =>
-      saveModel(EMPTY_PROVIDER_CONFIG, {
-        ...gatewayModel,
-        provider: MODEL_PROVIDER,
-        id: catalog.id,
-      }),
+      saveModel(
+        EMPTY_PROVIDER_CONFIG,
+        {
+          ...gatewayModel,
+          provider: MODEL_PROVIDER,
+          id: catalog.id,
+        },
+        context(),
+      ),
     ).toThrow("is in pi-ai's catalog: save an override instead");
     expect(() =>
-      saveModel(EMPTY_PROVIDER_CONFIG, {
-        kind: "override",
-        provider: MODEL_PROVIDER,
-        modelId: "nope",
-        maxTokens: 10,
-      }),
+      saveModel(
+        EMPTY_PROVIDER_CONFIG,
+        {
+          kind: "override",
+          provider: MODEL_PROVIDER,
+          modelId: "nope",
+          maxTokens: 10,
+        },
+        context(),
+      ),
     ).toThrow("is not in pi-ai's catalog");
     expect(() =>
-      saveModel(EMPTY_PROVIDER_CONFIG, {
-        kind: "override",
-        provider: MODEL_PROVIDER,
-        modelId: catalog.id,
-        maxTokens: catalog.contextWindow + 1,
-      }),
+      saveModel(
+        EMPTY_PROVIDER_CONFIG,
+        {
+          kind: "override",
+          provider: MODEL_PROVIDER,
+          modelId: catalog.id,
+          maxTokens: catalog.contextWindow + 1,
+        },
+        context(),
+      ),
     ).toThrow("maxTokens can't exceed contextWindow");
-    expect(() => saveModel(EMPTY_PROVIDER_CONFIG, gatewayModel)).toThrow(
+    expect(() => saveModel(EMPTY_PROVIDER_CONFIG, gatewayModel, context())).toThrow(
       "gateway is not a provider: add it first",
     );
     const override: ModelSetting = {
@@ -404,8 +420,8 @@ describe("provider settings: changes and the default model", () => {
       modelId: catalog.id,
       maxTokens: 1_000,
     };
-    const saved = saveModel(EMPTY_PROVIDER_CONFIG, override);
-    expect(saveModel(saved, { ...override, maxTokens: 2_000 }).models).toEqual([
+    const saved = saveModel(EMPTY_PROVIDER_CONFIG, override, context());
+    expect(saveModel(saved, { ...override, maxTokens: 2_000 }, context()).models).toEqual([
       { ...override, maxTokens: 2_000 },
     ]);
   });
@@ -620,10 +636,103 @@ describe("provider settings: hot reload into the model registry", () => {
     it("can be saved again once pi-ai ships its ID, though not added anew", () => {
       const current: ProviderConfig = { providers: [chosen], models: [handAdded] };
       const cost = { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 };
-      expect(saveModel(current, { ...handAdded, cost }).models).toEqual([{ ...handAdded, cost }]);
-      expect(() => saveModel({ providers: [chosen], models: [] }, handAdded)).toThrow(
+      expect(saveModel(current, { ...handAdded, cost }, context()).models).toEqual([
+        { ...handAdded, cost },
+      ]);
+      expect(() => saveModel({ providers: [chosen], models: [] }, handAdded, context())).toThrow(
         "is in pi-ai's catalog: save an override instead",
       );
+    });
+  });
+
+  describe("a custom model whose ID the provider's catalog has too (MIPI-205)", () => {
+    const shipped = goModels().find(({ id }) => id === "deepseek-v4.1-flash-fast")!;
+    const { cost: _cost, ...unpriced } = gatewayModel;
+    const copy = {
+      ...unpriced,
+      provider: MODEL_PROVIDER,
+      id: shipped.id,
+      name: "Added by hand",
+      api: shipped.api as "openai-completions",
+    };
+    const go = (chosenModels?: readonly string[]) => ({
+      kind: "builtin" as const,
+      id: MODEL_PROVIDER,
+      enabled: true,
+      ...(chosenModels === undefined ? {} : { chosenModels }),
+    });
+    const goContext: ConfigContext = {
+      ownHosts: [],
+      protectedRefs: [],
+      defaultOn: new Set([MODEL_PROVIDER]),
+    };
+    const cost = { input: 9, output: 8, cacheRead: 7, cacheWrite: 6 };
+
+    it.each([
+      ["a chosen list with it", [go([DEFAULT_MODEL_ID, shipped.id])]],
+      ["the whole catalog, by a setting", [go()]],
+      ["the whole catalog, with no setting", []],
+    ])("offers one row, the catalog's: %s", async (_case, list) => {
+      const { models, providers } = runtime();
+      providers.apply({ providers: list, models: [copy] });
+      const rows = models.getModels(MODEL_PROVIDER).filter(({ id }) => id === shipped.id);
+      expect(rows).toEqual([shipped]);
+      expect(models.getModel(MODEL_PROVIDER, shipped.id)?.compat).toEqual(shipped.compat);
+      expect(providers.isCustom(MODEL_PROVIDER, shipped.id)).toBe(false);
+      const listed = await new ModelList(
+        [goWith(async () => [shipped.id])],
+        fetch,
+        undefined,
+        providers,
+      ).models();
+      expect(listed.models.map(({ id, name, source }) => [id, name, source])).toEqual([
+        [shipped.id, shipped.name, "builtin"],
+      ]);
+      // A price the owner typed goes on that one row, and nothing else of the copy does (MIPI-189).
+      providers.apply({ providers: list, models: [{ ...copy, cost }] });
+      expect(models.getModels(MODEL_PROVIDER).filter(({ id }) => id === shipped.id)).toEqual([
+        { ...shipped, cost },
+      ]);
+    });
+
+    it("offers the owner's own while the chosen list leaves the ID out", () => {
+      const { models, providers } = runtime();
+      providers.apply({ providers: [go([DEFAULT_MODEL_ID])], models: [copy] });
+      expect(models.getModel(MODEL_PROVIDER, shipped.id)?.name).toBe("Added by hand");
+      expect(providers.isCustom(MODEL_PROVIDER, shipped.id)).toBe(true);
+    });
+
+    it("drops the copy when its provider is saved, but keeps one with a price and never edits the list", () => {
+      const other = { ...copy, id: "go-preview" };
+      const save = (setting: ProviderSetting, models: ProviderConfig["models"]) =>
+        saveProvider({ providers: [], models }, setting, goContext);
+      const chosen = go([DEFAULT_MODEL_ID, shipped.id]);
+      expect(save(chosen, [copy, other, gatewayModel])).toEqual({
+        providers: [chosen],
+        models: [other, gatewayModel],
+      });
+      expect(save(go(), [copy]).models).toEqual([]);
+      expect(save(chosen, [{ ...copy, cost }]).models).toEqual([{ ...copy, cost }]);
+      // Not on the list: it is the row that answers, so it stays.
+      expect(save(go([DEFAULT_MODEL_ID]), [copy]).models).toEqual([copy]);
+      // Read back, nothing is taken away: only the owner's save does that.
+      const stored = { providers: [chosen], models: [copy] };
+      expect(storedProviderConfig(storedForm(stored), [], () => {})).toEqual(stored);
+    });
+
+    it("drops the copy when its price is cleared, unless it is the row that answers", () => {
+      const clear = (providers: ProviderConfig["providers"]) =>
+        saveModel({ providers, models: [{ ...copy, cost }] }, copy, goContext).models;
+      expect(clear([go([DEFAULT_MODEL_ID, shipped.id])])).toEqual([]);
+      expect(clear([go()])).toEqual([]);
+      expect(clear([])).toEqual([]);
+      expect(clear([go([DEFAULT_MODEL_ID])])).toEqual([copy]);
+      // A provider that is neither set up nor on by default offers no row to answer for it.
+      const [other] = catalogModels("deepseek");
+      const elsewhere = { ...copy, provider: "deepseek", id: other!.id };
+      expect(
+        saveModel({ providers: [], models: [{ ...elsewhere, cost }] }, elsewhere, goContext).models,
+      ).toEqual([elsewhere]);
     });
   });
 
@@ -693,13 +802,17 @@ describe("provider settings: models by provider and id", () => {
     let fail = false;
     providers.apply({
       providers: [gateway],
-      models: [gatewayModel, { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-preview" }],
+      models: [
+        gatewayModel,
+        { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-preview" },
+        { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-withdrawn" },
+      ],
     });
     const list = new ModelList(
       [
         goWith(async () => {
           if (fail) throw new Error("offline");
-          return [DEFAULT_MODEL_ID];
+          return [DEFAULT_MODEL_ID, "go-preview"];
         }),
       ],
       fetch,
@@ -707,7 +820,11 @@ describe("provider settings: models by provider and id", () => {
       providers,
     );
     const go = (await list.models()).models.filter(({ provider }) => provider === MODEL_PROVIDER);
+    // One the provider no longer serves is dropped, though the owner added it (MIPI-205).
     expect(go.map(({ id }) => id)).toEqual([DEFAULT_MODEL_ID, "go-preview"]);
+    await expect(
+      list.require({ provider: MODEL_PROVIDER, modelId: "go-withdrawn" }),
+    ).rejects.toThrow("is not available");
     fail = true;
     // Go's list isn't read for a model on another provider, and the cached list still serves Go's.
     await expect(

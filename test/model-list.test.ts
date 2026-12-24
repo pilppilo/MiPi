@@ -1,7 +1,7 @@
 import type { DiagInput } from "../src/agent/diag.ts";
 import { describe, expect, it } from "vitest";
 import { ModelList, pickableModels } from "../src/agent/model-list.ts";
-import { DEFAULT_MODEL_ID, goModels } from "../src/agent/pi/models.ts";
+import { DEFAULT_MODEL_ID, goModels, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
 import type { ModelListSource } from "../src/agent/providers.ts";
 import {
   fetchLiveGoModelIds,
@@ -96,9 +96,16 @@ describe("model list", () => {
       { emit: (event) => diag.push(event) },
     );
     // A list that can't be read leaves its provider out, with the reason.
-    await expect(list.models()).resolves.toEqual({ models: [], failed: ["offline"] });
+    await expect(list.models()).resolves.toEqual({
+      models: [],
+      failed: ["offline"],
+      live: new Set(),
+    });
     fail = false;
-    expect((await list.models()).models).toHaveLength(1);
+    const read = await list.models();
+    expect(read.models).toHaveLength(1);
+    // Only a list read fine says what the provider serves (MIPI-205).
+    expect(read.live).toEqual(new Set([MODEL_PROVIDER]));
     // The failed read is an event; the good one isn't.
     expect(diag).toEqual([
       expect.objectContaining({
@@ -132,7 +139,7 @@ describe("model list", () => {
 
   it("with no source, lists nothing and refuses clearly", async () => {
     const list = new ModelList([]);
-    await expect(list.models()).resolves.toEqual({ models: [], failed: [] });
+    await expect(list.models()).resolves.toEqual({ models: [], failed: [], live: new Set() });
     await expect(list.require(DEFAULT_MODEL_ID)).rejects.toThrow(
       "No provider lists models in this build.",
     );

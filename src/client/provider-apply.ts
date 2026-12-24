@@ -103,6 +103,15 @@ export function providerModelChanges(
     for (const id of overrides) {
       if (!picked.has(id)) changes.set(id, null);
     }
+    // A custom copy removed while its catalog row is chosen (MIPI-205): deleting the ID would unchoose the row too. The
+    // agent ignores such a copy but for its price, so only the price goes.
+    for (const model of originals) {
+      if (model.kind !== "custom" || changes.get(model.id) !== null || !picked.has(model.id))
+        continue;
+      const { cost, ...unpriced } = model;
+      if (cost === undefined) changes.delete(model.id);
+      else changes.set(model.id, unpriced);
+    }
   }
   return [...changes].flatMap<ModelChange>(([id, model]) =>
     model !== null

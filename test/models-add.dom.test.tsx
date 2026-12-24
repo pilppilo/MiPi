@@ -514,14 +514,6 @@ describe("a hand-added model the provider's catalog lists since (MIPI-189)", () 
         providerConfig: { ...withCatalog.providerConfig!, models },
       },
     ],
-    [
-      "no chosen list, so the catalog's row shows too",
-      {
-        ...withCatalog,
-        models: [...withCatalog.models, customRow],
-        providerConfig: { providers: options.providerConfig!.providers, models },
-      },
-    ],
   ])("opens its Pricing in Fine-tune and saves a price: %s", async (_case, shown) => {
     const saved = actions();
     provider("opencode-go", { actions: saved, keys: keys(), options: shown });
@@ -545,6 +537,244 @@ describe("a hand-added model the provider's catalog lists since (MIPI-189)", () 
     expect(saved.saveModel).toHaveBeenCalledExactlyOnceWith({
       ...handAdded,
       cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+    });
+  });
+});
+
+describe("one row per model ID (MIPI-205)", () => {
+  const copy: Extract<ModelSetting, { kind: "custom" }> = {
+    kind: "custom",
+    provider: "opencode-go",
+    id: "glm-5",
+    name: "Added by hand",
+    contextWindow: 128_000,
+    maxTokens: 16_000,
+    reasoning: false,
+    input: ["text"],
+  };
+  const cost = { input: 9, output: 8, cacheRead: 7, cacheWrite: 6 };
+  const base = withCatalog.providerConfig!;
+  /** Go with `chosenModels` (its whole catalog without) and the owner's own `models` on it. */
+  const go = (
+    chosenModels: readonly string[] | undefined,
+    models: readonly ModelSetting[],
+    more: Partial<ModelOptions> = {},
+  ): ModelOptions => ({
+    ...withCatalog,
+    ...more,
+    providerConfig: {
+      providers: [
+        ...options.providerConfig!.providers,
+        {
+          kind: "builtin",
+          id: "opencode-go",
+          enabled: true,
+          ...(chosenModels === undefined ? {} : { chosenModels }),
+        },
+      ],
+      models: [...base.models, ...models],
+    },
+  });
+  const inCatalog: DiscoveredModel = { ...fallback("glm-5"), name: "GLM 5", inCatalog: true };
+  const finding = (...models: DiscoveredModel[]) =>
+    keys({ discover: vi.fn(async () => ({ status: "ok" as const, checkedAt: 0, models })) });
+  const available = async () => {
+    click(button("Fetch available models"));
+    await settle();
+  };
+  const goBack = () => click(top().querySelector("button.ui-back")!);
+
+  it.each([
+    ["chosen", ["deepseek", "glm-5"]],
+    ["the whole catalog", undefined],
+  ])("shows the catalog's row for a saved copy: %s", (_case, chosen) => {
+    provider("opencode-go", { actions: actions(), keys: keys(), options: go(chosen, [copy]) });
+    expect(listed()).toEqual(["opencode-go/deepseek", "opencode-go/glm-5"]);
+    expect(button("GLM 5").textContent).toContain("200,000 context");
+    // A copy without a price does nothing, so the row is an ordinary catalog model's.
+    click(button("GLM 5"));
+    click(button("Fine-tune"));
+    expect(field("Context window (tokens)").value).toBe("200000");
+  });
+
+  it("offers only the price of a copy that has one, and keeps the copy when it is saved", async () => {
+    const saved = actions();
+    provider("opencode-go", {
+      actions: saved,
+      keys: keys(),
+      options: go(["deepseek", "glm-5"], [{ ...copy, cost }]),
+    });
+    click(button("GLM 5"));
+    expect(field("Display name").readOnly).toBe(true);
+    click(button("Fine-tune"));
+    await settle();
+    expect(top().querySelector('input[aria-label="Context window (tokens)"]')).toBeNull();
+    const pricing = [...top().querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]')];
+    expect(pricing.map((input) => input.value)).toEqual(["9", "8", "7", "6"]);
+    type(pricing[0]!, "1");
+    click(button("Done"));
+    click(button("Save"));
+    await settle();
+    click(button("Save"));
+    await settle();
+    expect(alert()).toBeUndefined();
+    expect(saved.saveModel).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "custom", id: "glm-5", cost: { ...cost, input: 1 } }),
+    );
+  });
+
+  it("shows the catalog's thinking on a priced copy's page, not the copy's own", () => {
+    const glm = withCatalog.models.find(({ id }) => id === "glm-5")!;
+    provider("opencode-go", {
+      actions: actions(),
+      keys: keys(),
+      options: go(
+        ["deepseek", "glm-5"],
+        [{ ...copy, cost, reasoning: true, supportedThinkingLevels: ["low", "max"] }],
+        {
+          models: [
+            ...withCatalog.models.filter(({ id }) => id !== "glm-5"),
+            { ...glm, reasoning: false, supportedThinkingLevels: ["off"] },
+          ],
+        },
+      ),
+    });
+    click(button("GLM 5"));
+    expect(button("Fine-tune").textContent).toContain("Effort: Off");
+    expect(button("Fine-tune").textContent).not.toContain("Low");
+  });
+
+  it("unticks both the chosen row and its copy, and ticks them back as they were", async () => {
+    const saved = actions();
+    provider("opencode-go", {
+      actions: saved,
+      keys: finding(inCatalog),
+      options: go(["deepseek", "glm-5"], [copy]),
+    });
+    await available();
+    expect(check("GLM 5").checked).toBe(true);
+    act(() => check("GLM 5").click());
+    expect(check("GLM 5").checked).toBe(false);
+    act(() => check("GLM 5").click());
+    expect(check("GLM 5").checked).toBe(true);
+    act(() => check("GLM 5").click());
+    goBack();
+    expect(listed()).toEqual(["opencode-go/deepseek"]);
+    click(button("Save"));
+    await settle();
+    expect(saved.saveProvider).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ chosenModels: ["deepseek"] }),
+      expect.anything(),
+    );
+    expect(saved.deleteModel).toHaveBeenCalledExactlyOnceWith("opencode-go", "glm-5");
+  });
+
+  it("shows a copy that isn't chosen as ticked, and ticking it back doesn't choose the catalog's too", async () => {
+    const saved = actions();
+    provider("opencode-go", {
+      actions: saved,
+      keys: finding(inCatalog),
+      options: go(["deepseek"], [copy]),
+    });
+    await available();
+    expect(check("GLM 5").checked).toBe(true);
+    act(() => check("GLM 5").click());
+    expect(check("GLM 5").checked).toBe(false);
+    act(() => check("GLM 5").click());
+    expect(check("GLM 5").checked).toBe(true);
+    goBack();
+    click(button("Save"));
+    await settle();
+    expect(saved.saveProvider).not.toHaveBeenCalled();
+    expect(saved.saveModel).not.toHaveBeenCalled();
+    expect(saved.deleteModel).not.toHaveBeenCalled();
+  });
+
+  describe("a model the provider no longer serves", () => {
+    const withdrawn = { ...copy, id: "ember-free", name: "Ember Free" };
+    /** `savant-free` is chosen and `ember-free` is the owner's own; the live list has neither. */
+    const shown = (checked: boolean) =>
+      go(["deepseek", "savant-free"], [withdrawn], {
+        providers: withCatalog.providers.map((choice) =>
+          choice.id === "opencode-go" && checked ? { ...choice, liveModelsChecked: true } : choice,
+        ),
+      });
+    const flagged = () =>
+      [...document.querySelectorAll("[data-model]")]
+        .filter((row) => row.textContent?.includes("No longer offered"))
+        .map((row) => row.getAttribute("data-model"));
+
+    it("is flagged only when the agent read the provider's list", () => {
+      const read = provider("opencode-go", {
+        actions: actions(),
+        keys: keys(),
+        options: shown(true),
+      });
+      expect(flagged()).toEqual(["opencode-go/savant-free", "opencode-go/ember-free"]);
+      click(button("savant-free"));
+      expect(top().textContent).toContain("OpenCode Go no longer offers this model");
+      read.unmount();
+      provider("opencode-go", { actions: actions(), keys: keys(), options: shown(false) });
+      expect(flagged()).toEqual([]);
+    });
+
+    it("says so on its page even when both its limits were overridden", () => {
+      const limits: ModelSetting = {
+        kind: "override",
+        provider: "opencode-go",
+        modelId: "savant-free",
+        contextWindow: 64_000,
+        maxTokens: 8_000,
+      };
+      const base = shown(true);
+      provider("opencode-go", {
+        actions: actions(),
+        keys: keys(),
+        options: {
+          ...base,
+          providerConfig: {
+            ...base.providerConfig!,
+            models: [...base.providerConfig!.models, limits],
+          },
+        },
+      });
+      click(button("savant-free"));
+      expect(top().textContent).toContain("OpenCode Go no longer offers this model");
+      expect(top().textContent).not.toContain("Fine-tune");
+      expect(button("Remove model")).toBeDefined();
+    });
+
+    it("isn't flagged when it was only just staged, or a newer fetch has it", async () => {
+      provider("opencode-go", {
+        actions: actions(),
+        options: shown(true),
+        keys: finding({ ...fallback("brand-new"), name: "Brand new" }, fallback("ember-free")),
+      });
+      await available();
+      act(() => check("Brand new").click());
+      goBack();
+      expect(listed()).toContain("opencode-go/brand-new");
+      expect(flagged()).toEqual(["opencode-go/savant-free"]);
+    });
+
+    it("goes with Remove, staged until Save", async () => {
+      const saved = actions();
+      provider("opencode-go", { actions: saved, keys: keys(), options: shown(true) });
+      expect(button("Save").disabled).toBe(true);
+      const remove = (name: string) =>
+        click(top().querySelector<HTMLButtonElement>(`button[aria-label="Remove ${name}"]`)!);
+      remove("savant-free");
+      remove("Ember Free");
+      expect(listed()).toEqual(["opencode-go/deepseek"]);
+      expect(saved.saveProvider).not.toHaveBeenCalled();
+      expect(saved.deleteModel).not.toHaveBeenCalled();
+      click(button("Save"));
+      await settle();
+      expect(saved.saveProvider).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ chosenModels: ["deepseek"] }),
+        expect.anything(),
+      );
+      expect(saved.deleteModel).toHaveBeenCalledExactlyOnceWith("opencode-go", "ember-free");
     });
   });
 });

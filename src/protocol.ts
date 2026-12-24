@@ -620,6 +620,11 @@ export interface ModelProviderChoice extends Choice {
   readonly defaultOn?: true;
   /** What MiPi last learned of it (MIPI-93). Absent from an older agent. */
   readonly connection?: ProviderConnectionStatus;
+  /**
+   * `models` holds what this provider's own live list serves (MIPI-205): a saved model of its that isn't there is no
+   * longer offered. Absent when it is off, has no key or no live list, its list couldn't be read, or the agent is older.
+   */
+  readonly liveModelsChecked?: true;
 }
 
 export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
@@ -1604,13 +1609,14 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
   const choices = parseChoices(value, name);
   return choices.map((choice, index) => {
     // Each field is optional: an older agent sends none of them.
-    const { authSource, shippedEnvKey, baseUrl, defaultOn, connection } = (
+    const { authSource, shippedEnvKey, baseUrl, defaultOn, connection, liveModelsChecked } = (
       value as {
         authSource?: unknown;
         shippedEnvKey?: unknown;
         baseUrl?: unknown;
         defaultOn?: unknown;
         connection?: unknown;
+        liveModelsChecked?: unknown;
       }[]
     )[index]!;
     if (
@@ -1633,6 +1639,8 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
       ...(baseUrl === undefined ? {} : { baseUrl }),
       ...(defaultOn === undefined ? {} : { defaultOn }),
       ...(connection === undefined ? {} : { connection: parseConnection(connection, name) }),
+      // Only a hint for Settings: anything but `true` reads as absent, not as a broken list.
+      ...(liveModelsChecked === true ? { liveModelsChecked } : {}),
     };
   });
 }

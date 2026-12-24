@@ -116,6 +116,28 @@ describe("provider editor Apply", () => {
     expect(actions.saveModel).not.toHaveBeenCalled();
   });
 
+  it("removes a custom copy without unchoosing the catalog model with its ID (MIPI-205)", () => {
+    const copy = (id: string, cost?: Extract<ModelSetting, { kind: "custom" }>["cost"]) => ({
+      kind: "custom" as const,
+      provider: prior.id,
+      id,
+      name: id,
+      contextWindow: 1000,
+      maxTokens: 100,
+      reasoning: false,
+      input: ["text" as const],
+      ...(cost === undefined ? {} : { cost }),
+    });
+    const cost = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 };
+    const originals = [copy("chosen"), copy("priced", cost), copy("gone")];
+    const staged = new Map(originals.map(({ id }) => [id, null]));
+    expect(providerModelChanges(originals, staged, ["chosen", "priced"])).toEqual([
+      // The copy itself has no effect: only its price has to go.
+      { kind: "save", model: copy("priced") },
+      { kind: "delete", id: "gone" },
+    ]);
+  });
+
   it("leaves an existing model selection out of provider-only saves", async () => {
     const original = { ...prior, chosenModels: ["before the other tab saved"] };
     const unchanged = builtinProviderDraft(prior.id, true, "", undefined);

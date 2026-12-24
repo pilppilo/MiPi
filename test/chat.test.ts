@@ -1121,6 +1121,7 @@ describe("chat application", () => {
           id: MODEL_PROVIDER,
           name: "OpenCode Go",
           authSource: "env",
+          liveModelsChecked: true,
           shippedEnvKey: true,
           baseUrl: expect.stringMatching(/^https:\/\//),
           defaultOn: true,

@@ -1294,6 +1294,20 @@ button.ui-row:disabled {
   color: var(--muted);
 }
 
+/* The row opens the model; its Remove sits beside it, and the line above still spans both. */
+.models-row--unoffered {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-inline-end: 14px;
+}
+
+.models-row--unoffered > .ui-row {
+  position: static;
+  flex: 1;
+  min-inline-size: 0;
+}
+
 .ui-masked--dots {
   letter-spacing: 2px;
 }
