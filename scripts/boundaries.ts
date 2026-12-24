@@ -207,8 +207,6 @@ const CARD_OWNERS = ["builtin/vault", "optional/computers", "builtin/browser"];
 const NOT_MOVED_YET = [
   // MIPI-201 (changes), MIPI-203 (setup)
   "optional/plugs",
-  // MIPI-202
-  "builtin/web-fetch",
   // MIPI-203
   "builtin/reminders",
   "builtin/memory",

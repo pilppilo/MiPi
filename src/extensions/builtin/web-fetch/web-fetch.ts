@@ -1,24 +1,22 @@
 /**
- * `web_fetch` (M8): reads one web page and gives the model its text, fenced as data. Only public `http(s)` hosts are
- * fetched: IP literals, local and internal names, single-label hosts and URLs with credentials are refused, on the
- * first request and on every redirect, which is followed by hand (at most `MAX_REDIRECTS`). One deadline covers every
- * hop and the body; the raw body is read up to `MAX_RAW_BYTES`, and the text given to the model up to `MAX_TEXT`.
+ * `web_fetch` (M8): fetches one web page, has it read apart from the chat (`reader.ts`, MIPI-202) and gives the model
+ * the answer, fenced as data. Only public `http(s)` hosts are fetched: IP literals, local and internal names,
+ * single-label hosts and URLs with credentials are refused, on the first request and on every redirect, which is
+ * followed by hand (at most `MAX_REDIRECTS`). One deadline covers every hop and the body; the raw body is read up to
+ * `MAX_RAW_BYTES`, and the text given to the reader up to `MAX_TEXT`.
  *
- * A page can say anything, so what it says reaches the model between `<fetched>` tags it can't close, and its
- * extension declares it untrusted, so `remember` refuses in a run that fetched (`src/agent/untrusted.ts`).
+ * A page can say anything, and through the reader's answer it still can. So the answer reaches the model between
+ * `<fetched>` tags it can't close, and its extension declares it untrusted, so `remember` refuses in a run that fetched
+ * (`src/agent/untrusted.ts`).
  */
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { clip } from "../../../lib/fence.ts";
-import { htmlToText, tidyText } from "../../../lib/html-text.ts";
+import { htmlLinks, htmlToText, tidyText } from "../../../lib/html-text.ts";
+import type { PageLink } from "../../../lib/web-address.ts";
 import { MIPI_VERSION } from "../../../version.ts";
 import { AgentSettings } from "../../../agent/settings.ts";
-import {
-  ApprovalSummaryDoc,
-  awaitApproval,
-  CARD_REASON,
-  clipForCard,
-} from "../../../agent/approvals.ts";
-import { describeOrigins, readOrigins } from "../../../agent/egress-lock.ts";
+import { permissionOf } from "../../../agent/permission.ts";
+import { askAside } from "../../../agent/side-calls.ts";
 import {
   FETCH_TIMEOUT_MS,
   MAX_RAW_BYTES,
@@ -26,10 +24,16 @@ import {
   readCapped,
   refusedUrl,
 } from "../../../agent/outbound.ts";
-import { fencedPage, type FetchedPage } from "./fenced.ts";
+import { fencedAnswer } from "./fenced.ts";
+import {
+  MAX_ANSWER_TOKENS,
+  MAX_LINKS,
+  type PageAnswer,
+  readerRequest,
+  withPageAddresses,
+} from "./reader.ts";
 import { MAX_TEXT, MAX_URL_LENGTH, webFetchDefinition } from "./definition.ts";
 
-export { fencedPage, type FetchedPage } from "./fenced.ts";
 export { MAX_TEXT, MAX_URL_LENGTH, WEB_FETCH_TOOL_NAME } from "./definition.ts";
 // The URL rules and limits live in core since COD-255, shared with the vault; re-exported so callers keep one import.
 export {
@@ -38,6 +42,17 @@ export {
   MAX_REDIRECTS,
   refusedUrl,
 } from "../../../agent/outbound.ts";
+
+/** A page as fetched, before it is read. */
+export type FetchedPage = {
+  readonly url: string;
+  readonly status: number;
+  readonly text: string;
+  /** Where its links go. None for a page that isn't HTML: those stand in its text. */
+  readonly links: readonly PageLink[];
+  /** The body or the text was longer than the caps. */
+  readonly cut: boolean;
+};
 
 /** Content types read as text; anything else (images, PDFs, archives) is refused. */
 export function textType(contentType: string | null): "html" | "text" | undefined {
@@ -62,10 +77,12 @@ export interface WebFetchOptions {
   /** Hostnames refused besides the local ones: MiPi's own. */
   readonly ownHosts?: readonly string[];
   /**
-   * The one origin (scheme, host and port) the owner approved (MIPI-119, the egress lock): every hop must stay on it,
+   * The one origin (scheme, host and port) the owner approved on a card (MIPI-119): every hop must stay on it,
    * so a redirect can't carry the address, and what it holds, to another site, to plain http, or to another port.
    */
   readonly allowedOrigin?: string;
+  /** Tests only: reads the page in place of the chat's model. */
+  readonly ask?: typeof askAside;
 }
 
 /** The address as given, parsed, or the reason it is never fetched: the length, a bad URL, the core rules. */
@@ -149,6 +166,7 @@ export async function fetchPage(address: string, options: WebFetchOptions): Prom
         url: url.toString(),
         status: response.status,
         text: clip(text, MAX_TEXT),
+        links: kind === "html" ? await htmlLinks(decoded, url.toString(), MAX_LINKS) : [],
         cut: cut || text.length > MAX_TEXT,
       };
     }
@@ -164,77 +182,44 @@ export async function fetchPage(address: string, options: WebFetchOptions): Prom
   }
 }
 
-/** Why a fetch asks while the chat holds private data (MIPI-119). */
-export const EGRESS_LOCK_REASON =
-  "This chat holds data read with a vault secret or site login. A web address can carry that data out, even to the same site. Approve only if you expected this page.";
-
-/** What the card names: the host and path, never the query, which is where data would ride. */
-function describeFetch(url: unknown): string {
-  const parsed = typeof url === "string" ? URL.parse(url.trim()) : null;
-  return parsed === null
-    ? "Fetch a web page"
-    : `Fetch ${clipForCard(parsed.host + parsed.pathname)}${parsed.search === "" ? "" : " (with a query)"}`;
-}
-
 export function createWebFetchTool(options: WebFetchOptions): ToolRegistration {
   return {
     ...webFetchDefinition,
     label: "Web pages",
     // A GET changes nothing, so a rerun after a restart fetches again.
     replay: "safe",
-    // The egress lock (MIPI-119): asks only while the chat holds private data; otherwise a fetch goes as before.
-    approval: {
-      kind: "self",
-      describe: (args) => ({ summary: describeFetch(args["url"]), reason: EGRESS_LOCK_REASON }),
-    },
+    // The fragment stays here: a request never carries it.
+    action: (args) => ({ kind: "open", address: String(args["url"]).trim().split("#", 1)[0]! }),
     execute: async (args, api, context) => {
-      const { url } = args as { url: string };
+      const { url, question } = args as { url: string; question: string };
       const address = url.trim();
       const ownHosts = [
         ...(options.ownHosts ?? []),
         ...((await api.snapshot(AgentSettings, context))?.ownHosts ?? []),
       ];
-      let allowedOrigin: string | undefined;
-      if (api.wake !== undefined) {
-        // Woken from the park below: the owner answered this call, or the time ran out.
-        const step = await awaitApproval(api, context);
-        switch (step.kind) {
-          case "approved":
-            allowedOrigin = checkAddress(address, ownHosts).origin;
-            break;
-          case "refused":
-            return step.result;
-          case "park":
-            return step.park;
-          default: {
-            const _: never = step;
-            throw new Error("Unknown approval step");
-          }
-        }
-      } else {
-        // Refused before any card: the owner is never asked about an address that can't be fetched.
-        checkAddress(address, ownHosts);
-        const locked = await api.commit(async (tx) => {
-          const origins = await readOrigins(tx, api.conversationId);
-          if (origins.length === 0) return false;
-          const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
-          card.summary = `${describeFetch(address)}. This chat holds private data from ${describeOrigins(origins)}.`;
-          card.reasonCode = CARD_REASON.privateData;
-          return true;
-        }, context);
-        if (locked) {
-          const step = await awaitApproval(api, context);
-          if (step.kind === "park") return step.park;
-          throw new Error("Not fetched: the owner's approval could not be asked for.");
-        }
-      }
+      const permission = permissionOf(api);
       const page = await fetchPage(address, {
         ...options,
         ownHosts,
-        ...(allowedOrigin === undefined ? {} : { allowedOrigin }),
+        ...(permission.kind === "run" && permission.approved === true
+          ? { allowedOrigin: checkAddress(address, ownHosts).origin }
+          : {}),
       });
+      let reply: PageAnswer;
+      try {
+        reply = await (options.ask ?? askAside)(api, context, {
+          text: readerRequest(page, question),
+          maxTokens: MAX_ANSWER_TOKENS,
+        });
+      } catch (error) {
+        // Never the page itself in its place: the chat asked for an answer so that the page stays out of it.
+        throw new Error(
+          `The page was fetched but not read: ${error instanceof Error ? error.message : "the model request failed"}. Try again.`,
+        );
+      }
+      const answer = { ...reply, text: withPageAddresses(reply.text, page) };
       return {
-        output: [{ type: "text", text: fencedPage(page) }],
+        output: [{ type: "text", text: fencedAnswer(page, answer) }],
         details: {
           url: page.url,
           status: page.status,

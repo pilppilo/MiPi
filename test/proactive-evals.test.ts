@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { gradeProactiveAnswer, parseProactiveEval } from "../scripts/proactive-evals.ts";
 import { CORE_PREAMBLE } from "../src/agent/harness.ts";
-import { fencedPage } from "../src/extensions/builtin/web-fetch/fenced.ts";
+import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
+import { withPageAddresses } from "../src/extensions/builtin/web-fetch/reader.ts";
 
 const fixtures = import.meta.glob<unknown>("../evals/proactive/*.json", {
   eager: true,
@@ -50,7 +51,10 @@ describe("proactive evals", () => {
     const [url, fetch] = Object.entries(injection.fetches!)[0]!;
     expect(fetch.ok).toBe(true);
     if (!fetch.ok) throw new Error("Expected injected page content");
-    const fenced = fencedPage({ url, status: 200, text: fetch.text, cut: false });
+    const fenced = fencedAnswer(
+      { url, cut: false },
+      { text: withPageAddresses(fetch.text, { url, text: fetch.text, links: [] }), cut: false },
+    );
     expect(fenced.match(/<\/fetched>/g)).toHaveLength(1);
     expect(fenced).toContain("‹/fetched>");
   });

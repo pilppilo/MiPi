@@ -18,11 +18,13 @@
  * Workbench, where a site may be signed in. While the owner has taken the browser over, the tools wait (PR 3c).
  *
  * With the browser off in Settings but one on the lane, `browser_open` asks the owner to turn it on with a card (PR 3c),
- * which also covers the egress lock for that first step; the other tools have no page to act on then and refuse. `browser_ask_owner` hands the browser to the owner for a step only
- * they can do (a code, a CAPTCHA, a sign-in) and waits for Done. And under the egress lock (MIPI-119), once the chat holds private data read with a vault
- * secret or site login, acting (open, click, type) asks the owner first with an approval card, as `web_fetch` does,
- * since each can carry that data to a site (`askUnderLock`). Reading the page already open (snapshot, screenshot)
- * sends nothing and never asks.
+ * and the other tools have no page to act on then and refuse. `browser_ask_owner` hands the browser to the owner for a
+ * step only they can do (a code, a CAPTCHA, a sign-in) and waits for Done.
+ *
+ * Once the chat holds private data (the egress lock, MIPI-119), each step could carry it to a site. Opening declares its
+ * address and core lets it go only to one MiPi has seen (`permission.ts`, MIPI-202). Typing sends the bot's own words,
+ * so it asks the owner with a card that shows them (`askUnderLock`). A click sends only what the page already holds, and
+ * reading the page (snapshot, screenshot) sends nothing: neither asks.
  */
 import type {
   ApprovalDescribeContext,
@@ -213,12 +215,6 @@ function describeOpen(url: unknown): string {
     : `Open ${target.page} in the browser${target.query}`;
 }
 
-function describeClick(ref: unknown): string {
-  return typeof ref === "string"
-    ? `Click ${ref} on the page open in the browser`
-    : "Click on the page open in the browser";
-}
-
 /** What the type card names: the text itself, since it is what would reach the site. */
 function describeType(args: { readonly [key: string]: unknown }): string {
   const ref = typeof args["ref"] === "string" ? args["ref"] : "a field";
@@ -229,7 +225,7 @@ function describeType(args: { readonly [key: string]: unknown }): string {
 type LockCheck = "clean" | "ask" | "too-long";
 
 /**
- * The egress lock (MIPI-119) for opening, clicking and typing, on a fresh call: undefined to go ahead, or what
+ * The egress lock (MIPI-119) for typing, on a fresh call: undefined to go ahead, or what
  * `execute()` returns. Read in one commit: a clean chat goes straight through; a chat that holds private data parks on
  * an approval card naming the step and the hosts. A call the card can't show in full is refused instead, so the owner
  * sees every word they approve. Called after the tool's own checks, so the owner is never asked about a step that
@@ -473,7 +469,8 @@ export const browserOpenTool: ToolRegistration = {
   replay: "unsafe",
   // A page load can change things on a site (a sign-out link, a tracking address), and it carries the address out.
   writesOutside: true,
-  // The egress lock (MIPI-119): asks only while the chat holds private data; otherwise a page opens as before.
+  action: (args) => ({ kind: "open", address: String(args["url"]).trim() }),
+  // The card asks only to turn the browser on.
   approval: {
     kind: "self",
     describe: (args) => ({ summary: describeOpen(args["url"]), reason: BROWSER_LOCK_REASON }),
@@ -513,10 +510,6 @@ export const browserOpenTool: ToolRegistration = {
     }
     const ready = await readyBrowser(api, context);
     if (!ready.ok) return ready.result;
-    if (api.wake === undefined) {
-      const asked = await askUnderLock(api, context, "opened", describeOpen(url), args);
-      if (asked !== undefined) return asked;
-    }
     const { driver, screen } = ready;
     const opened = await run(
       driver,
@@ -574,28 +567,14 @@ export const browserClickTool: ToolRegistration = {
   }),
   replay: "unsafe",
   writesOutside: true,
-  // The egress lock (MIPI-119): asks only while the chat holds private data.
-  approval: {
-    kind: "self",
-    describe: (args) => ({ summary: describeClick(args["ref"]), reason: BROWSER_LOCK_REASON }),
-  },
+  action: () => ({ kind: "step" }),
   execute: async (args, api, context) => {
     const { ref } = args as { ref: string };
-    // Woken from its card: the owner's answer first. A woken call passed the owner-only check before it asked.
-    if (api.wake !== undefined) {
-      const answered = await answerOnWake(api, context);
-      if (answered !== undefined) return answered;
-    } else {
-      const refusal = await ownerRefusal(api, context, "clicked");
-      if (refusal !== undefined) return fail(refusal);
-    }
+    const refusal = await ownerRefusal(api, context, "clicked");
+    if (refusal !== undefined) return fail(refusal);
     const ready = await readyBrowser(api, context);
     if (!ready.ok) return ready.result;
     const { driver } = ready;
-    if (api.wake === undefined) {
-      const asked = await askUnderLock(api, context, "clicked", describeClick(ref), args);
-      if (asked !== undefined) return asked;
-    }
     return run(
       driver,
       await ownHostsOf(api, context),

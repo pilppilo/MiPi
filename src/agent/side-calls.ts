@@ -2,13 +2,19 @@
  * Side model calls (COD-209): a request a part of the agent makes outside Pi Durable's runs, such as a title or the
  * memory pass. It goes to the conversation's own model (never another model picked on the side, since nobody chose
  * that one and it may cost what nobody agreed to), with the conversation's provider identity and no cache retention,
- * and its spend counts as the conversation's, in `pi.usage`, like Pi Durable's own requests.
- *
+ * and its spend counts as the conversation's, in `pi.usage`, like Pi Durable's own requests. A tool makes one with
+ * `askAside`, which is given the tool's api in place of the harness.
  */
-import { observeSideResponse } from "./limits.ts";
+import { observeSideResponse, observeToolResponse } from "./limits.ts";
 import type { AssistantMessage, MutableModels } from "./pi/ai.ts";
-import { BACKGROUND_CONTEXT } from "./pi/context.ts";
-import { type ConversationId, type Harness, ProviderDoc } from "./pi/durable.ts";
+import { BACKGROUND_CONTEXT, type Context } from "./pi/context.ts";
+import {
+  type ConversationId,
+  type Harness,
+  ProviderDoc,
+  recordUsage,
+  type ToolExecutionApi,
+} from "./pi/durable.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -72,4 +78,66 @@ export async function sideCall(
   );
   const planLimited = (await observeSideResponse(harness, reply)) !== undefined;
   return { model, reply, planLimited };
+}
+
+/** One deadline for a tool's side request, beside whatever stops the tool itself. */
+export const ASIDE_TIMEOUT_MS = 90_000;
+
+/**
+ * Asks the calling conversation's model one message from inside a tool (MIPI-202), apart from the chat: with no tools
+ * and nothing of the chat but what `text` holds. Its spend is recorded here, also when the answer is no use. Throws, in
+ * words the bot can be shown, when there is no model or no answer.
+ */
+export async function askAside(
+  api: ToolExecutionApi,
+  callContext: Context,
+  request: { readonly text: string; readonly maxTokens: number },
+): Promise<{ readonly text: string; readonly cut: boolean }> {
+  const { model: ref } = await api.agent(callContext);
+  const model = ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId);
+  if (model === undefined) throw new Error("this chat's model isn't available");
+  const sessionId = await api.commit(
+    async (tx) => (await tx.doc(ProviderDoc, api.conversationId)).sessionId,
+    callContext,
+  );
+  const deadline = AbortSignal.timeout(ASIDE_TIMEOUT_MS);
+  const { abortSignal } = callContext;
+  const reply = await api.models.completeSimple(
+    model,
+    {
+      messages: [
+        { role: "user", content: [{ type: "text", text: request.text }], timestamp: api.now() },
+      ],
+    },
+    {
+      maxTokens: request.maxTokens,
+      cacheRetention: "none",
+      sessionId,
+      // Beside the chat's own requests on the same identity: it must not take the place of what they continue from.
+      disableContinuation: true,
+      signal: abortSignal === undefined ? deadline : AbortSignal.any([abortSignal, deadline]),
+    },
+  );
+  await observeToolResponse(api.registry, reply, api.now());
+  await api.commit(
+    (tx) => recordUsage(tx, api.conversationId, "models", usageKey(model), reply.usage),
+    callContext,
+  );
+  const text = reply.content
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("")
+    .trim();
+  switch (reply.stopReason) {
+    case "stop":
+    case "length":
+      if (text === "") throw new Error("the model gave no answer");
+      return { text, cut: reply.stopReason === "length" };
+    default:
+      if (deadline.aborted) {
+        throw new Error(`the model gave no answer within ${ASIDE_TIMEOUT_MS / 1000} seconds`);
+      }
+      // The provider's own words can hold anything, so only what kind of failure it was is passed on.
+      console.error("side-call.aside", reply.stopReason, reply.errorMessage);
+      throw new Error("the model request failed");
+  }
 }

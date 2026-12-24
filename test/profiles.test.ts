@@ -79,11 +79,12 @@ describe("tool profiles", () => {
       await harness.close(ctx);
     }
   });
-  it("offers a tool that writes outside MiPi outside main only if it asks the owner first", () => {
+  it("offers a tool that writes outside MiPi outside main only if core decides it or it asks the owner first", () => {
     const { profiles } = composeMipi();
     for (const name of PROFILE_NAMES.filter((name) => name !== "main")) {
       for (const tool of [...profiles.toolsFor(name), ...profiles.toolsFor(name, "bot")]) {
-        if (tool.writesOutside === true) expect(tool.approval, tool.name).toBeDefined();
+        if (tool.writesOutside === true)
+          expect(tool.action ?? tool.approval, tool.name).toBeDefined();
       }
     }
 
@@ -120,6 +121,9 @@ describe("tool profiles", () => {
       describe: () => ({ summary: "Post", reason: "It is public" }),
     });
     expect(() => new Profiles(table(["post"]), new Map([["post", gated]]))).not.toThrow();
+    // Decided by core: allowed anywhere too.
+    const declared: ToolRegistration = { ...outside(), action: () => ({ kind: "change" }) };
+    expect(() => new Profiles(table(["post"]), new Map([["post", declared]]))).not.toThrow();
   });
 
   it("lists the tools that stop work before the ones that archive (MIPI-183)", () => {
@@ -253,7 +257,7 @@ describe("tool profiles", () => {
     }
   });
 
-  it("offers the browser only on main, where opening, clicking and typing ask only under the egress lock (MIPI-118)", () => {
+  it("offers the browser only on main, where only turning it on, typing and signing in can ask (MIPI-118, MIPI-202)", () => {
     const browser = [
       "browser_open",
       "browser_snapshot",
@@ -275,9 +279,23 @@ describe("tool profiles", () => {
       .filter(({ writesOutside }) => writesOutside === true)
       .map(({ name }) => name);
     expect(writes).toEqual(["browser_open", "browser_click", "browser_type", "browser_sign_in"]);
-    // They ask only under the egress lock (a self approval), so the table, not `Profiles`, keeps them on main.
-    for (const tool of PROFILES.toolsFor("main").filter(({ name }) => writes.includes(name)))
-      expect(tool.approval?.kind, tool.name).toBe("self");
+    // `Profiles` would let each be offered anywhere (an action or a card), so the table keeps them on main.
+    const cards = PROFILES.toolsFor("main")
+      .filter(({ name }) => browser.includes(name))
+      .filter(({ approval }) => approval !== undefined)
+      .map(({ name }) => name);
+    expect(cards.sort()).toEqual([
+      "browser_ask_owner",
+      "browser_open",
+      "browser_sign_in",
+      "browser_type",
+    ]);
+  });
+
+  it("never shows a card for reading a page (MIPI-202)", () => {
+    const fetch = PROFILES.toolsFor("main").find(({ name }) => name === "web_fetch");
+    expect(fetch?.approval).toBeUndefined();
+    expect(fetch?.action).toBeDefined();
   });
 
   it.each(PROFILE_NAMES)("offers a %s conversation exactly its profile's tools", async (name) => {

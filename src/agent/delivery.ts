@@ -41,6 +41,8 @@ export type DeliveryMessage = {
   readonly privateOrigins?: readonly string[];
   /** The same hosts with where each came from (MIPI-154), so shareable data stays shareable. */
   readonly privateOriginSources?: readonly PrivateOriginEntry[];
+  /** The addresses in the answer that the replying bot's chat had seen, as hashes (MIPI-202, `seen-addresses.ts`). */
+  readonly seenAddresses?: readonly string[];
   /**
    * A worker's answer to the parent that assigned it (MIPI-157): who answered, which assignment, and the epoch it was
    * admitted under, so a Stop or Redirect after it still drops the answer before the parent sees it.

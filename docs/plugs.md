@@ -99,7 +99,7 @@ A service can change its tools whenever it likes: a new description, new argumen
 
 ## Permissions
 
-**Reading never waits for you.** A call that only reads runs, whoever started the turn and whatever the chat holds, unless you blocked the tool. Two things still ask: a Vault sign-in set to **Ask every time**, and a call with a web address in its arguments, which follows the tool's setting below.
+**Reading never waits for you.** A call that only reads runs, whoever started the turn and whatever the chat holds, unless you blocked the tool. One thing still asks: a Vault sign-in set to **Ask every time**. And while the chat holds private data, a read may name only a web address MiPi has already seen, in your message, a search result, a page or a service's answer. One with any other address is refused, since the address could carry that data out ([When a chat holds private data](vault.md#when-a-chat-holds-private-data)).
 
 MiPi tells a read by its name, in its own code, and never by the service's claim that a tool is read-only:
 
@@ -134,7 +134,7 @@ Each plug has a **Data trust**, under its settings. It decides whether its answe
 | **My service**          | Private data that may move to your other services set to My service      | Data from your other services, without asking. A Vault item's or an outside one's asks. |
 | **Public results only** | Not private data at all (web search results): reading them locks nothing | Like Outside: anything the chat holds asks.                                             |
 
-- A change never carries data to an outside or public plug without your yes, wherever it came from, nor does `web_fetch` or the browser. A plug read or a web search can: what it sends goes to a service you connected.
+- A change never carries data to an outside or public plug without your yes, wherever it came from. A web page is opened only at an address MiPi has already seen. A plug read or a web search can: what it sends goes to a service you connected.
 - Vault logins and secrets stay with their own site, even when a plug of yours is on the same host.
 - A plug's answer is recorded with its trust when it arrives. Setting a plug to **My service** later frees nothing a chat already read; setting it back, moving it to another host or removing it locks its data again at once.
 - Moving a plug to another host sets it back to **Outside**, unless you choose a trust in the same save.

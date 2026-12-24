@@ -22,6 +22,7 @@ import type { DiagSink } from "./diag.ts";
 import type { ExtensionRouteRegistration } from "./routes.ts";
 import type { BrowserBackendRegistration } from "./browser.ts";
 import type { GatewayRegistration } from "./gateways.ts";
+import type { AddressToolKind } from "./seen-addresses.ts";
 import { capabilityList, isCapabilityId } from "../protocol.ts";
 
 /** `builtin` ships on by default; `optional` is added at build time (an npm extension is one too, on Workers). */
@@ -81,6 +82,12 @@ export interface MipiExtension {
   readonly helpers?: readonly Extension[];
   /** Tools whose results are untrusted (a fetched page): a run that called one can't write memory. */
   readonly untrustedTools?: readonly string[];
+  /**
+   * Tools whose results bring in web addresses MiPi may then open while the chat holds private data (MIPI-202,
+   * `seen-addresses.ts`). Left out, a tool's addresses don't count as seen: right for one whose output the bot can
+   * write itself, such as a file or a search of its own messages.
+   */
+  readonly addressTools?: Readonly<Record<string, AddressToolKind>>;
   /**
    * The request-id prefixes its inputs use (the reminders' `sched`). Registered even when the extension is replaced:
    * the ids it stored still mean the same.
@@ -150,6 +157,8 @@ export interface ResolvedExtensions {
    * untrusted therefore still has its results kept out of memory.
    */
   readonly untrustedTools: ReadonlySet<string>;
+  /** Every extension's `addressTools`. A replaced one's too: what it found is still in the stored entries. */
+  readonly addressTools: ReadonlyMap<string, AddressToolKind>;
 }
 
 const toolNames = (extension: Extension | undefined): string[] =>
@@ -259,6 +268,7 @@ export function resolveExtensions(
     for (const tool of extension.tools ?? []) if (!tools.has(tool.name)) tools.set(tool.name, tool);
   }
   const untrustedTools = new Set<string>();
+  const addressTools = new Map<string, AddressToolKind>();
   for (const extension of extensions) {
     const registered = new Set(
       [...piOf(extension), ...(extension.helpers ?? [])].flatMap((pi) => toolNames(pi)),
@@ -272,6 +282,15 @@ export function resolveExtensions(
       }
       untrustedTools.add(tool);
     }
+    for (const [tool, kind] of Object.entries(extension.addressTools ?? {})) {
+      if (!registered.has(tool)) {
+        throw new Error(
+          `Extension "${extension.name}" declares addresses from "${tool}" but registers no such tool`,
+        );
+      }
+      // Two extensions with one tool name: the stricter reading holds.
+      if (addressTools.get(tool) !== "answered") addressTools.set(tool, kind);
+    }
   }
   return {
     active,
@@ -282,6 +301,7 @@ export function resolveExtensions(
     capabilities: capabilityList(active.flatMap((extension) => extension.capabilities ?? [])),
     tools,
     untrustedTools,
+    addressTools,
   };
 }
 

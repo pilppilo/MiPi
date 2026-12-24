@@ -4,6 +4,9 @@
  * are decoded: HTMLRewriter hands text chunks over as they appear in the source.
  */
 
+import { decodeEntities } from "./entities.ts";
+import type { PageLink } from "./web-address.ts";
+
 /** Elements whose content is never text a person reads. */
 const SKIPPED = ["script", "style", "noscript", "svg", "template", "iframe", "object"];
 /** Elements that start and end a line. */
@@ -39,46 +42,6 @@ const BLOCKS = [
   "figcaption",
   "hr",
 ];
-
-const NAMED: Readonly<Record<string, string>> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: " ",
-  ndash: "–",
-  mdash: "—",
-  hellip: "…",
-  lsquo: "‘",
-  rsquo: "’",
-  ldquo: "“",
-  rdquo: "”",
-  copy: "©",
-  reg: "®",
-  trade: "™",
-  middot: "·",
-  bull: "•",
-};
-
-/** Decodes numeric entities and the common named ones; anything else is left as written. */
-export function decodeEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, name: string) => {
-    if (name.startsWith("#")) {
-      const code =
-        name[1] === "x" || name[1] === "X"
-          ? parseInt(name.slice(2), 16)
-          : parseInt(name.slice(1), 10);
-      return Number.isInteger(code) &&
-        code > 0 &&
-        code <= 0x10ffff &&
-        (code < 0xd800 || code > 0xdfff)
-        ? String.fromCodePoint(code)
-        : whole;
-    }
-    return NAMED[name.toLowerCase()] ?? whole;
-  });
-}
 
 /** Lines trimmed, runs of spaces made one, and at most one empty line in a row. */
 export function tidyText(text: string): string {
@@ -129,4 +92,49 @@ export async function htmlToText(html: string): Promise<string> {
     });
   await reader.transform(stripped).arrayBuffer();
   return tidyText(decodeEntities(parts.join("")));
+}
+
+/**
+ * The http(s) links of an HTML document, in page order, each address once, at most `max`. `htmlToText` keeps only the
+ * words, so whoever reads the text needs these beside it. Relative ones are resolved against the page's `<base>`, or
+ * its address.
+ */
+export async function htmlLinks(html: string, pageUrl: string, max: number): Promise<PageLink[]> {
+  const found: { href: string; text: string }[] = [];
+  let base: string | undefined;
+  let open: { href: string; text: string } | undefined;
+  const reader = new HTMLRewriter()
+    .on("base[href]", {
+      element(element) {
+        base ??= decodeEntities(element.getAttribute("href") ?? "");
+      },
+    })
+    .on("a[href]", {
+      element(element) {
+        const link = { href: decodeEntities(element.getAttribute("href") ?? ""), text: "" };
+        found.push(link);
+        open = link;
+        element.onEndTag(() => {
+          if (open === link) open = undefined;
+        });
+      },
+      text(chunk) {
+        if (open !== undefined) open.text += chunk.text;
+      },
+    });
+  await reader.transform(new Response(html)).arrayBuffer();
+  const root = (base === undefined ? undefined : URL.parse(base, pageUrl)?.toString()) ?? pageUrl;
+  const links = new Map<string, PageLink>();
+  for (const { href, text } of found) {
+    if (links.size >= max) break;
+    const url = URL.parse(href.trim(), root);
+    if (url === null || (url.protocol !== "http:" && url.protocol !== "https:")) continue;
+    const address = url.toString();
+    if (links.has(address)) continue;
+    links.set(address, {
+      text: tidyText(decodeEntities(text)).replace(/\s+/g, " "),
+      url: address,
+    });
+  }
+  return [...links.values()];
 }

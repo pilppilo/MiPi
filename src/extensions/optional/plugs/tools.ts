@@ -44,7 +44,6 @@ import {
 } from "../../../agent/vault.ts";
 import { permissionOf } from "../../../agent/permission.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
-import { namesWebAddress } from "../../../lib/web-address.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
 import { callReads, toolReads } from "./reads.ts";
@@ -532,14 +531,16 @@ async function callAction(
   const plug = findPlug((await botView(api, context)).plugs, call.plug);
   if (plug === undefined) return { kind: "change" };
   const tool = (await toolsOf(api, context, plug)).find(({ name }) => name === call.tool);
+  // A blocked one is refused by the tool, before anything about its arguments is weighed.
+  if (tool !== undefined && toolPermission(plug, tool.name) === "block") return { kind: "change" };
   if (tool === undefined || !callReads(plug, tool, toolArgs)) return { kind: "change" };
-  return { kind: "read", namesAddress: namesWebAddress(toolArgs) };
+  return { kind: "read", mentions: toolArgs };
 }
 
 export const plugCallTool: ToolRegistration = {
   name: PLUG_CALL_TOOL,
   description:
-    "Call one tool on a plug (a remote service the owner connected). Check its arguments with plug_schema first. A call that only reads runs, unless its arguments name a web address. Otherwise go by the tool's mark in plug_list: (asks the owner) waits for the owner's approval, (refused on this turn) is refused, and no mark runs. If the plug refuses, report its reason as given.",
+    "Call one tool on a plug (a remote service the owner connected). Check its arguments with plug_schema first. A call that only reads runs, but in a chat that holds private data its arguments can only name a web address MiPi has already seen. Otherwise go by the tool's mark in plug_list: (asks the owner) waits for the owner's approval, (refused on this turn) is refused, and no mark runs. If the plug refuses, report its reason as given.",
   parameters: obj({
     plug: str({ minLength: 1, maxLength: 128, description: "The plug's name, from plug_list" }),
     tool: str({ minLength: 1, maxLength: 128, description: "The tool's name, from plug_list" }),

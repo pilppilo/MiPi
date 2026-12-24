@@ -380,8 +380,9 @@ Resolved on 28 Nov 2026 and recorded on COD-254.
 - **Reads without approval:** only `auto` secrets through `secret_get`, on listed hosts, in owner runs that touched no
   untrusted content. Every write and every bot hop asks.
 - **Egress lock (MIPI-119, Dec 2026):** a conversation that read a secret's response records the destination hosts
-  (`app.private-origins`, `src/agent/egress-lock.ts`) until a plain reset. While it holds any, `web_fetch` asks (the same
-  host too) and keeps every redirect on the approved origin (scheme, host and port), a secret read on another host asks whatever its `botAccess`,
+  (`app.private-origins`, `src/agent/egress-lock.ts`) until a plain reset. While it holds any, `web_fetch` and
+  `browser_open` open only an address the chat has seen (MIPI-202, `src/agent/seen-addresses.ts`; before that they
+  asked), a secret read on another host asks whatever its `botAccess`,
   and the untrusted-turn gate asks on owner turns and refuses relay and bot turns. The set travels with `message_bot`,
   bot replies (with the replier's untrusted mark), `search_history` and forks. Plain core functions, not a connector:
   nothing registers into it.

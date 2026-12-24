@@ -22,7 +22,7 @@ import {
   type WatchHandle,
 } from "./pi/durable.ts";
 import { openDurableObjectSqliteStorage } from "./pi/sqlite.ts";
-import { normalizeUsername } from "../lib/identity.ts";
+import { ownerName } from "../lib/identity.ts";
 import type { MutableModels } from "./pi/ai.ts";
 import type { AgentComposition } from "./harness.ts";
 import { composeMipi } from "./composition.ts";
@@ -442,9 +442,6 @@ const connectionState = (socket: WebSocket): SessionConnectionState | null => {
 const setConnectionState = (socket: WebSocket, state: SessionConnectionState): void => {
   socket.serializeAttachment(state);
 };
-
-/** Every message is the owner's: the speaker comes from `MIPI_OWNER`, never from what a client sends. */
-const ownerName = (owner: string | undefined): string => normalizeUsername(owner ?? "") || "owner";
 
 const isReservedCloseCode = (code: number): boolean =>
   code === 1005 || code === 1006 || code === 1015;
@@ -2479,6 +2476,7 @@ export class MipiAgent extends DurableObject<Env> {
         connectors: composition.connectors,
         providers: composition.providers,
         untrustedTools: composition.extensions.untrustedTools,
+        addressSources: composition.addressSources,
         // Telegram sends what was queued now, rather than at the next alarm.
         onQueued: () => telegram.refresh(),
         watched: () => this.#watched(),

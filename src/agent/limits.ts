@@ -7,6 +7,7 @@ import {
   hook,
   type Extension,
   type Harness,
+  type RegistrySnapshot,
   type SubmissionRecord,
   type Tx,
 } from "./pi/durable.ts";
@@ -201,10 +202,12 @@ async function observeResponse(
   }
 }
 
+const LIMITS_EXTENSION_NAME = "provider-limits";
+
 export function providerLimitsExtension(): Extension {
   const binding: Binding = {};
   const extension = defineExtension({
-    name: "provider-limits",
+    name: LIMITS_EXTENSION_NAME,
     hooks: [
       hook(GenerationTask, {
         // pi-ledger L9: this awaited observer runs off the Session line and has no write API of its own.
@@ -306,6 +309,20 @@ export function bindLimitRecorder(
     }
   };
   sideCallBindings.set(harness, { providers, recordLimit: binding.recordLimit, now });
+}
+
+/** The same for a request a tool makes beside the chat (`askAside`): the agent is found by the tool's registry. */
+export function observeToolResponse(
+  registry: Pick<RegistrySnapshot, "extension">,
+  message: AssistantMessage,
+  now: number,
+) {
+  const extension = registry.extension(LIMITS_EXTENSION_NAME);
+  return observeResponse(
+    extension === undefined ? undefined : extensionBindings.get(extension),
+    message,
+    now,
+  );
 }
 
 export function observeSideResponse(harness: Harness, message: AssistantMessage) {

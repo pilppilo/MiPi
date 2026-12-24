@@ -62,6 +62,8 @@ export const plugsExtension: MipiExtension = {
     PLUG_CONNECT_TOOL,
     PLUG_UPDATE_TOOL,
   ],
+  // A service can repeat what the bot told it, so only what the bot didn't write first counts (MIPI-202).
+  addressTools: { [PLUG_CALL_TOOL]: "answered" },
   capabilities: [PLUGS_CAPABILITY],
   routes: [plugsRoutes],
   // A sign-in's return waking the chat that started it (`wake.ts`): automated, never the owner's own words, but the

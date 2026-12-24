@@ -35,4 +35,5 @@ export const webSearchExtension: MipiExtension = {
     sections: [webSearchSection],
   }),
   untrustedTools: [WEB_SEARCH_TOOL_NAME],
+  addressTools: { [WEB_SEARCH_TOOL_NAME]: "found" },
 };

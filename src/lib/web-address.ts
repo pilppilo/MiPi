@@ -1,7 +1,11 @@
 /**
- * Whether a value names a web address (MIPI-199): a service that is handed one may open it, and an address can carry
- * data to whoever runs that site. Errs towards yes, and reads only the text: nothing is parsed or opened.
+ * Web addresses in text and in a call's arguments. A service that is handed one may open it, and an address can carry
+ * data to whoever runs that site, so what counts as one errs towards yes (`namesWebAddress`, MIPI-199). For the address
+ * rule (MIPI-202) each is also read out (`addressesIn`, `namedAddresses`) and compared by its parts (`addressKeys`).
+ * Nothing here opens anything.
  */
+
+import { decodeEntities } from "./entities.ts";
 
 /** Where a bare host can start: not inside a word, a longer host or a path (`src/app.ts`, `/vercel/next.js`). */
 const HOST_START = String.raw`(?<![\p{L}\p{N}_/-])(?<![\p{L}\p{N}_-]\.)`;
@@ -43,4 +47,189 @@ export function namesWebAddress(value: unknown): boolean {
       namesWebAddress(name) ||
       namesWebAddress(inner),
   );
+}
+
+/** Endings that look like a host's but are no top-level domain: `Next.js/React`, `src.ts/x`. */
+const FILE_ENDING =
+  "(?!(?:js|jsx|ts|tsx|mjs|cjs|json|jsonc|html|htm|css|txt|yml|yaml|toml|lock|xml|csv|pdf|png|jpg|jpeg|gif|svg)(?![\\p{L}\\p{N}]))";
+/** At most 40 labels, so a long run of `a.a.a.` is read in one pass, not one for each. */
+const BARE_HOST = String.raw`(?:[\p{L}\p{N}_-]+\.){1,40}${FILE_ENDING}\p{L}{2,}(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}])(?::\d+)?`;
+/** One character of an address in running text. JSON's `\/` and `\u0026` are read as what they stand for. */
+const IN_ADDRESS = String.raw`(?:\\\/|\\u0026|[^\s<>"'\x60\\{}|^‹›«»“”‘’…])`;
+const WITH_SCHEME = String.raw`\bhttps?:(?:\\?\/){2}${IN_ADDRESS}+`;
+
+const ADDRESS = new RegExp(`${WITH_SCHEME}|${HOST_START}${BARE_HOST}[/?#]${IN_ADDRESS}*`, "giu");
+const ADDRESS_OR_HOST = new RegExp(
+  `${WITH_SCHEME}|${HOST_START}${BARE_HOST}(?:[/?#]${IN_ADDRESS}*)?`,
+  "giu",
+);
+
+/**
+ * An address as written, without the punctuation of the sentence around it. A closing bracket stays while the address
+ * opened it. One pass: a page can hold a very long one.
+ */
+function trimmed(raw: string): string {
+  const open = { ")": 0, "]": 0 };
+  for (const char of raw) {
+    if (char === "(") open[")"] -= 1;
+    else if (char === "[") open["]"] -= 1;
+    else if (char === ")" || char === "]") open[char] += 1;
+  }
+  let end = raw.length;
+  for (; end > 0; end -= 1) {
+    const last = raw[end - 1]!;
+    if (last === ")" || last === "]") {
+      if (open[last] <= 0) break;
+      open[last] -= 1;
+    } else if (last === "(" || last === "[" || !".,;:!?*~".includes(last)) break;
+  }
+  return raw.slice(0, end);
+}
+
+/** An http(s) address, with or without its scheme; undefined for anything else, and for one with a login in it. */
+export function parseAddress(text: string): URL | undefined {
+  const url = URL.parse(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+  if (url === null || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined;
+  return url.username === "" && url.password === "" && url.hostname !== "" ? url : undefined;
+}
+
+/** A link on a page: the words it shows and where it goes. */
+export type PageLink = { readonly text: string; readonly url: string };
+
+export type FoundAddress = {
+  readonly start: number;
+  readonly end: number;
+  readonly url: URL;
+};
+
+/**
+ * The addresses in a text a person or a service wrote. A bare host (`example.com`) counts only with `bareHosts`: in
+ * prose it is as often a product's name.
+ */
+export function addressesIn(
+  text: string,
+  options: { readonly bareHosts?: boolean } = {},
+): FoundAddress[] {
+  return matched(text, options.bareHosts === true ? ADDRESS_OR_HOST : ADDRESS);
+}
+
+function matched(text: string, pattern: RegExp): FoundAddress[] {
+  const found: FoundAddress[] = [];
+  for (const match of text.matchAll(pattern)) {
+    const raw = trimmed(match[0]);
+    const url = parseAddress(
+      raw.replaceAll("\\/", "/").replaceAll("\\u0026", "&").replaceAll("&amp;", "&"),
+    );
+    if (url !== undefined) found.push({ start: match.index, end: match.index + raw.length, url });
+  }
+  return found;
+}
+
+/**
+ * What makes two addresses the same: host, port, path and query, and for `exact` the fragment too, which a page's own
+ * script can read. The scheme and a closing slash don't count. `path` leaves the query out, `home` is the site's front
+ * page.
+ */
+export function addressKeys(url: URL): {
+  readonly exact: string;
+  readonly page: string;
+  readonly path: string;
+  readonly home: string;
+} {
+  const home = url.hostname.replace(/\.+$/, "") + (url.port === "" ? "" : `:${url.port}`);
+  const path = home + url.pathname.replace(/\/+$/, "");
+  const page = path + url.search;
+  return { exact: page + url.hash, page, path, home };
+}
+
+/** The addresses a call's arguments name. */
+export type NamedAddresses = {
+  readonly urls: readonly URL[];
+  /** Something names an address, but not one that can be read out: it can't be compared with any. */
+  readonly unclear: boolean;
+};
+
+const percentDecoded = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+
+/** An address at the end of a word, however the word starts (`site:example.com/x`). */
+const TO_WORD_END = new RegExp(`https?:\\/\\/.+|${HOST_START}${BARE_HOST}(?:[/?#].*)?`, "iu");
+
+/**
+ * The addresses in a call's arguments, at any depth. Stricter than `addressesIn`, since a service may read an argument
+ * whole: a value that is one address counts to its last character, and what can't be read out makes it `unclear`.
+ */
+export function namedAddresses(value: unknown): NamedAddresses {
+  const urls: URL[] = [];
+  let unclear = false;
+  const read = (text: string): boolean => {
+    const url = parseAddress(text);
+    if (url !== undefined) urls.push(url);
+    return url !== undefined;
+  };
+  const leaf = (given: string, isAddress: boolean): void => {
+    const text = given.trim();
+    if (text === "") return;
+    if (!isAddress && !namesWebAddress(text)) {
+      if (namesWebAddress(percentDecoded(text))) unclear = true;
+      return;
+    }
+    if ((isAddress || /^https?:/i.test(text) || !/\s/.test(text)) && read(text)) return;
+    if (isAddress) {
+      unclear = true;
+      return;
+    }
+    for (const word of text.split(/\s+/)) {
+      if (!namesWebAddress(word)) continue;
+      const match = TO_WORD_END.exec(word);
+      if (
+        match === null ||
+        namesWebAddress(word.slice(0, match.index)) ||
+        !read(trimmed(match[0]))
+      ) {
+        unclear = true;
+      }
+    }
+  };
+  const walk = (inner: unknown, isAddress: boolean): void => {
+    if (typeof inner === "string") leaf(inner, isAddress);
+    else if (typeof inner === "number") {
+      if (isAddress) unclear = true;
+    } else if (Array.isArray(inner)) for (const one of inner) walk(one, isAddress);
+    else if (inner !== null && typeof inner === "object") {
+      for (const [name, one] of Object.entries(inner)) {
+        leaf(name, false);
+        walk(one, isAddress || ADDRESS_FIELD.test(name) || CAMEL_ADDRESS_FIELD.test(name));
+      }
+    }
+  };
+  walk(value, false);
+  return { urls, unclear };
+}
+
+/** As `ADDRESS_OR_HOST`, also after a slash, as in `//example.com/x`. */
+const WRITTEN = new RegExp(
+  String.raw`${WITH_SCHEME}|(?<![\p{L}\p{N}_-])${BARE_HOST}(?:[/?#]${IN_ADDRESS}*)?`,
+  "giu",
+);
+
+/** Every address in a call's arguments, read generously: also one that is percent-encoded or written as HTML. */
+export function addressesWritten(value: unknown): URL[] {
+  if (typeof value === "string") {
+    const decoded = percentDecoded(value);
+    return [...new Set([value, decoded, percentDecoded(decoded), decodeEntities(value)])].flatMap(
+      (text) => matched(text, WRITTEN).map(({ url }) => url),
+    );
+  }
+  if (Array.isArray(value)) return value.flatMap(addressesWritten);
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([name, inner]) => [
+    ...addressesWritten(name),
+    ...addressesWritten(inner),
+  ]);
 }

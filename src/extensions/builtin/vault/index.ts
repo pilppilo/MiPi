@@ -40,4 +40,5 @@ export const vaultExtension: MipiExtension = {
     sections: [vaultSection],
   }),
   untrustedTools: [secretGetTool.name, secretRequestTool.name],
+  addressTools: { [secretGetTool.name]: "answered", [secretRequestTool.name]: "answered" },
 };
