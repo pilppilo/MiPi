@@ -81,10 +81,11 @@ export const telegramDoor: DoorRegistration = {
       return chat === undefined ? undefined : telegramDestination(chat);
     },
   },
-  awaited: async (read) =>
-    ((await read.snapshot(TelegramChannel, BACKGROUND_CONTEXT))?.inputs ?? []).map(
-      ({ submissionId }) => submissionId,
-    ),
+  awaited: async (api, inputs) =>
+    (await api.snapshot(TelegramChannel, BACKGROUND_CONTEXT))?.inputs.some(
+      ({ conversationId, submissionId }) =>
+        conversationId === api.conversationId && inputs.has(submissionId),
+    ) === true,
   pending: {
     name: "telegram",
     docKinds: [TELEGRAM_DOC_KIND],

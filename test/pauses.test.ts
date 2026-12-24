@@ -367,24 +367,36 @@ describe("whatever the model does next", () => {
 
   it.each(["telegram", "relay"])("an answer that goes out by %s arrives whole", async (door) => {
     await withOpen(answers("Weifang."), async (agent) => {
-      const first = await agent.say(agent.main, "Write it");
-      const submissionId = Number(first.id);
       const conversationId = Number(agent.main.id);
-      await agent.harness.commit(async (tx) => {
+      // In one commit, as the doors do: the answer never starts before its door is known.
+      const id = await agent.harness.commit(async (tx) => {
+        const submissionId = Number(
+          await agent.main.admit(tx, {
+            type: "input",
+            content: "Write it",
+            requestId: `${door === "telegram" ? "tg" : "relay"}:1`,
+            whenBusy: "followUp",
+          }),
+        );
         if (door === "telegram") {
           const state = await tx.doc(TelegramChannel);
           state.inputs = [{ updateId: 1, chatId: CHAT, conversationId, submissionId }];
         } else {
           const state = await tx.doc(RelayDoc);
-          state.receipts = [{ key: "k", hash: "h", conversationId, submissionId, at: 1 }];
+          state.receipts = [{ key: "1", hash: "h", conversationId, submissionId, at: 1 }];
         }
+        return submissionId;
       }, ctx);
       await midway(agent, agent.main);
       const asked = await agent.say(agent.main, "Biggest kite festival?");
       await asked.wait(ctx);
-      const { answer } = (await first.wait(ctx)) as { answer: number };
-      const entry = (await agent.entries(agent.main)).find(({ id }) => Number(id) === answer);
-      expect(headings(answerText(entry))).toEqual(upTo(WHOLE));
+      const { answer } = (await status(agent, id)) as unknown as { answer: number };
+      const entries = await agent.entries(agent.main);
+      expect(headings(answerText(entries.find((entry) => Number(entry.id) === answer)))).toEqual(
+        upTo(WHOLE),
+      );
+      expect(entries.some((entry) => isPause(entry.model?.[0]))).toBe(false);
+      expect(JSON.stringify(agent.requests)).not.toContain(CUT_NOTE);
     });
   });
 
@@ -662,6 +674,21 @@ describe("what a provider gets", () => {
     expect(
       withoutPauses([user("a"), cut(fauxText("b")), result, cut(), result, cut(fauxText("c"))]),
     ).toEqual([user("a")]);
+  });
+
+  it("leaves a cut answer out for good when the model answered from the start after it", () => {
+    const full = fauxAssistantMessage([fauxText("full")]);
+    const before = withoutPauses([user("a"), cut(fauxText("b")), result]);
+    const after = [user("a"), cut(fauxText("b")), result, full, user("c")];
+    // The later message cut nothing, and the request still begins with the one before it.
+    expect(withoutPauses(after)).toEqual([...before, full, user("c")]);
+    // Cut again instead: only the answer the message did cut is there.
+    const twice = [user("a"), cut(fauxText("b")), result, cut(fauxText("d")), result, user("c")];
+    expect(withoutPauses(twice)).toEqual([
+      user("a"),
+      expect.objectContaining({ content: [{ type: "text", text: "d" }] }),
+      user(`c\n\n${CUT_NOTE}`),
+    ]);
   });
 
   it("never gets a result whose call is gone", () => {

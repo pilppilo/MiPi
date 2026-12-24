@@ -48,11 +48,15 @@ export interface DoorRegistration {
   readonly delivery?: DeliveryAdapter;
   readonly pending?: PendingSource;
   /**
-   * The inputs whose sender gets the answer outside the chat, by submission id, read without a commit (MIPI-157): such
-   * an answer is the run's last message alone, so a new message never cuts its text (`pauses.ts`). Each door with one
-   * says so, also where it registers no pending inputs (the relay, whose client reads the answer back).
+   * Whether the sender of any of these inputs (submission ids, all of one conversation) gets the answer outside the
+   * chat, read without a commit (MIPI-157): such an answer is the run's last message alone, so a new message never cuts
+   * its text (`pauses.ts`). Each door with one says so, also where it registers no pending inputs (the relay, whose
+   * client reads the answer back). Asked at every answer in every chat, so it only looks.
    */
-  readonly awaited?: (read: Pick<HookApi, "snapshot">) => Promise<readonly number[]>;
+  readonly awaited?: (
+    api: Pick<HookApi, "snapshot" | "conversationId">,
+    inputs: ReadonlySet<number>,
+  ) => Promise<boolean>;
   /** A conversation's own transcript as a destination: where a reply goes when no door names a place. One door. */
   readonly transcript?: (conversationId: number) => DeliveryDestination;
 }

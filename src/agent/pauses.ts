@@ -66,35 +66,38 @@ export const isPauseResult = (message: Message | undefined): boolean =>
 /**
  * The messages as a provider gets them: a cut response is what the model said, as plain text, without the made-up call
  * and its result. Some providers refuse a call they didn't make (Gemini wants its signature on it, others its tool in
- * the request). The text stays, since the owner may have written about it ("shorter"), and the first message after it
- * says that it was cut (`CUT_NOTE`); a cut response without any is left out. The same bytes every time, for the prompt
- * cache.
+ * the request). The text stays, since the owner may have written about it ("shorter"), and the message right after it
+ * says that it was cut (`CUT_NOTE`). The same bytes every time, for the prompt cache.
+ *
+ * A cut response that no message follows is left out, now and in every later request: the message it stopped for was
+ * taken back, so the model answered again from the start. So is one without any text.
  */
 export function withoutPauses(messages: readonly Message[]): readonly Message[] {
   if (!messages.some((message) => isPause(message) || isPauseResult(message))) return messages;
-  const cut = new Set<Message>();
-  let noted = true;
-  const shown = messages.flatMap((message): Message[] => {
-    if (isPauseResult(message)) return [];
-    if (message.role === "user" && !noted) {
-      noted = true;
-      return [withCutNote(message)];
+  const shown: Message[] = [];
+  /** Where the cut response is that no message has followed yet. */
+  let open: number | undefined;
+  const leaveOut = () => {
+    if (open !== undefined) shown.splice(open, 1);
+    open = undefined;
+  };
+  for (const message of messages) {
+    if (isPauseResult(message)) continue;
+    if (message.role === "assistant" && isPause(message)) {
+      const content = message.content.filter((part) => part.type === "text");
+      if (content.length === 0) continue;
+      leaveOut();
+      open = shown.push({ ...message, content, stopReason: "stop" }) - 1;
+    } else if (message.role === "user" && open !== undefined) {
+      shown.push(withCutNote(message));
+      open = undefined;
+    } else {
+      if (message.role !== "system") leaveOut();
+      shown.push(message);
     }
-    if (message.role !== "assistant" || !isPause(message)) return [message];
-    const content = message.content.filter((part) => part.type === "text");
-    if (content.length === 0) return [];
-    const said: Message = { ...message, content, stopReason: "stop" };
-    cut.add(said);
-    noted = false;
-    return [said];
-  });
-  // Nothing came after them: the message they stopped for was taken back. The model answers again from the start, since
-  // a request can't end in the model's own words.
-  for (;;) {
-    const last = shown.findLastIndex(({ role }) => role !== "system");
-    if (last === -1 || !cut.has(shown[last]!)) return shown;
-    shown.splice(last, 1);
   }
+  leaveOut();
+  return shown;
 }
 
 type Inbox = { readonly items: readonly { readonly mode: string }[] };

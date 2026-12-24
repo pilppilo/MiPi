@@ -19,9 +19,10 @@ export const relayDoor: DoorRegistration = {
       matchesTranscript: (text) => /^\[PiDu(?: · [^\n]+)?\]\n<relay from="pidu">\n/.test(text),
     },
   ],
-  awaited: async (read) =>
-    ((await read.snapshot(RelayDoc, BACKGROUND_CONTEXT))?.receipts ?? []).map(
-      ({ submissionId }) => submissionId,
-    ),
+  awaited: async (api, inputs) =>
+    (await api.snapshot(RelayDoc, BACKGROUND_CONTEXT))?.receipts.some(
+      ({ conversationId, submissionId }) =>
+        conversationId === api.conversationId && inputs.has(submissionId),
+    ) === true,
   rebindableKeys: [RELAY_BINDING],
 };

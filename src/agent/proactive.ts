@@ -43,7 +43,7 @@ import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
 import type { DailyCapsChange } from "../protocol.ts";
-import { isPauseResult } from "./pauses.ts";
+import { isPause, isPauseResult } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
 import {
   ProviderLimits,
@@ -556,6 +556,7 @@ export async function answerLeavesChat(
   const inputs = new Set<number>(
     (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs ?? [],
   );
+  if (inputs.size === 0) return false;
   const pending = (await api.snapshot(Proactive, context))?.pending ?? [];
   if (
     pending.some(
@@ -563,7 +564,7 @@ export async function answerLeavesChat(
     )
   )
     return true;
-  for (const read of awaited) if ((await read(api)).some((id) => inputs.has(id))) return true;
+  for (const isAwaited of awaited) if (await isAwaited(api, inputs)) return true;
   return false;
 }
 
@@ -647,6 +648,8 @@ async function saidMidRun(
       // A failed or cut-off response isn't something it said: the retry says it again.
       if (message?.role !== "assistant" || message.stopReason !== "toolUse") continue;
       begun = true;
+      // Cut short to read a message: a piece of the chat's own answer, never something said to this one.
+      if (isPause(message)) continue;
       const text = joined ? answerText(entry).trim() : "";
       if (text.length > 0 && !isNoSend(text)) said.push(text);
     }
