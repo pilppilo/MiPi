@@ -13,7 +13,7 @@ import {
 } from "../src/client/SettingsModelsSection.tsx";
 import { providerRows } from "../src/client/models-settings.ts";
 import { type SettingsNav, SettingsNavContext } from "../src/client/settings-nav.tsx";
-import type { DiscoveredModel, ModelOptions } from "../src/protocol.ts";
+import type { DiscoveredModel, ModelOptions, ModelSetting } from "../src/protocol.ts";
 import { choiceTrigger, cleanup, click, mount, type } from "./helpers/dom.tsx";
 import { modelOptionsFixture as options } from "./helpers/model-options.ts";
 
@@ -486,5 +486,65 @@ describe("a chosen catalog model's Fine-tune (MIPI-137)", () => {
     expect(button("Fine-tune").textContent).toContain("64,000 context · 8,000 max output");
     click(button("Fine-tune"));
     expect(field("Context window (tokens)").value).toBe("64000");
+  });
+});
+
+describe("a hand-added model the provider's catalog lists since (MIPI-189)", () => {
+  const handAdded: Extract<ModelSetting, { kind: "custom" }> = {
+    kind: "custom",
+    provider: "opencode-go",
+    id: "glm-5",
+    name: "Added by hand",
+    contextWindow: 128_000,
+    maxTokens: 16_000,
+    reasoning: false,
+    input: ["text"],
+  };
+  const catalogRow = withCatalog.models.find(({ id }) => id === handAdded.id)!;
+  const customRow = { ...catalogRow, name: handAdded.name, source: "custom" as const };
+  const others = withCatalog.models.filter(({ id }) => id !== handAdded.id);
+  const models = [...withCatalog.providerConfig!.models, handAdded];
+
+  it.each<[string, ModelOptions]>([
+    [
+      "a chosen list that leaves it out, as on staging",
+      {
+        ...withCatalog,
+        models: [...others, customRow],
+        providerConfig: { ...withCatalog.providerConfig!, models },
+      },
+    ],
+    [
+      "no chosen list, so the catalog's row shows too",
+      {
+        ...withCatalog,
+        models: [...withCatalog.models, customRow],
+        providerConfig: { providers: options.providerConfig!.providers, models },
+      },
+    ],
+  ])("opens its Pricing in Fine-tune and saves a price: %s", async (_case, shown) => {
+    const saved = actions();
+    provider("opencode-go", { actions: saved, keys: keys(), options: shown });
+    click(button("Added by hand"));
+    click(button("Fine-tune"));
+    await settle();
+    expect(title()).toBe("Fine-tune");
+    const pricing = [...top().querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]')];
+    expect(pricing.map((input) => input.value)).toEqual(["", "", "", ""]);
+    for (const [index, price] of ["0.3", "1.2", "0.006", "0"].entries()) {
+      type(pricing[index]!, price);
+    }
+    click(button("Done"));
+    click(button("Save"));
+    await settle();
+    expect(alert()).toBeUndefined();
+    click(button("Save"));
+    await settle();
+    expect(alert()).toBeUndefined();
+    expect(saved.deleteModel).not.toHaveBeenCalled();
+    expect(saved.saveModel).toHaveBeenCalledExactlyOnceWith({
+      ...handAdded,
+      cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+    });
   });
 });
