@@ -26,7 +26,12 @@ import {
 } from "../src/client/models-settings.ts";
 import { applyProviderSteps, planProviderApply } from "../src/client/provider-apply.ts";
 import { providerKeyApi } from "../src/client/vault-api.ts";
-import type { ModelChoice, ModelOptions, ProviderSetting } from "../src/protocol.ts";
+import {
+  parseServerEventEnvelope,
+  type ModelChoice,
+  type ModelOptions,
+  type ProviderSetting,
+} from "../src/protocol.ts";
 
 const model = (provider: string, id: string, extra: Partial<ModelChoice> = {}): ModelChoice => ({
   provider,
@@ -311,6 +316,22 @@ describe("provider rows", () => {
       id: groq.id,
       enabled: false,
     });
+  });
+
+  it("reads whether a provider's live list was checked, and takes anything odd as no (MIPI-205)", () => {
+    const read = (liveModelsChecked: unknown) => {
+      const event = parseServerEventEnvelope(
+        JSON.stringify({
+          type: "options.updated",
+          options: { ...options, providers: [{ ...options.providers[0], liveModelsChecked }] },
+        }),
+      );
+      if (event.type !== "options.updated") throw new Error("Not the options");
+      return (event.options as ModelOptions).providers[0];
+    };
+    expect(read(true)).toMatchObject({ id: "opencode-go", liveModelsChecked: true });
+    for (const odd of [undefined, false, "yes", 1])
+      expect(read(odd)).not.toHaveProperty("liveModelsChecked");
   });
 
   it("works with an agent that sends no provider config", () => {

@@ -3649,6 +3649,8 @@ kbd {
 
 .models-editor {
   display: grid;
+  /* Not wider than the page: a long model line is cut off instead of pushing every control off a phone (MIPI-205). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
 }
 

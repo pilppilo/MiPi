@@ -627,6 +627,77 @@ describe("provider settings: hot reload into the model registry", () => {
     });
   });
 
+  describe("a custom model whose ID the provider's catalog has too (MIPI-205)", () => {
+    const shipped = goModels().find(({ id }) => id === "deepseek-v4.1-flash-fast")!;
+    const { cost: _cost, ...unpriced } = gatewayModel;
+    const copy = {
+      ...unpriced,
+      provider: MODEL_PROVIDER,
+      id: shipped.id,
+      name: "Added by hand",
+      api: shipped.api as "openai-completions",
+    };
+    const go = (chosenModels?: readonly string[]) => ({
+      kind: "builtin" as const,
+      id: MODEL_PROVIDER,
+      enabled: true,
+      ...(chosenModels === undefined ? {} : { chosenModels }),
+    });
+    const context: ConfigContext = {
+      ownHosts: [],
+      protectedRefs: [],
+      defaultOn: new Set([MODEL_PROVIDER]),
+    };
+
+    it.each([
+      ["a chosen list with it", [go([DEFAULT_MODEL_ID, shipped.id])]],
+      ["the whole catalog, by a setting", [go()]],
+      ["the whole catalog, with no setting", []],
+    ])("offers one row, the catalog's: %s", async (_case, list) => {
+      const { models, providers } = runtime();
+      providers.apply({ providers: list, models: [copy] });
+      const rows = models.getModels(MODEL_PROVIDER).filter(({ id }) => id === shipped.id);
+      expect(rows).toEqual([shipped]);
+      expect(models.getModel(MODEL_PROVIDER, shipped.id)?.compat).toEqual(shipped.compat);
+      expect(providers.isCustom(MODEL_PROVIDER, shipped.id)).toBe(false);
+      const listed = await new ModelList(
+        [goWith(async () => [shipped.id])],
+        fetch,
+        undefined,
+        providers,
+      ).models();
+      expect(listed.models.map(({ id, name, source }) => [id, name, source])).toEqual([
+        [shipped.id, shipped.name, "builtin"],
+      ]);
+    });
+
+    it("offers the owner's own while the chosen list leaves the ID out", () => {
+      const { models, providers } = runtime();
+      providers.apply({ providers: [go([DEFAULT_MODEL_ID])], models: [copy] });
+      expect(models.getModel(MODEL_PROVIDER, shipped.id)?.name).toBe("Added by hand");
+      expect(providers.isCustom(MODEL_PROVIDER, shipped.id)).toBe(true);
+    });
+
+    it("drops the copy when its provider is saved, but keeps one with a price and never edits the list", () => {
+      const cost = { input: 9, output: 8, cacheRead: 7, cacheWrite: 6 };
+      const other = { ...copy, id: "go-preview" };
+      const save = (setting: ProviderSetting, models: ProviderConfig["models"]) =>
+        saveProvider({ providers: [], models }, setting, context);
+      const chosen = go([DEFAULT_MODEL_ID, shipped.id]);
+      expect(save(chosen, [copy, other, gatewayModel])).toEqual({
+        providers: [chosen],
+        models: [other, gatewayModel],
+      });
+      expect(save(go(), [copy]).models).toEqual([]);
+      expect(save(chosen, [{ ...copy, cost }]).models).toEqual([{ ...copy, cost }]);
+      // Not on the list: it is the row that answers, so it stays.
+      expect(save(go([DEFAULT_MODEL_ID]), [copy]).models).toEqual([copy]);
+      // Read back, nothing is taken away: only the owner's save does that.
+      const stored = { providers: [chosen], models: [copy] };
+      expect(storedProviderConfig(storedForm(stored), [], () => {})).toEqual(stored);
+    });
+  });
+
   it("recomputes compaction reserves from custom and overridden limits", () => {
     const { models, providers } = runtime();
     const catalog = goModels().find(({ id }) => id === DEFAULT_MODEL_ID)!;
@@ -693,13 +764,17 @@ describe("provider settings: models by provider and id", () => {
     let fail = false;
     providers.apply({
       providers: [gateway],
-      models: [gatewayModel, { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-preview" }],
+      models: [
+        gatewayModel,
+        { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-preview" },
+        { ...gatewayModel, provider: MODEL_PROVIDER, id: "go-withdrawn" },
+      ],
     });
     const list = new ModelList(
       [
         goWith(async () => {
           if (fail) throw new Error("offline");
-          return [DEFAULT_MODEL_ID];
+          return [DEFAULT_MODEL_ID, "go-preview"];
         }),
       ],
       fetch,
@@ -707,7 +782,11 @@ describe("provider settings: models by provider and id", () => {
       providers,
     );
     const go = (await list.models()).models.filter(({ provider }) => provider === MODEL_PROVIDER);
+    // One the provider no longer serves is dropped, though the owner added it (MIPI-205).
     expect(go.map(({ id }) => id)).toEqual([DEFAULT_MODEL_ID, "go-preview"]);
+    await expect(
+      list.require({ provider: MODEL_PROVIDER, modelId: "go-withdrawn" }),
+    ).rejects.toThrow("is not available");
     fail = true;
     // Go's list isn't read for a model on another provider, and the cached list still serves Go's.
     await expect(

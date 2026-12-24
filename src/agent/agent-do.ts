@@ -4199,9 +4199,11 @@ export class MipiAgent extends DurableObject<Env> {
   async #options(committed?: Readonly<ModelDefaults>): Promise<ModelOptions> {
     let models: ModelOptions["models"] = [];
     let modelsError: string | undefined;
+    let live: ReadonlySet<string> = new Set();
     try {
       const listed = await this.#modelList.models();
       models = listed.models;
+      live = listed.live;
       // A provider whose live list can't be read is left out; the others stay pickable.
       if (listed.failed.length > 0) {
         reportError("Reading a model list failed", new Error(listed.failed.join("; ")));
@@ -4248,6 +4250,7 @@ export class MipiAgent extends DurableObject<Env> {
         ...(baseUrl === undefined ? {} : { baseUrl }),
         ...(defaultOn.has(id) ? { defaultOn: true as const } : {}),
         ...(shippedEnvKey ? { shippedEnvKey: true as const } : {}),
+        ...(live.has(id) ? { liveModelsChecked: true as const } : {}),
       };
       if (this.#models.getProvider(id) !== undefined) {
         const source = (await this.#models.getAuth(id))?.source;

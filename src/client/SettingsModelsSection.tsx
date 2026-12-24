@@ -817,6 +817,8 @@ type ModelDraftEditor =
       readonly form: CustomModelForm;
       readonly editing: boolean;
       readonly defaults?: DiscoveredModel;
+      /** The provider's catalog row answers for it (MIPI-205): only its price is the owner's to change. */
+      readonly priceOnly?: true;
     }
   /** A chosen catalog model whose limits can be changed. Its facts are read fresh, so a staged change shows. */
   | { readonly kind: "override"; readonly id: string }
@@ -920,7 +922,8 @@ export function ProviderEditor({
   const currentModels = options.models.filter((model) => model.provider === id);
   const currentCatalog = currentModels.filter((model) => model.source === "builtin");
   const savedChosen = row?.setting?.kind === "builtin" ? row.setting.chosenModels : undefined;
-  const picked = chosen ?? savedChosen ?? currentCatalog.map((model) => model.id);
+  const savedPicked = savedChosen ?? currentCatalog.map((model) => model.id);
+  const picked = chosen ?? savedPicked;
   const modelSettings = (options.providerConfig?.models ?? []).filter(
     (model) => model.provider === id,
   );
@@ -931,6 +934,16 @@ export function ProviderEditor({
     if (model?.kind === "custom") customModels.set(modelId, model);
     if (model === null) customModels.delete(modelId);
   }
+  // Saved models the provider's own list no longer has (MIPI-205). Only the agent's word counts, and only for what is
+  // saved: it says nothing of a model just staged here, or one the list fetched since does have.
+  const listChecked =
+    options.providers.find((provider) => provider.id === id)?.liveModelsChecked === true;
+  const unoffered = (modelId: string): boolean =>
+    listChecked &&
+    (savedChosen?.includes(modelId) === true ||
+      modelSettings.some((model) => model.kind === "custom" && model.id === modelId)) &&
+    !currentModels.some((model) => model.id === modelId) &&
+    discovered?.some((model) => model.id === modelId) !== true;
   const controlsDisabled = disabled || busy || discovering;
   const editingDisabled = controlsDisabled || remaining !== undefined;
 
@@ -1187,6 +1200,36 @@ export function ProviderEditor({
           };
     return { facts, override, contextWindow, maxTokens, model };
   }
+
+  /** What a chosen catalog model's row opens. */
+  function chosenEditor(modelId: string): ModelDraftEditor {
+    const { model } = chosenModel(modelId);
+    if (model === undefined) return { kind: "catalog", id: modelId };
+    const copy = customModels.get(modelId);
+    // One setting is stored per ID, so an override here would drop the price typed on the custom copy (MIPI-189).
+    if (
+      copy?.kind !== "custom" ||
+      copy.cost === undefined ||
+      models.get(modelId)?.kind === "override"
+    )
+      return { kind: "override", id: modelId };
+    return {
+      kind: "custom",
+      editing: true,
+      priceOnly: true,
+      form: customModelForm({
+        ...copy,
+        name: model.name,
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxTokens,
+        reasoning: model.reasoning ?? copy.reasoning,
+        ...(model.supportedThinkingLevels === undefined
+          ? {}
+          : { supportedThinkingLevels: model.supportedThinkingLevels }),
+        input: model.input ?? copy.input,
+      }),
+    };
+  }
   const overrideEditor = modelEditor?.kind === "override" ? chosenModel(modelEditor.id) : undefined;
 
   const editModel = (editor: ModelDraftEditor) => {
@@ -1327,17 +1370,40 @@ export function ProviderEditor({
     sub.back();
   }
 
+  /** Takes a model off, staged until Save: off the chosen list, with a custom copy of the same ID (MIPI-205). */
+  function removeModel(modelId: string) {
+    setTouched(true);
+    if (remaining !== undefined) {
+      stageModel(modelId, null);
+      return;
+    }
+    if (picked.includes(modelId)) selectCatalog(modelId, false);
+    if (customModels.has(modelId)) stageModel(modelId, null);
+  }
+
   function toggleDiscovered(model: DiscoveredModel, checked: boolean) {
     setTouched(true);
+    const saved = modelSettings.find((item) => item.kind === "custom" && item.id === model.id);
     if (!custom && model.inCatalog) {
-      selectCatalog(model.id, checked);
+      if (!checked) {
+        removeModel(model.id);
+        return;
+      }
+      // Ticked back: a saved custom copy returns as it was, and isn't chosen from the catalog beside it (MIPI-205).
+      if (saved !== undefined) {
+        setModels((previous) => {
+          const next = new Map(previous);
+          next.delete(model.id);
+          return next;
+        });
+      }
+      if (saved === undefined || savedPicked.includes(model.id)) selectCatalog(model.id, true);
       return;
     }
     if (!checked) {
       stageModel(model.id, null);
       return;
     }
-    const saved = modelSettings.find((item) => item.kind === "custom" && item.id === model.id);
     if (saved !== undefined) {
       stageModel(model.id, saved);
       return;
@@ -1383,11 +1449,6 @@ export function ProviderEditor({
         ? "Set for this lane"
         : undefined;
   const connectionError = options.providers.find((provider) => provider.id === id)?.connection;
-  const removeModel = (modelId: string, catalogModel: boolean) => {
-    setTouched(true);
-    if (catalogModel && remaining === undefined) selectCatalog(modelId, false);
-    else stageModel(modelId, null);
-  };
   const modelRevisable = (modelId: string) =>
     !controlsDisabled && (remaining === undefined || canReviseModel(modelId));
   const keyHint = locked
@@ -1572,65 +1633,41 @@ export function ProviderEditor({
           <Caption>Models</Caption>
           <div className="ui-group" role="group" aria-label="Models">
             {picked.map((modelId) => {
-              const { facts, contextWindow, maxTokens, model } = chosenModel(modelId);
+              const { facts, contextWindow, maxTokens } = chosenModel(modelId);
               return (
-                <div key={modelId} className="models-row" data-model={id + "/" + modelId}>
-                  <NavRow
-                    title={facts?.name ?? modelId}
-                    detail={
-                      <>
-                        {facts?.name === undefined ? null : (
-                          <span className="ui-mono">{modelId}</span>
-                        )}
-                        {facts?.name === undefined ? null : " · "}
-                        <ModelFacts
-                          model={{
-                            ...facts,
-                            ...(contextWindow === undefined ? {} : { contextWindow }),
-                            ...(maxTokens === undefined ? {} : { maxTokens }),
-                          }}
-                        />
-                      </>
-                    }
-                    disabled={!modelRevisable(modelId)}
-                    onClick={() =>
-                      editModel(
-                        model === undefined
-                          ? { kind: "catalog", id: modelId }
-                          : { kind: "override", id: modelId },
-                      )
-                    }
-                  />
-                </div>
+                <ProviderModelRow
+                  key={modelId}
+                  provider={id}
+                  modelId={modelId}
+                  name={facts?.name}
+                  facts={{
+                    ...facts,
+                    ...(contextWindow === undefined ? {} : { contextWindow }),
+                    ...(maxTokens === undefined ? {} : { maxTokens }),
+                  }}
+                  unoffered={unoffered(modelId)}
+                  disabled={!modelRevisable(modelId)}
+                  onOpen={() => editModel(chosenEditor(modelId))}
+                  onRemove={() => removeModel(modelId)}
+                />
               );
             })}
+            {/* A chosen catalog row stands for a custom copy of its ID too: one row per ID (MIPI-205). */}
             {[...customModels.values()].map((model) =>
-              model.kind === "custom" ? (
-                <div
+              model.kind === "custom" && !picked.includes(model.id) ? (
+                <ProviderModelRow
                   key={model.id}
-                  className="models-directory-row"
-                  data-model={id + "/" + model.id}
-                >
-                  <NavRow
-                    title={model.name}
-                    detail={
-                      <>
-                        <span className="ui-mono">{model.id}</span>
-                        {" · "}
-                        <ModelFacts
-                          model={{
-                            ...model,
-                            supportedThinkingLevels: customModelForm(model).levels,
-                          }}
-                        />
-                      </>
-                    }
-                    disabled={!modelRevisable(model.id)}
-                    onClick={() =>
-                      editModel({ kind: "custom", editing: true, form: customModelForm(model) })
-                    }
-                  />
-                </div>
+                  provider={id}
+                  modelId={model.id}
+                  name={model.name}
+                  facts={{ ...model, supportedThinkingLevels: customModelForm(model).levels }}
+                  unoffered={unoffered(model.id)}
+                  disabled={!modelRevisable(model.id)}
+                  onOpen={() =>
+                    editModel({ kind: "custom", editing: true, form: customModelForm(model) })
+                  }
+                  onRemove={() => removeModel(model.id)}
+                />
               ) : null,
             )}
             <ActionRow
@@ -1783,7 +1820,7 @@ export function ProviderEditor({
                     }
                     checked={
                       !custom && model.inCatalog
-                        ? picked.includes(model.id)
+                        ? picked.includes(model.id) || customModels.has(model.id)
                         : customModels.has(model.id)
                     }
                     disabled={editingDisabled}
@@ -1797,7 +1834,7 @@ export function ProviderEditor({
     </Page>
   );
 
-  const removal = (modelId: string, catalogModel: boolean) =>
+  const removal = (modelId: string) =>
     modelRevisable(modelId) ? (
       <DeleteRow
         label={remaining === undefined ? "Remove model" : "Discard model change"}
@@ -1805,7 +1842,7 @@ export function ProviderEditor({
         name={modelId}
         note="It goes when you save the provider."
         onDelete={async () => {
-          removeModel(modelId, catalogModel);
+          removeModel(modelId);
           sub.back();
         }}
       />
@@ -1818,7 +1855,7 @@ export function ProviderEditor({
       <InsertModel
         form={modelEditor.form}
         editing={modelEditor.editing}
-        catalog={ownDraft}
+        catalog={ownDraft || modelEditor.priceOnly === true}
         catalogLimits={ownDraft ? modelEditor.defaults : undefined}
         disabled={controlsDisabled || lookingUp}
         busy={lookingUp}
@@ -1831,7 +1868,7 @@ export function ProviderEditor({
         onChange={changeModelForm}
         onFineTune={() => void openModelFineTune(modelEditor)}
         onSave={() => void submitModel(modelEditor)}
-        removal={modelEditor.editing ? removal(modelEditor.form.id, false) : null}
+        removal={modelEditor.editing ? removal(modelEditor.form.id) : null}
       />
     ) : modelEditor.kind === "override" && overrideEditor?.model !== undefined ? (
       <Page title={overrideEditor.model.name} backLabel={title} onBack={sub.back}>
@@ -1848,12 +1885,16 @@ export function ProviderEditor({
             disabled={controlsDisabled}
           />
         </Group>
-        {removal(overrideEditor.model.id, true)}
+        {removal(overrideEditor.model.id)}
       </Page>
     ) : (
       <Page title={modelEditor.id} backLabel={title} onBack={sub.back}>
-        <Footnote>This model's limits aren't known, so they can't be changed here.</Footnote>
-        {removal(modelEditor.id, true)}
+        <Footnote>
+          {unoffered(modelEditor.id)
+            ? `${title} no longer offers this model, so it isn't in the model pickers.`
+            : "This model's limits aren't known, so they can't be changed here."}
+        </Footnote>
+        {removal(modelEditor.id)}
       </Page>
     );
 
@@ -1862,6 +1903,7 @@ export function ProviderEditor({
       <FineTuneModel
         form={modelEditor.form}
         catalog={ownDraft}
+        priceOnly={modelEditor.priceOnly === true}
         disabled={controlsDisabled}
         error={modelError}
         backLabel={modelEditor.form.name.trim() || modelEditor.defaults?.name || "Model"}
@@ -1905,6 +1947,61 @@ export function ProviderEditor({
         ["model-fine-tune", fineTune],
       ]}
     />
+  );
+}
+
+/** One of a provider's models, by its ID: it opens the model's page. One no longer offered says so, with Remove. */
+function ProviderModelRow({
+  provider,
+  modelId,
+  name,
+  facts,
+  unoffered,
+  disabled,
+  onOpen,
+  onRemove,
+}: {
+  readonly provider: string;
+  readonly modelId: string;
+  /** Undefined when nothing but its ID is known. */
+  readonly name: string | undefined;
+  readonly facts: ModelDetails;
+  readonly unoffered: boolean;
+  readonly disabled: boolean;
+  readonly onOpen: () => void;
+  readonly onRemove: () => void;
+}) {
+  return (
+    <div
+      className={unoffered ? "models-row models-row--unoffered" : "models-row"}
+      data-model={provider + "/" + modelId}
+    >
+      <NavRow
+        title={name ?? modelId}
+        detail={
+          // The flag comes first: on a phone the end of the line is cut off.
+          <>
+            {unoffered ? "No longer offered" : null}
+            {unoffered && name !== undefined ? " · " : null}
+            {name === undefined ? null : <span className="ui-mono">{modelId}</span>}
+            {unoffered ? null : (
+              <>
+                {name === undefined ? null : " · "}
+                <ModelFacts model={facts} />
+              </>
+            )}
+          </>
+        }
+        detailTone={unoffered ? "waiting" : undefined}
+        disabled={disabled}
+        onClick={onOpen}
+      />
+      {unoffered ? (
+        <Pill aria-label={`Remove ${name ?? modelId}`} disabled={disabled} onClick={onRemove}>
+          Remove
+        </Pill>
+      ) : null}
+    </div>
   );
 }
 
@@ -2124,6 +2221,7 @@ function InsertModel({
 function FineTuneModel({
   form,
   catalog,
+  priceOnly,
   disabled,
   error,
   backLabel,
@@ -2133,6 +2231,8 @@ function FineTuneModel({
 }: {
   readonly form: CustomModelForm;
   readonly catalog: boolean;
+  /** Its provider's catalog row answers for it, so nothing but the price here has an effect (MIPI-205). */
+  readonly priceOnly: boolean;
   readonly disabled: boolean;
   readonly error?: string;
   readonly backLabel: string;
@@ -2166,7 +2266,7 @@ function FineTuneModel({
       }
     >
       <fieldset className="ui-fieldset" disabled={disabled}>
-        {!catalog ? (
+        {!catalog && !priceOnly ? (
           <Group label="API">
             <ChoiceRow
               title="API"
@@ -2180,11 +2280,18 @@ function FineTuneModel({
             />
           </Group>
         ) : null}
-        <Group caption="Limits">
-          {input("contextWindow", "Context", "Context window (tokens)")}
-          {input("maxTokens", "Max output", "Max output tokens")}
-        </Group>
-        {!catalog ? (
+        {priceOnly ? (
+          <Footnote>
+            The provider's catalog has this model, so its limits and thinking come from there. Only
+            the price is yours.
+          </Footnote>
+        ) : (
+          <Group caption="Limits">
+            {input("contextWindow", "Context", "Context window (tokens)")}
+            {input("maxTokens", "Max output", "Max output tokens")}
+          </Group>
+        )}
+        {!catalog && !priceOnly ? (
           <>
             <Group caption="What it does">
               <SwitchRow
@@ -2227,32 +2334,34 @@ function FineTuneModel({
                 ))}
               </Group>
             ) : null}
-            <Group
-              caption="Pricing"
-              footnote="Optional, dollars per million tokens. Leave all four empty to use the catalog's price, if it has one for this provider and ID. With no price at all, the daily spend cap doesn't count the model."
-            >
-              {(
-                [
-                  ["input", "Input"],
-                  ["output", "Output"],
-                  ["cacheRead", "Cache read"],
-                  ["cacheWrite", "Cache write"],
-                ] as const
-              ).map(([field, label]) => (
-                <FieldRow key={field} label={label} htmlFor={`insert-model-cost-${field}`}>
-                  <input
-                    id={`insert-model-cost-${field}`}
-                    inputMode="decimal"
-                    value={form.cost[field]}
-                    onChange={(event) => {
-                      const value = event.currentTarget.value;
-                      onChange({ ...form, cost: { ...form.cost, [field]: value } });
-                    }}
-                  />
-                </FieldRow>
-              ))}
-            </Group>
           </>
+        ) : null}
+        {!catalog ? (
+          <Group
+            caption="Pricing"
+            footnote="Optional, dollars per million tokens. Leave all four empty to use the catalog's price, if it has one for this provider and ID. With no price at all, the daily spend cap doesn't count the model."
+          >
+            {(
+              [
+                ["input", "Input"],
+                ["output", "Output"],
+                ["cacheRead", "Cache read"],
+                ["cacheWrite", "Cache write"],
+              ] as const
+            ).map(([field, label]) => (
+              <FieldRow key={field} label={label} htmlFor={`insert-model-cost-${field}`}>
+                <input
+                  id={`insert-model-cost-${field}`}
+                  inputMode="decimal"
+                  value={form.cost[field]}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    onChange({ ...form, cost: { ...form.cost, [field]: value } });
+                  }}
+                />
+              </FieldRow>
+            ))}
+          </Group>
         ) : null}
       </fieldset>
       <Status error={error} />

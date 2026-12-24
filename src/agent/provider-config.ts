@@ -285,6 +285,32 @@ export interface ConfigContext {
   readonly defaultOn: ReadonlySet<string>;
 }
 
+/**
+ * The saved models without the custom ones a built-in provider's own catalog row answers for (MIPI-205): the seam
+ * ignores all of such a copy but a typed price (MIPI-189), so one without a price does nothing, and would come back to
+ * life if its ID left the list. The chosen list itself is never changed here: the editor compares it on its next save.
+ */
+function withoutAnsweredCopies(
+  models: readonly ModelSetting[],
+  setting: ProviderSetting,
+  defaultOn: ReadonlySet<string>,
+): readonly ModelSetting[] {
+  if (setting.kind !== "builtin") return models;
+  const chosen = chosenFor(setting, defaultOn);
+  const offered = new Set(
+    catalogModels(setting.id)
+      .map(({ id }) => id)
+      .filter((id) => chosen === undefined || chosen.includes(id)),
+  );
+  return models.filter(
+    (model) =>
+      model.kind !== "custom" ||
+      model.provider !== setting.id ||
+      model.cost !== undefined ||
+      !offered.has(model.id),
+  );
+}
+
 /** `config` with `setting` added or replaced. Throws with the reason when it can't be. */
 export function saveProvider(
   config: ProviderConfig,
@@ -313,7 +339,10 @@ export function saveProvider(
   if (providers.filter(({ kind }) => kind === "custom").length > MAX_CUSTOM_PROVIDERS) {
     throw new Error(`At most ${MAX_CUSTOM_PROVIDERS} custom providers`);
   }
-  const next = { providers, models: config.models };
+  const next = {
+    providers,
+    models: withoutAnsweredCopies(config.models, saved, context.defaultOn),
+  };
   const blocked = refusedChange(config, next, context);
   if (blocked !== undefined) throw new Error(blocked);
   return next;
