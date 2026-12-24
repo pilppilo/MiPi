@@ -1,0 +1,16 @@
+name: probe
+on:
+  push:
+    branches: [mipi-163-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: node test/probe.mjs
