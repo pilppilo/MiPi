@@ -388,6 +388,7 @@ export async function describeApproval(
   // A summary the tool wrote for this call wins (MIPI-120); either way it is cut to fit a card and a notice.
   const doc = await harness.snapshot(ApprovalSummaryDoc, ref.taskId, context);
   const browserRequest = browserRequestOf(doc?.browserRequest);
+  const reasonCode = reasonCodeOf(doc?.reasonCode);
   return {
     ...ref,
     tool: call.name,
@@ -396,10 +397,14 @@ export async function describeApproval(
     summary: clipForCard(doc?.summary ?? ask.summary, SUMMARY_LIMIT),
     // A reason the tool stamped for this call wins over its general one (MIPI-154). Stored data: checked.
     ...(typeof doc?.reason === "string" ? { reason: doc.reason } : {}),
-    ...(typeof doc?.reasonCode === "string" ? { reasonCode: doc.reasonCode } : {}),
+    ...(reasonCode === undefined ? {} : { reasonCode }),
     ...(browserRequest === undefined ? {} : { browserRequest }),
   };
 }
+
+/** A stored reason code as read back: one that isn't shaped like a code is dropped, never shown or logged. */
+const reasonCodeOf = (stored: unknown): string | undefined =>
+  typeof stored === "string" && APPROVAL_REASON_CODE.test(stored) ? stored : undefined;
 
 /** What the log keeps of a card (MIPI-206): which tool asked and why. Never its arguments, its words or an address. */
 export type LoggedCard = {
@@ -423,14 +428,10 @@ export async function loggedCard(
   const call = await callIn(harness, record, context);
   if (call === undefined) return undefined;
   const doc = await harness.snapshot(ApprovalSummaryDoc, ref.taskId, context);
-  // Stored data: checked. A code that isn't one is no reason to log its text.
-  const stamped = doc?.reasonCode;
   const reason =
-    typeof stamped === "string" && APPROVAL_REASON_CODE.test(stamped)
-      ? stamped
-      : stamped === undefined && record.state.status === "sleeping"
-        ? CARD_REASON.always
-        : undefined;
+    doc?.reasonCode === undefined && record.state.status === "sleeping"
+      ? CARD_REASON.always
+      : reasonCodeOf(doc?.reasonCode);
   const service = doc?.service;
   return {
     tool: call.name,

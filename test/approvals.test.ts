@@ -41,7 +41,9 @@ import {
   wireApprovalSummary,
 } from "../src/agent/approvals.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
+import type { VaultAskReason } from "../src/agent/vault-policy.ts";
 import {
+  APPROVAL_REASON_CODE,
   InvalidClientCommand,
   MAX_APPROVAL_NOTE_CHARACTERS,
   parseClientCommand,
@@ -923,9 +925,34 @@ describe("the approval watch", () => {
           expiresAt: ref!.expiresAt,
         });
         expect(JSON.stringify(into.events)).not.toContain("private");
+        // The card carries the same code, or none: never a text that isn't one.
+        const card = await describeApproval(
+          agent.harness,
+          ref!,
+          new Map([["post", postTool]]),
+          ctx,
+        );
+        expect(card?.reasonCode).toBe(stamp === undefined ? undefined : logged.reason);
       } finally {
         await agent.close();
       }
+    }
+  });
+
+  it("has a code for every reason the Vault asks, short enough to log (MIPI-206)", () => {
+    // A new reason fails to compile here until it is listed, and fails below if its code would be dropped.
+    const reasons: Record<VaultAskReason, true> = {
+      "always-ask": true,
+      "shared-name": true,
+      "not-allowlisted": true,
+      "cross-host": true,
+      "first-use": true,
+      "untrusted-run": true,
+      "non-owner-input": true,
+      automated: true,
+    };
+    for (const reason of Object.keys(reasons)) {
+      expect(`vault-${reason}`).toMatch(APPROVAL_REASON_CODE);
     }
   });
 
