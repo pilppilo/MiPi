@@ -55,10 +55,12 @@ const OUT = plug("plg_o", "o.example.com");
 const facts = (
   entries: readonly PrivateOriginEntry[],
   turn: "owner" | "owner-automated" | "external" = "owner",
+  untrustedRun = false,
 ): Pick<
   AskFacts,
-  "externalInput" | "nonOwnerInput" | "privateOrigins" | "privateOriginEntries"
+  "untrustedRun" | "externalInput" | "nonOwnerInput" | "privateOrigins" | "privateOriginEntries"
 > => ({
+  untrustedRun,
   externalInput: turn === "external",
   nonOwnerInput: turn !== "owner",
   privateOrigins: [...new Set(entries.map(({ host }) => host))],
@@ -147,6 +149,29 @@ describe("the plug policy matrix (MIPI-154)", () => {
     });
   });
 
+  it("holds an allowed change on a bot's or the relay's turn once the chat read outside content (MIPI-201)", () => {
+    const seen = (
+      to: PlugConfig,
+      turn: "owner" | "owner-automated" | "external",
+      entries: readonly PrivateOriginEntry[] = [],
+    ) => plugDecision({ plug: to, tool: "work", plugs: [A, B], facts: facts(entries, turn, true) });
+    expect(seen(B, "external")).toEqual({
+      kind: "ask",
+      reason: "external-turn-outside-content",
+      hosts: [],
+    });
+    // The owner's own turns and reminders run it, so "read this issue, then update it" doesn't wait.
+    expect(seen(B, "owner")).toEqual({ kind: "allow" });
+    expect(seen(B, "owner-automated")).toEqual({ kind: "allow" });
+    // What asked, was refused or was blocked before still is, for the same reason.
+    expect(seen({ ...B, permission: "ask" }, "external")).toMatchObject({
+      reason: "tool-ask-first",
+    });
+    expect(seen({ ...B, permission: "block" }, "external")).toEqual({ kind: "block" });
+    expect(seen(B, "external", [fromMine(A)])).toMatchObject({ reason: "external-turn" });
+    expect(seen(B, "external", [{ host: "x.example" }])).toMatchObject({ kind: "refuse" });
+  });
+
   it("asks before Vault, outside or legacy data goes to one of the owner's services", () => {
     for (const entry of [
       { host: "a.example.com" },
@@ -232,7 +257,7 @@ describe("the plug policy matrix (MIPI-154)", () => {
 describe("why a card asks (MIPI-154)", () => {
   it("keeps the more urgent reason, a security one above the Vault's and the tool's own", () => {
     const order: PlugAskReason[] = [
-      "external-turn",
+      "external-turn-outside-content",
       "data-going-outside",
       "non-plug-source",
       "vault-always-ask",

@@ -101,6 +101,7 @@ export const turnOf = (facts: Pick<AskFacts, "externalInput" | "nonOwnerInput">)
  */
 export type PlugAskReason =
   | "external-turn"
+  | "external-turn-outside-content"
   | "data-going-outside"
   | "non-plug-source"
   | "vault-always-ask"
@@ -115,6 +116,7 @@ export type PlugAskReason =
 const REASON_RANK = (reason: PlugAskReason): number => {
   switch (reason) {
     case "external-turn":
+    case "external-turn-outside-content":
       return 0;
     case "data-going-outside":
       return 1;
@@ -214,8 +216,9 @@ const hostsIn = (entries: readonly PrivateOriginEntry[]): string[] =>
  * up (a reminder, a sign-in's return), held data the destination may not take asks: data going to an outside or
  * public plug, or data from a source that can't be shared (a Vault item, an outside plug, one no longer the owner's)
  * going to one of the owner's services; otherwise Ask first asks and Allow runs. On an external turn (the relay,
- * another bot, or anything not registered as the owner's) with no private data, the tool's setting stands; with
- * only data the owner's service may take, it asks; with anything else it is refused.
+ * another bot, or anything not registered as the owner's) with no private data, the tool's setting stands, but Allow
+ * still asks while the chat can see outside content (MIPI-201): a page one bot read could otherwise write through
+ * another's allowed plug. With only data the owner's service may take, it asks; with anything else it is refused.
  *
  * The Vault's own "Always ask" on a signed-in plug's item (`vaultAlwaysAsk`) asks where the lock would let the call
  * run or ask only for Ask first. `plug_call` folds in any other reason the Vault gives when it sends.
@@ -226,7 +229,7 @@ export function plugDecision(input: {
   readonly plugs: readonly TrustedPlug[];
   readonly facts: Pick<
     AskFacts,
-    "externalInput" | "nonOwnerInput" | "privateOrigins" | "privateOriginEntries"
+    "untrustedRun" | "externalInput" | "nonOwnerInput" | "privateOrigins" | "privateOriginEntries"
   >;
   /** The plug signs in with a Vault item set to "Always ask". */
   readonly vaultAlwaysAsk?: boolean;
@@ -248,7 +251,12 @@ export function plugDecision(input: {
   const turn = turnOf(facts);
   switch (turn) {
     case "external":
-      if (held.length === 0) return ownSetting();
+      if (held.length === 0) {
+        const own = ownSetting();
+        return own.kind === "allow" && facts.untrustedRun
+          ? { kind: "ask", reason: "external-turn-outside-content", hosts: [] }
+          : own;
+      }
       return mine && blocking.length === 0
         ? { kind: "ask", reason: "external-turn", hosts: hostsIn(held) }
         : { kind: "refuse", hosts: hostsIn(held) };
