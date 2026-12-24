@@ -226,7 +226,10 @@ It never asks you about a web page. An address can hold data, so a bot may open 
 seen** (MIPI-202): one from your own message or a reminder, a search result, a page it read, or the answer of a plug or
 a Vault request. The front page of a site seen that way counts too. Any other address is refused, and the bot searches
 for the page or asks you for the link. Addresses it wrote itself don't count, also when a service repeats them. The same
-goes for opening a page in the browser, and for an address inside a plug call that only reads.
+goes for opening a page in the browser, and for an address inside a plug call that only reads. There it has to be
+written plainly: text in an encoding (`%2F`, `&#46;`) is refused, since a service could read it as an address, and so is
+a value that is a host name of three parts or more (`docs.example.com`), unless MiPi has seen that site. Now and then
+that also refuses a value that only looks like one, such as `com.example.app`; the bot is told why.
 
 It asks you first before:
 
@@ -246,7 +249,9 @@ response opens any address.
 
 What this doesn't stop: a page can offer many links, and which one a bot opens can give a little away. And a bot could
 put an address together in several edits through a plug tool you set to **Allow**, then read it back. Keep such tools on
-**Ask first** if that matters to you.
+**Ask first** if that matters to you. A host name inside a sentence, with no `https://` and nothing after it
+(`is docs.example.com down?`), isn't taken for an address, so a service that looks up every name in a text could still be
+handed one.
 
 ## When a bot needs a secret
 

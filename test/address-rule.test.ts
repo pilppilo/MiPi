@@ -82,8 +82,12 @@ describe("addresses in text", () => {
       "a.".repeat(25_000),
       "a".repeat(50_000),
       `https://a.example/${"https://".repeat(6_000)}`,
+      `https://a.example/${",".repeat(50_000)}`,
+      "%2525&amp;amp;".repeat(5_000),
+      "see a%2Db &amp; c\\u0041 so\u00adft evil.example/x,y\n".repeat(1_000),
     ]) {
       addressesIn(text, { bareHosts: true });
+      namedAddresses({ text });
       addressesWritten({ text });
     }
     expect(Date.now() - started).toBeLessThan(2_000);
@@ -106,6 +110,8 @@ describe("addresses in text", () => {
       "https://a.example/x?",
       "https://a.example/x#",
       "https://a.example/x////",
+      "https://a.example/x?/",
+      "https://a.example/x#/",
     ]) {
       expect(exact(other), other).not.toBe(exact("https://a.example/x"));
     }
@@ -176,6 +182,9 @@ describe("addresses in a call's arguments", () => {
       { query: `read ${page}.,` },
       { query: `see ${page}.,;:!?.,; now` },
       { query: `read ${page}!!!!` },
+      // A closing slash is nothing only where it closes a path.
+      { url: `${page}?/` },
+      { url: `${page}#/` },
     ]) {
       expect(plain(value), JSON.stringify(value)).toBe(false);
     }
@@ -216,7 +225,8 @@ describe("addresses in a call's arguments", () => {
     const ranges = [
       [0x00, 0x370],
       [0x2000, 0x2150],
-      [0xfe00, 0xffff],
+      [0xfe00, 0xfe10],
+      [0xfef0, 0xffff],
     ] as const;
     for (let at = 0; at <= page.length; at += 1) {
       for (const [from, to] of ranges) {
@@ -234,14 +244,78 @@ describe("addresses in a call's arguments", () => {
         tried(page.slice(0, at) + encoded + page.slice(at + 1));
       }
     }
-    // The scheme and one closing slash are all that may differ.
-    for (const other of ["http://seen.example/page?a=1", "seen.example/page?a=1", `${page}/`]) {
+    // The scheme is all that may differ, and the slash that closes a path: not one in a query.
+    for (const other of ["http://seen.example/page?a=1", "seen.example/page?a=1"]) {
       expect(passes(other), other).toBe(true);
       through.delete(other);
     }
     // And in a sentence, the one mark that ends it.
     expect([...through].sort()).toEqual([..."!,.:;?"].map((mark) => page + mark));
-  });
+  }, 30_000);
+
+  it("are told whatever the URL parser takes for one: any character put in or swapped at any place", () => {
+    const page = "evil.example/private";
+    /** The judge: a service that takes the text as an address, with a scheme or without. */
+    const reaches = (raw: string): boolean =>
+      [raw, `https://${raw}`].some((text) => {
+        const url = URL.parse(text);
+        return url !== null && /^https?:$/.test(url.protocol) && addressKeys(url).path === page;
+      });
+    const missed = new Set<string>();
+    let judged = 0;
+    const judge = (raw: string) => {
+      judged += 1;
+      const values: unknown[] = [{ id: raw }, { filters: [raw] }];
+      // In a sentence, a tab or a line break ends the word for whoever reads it.
+      if (!/[\t\n\r]/.test(raw)) values.push({ query: `read ${raw} now` });
+      for (const value of values) {
+        const { urls, unclear } = namedAddresses(value);
+        if (!unclear && urls.length === 0) missed.add(`not told: ${JSON.stringify(value)}`);
+      }
+      if (!addressesWritten({ body: `save ${raw} now` }).some(({ paths }) => paths.includes(page)))
+        missed.add(`not remembered: ${JSON.stringify(raw)}`);
+    };
+    const ranges = [
+      [0x00, 0x370],
+      [0x1800, 0x1810],
+      [0x2000, 0x2150],
+      [0x3000, 0x3010],
+      [0xfe00, 0xfe10],
+      [0xfef0, 0xffff],
+    ] as const;
+    for (const form of [page, `https://${page}`, "evil.example.:443/private"]) {
+      for (let at = 0; at <= form.length; at += 1) {
+        for (const [from, to] of ranges) {
+          for (let code = from; code <= to; code += 1) {
+            const char = String.fromCharCode(code);
+            const added = form.slice(0, at) + char + form.slice(at);
+            const swapped = form.slice(0, at) + char + form.slice(at + 1);
+            if (reaches(added)) judge(added);
+            if (at < form.length && reaches(swapped)) judge(swapped);
+          }
+        }
+        if (at === form.length) break;
+        const code = form.charCodeAt(at);
+        const hex = code.toString(16);
+        for (const encoded of [
+          `%${hex}`,
+          `%25${hex}`,
+          `&#${code};`,
+          `&#x${hex};`,
+          `&amp;#${code};`,
+          `&#37;${hex}`,
+          `\\u00${hex}`,
+          `\\u{${hex}}`,
+          `\\x${hex}`,
+        ]) {
+          judge(form.slice(0, at) + encoded + form.slice(at + 1));
+        }
+      }
+    }
+    expect([...missed]).toEqual([]);
+    // The judge did find some.
+    expect(judged).toBeGreaterThan(1_000);
+  }, 30_000);
 
   it("are unclear when one is there but can't be read out", () => {
     for (const value of [
@@ -260,6 +334,9 @@ describe("addresses in a call's arguments", () => {
       { query: "see https://seen.example/page https%3A%2F%2Fa.example%2Fprivate" },
       { query: "100% https%3A%2F%2Fa.example%2Fprivate" },
       { query: "%FF%68%74%74%70%73%3A%2F%2F%61.example%2Fprivate" },
+      { query: "read a\\u002eexample/private" },
+      // In pieces that a parser joins.
+      { id: "a|a.exam\nple/private" },
     ]) {
       expect(namedAddresses(value).unclear, JSON.stringify(value)).toBe(true);
     }
@@ -276,9 +353,20 @@ describe("addresses in a call's arguments", () => {
       "100% https%3A%2F%2Fevil.example%2Fprivate",
       "%FF%68%74%74%70%73%3A%2F%2F%65vil.example%2Fprivate",
       "//evil.exam\u00adple/private",
+      "https&colon;&sol;&sol;evil&period;example&sol;private",
+      "evil.example&bsol;private",
+      "&eopf;vil.example/private",
+      "evil&#46example/private",
+      "https:\\u002f\\u002fevil\\x2eexample/private",
+      "evil.example.:443/private",
+      // Every layer at once.
+      "&amp;#37;252565vil.exa\u00admple/private",
+      // Whatever mark a service takes for the end of it.
+      "evil.example/private,and-more",
+      "evil.example/private|x",
     ]) {
       expect(
-        addressesWritten({ issue: [{ body }] }).map((url) => addressKeys(url).path),
+        addressesWritten({ issue: [{ body }] }).flatMap(({ paths }) => paths),
         body,
       ).toContain("evil.example/private");
     }

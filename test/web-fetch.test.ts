@@ -179,7 +179,7 @@ describe("HTML to text", () => {
     // changes nothing.
     expect(
       await htmlLinks(
-        `<base href="javascript:alert(1)"><a href="/post"><img src="p.png"></a><a href="/b">B</a>
+        `<base href="javascript:alert(1)"><a href="/post">&nbsp;<img src="p.png">&#160;</a><a href="/b">B</a>
          <a href="/post">The title</a><a href="/c">C</a>`,
         "https://example.com/",
         2,
@@ -195,6 +195,12 @@ describe("HTML to text", () => {
 
   it("leaves unknown or broken entities as written", () => {
     expect(decodeEntities("&bogus; &#xD800; &#0; &amp;lt;")).toBe("&bogus; &#xD800; &#0; &lt;");
+    // Names HTML tells apart by their case, one it doesn't, and what it reads without the semicolon.
+    expect(decodeEntities("&DD;&dd; &NBSP;| &#46a &ampx &ell;&Sol;")).toBe("ⅅⅆ \u00a0| .a &x ℓ/");
+    // A query in a link stays one.
+    expect(decodeEntities("?a=1&quote=2&lt=3&amp;b&#61;4&gt", "attribute")).toBe(
+      "?a=1&quote=2&lt=3&b=4>",
+    );
   });
 });
 

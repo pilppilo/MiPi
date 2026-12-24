@@ -178,10 +178,9 @@ async function current(
           for (const part of message.content) {
             // What a `found` tool is given never comes back as its result.
             if (part.type !== "toolCall" || sources.tools.get(part.name) === "found") continue;
-            for (const url of addressesWritten(part.arguments)) {
-              const { exact, path } = addressKeys(url);
-              if (!seen.has(hashOf(exact)) && !brought.has(hashOf(exact)))
-                written.add(hashOf(path));
+            for (const { exact, paths } of addressesWritten(part.arguments)) {
+              if (seen.has(hashOf(exact)) || brought.has(hashOf(exact))) continue;
+              for (const path of paths) written.add(hashOf(path));
             }
           }
           writtenFull ||= written.size > MAX_WRITTEN;

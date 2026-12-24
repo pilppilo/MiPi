@@ -114,20 +114,23 @@ export async function htmlLinks(html: string, pageUrl: string, max: number): Pro
     .on("base[href]", {
       element(element) {
         if (base !== undefined) return;
-        const url = URL.parse(decodeEntities(element.getAttribute("href") ?? "").trim(), pageUrl);
+        const url = URL.parse(
+          decodeEntities(element.getAttribute("href") ?? "", "attribute").trim(),
+          pageUrl,
+        );
         if (url !== null && isWeb(url)) base = url.toString();
       },
     })
     .on("a[href]", {
       element(element) {
         open = undefined;
-        const href = decodeEntities(element.getAttribute("href") ?? "").trim();
+        const href = decodeEntities(element.getAttribute("href") ?? "", "attribute").trim();
         const url = URL.parse(href, base ?? pageUrl);
         if (url === null || !isWeb(url)) return;
         if (links.size >= max && !links.has(url.toString())) return;
         // A picture often comes before its title, with the same link: the first words any of them shows are kept.
         const link = links.get(url.toString()) ?? { text: "" };
-        if (link.text.trim() !== "") return;
+        if (decodeEntities(link.text).trim() !== "") return;
         links.set(url.toString(), link);
         open = link;
         element.onEndTag(() => {

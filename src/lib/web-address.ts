@@ -1,59 +1,58 @@
 /**
- * Web addresses in text and in a call's arguments. A service that is handed one may open it, and an address can carry
- * data to whoever runs that site, so what counts as one errs towards yes (`namesWebAddress`, MIPI-199). For the address
- * rule (MIPI-202) each is also read out (`addressesIn`, `namedAddresses`) and compared by its parts (`addressKeys`).
- * Nothing here opens anything.
+ * Web addresses in text and in a call's arguments, for the address rule (MIPI-202, `src/agent/permission.ts`). A service
+ * that is handed one may open it, and an address can carry data to whoever runs that site. Nothing here opens anything.
+ *
+ * - `addressesIn` reads the addresses out of a text someone else wrote. One it misses is only not seen.
+ * - `namedAddresses` judges what the bot wrote. Here one that is missed gets through, so it goes by what the URL parser
+ *   itself would take for an address, and refuses text in any encoding instead of guessing what a service makes of it.
+ * - `addressesWritten` remembers what the bot wrote, to tell it when a service hands it back. That can't be refused, so it
+ *   decodes all it can.
+ *
+ * `test/address-rule.test.ts` holds the last two against the URL parser, for every character at every place.
  */
 
-import { decodeEntities } from "./entities.ts";
+import { decodeEntities, LOOSE_ENTITIES } from "./entities.ts";
 
 /** Where a bare host can start: not inside a word, a longer host or a path (`src/app.ts`, `/vercel/next.js`). */
 const HOST_START = String.raw`(?<![\p{L}\p{N}_/-])(?<![\p{L}\p{N}_-]\.)`;
+/** At most 40 labels, so a long run of `a.a.a.` is read in one pass, not one for each. */
+const LABELS = String.raw`(?:[\p{L}\p{N}\p{M}_-]+\.){1,40}`;
+/** A top-level domain: letters, or the encoded form of ones outside ASCII. */
+const TOP = String.raw`(?:xn--[a-z0-9-]+|\p{L}[\p{L}\p{M}]+)`;
+const HOST_END = String.raw`(?![\p{L}\p{N}\p{M}_-]|\.[\p{L}\p{N}])`;
 
+/** What names an address in plain text. */
 const ADDRESSES: readonly RegExp[] = [
   // With any scheme, and a web one also with one slash or none, which URL parsers accept.
-  /:\/\/\S/,
+  /:[/\\]{2}\S/,
   /\b(?:https?|wss?|ftp):\S/i,
   // Protocol-relative.
-  /(?<![\p{L}\p{N}_./-])\/\/[^\s/]+\./u,
+  /(?<![\p{L}\p{N}_./-])[/\\]{2}[^\s/\\]+\./u,
   /\bwww\.\S/i,
-  // A bare host with a path or a query, or a port a server would use: `app.ts:12` is a line in a file.
+  // A bare host with a path or a query, or a port a server would use: `app.ts:12` is a line in a file. A question mark
+  // that ends a word is a sentence's.
   new RegExp(
-    String.raw`${HOST_START}(?:[\p{L}\p{N}_-]+\.)+\p{L}{2,}(?:(?::\d+)?[/?#]\S|:(?:80|443|\d{4,5})(?!\d))`,
-    "u",
+    String.raw`${HOST_START}${LABELS}${TOP}\.*(?:(?::\d*)?(?:[/\\#]|\?(?=\S))|:(?:80|443|\d{4,5})(?!\d))`,
+    "iu",
   ),
-  new RegExp(String.raw`${HOST_START}(?:\d{1,3}\.){3}\d{1,3}(?::\d+|[/?#]|$)`, "u"),
+  new RegExp(String.raw`${HOST_START}(?:\d{1,3}\.){3}\d{1,3}\.?(?::\d+|[/\\?#]|$)`, "u"),
 ];
 
 /** Fields that hold an address however it is written, by the last word of their name (`page_url`, `sourceUrls`). */
 const ADDRESS_FIELD = /(?:^|[^a-z])(?:url|uri|href|link|website)s?$/i;
 const CAMEL_ADDRESS_FIELD = /[a-z0-9](?:Url|URL|Uri|URI|Href|Link|Website)s?$/;
+/** Fields that hold a host name: even one that looks like a file's there is a host. */
+const HOST_FIELD = /(?:^|[^a-z])(?:domain|host|hostname|server|origin|endpoint)s?$/i;
+const CAMEL_HOST_FIELD = /[a-z0-9](?:Domain|Host|Hostname|HostName|Server|Origin|Endpoint)s?$/;
 
-/** Nothing an address could be in: also a list or an object with only such values. */
-const isEmpty = (value: unknown): boolean => {
-  if (typeof value === "string") return value.trim() === "";
-  if (value === null || value === undefined || typeof value === "boolean") return true;
-  return typeof value === "object" && Object.values(value).every(isEmpty);
-};
-
-/** Whether `value` (a string, or anything JSON holds, at any depth) names a web address. */
-export function namesWebAddress(value: unknown): boolean {
-  if (typeof value === "string") return ADDRESSES.some((pattern) => pattern.test(value));
-  if (Array.isArray(value)) return value.some(namesWebAddress);
-  if (value === null || typeof value !== "object") return false;
-  return Object.entries(value).some(
-    ([name, inner]) =>
-      ((ADDRESS_FIELD.test(name) || CAMEL_ADDRESS_FIELD.test(name)) && !isEmpty(inner)) ||
-      namesWebAddress(name) ||
-      namesWebAddress(inner),
-  );
-}
-
-/** Endings that look like a host's but are no top-level domain: `Next.js/React`, `src.ts/x`. */
+/** Endings of file names that look like a host's: `Next.js/React`, `vite.config.ts`. */
 const FILE_ENDING =
   "(?!(?:js|jsx|ts|tsx|mjs|cjs|json|jsonc|html|htm|css|txt|yml|yaml|toml|lock|xml|csv|pdf|png|jpg|jpeg|gif|svg)(?![\\p{L}\\p{N}]))";
-/** At most 40 labels, so a long run of `a.a.a.` is read in one pass, not one for each. */
-const BARE_HOST = String.raw`(?:[\p{L}\p{N}_-]+\.){1,40}${FILE_ENDING}\p{L}{2,}(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}])(?::\d+)?`;
+/** The same where a whole value is judged: also those that are top-level domains too (`notes.en.md`). */
+const FILE_NAME =
+  /\.(?:jsx?|tsx?|[mc][jt]s|jsonc?|html?|css|scss|txt|ya?ml|toml|lock|xml|csv|pdf|png|jpe?g|gif|svg|webp|md|mdx|py|sh|ps1|rs|go|rb|java|kt|swift|c|cc|cpp|h|cs|php|pl|sql|zip|gz|env|log|ini|cfg|conf)$/i;
+
+const BARE_HOST = String.raw`${LABELS}${FILE_ENDING}${TOP}${HOST_END}(?::\d+)?`;
 /** One character of an address in running text. JSON's `\/` and `\u0026` are read as what they stand for. */
 const IN_ADDRESS = String.raw`(?:\\\/|\\u0026|[^\s<>"'\x60\\{}|^‹›«»“”‘’…])`;
 const WITH_SCHEME = String.raw`\bhttps?:(?:\\?\/){2}${IN_ADDRESS}+`;
@@ -136,31 +135,76 @@ const percentDecoded = (text: string): string =>
     ),
   );
 
-/** Ways a service may read a text: percent-decoded, as HTML, without what shows as nothing or in a wide form. */
-const READERS: readonly ((text: string) => string)[] = [
-  percentDecoded,
-  decodeEntities,
-  (text) => text.normalize("NFKC").replace(/\p{Cf}/gu, ""),
-];
+/**
+ * A text as a host name's parser reads it: without the characters it drops, with wide and other forms as plain ones, and
+ * with its other full stops as dots.
+ */
+const normal = (text: string): string =>
+  text
+    .replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "")
+    .normalize("NFKC")
+    .replace(/[\u3002\uff0e\uff61]/g, ".");
 
-/** What a text may stand for once a service has read it: as written, and after up to three of `READERS` in any order. */
-function readings(text: string): string[] {
-  const all = new Set([text]);
-  let latest = [text];
-  for (let round = 0; round < 3; round += 1) {
-    latest = latest
-      .flatMap((one) => READERS.map((read) => read(one)))
-      .filter((one) => !all.has(one));
-    for (const one of latest) all.add(one);
+/**
+ * Text in an encoding: percent-encoding, HTML's, or a string literal's. What it says depends on who reads it, so where an
+ * address could matter it isn't guessed at.
+ */
+const ENCODED = new RegExp(
+  String.raw`%[0-9a-f]{2}|&(?:#x?[0-9a-f]|[a-z][a-z0-9]*;|${LOOSE_ENTITIES})|\\(?:u\{?|x)[0-9a-f]`,
+  "i",
+);
+
+/**
+ * Whether the URL parser takes a text to a site, with the scheme it has or with one put before it. A name alone counts
+ * from three parts on, and not where it looks like a file's: in front of the site's own two parts it can carry data, and
+ * the two are only a name someone registered. Inside a sentence such a name is let through: too many other things are written so.
+ */
+function parsesToSite(text: string): boolean {
+  // Slashes in front are dropped once a scheme stands before them.
+  const given = text.replace(/^[/\\\s]+/, "");
+  // An email address.
+  if (/^[^/\\?#:]+@[^/\\?#:]+$/.test(given)) return false;
+  const own = URL.parse(given);
+  if (own?.protocol === "http:" || own?.protocol === "https:") return true;
+  const url = URL.parse(`https://${given}`);
+  if (url === null) return false;
+  if (url.hostname.startsWith("[")) return true;
+  const labels = url.hostname.replace(/\.+$/, "").split(".");
+  if (labels.length === 4 && labels.every((label) => /^\d+$/.test(label))) {
+    // `24/7`, `9.5/10` and `2026/12` parse to an address by number too: only one that no such text would be counts.
+    const parts = given
+      .split(/[/\\?#:]/, 1)[0]!
+      .replace(/^.*@/, "")
+      .replace(/\.$/, "")
+      .split(".");
+    return (
+      parts.length === 4 ||
+      (labels[0] !== "0" && parts.some((part) => Number(part) > 255 || /^0./.test(part)))
+    );
   }
-  return [...all];
+  if (labels.length < 2 || labels.includes("")) return false;
+  if (!/^(?:xn--.+|[a-z]{2,})$/.test(labels.at(-1)!)) return false;
+  if (/[/\\#]|\?./.test(given)) return true;
+  return labels.length > 2 && !FILE_NAME.test(labels.join("."));
 }
 
-/** Whether a text names a web address in any of its readings. */
-const mayName = (text: string): boolean => readings(text).some(namesWebAddress);
+/** What stands between words: not U+FEFF, which a host name's parser drops. */
+const SPACES = /[^\S\ufeff]+/;
 
-/** An address without the two things that don't count in it: its scheme and one closing slash. */
-const bare = (address: string): string => address.replace(/^https?:\/\//, "").replace(/\/$/, "");
+/** Whether a text names a web address somewhere in it, or may once a service has read it. */
+const names = (text: string): boolean => {
+  const plain = normal(text);
+  return ENCODED.test(plain) || ADDRESSES.some((pattern) => pattern.test(plain));
+};
+
+/**
+ * An address without the two things that don't count in it: its scheme, and the slash that closes its path. One at the
+ * end of a query or a fragment is part of what they say.
+ */
+function bare(address: string): string {
+  const text = address.replace(/^https?:\/\//, "");
+  return /[?#]/.test(text) ? text : text.replace(/\/$/, "");
+}
 
 /**
  * What makes two addresses the same: `exact` is all of it as its parser writes it, but the scheme and one closing slash.
@@ -246,52 +290,141 @@ export function namedAddresses(value: unknown): NamedAddresses {
     if (url === undefined) unclear = true;
     else urls.push(url);
   };
-  const leaf = (text: string, isAddress: boolean): void => {
-    if (text.trim() === "" || (!isAddress && !mayName(text))) return;
-    // A service could take a text that starts with an address whole, to the last character, whatever its field is called.
-    const [first = ""] = text.split(/\s+/, 1);
-    if (isAddress || first === "" || (mayName(first) && PAIRS[first[0]!] === undefined)) {
-      return take(plainAddress(text));
-    }
-    const rest: string[] = [];
-    for (const word of text.split(/\s+/)) {
-      if (mayName(word)) take(addressOfWord(word));
-      else rest.push(word);
-    }
-    // One in pieces, which no word names by itself.
-    if (mayName(rest.join(" "))) unclear = true;
-  };
-  const walk = (inner: unknown, isAddress: boolean): void => {
-    if (typeof inner === "string") leaf(inner, isAddress);
-    else if (typeof inner === "number") {
-      if (isAddress) unclear = true;
-    } else if (Array.isArray(inner)) for (const one of inner) walk(one, isAddress);
-    else if (inner !== null && typeof inner === "object") {
-      for (const [name, one] of Object.entries(inner)) {
-        leaf(name, false);
-        walk(one, isAddress || ADDRESS_FIELD.test(name) || CAMEL_ADDRESS_FIELD.test(name));
+  const leaf = (text: string, field: "address" | "host" | undefined): void => {
+    if (text.trim() === "") return;
+    // Taken whole, to the last character, as a service could take it: parsers drop tabs and line breaks.
+    const whole = normal(text)
+      .replace(/[\t\n\r]/g, "")
+      .trim();
+    const inPieces = whole !== text.trim() && !/\s/.test(whole) && names(whole);
+    if (field === "address" || parsesToSite(whole) || inPieces) return take(plainAddress(text));
+    for (const word of text.trim().split(SPACES)) {
+      if (names(word) || (/[/\\]/.test(word) && parsesToSite(normal(word)))) {
+        take(addressOfWord(word));
+      } else if (field === "host") {
+        // One host, or several with marks between them. Here even one that looks like a file's is a host.
+        for (const name of word.split(/[,;|]+/)) {
+          if (name.split(".").length > 2) take(plainAddress(name));
+        }
       }
     }
   };
-  walk(value, false);
+  const walk = (inner: unknown, field: "address" | "host" | undefined): void => {
+    if (typeof inner === "string") leaf(inner, field);
+    else if (typeof inner === "number") {
+      if (field === "address") unclear = true;
+    } else if (Array.isArray(inner)) for (const one of inner) walk(one, field);
+    else if (inner !== null && typeof inner === "object") {
+      for (const [name, one] of Object.entries(inner)) {
+        leaf(name, undefined);
+        walk(one, field ?? fieldOf(name));
+      }
+    }
+  };
+  walk(value, undefined);
   return { urls, unclear };
 }
 
-/** As `ADDRESS_OR_HOST`, also after a slash, as in `//example.com/x`. */
+/** What a field holds, by its name. */
+function fieldOf(name: string): "address" | "host" | undefined {
+  if (ADDRESS_FIELD.test(name) || CAMEL_ADDRESS_FIELD.test(name)) return "address";
+  return HOST_FIELD.test(name) || CAMEL_HOST_FIELD.test(name) ? "host" : undefined;
+}
+
+/** Ways a service may read a text before it makes a link of it. */
+const READERS: readonly ((text: string) => string)[] = [
+  percentDecoded,
+  decodeEntities,
+  (text) =>
+    text.replace(
+      /\\(?:u\{([0-9a-f]{1,6})\}|u([0-9a-f]{4})|x([0-9a-f]{2}))/gi,
+      (whole, ...codes) => {
+        const code = Number.parseInt(
+          String(codes.slice(0, 3).find((one) => one !== undefined)),
+          16,
+        );
+        return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      },
+    ),
+  (text) => normal(text).replace(/\\/g, "/"),
+  (text) => text.replace(/[\t\n\r]/g, ""),
+];
+
+/**
+ * What a text may stand for once a service has read it: as written, after up to three of `READERS` in any order, and
+ * with every encoding taken off, however many lie on top of each other.
+ */
+function readings(text: string): Set<string> {
+  const all = new Set([text]);
+  let latest = [text];
+  for (let round = 0; round < 3 && latest.length > 0; round += 1) {
+    latest = [...new Set(latest.flatMap((one) => READERS.map((read) => read(one))))].filter(
+      (one) => !all.has(one),
+    );
+    for (const one of latest) all.add(one);
+  }
+  let last = text;
+  for (let round = 0; round < 8; round += 1) {
+    last = READERS.reduce((one, read) => read(one), last);
+    all.add(last);
+  }
+  return all;
+}
+
+/** A host with whatever follows it, wherever it stands: also after a slash, as in `//example.com/x`. */
 const WRITTEN = new RegExp(
-  String.raw`${WITH_SCHEME}|(?<![\p{L}\p{N}_-])${BARE_HOST}(?:[/?#]${IN_ADDRESS}*)?`,
+  String.raw`(?<![\p{L}\p{N}\p{M}_-])${LABELS}${TOP}${HOST_END}\.*(?::\d*)?(?:[/?#][^\s<>"'\x60]*)?`,
   "giu",
 );
+/** Where a service may see an address end earlier than the bot did: at any mark that isn't at home in a path. */
+const MAY_END = /[^\p{L}\p{N}\p{M}/.%~-]/gu;
+const MAX_ENDS = 20;
 
-/** Every address in a call's arguments, read generously: also one that is percent-encoded or written as HTML. */
-export function addressesWritten(value: unknown): URL[] {
-  if (typeof value === "string") {
-    return readings(value).flatMap((text) => matched(text, WRITTEN).map(({ url }) => url));
-  }
-  if (Array.isArray(value)) return value.flatMap(addressesWritten);
-  if (value === null || typeof value !== "object") return [];
-  return Object.entries(value).flatMap(([name, inner]) => [
-    ...addressesWritten(name),
-    ...addressesWritten(inner),
-  ]);
+/** An address the bot wrote: all of it, and the pages (`addressKeys().path`) a service may make of it. */
+export type WrittenAddress = { readonly exact: string; readonly paths: readonly string[] };
+
+/**
+ * The addresses in a call's arguments, read generously: in any encoding, and up to each mark where a service could see
+ * the address end.
+ */
+export function addressesWritten(value: unknown): WrittenAddress[] {
+  const written = new Map<string, WrittenAddress>();
+  const pathOf = (address: string): string[] => {
+    const url = URL.parse(`https://${address}`);
+    return url === null ? [] : [addressKeys(url).path];
+  };
+  const add = (found: string): void => {
+    const address = trimmed(found.replace(/^[_-]+/, ""));
+    const url = URL.parse(`https://${address}`);
+    if (url === null || written.has(address)) return;
+    const [page = ""] = address.split(/[?#]/, 1);
+    const path = page.indexOf("/");
+    const ends =
+      path === -1
+        ? []
+        : [...page.slice(path).matchAll(MAY_END)]
+            // The front page alone isn't what was written.
+            .filter(({ index }) => index > 1)
+            .slice(0, MAX_ENDS)
+            .map(({ index }) => page.slice(0, path + index));
+    written.set(address, {
+      exact: addressKeys(url).exact,
+      paths: [...new Set([page, ...ends].flatMap(pathOf))],
+    });
+  };
+  const walk = (inner: unknown): void => {
+    if (typeof inner === "string") {
+      for (const text of readings(inner)) {
+        for (const [found] of text.matchAll(WRITTEN)) add(found);
+      }
+    } else if (Array.isArray(inner)) inner.forEach(walk);
+    else if (inner !== null && typeof inner === "object") {
+      for (const [name, one] of Object.entries(inner)) {
+        walk(name);
+        walk(one);
+      }
+    }
+  };
+  walk(value);
+  return [...written.values()];
 }

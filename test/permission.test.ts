@@ -9,7 +9,7 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from "../src/agent/pi/durable.ts";
-import { type NamedAddresses, namesWebAddress } from "../src/lib/web-address.ts";
+import { namedAddresses, type NamedAddresses } from "../src/lib/web-address.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -141,6 +141,11 @@ describe("the decision", () => {
 });
 
 describe("a web address in a call's arguments", () => {
+  const namesOne = (value: unknown): boolean => {
+    const { urls, unclear } = namedAddresses(value);
+    return unclear || urls.length > 0;
+  };
+
   it("is found at any depth, however it is written", () => {
     for (const value of [
       { url: "example.com" },
@@ -163,8 +168,21 @@ describe("a web address in a call's arguments", () => {
       { query: "to evil.example:8443 now" },
       { query: "host:192.0.2.7:8080 now" },
       { urls: ["", "example.com"] },
+      // Another way to write the host, and data in front of it.
+      { id: "evil.example./secret" },
+      { query: "read https&colon;&sol;&sol;evil&period;example&sol;secret now" },
+      { query: "read evil.example.:443/secret now" },
+      { query: "read evil.xn--p1ai/secret now" },
+      { query: "read evil.example\\secret now" },
+      { id: "secret.evil.example/" },
+      { query: "read secret.evil.example# now" },
+      { id: "secret.evil.example" },
+      { domain: "secret.evil.sh" },
+      { hosts: "github.com, secret.evil.example" },
+      { id: "0x01020304/secret" },
+      { id: "16909060/secret" },
     ]) {
-      expect(namesWebAddress(value), JSON.stringify(value)).toBe(true);
+      expect(namesOne(value), JSON.stringify(value)).toBe(true);
     }
   });
 
@@ -185,8 +203,15 @@ describe("a web address in a call's arguments", () => {
       { pql: 'priority = "urgent" AND assignee = currentUser()' },
       { jql: "project = MIPI ORDER BY updated DESC" },
       { email: "owner@example.com" },
+      { domain: "github.com" },
+      { id: "vite.config.ts", path: "notes.en.md", file: "docs/a.test.ts" },
+      { version: "1.11.0", tag: "0.1.0-alpha.12", score: "9.5/10", when: "24/7, 2026/12" },
+      { query: "R&D & more; 100% of it, C:\\users\\me" },
+      { query: "First line.\nsrc/agent next\n\nis it done?" },
+      // A name alone in a sentence, with nothing after it.
+      { query: "is docs.example.org down?" },
     ]) {
-      expect(namesWebAddress(value), JSON.stringify(value)).toBe(false);
+      expect(namesOne(value), JSON.stringify(value)).toBe(false);
     }
   });
 });
