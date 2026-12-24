@@ -955,6 +955,63 @@ describe("the approval watch", () => {
     }
   });
 
+  it("logs a request and its reason while an earlier notice is still being sent (MIPI-206)", async () => {
+    const agent = await openAgent([
+      call("post", { text: "one" }),
+      call("post", { text: "two" }),
+      say("Posted."),
+    ]);
+    try {
+      const events: DiagInput[] = [];
+      let deliver = () => {};
+      const held = new Promise<void>((resolve) => (deliver = resolve));
+      let sending = () => {};
+      const started = new Promise<void>((resolve) => (sending = resolve));
+      const watch = new ApprovalWatch({
+        harness: agent.harness,
+        delivery: { tellOwner: async () => true },
+        tools: new Map([["post", postTool]]),
+        diag: { emit: (event) => events.push(event) },
+        watched: () => false,
+        describeContext: async () => {
+          sending();
+          await held;
+          return {};
+        },
+        now: () => agent.clock.now,
+        report: (error) => {
+          throw error;
+        },
+      });
+      const first = await conversation(agent.harness);
+      await send(agent.harness, first.id, "one");
+      void watch.observe(await pending(agent.harness), ctx);
+      await started;
+      const second = await conversation(agent.harness);
+      await send(agent.harness, second.id, "two");
+      let graph = await graphOf(agent.harness);
+      for (let attempt = 0; attempt < 400 && approvalsIn(graph).length < 2; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        graph = await graphOf(agent.harness);
+      }
+      const done = watch.observe(graph, ctx);
+      for (let attempt = 0; attempt < 400 && events.length < 2; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      // Both logged with their reason, though no notice has gone out yet.
+      expect(watch.list).toEqual([]);
+      expect(events.map(({ kind, detail }) => [kind, detail?.["reason"]])).toEqual([
+        ["approval.requested", "always-asks"],
+        ["approval.requested", "always-asks"],
+      ]);
+      deliver();
+      await done;
+      expect(watch.list).toHaveLength(2);
+    } finally {
+      await agent.close();
+    }
+  });
+
   it("hands the web the described list as it changes: seeded, answered, ended", async () => {
     const agent = await openAgent([call("post", { text: "list" }), say("Posted.")]);
     try {

@@ -169,7 +169,7 @@ Each approval card shown is one `approval.requested` event with `source=gate`. I
 - `vault-…`: the Vault's own reason, such as `vault-first-use`.
 - `tool-ask-first`: a plug's tool is set to Ask first.
 
-To count cards, read with `source=gate&limit=500`, and page with `after` until nothing comes back.
+To count cards, start at `after=0&source=gate&limit=500`, then set `after` to the last event's `id` and repeat until nothing comes back. Without `after`, a read returns only the newest events.
 
 ## Scheduled checks
 

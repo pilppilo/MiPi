@@ -1442,8 +1442,8 @@ describe("plug calls that only read (MIPI-199)", () => {
         expect(await loggedCard(harness, ref, ctx)).toMatchObject({
           tool: "plug_call",
           reason: "vault-always-ask",
-          service: expect.any(String),
-          serviceTool: expect.any(String),
+          service: "Plane",
+          serviceTool: "workitem",
         });
         await decide("approve");
         expect((await done())[0]!.isError).toBe(false);

@@ -44,6 +44,7 @@ import type { Context } from "./pi/context.ts";
 import { int, obj, oneOf, opt, str } from "./pi/schema.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
 import {
+  APPROVAL_REASON_CODE,
   type ApprovalChoice,
   type ApprovalSummary,
   MAX_APPROVAL_ARGUMENTS_CHARACTERS,
@@ -408,8 +409,6 @@ export type LoggedCard = {
   readonly serviceTool?: string;
 };
 
-const REASON_SHAPE = /^[a-z][a-z-]{0,39}$/;
-
 /**
  * Which tool shows the card for `ref`, and why. Also for a card already answered or ended, whose tool is still known;
  * its reason is left out when what the tool stamped went with the task. Undefined when the call can't be read.
@@ -427,7 +426,7 @@ export async function loggedCard(
   // Stored data: checked. A code that isn't one is no reason to log its text.
   const stamped = doc?.reasonCode;
   const reason =
-    typeof stamped === "string" && REASON_SHAPE.test(stamped)
+    typeof stamped === "string" && APPROVAL_REASON_CODE.test(stamped)
       ? stamped
       : stamped === undefined && record.state.status === "sleeping"
         ? CARD_REASON.always
@@ -950,7 +949,10 @@ export class ApprovalWatch {
   readonly #tracker = new ApprovalTracker();
   /** The pending approvals described, by id, in the order they were asked. */
   readonly #described = new Map<string, PendingApproval>();
+  /** The notices and the owner's list, one after another. */
   #queue: Promise<void> = Promise.resolve();
+  /** The log's own order, apart from the notices: a slow delivery must not hold up reading why a card asks. */
+  #logQueue: Promise<void> = Promise.resolve();
 
   constructor(options: ApprovalWatchOptions) {
     this.#options = options;
@@ -980,30 +982,31 @@ export class ApprovalWatch {
     return this.#notice(this.#tracker.pending, context);
   }
 
-  /** Takes one graph update; the promise settles when its notices are sent (for `waitUntil`). Never rejects. */
+  /** Takes one graph update; the promise settles when it is logged and its notices are sent. Never rejects. */
   observe(graph: TaskGraph, context: Context): Promise<void> {
     const at = this.#options.now();
     const changes = this.#tracker.update(graph, at);
-    if (changes.length === 0) return this.#queue;
+    if (changes.length === 0) return this.settled();
     this.#log(changes, at, context);
-    return this.#notice(
+    void this.#notice(
       changes.flatMap((change) => (change.kind === "requested" ? [change.ref] : [])),
       context,
     );
+    return this.settled();
   }
 
-  /** Settles when every queued notice has: awaited before the harness closes. */
-  settled(): Promise<void> {
-    return this.#queue;
+  /** Settles when every queued notice and log entry has: awaited before the harness closes. */
+  async settled(): Promise<void> {
+    await Promise.all([this.#queue, this.#logQueue]);
   }
 
   /**
-   * Logs `changes` in their order, on the queue: which tool asked and why is read off the call first (MIPI-206). A
-   * request is logged even when that can't be read, and never holds up its card for longer than the read.
+   * Logs `changes` in their order, on the log's own queue: which tool asked and why is read off the call first
+   * (MIPI-206). A request is logged even when that can't be read.
    */
   #log(changes: readonly ApprovalChange[], at: number, context: Context): void {
     const { harness, diag, report } = this.#options;
-    this.#queue = this.#queue
+    this.#logQueue = this.#logQueue
       .then(async () => {
         for (const change of changes) {
           let card: LoggedCard | undefined;

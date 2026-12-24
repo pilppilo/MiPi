@@ -339,7 +339,7 @@ export class DiagLog implements DiagSink {
           clean.detail === undefined ? null : JSON.stringify(clean.detail),
         )
         .one();
-      // Keeps the newest rows of the new one's tier (debug, or the rest): deletes the row `cap` back from the newest
+      // Keeps the newest rows of the new one's tier (debug, approval cards, or the rest): deletes the row `cap` back from the newest
       // of that tier, and everything older in it. The other tiers are left alone.
       const [tier, cap]: readonly [string, number] =
         clean.level === "debug"
