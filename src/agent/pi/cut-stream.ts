@@ -112,6 +112,7 @@ export function cuttableStream(
               // The provider goes on filling in the same message, so it may be ahead of the events read here.
               if (mustFinish(partial) || signal?.aborted === true) {
                 cuttable = false;
+                cut.listen(undefined);
               } else {
                 // Made before the request ends, which may change the message.
                 const event = ended(partial);

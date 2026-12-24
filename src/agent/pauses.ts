@@ -85,8 +85,8 @@ export function withoutPauses(messages: readonly Message[]): readonly Message[] 
     if (isPauseResult(message)) continue;
     if (message.role === "assistant" && isPause(message)) {
       const content = message.content.filter((part) => part.type === "text");
-      if (content.length === 0) continue;
       leaveOut();
+      if (content.length === 0) continue;
       open = shown.push({ ...message, content, stopReason: "stop" }) - 1;
     } else if (message.role === "user" && open !== undefined) {
       shown.push(withCutNote(message));

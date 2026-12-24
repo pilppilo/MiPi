@@ -691,6 +691,12 @@ describe("what a provider gets", () => {
     ]);
   });
 
+  it("leaves a cut answer out too when the model was only thinking again as a message came", () => {
+    expect(
+      withoutPauses([user("a"), cut(fauxText("b")), result, cut(), result, user("c")]),
+    ).toEqual([user("a"), user("c")]);
+  });
+
   it("never gets a result whose call is gone", () => {
     expect(withoutPauses([user("a"), result, user("b")])).toEqual([user("a"), user("b")]);
   });

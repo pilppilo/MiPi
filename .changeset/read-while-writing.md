@@ -6,7 +6,7 @@ MIPI-157 PR 5a-2: MiPi reads your message within seconds, also while it thinks o
 
 **Changed**
 
-- A message sent while MiPi or a bot is thinking or writing no longer waits for the whole answer. The model stops there, reads it and goes on in the same turn, on the web and on Telegram. The same goes for a bot that corrects or narrows work it gave a cobot or another bot. A tool that is running still finishes first, and nothing is cancelled by the message itself.
+- A message sent while MiPi or a bot is thinking or writing no longer waits for the whole answer. The model stops there, reads it and goes on in the same turn. An answer that goes to Telegram, the relay or another bot stops only while the model thinks: once its text has begun it is finished first. A tool that is running still finishes first, and nothing is cancelled by the message itself.
 - What was cut off stays in the chat as it was written.
 - A second web message sent right after the first is read the same way, also before the page has shown that MiPi started.
 
