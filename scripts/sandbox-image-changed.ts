@@ -57,7 +57,9 @@ export function imageDecision(
 
 /** The files the checked-out merge commit in `cwd` changes against its first parent. Throws on any other commit. */
 export function mergedFiles(cwd: string): string[] {
-  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  // Git's own complaint goes into the error, and so into the reason, instead of straight to the log.
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   // Fails when the checked-out commit is no merge, whose first parent would be just the commit before it.
   git("rev-parse", "--verify", "--quiet", "HEAD^2^{commit}");
   // `--no-renames` names both ends of a move, so a file moved out of the image's folder counts.
@@ -72,5 +74,5 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   );
   console.log(`${build ? "Building" : "Skipping"} the sandbox image: ${why}.`);
   const output = process.env.GITHUB_OUTPUT;
-  if (output !== undefined) appendFileSync(output, `build=${build}\n`);
+  if (output) appendFileSync(output, `build=${build}\n`);
 }
