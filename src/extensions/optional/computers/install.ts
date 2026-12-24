@@ -136,7 +136,8 @@ function Hide-Agent($task) {
   $launcher = Join-Path $data 'launch.js'
   $stock = @((Get-ScheduledTask -TaskName $task).Actions)[0]
   if ($stock.Execute -like '*wscript.exe' -and (Test-Path -LiteralPath $launcher)) { Start-Agent $task; return }
-  $program = $stock.Execute.Trim('"') -replace '^\\\\\?\\', ''
+  $program = $stock.Execute.Trim('"')
+  if ($program.StartsWith('\\\\?\\')) { $program = $program.Substring(4) }
   if ([IO.Path]::GetFullPath($program) -ne [IO.Path]::GetFullPath($oldBinary)) {
     throw "The scheduled task $task does not run pi-env."
   }
@@ -147,7 +148,7 @@ function Hide-Agent($task) {
   $js = 'var command = "' + $literal + '";' + [char]10 + @'
 ${WINDOWS_LAUNCHER}'@
   $hidden = @{
-    Execute = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    Execute = Join-Path $env:SystemRoot 'System32\\wscript.exe'
     Argument = '//B //Nologo "' + $launcher + '"'
   }
   if ($stock.WorkingDirectory) { $hidden.WorkingDirectory = $stock.WorkingDirectory }

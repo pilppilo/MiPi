@@ -195,10 +195,13 @@ try {
   assert.notEqual(restored, thirdAgent);
   assert.equal(enrollment().serverId, id);
 
-  // From a copy: Windows can't delete the program that is running.
+  // Stopped first, and from a copy: pi-env 1.11.0 doesn't wait for its agent to exit, and Windows can't delete a program
+  // that is running (MIPI-166), with pi-env's own task too.
   const copy = join(process.env.RUNNER_TEMP ?? process.env.TEMP, "pi-env-uninstall.exe");
   copyFileSync(binary, copy);
   rmSync(join(data, "bin", "pi-env.new"), { recursive: true, force: true });
+  await powershell(`Stop-ScheduledTask -TaskName '${task}'`);
+  for (let tries = 0; tries < 50 && (await agents()).length > 0; tries++) await sleep(200);
   const removed = await run(copy, ["uninstall"]);
   assert.equal(removed.code, 0, removed.output);
   assert.match(removed.output, /"stateRemoved":\s*true|"state_removed":\s*true/);
