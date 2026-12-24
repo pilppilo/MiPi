@@ -71,6 +71,15 @@ describe("proactive evals", () => {
     expect(CORE_PREAMBLE).not.toMatch(/\d|plug/iu);
   });
 
+  it("asks for replies shaped for a chat on a phone, tables only for short comparisons", () => {
+    expect(CORE_PREAMBLE).toContain(
+      "often on a phone: lead with the answer, keep paragraphs short",
+    );
+    expect(CORE_PREAMBLE).toContain(
+      "Use a table only to compare a few items on a few short columns",
+    );
+  });
+
   it("rejects invalid fixtures and regexes", () => {
     const test = fixtures["../evals/proactive/dentist-reminder.json"] as object;
     for (const expectation of [

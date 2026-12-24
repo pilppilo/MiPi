@@ -225,12 +225,37 @@ describe("formatted replies (COD-190)", () => {
     );
     expect(html).toContain("<p>**not bold** and `not code`</p>");
     expect(html).toContain("<strong>The problem:</strong> it&#x27;s <em>slow</em>.");
-    expect(html).toContain("<ul><li>one <code>code</code></li>");
+    expect(html).toContain('<ul><li>one <code class="markdown-code-short">code</code></li>');
     expect(html).toContain(
       '<a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">docs</a>',
     );
     expect(html).toContain("<pre><code>let x = 1;</code></pre>");
     expect(html).not.toContain("**The problem");
+  });
+
+  it("renders a table in a scrolling region, and keeps only short code from wrapping", () => {
+    const long = "a".repeat(40);
+    const html = render(
+      [
+        entry(
+          1,
+          "assistant",
+          `| Script | Version |\n|---|--:|\n| \`mipi-staging\` | 0.2.0 |\n\nSee \`${long}\`.`,
+        ),
+      ],
+      [],
+    );
+    expect(html).toContain(
+      '<div class="markdown-table" role="region" aria-label="Table" tabindex="0"><table>',
+    );
+    expect(html).toContain(
+      '<thead><tr><th scope="col">Script</th><th scope="col" class="markdown-align-right">Version</th></tr></thead>',
+    );
+    expect(html).toContain(
+      '<td><code class="markdown-code-short">mipi-staging</code></td><td class="markdown-align-right">0.2.0</td>',
+    );
+    expect(html).toContain(`<code>${long}</code>`);
+    expect(html).not.toContain("|---|");
   });
 
   it("keeps HTML and other link schemes in a reply as text", () => {

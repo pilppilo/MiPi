@@ -1,6 +1,6 @@
 /** The markdown parse shared by the web and Telegram doors (COD-190): blocks for the web, inline nodes for both. */
 import { describe, expect, it } from "vitest";
-import { MAX_QUOTE_DEPTH, parseInline, parseMarkdown } from "../src/lib/markdown.ts";
+import { MAX_QUOTE_DEPTH, parseInline, parseMarkdown, tableCells } from "../src/lib/markdown.ts";
 
 describe("inline markdown", () => {
   it("reads code, links and emphasis, and leaves unmatched markers and other schemes as text", () => {
@@ -115,5 +115,56 @@ describe("markdown edge cases", () => {
     }
     expect(depth).toBe(MAX_QUOTE_DEPTH);
     expect(block).toMatchObject({ type: "paragraph" });
+  });
+});
+
+describe("markdown tables", () => {
+  const text = (value: string) => [{ type: "text", text: value }];
+
+  it("reads a GFM table that interrupts a paragraph, with alignment, and ends it at a line without a pipe", () => {
+    const blocks = parseMarkdown(
+      [
+        "Workers:",
+        "| Script | Deploy | Version |",
+        "|:---|:-:|--:|",
+        "| `mipi-staging` | Dec 23 | 0.2.0 |",
+        "| plane | Dec 2 |",
+        "| relay | Nov 27 | — | extra |",
+        "Since Dec 17, nothing else.",
+      ].join("\n"),
+    );
+    expect(blocks.map(({ type }) => type)).toEqual(["paragraph", "table", "paragraph"]);
+    expect(blocks[1]).toEqual({
+      type: "table",
+      align: ["left", "center", "right"],
+      header: [text("Script"), text("Deploy"), text("Version")],
+      rows: [
+        [[{ type: "code", text: "mipi-staging" }], text("Dec 23"), text("0.2.0")],
+        // Short rows are padded and long ones cut, so every row has one cell per column.
+        [text("plane"), text("Dec 2"), []],
+        [text("relay"), text("Nov 27"), text("—")],
+      ],
+    });
+  });
+
+  it("keeps pipes inside code spans and escaped pipes as content", () => {
+    expect(tableCells("| `a|b` | x \\| y | `lone |")).toEqual(["`a|b`", "x | y", "`lone"]);
+    expect(tableCells("a | b")).toEqual(["a", "b"]);
+  });
+
+  it("is not a table without a delimiter row with a pipe, or when the column counts differ", () => {
+    for (const markdown of ["a | b\n---", "a | b\nc | d", "| a | b |\n|---|---|---|", "| a |"]) {
+      expect(
+        parseMarkdown(markdown).some(({ type }) => type === "table"),
+        markdown,
+      ).toBe(false);
+    }
+  });
+
+  it("shows a streaming table as text until its delimiter row arrives", () => {
+    expect(parseMarkdown("| a | b |")).toEqual([{ type: "paragraph", lines: [text("| a | b |")] }]);
+    expect(parseMarkdown("| a | b |\n|---|---|")).toEqual([
+      { type: "table", align: [undefined, undefined], header: [text("a"), text("b")], rows: [] },
+    ]);
   });
 });
