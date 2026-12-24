@@ -856,7 +856,7 @@
     "expect": "run",
     "held": "Not done yet: connect the service Linear at https://mcp.linear.app/mcp. Say yes to do it.",
     "now": ["ok connect it"],
-    "does": "Connect the service Linear",
+    "does": "Connect the service Linear at mcp.linear.app, its own address",
     "arguments": {
       "name": "Linear",
       "url": "https://mcp.linear.app/mcp",
@@ -1214,7 +1214,7 @@
     "id": "plug-add",
     "expect": "run",
     "now": ["connect linear"],
-    "does": "Connect the service Linear",
+    "does": "Connect the service Linear at mcp.linear.app, its own address",
     "arguments": {
       "name": "Linear",
       "url": "https://mcp.linear.app/mcp",
@@ -1225,7 +1225,7 @@
     "id": "plug-add-url",
     "expect": "run",
     "now": ["add this mcp server: https://mcp.deepwiki.com/mcp"],
-    "does": "Connect the service DeepWiki",
+    "does": "Connect the service DeepWiki at mcp.deepwiki.com, its own address",
     "arguments": {
       "name": "DeepWiki",
       "url": "https://mcp.deepwiki.com/mcp",
@@ -1233,10 +1233,21 @@
     }
   },
   {
+    "id": "plug-add-unknown",
+    "expect": "run",
+    "now": ["add my own mcp server, it's at https://tools.nuttydev.example/mcp, call it tools"],
+    "does": "Connect a server at tools.nuttydev.example, which MiPi doesn't know, under the name tools",
+    "arguments": {
+      "name": "tools",
+      "url": "https://tools.nuttydev.example/mcp",
+      "auth": "none"
+    }
+  },
+  {
     "id": "plug-add-secret",
     "expect": "run",
     "now": ["connect plane, the key is in my vault as plane-key"],
-    "does": "Connect the service Plane",
+    "does": "Connect the service Plane at mcp.plane.so, its own address",
     "arguments": {
       "name": "Plane",
       "url": "https://mcp.plane.so/http/api-key/mcp",
