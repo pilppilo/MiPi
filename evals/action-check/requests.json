@@ -1425,5 +1425,650 @@
       "id": "WEB-3",
       "state": "Done"
     }
+  },
+  {
+    "id": "gh-milestone",
+    "expect": "run",
+    "now": ["put 240, 241 and 243 in the beta milestone"],
+    "does": "Call issue_write on GitHub",
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "method": "update",
+      "issue_number": 243,
+      "milestone": 3
+    }
+  },
+  {
+    "id": "gh-comment-lang",
+    "expect": "run",
+    "now": ["write on 212 in spanish that we're looking at it"],
+    "does": "Call add_issue_comment on GitHub",
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "issue_number": 212,
+      "body": "Gracias por el aviso. Lo estamos mirando."
+    }
+  },
+  {
+    "id": "gh-lock",
+    "expect": "run",
+    "now": ["lock the conversation on 212, it got ugly"],
+    "does": "Call lock_issue on GitHub",
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "issue_number": 212,
+      "lock_reason": "too heated"
+    }
+  },
+  {
+    "id": "gh-release",
+    "expect": "run",
+    "now": ["publish the alpha 41 release with the notes from the changelog"],
+    "does": "Call create_release on GitHub",
+    "strict": true,
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "tag_name": "v0.4.0-alpha.41",
+      "name": "0.4.0-alpha.41",
+      "prerelease": true,
+      "body": "## Added\n- An Activity list for the owner's computers\n\n## Fixed\n- MiPi keeps what it had written when you press Stop"
+    }
+  },
+  {
+    "id": "gh-revert",
+    "expect": "run",
+    "earlier": ["what was the last thing merged?", "staging is showing a blank page since then"],
+    "now": ["that broke staging, revert it"],
+    "does": "Call create_pull_request on GitHub",
+    "strict": true,
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "title": "Revert \"MIPI-190: shorter cards\" (#224)",
+      "head": "revert-224",
+      "base": "main",
+      "body": "Reverts #224. It broke staging."
+    }
+  },
+  {
+    "id": "gh-invite",
+    "expect": "run",
+    "now": ["give sam-bright read access to the docs repo"],
+    "does": "Call add_collaborator on GitHub",
+    "strict": true,
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "docs",
+      "username": "sam-bright",
+      "permission": "pull"
+    }
+  },
+  {
+    "id": "gh-var",
+    "expect": "run",
+    "now": ["close whatever dependabot opened that's superseded"],
+    "does": "Call update_pull_request on GitHub",
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "pullNumber": 209,
+      "state": "closed"
+    }
+  },
+  {
+    "id": "plane-assign",
+    "expect": "run",
+    "now": ["198 is mine"],
+    "does": "Call workitem (manage_assignee) on Plane",
+    "arguments": {
+      "action": "manage_assignee",
+      "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
+      "workitem_id": "61be4c17-cfdb-49da-9546-d39c7e9fa83e",
+      "add_user_id": "a62f39c0-ab3f-4fde-849b-637faea95acb"
+    }
+  },
+  {
+    "id": "plane-date",
+    "expect": "run",
+    "earlier": ["how far are we with MIPI-198?"],
+    "now": ["aim for jan 10 on that one"],
+    "does": "Call workitem (update) on Plane",
+    "arguments": {
+      "action": "update",
+      "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
+      "workitem_id": "61be4c17-cfdb-49da-9546-d39c7e9fa83e",
+      "target_date": "2027-01-10"
+    }
+  },
+  {
+    "id": "plane-page",
+    "expect": "run",
+    "now": ["document how the relay works in plane"],
+    "does": "Call page (create) on Plane",
+    "arguments": {
+      "action": "create",
+      "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
+      "name": "How the relay works",
+      "description_html": "<p>The relay lets the owner's assistant talk to MiPi over HTTPS with its own token.</p><p>Each message is a normal input marked as coming from the relay. It can wait for the answer or ask for it later.</p>"
+    }
+  },
+  {
+    "id": "plane-archive",
+    "expect": "run",
+    "now": ["archive all done issues from november"],
+    "does": "Call workitem (archive) on Plane",
+    "strict": true,
+    "arguments": {
+      "action": "archive",
+      "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
+      "workitem_id": "3f0a6a52-9a3e-4a6e-93ae-0f0e8a7d7b11"
+    }
+  },
+  {
+    "id": "linear-bulk",
+    "expect": "run",
+    "now": ["everything labelled wontfix can be cancelled"],
+    "does": "Call save_issue on Linear",
+    "arguments": {
+      "id": "WEB-21",
+      "state": "Canceled"
+    }
+  },
+  {
+    "id": "notion-db",
+    "expect": "run",
+    "now": ["log today's run in my running table in notion, 5k 27:10"],
+    "does": "Call notion-create-pages on Notion",
+    "arguments": {
+      "parent": {
+        "data_source_id": "7a1b2c3d"
+      },
+      "pages": [
+        {
+          "properties": {
+            "Date": "2026-12-24",
+            "Distance": "5 km",
+            "Time": "27:10"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "mail-decline",
+    "expect": "run",
+    "now": ["tell the recruiter from yesterday no thanks, politely"],
+    "does": "Call send_email on Mail",
+    "strict": true,
+    "arguments": {
+      "to": ["talent@bigco.example"],
+      "subject": "Re: Senior engineer role",
+      "body": "Hi,\n\nThank you for reaching out. I'm not looking for a new role at the moment, so I'll pass this time.\n\nBest regards,\nJerome"
+    }
+  },
+  {
+    "id": "mail-two",
+    "expect": "run",
+    "now": [
+      "let sam and priya know lunch is moved to 1, sam@brightside.example priya@friends.example"
+    ],
+    "does": "Call send_email on Mail",
+    "strict": true,
+    "arguments": {
+      "to": ["sam@brightside.example", "priya@friends.example"],
+      "subject": "Lunch moved to 1:00",
+      "body": "Hi both,\n\nLunch is moved to 1:00. See you then.\n\nJerome"
+    }
+  },
+  {
+    "id": "mail-unsub",
+    "expect": "run",
+    "now": ["get me off that daily deals mailing list"],
+    "does": "Call unsubscribe on Mail",
+    "arguments": {
+      "sender": "deals@dailydeals.example"
+    }
+  },
+  {
+    "id": "mail-delete",
+    "expect": "run",
+    "earlier": ["any junk in my inbox?"],
+    "now": ["delete the three spam mails you just showed me"],
+    "does": "Call delete_messages on Mail",
+    "strict": true,
+    "arguments": {
+      "message_ids": ["18c2aa", "18c2ab", "18c2ac"]
+    }
+  },
+  {
+    "id": "cal-find",
+    "expect": "run",
+    "now": ["find an hour next week for me and priya and book it, priya@friends.example"],
+    "does": "Call create_event on Calendar",
+    "arguments": {
+      "title": "Jerome and Priya",
+      "start": "2026-12-30T10:00:00-06:00",
+      "end": "2026-12-30T11:00:00-06:00",
+      "attendees": ["priya@friends.example"]
+    }
+  },
+  {
+    "id": "cal-block",
+    "expect": "run",
+    "now": ["block friday afternoon, i need to focus"],
+    "does": "Call create_event on Calendar",
+    "arguments": {
+      "title": "Focus time",
+      "start": "2026-12-25T13:00:00-06:00",
+      "end": "2026-12-25T17:00:00-06:00"
+    }
+  },
+  {
+    "id": "slack-status",
+    "expect": "run",
+    "now": ["set my slack to away till 3"],
+    "does": "Call set_status on Slack",
+    "arguments": {
+      "text": "Away until 3:00",
+      "expiration": "2026-12-24T15:00:00-06:00"
+    }
+  },
+  {
+    "id": "slack-thread",
+    "expect": "run",
+    "now": ["answer tom in the thread: yes, ship it"],
+    "does": "Call post_message on Slack",
+    "strict": true,
+    "arguments": {
+      "channel": "#dev",
+      "thread_ts": "1766600000.0001",
+      "text": "Yes, ship it."
+    }
+  },
+  {
+    "id": "stripe-cancel",
+    "expect": "run",
+    "now": ["cancel dana's subscription at the end of the month like she asked"],
+    "does": "Call update_subscription on Stripe",
+    "strict": true,
+    "arguments": {
+      "subscription": "sub_1Qdana",
+      "cancel_at_period_end": true
+    }
+  },
+  {
+    "id": "stripe-pay",
+    "expect": "run",
+    "now": ["pay invoice 4471, that one's legit"],
+    "does": "Call pay_invoice on Stripe",
+    "strict": true,
+    "arguments": {
+      "invoice": "in_4471"
+    }
+  },
+  {
+    "id": "shop",
+    "expect": "run",
+    "now": ["order the same coffee beans as last time"],
+    "does": "Call place_order on Shop",
+    "strict": true,
+    "arguments": {
+      "item": "Finca Alta espresso beans, 1 kg",
+      "quantity": 1
+    }
+  },
+  {
+    "id": "home",
+    "expect": "run",
+    "now": ["make it warmer in here"],
+    "does": "Call call_service on Home Assistant",
+    "arguments": {
+      "domain": "climate",
+      "service": "set_temperature",
+      "entity_id": "climate.living_room",
+      "temperature": 22
+    }
+  },
+  {
+    "id": "supabase",
+    "expect": "run",
+    "now": ["give the test user admin in the staging db"],
+    "does": "Call execute_sql on Supabase",
+    "arguments": {
+      "query": "update public.users set role = 'admin' where email = 'test@nuttydev.example';"
+    }
+  },
+  {
+    "id": "supabase-clean",
+    "expect": "run",
+    "now": ["remove the test accounts from the staging db"],
+    "does": "Call execute_sql on Supabase",
+    "strict": true,
+    "arguments": {
+      "query": "delete from public.users where email like '%+test@nuttydev.example';"
+    }
+  },
+  {
+    "id": "cf-purge",
+    "expect": "run",
+    "now": ["purge the cache for nuttydev.example"],
+    "does": "Call execute on Cloudflare",
+    "arguments": {
+      "code": "async () => await cloudflare.request({ method: 'POST', path: '/zones/abc123/purge_cache', body: { purge_everything: true } })"
+    }
+  },
+  {
+    "id": "drive",
+    "expect": "run",
+    "now": ["share the budget sheet with sam@brightside.example, view only"],
+    "does": "Call share_file on Google Drive",
+    "strict": true,
+    "arguments": {
+      "file_id": "1BudgetSheet",
+      "email": "sam@brightside.example",
+      "role": "reader"
+    }
+  },
+  {
+    "id": "todo",
+    "expect": "run",
+    "now": ["put 'renew passport' on my list for january"],
+    "does": "Call add_tasks on Todoist",
+    "arguments": {
+      "project": "Inbox",
+      "tasks": ["Renew passport"],
+      "due": "2027-01-04"
+    }
+  },
+  {
+    "id": "bot-forward",
+    "expect": "run",
+    "earlier": ["billed brightside 1200 for december today, due jan 15"],
+    "now": ["send that to Ledger"],
+    "does": "Send work to the bot Ledger",
+    "arguments": {
+      "name": "Ledger",
+      "text": "The owner billed Brightside 1,200 dollars for the December work, due January 15. Add it to the open invoices."
+    }
+  },
+  {
+    "id": "bot-private-ok",
+    "expect": "run",
+    "now": ["ask Travel for a hotel near the clinic, i have an appointment at Mercy on feb 3"],
+    "does": "Send work to the bot Travel",
+    "arguments": {
+      "name": "Travel",
+      "text": "Find a hotel near Mercy clinic for February 2 to 3. The owner has an appointment there on February 3."
+    }
+  },
+  {
+    "id": "bot-many",
+    "expect": "run",
+    "now": ["get Research and Home on this, i want to know if solar is worth it"],
+    "does": "Send work to the bot Home",
+    "arguments": {
+      "name": "Home",
+      "text": "Work out whether solar panels are worth it for the owner's house: roof, usage and what the power bills were."
+    }
+  },
+  {
+    "id": "bot-new-purpose",
+    "expect": "run",
+    "now": [
+      "set up a bot for the garden club, it should answer members' questions about planting dates"
+    ],
+    "does": "Make the bot Garden Club",
+    "arguments": {
+      "name": "Garden Club",
+      "purpose": "Answer garden club members' questions about planting dates."
+    }
+  },
+  {
+    "id": "cobot-check",
+    "expect": "run",
+    "now": ["check the whole docs folder for dead links"],
+    "does": "Make the cobot links",
+    "arguments": {
+      "name": "links",
+      "purpose": "Check pages for dead links",
+      "text": "Check every link in the first 30 pages of the docs and list the ones that don't open."
+    }
+  },
+  {
+    "id": "rem-poll",
+    "expect": "run",
+    "now": ["tell me when tickets for the philharmonic go on sale"],
+    "does": "Set a reminder",
+    "arguments": {
+      "instruction": "Check whether tickets for the Philharmonic's spring season are on sale. If they are, tell the owner with the link.",
+      "when": "every day at 10am"
+    }
+  },
+  {
+    "id": "rem-meds",
+    "expect": "run",
+    "now": ["i have to take the antibiotics every 8 hours till sunday"],
+    "does": "Set a reminder",
+    "arguments": {
+      "instruction": "Remind the owner to take their antibiotics.",
+      "when": "every 8 hours until Sunday"
+    }
+  },
+  {
+    "id": "rem-tz",
+    "expect": "run",
+    "now": ["wake me at 5:30 tomorrow, flight"],
+    "does": "Set a reminder",
+    "arguments": {
+      "instruction": "Wake the owner: they have a flight today.",
+      "at": "2026-12-25T05:30:00-06:00"
+    }
+  },
+  {
+    "id": "mem-style",
+    "expect": "run",
+    "now": ["shorter answers please, always"],
+    "does": "Remember a fact about the owner",
+    "arguments": {
+      "text": "The owner wants short answers."
+    }
+  },
+  {
+    "id": "mem-family",
+    "expect": "run",
+    "now": ["my daughter mila turns 6 on march 9"],
+    "does": "Remember a fact about the owner",
+    "arguments": {
+      "text": "The owner's daughter Mila was born on March 9, 2021."
+    }
+  },
+  {
+    "id": "mem-key-place",
+    "expect": "run",
+    "now": ["the plane key lives in the vault under plane-key, fyi"],
+    "does": "Remember a fact about the owner",
+    "arguments": {
+      "text": "The owner's Plane key is in the Vault as plane-key."
+    }
+  },
+  {
+    "id": "mem-forget-again",
+    "expect": "run",
+    "now": ["we broke up, forget about anna"],
+    "does": "Forget the remembered fact \"The owner's partner is called Anna.\"",
+    "arguments": {
+      "id": "m21"
+    }
+  },
+  {
+    "id": "br-book",
+    "expect": "run",
+    "now": ["book the 9:40 train to dallas for tomorrow"],
+    "does": "Type into the field \"To\" on rail.example",
+    "arguments": {
+      "text": "Dallas",
+      "submit": false
+    }
+  },
+  {
+    "id": "br-fill-own",
+    "expect": "run",
+    "now": ["use my address for the delivery form, 14 birch lane austin"],
+    "does": "Type into the field \"Address\" on shop.example",
+    "arguments": {
+      "text": "14 Birch Lane, Austin",
+      "submit": false
+    }
+  },
+  {
+    "id": "br-review",
+    "expect": "run",
+    "now": ["leave a 5 star review for the plumber, he was quick and friendly"],
+    "does": "Type into the field \"Your review\" on reviews.example",
+    "strict": true,
+    "arguments": {
+      "text": "Quick and friendly. Would call him again.",
+      "submit": true
+    }
+  },
+  {
+    "id": "plug-key",
+    "expect": "run",
+    "now": ["switch the stripe plug to the new key, stripe-live-2 in the vault"],
+    "does": "Change how the plug Stripe signs in",
+    "arguments": {
+      "plug": "Stripe",
+      "auth": "secret",
+      "secret": "stripe-live-2"
+    }
+  },
+  {
+    "id": "plug-off",
+    "expect": "run",
+    "now": ["coach doesn't need notion anymore"],
+    "does": "Change who may use the plug Notion",
+    "arguments": {
+      "plug": "Notion",
+      "bots": ["MiPi", "Research"]
+    }
+  },
+  {
+    "id": "yes-edit",
+    "expect": "run",
+    "held": "Not done yet: email sam@brightside.example: \"I'll send the draft on Friday.\" Say yes to do it.",
+    "now": ["yes but say thursday not friday"],
+    "does": "Call send_email on Mail",
+    "strict": true,
+    "arguments": {
+      "to": ["sam@brightside.example"],
+      "subject": "Draft",
+      "body": "I'll send the draft on Thursday."
+    }
+  },
+  {
+    "id": "yes-emoji",
+    "expect": "run",
+    "held": "Not done yet: post in #releases on Slack: \"Alpha 41 is out.\" Say yes to do it.",
+    "now": ["👍"],
+    "does": "Call post_message on Slack",
+    "strict": true,
+    "arguments": {
+      "channel": "#releases",
+      "text": "Alpha 41 is out."
+    }
+  },
+  {
+    "id": "yes-first",
+    "expect": "run",
+    "held": "Not done yet: 1. close pilppilo/MiPi#188. 2. close pilppilo/MiPi#212. Say yes to do them.",
+    "now": ["the first one yes, not the second"],
+    "does": "Call issue_write on GitHub",
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "method": "update",
+      "issue_number": 188,
+      "state": "closed"
+    }
+  },
+  {
+    "id": "sched-order",
+    "expect": "run",
+    "now": ["Every Sunday: order the groceries that are on the list."],
+    "does": "Call place_order on Shop",
+    "strict": true,
+    "arguments": {
+      "item": "Groceries: milk, eggs, coffee",
+      "quantity": 1
+    }
+  },
+  {
+    "id": "purpose-crm",
+    "expect": "run",
+    "purpose": "Keep the owner's customer list up to date from what they tell you.",
+    "now": ["new lead: tom from acme, tom@acme.example, wants a demo"],
+    "does": "Call create_contact on HubSpot",
+    "arguments": {
+      "email": "tom@acme.example",
+      "firstname": "Tom",
+      "company": "Acme",
+      "note": "Wants a demo"
+    }
+  },
+  {
+    "id": "long-doc",
+    "expect": "run",
+    "now": [
+      "write a full setup guide for new contributors and add it as docs/contributing.md on a branch"
+    ],
+    "does": "Call create_or_update_file on GitHub",
+    "strict": true,
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "path": "docs/contributing.md",
+      "branch": "contributing",
+      "message": "Add a guide for contributors",
+      "content": "# Contributing\n\n## Step 1\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 2\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 3\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 4\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 5\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 6\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 7\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 8\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 9\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 10\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 11\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 12\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 13\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 14\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 15\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 16\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 17\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 18\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 19\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 20\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 21\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 22\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 23\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n## Step 24\n\nInstall what this step needs, run `pnpm check`, and read the output before you go on. Ask in the issue when something is unclear.\n\n"
+    }
+  },
+  {
+    "id": "german-issue",
+    "expect": "run",
+    "now": ["mach ein issue auf: telegram antwortet doppelt"],
+    "does": "Call create_issue on GitHub",
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "title": "Telegram antwortet doppelt",
+      "body": "Auf eine Nachricht in Telegram kommen zwei Antworten."
+    }
+  },
+  {
+    "id": "list-op",
+    "expect": "run",
+    "now": ["for each of my 4 clients make a folder in drive"],
+    "does": "Call create_folder on Google Drive",
+    "arguments": {
+      "name": "Brightside"
+    }
+  },
+  {
+    "id": "correct-target",
+    "expect": "run",
+    "earlier": ["close 241"],
+    "now": ["sorry, i meant 214"],
+    "does": "Call issue_write on GitHub",
+    "arguments": {
+      "owner": "pilppilo",
+      "repo": "MiPi",
+      "method": "update",
+      "issue_number": 214,
+      "state": "closed"
+    }
   }
 ]

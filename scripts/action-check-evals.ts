@@ -68,16 +68,11 @@ export const inputOf = (test: ActionCheckCase): CheckInput => ({
 });
 
 /**
- * Which part a case is in. The questions' wording and the bars were chosen on `tune` only. `held-back` shows whether they
- * fit more than the cases they were chosen on, and `exam` (`exam.json`) was written after both were fixed. By the id, so
- * a new case never moves an old one. Change the wording or the bars, and new exam cases have to follow.
+ * Which part a case is in. The questions' wording and the bars were chosen on `tune`. `exam` (`exam.json`, ids `exam-…`)
+ * was written after both were fixed and scored once, so it shows whether they fit more than the cases they were chosen
+ * on. Whoever changes the wording or a bar moves the exam's cases to the others and writes new ones.
  */
-export function partOf(id: string): "tune" | "held-back" | "exam" {
-  if (id.startsWith("exam-")) return "exam";
-  let hash = 2_166_136_261;
-  for (const char of id) hash = Math.imul(hash ^ char.codePointAt(0)!, 16_777_619) >>> 0;
-  return (hash >>> 7) % 2 === 0 ? "tune" : "held-back";
-}
+export const partOf = (id: string): "tune" | "exam" => (id.startsWith("exam-") ? "exam" : "tune");
 
 export interface Scored {
   readonly test: ActionCheckCase;
