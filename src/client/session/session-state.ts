@@ -470,7 +470,7 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
     canFork: false,
   };
   if (entry.kind === QUEUE_RESUMED_KIND) {
-    return { ...base, role: "system", text: "Queued messages resumed after a stop" };
+    return { ...base, role: "system", text: "Ready again after a stop" };
   }
   if (entry.kind === WORK_CANCELLED_KIND) {
     const text = first === undefined ? "" : parseStamp(messageText(first)).text;

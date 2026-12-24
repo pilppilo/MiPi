@@ -66,6 +66,7 @@ import { ConversationMeta } from "./conversations.ts";
 import { Proactive } from "./proactive.ts";
 import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
+import { cancelledNote, queueStopNote } from "./stop-notes.ts";
 import { outcomeUnknownSince } from "./stopped-tools.ts";
 import { bumpWorkerEpoch, isSuperseded, workerEpoch } from "./worker-epochs.ts";
 import { quoted, snippet } from "../lib/fence.ts";
@@ -717,12 +718,13 @@ export async function driveWorkerControl(
   if (record === undefined || record.phase === "done") return record;
   const worker = await host.conversation(record.worker as ConversationId, context);
   if (record.phase === "stopping") {
-    const aborts = new Set(record.aborts);
+    const begun = record;
+    const aborts = new Set(begun.aborts);
     if (worker !== undefined && aborts.size > 0) {
       const holds = await host.commit(async (tx) => {
         const inputs = (await tx.doc(LiveDoc, worker.id)).run?.inputs ?? [];
         if (!inputs.some((id) => aborts.has(id))) return false;
-        await noteCancelled(tx, worker, requestId, aborts, now());
+        await noteCancelled(tx, worker, begun, now());
         const kept = await keepQueuedInputs(tx, worker.id);
         await updateRecord(tx, requestId, (stored) => ({
           ...stored,
@@ -848,43 +850,34 @@ class ReplacementRefused extends Error {
 }
 
 /**
- * Tells the worker's model that the work it is on was cancelled, in the commit just before the abort. Queued as a write,
- * because the run is live: an abort leaves writes queued, and Pi Durable places them before any waiting input, so the
- * note comes before whatever runs next, also after a restart. Once per control, by its request id.
+ * Tells the worker's model that the work it is on was cancelled, in the commit just before the abort
+ * (`queueStopNote`). Once per control, by its request id.
  */
 async function noteCancelled(
   tx: Tx,
   worker: WorkerHandle,
-  requestId: string,
-  aborts: ReadonlySet<number>,
+  { requestId, aborts, ownerStopped }: WorkerControlRecord,
   now: number,
 ): Promise<void> {
-  // A reset waits: the cancelled messages leave the context with it, and the note would bring their text back.
-  const resets = (await tx.doc(InboxDoc, worker.id)).items.some(
-    (item) => item.mode === "write" && item.entry.head === "self",
+  const ends = new Set(aborts);
+  // Every live input of a parent's, and a reminder's, is pending; without one, the note still says what happened.
+  const listed = (await tx.doc(Proactive)).pending.filter(
+    (input) => input.conversationId === worker.id && ends.has(input.submissionId),
   );
-  if (resets) return;
-  const texts = (await tx.doc(Proactive)).pending
-    .filter((input) => input.conversationId === worker.id && aborts.has(input.submissionId))
-    .map(({ instruction }) => `- ${quoted(instruction, 200)}`);
-  // Every live input of a parent's is pending; without one, the note still says so rather than naming nothing.
-  const what = texts.length === 0 ? "The work you were on" : "The work below";
-  const content = stampInput(
-    "system",
-    [
-      `${what} was cancelled before you finished it. Don't continue it, answer it or bring it up. Messages after this note are separate work: do those as usual.`,
-      ...texts,
-    ].join("\n"),
-    (await tx.doc(AgentSettings)).timeZone,
+  // Not `othersEnded`, which also counts another parent's work, listed here. A parent's own Stop never cancelled a
+  // message of the owner's that shared the run: only the owner's does.
+  const known = new Set(listed.map(({ submissionId }) => submissionId));
+  const others = ownerStopped !== undefined && aborts.some((id) => !known.has(id));
+  await queueStopNote(
+    tx,
+    worker,
+    `cancelled:${requestId}`,
+    cancelledNote(
+      listed.map(({ instruction }) => instruction),
+      others,
+    ),
     now,
   );
-  // pi-ledger L19: an abort leaves queued writes in place, and a boundary places them before any input.
-  // Not `admitChecked`: a full queue must never stop a Stop, and the note is small.
-  await worker.admit(tx, {
-    type: "write",
-    requestId: `cancelled:${requestId}`,
-    entry: { kind: WORK_CANCELLED_KIND, model: [{ role: "user", content, timestamp: now }] },
-  });
 }
 
 /**

@@ -26,6 +26,7 @@ import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { RunControl, RunControlDoc } from "../src/agent/run-control.ts";
 import { Spend } from "../src/agent/spend.ts";
 import { stampInput } from "../src/agent/stamp.ts";
+import { STOPPED_NOTE } from "../src/agent/stop-notes.ts";
 import { webDoor } from "../src/doors/web/index.ts";
 import { queuedInputs } from "../src/protocol.ts";
 import { PROFILES } from "./mipi.ts";
@@ -205,7 +206,7 @@ describe("Stop (MIPI-71)", () => {
       expect(await runs.stop(chat, "stop-1")).toEqual(["one", "two"]);
       expect(await first.status(ctx)).toMatchObject({ status: "unanswered", reason: "aborted" });
       await agent.settle();
-      expect(await texts(agent, chat)).toEqual(["long", "Phone question"]);
+      expect(await texts(agent, chat)).toEqual(["long", STOPPED_NOTE, "Phone question"]);
       expect(agent.sent).toEqual([{ chatId: CHAT, text: "From Telegram." }]);
     });
   });

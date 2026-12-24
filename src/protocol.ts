@@ -233,13 +233,14 @@ export function userInputText(content: unknown): string {
 }
 
 /**
- * The entry that marks where a Stop let the queue go on (MIPI-71). No model content, so the prompt never changes; a view
- * shows it only with the system entries.
+ * The entry that ends a Stop (MIPI-71): it lets the queue go on, and its edit gives the model back the text the Stop cut
+ * off (MIPI-196). No model content of its own; a view shows it only with the system entries.
  */
 export const QUEUE_RESUMED_KIND = "app.queue-resumed";
 
 /**
- * The note a worker's transcript gets when a Stop or Redirect cancels work it had started (MIPI-157): the model reads
+ * The note a chat's model reads after the owner's Stop, so it leaves the stopped request alone (MIPI-196). A worker's
+ * transcript also gets one when a Stop or Redirect cancels work it had started (MIPI-157): the model reads
  * it, so its next run leaves that work alone. The parent's gets one too when the owner stopped its work there (PR 4), so
  * it doesn't wait for the answer. A view shows it only with the system entries.
  */

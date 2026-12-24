@@ -53,6 +53,7 @@ import {
 import { WorkerEpochs } from "../src/agent/worker-epochs.ts";
 import { readWorkers, WorkerWatch } from "../src/agent/worker-status.ts";
 import { stampInput } from "../src/agent/stamp.ts";
+import { STOPPED_NOTE } from "../src/agent/stop-notes.ts";
 import { webDoor } from "../src/doors/web/index.ts";
 import { queuedInputs, WORK_CANCELLED_KIND, type WorkerSummary } from "../src/protocol.ts";
 
@@ -2521,6 +2522,92 @@ describe.each(["bot", "cobot"] as const)("the owner's own Stop on a %s (MIPI-157
     }
   });
 
+  it("tells the bot that the other message it answered was stopped too, only when there was one (MIPI-196)", async () => {
+    const OTHER = "the other message you were answering";
+    const agent = await start("railways");
+    const { harness, worker, workerId, runs } = agent;
+    /** Puts an input that waits into the live run, as a message read between two steps is. */
+    const join = (id: number) =>
+      harness.commit(async (tx) => {
+        const live = await tx.doc(LiveDoc, workerId);
+        live.run!.inputs = [...live.run!.inputs, id as SubmissionId];
+        const inbox = await tx.doc(InboxDoc, workerId);
+        inbox.items.splice(0, inbox.items.length);
+      }, ctx);
+    const lastNote = async () => (await stopNotes(worker)).at(0);
+    try {
+      await agent.assign("A", "history of railways");
+      await agent.started;
+      await runs.stop(worker, "alone");
+      expect(await lastNote()).toContain("history of railways");
+      expect(await lastNote()).not.toContain(OTHER);
+
+      const busy = async (text: string) => {
+        await agent.assign(text, `history of railways, ${text}`);
+        for (;;) {
+          if ((await harness.snapshot(LiveDoc, workerId, ctx))?.run !== undefined) return;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      };
+      await busy("second");
+      await join((await typed(worker, "how are you?")).id);
+      await runs.stop(worker, "both");
+      expect(await lastNote()).toContain("second");
+      expect(await lastNote()).toContain(OTHER);
+
+      // Another parent's work is named, so nothing is left to add.
+      await busy("third");
+      const other = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            {
+              kind: "bot",
+              name: "Planner",
+              purpose: "Plans",
+              profile: "empty",
+              createdBy: "owner",
+            },
+            agent.profiles,
+          ),
+        ctx,
+      );
+      await join(
+        await harness.commit(
+          (tx) =>
+            admitBotInput(
+              tx,
+              worker,
+              {
+                requestId: `bot:${other}:kites`,
+                sender: "Planner",
+                text: "history of kites",
+                hop: 1,
+                assignmentId: "K",
+                destination: { kind: BOT_REPLY_KIND, conversationId: other, name: "Scout", hop: 1 },
+              },
+              Date.now(),
+            ),
+          ctx,
+        ),
+      );
+      await runs.stop(worker, "two parents");
+      expect(await lastNote()).toContain("third");
+      expect(await lastNote()).toContain("history of kites");
+      expect(await lastNote()).not.toContain(OTHER);
+
+      // A parent's own Stop cancels nothing of the owner's.
+      await busy("fourth");
+      await join((await typed(worker, "and now?")).id);
+      await agent.begin("own", { expectedAssignmentId: "fourth" });
+      await agent.finish("own");
+      expect(await lastNote()).toContain("fourth");
+      expect(await lastNote()).not.toContain(OTHER);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("takes out only the parent's waiting work while the bot does something else", async () => {
     const agent = await start("railways");
     const { harness, main, worker, workerId, runs } = agent;
@@ -2652,7 +2739,8 @@ describe.each(["bot", "cobot"] as const)("the owner's own Stop on a %s (MIPI-157
       expect(await runs.stop(worker, "stop-1")).toEqual([]);
       expect(await settled(harness, own.id)).toMatchObject({ reason: "aborted" });
       expect(await settled(harness, b)).toMatchObject({ status: "done" });
-      expect(await stopNotes(worker)).toEqual([]);
+      // The note of an ordinary Stop (MIPI-196), not one about cancelled work.
+      expect(await stopNotes(worker)).toEqual([expect.stringContaining(STOPPED_NOTE)]);
       expect(await stopNotes(main)).toEqual([]);
       expect((await harness.snapshot(Halts, workerId, ctx))?.count).toBe(1);
     } finally {
