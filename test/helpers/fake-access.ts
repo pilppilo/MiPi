@@ -1,5 +1,6 @@
 /** The computers' runtime as the tools see it, over a fake PC: a stand-in for `runtimeAccess`. */
 import { MAX_ROOTS } from "../../src/extensions/optional/computers/admin.ts";
+import type { AuditEvent, AuditOutcome } from "../../src/extensions/optional/computers/audit.ts";
 import type { Requester } from "../../src/extensions/optional/computers/files.ts";
 import { ComputerOffline } from "../../src/extensions/optional/computers/relay.ts";
 import type {
@@ -10,7 +11,25 @@ import type {
 import type { ComputerAccess } from "../../src/extensions/optional/computers/tools.ts";
 import type { FakePc } from "./fake-pc.ts";
 
-export class FakeAccess implements ComputerAccess {
+/** The activity list as the tools write it, in order: row ids count from 1. */
+export class FakeAudit {
+  readonly rows: AuditEvent[] = [];
+
+  record(event: AuditEvent): number {
+    return this.rows.push(event);
+  }
+
+  settle(id: number, outcome: AuditOutcome): void {
+    this.rows[id - 1] = { ...this.rows[id - 1]!, outcome };
+  }
+
+  /** Each row as `kind outcome summary`. */
+  lines(): string[] {
+    return this.rows.map(({ kind, outcome, summary }) => `${kind} ${outcome} ${summary}`);
+  }
+}
+
+export class FakeAccess extends FakeAudit implements ComputerAccess {
   on = true;
   offline = false;
   readonly pc: FakePc;
@@ -21,6 +40,7 @@ export class FakeAccess implements ComputerAccess {
   sessions = 0;
 
   constructor(pc: FakePc, records: ComputerRecord[]) {
+    super();
     this.pc = pc;
     this.records = records;
   }

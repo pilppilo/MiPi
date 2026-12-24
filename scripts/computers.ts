@@ -11,6 +11,7 @@
  *   node scripts/computers.ts roots  --url … --computer <id> [<folder> …]           (no folder: none allowed)
  *   node scripts/computers.ts revoke --url … --computer <id>
  *   node scripts/computers.ts remove --url … --computer <id>
+ *   node scripts/computers.ts audit  --url … [--computer <id>] [--limit <n>] [--before <row id>]   (what happened, newest first)
  *
  * `--url` may be left out when `MIPI_URL` is set, so one shell needs it once. The credentials come from the
  * environment: `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or `ADMIN_TOKEN`. A wrong command line or missing
@@ -31,11 +32,12 @@ const COMMANDS = [
   "roots",
   "revoke",
   "remove",
+  "audit",
 ] as const;
 type Command = (typeof COMMANDS)[number];
 const BASE = "/api/admin/gateways/computers";
 
-const usage = `Usage: node scripts/computers.ts <${COMMANDS.join("|")}> [--url <lane URL>] [--computer <id>] [--name <name>] [<folder> …]
+const usage = `Usage: node scripts/computers.ts <${COMMANDS.join("|")}> [--url <lane URL>] [--computer <id>] [--name <name>] [--limit <n>] [--before <row id>] [<folder> …]
   --url may be left out when MIPI_URL is set.`;
 
 /** Prints a usage problem and exits 2. */
@@ -60,6 +62,8 @@ function parseCommandLine() {
       url: { type: "string" },
       computer: { type: "string" },
       name: { type: "string" },
+      limit: { type: "string" },
+      before: { type: "string" },
     },
   });
 }
@@ -75,7 +79,11 @@ const command: Command = given;
 const url = values.url || process.env.MIPI_URL || undefined;
 if (url === undefined) usageError("No lane URL: pass --url <lane URL> or set MIPI_URL.");
 const needsComputer =
-  command !== "list" && command !== "pair" && command !== "on" && command !== "off";
+  command !== "list" &&
+  command !== "pair" &&
+  command !== "on" &&
+  command !== "off" &&
+  command !== "audit";
 if (needsComputer && values.computer === undefined) {
   usageError(`${command} needs --computer <id> (list shows the ids)`);
 }
@@ -166,6 +174,16 @@ try {
         JSON.stringify(await call("POST", `${BASE}/roots`, { computer, roots: folders }), null, 2),
       );
       break;
+    case "audit": {
+      // The lane checks each one, so a wrong value is its message.
+      const query = new URLSearchParams();
+      if (computer !== undefined) query.set("computer", computer);
+      if (values.limit !== undefined) query.set("limit", values.limit);
+      if (values.before !== undefined) query.set("before", values.before);
+      const search = query.size === 0 ? "" : `?${query}`;
+      console.log(JSON.stringify(await call("GET", `${BASE}/audit${search}`), null, 2));
+      break;
+    }
     default: {
       const _: never = command;
       throw new Error(`Unhandled command: ${String(_)}`);

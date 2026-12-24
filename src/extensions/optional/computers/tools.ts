@@ -19,6 +19,10 @@
  * owner's own turns (a reminder, a wake, the relay or another bot is refused, with no card), only while Computers is
  * on, only on a PC that is online. What a PC says is untrusted (`untrustedTools`), and a chat that read it holds
  * private data from `computer:<id>` (the egress lock, MIPI-119), so a later call that could carry it out asks first.
+ *
+ * Each call that reaches a PC, or is refused on one, is a row in the activity list (`audit.ts`). So is one refused for
+ * its turn or its bot, with no PC. `computer_list`, `computer_setup` and `computer_use` ask nothing of a PC, so they add
+ * none of their own.
  */
 import { ApprovalSummaryDoc, awaitApproval } from "../../../agent/approvals.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
@@ -37,6 +41,8 @@ import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts"
 import { installCommands } from "../../../lib/computer-install.ts";
 import { attribute, defang } from "../../../lib/fence.ts";
 import { MAX_ROOTS, rootProblem } from "./admin.ts";
+import { type AuditOutcome, callLine } from "./audit.ts";
+import { auditedCall, failedOutcome } from "./audited-call.ts";
 import {
   browseFolders,
   checkNewRoot,
@@ -110,6 +116,8 @@ export const runtimeAccess: AccessOf = (api) => {
     putSessionGrant: (grant, now) => runtime.store.putSessionGrant(grant, now),
     addRoot: (id, root) => runtime.store.addRoot(id, root, MAX_ROOTS),
     withSession: (id, work) => runtime.withSession(id, work),
+    record: (event) => runtime.record(event),
+    settle: (id, outcome) => runtime.settle(id, outcome),
   };
 };
 
@@ -176,13 +184,14 @@ type ExecuteContext = Parameters<ToolRegistration["execute"]>[2];
 
 /**
  * The checks every call makes before it reaches a PC, in order: the owner's own turn, a bot that may (for
- * `botsOnly`), and computers running and on.
+ * `botsOnly`), and computers running and on. `call` names it in the activity list if one of the first two refuses it.
  */
 async function gate(
   api: ToolExecutionApi,
   context: ExecuteContext,
   accessOf: AccessOf,
   botsOnly: boolean,
+  call: string,
 ): Promise<Gated> {
   const refused = (body: string): Gated => ({ kind: "refused", result: text(body, true) });
   const refusal = await api.commit(async (tx) => {
@@ -196,8 +205,19 @@ async function gate(
     }
     return undefined;
   }, context);
-  if (refusal !== undefined) return refused(refusal);
   const access = accessOf(api);
+  if (refusal !== undefined) {
+    // After a card, the card's own row says it (`pi-tools.ts`).
+    if (api.wake === undefined) {
+      access?.record({
+        kind: "tool",
+        outcome: "refused",
+        conversationId: api.conversationId,
+        summary: `${refusal === NOT_OWNER_TURN ? "Not on the owner's own turn" : "Not for a cobot or a side chat"}: ${call}`,
+      });
+    }
+    return refused(refusal);
+  }
   if (access === undefined) return refused(NOT_RUNNING);
   if (!access.enabled()) return { kind: "refused", result: text(TURNED_OFF, true), paused: access };
   return { kind: "ok", access };
@@ -211,6 +231,7 @@ const showable = (path: string): boolean => !/[\p{Cf}\p{Zl}\p{Zp}]/u.test(path);
 
 /** What the card named, kept for the answer. */
 type AskedFolder = { computer: string; name: string; path: string };
+const pcOf = ({ computer, name }: AskedFolder) => ({ id: computer, name });
 
 const ADD_FOLDER_REASON =
   "The folder is saved for this computer until you remove it in Settings → Computers. Every bot with computers on can read the files in it, and may ask you to change them.";
@@ -228,8 +249,9 @@ async function check(
   accessOf: AccessOf,
   asked: string | undefined,
   botsOnly: boolean,
+  call: string,
 ): Promise<Checked> {
-  const gated = await gate(api, context, accessOf, botsOnly);
+  const gated = await gate(api, context, accessOf, botsOnly, call);
   if (gated.kind === "refused") return gated;
   const computer = pick(gated.access.computers(), asked);
   if (typeof computer === "string") return { kind: "refused", result: text(computer, true) };
@@ -296,7 +318,7 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     parameters: obj({}),
     replay: "safe",
     execute: async (_args, api, context) => {
-      const gated = await gate(api, context, accessOf, false);
+      const gated = await gate(api, context, accessOf, false, COMPUTER_LIST_TOOL);
       if (gated.kind === "refused") return gated.result;
       const { access } = gated;
       const lines = access.computers().map((record) => {
@@ -331,27 +353,35 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     replay: "safe",
     execute: async (args, api, context) => {
       const { computer: asked, path } = args as { computer?: string; path: string };
-      const checked = await check(api, context, accessOf, asked, false);
+      const summary = callLine(COMPUTER_FILES_TOOL, path);
+      const checked = await check(api, context, accessOf, asked, false, summary);
       if (checked.kind === "refused") return checked.result;
       const { access, computer } = checked;
-      if (computer.roots.length === 0) return text(NO_ROOTS(computer), true);
-      try {
-        const listed = await access.withSession(computer.id, async (session) =>
-          listFolder(session, await hello(session), computer.roots, path),
-        );
-        const body =
-          listed.entries.length === 0 ? "(empty)" : listed.entries.map(describeEntry).join("\n");
-        return await deliver(
-          api,
-          context,
-          computer,
-          `<computer-folder computer="${attribute(computer.name)}" path="${attribute(listed.path)}">\n${defang(body)}\n</computer-folder>\n${CALL_NOTE}` +
-            (listed.truncated ? " The folder has more entries than shown." : ""),
-          { path: listed.path, entries: listed.entries.length, truncated: listed.truncated },
-        );
-      } catch (error) {
-        return failure(error, computer);
+      const event = { computer, conversationId: api.conversationId, summary };
+      if (computer.roots.length === 0) {
+        access.record({ ...event, kind: "tool", outcome: "refused" });
+        return text(NO_ROOTS(computer), true);
       }
+      return auditedCall(access, event, context, async (failed) => {
+        try {
+          const listed = await access.withSession(computer.id, async (session) =>
+            listFolder(session, await hello(session), computer.roots, path),
+          );
+          const body =
+            listed.entries.length === 0 ? "(empty)" : listed.entries.map(describeEntry).join("\n");
+          return await deliver(
+            api,
+            context,
+            computer,
+            `<computer-folder computer="${attribute(computer.name)}" path="${attribute(listed.path)}">\n${defang(body)}\n</computer-folder>\n${CALL_NOTE}` +
+              (listed.truncated ? " The folder has more entries than shown." : ""),
+            { path: listed.path, entries: listed.entries.length, truncated: listed.truncated },
+          );
+        } catch (error) {
+          failed(error);
+          return failure(error, computer);
+        }
+      });
     },
   };
 
@@ -378,7 +408,8 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     executionMode: "sequential",
     execute: async (args, api, context) => {
       const { computer: asked, folder } = args as { computer?: string; folder?: string };
-      const gated = await gate(api, context, accessOf, false);
+      const line = callLine(COMPUTER_USE_TOOL, folder);
+      const gated = await gate(api, context, accessOf, false, line);
       if (gated.kind === "refused") return gated.result;
       const { access } = gated;
       const computer = pick(pairedComputers(access), asked);
@@ -432,30 +463,35 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     replay: "safe",
     execute: async (args, api, context) => {
       const { computer: asked, path } = args as { computer?: string; path?: string };
-      const checked = await check(api, context, accessOf, asked, true);
+      const summary = callLine(COMPUTER_FOLDERS_TOOL, path ?? "the home folder");
+      const checked = await check(api, context, accessOf, asked, true, summary);
       if (checked.kind === "refused") return checked.result;
       const { access, computer } = checked;
-      try {
-        const browsed = await access.withSession(computer.id, async (session) =>
-          browseFolders(session, await hello(session), path),
-        );
-        const body =
-          browsed.folders.length === 0
-            ? "(no folders)"
-            : browsed.folders
-                .map(({ name, link }) => (link === true ? `${name} (link)` : `${name}/`))
-                .join("\n");
-        return await deliver(
-          api,
-          context,
-          computer,
-          `<computer-folders computer="${attribute(computer.name)}" path="${attribute(browsed.path)}">\n${defang(body)}\n</computer-folders>\n${CALL_NOTE}` +
-            (browsed.truncated ? " There are more folders than shown." : ""),
-          { path: browsed.path, folders: browsed.folders.length, truncated: browsed.truncated },
-        );
-      } catch (error) {
-        return failure(error, computer);
-      }
+      const event = { computer, conversationId: api.conversationId, summary };
+      return auditedCall(access, event, context, async (failed) => {
+        try {
+          const browsed = await access.withSession(computer.id, async (session) =>
+            browseFolders(session, await hello(session), path),
+          );
+          const body =
+            browsed.folders.length === 0
+              ? "(no folders)"
+              : browsed.folders
+                  .map(({ name, link }) => (link === true ? `${name} (link)` : `${name}/`))
+                  .join("\n");
+          return await deliver(
+            api,
+            context,
+            computer,
+            `<computer-folders computer="${attribute(computer.name)}" path="${attribute(browsed.path)}">\n${defang(body)}\n</computer-folders>\n${CALL_NOTE}` +
+              (browsed.truncated ? " There are more folders than shown." : ""),
+            { path: browsed.path, folders: browsed.folders.length, truncated: browsed.truncated },
+          );
+        } catch (error) {
+          failed(error);
+          return failure(error, computer);
+        }
+      });
     },
   };
 
@@ -469,7 +505,7 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
     parameters: obj({}),
     replay: "safe",
     execute: async (_args, api, context) => {
-      const gated = await gate(api, context, accessOf, true);
+      const gated = await gate(api, context, accessOf, true, COMPUTER_SETUP_TOOL);
       // Paused is part of the answer here, not a refusal.
       const access = gated.kind === "ok" ? gated.access : gated.paused;
       if (access === undefined) return (gated as Extract<Gated, { kind: "refused" }>).result;
@@ -536,10 +572,26 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
       const { computer: asked, path } = args as { computer?: string; path: string };
       if (api.wake !== undefined) {
         const step = await awaitApproval(api, context);
+        const access = accessOf(api);
+        // Exactly what the card named: the PC by its id, whatever it is called now.
+        const card = await api.memo<AskedFolder>("folder", context);
+        /** The card's row: how it ended, and why nothing came of it. */
+        const record = (outcome: "approved" | "denied" | "refused", why?: string) =>
+          access?.record({
+            kind: "roots",
+            outcome,
+            ...(card === undefined ? {} : { computer: pcOf(card) }),
+            conversationId: api.conversationId,
+            summary:
+              outcome === "approved"
+                ? `Added ${card?.path}`
+                : `Asked to add ${card?.path ?? path}${why === undefined ? "" : `: ${why}`}`,
+          });
         switch (step.kind) {
           case "park":
             return step.park;
           case "refused":
+            record("denied", step.reason === "expired" ? "the card expired unanswered" : undefined);
             return step.result;
           case "approved":
             break;
@@ -548,24 +600,37 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
             throw new Error("Unknown approval step");
           }
         }
-        const access = accessOf(api);
         if (access === undefined) return text(NOT_RUNNING, true);
-        if (!access.enabled()) return text(TURNED_OFF, true);
-        // Exactly what the card named: the PC by its id, whatever it is called now.
-        const approved = await api.memo<AskedFolder>("folder", context);
-        if (approved === undefined) throw new Error("The approved folder was not kept.");
-        const added = access.addRoot(approved.computer, approved.path);
+        if (!access.enabled()) {
+          record("refused", "approved, but Computers was turned off");
+          return text(TURNED_OFF, true);
+        }
+        if (card === undefined) throw new Error("The approved folder was not kept.");
+        const allowed = text(
+          `Allowed: ${card.path} on ${card.name}. To work in it, choose it with ${COMPUTER_USE_TOOL}.`,
+        );
+        const added = access.addRoot(card.computer, card.path);
         switch (added) {
           case "added":
+            record("approved");
+            return allowed;
           case "present":
-            return text(
-              `Allowed: ${approved.path} on ${approved.name}. To work in it, choose it with ${COMPUTER_USE_TOOL}.`,
-            );
+            // The owner added it in Settings meanwhile, so the card changed no folder: only the call is listed.
+            access.record({
+              kind: "tool",
+              outcome: "ok",
+              computer: pcOf(card),
+              conversationId: api.conversationId,
+              summary: callLine(COMPUTER_ADD_FOLDER_TOOL, card.path),
+            });
+            return allowed;
           case "full":
-            return text(FOLDERS_FULL(approved.name), true);
+            record("refused", `approved, but the computer has ${MAX_ROOTS} folders already`);
+            return text(FOLDERS_FULL(card.name), true);
           case "gone":
+            record("refused", "approved, but the computer was removed");
             return text(
-              `Not done: ${approved.name} was removed from MiPi while the card waited.`,
+              `Not done: ${card.name} was removed from MiPi while the card waited.`,
               true,
             );
           default: {
@@ -574,18 +639,31 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
           }
         }
       }
-      const checked = await check(api, context, accessOf, asked, true);
+      const summary = callLine(COMPUTER_ADD_FOLDER_TOOL, path);
+      const checked = await check(api, context, accessOf, asked, true, summary);
       if (checked.kind === "refused") return checked.result;
       const { access, computer } = checked;
+      /** A row for a call that ends here; one that asks gets the card's row instead, once it is answered. */
+      const ended = (outcome: AuditOutcome) =>
+        access.record({
+          kind: "tool",
+          outcome,
+          computer,
+          conversationId: api.conversationId,
+          summary,
+        });
       if (!showable(path)) {
+        ended("refused");
         return text(
           "Not done: that path has invisible characters a card can't show. The owner can add it in Settings → Computers.",
           true,
         );
       }
       const problem = rootProblem(path);
-      if (problem !== undefined)
+      if (problem !== undefined) {
+        ended("refused");
         return text(`Not done: the folder ${JSON.stringify(path)} ${problem}.`, true);
+      }
       // What the PC answers says what is on it, outside the allowed folders too: whether a path exists, is a file or a
       // link. So the chat holds the PC's data from then on, refusals included, as after `computer_folders`.
       const holdsData = () =>
@@ -601,14 +679,24 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
           return covered(pc.flavor, computer.roots, root) ? "" : root;
         });
       } catch (error) {
+        ended(context.abortSignal?.aborted ? "aborted" : failedOutcome(error));
         if (error instanceof ReadRefused || error instanceof PiEnvError) await holdsData();
         return failure(error, computer);
       }
       await holdsData();
-      if (folder === "") return text(`${path} is already allowed on ${computer.name}.`);
+      if (folder === "") {
+        ended("ok");
+        return text(`${path} is already allowed on ${computer.name}.`);
+      }
       // The PC's own spelling of it goes on the card, so it is checked again.
-      if (!showable(folder)) return text("Not done: the computer's path can't be shown.", true);
-      if (computer.roots.length >= MAX_ROOTS) return text(FOLDERS_FULL(computer.name), true);
+      if (!showable(folder)) {
+        ended("refused");
+        return text("Not done: the computer's path can't be shown.", true);
+      }
+      if (computer.roots.length >= MAX_ROOTS) {
+        ended("refused");
+        return text(FOLDERS_FULL(computer.name), true);
+      }
       await api.memo(
         "folder",
         { computer: computer.id, name: computer.name, path: folder },
@@ -637,8 +725,8 @@ export function createComputerTools(accessOf: AccessOf = runtimeAccess): ToolReg
 /** The checks the wrapped tools make on every call (`pi-tools.ts`): as `gate`, then the folder this chat works in. */
 export const createWorkspaceOf =
   (accessOf: AccessOf = runtimeAccess): WorkspaceOf =>
-  async (_kind, api, context) => {
-    const gated = await gate(api, context, accessOf, false);
+  async (call, api, context) => {
+    const gated = await gate(api, context, accessOf, false, call);
     if (gated.kind === "refused") return gated;
     const { access } = gated;
     const choice = await api.commit((tx) => chosen(tx, api.conversationId), context);

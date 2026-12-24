@@ -35,6 +35,7 @@ import {
   requestedComputer,
   revokedToken,
 } from "./device.ts";
+import type { AuditEvent, AuditLog, AuditOutcome } from "./audit.ts";
 import { PiEnvSession } from "./session.ts";
 import { ComputerStore, type SessionGrant } from "./store.ts";
 import {
@@ -151,7 +152,7 @@ interface WaitingChannel {
   readonly reject: (error: Error) => void;
 }
 
-export class ComputersRuntime implements GatewayRuntime {
+export class ComputersRuntime implements GatewayRuntime, AuditLog {
   readonly store: ComputerStore;
   readonly #context: GatewayContext;
   #key: Promise<TokenKey> | undefined;
@@ -278,6 +279,14 @@ export class ComputersRuntime implements GatewayRuntime {
     }
   }
 
+  record(event: AuditEvent): number {
+    return this.store.addAudit(event, Date.now());
+  }
+
+  settle(id: number, outcome: AuditOutcome): void {
+    this.store.settleAudit(id, outcome);
+  }
+
   /** Whether computers are on: the master switch. */
   enabled(): boolean {
     return this.store.enabled();
@@ -296,6 +305,11 @@ export class ComputersRuntime implements GatewayRuntime {
       this.store.clearDevices();
       this.#closeAll(new ComputersOff(), 1001, COMPUTERS_OFF_MESSAGE);
     }
+    this.record({
+      kind: "switch",
+      outcome: "ok",
+      summary: on ? "Turned Computers on" : "Turned Computers off: every computer is paused",
+    });
     this.#context.diag.emit({
       level: "info",
       source: SOURCE,
@@ -314,8 +328,30 @@ export class ComputersRuntime implements GatewayRuntime {
   }
 
   /** The chats that may change files and run commands on a machine now, and until when. */
-  async sessionGrants(now: number): Promise<readonly SessionGrant[]> {
-    const held = this.store.sessionGrants(now);
+  sessionGrants(now: number): Promise<readonly SessionGrant[]> {
+    return this.#live(this.store.sessionGrants(now));
+  }
+
+  /** Ends every chat's time on a machine at once, and records each that still had any. */
+  async endAccess(serverId: string): Promise<void> {
+    const held = this.store
+      .sessionGrants(Date.now())
+      .filter(({ computer }) => computer === serverId);
+    const name = this.store.computer(serverId)?.name;
+    this.store.endSessionGrants(serverId);
+    for (const { conversationId } of await this.#live(held)) {
+      this.record({
+        kind: "end_access",
+        outcome: "ok",
+        computer: { id: serverId, name },
+        conversationId,
+        summary: "Ended the time to change files and run commands",
+      });
+    }
+  }
+
+  /** Those of `held` whose chat is still here and wasn't stopped, archived or reset since. */
+  async #live(held: readonly SessionGrant[]): Promise<readonly SessionGrant[]> {
     const { harness } = this.#context;
     const live: SessionGrant[] = [];
     for (const grant of held) {
@@ -331,7 +367,10 @@ export class ComputersRuntime implements GatewayRuntime {
     return live;
   }
 
-  /** Ends a machine's grant and its sockets: it can't connect again until it is paired again. */
+  /**
+   * Ends a machine's grant and its sockets: it can't connect again until it is paired again. Whether it had one. The
+   * callers add to the activity list, since a remove and a pairing again revoke too.
+   */
   revoke(serverId: string, reason: string): boolean {
     this.store.clearDevices(serverId);
     const had = this.store.revoke(serverId);
@@ -643,6 +682,12 @@ export class ComputersRuntime implements GatewayRuntime {
     // A re-pair replaces the grant and invalidates outstanding requests for this ID.
     if (again) this.revoke(serverId, "Paired again");
     else this.store.clearDevices(serverId);
+    this.record({
+      kind: "pair",
+      outcome: "ok",
+      computer: { id: serverId, name },
+      summary: again ? "Paired again, with the folders it had" : "Paired",
+    });
     this.#context.diag.emit({
       level: "info",
       source: SOURCE,
@@ -679,7 +724,15 @@ export class ComputersRuntime implements GatewayRuntime {
     const token = revokedToken(form);
     if (token === undefined) return oauthError("invalid_request", "Invalid revocation request.");
     const computer = this.store.computerByAnyRefresh(await hashSecret(token));
-    if (computer !== undefined) this.revoke(computer, "pi-env was uninstalled on it");
+    if (computer !== undefined) {
+      this.revoke(computer, "pi-env was uninstalled on it");
+      this.record({
+        kind: "revoke",
+        outcome: "ok",
+        computer: { id: computer, name: this.store.computer(computer)?.name },
+        summary: "Signed itself out: pi-env was uninstalled on it",
+      });
+    }
     return json({}, 200);
   }
 

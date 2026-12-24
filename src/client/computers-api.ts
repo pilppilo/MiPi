@@ -52,6 +52,27 @@ export interface CheckResult {
   readonly milliseconds: number;
 }
 
+/** A row of the activity list, as `GET /audit` answers it. */
+export interface ActivityRow {
+  readonly id: number;
+  readonly at: string;
+  /** Both null when no PC was reached, such as the switch or a call refused before one was picked. */
+  readonly computer: string | null;
+  readonly computerName: string | null;
+  readonly conversationId: number | null;
+  readonly kind: string;
+  readonly outcome: string;
+  readonly summary: string;
+}
+
+export interface ActivityPage {
+  readonly rows: readonly ActivityRow[];
+  readonly hasMore: boolean;
+}
+
+/** Enough of a PC's id to tell two with one name apart; the chat card and `computer_setup` name PCs the same way. */
+export const shortId = (id: string): string => id.slice(0, 8);
+
 const ROOT = "/api/computers";
 
 export class ComputersRequestError extends Error {
@@ -123,6 +144,20 @@ export const computersApi = {
     request<ComputersList>("/revoke", { method: "POST", body: { computer } }),
   remove: (computer: string) =>
     request<ComputersList>("/remove", { method: "POST", body: { computer } }),
+  /** What happened on the PCs, or on one, newest first; `before` is the id of the oldest row there already. */
+  activity: (
+    {
+      limit,
+      computer,
+      before,
+    }: { readonly limit: number; readonly computer?: string; readonly before?: number },
+    signal?: AbortSignal,
+  ) => {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (computer !== undefined) query.set("computer", computer);
+    if (before !== undefined) query.set("before", String(before));
+    return request<ActivityPage>(`/audit?${query}`, { signal });
+  },
 };
 
 /** One level of folder names on a PC, as `POST /folders` answers: names only, links shown but never entered. */

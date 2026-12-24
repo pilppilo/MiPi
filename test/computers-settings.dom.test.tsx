@@ -5,7 +5,13 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computerBots, SettingsComputersSection } from "../src/client/SettingsComputersSection.tsx";
-import { childPath, type ComputersList, parentPath } from "../src/client/computers-api.ts";
+import { ComputersActivity } from "../src/client/ComputersActivity.tsx";
+import {
+  type ActivityRow,
+  childPath,
+  type ComputersList,
+  parentPath,
+} from "../src/client/computers-api.ts";
 import { installCommands } from "../src/lib/computer-install.ts";
 import { type SettingsNav, SettingsNavContext } from "../src/client/settings-nav.tsx";
 import type { ConversationSummary } from "../src/protocol.ts";
@@ -425,6 +431,148 @@ describe("Settings → Computers", () => {
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
       "Remove farmland (7f7a6359)?",
     );
+  });
+
+  describe("Activity", () => {
+    const DESK_ID = "6e7a6359-0000-4000-8000-000000000000";
+    const GONE_ID = "7f7a6359-0000-4000-8000-000000000000";
+    const desk = { id: DESK_ID, name: "Desk PC", roots: [], paired: true, online: true };
+    const row = (id: number, fields: Partial<ActivityRow> = {}): ActivityRow => ({
+      id,
+      at: "2026-12-24T12:00:00.000Z",
+      computer: DESK_ID,
+      computerName: "Desk PC",
+      conversationId: 2,
+      kind: "tool",
+      outcome: "ok",
+      summary: `bash: call ${id}`,
+      ...fields,
+    });
+    /** Answers `/audit` with `answer`, and keeps each query. */
+    const server = (answer: (query: URLSearchParams) => unknown, enabled = true) => {
+      const asked: string[] = [];
+      vi.stubGlobal("fetch", async (input: string) => {
+        const url = new URL(input, "https://mipi.example");
+        if (url.pathname !== "/api/computers/audit") {
+          return Response.json({ enabled, computers: [desk] });
+        }
+        asked.push(url.search);
+        const body = answer(url.searchParams);
+        return body === undefined
+          ? Response.json({ error: "Maintenance in progress" }, { status: 503 })
+          : Response.json(body);
+      });
+      return asked;
+    };
+    const page = () => document.querySelector(".settings-page.is-top")!;
+    const shown = () => [...page().querySelectorAll(".computers-activity-row")];
+    const text = (at: number, selector: string) =>
+      shown()[at]!.querySelector(selector)?.textContent ?? "";
+
+    it("shows every PC's, with who, where and how it ended, while Computers is off too", async () => {
+      const asked = server(
+        () => ({
+          rows: [
+            row(9, { outcome: "refused", summary: "read: .env" }),
+            row(8, { outcome: "aborted", conversationId: 77 }),
+            row(7, {
+              kind: "remove",
+              computer: GONE_ID,
+              computerName: "desk pc",
+              conversationId: null,
+            }),
+            row(6, { kind: "switch", computer: null, computerName: null, conversationId: null }),
+            row(5, { kind: "newer", outcome: "odd" }),
+          ],
+          hasMore: false,
+        }),
+        false,
+      );
+      await show();
+      await press("Activity on all computers");
+      expect(asked).toEqual(["?limit=25"]);
+      expect(page().querySelector("h2")?.textContent).toBe("Activity");
+      expect(shown()).toHaveLength(5);
+      expect(text(0, ".ui-row-title")).toBe("Tool call");
+      expect(text(0, ".vault-badge")).toBe("refused");
+      expect(text(0, ".computers-activity-summary")).toBe("read: .env");
+      // A removed PC had the same name: both show their ids.
+      expect(text(0, ".computers-activity-where")).toMatch(
+        /^Desk PC \(6e7a6359\) · Builder · .*2026/,
+      );
+      expect(text(1, ".vault-badge")).toBe("not finished");
+      expect(text(1, ".computers-activity-where")).toContain("Chat 77");
+      expect(text(2, ".computers-activity-where")).toMatch(/^desk pc \(7f7a6359\) · [^·]*$/);
+      expect(text(3, ".ui-row-title")).toBe("Computers switch");
+      expect(text(3, ".computers-activity-where")).not.toContain("·");
+      expect(text(4, ".ui-row-title") + text(4, ".vault-badge")).toBe("newerodd");
+      expect(page().textContent).toContain("a password typed into one can be read here");
+      expect(page().textContent).not.toContain("Load older");
+    });
+
+    it("shows one PC's, and loads older rows until the server has no more", async () => {
+      const asked = server((query) =>
+        query.get("before") === null
+          ? // Fewer than a page, and still more: only the server knows.
+            { rows: [row(9), row(8)], hasMore: true }
+          : { rows: [row(3)], hasMore: false },
+      );
+      await show();
+      await press("Activity on Desk PC");
+      expect(page().querySelector("h2")?.textContent).toBe("Activity on Desk PC");
+      expect(shown()).toHaveLength(2);
+      await press("Load older");
+      expect(asked).toEqual([
+        `?limit=25&computer=${DESK_ID}`,
+        `?limit=25&computer=${DESK_ID}&before=8`,
+      ]);
+      expect(shown().map((one) => one.querySelector(".ui-mono")?.textContent)).toEqual([
+        "bash: call 9",
+        "bash: call 8",
+        "bash: call 3",
+      ]);
+      expect(page().textContent).not.toContain("Load older");
+    });
+
+    it("says why it couldn't load, keeps what it has, and tries again", async () => {
+      let down = true;
+      server((query) =>
+        down
+          ? undefined
+          : query.get("before") === null
+            ? { rows: [row(9)], hasMore: true }
+            : { rows: [], hasMore: false },
+      );
+      await show();
+      await press("Activity on all computers");
+      expect(page().querySelector('[role="alert"]')?.textContent).toBe("Maintenance in progress");
+      down = false;
+      await press("Try again");
+      expect(page().querySelector('[role="alert"]')).toBeNull();
+      expect(shown()).toHaveLength(1);
+      down = true;
+      await press("Load older");
+      expect(page().querySelector('[role="alert"]')?.textContent).toBe("Maintenance in progress");
+      expect(shown()).toHaveLength(1);
+      down = false;
+      await press("Load older");
+      expect(page().querySelector('[role="alert"]')).toBeNull();
+      expect(page().textContent).not.toContain("Load older");
+    });
+
+    it("says so when nothing has happened, and drops an answer that comes after it closed", async () => {
+      server(() => ({ rows: [], hasMore: false }));
+      await show();
+      await press("Activity on all computers");
+      expect(page().textContent).toContain("Nothing has happened yet.");
+      const signals: AbortSignal[] = [];
+      vi.stubGlobal("fetch", (_input: string, init: RequestInit) => {
+        signals.push(init.signal!);
+        return new Promise(() => {});
+      });
+      mount(<ComputersActivity computer={undefined} computers={[]} chatName={String} />).unmount();
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+    });
   });
 
   it("warns with waiting tone when Check reports a pi-env version mismatch", async () => {

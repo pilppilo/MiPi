@@ -30,8 +30,9 @@ import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { RunControl } from "../src/agent/run-control.ts";
 import { webDoor } from "../src/doors/web/index.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
-import { createPcTools } from "../src/extensions/optional/computers/pi-tools.ts";
+import { createPcTools, type WorkspaceOf } from "../src/extensions/optional/computers/pi-tools.ts";
 import type { SessionGrant } from "../src/extensions/optional/computers/store.ts";
+import { FakeAudit } from "./helpers/fake-access.ts";
 import { type FakePc, linuxPc } from "./helpers/fake-pc.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -50,7 +51,8 @@ async function open(pc: FakePc = linuxPc()) {
   const state = { on: true, paired: true, ownerTurn: true, computer: DESK };
   const held = new Map<string, SessionGrant>();
   const keyOf = (conversationId: number, computer: string) => `${conversationId} ${computer}`;
-  const tools = createPcTools(async () =>
+  const audit = new FakeAudit();
+  const workspaceOf: WorkspaceOf = async () =>
     state.ownerTurn
       ? {
           kind: "ok",
@@ -58,6 +60,8 @@ async function open(pc: FakePc = linuxPc()) {
             computer: state.computer,
             root: ROOT,
             access: {
+              record: (event) => audit.record(event),
+              settle: (id, outcome) => audit.settle(id, outcome),
               enabled: () => state.on,
               paired: () => state.paired,
               sessionGrant: (conversationId, computer, now) => {
@@ -70,8 +74,8 @@ async function open(pc: FakePc = linuxPc()) {
             },
           },
         }
-      : { kind: "refused", result: { output: [{ type: "text", text: "Not an owner turn" }] } },
-  );
+      : { kind: "refused", result: { output: [{ type: "text", text: "Not an owner turn" }] } };
+  const tools = createPcTools(workspaceOf, () => audit);
   const composition = composeMipi({
     models,
     model: { provider: "faux", modelId: "faux-1" },
@@ -208,6 +212,7 @@ async function open(pc: FakePc = linuxPc()) {
     asks,
     allow,
     waiting,
+    audit,
   };
 }
 

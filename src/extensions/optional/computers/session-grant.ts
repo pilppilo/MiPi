@@ -26,11 +26,12 @@ import type {
 } from "../../../agent/pi/durable.ts";
 import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
 import type { ApprovalChoice } from "../../../protocol.ts";
+import { type AuditLog, visible } from "./audit.ts";
 import type { ComputerRecord, SessionGrant } from "./store.ts";
 
 const MINUTE = 60_000;
 const DURATIONS: Readonly<Record<string, number>> = { "15m": 15 * MINUTE, "1h": 60 * MINUTE };
-const DEFAULT_DURATION = 15 * MINUTE;
+const DEFAULT_DURATION = "15m";
 
 const HOW_LONG: ApprovalChoice = {
   label: "For how long",
@@ -63,7 +64,7 @@ export const SESSION_GRANT_APPROVAL: ApprovalPolicy = {
 };
 
 /** What a grant needs of the computers' runtime. */
-export interface SessionGrants {
+export interface SessionGrants extends AuditLog {
   enabled(): boolean;
   paired(id: string): boolean;
   sessionGrant(conversationId: number, computer: string, now: number): SessionGrant | undefined;
@@ -75,8 +76,8 @@ export type GrantStep =
   | { readonly kind: "park"; readonly park: ToolPark }
   | { readonly kind: "refused"; readonly result: ToolExecutionResult };
 
-/** What the card named, kept for the answer. */
-type Asked = { computer: string; count: number; entry: number };
+/** What the card named, kept for the answer. `name` is absent on a card an older build asked. */
+type Asked = { computer: string; name?: string; count: number; entry: number };
 
 const refused = (body: string): GrantStep => ({
   kind: "refused",
@@ -84,6 +85,26 @@ const refused = (body: string): GrantStep => ({
 });
 
 export type Approved = Extract<ApprovalStep, { kind: "approved" }>;
+
+const WHAT = "change files and run commands";
+
+/** A row in the activity list for a card that gave nothing, on the PC it named, which the chat may have left since. */
+export async function recordNoGrant(
+  api: ToolExecutionApi,
+  context: Context,
+  log: AuditLog | undefined,
+  outcome: "denied" | "refused",
+  why?: string,
+): Promise<void> {
+  const asked = await api.memo<Asked>("grant", context);
+  log?.record({
+    kind: "grant",
+    outcome,
+    ...(asked === undefined ? {} : { computer: { id: asked.computer, name: asked.name } }),
+    conversationId: api.conversationId,
+    summary: `Asked to ${WHAT}${why === undefined ? "" : `: ${why}`}`,
+  });
+}
 
 /**
  * Whether this call may change something on `computer` now; asks the owner when it may not yet. `approved` is the
@@ -107,7 +128,11 @@ export async function requireSessionGrant(
       context,
     );
     if (mark === undefined) return { kind: "granted" };
-    await api.memo<Asked>("grant", { computer: computer.id, ...mark }, context);
+    await api.memo<Asked>(
+      "grant",
+      { computer: computer.id, name: computer.name, ...mark },
+      context,
+    );
     await api.commit(async (tx) => {
       const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
       card.summary = `Change files and run commands on ${visible(computer.name)} (${computer.id.slice(0, 8)})`;
@@ -121,25 +146,35 @@ export async function requireSessionGrant(
   }
   const asked = await api.memo<Asked>("grant", context);
   if (asked === undefined) throw new Error("What the card asked was not kept.");
+  const lapsed = async (body: string): Promise<GrantStep> => {
+    await recordNoGrant(api, context, grants, "refused", `approved, but ${body}`);
+    return refused(body);
+  };
   if (asked.computer !== computer.id) {
-    return refused("the chat's computer changed while the card waited. Ask again.");
+    return lapsed("the chat's computer changed while the card waited. Ask again.");
   }
   const { count, entry } = asked;
   const mark = { count, entry };
   if (await api.commit((tx) => haltedSince(tx, conversationId, mark), context)) {
-    return refused("the chat was stopped or reset while the card waited.");
+    return lapsed("the chat was stopped or reset while the card waited.");
   }
   // Read and written with no await between, so a switch or a revoke can't slip past.
-  if (!grants.enabled()) return refused("Computers was turned off while the card waited.");
+  if (!grants.enabled()) return lapsed("Computers was turned off while the card waited.");
   if (!grants.paired(computer.id)) {
-    return refused(`${computer.name} was revoked or removed while the card waited.`);
+    return lapsed(`${computer.name} was revoked or removed while the card waited.`);
   }
-  const expiresAt = approved.decidedAt + (DURATIONS[approved.choice ?? ""] ?? DEFAULT_DURATION);
+  const picked =
+    DURATIONS[approved.choice ?? ""] === undefined ? DEFAULT_DURATION : approved.choice!;
+  const expiresAt = approved.decidedAt + DURATIONS[picked]!;
   const now = api.now();
-  if (expiresAt <= now) return refused("the time the owner allowed is already over. Ask again.");
+  if (expiresAt <= now) return lapsed("the time the owner allowed is already over. Ask again.");
   grants.putSessionGrant({ conversationId, computer: computer.id, expiresAt, mark }, now);
+  grants.record({
+    kind: "grant",
+    outcome: "approved",
+    computer,
+    conversationId,
+    summary: `May ${WHAT} for ${HOW_LONG.options.find(({ id }) => id === picked)!.label}`,
+  });
   return { kind: "granted" };
 }
-
-/** Text on the card with nothing in it that could reorder or hide the rest (bidi and zero-width marks). */
-const visible = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "\uFFFD");

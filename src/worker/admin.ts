@@ -103,11 +103,13 @@ export async function handleAdmin(request: Request, env: Env, path: string): Pro
       if (request.method !== "GET" && request.method !== "POST") {
         return json({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
       }
+      const { origin, search } = new URL(request.url);
       const reply = await agent.gatewayAdmin(gateway[1]!, {
         method: request.method,
         subpath: gateway[2] ?? "",
+        query: search,
         body: request.method === "GET" ? undefined : await body<unknown>(request),
-        origin: new URL(request.url).origin,
+        origin,
       });
       return new Response(reply.json, {
         status: reply.status,

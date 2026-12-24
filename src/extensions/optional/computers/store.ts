@@ -4,6 +4,7 @@
  * - `app_pc_computers` (exported): each paired machine's id, name and allowed roots, so a restore keeps the setup and
  *   only needs a re-pair.
  * - `app_pc_settings` (exported): the master switch. No row is off, on every lane until the owner turns it on.
+ * - `app_pc_audit` (exported): the activity list, its newest `MAX_AUDIT_ROWS` rows (`audit.ts`).
  * - `app_private_pc_codes` and `app_private_pc_grants` (never exported or restored, `gateways.ts`): pairing codes and
  *   each machine's grant, with its refresh token, as SHA-256 hashes only.
  * - `app_private_pc_session_grants` (never exported or restored): until when a chat may change files and run commands on
@@ -11,6 +12,14 @@
  */
 import type { GatewaySql } from "../../../agent/gateways.ts";
 import type { HaltMark } from "../../../agent/halts.ts";
+import {
+  auditLine,
+  type AuditEvent,
+  type AuditOutcome,
+  type AuditQuery,
+  type AuditRow,
+  MAX_AUDIT_ROWS,
+} from "./audit.ts";
 import { CODE_TTL_MS, REFRESH_TTL_MS } from "./tokens.ts";
 import { DEVICE_INTERVAL_SECONDS, DEVICE_TTL_SECONDS } from "./device.ts";
 
@@ -18,6 +27,7 @@ export const COMPUTERS_TABLE = "app_pc_computers";
 export const SETTINGS_TABLE = "app_pc_settings";
 /** The master switch's row in `app_pc_settings`. */
 const ENABLED_SETTING = "enabled";
+export const AUDIT_TABLE = "app_pc_audit";
 export const CODES_TABLE = "app_private_pc_codes";
 export const GRANTS_TABLE = "app_private_pc_grants";
 const DEVICES_TABLE = "app_private_pc_devices";
@@ -94,6 +104,10 @@ export class ComputerStore {
         id TEXT PRIMARY KEY, name TEXT NOT NULL, roots TEXT NOT NULL, created_at INTEGER NOT NULL)`);
       this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${SETTINGS_TABLE} (
         name TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+      // AUTOINCREMENT: an id is never used twice, which paging back through the list (`before`) relies on.
+      this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${AUDIT_TABLE} (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, computer TEXT, computer_name TEXT,
+        conversation INTEGER, kind TEXT NOT NULL, outcome TEXT NOT NULL, summary TEXT NOT NULL)`);
       this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${CODES_TABLE} (
         hash TEXT PRIMARY KEY, name TEXT, computer TEXT, expires_at INTEGER NOT NULL)`);
       this.#sql.exec(`CREATE TABLE IF NOT EXISTS ${GRANTS_TABLE} (
@@ -248,6 +262,73 @@ export class ComputerStore {
     sql.exec(`DELETE FROM ${CODES_TABLE} WHERE computer = ?`, id);
     sql.exec(`DELETE FROM ${DEVICES_TABLE} WHERE computer = ?`, id);
     return sql.exec(`DELETE FROM ${COMPUTERS_TABLE} WHERE id = ?`, id).rowsWritten > 0;
+  }
+
+  /** Adds a row to the activity list and drops the oldest over the cap, with no await between. Gives the row's id. */
+  addAudit({ kind, outcome, computer, conversationId, summary }: AuditEvent, now: number): number {
+    const sql = this.#tables();
+    const { id } = sql
+      .exec<{ id: number }>(
+        `INSERT INTO ${AUDIT_TABLE} (at, computer, computer_name, conversation, kind, outcome, summary)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        now,
+        computer?.id ?? null,
+        computer?.name ?? null,
+        conversationId ?? null,
+        kind,
+        outcome,
+        auditLine(summary),
+      )
+      .toArray()[0]!;
+    sql.exec(`DELETE FROM ${AUDIT_TABLE} WHERE id <= ?`, id - MAX_AUDIT_ROWS);
+    return id;
+  }
+
+  /** How a call ended whose row still says `aborted`. */
+  settleAudit(id: number, outcome: AuditOutcome): void {
+    this.#tables().exec(
+      `UPDATE ${AUDIT_TABLE} SET outcome = ? WHERE id = ? AND outcome = 'aborted'`,
+      outcome,
+      id,
+    );
+  }
+
+  /** The activity list, newest first, a page at a time. */
+  audit({ limit, before, computer }: AuditQuery): {
+    readonly rows: AuditRow[];
+    readonly hasMore: boolean;
+  } {
+    const found = this.#tables()
+      .exec<{
+        id: number;
+        at: number;
+        computer: string | null;
+        computer_name: string | null;
+        conversation: number | null;
+        kind: string;
+        outcome: string;
+        summary: string;
+      }>(
+        `SELECT id, at, computer, computer_name, conversation, kind, outcome, summary FROM ${AUDIT_TABLE}
+         WHERE id < ?${computer === undefined ? "" : " AND computer = ?"} ORDER BY id DESC LIMIT ?`,
+        before ?? Number.MAX_SAFE_INTEGER,
+        ...(computer === undefined ? [] : [computer]),
+        limit + 1,
+      )
+      .toArray();
+    return {
+      rows: found.slice(0, limit).map((row) => ({
+        id: row.id,
+        at: new Date(row.at).toISOString(),
+        computer: row.computer,
+        computerName: row.computer_name,
+        conversationId: row.conversation,
+        kind: row.kind,
+        outcome: row.outcome,
+        summary: row.summary,
+      })),
+      hasMore: found.length > limit,
+    };
   }
 
   addCode(hash: string, name: string | null, computer: string | null, now: number): number {

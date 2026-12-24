@@ -85,6 +85,8 @@ export interface GatewayAdminRequest {
   readonly method: string;
   /** The path below the owner, `""` or starting with `/`. */
   readonly subpath: string;
+  /** The URL's query as it was sent, `""` or starting with `?`: the gateway checks it. */
+  readonly query?: string;
   /** The parsed JSON body of a mutation; undefined for `GET`. */
   readonly body: unknown;
   /** The origin the admin call came to: the address a paired machine should use. */
