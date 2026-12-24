@@ -77,6 +77,7 @@ const render = (bot: number, overrides: Partial<Parameters<typeof Workbench>[0]>
       canDecideApproval: true,
       onDecideApproval: async () => ({ ok: true }),
       onOpenBot: () => {},
+      stopping: new Set(),
       ...overrides,
     }),
   );
@@ -350,10 +351,7 @@ describe("Workbench", () => {
     const html = running(
       render(6, {
         graph: helperRunning,
-        onStop: async (conversationId) => {
-          stops.push(conversationId);
-          return true;
-        },
+        onStop: (conversationId) => stops.push(conversationId),
       }),
     );
     expect(html.match(/workbench-card--running/g)).toHaveLength(3);
@@ -376,7 +374,7 @@ describe("Workbench", () => {
     const withUnlisted = {
       tasks: { "1": own, "7": unlisted },
     } as unknown as TaskGraph;
-    const html = render(6, { graph: withUnlisted, onStop: async () => true });
+    const html = render(6, { graph: withUnlisted, onStop: () => {} });
     expect(html.match(/workbench-card--running/g)).toHaveLength(2);
     expect(html.match(/<span class="ui-pill-text">Stop<\/span>/g)).toHaveLength(1);
   });
@@ -390,9 +388,16 @@ describe("Workbench", () => {
         },
       },
     } as unknown as TaskGraph;
-    const html = render(6, { graph: stopping, onStop: async () => true });
+    const html = render(6, { graph: stopping, onStop: () => {} });
     expect(html).toContain('role="status">Stopping…</span>');
     expect(html).not.toContain(">Stop<");
+  });
+
+  it("says Stopping… for a Stop pressed anywhere else (MIPI-178)", () => {
+    const html = render(6, { onStop: () => {}, stopping: new Set([7]) });
+    // Planner's cobot is stopping; Planner's own run still offers Stop.
+    expect(html.match(/>Stopping…</g)).toHaveLength(1);
+    expect(html.match(/<span class="ui-pill-text">Stop<\/span>/g)).toHaveLength(1);
   });
 
   it("says how long a task has run, briefly", () => {

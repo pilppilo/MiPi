@@ -9,6 +9,7 @@ export type RetriableCommand = Extract<
       | "conversation.fork"
       | "prompt.submit"
       | "conversation.stop"
+      | "worker.stop"
       | "queued.steer";
   }
 >;

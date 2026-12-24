@@ -62,6 +62,7 @@ import { usePhoneViewport } from "./phone-viewport.ts";
 import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
 import { usePiSession } from "./usePiSession.ts";
 import { Workbench } from "./Workbench.tsx";
+import { WorkerStatusBar, workersOf } from "./WorkerStatusBar.tsx";
 import { WorkbenchBrowser } from "./WorkbenchBrowser.tsx";
 import { browserActivity, browserTakeoverRequests } from "./session/browser-activity.ts";
 
@@ -528,6 +529,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   /** Chat's "Using the browser" line and a "needs you" card: straight to the Workbench's Browser, in one link. */
   const openBrowser = (): void => leaveSettings(() => showSpace("workbench", "browser"));
 
+  /** The strip's Open (MIPI-157 PR 4): that bot's chat, as its own entry in the history, so Back returns here. */
+  const openWorker = (conversationId: number): void => {
+    window.history.pushState(null, "", conversationHref(conversationId, "chat", workbenchView));
+    session.openConversation(conversationId);
+    requestAnimationFrame(() => conversationHeadingRef.current?.focus({ preventScroll: true }));
+  };
+
   /** Workbench's Other bots: the bot opens, still in Workbench. */
   const openInWorkbench = (conversationId: number): void => {
     if (conversationId === session.activeConversationId) return;
@@ -885,8 +893,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 onOpenBot={openInWorkbench}
                 // Stop on a running card (MIPI-130): only with `run.control`, and never on a read-only chat.
                 {...(session.capabilities.has("run.control") && isConnected && !readOnly
-                  ? { onStop: (conversationId: number) => session.stopRun(conversationId) }
+                  ? { onStop: (conversationId: number) => void session.stopRun(conversationId) }
                   : {})}
+                stopping={session.stopping}
                 {...(hasBrowser
                   ? {
                       browser: {
@@ -919,6 +928,24 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               </span>
               <span className="browser-line-open">Open</span>
             </button>
+          ) : null}
+
+          {space === "chat" ? (
+            <WorkerStatusBar
+              workers={workersOf(session.workers, activeConversationId)}
+              label={(id) => {
+                const bot = session.conversations.find((summary) => summary.id === id);
+                return bot === undefined ? "Bot" : conversationLabel(bot);
+              }}
+              stopping={session.stopping}
+              options={session.options}
+              onOpen={openWorker}
+              {...(isConnected && !readOnly && activeConversationId !== undefined
+                ? {
+                    onStop: (id: number) => void session.stopWorker(activeConversationId, id),
+                  }
+                : {})}
+            />
           ) : null}
 
           {space === "chat" && approvalsHere.length > 0 ? (

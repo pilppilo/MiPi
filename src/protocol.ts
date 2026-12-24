@@ -239,8 +239,9 @@ export function userInputText(content: unknown): string {
 export const QUEUE_RESUMED_KIND = "app.queue-resumed";
 
 /**
- * The note a worker's transcript gets when a parent's Stop or Redirect cancels work it had started (MIPI-157): the model
- * reads it, so its next run leaves that work alone. A view shows it only with the system entries.
+ * The note a worker's transcript gets when a Stop or Redirect cancels work it had started (MIPI-157): the model reads
+ * it, so its next run leaves that work alone. The parent's gets one too when the owner stopped its work there (PR 4), so
+ * it doesn't wait for the answer. A view shows it only with the system entries.
  */
 export const WORK_CANCELLED_KIND = "app.work-cancelled";
 
@@ -925,6 +926,7 @@ export const CORE_CAPABILITIES = [
   "usage",
   "usage.configure",
   "vault",
+  "workers",
 ] as const;
 export type CoreCapability = (typeof CORE_CAPABILITIES)[number];
 
@@ -1309,6 +1311,16 @@ export type ClientCommand =
       readonly conversationId: number;
     }
   | {
+      /**
+       * Stops everything `parentId` (MiPi or a purpose bot) has open on the bot `conversationId` (MIPI-157 PR 4,
+       * `workers`), and tells the parent. Answers with `withdrawn`, as `conversation.stop` does, and is retried like it.
+       */
+      readonly type: "worker.stop";
+      readonly requestId: string;
+      readonly conversationId: number;
+      readonly parentId: number;
+    }
+  | {
       /** Sends a queued web message now (MIPI-71, `run.control`): it steers the running turn instead of waiting for it. */
       readonly type: "queued.steer";
       readonly requestId: string;
@@ -1357,7 +1369,7 @@ export type CommandResult =
       readonly usage?: UsageReadout;
       /** For `diag.subscribe`. */
       readonly diag?: DiagSnapshot;
-      /** For `conversation.stop`: the queued web messages it withdrew, oldest first, without their stamps. */
+      /** For `conversation.stop` and `worker.stop`: the queued web messages it withdrew, oldest first, without their stamps. */
       readonly withdrawn?: readonly string[];
       /** For `history.search`. */
       readonly search?: HistorySearchAnswer;
@@ -1396,6 +1408,31 @@ export interface HistorySearchAnswer {
   /** The search read as many messages as it may and stopped: older ones weren't searched. */
   readonly scanLimitHit: boolean;
 }
+
+/**
+ * What a bot is doing for its parent now. `queued`: the parent's work waits there, behind someone else's run or a pause.
+ * `tools`: the calls that run, by tool id. Never the text it writes.
+ */
+export type WorkerActivity =
+  | { readonly kind: "queued" }
+  | { readonly kind: "thinking" }
+  | { readonly kind: "tools"; readonly names: readonly string[] }
+  | { readonly kind: "approval" }
+  | { readonly kind: "stopping" };
+
+/** The open work one parent (MiPi or a purpose bot) has with one bot (MIPI-157 PR 4). Never another sender's. */
+export interface WorkerSummary {
+  readonly conversationId: number;
+  readonly parentId: number;
+  /** The task it is on, or the first one waiting, as the parent worded it: one line, cut to `MAX_WORKER_TASK_CHARACTERS`. */
+  readonly task: string;
+  /** The parent's other open tasks there. */
+  readonly more: number;
+  readonly activity: WorkerActivity;
+}
+
+/** The longest a `WorkerSummary`'s task runs. */
+export const MAX_WORKER_TASK_CHARACTERS = 140;
 
 /** The whole session as one frame: the conversation list, what runs, what the agent offers, and what holds it. */
 export interface SessionSnapshot {
@@ -1458,6 +1495,11 @@ export type ServerEvent =
       /** Every tool call waiting for the owner's approval, in every bot (COD-173): on connect, then on each change. */
       readonly type: "approvals.list";
       readonly approvals: readonly ApprovalSummary[];
+    }
+  | {
+      /** The work bots are doing for one another (MIPI-157 PR 4, `workers`): on connect, then on each change. */
+      readonly type: "workers.list";
+      readonly workers: readonly WorkerSummary[];
     }
   | CommandResult
   | {
@@ -2322,6 +2364,7 @@ const commandTypes = new Set<ClientCommandType>([
   "prompt.submit",
   "prompt.placement",
   "conversation.stop",
+  "worker.stop",
   "queued.steer",
   "options.list",
   "settings.update",
@@ -2803,6 +2846,37 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
   };
 };
 
+/** An activity a newer agent added reads as plain work: never a reason to drop the list. */
+const parseWorkerActivity = (value: unknown): WorkerActivity => {
+  if (!isRecord(value)) throw new Error("Worker activity is invalid");
+  switch (value.kind) {
+    case "queued":
+    case "approval":
+    case "stopping":
+      return { kind: value.kind };
+    case "tools":
+      if (!Array.isArray(value.names) || !value.names.every((name) => typeof name === "string")) {
+        throw new Error("Worker activity is invalid");
+      }
+      return { kind: "tools", names: value.names as string[] };
+    default:
+      return { kind: "thinking" };
+  }
+};
+
+const parseWorkerSummary = (value: unknown): WorkerSummary => {
+  if (!isRecord(value) || typeof value.task !== "string") {
+    throw new Error("Worker summary is invalid");
+  }
+  return {
+    conversationId: requireId(value.conversationId, "worker.conversationId"),
+    parentId: requireId(value.parentId, "worker.parentId"),
+    task: value.task,
+    more: naturalOf(value.more, "worker.more"),
+    activity: parseWorkerActivity(value.activity),
+  };
+};
+
 const naturalOf = (value: unknown, label: string): number => {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new Error(`${label} is invalid`);
@@ -3033,6 +3107,13 @@ export function parseClientCommand(message: string): ClientCommand {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
+      };
+    case "worker.stop":
+      return {
+        type: value.type,
+        requestId,
+        conversationId: requireId(value.conversationId, "conversationId"),
+        parentId: requireId(value.parentId, "parentId"),
       };
     case "queued.steer":
       return {
@@ -3408,6 +3489,10 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
     case "approvals.list": {
       if (!Array.isArray(value.approvals)) throw new Error("Approvals payload is invalid");
       return { type: value.type, approvals: value.approvals.map(parseApprovalSummary) };
+    }
+    case "workers.list": {
+      if (!Array.isArray(value.workers)) throw new Error("Workers payload is invalid");
+      return { type: value.type, workers: value.workers.map(parseWorkerSummary) };
     }
     case "error":
       return { type: value.type, error: requireError(value.error) };

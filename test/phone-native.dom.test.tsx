@@ -77,6 +77,8 @@ const session = (overrides: Partial<PiSession> = {}): PiSession =>
     conversations: [bot, cobot],
     drafts: new Map([[2, "Existing draft"]]),
     sending: [],
+    stopping: new Set(),
+    workers: [],
     options: modelOptionsFixture,
     clearError: vi.fn(),
     setDraft: vi.fn(),

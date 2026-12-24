@@ -10,6 +10,11 @@ import type { ImageContent } from "./pi/images.ts";
  * A Stop is three steps, each safe to repeat: withdraw the inputs that go back to the owner (one commit, with their text
  * in the record), abort the run, then start what stayed queued. The record (`app.run-control`) makes a retried command
  * return the same text without stopping a newer run, and lets the next start finish a Stop that a restart cut short.
+ *
+ * A run that answers work a parent (MiPi or a purpose bot) handed this bot is stopped through that work's own control
+ * (`worker-control.ts`, MIPI-157 PR 4), begun in the same commit: it tells the bot's model the work is cancelled, drops
+ * a late answer and tells the parent. Never the two one after the other: whichever came first would start what the other
+ * is about to stop. `stopWorker` is the Stop from the parent's chat, for all the parent has there.
  */
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
@@ -32,7 +37,7 @@ import { noteHalt } from "./halts.ts";
 import type { Origins } from "./origin.ts";
 import { PAUSED_REPLY } from "./spend.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
-import { resumeWorkerControls } from "./worker-control.ts";
+import { beginOwnerStop, driveWorkerControl, resumeWorkerControls } from "./worker-control.ts";
 import { parseStamp, QUEUE_RESUMED_KIND, userInputText } from "../protocol.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -49,6 +54,8 @@ type StopRecord = {
   withdrawn: string[];
   /** `stopping`: the run is still to abort. `restarting`: what stayed queued is still to start. */
   readonly phase: "stopping" | "restarting" | "done";
+  /** The workers' controls that end the run in this Stop's place, by request id. An older build aborts it itself. */
+  readonly controls?: string[];
 };
 
 export const RunControlDoc = defineDoc<{ stops: StopRecord[] }>({
@@ -68,7 +75,11 @@ const textOf = ({ content }: TakenInput): string =>
     userInputText(Array.isArray(content) ? content.filter((p) => p?.type === "text") : content),
   ).text;
 
-const copyStop = (stop: StopRecord): StopRecord => ({ ...stop, withdrawn: [...stop.withdrawn] });
+const copyStop = (stop: StopRecord): StopRecord => ({
+  ...stop,
+  withdrawn: [...stop.withdrawn],
+  ...(stop.controls === undefined ? {} : { controls: [...stop.controls] }),
+});
 
 export interface RunControlOptions {
   readonly harness: Harness;
@@ -105,6 +116,23 @@ export class RunControl {
 
   /** Stops the conversation's run. Returns the queued messages that go back to the owner, oldest first. */
   stop(conversation: Conversation, requestId: string): Promise<readonly string[]> {
+    return this.#stop(conversation, requestId);
+  }
+
+  /**
+   * Stops everything `parent` has open on `worker`, running or queued, and tells the parent (MIPI-157 PR 4). Returns the
+   * owner's unread messages there, as `stop` does. When the parent's work only waits behind someone else's run, that run
+   * and the owner's messages stay. With none of it left (it finished meanwhile), nothing is stopped.
+   */
+  stopWorker(worker: Conversation, parent: number, requestId: string): Promise<readonly string[]> {
+    return this.#stop(worker, requestId, parent);
+  }
+
+  #stop(
+    conversation: Conversation,
+    requestId: string,
+    parent?: number,
+  ): Promise<readonly string[]> {
     return this.exclusive(conversation.id, async () => {
       const stop = await this.#harness.commit(async (tx) => {
         const state = await tx.doc(RunControlDoc);
@@ -117,14 +145,24 @@ export class RunControl {
         }
         const archived = await archivedRefusal(tx, conversation.id);
         if (archived !== undefined) throw new Error(archived);
-        const taken = await takeQueuedInputs(tx, conversation.id, (id) => this.#takesBack(tx, id));
         const now = this.#now();
+        const work = await beginOwnerStop(
+          tx,
+          { worker: conversation.id, ...(parent === undefined ? {} : { parent }), requestId },
+          now,
+        );
+        // pi-ledger L18: the unread messages leave in this commit, with their text in the record.
+        const taken =
+          parent !== undefined && !work.aborts
+            ? []
+            : await takeQueuedInputs(tx, conversation.id, (id) => this.#takesBack(tx, id));
         const record: StopRecord = {
           requestId,
           conversationId: conversation.id,
           at: now,
           withdrawn: taken.map(textOf),
-          phase: "stopping",
+          phase: parent !== undefined && work.controls.length === 0 ? "done" : "stopping",
+          ...(work.controls.length === 0 ? {} : { controls: [...work.controls] }),
         };
         const finished = state.stops
           .filter(({ phase, at }) => phase === "done" && now - at < FINISHED_TTL_MS)
@@ -134,8 +172,9 @@ export class RunControl {
           ...finished,
           record,
         ].map(copyStop);
-        await noteHalt(tx, conversation.id);
-        settleWithdrawn(tx, taken);
+        // A control that ends the run has counted it already.
+        if (parent === undefined && !work.halted) await noteHalt(tx, conversation.id);
+        settleWithdrawn(tx, [...taken, ...work.taken]);
         return record;
       }, context);
       await this.#finish(conversation, stop);
@@ -239,6 +278,17 @@ export class RunControl {
 
   async #finish(conversation: Conversation, stop: StopRecord): Promise<void> {
     if (stop.phase === "done") return;
+    if (stop.controls !== undefined) {
+      // They abort the run and start what waits, or leave that to the next start while MiPi is paused.
+      for (const control of stop.controls) {
+        await driveWorkerControl(this.#harness, control, context, {
+          arm: this.#arm,
+          now: this.#now,
+        });
+      }
+      await this.#harness.commit((tx) => setPhase(tx, stop.requestId, "done"), context);
+      return;
+    }
     if (stop.phase === "stopping") {
       await abortConversation(conversation, context);
       await this.#harness.commit((tx) => setPhase(tx, stop.requestId, "restarting"), context);

@@ -1247,6 +1247,7 @@ describe("Pi seam contract", () => {
         "usage",
         "usage.configure",
         "vault",
+        "workers",
       ]);
       expect(snapshot.session.conversations.find(({ id }) => id === child)).toEqual({
         id: child,

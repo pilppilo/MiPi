@@ -20,6 +20,7 @@ import type {
   TaskGraph,
   DailyCapsChange,
   UsageReadout,
+  WorkerSummary,
 } from "../protocol.ts";
 import { webPlatform } from "./platform/web.ts";
 import { connectWebTransport } from "./platform/web-transport.ts";
@@ -37,6 +38,7 @@ import {
 } from "./session/session-client.ts";
 import type { SendingMessage } from "./session/sending.ts";
 import type { ConversationSnapshot, TranscriptGap } from "./session/session-state.ts";
+import { stoppingConversations } from "./session/stopping.ts";
 import type { ConnectTransport } from "./session/transport.ts";
 
 export interface PiSession {
@@ -132,7 +134,12 @@ export interface PiSession {
   addToDraft(conversationId: number, text: string): void;
   /** Sends the conversation's draft; false when there is nothing to send or it can't be sent. */
   sendDraft(conversationId: number, options?: { readonly mode?: PromptMode }): boolean;
+  /** The conversations being stopped, from this tab or anywhere (`session/stopping.ts`). */
   readonly stopping: ReadonlySet<number>;
+  /** The work bots are doing for one another (MIPI-157 PR 4), behind `workers`: each parent's, by bot. */
+  readonly workers: readonly WorkerSummary[];
+  /** Ends everything `parentId` has open on the bot, and tells the parent. Failures show on the error line. */
+  stopWorker(parentId: number, conversationId: number): Promise<boolean>;
   /** Stop and Send now (MIPI-71), behind `run.control`. Failures show on the error line. */
   stopRun(conversationId: number): Promise<boolean>;
   sendNow(conversationId: number, submissionId: number): Promise<void>;
@@ -184,9 +191,14 @@ export function usePiSession(
     drafts,
     pictures,
     sending,
-    stopping,
+    stopping: pressed,
+    workers,
     jump,
   } = useSyncExternalStore(client.subscribe, client.getState, client.getState);
+  const stopping = useMemo(
+    () => stoppingConversations(pressed, session.activity, workers),
+    [pressed, session.activity, workers],
+  );
 
   return {
     status: session.status,
@@ -232,6 +244,8 @@ export function usePiSession(
     pictures,
     sending,
     stopping,
+    workers,
+    stopWorker: client.stopWorker,
     setDraft: client.setDraft,
     addToDraft: client.addToDraft,
     sendDraft: client.sendDraft,

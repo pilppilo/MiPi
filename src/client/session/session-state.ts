@@ -267,6 +267,7 @@ function reduceServerEvent(state: SessionState, event: ReceivedServerEvent): Ses
       };
     case "options.updated":
     case "approvals.list":
+    case "workers.list":
       return state;
     case "session.activity":
       return { ...state, activity: event.activity };

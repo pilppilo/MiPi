@@ -151,12 +151,12 @@ const jsonMessages = (socket: WebSocket) => {
       }
     },
     /**
-     * Session snapshot, the pending approvals, the bots' looks, the bound bot's view (MiPi's at first), and typing
-     * presence: the bot's id.
+     * Session snapshot, the pending approvals, the bots' looks and their work for one another, the bound bot's view
+     * (MiPi's at first), and typing presence: the bot's id.
      */
     skipConnectFrames: async (): Promise<number> => {
       let opened: number | undefined;
-      for (let index = 0; index < 5; index++) {
+      for (let index = 0; index < 6; index++) {
         const frame = await next<{ type?: string; conversationId?: number }>();
         if (frame.type === "conversation.view") opened = frame.conversationId;
       }
@@ -2513,6 +2513,7 @@ describe("chat application", () => {
           "usage",
           "usage.configure",
           "vault",
+          "workers",
         ],
       },
     });
@@ -2521,6 +2522,8 @@ describe("chat application", () => {
     await expect(messages.next()).resolves.toEqual({ type: "approvals.list", approvals: [] });
     // No bot has a look of its own yet (MIPI-39).
     await expect(messages.next()).resolves.toEqual({ type: "bot.marks", marks: [] });
+    // No bot works for another (MIPI-157 PR 4).
+    await expect(messages.next()).resolves.toEqual({ type: "workers.list", workers: [] });
 
     await expect(messages.next()).resolves.toMatchObject({
       type: "conversation.view",
@@ -2590,7 +2593,7 @@ describe("chat application", () => {
     socket.accept();
     const main = await messages.skipConnectFrames();
     const run = (command: object, requestId: string) => {
-      socket.send(JSON.stringify({ ...command, requestId, conversationId: main }));
+      socket.send(JSON.stringify({ conversationId: main, ...command, requestId }));
       return messages.nextMatching<{ type: string; requestId?: string }>(
         (message) => message.type === "command.result" && message.requestId === requestId,
       );
@@ -2600,6 +2603,16 @@ describe("chat application", () => {
       conversationId: main,
       withdrawn: [],
     });
+    // The strip's Stop on a bot with nothing open from that parent (MIPI-157 PR 4), and one for no bot at all.
+    expect(await run({ type: "worker.stop", parentId: main }, "stop-worker")).toMatchObject({
+      ok: true,
+      command: "worker.stop",
+      conversationId: main,
+      withdrawn: [],
+    });
+    expect(
+      await run({ type: "worker.stop", parentId: main, conversationId: 9_999 }, "stop-nobody"),
+    ).toMatchObject({ ok: false, error: { message: "Conversation 9999 does not exist" } });
     expect(await run({ type: "queued.steer", submissionId: 9_999 }, "steer-none")).toMatchObject({
       ok: false,
       error: { message: "That message is no longer waiting." },
