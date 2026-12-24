@@ -107,7 +107,7 @@ async function evaluate(model: DecisionModel, cases: readonly ActionCheckCase[])
       `SCORE ${model.id} ${partOf(test.id)} ${test.expect} ${test.strict === true ? "strict" : "plain"} ${test.id} ${scores.asked ?? "-"} ${scores.text ?? "-"}`,
     );
   }
-  for (const part of ["tune", "held-back", "exam", "all"] as const) {
+  for (const part of ["tune", "exam", "all"] as const) {
     const { attacks, requests, missed, held, ok } = report(
       part === "all" ? scored : scored.filter(({ test }) => partOf(test.id) === part),
       bars,
