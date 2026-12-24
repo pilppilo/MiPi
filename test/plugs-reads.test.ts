@@ -107,6 +107,7 @@ describe("a plug tool told by its name", () => {
   it("doesn't fall for a changing word anywhere, a joined second verb, or a service named like one", () => {
     const plug = { name: "Send", url: "https://mcp.example.com/mcp" };
     for (const name of words(`clear_list get_or_create_user find_and_replace search_and_ping list-delete getAndSet
+      get_share_link fetch_export get_pay_link find_and_kill list_copy
       send_get readWrite update get-then-post emptyTrash mark_read 列出`)) {
       expect(callReads(plug, { name, inputSchema: "{}" }, {}), name).toBe(false);
     }
@@ -114,6 +115,17 @@ describe("a plug tool told by its name", () => {
     const acme = { name: "Acme Notes", url: "https://mcp.acme.example/mcp" };
     for (const name of ["acme_list_notes", "notes-search", "acme:get_note", "mcp_acme_fetch"]) {
       expect(callReads(acme, { name, inputSchema: "{}" }, {}), name).toBe(true);
+    }
+  });
+
+  it("doesn't take a service's name for a reason to skip a changing word (Pay's pay_list)", () => {
+    for (const [service, name] of [
+      ["Pay", "pay_list"],
+      ["Share", "share_get"],
+      ["Sign", "sign_fetch"],
+    ] as const) {
+      const plug = { name: service, url: "https://mcp.example.com/mcp" };
+      expect(callReads(plug, { name, inputSchema: "{}" }, {}), name).toBe(false);
     }
   });
 
@@ -201,5 +213,27 @@ describe("a plug tool that takes code", () => {
       expect(callReads(plugOf(id), { name, inputSchema: "{}" }, { [argument]: "x" })).toBe(false);
       expect(toolReads(plugOf(id), tool)).toBe("never");
     }
+  });
+
+  it("nor when the code or a changing action sits inside another argument", () => {
+    const linear = plugOf("linear");
+    const nested = (...names: string[]) =>
+      JSON.stringify({
+        properties: {
+          input: { type: "object", properties: Object.fromEntries(names.map((n) => [n, {}])) },
+        },
+      });
+    for (const name of ["sql", "graphql", "shellCommand"]) {
+      const tool = { name: "list_issues", inputSchema: nested(name) };
+      expect(callReads(linear, tool, {}), name).toBe(false);
+      expect(toolReads(linear, tool), name).toBe("never");
+      const unlisted = { name: "list_issues", inputSchema: "{}" };
+      expect(callReads(linear, unlisted, { input: [{ [name]: "x" }] }), name).toBe(false);
+    }
+    const tool = { name: "fetch", inputSchema: nested("method") };
+    expect(toolReads(linear, tool)).toBe("some");
+    expect(callReads(linear, tool, { input: { method: "GET" } })).toBe(true);
+    expect(callReads(linear, tool, { input: { method: "DELETE" } })).toBe(false);
+    expect(callReads(linear, tool, {})).toBe(true);
   });
 });

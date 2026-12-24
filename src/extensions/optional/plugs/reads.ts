@@ -8,7 +8,7 @@
  * - A tool that takes an `action`, `operation` or `method` (Plane's `workitem`, GitHub's `issue_read`) is told by that
  *   value, by the same rule; its own name may still hold no changing word.
  * - A tool that takes code, SQL or a command never only reads, whatever it is called (Cloudflare's `search` runs
- *   JavaScript, Supabase's `search_docs` GraphQL).
+ *   JavaScript, Supabase's `search_docs` GraphQL). That argument, or an `action`, counts at any depth.
  * - The directory names the reads these rules miss (`readTools`).
  */
 import { directoryEntryFor } from "../../../lib/plugs.ts";
@@ -27,12 +27,13 @@ const READING = new Set(
 const CHANGING = new Set(
   (
     "and or then " +
-    "add append apply approve archive assign cancel change clear close convert create deactivate delete deploy destroy " +
-    "disable dismiss drop edit enable erase exec execute fork generate import insert install invite invoke manage mark " +
-    "merge modify move mutate mutation overwrite patch pause post publish purge push put rebase refund register reject " +
-    "remove rename replace reset resolve restart restore resume revert revoke rotate run save schedule send set shell sql " +
-    "start stop submit subscribe sync toggle transfer trigger truncate unarchive unassign uninstall unsubscribe update " +
-    "upload upsert write"
+    "add append apply approve archive assign buy cancel change charge clear clone close convert copy create deactivate " +
+    "delete deploy destroy disable dismiss drop edit enable erase eval exec execute export flush fork forward generate " +
+    "grant import insert install invite invoke kill lock manage mark merge migrate modify move mutate mutation overwrite " +
+    "patch pause pay post publish purchase purge push put rebase refund register reject remove rename replace reply reset " +
+    "resolve restart restore resume revert revoke rotate run save schedule send set share shell sign sql start stop " +
+    "submit subscribe sync terminate toggle transfer trigger truncate unarchive unassign uninstall unlock unsubscribe " +
+    "update upload upsert wipe write"
   ).split(" "),
 );
 
@@ -82,21 +83,44 @@ function readsByName(plug: ReadPlug, name: string): boolean {
 
 type Property = { readonly enum?: unknown };
 
-/** The arguments a tool's kept schema names. The server wrote it: only their names and choices are read. */
-function propertiesOf(tool: ReadTool): Readonly<Record<string, Property | null>> {
-  try {
-    const schema = JSON.parse(tool.inputSchema) as { readonly properties?: unknown } | null;
-    const properties = schema?.properties;
-    return properties !== null && typeof properties === "object" && !Array.isArray(properties)
-      ? (properties as Record<string, Property | null>)
-      : {};
-  } catch {
-    return {};
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Every field in `value`, at any depth. */
+function* fieldsIn(value: unknown): Generator<readonly [name: string, value: unknown]> {
+  if (Array.isArray(value)) {
+    for (const one of value) yield* fieldsIn(one);
+  } else if (isRecord(value)) {
+    for (const [name, inner] of Object.entries(value)) {
+      yield [name, inner];
+      yield* fieldsIn(inner);
+    }
   }
+}
+
+/** The arguments a tool's kept schema names. The server wrote it: only their names and choices are read. */
+function argumentsOf(tool: ReadTool): {
+  readonly top: Readonly<Record<string, Property | null>>;
+  /** Every name a call may use, those inside other arguments too. */
+  readonly names: readonly string[];
+} {
+  let schema: unknown;
+  try {
+    schema = JSON.parse(tool.inputSchema);
+  } catch {
+    return { top: {}, names: [] };
+  }
+  const top = isRecord(schema) && isRecord(schema.properties) ? schema.properties : {};
+  const names = [...fieldsIn(schema)].flatMap(([name, value]) =>
+    name === "properties" && isRecord(value) ? Object.keys(value) : [],
+  );
+  return { top: top as Readonly<Record<string, Property | null>>, names };
 }
 
 const takesCode = (argumentNames: readonly string[]): boolean =>
   argumentNames.some((name) => wordsOf(name).some((word) => CODE.has(word)));
+
+const isAction = (name: string): boolean => (ACTION_ARGUMENTS as readonly string[]).includes(name);
 
 /** Whether this call only reads. */
 export function callReads(
@@ -104,27 +128,33 @@ export function callReads(
   tool: ReadTool,
   args: Readonly<Record<string, unknown>>,
 ): boolean {
-  const names = [...new Set([...Object.keys(propertiesOf(tool)), ...Object.keys(args)])];
-  if (takesCode(names)) return false;
-  const actions = ACTION_ARGUMENTS.filter((name) => names.includes(name));
-  if (actions.length === 0) return readsByName(plug, tool.name);
-  if (changes(tool.name)) return false;
-  return actions.every((name) => {
-    const value = Object.hasOwn(args, name) ? args[name] : undefined;
-    return typeof value === "string" && readsByName(plug, value);
-  });
+  const { top, names } = argumentsOf(tool);
+  const given = [...fieldsIn(args)];
+  if (takesCode([...names, ...given.map(([name]) => name)])) return false;
+  const reads = (value: unknown) => typeof value === "string" && readsByName(plug, value);
+  // One inside another argument (`{ request: { method: "DELETE" } }`) can only take the read away.
+  const actions = given.filter(([name]) => isAction(name));
+  if (!actions.every(([, value]) => reads(value))) return false;
+  // One the tool takes itself decides in place of the tool's name, and has to be given.
+  const own = ACTION_ARGUMENTS.filter(
+    (name) => Object.hasOwn(top, name) || Object.hasOwn(args, name),
+  );
+  if (own.length === 0) return readsByName(plug, tool.name);
+  return !changes(tool.name) && own.every((name) => Object.hasOwn(args, name));
 }
 
 /** What `plug_list` can say of a tool before it is called: every call reads, some may, or none does. */
 export function toolReads(plug: ReadPlug, tool: ReadTool): "always" | "some" | "never" {
-  const properties = propertiesOf(tool);
-  const names = Object.keys(properties);
+  const { top, names } = argumentsOf(tool);
   if (takesCode(names)) return "never";
-  const actions = ACTION_ARGUMENTS.filter((name) => names.includes(name));
-  if (actions.length === 0) return readsByName(plug, tool.name) ? "always" : "never";
+  const actions = ACTION_ARGUMENTS.filter((name) => Object.hasOwn(top, name));
+  if (actions.length === 0) {
+    if (!readsByName(plug, tool.name)) return "never";
+    return names.some(isAction) ? "some" : "always";
+  }
   if (changes(tool.name)) return "never";
   const [only] = actions;
-  const choices = actions.length === 1 ? properties[only!]?.enum : undefined;
+  const choices = actions.length === 1 ? top[only!]?.enum : undefined;
   if (!Array.isArray(choices) || choices.length === 0) return "some";
   const reading = choices.filter((one) => typeof one === "string" && readsByName(plug, one)).length;
   return reading === 0 ? "never" : reading === choices.length ? "always" : "some";

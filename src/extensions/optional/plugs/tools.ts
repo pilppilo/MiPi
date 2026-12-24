@@ -204,17 +204,26 @@ function vaultAlwaysAsk(api: ToolExecutionApi, plug: PlugConfig): boolean {
 
 /**
  * How `plug_list` marks a tool that won't simply run on this turn: it asks, or it is refused. `reads` is whether a call
- * to it can be a plain read, which core lets run whatever else holds, but for a sign-in set to "Always ask".
+ * to it can be a plain read, which core lets run whatever else holds. `alwaysAsk`, the sign-in's own setting, still makes
+ * every read ask; it is passed apart, since the decision names a more urgent reason where there is one.
  */
-function listMark(decision: PlugDecision, reads: ReturnType<typeof toolReads>): string {
-  if (decision.kind === "ask" && decision.reason === "vault-always-ask") return ALWAYS_ASK_MARK;
+function listMark(
+  decision: PlugDecision,
+  reads: ReturnType<typeof toolReads>,
+  alwaysAsk: boolean,
+): string {
   switch (reads) {
     case "always":
-      return "";
+      return alwaysAsk ? ALWAYS_ASK_MARK : "";
     case "some": {
       const mark = changeMark(decision);
-      if (mark === "") return "";
       const what = mark.slice(" (".length);
+      if (alwaysAsk) {
+        return decision.kind === "refuse"
+          ? ` (reading asks the owner: its sign-in is set to Always ask; a change is ${what}`
+          : ALWAYS_ASK_MARK;
+      }
+      if (mark === "") return "";
       return ` (reading runs; a change ${decision.kind === "refuse" ? `is ${what}` : what}`;
     }
     case "never":
@@ -303,7 +312,7 @@ export const plugListTool: ToolRegistration = {
                 return decision.kind === "block"
                   ? []
                   : [
-                      `- ${name}${listMark(decision, toolReads(plug, tool))}: ${clip(description.replace(/\s+/g, " "), 200)}`,
+                      `- ${name}${listMark(decision, toolReads(plug, tool), alwaysAsk)}: ${clip(description.replace(/\s+/g, " "), 200)}`,
                     ];
               })
               .join("\n");

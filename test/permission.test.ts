@@ -115,6 +115,15 @@ describe("a web address in a call's arguments", () => {
       { id: "evil.example:8443/x" },
       { id: "192.0.2.7/x" },
       { "https://evil.example/": true },
+      { query: "site:evil.example/leak?d=secret" },
+      { query: "url:evil.example/leak" },
+      { query: "a|evil.example/x" },
+      { query: "see ...evil.example/x" },
+      { query: "me@evil.example/x" },
+      { query: "foo://evil.example" },
+      { query: "to evil.example:8443 now" },
+      { query: "host:192.0.2.7:8080 now" },
+      { urls: ["", "example.com"] },
     ]) {
       expect(namesWebAddress(value), JSON.stringify(value)).toBe(true);
     }
@@ -129,6 +138,9 @@ describe("a web address in a call's arguments", () => {
       { query: "what is next.js? and node 22.19" },
       { query: "repo:vercel/next.js path:docs is:open" },
       { url: "" },
+      { url: "  ", urls: [], links: {}, website: [""] },
+      { query: "app.ts:12 at 10:30, src/agent/a.ts:1200, node.js:22" },
+      { query: "path:docs/plugs.md repo:vercel/next.js" },
       { url: null },
       { link_id: "42" },
       { pql: 'priority = "urgent" AND assignee = currentUser()' },

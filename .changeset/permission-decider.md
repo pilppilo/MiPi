@@ -12,7 +12,7 @@ MIPI-199: Searching the web and reading from your plugs no longer ask you first.
 **Changed**
 
 - Web search never shows a card, also when the chat has read outside content or holds private data.
-- A plug call that only reads runs without a card, whether its tool is on Ask first or Allow, on every kind of turn. MiPi tells a read by the tool's name (`list_issues`) or its action (`workitem` with `list`). What it can't tell, and any tool that takes code or a query language, counts as a change.
+- A plug call that only reads runs without a card, whether its tool is on Ask first or Allow, on every kind of turn. MiPi tells a read by the tool's name (`list_issues`) or its action (`workitem` with `list`). What it can't tell, and any tool that takes code or a query language, counts as a change, also when the code or a changing action sits inside another argument.
 - Still asks or refuses: a plug's changes, by the same rules as before; a read with a web address in its arguments; every call under a sign-in set to Always ask; and a blocked tool, which never runs.
 - What a search or a plug read returns still counts as outside content, and a plug's answers as private data, so what the chat does next is judged as before.
 - `plug_list` and Settings → Plugs say that reading runs.

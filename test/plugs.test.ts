@@ -1439,6 +1439,35 @@ describe("plug calls that only read (MIPI-199)", () => {
       },
     ));
 
+  it("are listed as asking under Always ask, whatever else the chat holds and whoever started the turn", () =>
+    withAgent("read-always-ask-list", async (agent) => {
+      const { addPlug, bot, harness, saveSecret, turn } = agent;
+      const reader = await bot("Reader");
+      const secretId = await saveSecret(reader, "approve");
+      const id = await addPlug({ auth: { kind: "secret", secretId }, bots: [reader] });
+      await harness.commit(async (tx) => {
+        const cached = await tx.doc(PlugTools, id, null);
+        cached.tools = [
+          ...cached.tools,
+          { name: "list_things", description: "Lists", inputSchema: "{}" },
+        ];
+        await mergeOriginEntries(tx, reader as ConversationId, held);
+      }, ctx);
+      const marks = async (origin: string) => {
+        const [listed] = await (await turn(reader, origin, [call("plug_list")]))();
+        const mark = (tool: string) =>
+          new RegExp(`- ${tool} \\((.*)\\): `).exec(listed!.text)?.[1] ?? "none";
+        return { pure: mark("list_things"), mixed: mark("workitem") };
+      };
+      const always = "asks the owner: its sign-in is set to Always ask";
+      expect(await marks("web")).toEqual({ pure: always, mixed: always });
+      const external = await marks("relay");
+      expect(external.pure).toBe(always);
+      expect(external.mixed).toMatch(
+        /^reading asks the owner: its sign-in is set to Always ask; a change is refused on this turn: /,
+      );
+    }));
+
   it("still follow the tool's setting with a web address in the arguments, and never run when blocked", () =>
     withAgent("read-address", async (agent) => {
       const { addPlug, bot, decide, harness, sent, saveSecret, turn } = agent;
