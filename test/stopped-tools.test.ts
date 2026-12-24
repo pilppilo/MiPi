@@ -38,13 +38,14 @@ import {
   type WorkerControlHost,
 } from "../src/agent/worker-control.ts";
 import { readWorkers } from "../src/agent/worker-status.ts";
+import { stoppingConversations } from "../src/client/session/stopping.ts";
 import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { webDoor } from "../src/doors/web/index.ts";
 import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 
 const ctx = BACKGROUND_CONTEXT;
-const TOOLS = ["acts", "writes", "reads", "asks", "asksItself"];
+const TOOLS = ["lingers", "acts", "writes", "reads", "asks", "asksItself"];
 const object = { type: "object", properties: {}, additionalProperties: false } as const;
 
 /** Keeps the stored tables when a harness closes, for the next one. */
@@ -70,6 +71,16 @@ function tools() {
       });
     },
   });
+  /** Goes on for a while after it is told to stop. */
+  const lingering = Promise.withResolvers<void>();
+  const lingers: ToolRegistration = {
+    ...hangs("lingers", "safe"),
+    execute: async () => {
+      started.resolve();
+      await lingering.promise;
+      throw new DOMException("Stopped", "AbortError");
+    },
+  };
   const describe = () => ({ summary: "Do it", reason: "It acts" });
   const asks: ToolRegistration = {
     ...hangs("asks", "unsafe"),
@@ -95,12 +106,13 @@ function tools() {
         hangs("acts", "unsafe"),
         hangs("writes", "unsafe"),
         hangs("reads", "safe"),
+        lingers,
         asks,
         asksItself,
       ],
     }),
   };
-  return { extension, started: started.promise };
+  return { extension, started: started.promise, release: () => lingering.resolve() };
 }
 
 async function open(
@@ -110,7 +122,7 @@ async function open(
   callOff?: readonly [string, Parameters<typeof fauxToolCall>[1]],
   storage: MemoryStorage = new MemoryStorage(),
 ) {
-  const { extension, started } = tools();
+  const { extension, started, release: letGo } = tools();
   const faux = fauxProvider();
   const requests: string[] = [];
   const asked = Promise.withResolvers<void>();
@@ -153,7 +165,7 @@ async function open(
   const main = (await harness.conversation(mainId, ctx))!;
   /** A model told to "take your time" answers only once released. */
   const slow = { asked: asked.promise, release: () => release.resolve() };
-  return { harness, main, started, slow, requests, ...composition };
+  return { harness, main, started, slow, requests, release: letGo, ...composition };
 }
 
 const results = async (chat: Conversation) =>
@@ -179,6 +191,24 @@ const runControl = (harness: Harness) =>
 const stop = (harness: Harness, chat: Conversation) => runControl(harness).stop(chat, "stop-1");
 
 describe("a tool call the owner stops", () => {
+  it("marks the whole turn as ending while the tool is slow to stop, for every tab (MIPI-178)", async () => {
+    const { harness, main, started, release } = await open("lingers");
+    try {
+      await main.submit({ type: "input", content: "use the tool", requestId: "web:1" }, ctx);
+      await started;
+      const stopped = stop(harness, main);
+      await expect
+        .poll(async () => [...stoppingConversations(new Set(), await taskGraph(harness), [])])
+        .toEqual([main.id]);
+      release();
+      await stopped;
+      expect(stoppingConversations(new Set(), await taskGraph(harness), []).size).toBe(0);
+    } finally {
+      release();
+      await harness.close(ctx);
+    }
+  });
+
   it("says its outcome is unknown when it can't safely run again, and keeps what it reported", async () => {
     const { harness, main, started, requests } = await open("acts");
     try {

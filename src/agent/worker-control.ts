@@ -597,6 +597,8 @@ export type OwnerStop = {
   readonly controls: readonly string[];
   /** The worker's run is to abort. */
   readonly aborts: boolean;
+  /** Counted as a halt here (`noteHalt`): a control the parent began was counted when it began, before this Stop. */
+  readonly halted: boolean;
   /** The parents' withdrawn inputs, still to settle in this commit (`settleWithdrawn`). */
   readonly taken: readonly TakenInput[];
 };
@@ -605,6 +607,10 @@ export type OwnerStop = {
  * Step 1 of the owner's own Stop on a worker (PR 4), in `RunControl`'s commit. With `parent` (Stop in the parent's
  * chat): everything that parent has open there. When its work only waits behind someone else's run, that run goes on.
  * Without (Stop in the worker's own chat): what the run is answering, for whichever parent. The rest goes on after it.
+ *
+ * A parent's own Stop or Redirect may have been stored and not have aborted the run yet. Its work counts as cancelled
+ * already, so the owner's Stop finishes that control too: an abort around it would leave the worker's model without the
+ * note, since the control would find its run gone.
  */
 export async function beginOwnerStop(
   tx: Tx,
@@ -638,7 +644,20 @@ export async function beginOwnerStop(
     controls.push(began.record.requestId);
     aborts ||= began.record.aborts.length > 0;
   }
-  return { controls, aborts, taken };
+  const halted = aborts;
+  if (parent === undefined) {
+    const live = new Set<number>((await tx.doc(LiveDoc, worker)).run?.inputs ?? []);
+    for (const { requestId: known, phase, worker: on, aborts: ends } of (
+      await tx.doc(WorkerControlDoc)
+    ).records) {
+      if (phase !== "stopping" || on !== worker || controls.includes(known)) continue;
+      if (!ends.some((id) => live.has(id))) continue;
+      // After the owner's own, whose note names everything the run was on.
+      controls.push(known);
+      aborts = true;
+    }
+  }
+  return { controls, aborts, halted, taken };
 }
 
 /** The answer of the run a control meant to abort, when it ended by itself first. */

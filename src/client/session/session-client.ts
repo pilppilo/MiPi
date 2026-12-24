@@ -406,6 +406,7 @@ export class SessionClient {
     this.#settleMutations(SETTINGS_CONNECTION_CLOSED);
     this.#capabilities = initialSessionState.capabilities;
     this.#resetApprovals(APPROVAL_CONNECTION_CLOSED);
+    this.#setWorkers(NO_WORKERS);
     this.#diagLive = false;
     this.#dispatchDiag({ type: "stopped" });
     connection.transport.close(1000, "Session view closed");
@@ -481,6 +482,7 @@ export class SessionClient {
     // The next agent may be another build (a rollback): nothing optional is sent until its snapshot says so.
     this.#capabilities = initialSessionState.capabilities;
     this.#resetApprovals(APPROVAL_CONNECTION_CLOSED);
+    this.#setWorkers(NO_WORKERS);
     this.#dispatchDiag({ type: "stopped" });
     if (terminalProtocolClose(code)) {
       connection.terminal = true;

@@ -1204,6 +1204,13 @@ describe("drafts and instant send (MIPI-129)", () => {
       expect(sent(made)).toBeUndefined();
     });
 
+    it("shows no work while disconnected, as with approvals (#228 review)", () => {
+      const made = working("stopping");
+      expect(made.client.getState().workers).toHaveLength(1);
+      made.transport.drop();
+      expect(made.client.getState().workers).toEqual([]);
+    });
+
     it("reads an activity a newer agent added as plain work", () => {
       expect(working("dreaming").client.getState().workers[0]?.activity).toEqual({
         kind: "thinking",

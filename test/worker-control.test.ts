@@ -2609,6 +2609,39 @@ describe.each(["bot", "cobot"] as const)("the owner's own Stop on a %s (MIPI-157
     }
   });
 
+  it.each([undefined, "R"])(
+    "finishes a parent's Stop or Redirect it meets halfway, note and all (replacement: %s, #228 review)",
+    async (replacement) => {
+      const agent = await start("railways");
+      const { harness, main, worker, workerId, runs } = agent;
+      try {
+        const a = await agent.assign("A", "history of railways");
+        await agent.started;
+        const b = await agent.assign("B", "history of kites");
+        // Stored by the parent's tool, which hasn't had its turn to abort the run yet.
+        await agent.begin("control", { expectedAssignmentId: "A" }, replacement);
+        expect(await runs.stop(worker, "stop-1")).toEqual([]);
+        expect(await settled(harness, a)).toMatchObject({ reason: "aborted" });
+        expect(await settled(harness, b)).toMatchObject({ status: "done" });
+        const record = await agent.finish("control");
+        expect(record?.phase).toBe("done");
+        if (replacement !== undefined) {
+          expect(await settled(harness, record!.submission!)).toMatchObject({ status: "done" });
+        }
+        await harness.waitForIdle(ctx);
+        const notes = await stopNotes(worker);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain("history of railways");
+        // The parent stopped it itself, and its tool says so.
+        expect(await stopNotes(main)).toEqual([]);
+        // The owner's Stop counts by itself: something allowed since the parent's ends with it.
+        expect((await harness.snapshot(Halts, workerId, ctx))?.count).toBe(2);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
   it("is the ordinary Stop when the run answers no parent", async () => {
     const agent = await start("railways");
     const { harness, main, worker, workerId, runs } = agent;
