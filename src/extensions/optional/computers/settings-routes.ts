@@ -1,7 +1,8 @@
 /**
  * Settings → Computers over HTTP (MIPI-153 Milestone 3), mounted through core's extension routes (MIPI-140) under
  * `/api/computers`, behind the owner's normal sign-in: never the `/v1` paths Access bypasses for the PCs. The owner
- * turns computers on or pauses them, pairs a PC, sets its roots, checks, revokes and removes it: the same calls as the
+ * turns computers on or pauses them, pairs a PC, sets its roots, checks, revokes and removes it, and reads what
+ * happened there (`GET /audit`): the same calls as the
  * headless admin API (`admin.ts`), so the two never drift. Which bots may use a PC is core's per-bot toggle
  * (`conversation.configure`'s `toolGroups`), never set here.
  *
@@ -45,11 +46,13 @@ export const computersRoutes: ExtensionRouteRegistration = {
     ) {
       return deviceDecision(runtime, body, request.subpath === "/device/approve");
     }
+    const { origin, search } = new URL(request.url);
     const { status, body: reply } = await runtime.admin({
       method: request.method,
       subpath: request.subpath,
+      query: search,
       body,
-      origin: new URL(request.url).origin,
+      origin,
     });
     return json(reply, status);
   },

@@ -25,14 +25,21 @@ import {
   tokenKey,
   verifyAccess,
 } from "../src/extensions/optional/computers/tokens.ts";
-import { isUnexportedTable } from "../src/agent/maintenance.ts";
 import {
+  type ExportHeader,
+  type ExportPage,
+  type ExportRow,
+  isUnexportedTable,
+} from "../src/agent/maintenance.ts";
+import {
+  AUDIT_TABLE,
   CODES_TABLE,
   COMPUTERS_TABLE,
   ComputerStore,
   GRANTS_TABLE,
   SETTINGS_TABLE,
 } from "../src/extensions/optional/computers/store.ts";
+import { MIPI_VERSION } from "../src/version.ts";
 import { withSpikeToken } from "./spike.ts";
 import { createGateways, socketOwner } from "../src/agent/gateways.ts";
 
@@ -1012,6 +1019,222 @@ describe("the master switch (Milestone 3a)", () => {
         .toArray(),
     );
     expect(rows).toEqual([{ name: "enabled", value: "on" }]);
+  });
+});
+
+describe("the activity list (Milestone 5)", () => {
+  type Row = {
+    id: number;
+    at: string;
+    computer: string | null;
+    computerName: string | null;
+    conversationId: number | null;
+    kind: string;
+    outcome: string;
+    summary: string;
+  };
+  const audit = async (l: Lane, query = "") => {
+    const { status, body } = await l.admin("GET", `/audit${query}`);
+    expect(status).toBe(200);
+    return body as unknown as { rows: Row[]; hasMore: boolean };
+  };
+  /** Oldest first: `kind outcome name: summary`. */
+  const lines = async (l: Lane, query?: string) =>
+    (await audit(l, query)).rows
+      .map((row) => `${row.kind} ${row.outcome} ${row.computerName}: ${row.summary}`)
+      .reverse();
+  const enroll = async (l: Lane, id: string, body: Record<string, unknown>) => {
+    const { body: made } = await l.admin("POST", "/pair", body);
+    const response = await l.token({
+      grant_type: "urn:radius:params:oauth:grant-type:enrollment_code",
+      code: made.code,
+      server_id: id,
+    });
+    expect(response.status).toBe(200);
+    return {
+      code: made.code as string,
+      tokens: (await response.json()) as Record<string, string>,
+    };
+  };
+  const uninstall = (l: Lane, token: string) =>
+    l.call(
+      new Request(`${base}/v1/oauth/revoke`, {
+        method: "POST",
+        body: new URLSearchParams({ token, client_id: "pi-env" }),
+      }),
+    );
+  /** Lets the agent's first chat change files on a PC for a minute. */
+  const give = (l: Lane, computer: string) =>
+    runInDurableObject(l.stub, (_instance, state) => {
+      const { sql } = state.storage;
+      const { id } = sql
+        .exec<{ id: number }>("SELECT id FROM conversations ORDER BY id LIMIT 1")
+        .one();
+      const now = Date.now();
+      new ComputerStore(sql).putSessionGrant(
+        {
+          conversationId: id,
+          computer,
+          expiresAt: now + 60_000,
+          mark: { count: 0, entry: Number.MAX_SAFE_INTEGER - 1 },
+        },
+        now,
+      );
+      return id;
+    });
+
+  it("has one row for each thing the owner or the PC did, and none for what changed nothing", async () => {
+    const l = lane();
+    const id = serverId();
+    const first = await enroll(l, id, { name: "Desk PC" });
+    // The switch as it is, the folders as they are, access nobody has.
+    await l.admin("POST", "/switch", { enabled: true });
+    await l.admin("POST", "/roots", { computer: id, roots: [] });
+    await l.admin("POST", "/end-access", { computer: id });
+    expect(await lines(l)).toEqual([
+      "switch ok null: Turned Computers on",
+      "pair ok Desk PC: Paired",
+    ]);
+
+    await l.admin("POST", "/roots", { computer: id, roots: ["/srv/a", "/srv/b"] });
+    await l.admin("POST", "/roots", { computer: id, roots: ["/srv/b", "/srv/a"] });
+    await l.admin("POST", "/roots", { computer: id, roots: ["/srv/b", "/srv/c"] });
+    const chat = await give(l, id);
+    await l.admin("POST", "/end-access", { computer: id });
+    await l.admin("POST", "/end-access", { computer: id });
+    expect((await audit(l)).rows[0]).toMatchObject({ kind: "end_access", conversationId: chat });
+    await l.admin("POST", "/revoke", { computer: id });
+    await l.admin("POST", "/revoke", { computer: id });
+    const again = await enroll(l, id, { computer: id });
+    // Paired again while it still had its grant: that ends the old one, and is one row too.
+    const third = await enroll(l, id, { computer: id });
+    expect((await lines(l)).slice(2)).toEqual([
+      "roots ok Desk PC: Added /srv/a, /srv/b",
+      "roots ok Desk PC: Added /srv/c. Removed /srv/a",
+      "end_access ok Desk PC: Ended the time to change files and run commands",
+      "revoke ok Desk PC: Revoked by the owner",
+      "pair ok Desk PC: Paired again, with the folders it had",
+      "pair ok Desk PC: Paired again, with the folders it had",
+    ]);
+
+    await l.admin("POST", "/switch", { enabled: false });
+    expect((await uninstall(l, third.tokens.refresh_token!)).status).toBe(200);
+    expect((await uninstall(l, third.tokens.refresh_token!)).status).toBe(200);
+    await l.admin("POST", "/remove", { computer: id });
+    // Read while Computers is off, and of a PC that is gone.
+    expect((await lines(l, `?computer=${id}`)).slice(-2)).toEqual([
+      "revoke ok Desk PC: Signed itself out: pi-env was uninstalled on it",
+      "remove ok Desk PC: Removed by the owner, with its folders",
+    ]);
+    expect((await lines(l)).slice(-3)[0]).toBe(
+      "switch ok null: Turned Computers off: every computer is paused",
+    );
+
+    // No code or token, in any form it is typed in.
+    const table = await runInDurableObject(l.stub, (_instance, state) =>
+      JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${AUDIT_TABLE}`).toArray()),
+    );
+    for (const { code, tokens } of [first, again, third]) {
+      for (const secret of [
+        code,
+        code.replaceAll("-", ""),
+        tokens.access_token!,
+        tokens.refresh_token!,
+      ]) {
+        expect(table).not.toContain(secret);
+      }
+    }
+  });
+
+  it("removes a paired PC with one row", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    await l.admin("POST", "/remove", { computer: machine.id });
+    expect((await lines(l)).slice(2)).toEqual([
+      "remove ok Test PC: Removed by the owner, with its folders",
+    ]);
+  });
+
+  it("pages by limit and before, and refuses any other query", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    for (const root of ["/srv/a", "/srv/b", "/srv/c"]) {
+      await l.admin("POST", "/roots", { computer: machine.id, roots: [root] });
+    }
+    const first = await audit(l, "?limit=2");
+    expect(first.hasMore).toBe(true);
+    const rest = await audit(l, `?limit=3&before=${first.rows[1]!.id}`);
+    // Exactly the last page: no more after it.
+    expect(rest.hasMore).toBe(false);
+    expect([...first.rows, ...rest.rows]).toEqual((await audit(l)).rows);
+    expect(first.rows[0]!.at).toBe(new Date(first.rows[0]!.at).toISOString());
+    expect(await audit(l, `?computer=${serverId()}`)).toEqual({ rows: [], hasMore: false });
+    for (const query of [
+      "?limit=0",
+      "?limit=101",
+      "?limit=1.5",
+      "?limit=",
+      "?limit=2&limit=2",
+      "?before=0",
+      "?before=-1",
+      "?before=99999999999999999999",
+      "?before=x",
+      "?computer=Desk",
+      "?computer=",
+      "?kind=tool",
+    ]) {
+      expect((await l.admin("GET", `/audit${query}`)).status, query).toBe(400);
+    }
+    // Settings' own route passes its query on the same way.
+    const settings = (query: string) =>
+      l.call(withSpikeToken(`${base}/api/computers/audit${query}`));
+    expect(await (await settings("?limit=2")).json()).toEqual(first);
+    expect((await settings("?limit=0")).status).toBe(400);
+    expect((await l.call(new Request(`${base}/api/computers/audit`))).status).toBe(401);
+  });
+
+  it("comes back from a backup, and a row added after gets a higher id", async () => {
+    const l = lane();
+    const machine = await pair(l);
+    await l.admin("POST", "/roots", { computer: machine.id, roots: ["/srv/a"] });
+    const before = await audit(l);
+    expect(isUnexportedTable(AUDIT_TABLE)).toBe(false);
+    const call = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+      const response = await l.call(
+        new Request(`${base}/api/admin${path}`, {
+          method,
+          headers: { Authorization: `Bearer ${ADMIN}`, "Content-Type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+      expect(response.status, path).toBe(200);
+      return (await response.json()) as T;
+    };
+    const header = await call<ExportHeader>("POST", "/export/begin");
+    const rows: ExportRow[] = [];
+    let next: ExportPage["next"];
+    do {
+      const cursor =
+        next === undefined ? "" : `?cursor=${encodeURIComponent(JSON.stringify(next))}`;
+      const page = await call<ExportPage>("GET", `/export/page${cursor}`);
+      rows.push(...page.rows);
+      next = page.next;
+    } while (next !== undefined);
+    expect(await call("POST", "/export/end")).toMatchObject({ consistent: true });
+    // Gone after the restore, and its id is free again: the rows there were are what counts.
+    await l.admin("POST", "/roots", { computer: machine.id, roots: [] });
+
+    await call("POST", "/restore/begin", { header, confirm: MIPI_VERSION });
+    await call("POST", "/restore/rows", { rows });
+    const counts: Record<string, number> = {};
+    for (const { table } of rows) counts[table] = (counts[table] ?? 0) + 1;
+    await call("POST", "/restore/end", { rows: counts });
+    expect(await audit(l)).toEqual(before);
+    // The pairing didn't come back: pairing it again is the next row.
+    await enroll(l, machine.id, { computer: machine.id });
+    const after = await audit(l);
+    expect(after.rows.slice(1)).toEqual(before.rows);
+    expect(after.rows[0]).toMatchObject({ kind: "pair", id: before.rows[0]!.id + 1 });
   });
 });
 

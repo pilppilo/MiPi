@@ -34,13 +34,18 @@ import {
   type Frame,
 } from "../src/extensions/optional/computers/frames.ts";
 import { parsePath, resolvePath } from "../src/extensions/optional/computers/paths.ts";
-import { createPcTools, SafeStream } from "../src/extensions/optional/computers/pi-tools.ts";
+import {
+  createPcTools,
+  SafeStream,
+  type WorkspaceOf,
+} from "../src/extensions/optional/computers/pi-tools.ts";
 import { ComputerOffline } from "../src/extensions/optional/computers/relay.ts";
 import {
   PiEnvError,
   PiEnvSession,
   SessionLost,
 } from "../src/extensions/optional/computers/session.ts";
+import { FakeAudit } from "./helpers/fake-access.ts";
 import { FakePc, linuxPc } from "./helpers/fake-pc.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -481,12 +486,15 @@ describe("the wrapped tools on a harness", () => {
       connected: Promise.resolve(),
       connecting: () => {},
     };
-    const tools = createPcTools(async () => ({
+    const audit = new FakeAudit();
+    const workspaceOf: WorkspaceOf = async () => ({
       kind: "ok",
       workspace: {
         computer: { ...DESK, roots: [ROOT] },
         root: ROOT,
         access: {
+          record: (event) => audit.record(event),
+          settle: (id, outcome) => audit.settle(id, outcome),
           enabled: () => true,
           paired: () => true,
           // The owner said yes already: `computers-grant.test.ts` covers the asking.
@@ -511,7 +519,8 @@ describe("the wrapped tools on a harness", () => {
           },
         },
       },
-    }));
+    });
+    const tools = createPcTools(workspaceOf, () => audit);
     const composition = composeMipi({
       models,
       model: { provider: "faux", modelId: "faux-1" },
@@ -555,7 +564,7 @@ describe("the wrapped tools on a harness", () => {
       return result;
     };
     const origins = () => harness.commit((tx) => readOrigins(tx, chat.id), ctx);
-    return { harness, chat, call, start, origins, state };
+    return { harness, chat, call, start, origins, state, audit };
   }
 
   it("reads, edits and writes, with one session per call and the chat marked as the PC's", async () => {
@@ -776,7 +785,10 @@ describe("the wrapped tools on a harness", () => {
   );
 
   it("marks every tool that changes something, so no profile but main could offer it as it is", () => {
-    const tools = createPcTools(async () => ({ kind: "refused", result: { output: [] } }));
+    const tools = createPcTools(
+      async () => ({ kind: "refused", result: { output: [] } }),
+      () => undefined,
+    );
     expect(tools.map(({ name, replay, writesOutside }) => [name, replay, writesOutside])).toEqual([
       ["read", "safe", undefined],
       ["edit", "unsafe", true],

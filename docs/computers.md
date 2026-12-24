@@ -34,7 +34,18 @@ Settings → Computers → **Computers**. It is off on every lane, existing ones
 
 While computers are off, each PC's helper keeps trying, up to every 30 seconds, and each try wakes MiPi just to be refused: about 2,880 wake-ups a day per PC. That is well within the Workers free plan for a few PCs. To stop it, stop the helper on the PC (or remove the PC).
 
+### Turning it on for production
+
+Production starts with computers off and nothing paired: PCs, folders and bot switches are each lane's own. Once the version you want is deployed there:
+
+1. Add the three Bypass applications for production's hostname, with the paths `v1/oauth`, `v1/servers` and `v1/pair` (section 2).
+2. Signed out, open `https://<production>/v1/pair/install.sh` and `/v1/pair/install.ps1`: each answers `200`. `/v1/servers` answers `404`, and `/api/unlock` is still refused by Access.
+3. Turn on Settings → Computers, pair each PC with production's own command, and set its folders. A PC's pi-env connects to one lane: production's command moves a PC there from staging, where it then shows as offline until you remove it.
+4. Turn on the switch of each bot that needs it, then go through "Verify (per lane)" below.
+
 ## 4. Pair a PC
+
+**On Linux** you need `curl`, `tar` and systemd. **On Windows**, install [Git for Windows](https://git-scm.com/download/win) first: `bash` and **Check** run in its Git Bash, and without it only `powershell` runs commands there. Use a normal PowerShell window, not an administrator one.
 
 In Settings → Computers → **Installation commands**, copy the command for the computer you want to pair. For example, replace the address below with your lane.
 
@@ -46,9 +57,13 @@ curl -fsSL 'https://mipi-staging.example.com/v1/pair/install.sh' | sh
 Invoke-Expression (Invoke-RestMethod 'https://mipi-staging.example.com/v1/pair/install.ps1')
 ```
 
-The installers use `curl` and `tar` to download and unpack the official pi-env 1.11.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows, install Git for Windows first if you use a MiPi feature that runs Git Bash. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
+The installers use `curl` and `tar` to download and unpack the official pi-env 1.11.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
 
-When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code**, name the computer if you like, then approve it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer. Run the same one-liner again to update the installation, or to start pi-env again if it stopped. It keeps an installed pi-env of the same or a newer version. If pi-env runs on Linux but misbehaves, restart it with `systemctl --user restart pi-env`: the one-liner leaves a running one alone. On Windows it stops the installed pi-env first and waits for it to exit, and starts it again if the installation fails.
+When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code**, name the computer if you like, then approve it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer, then press **Check**: it says "Works" once a command ran there. On the PC, `pi-env status` shows `relay: connected`.
+
+### Update or repair pi-env
+
+**Check** also compares the PC's pi-env with the version MiPi is built for, and says so when they differ ("pi-env … differs from expected …"); `pnpm computers check` prints the same warning. Run the same one-liner again to update the installation, or to start pi-env again if it stopped. It keeps an installed pi-env of the same or a newer version. If pi-env runs on Linux but misbehaves, restart it with `systemctl --user restart pi-env`: the one-liner leaves a running one alone. On Windows it stops the installed pi-env first and waits for it to exit, and starts it again if the installation fails.
 
 ### Bring back a revoked PC
 
@@ -98,6 +113,7 @@ pnpm computers folders --computer <id> [<folder>]   # folder names in a folder (
 pnpm computers roots  --computer <id> /home/me/src/MiPi "C:\Users\me\src\MiPi"
 pnpm computers revoke --computer <id>      # its connection drops and its tokens stop at once
 pnpm computers remove --computer <id>      # revoked and forgotten
+pnpm computers audit  [--computer <id>] [--limit <n>] [--before <row id>]   # what happened, newest first (section 7)
 ```
 
 **Uninstalling pi-env on the PC** (`pi-env uninstall`, there) is separate from removing it here. From pi-env 1.11.0 it signs the PC out of MiPi first, also while Computers is off, so the PC then shows as revoked with its name and folders kept; choose **Remove** to forget it. An installation that still has pi-env 1.10.0 only removes itself: the PC shows as offline until you revoke or remove it. If MiPi can't be reached, 1.11.0 removes nothing and says so; `pi-env uninstall --force` goes on anyway, and you then revoke or remove the PC here.
@@ -142,9 +158,43 @@ The first time a chat wants to change a file or run a command on a PC, it shows 
 - **A command already running** when the time is up, or when you press End now, may finish within its own limit (10 minutes at most). Stop ends it at once.
 - **A command has your full permissions on the PC.** It can reach anything you can, not only the folders, and what it sends over the network leaves from the PC, where MiPi can't see it.
 
+## 7. Activity
+
+Settings → Computers → **Activity** lists what happened on all your PCs, newest first; **Activity** under a PC lists only that one's. `pnpm computers audit` prints the same rows as JSON: 50 at a time, or `--limit` up to 100, and `--before` with the last row's `id` for the ones before it. Both work while Computers is off, and a removed PC's rows stay, under the name it had (`--computer` takes its id).
+
+| What is listed                                                                                 | How it can end                                        |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Turning Computers on or off; pairing a PC, or pairing it again; revoking and removing one      | done                                                  |
+| A PC that signed itself out with `pi-env uninstall`, as revoked                                | done                                                  |
+| Folders added or removed in Settings or from the command line                                  | done                                                  |
+| A card for a folder, or for changing files and running commands (with how long you allowed it) | approved, denied (also when nobody answered), refused |
+| **End now**, once for each chat it ended                                                       | done                                                  |
+| Each file read or changed, folder listed and command run by a bot                              | done, refused, failed, not finished                   |
+| A call from a reminder, the relay, another bot or a cobot that may not make it, with no PC     | refused                                               |
+
+- **Refused** is one of MiPi's rules, such as a path outside the folder, or a yes that no longer held when you gave it (the chat was stopped, the PC revoked, Computers turned off). **Failed** is the PC: offline, an error, or a command that ended with another exit code than 0.
+- **Not finished** (`aborted` in the JSON) is what a call says from the moment it starts. It stays so when you stop the chat, or when a deploy or restart cuts the call off, so a command that may have run is never missing.
+- **What a row says:** the tool and the path, or the start of the command, on one line of at most 240 characters. Never a file's contents, what is written into it, what a command printed, a pairing code or a token.
+- **A command is shown as it was typed.** A password or key typed into one can be read in the list and in every backup, so don't have bots put one there.
+- **It keeps the newest 500 rows** for all PCs together. Older ones go as new ones come in.
+
+Looking at the list of PCs, the setup status or choosing a folder with `computer_use` asks nothing of a PC, so it isn't listed. Neither is a call that found Computers off or named no PC.
+
+## Troubleshooting
+
+| What you see                                             | What it is, and what to do                                                                                                                                                                                           |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Paused**, or "Computers is turned off"                 | The switch is off. Turn it on in Settings → Computers: paired PCs come back within about 30 seconds.                                                                                                                 |
+| **Offline**                                              | Paired, but not connected: asleep, off, without a network, or pi-env isn't running. Wake it and run `pi-env status` there; if pi-env stopped, run the install command again.                                         |
+| **Revoked: pair it again**, `revoked` in `pi-env status` | It was revoked, or pi-env was uninstalled on it. **Pair again with a recovery code**; the plain install command doesn't bring it back. Activity says which it was.                                                   |
+| "… pings woke MiPi" (`fallbackPings` above 0)            | The PC's idle ping isn't the one Cloudflare answers for MiPi, so each one wakes the agent. Press **Check**, and run the install command again if the version differs. If it keeps growing, it is a bug (ledger L25). |
+| A console window on Windows                              | pi-env runs in it, and closing it disconnects the PC. Leave it open until MIPI-163 lands.                                                                                                                            |
+| "the computer has no bash to run it with"                | Install Git for Windows on that PC.                                                                                                                                                                                  |
+| Offline for good after pi-env was uninstalled on it      | pi-env 1.10.0 removes itself without telling MiPi: **Remove** the PC here ("Uninstalling pi-env on the PC" above; MIPI-166).                                                                                         |
+
 ## Backups and restores
 
-The PC records (id, name, roots) and the on/off switch are in backups, and so is each bot's switch. Pairing codes, tokens, grants and the time a chat was given to change files are not: after a restore every PC must be paired again (with **Pair again** in Settings, or `--computer <id>`, so it keeps its record).
+The PC records (id, name, roots), the on/off switch and the activity list are in backups, and so is each bot's switch. Pairing codes, tokens, grants and the time a chat was given to change files are not: after a restore every PC must be paired again (with **Pair again** in Settings, or `--computer <id>`, so it keeps its record).
 
 ## Verify (per lane)
 
@@ -173,6 +223,7 @@ The PC records (id, name, roots) and the on/off switch are in backups, and so is
   - Approve again, then press **End now** in Settings → Computers: the next change asks again.
   - Ask it to write through a symbolic link (an NTFS junction on Windows), and to write `.env`: each is refused.
   - Set a reminder that writes a file there: it is refused, with no card, even while a yes is active.
+- In Settings → Computers → **Activity**, after one read, one approved command, one denied card and one **End now**: each is there with its PC and chat, and the command is shown but not what it printed. `pnpm computers audit --limit 5` shows the same rows.
 - With two folders allowed, ask for a file without saying where: MiPi chooses with `computer_use` first.
 - With a folder set and MiPi's switch on, ask MiPi on the web to read a file there: it answers from the file. Ask it to read `.env` there, or a file outside the folder, or through a link that leads out: each is refused. On Telegram from a reminder, the same ask is refused.
 - `pnpm computers folders --computer <id>` lists the home folder's folder names, without `.ssh`, on Linux and on Windows (where `AppData` is hidden too).

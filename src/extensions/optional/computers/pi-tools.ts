@@ -12,6 +12,7 @@
  *   awake between calls. The chat is marked as holding the PC's data (the egress lock) before the PC is asked anything.
  * - What the PC says reaches the model between tags, as data. A command's output is made safe as it streams, because a
  *   call that is stopped leaves the model what had streamed.
+ * - Each call is a row in the activity list (`audit.ts`), and so is each card once it is answered or expires.
  * - `structuredOutput` is dropped, so a program that calls the tool gets the same fenced text as the model.
  */
 import { awaitApproval } from "../../../agent/approvals.ts";
@@ -34,6 +35,8 @@ import {
   type ShellOutputSkip,
 } from "../../../agent/pi/tools.ts";
 import { attribute, defang, INVISIBLE_CLASS } from "../../../lib/fence.ts";
+import { type AuditLog, callLine } from "./audit.ts";
+import { auditedCall } from "./audited-call.ts";
 import {
   commandSeconds,
   DEFAULT_COMMAND_SECONDS,
@@ -44,6 +47,7 @@ import type { Requester } from "./files.ts";
 import { PiEnvError } from "./session.ts";
 import {
   type Approved,
+  recordNoGrant,
   requireSessionGrant,
   SESSION_GRANT_APPROVAL,
   type SessionGrants,
@@ -67,7 +71,8 @@ export type CallKind = "read" | "change" | "command";
  * that someone else joined meanwhile is refused then too.
  */
 export type WorkspaceOf = (
-  kind: CallKind,
+  /** The call, as the activity list names it. */
+  call: string,
   api: ToolExecutionApi,
   context: Context,
 ) => Promise<
@@ -212,7 +217,7 @@ function failureMessage(error: unknown, acted: boolean): string {
     : `Not done: ${reason}`;
 }
 
-/** Runs one of Pi's tools in `workspace`. */
+/** Runs one of Pi's tools in `workspace`. `failed` gets the error behind a result that says why the call failed. */
 async function run(
   tool: PiTool,
   kind: CallKind,
@@ -220,6 +225,7 @@ async function run(
   api: ToolExecutionApi,
   context: Context,
   workspace: Workspace,
+  failed: (error: unknown) => void,
 ): Promise<ToolExecutionResult> {
   const { computer, root } = workspace;
   const call = callSession(workspace, () =>
@@ -256,6 +262,7 @@ async function run(
   } catch (error) {
     // Stopped: Pi Durable settles the call itself.
     if (context.abortSignal?.aborted) throw error;
+    failed(error);
     result = {
       ...(kind === "command" ? {} : { output: [] }),
       isError: true,
@@ -357,11 +364,22 @@ const LIMITS = {
 /** What Pi's own tools cut their output to: the limits the descriptions below give, whatever Pi's defaults become. */
 const PI_LIMITS = { maxBytes: OUTPUT_BYTES, maxLines: OUTPUT_LINES } as const;
 
+/** What a refusal said, for the activity list. */
+const refusalOf = ({ output }: ToolExecutionResult): string =>
+  (output ?? [])
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("")
+    .replace(/^Not done: /, "");
+
+/** The running gateway's activity list; none while computers aren't running. */
+export type AuditLogOf = (api: ToolExecutionApi) => AuditLog | undefined;
+
 /** Everything about a wrapped tool but its name and what it says of itself. */
 const wrapped = (
+  name: string,
   kind: CallKind,
   tool: PiTool,
-  workspaceOf: WorkspaceOf,
+  { workspaceOf, logOf }: { readonly workspaceOf: WorkspaceOf; readonly logOf: AuditLogOf },
   parameters: object = tool.parameters,
 ): Omit<ToolRegistration, "name" | "label" | "description"> => ({
   parameters,
@@ -379,6 +397,9 @@ const wrapped = (
       }),
   ...(kind === "change" ? {} : { outputLimits: LIMITS[kind] }),
   execute: async (args, api, context) => {
+    const given = args as Record<string, unknown>;
+    // Never what a file is to hold: only where it is, or the command.
+    const line = callLine(name, String(kind === "command" ? given.command : given.path));
     let approved: Approved | undefined;
     if (kind !== "read" && api.wake !== undefined) {
       // First, as every tool that asks does: a no, with its note, is reported whatever else changed meanwhile.
@@ -387,6 +408,13 @@ const wrapped = (
         case "park":
           return answer.park;
         case "refused":
+          await recordNoGrant(
+            api,
+            context,
+            logOf(api),
+            "denied",
+            answer.reason === "expired" ? "the card expired unanswered" : undefined,
+          );
           return answer.result;
         case "approved":
           approved = answer;
@@ -397,8 +425,14 @@ const wrapped = (
         }
       }
     }
-    const checked = await workspaceOf(kind, api, context);
-    if (checked.kind === "refused") return checked.result;
+    const checked = await workspaceOf(line, api, context);
+    if (checked.kind === "refused") {
+      if (approved !== undefined) {
+        const why = `approved, but ${refusalOf(checked.result)}`;
+        await recordNoGrant(api, context, logOf(api), "refused", why);
+      }
+      return checked.result;
+    }
     const { workspace } = checked;
     if (kind !== "read") {
       const step = await requireSessionGrant(
@@ -421,19 +455,25 @@ const wrapped = (
         }
       }
     }
-    return run(tool, kind, args as Record<string, unknown>, api, context, workspace);
+    return auditedCall(
+      workspace.access,
+      { computer: workspace.computer, conversationId: api.conversationId, summary: line },
+      context,
+      (failed) => run(tool, kind, given, api, context, workspace, failed),
+    );
   },
 });
 
 /** The five tools, wrapped. */
-export function createPcTools(workspaceOf: WorkspaceOf): ToolRegistration[] {
+export function createPcTools(workspaceOf: WorkspaceOf, logOf: AuditLogOf): ToolRegistration[] {
+  const of = { workspaceOf, logOf };
   const read: ToolRegistration = {
     name: "read",
     label: "Read a computer file",
     description:
       `Read a text file on the owner's computer. Returns up to ${OUTPUT_LINES} lines or ${OUTPUT_BYTES / 1024} KB; read on ` +
       `with offset (a line number) and limit. Images and other binary files are not read. ${IN_FOLDER}`,
-    ...wrapped("read", createReadTool(PI_LIMITS), workspaceOf),
+    ...wrapped("read", "read", createReadTool(PI_LIMITS), of),
   };
   const edit: ToolRegistration = {
     name: "edit",
@@ -442,7 +482,7 @@ export function createPcTools(workspaceOf: WorkspaceOf): ToolRegistration[] {
       "Change a text file on the owner's computer by exact replacement. Each edits[].oldText must match one place in the " +
       "original file, and edits must not overlap: merge changes to nearby lines into one. Links are not followed. " +
       IN_FOLDER,
-    ...wrapped("change", createEditTool(), workspaceOf),
+    ...wrapped("edit", "change", createEditTool(), of),
   };
   const write: ToolRegistration = {
     name: "write",
@@ -450,22 +490,23 @@ export function createPcTools(workspaceOf: WorkspaceOf): ToolRegistration[] {
     description:
       "Write a whole file on the owner's computer, replacing what it held, and make its folders if they are missing. " +
       `Links are not followed. ${IN_FOLDER}`,
-    ...wrapped("change", createWriteTool(), workspaceOf),
+    ...wrapped("write", "change", createWriteTool(), of),
   };
   const bash: ToolRegistration = {
     name: "bash",
     label: "Run on a computer",
     description: shellDescription("bash"),
-    ...wrapped("command", createBashTool(PI_LIMITS), workspaceOf, shellParameters("bash")),
+    ...wrapped("bash", "command", createBashTool(PI_LIMITS), of, shellParameters("bash")),
   };
   const powershell: ToolRegistration = {
     name: "powershell",
     label: "Run on a computer",
     description: shellDescription("PowerShell"),
     ...wrapped(
+      "powershell",
       "command",
       createPowerShellTool(PI_LIMITS),
-      workspaceOf,
+      of,
       shellParameters("PowerShell"),
     ),
   };

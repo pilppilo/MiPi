@@ -1820,3 +1820,26 @@ button.approval-row:active:not(:disabled) {
   max-block-size: 320px;
   overflow-y: auto;
 }
+
+/* The activity list: what happened and how it ended on one line, then the summary, which wraps at any width. */
+.computers-activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.computers-activity-head > .vault-badge {
+  flex: none;
+}
+
+.computers-activity-summary,
+.computers-activity-where {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.computers-activity-summary {
+  color: var(--ink);
+}

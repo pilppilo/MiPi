@@ -1,8 +1,8 @@
 /**
  * Settings → Computers (MIPI-153 Milestone 3a): the owner's own PCs. The master switch turns computers on or pauses
  * them (off keeps the pairings); each bot's switch lets it use them (off for every bot, MiPi included; a cobot follows
- * its bot); and each PC is paired, given its project folders, checked, revoked or removed here. Over `/api/computers`,
- * except the bots' switches, which are core's `conversation.configure` (`toolGroups`).
+ * its bot); and each PC is paired, given its project folders, checked, revoked or removed here. What happened on them is
+ * on a page of its own, for all PCs or for one (`ComputersActivity.tsx`). Over `/api/computers`, except the bots' switches, which are core's `conversation.configure` (`toolGroups`).
  */
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { installCommands } from "../lib/computer-install.ts";
@@ -18,6 +18,7 @@ import {
   type FolderListing,
   type PairingCode,
   parentPath,
+  shortId,
 } from "./computers-api.ts";
 import {
   ActionRow,
@@ -32,7 +33,8 @@ import {
   PILL_ICONS,
   SwitchRow,
 } from "./settings-ui.tsx";
-import { Page } from "./settings-nav.tsx";
+import { ComputersActivity } from "./ComputersActivity.tsx";
+import { keyedPage, Page, PageStack, usePages } from "./settings-nav.tsx";
 
 /** The tool group the bots' switches turn on (`src/extensions/profiles.ts`). */
 export const COMPUTERS_TOOL_GROUP = "computers";
@@ -98,9 +100,6 @@ export function accessText(
     .join(" · ");
 }
 
-/** Enough of a PC's id to tell two with one name apart; the chat card and `computer_setup` name PCs the same way. */
-const shortId = (id: string): string => id.slice(0, 8);
-
 /**
  * Names more than one PC has, by their lower-case form: a bot asked for a PC by name compares without case too
  * (`pick` in `computers/tools.ts`).
@@ -115,6 +114,12 @@ export function duplicateNames(computers: readonly ComputerView[]): ReadonlyMap<
   }
   return twice;
 }
+
+/** The activity of every PC, or of one, which keeps its name here while the page is open. */
+type ComputersPage = {
+  readonly kind: "activity";
+  readonly computer?: { readonly id: string; readonly name: string };
+};
 
 export function SettingsComputersSection({
   disabled,
@@ -138,6 +143,8 @@ export function SettingsComputersSection({
   const [checked, setChecked] = useState<
     Record<string, { readonly text: string; readonly waiting: boolean }>
   >({});
+
+  const { pages, open } = usePages<ComputersPage>();
 
   const load = async (signal?: AbortSignal): Promise<void> => {
     const loaded = await computersApi.list(signal);
@@ -194,6 +201,10 @@ export function SettingsComputersSection({
     );
   }
 
+  const chatName = (id: number): string => {
+    const chat = conversations.find((conversation) => conversation.id === id);
+    return chat === undefined ? `Chat ${id}` : label(chat);
+  };
   const locked = disabled || busy !== undefined;
   const bots = computerBots(conversations);
   const duplicates = duplicateNames(view.computers);
@@ -215,7 +226,7 @@ export function SettingsComputersSection({
     });
   };
 
-  return (
+  const list = (
     <Page title="Computers" actions={refresh}>
       {failure === undefined ? null : (
         <Notice tone="danger" role="alert">
@@ -261,6 +272,15 @@ export function SettingsComputersSection({
           )}
         </Group>
       )}
+
+      <Group label="Activity">
+        <NavRow
+          title="Activity"
+          detail="What happened on your PCs"
+          label="Activity on all computers"
+          onClick={() => open({ kind: "activity" })}
+        />
+      </Group>
 
       {pairing === undefined ? null : (
         <PairingCard
@@ -338,10 +358,10 @@ export function SettingsComputersSection({
               setBusy(undefined);
             }
           }}
-          access={accessText(computer.access, (id) => {
-            const chat = conversations.find((conversation) => conversation.id === id);
-            return chat === undefined ? `Chat ${id}` : label(chat);
-          })}
+          access={accessText(computer.access, chatName)}
+          onActivity={() =>
+            open({ kind: "activity", computer: { id: computer.id, name: computer.name } })
+          }
           onEndAccess={() =>
             void act(`end:${computer.id}`, async () =>
               setView(await computersApi.endAccess(computer.id)),
@@ -365,6 +385,24 @@ export function SettingsComputersSection({
         />
       ))}
     </Page>
+  );
+
+  return (
+    <PageStack>
+      {[
+        keyedPage("list", list),
+        ...pages.map(({ key, page }) =>
+          keyedPage(
+            key,
+            <ComputersActivity
+              computer={page.computer}
+              computers={view.computers}
+              chatName={chatName}
+            />,
+          ),
+        ),
+      ]}
+    </PageStack>
   );
 }
 
@@ -540,6 +578,7 @@ function ComputerGroup({
   onCheck,
   onRoots,
   access,
+  onActivity,
   onEndAccess,
   onPairAgain,
   onRevoke,
@@ -559,6 +598,7 @@ function ComputerGroup({
   ) => Promise<string | undefined>;
   /** The chats the owner let change files and run commands here for a while (`accessText`). */
   readonly access: string | undefined;
+  readonly onActivity: () => void;
   readonly onEndAccess: () => void;
   readonly onPairAgain: () => void;
   readonly onRevoke: () => void;
@@ -625,6 +665,11 @@ function ComputerGroup({
             </Pill>
           </InfoRow>
         )}
+        <NavRow
+          title="Activity"
+          label={`Activity on ${computer.name}${duplicate ? ` (${id})` : ""}`}
+          onClick={onActivity}
+        />
         {computer.roots.length === 0 ? (
           <InfoRow title="No folders yet" detail="Bots can't read files here until you add one." />
         ) : (

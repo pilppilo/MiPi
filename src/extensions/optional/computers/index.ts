@@ -18,6 +18,8 @@
  * - Milestone 4, in the same group: Pi Durable's `read`, `edit`, `write`, `bash` and `powershell`, wrapped
  *   (`pi-tools.ts`), in the folder the chat chose with `computer_use` (`workspace.ts`). All but `read` need the owner's
  *   time-limited yes (`session-grant.ts`).
+ *
+ * - Milestone 5: the activity list (`audit.ts`): what was paired, allowed and run on the PCs, and how it ended.
  */
 import type { MipiExtension } from "../../../agent/extensions.ts";
 import { defineExtension, section, type ToolRegistration } from "../../../agent/pi/durable.ts";
@@ -37,6 +39,7 @@ import {
   COMPUTER_USE_TOOL,
   createComputerTools,
   createWorkspaceOf,
+  runtimeAccess,
 } from "./tools.ts";
 
 /** The web door shows Settings → Computers while this is advertised. */
@@ -64,9 +67,9 @@ export const computersSection = section(COMPUTERS_OWNER, (input) =>
 );
 
 /** Every tool of the group, on the running gateway or a test's stand-in. */
-export const createAllTools = (accessOf?: AccessOf): ToolRegistration[] => [
+export const createAllTools = (accessOf: AccessOf = runtimeAccess): ToolRegistration[] => [
   ...createComputerTools(accessOf),
-  ...createPcTools(createWorkspaceOf(accessOf)),
+  ...createPcTools(createWorkspaceOf(accessOf), accessOf),
 ];
 
 export const computersExtension: MipiExtension = {
