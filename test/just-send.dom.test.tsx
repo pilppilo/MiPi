@@ -127,6 +127,48 @@ describe("waiting messages in the chat", () => {
     expect(ui.host.querySelector("[data-pending-id]")?.textContent).toBe("Youlook [Image]");
   });
 
+  it("says why a run ended, not Thinking, while a photo it left still waits", () => {
+    const failure = { taskId: 1, kind: "Run", message: "The model request failed" };
+    const queued = [waiting(7, "look", { imageCount: 1 })];
+    const ui = mount(chat({ queued, failure }, [photo]));
+    expect(doing(ui.host)).toBeUndefined();
+    expect(ui.host.querySelector('[role="alert"]')?.textContent).toContain("request failed");
+    // Held by a cap, say: nothing is about to run.
+    ui.rerender(chat({ queued }, [photo]));
+    expect(doing(ui.host)).toBeUndefined();
+    expect(ui.host.querySelectorAll("[data-pending-id] img")).toHaveLength(1);
+    // The next message is on its way: the last run's end is old news.
+    ui.rerender(chat({ queued, failure }, [photo, { ...photo, id: "next", submissionId: 8 }]));
+    expect(doing(ui.host)).toBe("Thinking");
+    expect(ui.host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("goes to the latest for a message just sent, not when a later one leaves a photo waiting", () => {
+    const live = { active: true, text: "Hello" };
+    const text: SendingMessage = { ...photo, id: "text", text: "and this", images: undefined };
+    const ui = mount(chat({ live }, [photo]));
+    const view = ui.host.querySelector<HTMLElement>(".transcript")!;
+    Object.defineProperties(view, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 200 },
+    });
+    const settle = () => act(() => vi.advanceTimersByTime(400));
+    ui.rerender(chat({ live }, [photo, text]));
+    settle();
+    expect(view.scrollTop).toBe(800);
+    act(() => {
+      view.scrollTop = 100;
+      view.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    const queued = [waiting(7, "look", { imageCount: 1 }), waiting(8, "and this")];
+    ui.rerender(chat({ live, queued }, [photo]));
+    settle();
+    expect(view.scrollTop).toBe(100);
+    ui.rerender(chat({ live, queued }, [photo, { ...text, id: "third", text: "more" }]));
+    settle();
+    expect(view.scrollTop).toBe(800);
+  });
+
   it("shows a waiting reminder as a reminder, below the owner's, and is no empty chat", () => {
     const ui = mount(
       chat({
@@ -145,6 +187,19 @@ describe("waiting messages in the chat", () => {
   it.each([
     ["queued", [waiting(7, "wheat")], [], "wheat", 0],
     ["on its way, with a photo", [], [photo], "look", 1],
+    [
+      "that is a reminder",
+      [
+        waiting(
+          5,
+          "Scheduled instruction due now: Water the plants\n\n[Notes for this run] Be brief.",
+          { mode: "followUp" },
+        ),
+      ],
+      [],
+      "Water the plants",
+      0,
+    ],
   ] as const)("lifts a message %s on a phone", async (_, queued, sending, text, images) => {
     phone = true;
     const writeText = vi.fn().mockResolvedValue(undefined);

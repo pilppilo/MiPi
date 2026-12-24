@@ -3,7 +3,7 @@ import type { Attachment } from "../../lib/chat-images.ts";
  * Messages on their way (MIPI-129): shown at once, and until the agent's own copy arrives, as an entry or in the queue.
  * Images use the durable submission and placement IDs (pi-ledger L8). Only text sends use the legacy caption match.
  */
-import type { PromptMode, QueuedInput, Stamp } from "../../protocol.ts";
+import type { PromptMode, QueuedInput } from "../../protocol.ts";
 import type { ConversationSnapshot } from "./session-state.ts";
 
 export interface SendingMessage {
@@ -93,7 +93,8 @@ export function stillSending(
       ? {
           ...message,
           afterEntry: Math.max(message.afterEntry, takenEntry),
-          queuedBefore: [...message.queuedBefore, ...takenQueued],
+          // A photo is told by its submission, never by what was queued before it.
+          ...(message.images ? {} : { queuedBefore: [...message.queuedBefore, ...takenQueued] }),
         }
       : message,
   );
@@ -141,9 +142,12 @@ const queuedCopy = (
         text.trim() === message.text,
   );
 
-/** A message the chat shows below the reply until a run takes it: this tab's own, with its pictures, or only the queue's. */
+/**
+ * A message the chat shows below the reply until a run takes it: this tab's own, with its pictures, or only the queue's.
+ * An own one with no `input` is still on its way.
+ */
 export type PendingRow =
-  | { readonly kind: "own"; readonly message: SendingMessage; readonly stamp?: Stamp | undefined }
+  | { readonly kind: "own"; readonly message: SendingMessage; readonly input?: QueuedInput }
   | { readonly kind: "queued"; readonly input: QueuedInput };
 
 /**
@@ -167,9 +171,7 @@ export function pendingRows(
       .filter((input) => input.mode === mode)
       .map((input) => {
         const message = own.get(input.submissionId);
-        return message === undefined
-          ? { kind: "queued", input }
-          : { kind: "own", message, stamp: input.stamp };
+        return message === undefined ? { kind: "queued", input } : { kind: "own", message, input };
       });
   return [...waiting("steer"), ...onTheWay, ...waiting("followUp")];
 }

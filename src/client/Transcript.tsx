@@ -103,7 +103,8 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const autoScrollStartedAtRef = useRef(0);
   const firstEntryRef = useRef<number | undefined>(undefined);
   const lastEntryRef = useRef<number | undefined>(undefined);
-  const lastSendingRef = useRef<string | undefined>(undefined);
+  /** The messages on their way at the last look: one not among them was just sent. */
+  const sendingRef = useRef<ReadonlySet<string>>(new Set());
   // A jump to a search hit (MIPI-132): scrolling to it, so position tracking mustn't pin to the latest meanwhile; and the
   // row marked, with the timer that unmarks it.
   const jumpScrollCleanupRef = useRef<(() => void) | undefined>(undefined);
@@ -186,8 +187,10 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const live = activeConversation?.live ?? null;
   // The failed reply's own line already says why, in the quiet chat.
   const failureInChat = !showSystem && activeConversation?.entries.at(-1)?.ended === "failed";
-  // Sent from here, and no run has begun yet: one is about to.
-  const starting = live?.active !== true && waiting.some(({ kind }) => kind === "own");
+  // On its way from here, and no run has begun yet: one is about to. Not a photo already queued, which an ended run or a
+  // hold can leave waiting.
+  const starting =
+    live?.active !== true && waiting.some((row) => row.kind === "own" && row.input === undefined);
   const doing =
     activeConversation === undefined || live?.retry !== undefined
       ? undefined
@@ -305,10 +308,11 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     const lastSending = session.sending.findLast(
       ({ conversationId }) => conversationId === activeConversationId,
     )?.id;
-    if (lastSending !== undefined && lastSending !== lastSendingRef.current) {
+    // The last one can also change as a later message leaves for the queue and a photo stays: nothing was sent then.
+    if (lastSending !== undefined && !sendingRef.current.has(lastSending)) {
       pinToLatestRef.current = true;
     }
-    lastSendingRef.current = lastSending;
+    sendingRef.current = new Set(session.sending.map(({ id }) => id));
     const conversationChanged = renderedConversationRef.current !== activeConversationId;
     const previousHeight = transcriptHeightRef.current;
     transcriptHeightRef.current = transcript.scrollHeight;
@@ -556,10 +560,14 @@ const ownPictures = (row: PendingRow): readonly string[] | undefined =>
     ? row.message.images?.map(({ mimeType, data }) => `data:${mimeType};base64,${data}`)
     : undefined;
 
-/** Its words, with `[Image]` for each picture only the agent has: the queue carries their number. */
+const waitingReminder = (row: PendingRow): string | undefined =>
+  row.kind === "queued" ? parseScheduledInstruction(row.input.text) : undefined;
+
+/** Its words as the chat shows them, with `[Image]` for each picture only the agent has: the queue has their number. */
 function pendingText(row: PendingRow): string {
   if (row.kind === "own") return row.message.text;
-  const { text, imageCount = 0 } = row.input;
+  const { imageCount = 0 } = row.input;
+  const text = waitingReminder(row) ?? row.input.text;
   return `${text}${" [Image]".repeat(imageCount)}`.trimStart();
 }
 
@@ -572,15 +580,14 @@ function PendingMessage({
   readonly showStamp: boolean;
 }) {
   const text = pendingText(row);
-  const stamp = row.kind === "own" ? row.stamp : row.input.stamp;
-  const scheduled = row.kind === "queued" ? parseScheduledInstruction(text) : undefined;
+  const stamp = row.input?.stamp;
   const shownStamp = showStamp && stamp !== undefined ? <MessageStamp stamp={stamp} /> : null;
-  if (scheduled !== undefined) {
+  if (waitingReminder(row) !== undefined) {
     return (
       <article className="transcript-message transcript-message--scheduled">
         <strong>{roleLabel.scheduled}</strong>
         {shownStamp}
-        <MessageText text={scheduled} />
+        <MessageText text={text} />
       </article>
     );
   }
