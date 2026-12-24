@@ -5,6 +5,11 @@ on:
     - cron: "17 15 * * 1"
   workflow_dispatch:
     inputs:
+      eval:
+        description: Which evals to run
+        type: choice
+        options: [proactive, action-check, decision-models]
+        default: proactive
       model:
         description: OpenCode Go model ID override
         type: string
@@ -25,7 +30,12 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - run: pnpm eval:action-check --probe
+        if: inputs.eval == 'decision-models'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
       - run: pnpm eval:proactive
+        if: inputs.eval == '' || inputs.eval == 'proactive'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MIPI_EVAL_MODEL: ${{ inputs.model }}
