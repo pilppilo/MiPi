@@ -21,6 +21,8 @@ if (process.platform !== "win32" || !process.env.CI) {
 const requests = [];
 let serverId;
 let redeemed;
+/** What `install.ps1` is served with: a test can break the launcher in it. */
+let served = (script) => script;
 const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
@@ -30,7 +32,7 @@ const server = createServer(async (request, response) => {
   switch (request.url) {
     case "/v1/pair/install.ps1":
       response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-      response.end(await installScript("windows", origin).text());
+      response.end(served(await installScript("windows", origin).text()));
       return;
     case "/v1/oauth/device":
       serverId = new URLSearchParams(body).get("server_id");
@@ -123,6 +125,7 @@ async function runsHidden(step) {
   assert.match(execute, /\\System32\\wscript\.exe$/i, step);
   assert.equal(args.toLowerCase(), `//b //nologo "${launcher}"`.toLowerCase(), step);
   const text = readFileSync(launcher, "latin1");
+  // oxlint-disable-next-line no-control-regex -- ASCII, control characters included.
   assert.match(text, /^[\x00-\x7f]*$/, `${step}: the launcher isn't plain ASCII`);
   const command = JSON.parse(/^var command = (".*");/.exec(text)[1]);
   assert.equal(command.toLowerCase(), `"${binary}" "agent"`.toLowerCase(), step);
@@ -182,6 +185,39 @@ try {
   assert.notEqual(thirdAgent, secondAgent);
   assert.equal(enrollment().serverId, id, "the recovery code changed the computer's id");
 
+  // The launcher can't be written: the install says so, and pi-env's own task keeps the PC online.
+  rmSync(launcher);
+  mkdirSync(launcher);
+  const unhidden = await oneLiner();
+  assert.notEqual(unhidden.code, 0, "the install should have said it couldn't hide pi-env");
+  await runningAgent("couldn't hide");
+  const { output: action } = await powershell(
+    `@((Get-ScheduledTask -TaskName '${task}').Actions)[0].Execute`,
+  );
+  assert.equal(action.trim().toLowerCase(), binary.toLowerCase());
+  rmSync(launcher, { recursive: true });
+
+  // The launcher runs but never starts pi-env: its task is ended first, or Windows would ignore the start of pi-env's own.
+  served = (script) => {
+    const hangs = script.replace("shell.Run(command, 0, true)", "WScript.Sleep(600000)");
+    assert.notEqual(hangs, script);
+    return hangs;
+  };
+  const hung = await oneLiner();
+  served = (script) => script;
+  assert.notEqual(hung.code, 0, "the install should have said pi-env did not start");
+  assert.match(hung.output, /pi-env did not start/);
+  await runningAgent("the launcher hung");
+  const { output: restoredAction } = await powershell(
+    `@((Get-ScheduledTask -TaskName '${task}').Actions)[0].Execute`,
+  );
+  assert.equal(restoredAction.trim().toLowerCase(), binary.toLowerCase());
+
+  const hidden = await oneLiner();
+  assert.equal(hidden.code, 0, hidden.output);
+  const hiddenAgent = await runningAgent("hidden again");
+  await runsHidden("hidden again");
+
   // As pi-env 1.10.0 leaves it, with no version recorded: from 1.11.0 an install over the same version keeps the binary,
   // and this one must replace it. A folder where pi-env writes the new one makes that fail, after the old agent stopped.
   const { version: _recorded, ...older } = enrollment();
@@ -192,7 +228,7 @@ try {
   assert.match(failed.output, /pi-env install exited with code 1/);
   const restored = await runningAgent("failed install");
   await runsHidden("failed install");
-  assert.notEqual(restored, thirdAgent);
+  assert.notEqual(restored, hiddenAgent);
   assert.equal(enrollment().serverId, id);
 
   // Stopped first, and from a copy: pi-env 1.11.0 doesn't wait for its agent to exit, and Windows can't delete a program
