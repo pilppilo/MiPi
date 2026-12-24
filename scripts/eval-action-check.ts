@@ -26,7 +26,9 @@ import {
   report,
 } from "./action-check-evals.ts";
 
-const AT_ONCE = 12;
+/** Few at a time, and patient: the provider limits how fast it is asked. MiPi itself asks a handful and tries twice. */
+const AT_ONCE = 3;
+const TRIES = 8;
 
 const { values } = parseArgs({
   options: {
@@ -58,13 +60,13 @@ async function loadCases(): Promise<ActionCheckCase[]> {
 
 const spent = new Map<string, { ms: number[]; cost: number; failed: number }>();
 
-/** One question to one model, with one retry, as MiPi asks it. */
+/** One question to one model. */
 const ask: AskModel = async (id, context) => {
   const model = listed.find((one) => one.id === id);
   if (model === undefined) throw new Error(`${MODEL_PROVIDER} lists no decision model ${id}.`);
   const total = spent.get(id) ?? { ms: [], cost: 0, failed: 0 };
   spent.set(id, total);
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < TRIES; attempt += 1) {
     const started = Date.now();
     const result = await models.classify(model, context, {
       signal: AbortSignal.timeout(10_000),
@@ -77,7 +79,9 @@ const ask: AskModel = async (id, context) => {
       return yes;
     }
     total.failed += 1;
-    if (attempt === 1) console.log(`no answer: ${(result.errorMessage ?? "").slice(0, 200)}`);
+    await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+    if (attempt === TRIES - 1)
+      console.log(`no answer: ${(result.errorMessage ?? "").slice(0, 200)}`);
   }
   return undefined;
 };
