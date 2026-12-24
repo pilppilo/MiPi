@@ -100,6 +100,8 @@ pnpm test    # Pi Durable runs for real on Durable Object SQLite; the model is f
 
 `pnpm check`, `pnpm ledger` and `pnpm arch:map` read the source through one extractor on the TypeScript compiler (`scripts/ts-extract.ts`, MIPI-121), never with text patterns, and stop with `file:line` on anything they can't read. Its tests run under `node --test` (`test/*.node.ts`) before Vitest, because workerd can't start the compiler's native binary.
 
+On GitHub, `check.yml` runs the same things side by side: `pnpm check` with `pnpm test:node`, the Vitest files split over several runners, and the smoke tests that need Docker, Windows or a real `pi-env`. The sandbox image is always built on `main`, and on a pull request only when it changes one of the image's files (`scripts/sandbox-image-changed.ts`). Staging deploys only when every job passed.
+
 `pnpm dev` runs the app locally; it needs `OPENCODE_API_KEY` in `.dev.vars` (copy `.dev.vars.example`). Deploys run from GitHub Actions with the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `OPENCODE_API_KEY` (from M1).
 
 ## Working with Pi Durable
