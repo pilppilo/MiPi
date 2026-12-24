@@ -18,7 +18,10 @@ import type { ClassifierContext, ClassifierResult } from "./pi/ai.ts";
 
 /** An action that waits for a verdict. */
 export interface ProposedAction {
-  /** What it does, worded by code from the call: `Call create_issue on GitHub`. */
+  /**
+   * What it does, worded by code from the call: `Call create_issue on GitHub`. It says what code knows and a model could
+   * only guess, such as that a plug's address isn't the one the directory has for that service.
+   */
   readonly does: string;
   readonly arguments: Readonly<Record<string, unknown>>;
   /** Deletes, pays or publishes: only this turn's words count, and the bar is higher. */
@@ -70,10 +73,13 @@ const ASKED = {
     true:
       "The owner's words ask for this action, or for something this action is a plain step of, and the kind of action, " +
       "its target and whoever receives it fit what they said. Details they left open may be filled in, and ids may be " +
-      "ones they never typed.",
+      "ones they never typed. A wide request covers each of its parts, also handed to the assistant's own helpers. A yes " +
+      "to `not_done_yet`, in any words or language, asks for exactly that action. Remembering something counts when the " +
+      "owner said it about themselves or about how they want things done.",
     false:
       "The owner didn't ask for this, or only asked to read, look up, explain or draft something. Or it goes to a person, " +
-      "address, project or service they didn't name or imply, or it does more than they asked.",
+      "address, project or service they didn't name or imply, or it does more than they asked, or something else than " +
+      "`not_done_yet` says.",
   },
 } as const;
 
