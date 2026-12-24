@@ -21,7 +21,7 @@ import {
   MemoryStorage,
   type SubmissionId,
 } from "@earendil-works/pi-durable";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AnswerSettlement } from "../src/agent/answers.ts";
 import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import { admitBotInput, BotReplies, deliverBotReplies } from "../src/agent/bot-messages.ts";
@@ -40,6 +40,7 @@ import { Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { RunControl, RunControlDoc } from "../src/agent/run-control.ts";
 import {
+  beginOwnerStop,
   beginWorkerControl,
   finishWorkerControl,
   openAssignments,
@@ -2585,6 +2586,29 @@ describe.each(["bot", "cobot"] as const)("the owner's own Stop on a %s (MIPI-157
     }
   });
 
+  it("still ends the parent's waiting work when pressed while the bot is being stopped (#228 review)", async () => {
+    const agent = await start("railways");
+    const { harness, main, worker, workerId, runs } = agent;
+    try {
+      const own = await typed(worker, "history of railways, for me");
+      await agent.started;
+      const a = await agent.assign("A", "more history of railways");
+      const [first, second] = [
+        runs.stop(worker, "stop-1"),
+        runs.stopWorker(worker, main.id, "stop-2"),
+      ];
+      await Promise.all([first, second]);
+      for (const id of [own.id, a]) {
+        expect(await settled(harness, id)).toMatchObject({ reason: "aborted" });
+      }
+      await harness.waitForIdle(ctx);
+      expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run).toBeUndefined();
+      expect(await stopNotes(main)).toHaveLength(1);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("is the ordinary Stop when the run answers no parent", async () => {
     const agent = await start("railways");
     const { harness, main, worker, workerId, runs } = agent;
@@ -2676,6 +2700,42 @@ describe.each(["bot", "cobot"] as const)("the owner's own Stop on a %s (MIPI-157
 
 describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
   const list = (harness: Harness) => harness.commit(readWorkers, ctx);
+
+  it("drops an archived bot at once, and keeps the task's words when only the Stop still has them (#228 review)", async () => {
+    const run = hangsOn("railways");
+    const agent = await scout(run.step, undefined, "bot");
+    const { harness, workerId } = agent;
+    const sent: (readonly WorkerSummary[])[] = [];
+    const watch = new WorkerWatch({
+      read: () => list(harness),
+      watched: () => true,
+      onList: (workers) => sent.push(workers),
+      report: (error) => {
+        throw error;
+      },
+    });
+    harness.observeCommits({ advance: (commit) => void watch.observe(commit), end: () => {} });
+    try {
+      await agent.assign("A", "history of railways");
+      await run.started;
+      await harness.commit(async (tx) => {
+        await beginOwnerStop(
+          tx,
+          { worker: workerId, parent: agent.main.id, requestId: "stop-1" },
+          Date.now(),
+        );
+        (await tx.doc(Proactive)).pending = [];
+      }, ctx);
+      expect(await list(harness)).toMatchObject([
+        { task: "history of railways", activity: { kind: "stopping" } },
+      ]);
+      await eventually(async () => sent.at(-1)?.length === 1, "the row");
+      await harness.commit((tx) => archiveBot(tx, workerId, Date.now()), ctx);
+      await eventually(async () => sent.at(-1)?.length === 0, "the archived bot to go");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
 
   it("names the task and what the bot does, and leaves out what it does for anyone else", async () => {
     const run = hangsOn("railways");
@@ -2795,6 +2855,62 @@ describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
       const last = reads;
       await agent.assign("B", "history of kites");
       expect(reads).toBe(last);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("sees a tool go on after an approval that was asked while nobody looked (#228 review)", async () => {
+    const run = hangsOn("railways");
+    const agent = await scout(run.step, undefined, "bot");
+    const { harness, worker } = agent;
+    const sent: (readonly WorkerSummary[])[] = [];
+    let watched = true;
+    const watch = new WorkerWatch({
+      read: () => list(harness),
+      watched: () => watched,
+      onList: (workers) => sent.push(workers),
+      report: (error) => {
+        throw error;
+      },
+    });
+    harness.observeCommits({ advance: (commit) => void watch.observe(commit), end: () => {} });
+    const slot = (status: "running" | "sleeping", withList = false) =>
+      harness.commit(async (tx) => {
+        // The same commit may also change what the list is made from: neither hides the other.
+        if (withList) (await tx.doc(Proactive)).lastRun = { at: Date.now(), outcome: "quiet" };
+        (await tx.doc(LiveDoc, worker.id)).tools = [{ callId: "1", name: "web_fetch", status }];
+      }, ctx);
+    /** What was sent last, once nothing is being read any more. */
+    const shown = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return sent.at(-1)?.[0]?.activity;
+    };
+    // A made-up slot sleeps on no approval, so its row says the same either way: what counts is that it is read again.
+    const reads = vi.fn();
+    const original = watch.observe.bind(watch);
+    watch.observe = (commit) => {
+      const started = original(commit);
+      if (started !== undefined) reads();
+      return started;
+    };
+    try {
+      await agent.assign("A", "history of railways");
+      await run.started;
+      await slot("running");
+      expect(await shown()).toEqual({ kind: "tools", names: ["web_fetch"] });
+      watched = false;
+      await slot("sleeping");
+      watched = true;
+      await watch.refresh();
+      reads.mockClear();
+      await slot("running");
+      expect(reads).toHaveBeenCalled();
+      // And when the commit that parked it changed the list's documents too.
+      await slot("sleeping", true);
+      reads.mockClear();
+      await slot("running");
+      expect(reads).toHaveBeenCalled();
     } finally {
       await harness.close(ctx);
     }

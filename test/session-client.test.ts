@@ -1159,6 +1159,33 @@ describe("drafts and instant send (MIPI-129)", () => {
       expect(await stopped).toBe(true);
     });
 
+    it("takes waiting work out while the bot itself is being stopped here, once however often it is pressed (#228 review)", async () => {
+      const made = working("queued");
+      const own = made.client.stopRun(6);
+      expect(made.client.getState().stopping.has(6)).toBe(true);
+      const stopped = made.client.stopWorker(1, 6);
+      expect(await made.client.stopWorker(1, 6)).toBe(false);
+      const presses = () => made.transport.sent.filter(({ type }) => type === "worker.stop");
+      expect(presses()).toHaveLength(1);
+      reply(made, []);
+      expect(await stopped).toBe(true);
+      // The bot's own Stop is still on its way: this one didn't end it.
+      expect(made.client.getState().stopping.has(6)).toBe(true);
+      const stop = made.transport.sent.find(({ type }) => type === "conversation.stop")!;
+      made.transport.receive({
+        type: "command.result",
+        command: "conversation.stop",
+        requestId: stop.requestId,
+        ok: true,
+        conversationId: 6,
+        withdrawn: [],
+      });
+      expect(await own).toBe(true);
+      // Answered: more work that waits there later can be stopped too.
+      void made.client.stopWorker(1, 6);
+      expect(presses()).toHaveLength(2);
+    });
+
     it("sends it again after a reconnect, and gives it up on an agent that doesn't know it", async () => {
       const made = working();
       const stopped = made.client.stopWorker(1, 6);

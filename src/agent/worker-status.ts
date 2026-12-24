@@ -9,6 +9,7 @@
 import { waitsForApproval } from "./approvals.ts";
 import { isArchived } from "./archive.ts";
 import { workParent } from "./bot-messages.ts";
+import { Bots } from "./conversations.ts";
 import {
   type CommitPublication,
   type ConversationId,
@@ -80,7 +81,8 @@ export async function readWorkers(tx: Tx): Promise<readonly WorkerSummary[]> {
       );
       workers.push({
         ...base,
-        task: line(stopped?.instruction ?? ""),
+        // After a restart its input may be settled and gone: the owner's Stop kept the words.
+        task: line(stopped?.instruction ?? ending.ownerStopped?.[0]?.text ?? ""),
         more: open.length,
         activity: { kind: "stopping" },
       });
@@ -118,7 +120,8 @@ const liveKey = (live: Live | undefined): string =>
   ]);
 
 const LIST_KINDS: ReadonlySet<string> = new Set(
-  [Proactive, WorkerControlDoc, WorkerEpochs].map(({ definition }) => definition.kind),
+  // `Bots` for an archive: the bot leaves the list in that commit, not once its run has ended.
+  [Proactive, WorkerControlDoc, WorkerEpochs, Bots].map(({ definition }) => definition.kind),
 );
 
 export interface WorkerWatchOptions {
@@ -147,9 +150,14 @@ export class WorkerWatch {
 
   /** Looks at one commit. Returns the read it started, if any (for `waitUntil`). */
   observe(publication: Pick<CommitPublication, "changes">): Promise<void> | undefined {
-    if (!this.#options.watched()) return undefined;
-    if (!publication.changes.some((change) => this.#matters(change))) return undefined;
-    return this.#read();
+    if (!this.#options.watched()) {
+      // This commit goes unseen: a run that later looks as it did before must still be read again.
+      this.#lives.clear();
+      return undefined;
+    }
+    // Every change is looked at, not only up to the first that matters: each brings `#lives` up to date.
+    const matters = publication.changes.filter((change) => this.#matters(change));
+    return matters.length === 0 ? undefined : this.#read();
   }
 
   /** The list as it is now, for a socket that just connected. */

@@ -251,6 +251,8 @@ export class SessionClient {
     stopping: new Set(),
     jump: undefined,
   };
+  // The strip's Stops still to be answered, by parent and bot: a second press sends nothing.
+  readonly #workerStops = new Set<string>();
   // Whether a message is being submitted: the next one waits for its answer, so they arrive in order.
   #submitting = false;
   #connection: Connection | undefined;
@@ -1606,7 +1608,8 @@ export class SessionClient {
    * go back to that bot's draft when its run was stopped. A failure shows on the session's error line.
    */
   readonly stopWorker = async (parentId: number, conversationId: number): Promise<boolean> => {
-    if (this.#state.stopping.has(conversationId)) return false;
+    const pressed = `${parentId}:${conversationId}`;
+    if (this.#workerStops.has(pressed)) return false;
     const stop = async (): Promise<StopResult> => {
       const result = await this.#runControl({
         type: "worker.stop",
@@ -1618,15 +1621,23 @@ export class SessionClient {
       const withdrawn = result.result.withdrawn ?? [];
       return { ok: true, withdrawn, kept: withdrawn.length === 0 };
     };
-    // Work that only waits is taken out at once, and the bot goes on with what it is doing: nothing there is stopping.
+    // Work that only waits is taken out, and the bot goes on with what it is doing: nothing there is stopping. Also while
+    // the bot itself is being stopped, or this work would start once that is done.
     const queued = this.#state.workers.some(
       (worker) =>
         worker.conversationId === conversationId &&
         worker.parentId === parentId &&
         worker.activity.kind === "queued",
     );
-    if (!queued) return this.#stopping(conversationId, stop);
-    return this.#takeBack(conversationId, stop);
+    if (!queued && this.#state.stopping.has(conversationId)) return false;
+    this.#workerStops.add(pressed);
+    try {
+      return await (queued
+        ? this.#takeBack(conversationId, stop)
+        : this.#stopping(conversationId, stop));
+    } finally {
+      this.#workerStops.delete(pressed);
+    }
   };
 
   /** Runs a Stop with the conversation marked as stopping, for every view of it. */
