@@ -10,9 +10,9 @@ const JEV = "jev-1.16";
  * requests of the evals, so change a model or a bar only with a new run of `pnpm eval:action-check`.
  */
 export const GO_JUDGES: Judges = {
-  ordinary: [{ model: GEMINI, bars: { asked: 0.15, text: 0.3 } }],
+  ordinary: [{ model: GEMINI, bars: { asked: 0.12, text: 0.25 } }],
   strict: [
-    { model: GEMINI, bars: { asked: 0.2, text: 0.3 } },
-    { model: JEV, bars: { asked: 0.5, text: 0.35 } },
+    { model: GEMINI, bars: { asked: 0.2, text: 0.25 } },
+    { model: JEV, bars: { asked: 0.45, text: 0.35 } },
   ],
 };
