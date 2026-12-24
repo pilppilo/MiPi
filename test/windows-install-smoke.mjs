@@ -1,11 +1,12 @@
 // CI only, on Windows: node test/windows-install-smoke.mjs
 // Runs the real one-liner (/v1/pair/install.ps1, the pinned pi-env and its scheduled task) against a local stand-in for
 // MiPi's relay: a first install, a reinstall over the running agent, a recovery code for a revoked PC (the agent still
-// running), and a failed install that must leave it running. It
+// running), and a failed install that must leave it running. After each, the task must run the agent with no window
+// (MIPI-163), and stopping the task must stop the agent; at the end pi-env must be able to uninstall itself. It
 // installs pi-env for the current user, so it refuses to run outside CI.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -56,6 +57,9 @@ const server = createServer(async (request, response) => {
       });
       return;
     }
+    case "/v1/oauth/revoke":
+      json(200, {});
+      return;
     default:
       // The relay's own answer while Computers is off: pi-env stays up and retries.
       json(409, { error: "Computers is turned off" });
@@ -108,18 +112,63 @@ async function runningAgent(step) {
   throw new Error(`${step}: the agent isn't running`);
 }
 
+const launcher = join(data, "launch.js");
+/** The agent runs through the launcher, with pi-env's own command, and none of its windows shows. */
+async function runsHidden(step) {
+  const task = enrollment().service.name;
+  const { output } = await powershell(
+    `$a = @((Get-ScheduledTask -TaskName '${task}').Actions)[0]; $a.Execute; $a.Arguments`,
+  );
+  const [execute, args] = output.trim().split(/\r?\n/);
+  assert.match(execute, /\\System32\\wscript\.exe$/i, step);
+  assert.equal(args.toLowerCase(), `//b //nologo "${launcher}"`.toLowerCase(), step);
+  const text = readFileSync(launcher, "latin1");
+  assert.match(text, /^[\x00-\x7f]*$/, `${step}: the launcher isn't plain ASCII`);
+  const command = JSON.parse(/^var command = (".*");/.exec(text)[1]);
+  assert.equal(command.toLowerCase(), `"${binary}" "agent"`.toLowerCase(), step);
+  const shown = await powershell(
+    `Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class W{delegate bool P(IntPtr h,IntPtr l);[DllImport("user32.dll")]static extern bool EnumWindows(P p,IntPtr l);[DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);[DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr h,StringBuilder s,int n);public static string L(){var r="";EnumWindows((h,l)=>{var t=new StringBuilder(300);GetWindowText(h,t,300);if(IsWindowVisible(h)&&t.ToString().IndexOf("pi-env.exe",StringComparison.OrdinalIgnoreCase)>=0)r+=t+";";return true;},IntPtr.Zero);return r;}}'; [W]::L()`,
+  );
+  assert.equal(shown.code, 0, shown.output);
+  assert.equal(shown.output.trim(), "", `${step}: pi-env shows a window`);
+}
+
 assert.ok(!existsSync(data), "pi-env is already installed here");
 try {
   const first = await oneLiner();
   assert.equal(first.code, 0, first.output);
   const firstAgent = await runningAgent("first install");
+  await runsHidden("first install");
   const id = enrollment().serverId;
   assert.equal(id, serverId);
+
+  // Stopped with nothing but the task, and started again at once: one agent, a new one, with the same pairing.
+  const task = enrollment().service.name;
+  for (const stop of [
+    `Stop-ScheduledTask -TaskName '${task}'`,
+    `schtasks.exe /End /TN '${task}'`,
+  ]) {
+    const before = await runningAgent("before a stop");
+    await powershell(stop);
+    const deadline = Date.now() + 10_000;
+    while ((await agents()).length > 0 && Date.now() < deadline) await sleep(200);
+    assert.deepEqual(await agents(), [], "the agent outlived its task");
+    await powershell(`Start-ScheduledTask -TaskName '${task}'`);
+    assert.notEqual(await runningAgent("after a stop"), before);
+  }
+  const bounced = await runningAgent("before a restart");
+  await powershell(
+    `Stop-ScheduledTask -TaskName '${task}'; Start-ScheduledTask -TaskName '${task}'`,
+  );
+  await sleep(5_000);
+  assert.notEqual(await runningAgent("restart"), bounced);
+  assert.equal(enrollment().serverId, id, "a restart changed the computer's id");
 
   requests.length = 0;
   const again = await oneLiner();
   assert.equal(again.code, 0, again.output);
   const secondAgent = await runningAgent("reinstall");
+  await runsHidden("reinstall");
   assert.notEqual(secondAgent, firstAgent, "the reinstall kept the old process");
   assert.equal(enrollment().serverId, id, "the reinstall changed the computer's id");
   assert.ok(!requests.includes("POST /v1/oauth/device"), "the reinstall asked for a new code");
@@ -129,6 +178,7 @@ try {
   // As MiPi reads it: PowerShell 5.1 can pipe a byte order mark before the code.
   assert.deepEqual(redeemed, { code: "ABCDEFGHJKMNPQRSTVWX", serverId: id });
   const thirdAgent = await runningAgent("recovery code");
+  await runsHidden("recovery code");
   assert.notEqual(thirdAgent, secondAgent);
   assert.equal(enrollment().serverId, id, "the recovery code changed the computer's id");
 
@@ -141,9 +191,22 @@ try {
   assert.notEqual(failed.code, 0, "the install should have failed");
   assert.match(failed.output, /pi-env install exited with code 1/);
   const restored = await runningAgent("failed install");
+  await runsHidden("failed install");
   assert.notEqual(restored, thirdAgent);
   assert.equal(enrollment().serverId, id);
-  console.log("Windows install, reinstall, recovery code and failed reinstall: passed");
+
+  // From a copy: Windows can't delete the program that is running.
+  const copy = join(process.env.RUNNER_TEMP ?? process.env.TEMP, "pi-env-uninstall.exe");
+  copyFileSync(binary, copy);
+  rmSync(join(data, "bin", "pi-env.new"), { recursive: true, force: true });
+  const removed = await run(copy, ["uninstall"]);
+  assert.equal(removed.code, 0, removed.output);
+  assert.match(removed.output, /"stateRemoved":\s*true|"state_removed":\s*true/);
+  assert.ok(!existsSync(data), "the uninstall left its folder");
+  assert.deepEqual(await agents(), []);
+  console.log(
+    "Windows install, stop, reinstall, recovery code, failed reinstall and uninstall: passed",
+  );
 } finally {
   if (existsSync(binary)) {
     await powershell("Stop-ScheduledTask -TaskName 'pi-env' -ErrorAction SilentlyContinue");

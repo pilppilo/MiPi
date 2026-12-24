@@ -52,10 +52,49 @@ fi
 }
 
 /**
+ * pi-ledger L25: what the Windows task runs instead of `pi-env.exe`, whose task opens a console window that ends the
+ * agent when it is closed. `wscript.exe` has no window and starts the agent hidden. Ending a task ends only the process it
+ * started, so this one starts itself a second time, to watch: the first holds a file open for as long as it lives, and
+ * once the second can delete that file, it ends the agent the first one left. JScript, since Windows is dropping VBScript.
+ * The installer puts `var command = "…";` before it, all in ASCII.
+ */
+const WINDOWS_LAUNCHER = `var shell = new ActiveXObject("WScript.Shell");
+var files = new ActiveXObject("Scripting.FileSystemObject");
+var self = WScript.ScriptFullName;
+function each(where, work) {
+  var found = GetObject("winmgmts:root/cimv2").ExecQuery("SELECT * FROM Win32_Process WHERE " + where);
+  for (var all = new Enumerator(found); !all.atEnd(); all.moveNext()) work(all.item());
+}
+if (WScript.Arguments.length > 0) {
+  var watched = WScript.Arguments(0);
+  var starter = 0;
+  each("Name = 'wscript.exe'", function (one) {
+    if (one.CommandLine && one.CommandLine.indexOf(watched) >= 0) starter = one.ParentProcessId;
+  });
+  while (files.FileExists(watched)) {
+    try { files.DeleteFile(watched); } catch (held) { WScript.Sleep(500); }
+  }
+  if (starter > 0) {
+    each("Name = 'pi-env.exe' AND ParentProcessId = " + starter, function (one) { one.Terminate(); });
+  }
+  WScript.Quit(0);
+}
+try { files.DeleteFile(self + ".*.tmp"); } catch (none) {}
+var held = self + "." + files.GetTempName();
+var open = files.CreateTextFile(held, true);
+shell.Run('"' + WScript.FullName + '" //B //Nologo "' + self + '" "' + held + '"', 0, false);
+WScript.Quit(shell.Run(command, 0, true));
+`;
+
+/**
  * pi-ledger L25: on Windows pi-env 1.11.0 ends the old agent's task but never waits for it to exit, so replacing its
  * running `pi-env.exe` fails (os error 5), and then it leaves the task stopped. So the script stops the installed agent
  * and waits first, and starts its task again if anything after that fails or is cancelled. It uses the ScheduledTasks
  * cmdlets because Windows PowerShell 5.1 turns `schtasks`' stderr into an error under `Stop`.
+ *
+ * pi-env's task then opens a console window, so its action is changed to run `WINDOWS_LAUNCHER` (`launch.js`, in pi-env's
+ * data folder) with the command pi-env gave it. Everything else about the task stays pi-env's. If that fails, the task
+ * is put back as it was: a window is better than a PC that is offline.
  */
 function windows(origin: string): string {
   return `$ErrorActionPreference = 'Stop'
@@ -72,6 +111,58 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('mipi-pi-env-' + [Guid]::NewGuid()
 New-Item -ItemType Directory -Path $work | Out-Null
 $oldTask = $null
 $installed = $false
+function Get-Agent { Get-Process -Name 'pi-env' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $oldBinary } }
+function Stop-Agent($task) {
+  if ($task) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
+  $deadline = (Get-Date).AddSeconds(10)
+  while (@(Get-Agent).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  Get-Agent | Stop-Process -Force -ErrorAction SilentlyContinue
+  $deadline = (Get-Date).AddSeconds(5)
+  while (@(Get-Agent).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  if (@(Get-Agent).Count) { throw 'The installed pi-env did not stop.' }
+}
+function Start-Agent($task) {
+  if (!@(Get-Agent).Count) { Start-ScheduledTask -TaskName $task }
+  $deadline = (Get-Date).AddSeconds(10)
+  while (!@(Get-Agent).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  if (!@(Get-Agent).Count) { throw 'pi-env did not start.' }
+}
+function Get-AgentTask {
+  if (!(Test-Path -LiteralPath $enrollment)) { return }
+  $service = (Get-Content -LiteralPath $enrollment -Raw -Encoding UTF8 | ConvertFrom-Json).service
+  if ($service -and $service.kind -eq 'schtasks') { $service.name }
+}
+function Hide-Agent($task) {
+  $launcher = Join-Path $data 'launch.js'
+  $stock = @((Get-ScheduledTask -TaskName $task).Actions)[0]
+  if ($stock.Execute -like '*wscript.exe' -and (Test-Path -LiteralPath $launcher)) { Start-Agent $task; return }
+  $program = $stock.Execute.Trim('"') -replace '^\\\\\?\\', ''
+  if ([IO.Path]::GetFullPath($program) -ne [IO.Path]::GetFullPath($oldBinary)) {
+    throw "The scheduled task $task does not run pi-env."
+  }
+  $command = ('"' + $program + '" ' + $stock.Arguments).Trim()
+  $literal = -join ($command.ToCharArray() | ForEach-Object {
+    if ($_ -cmatch '[A-Za-z0-9 .:_-]') { $_ } else { '\u{0:x4}' -f [int]$_ }
+  })
+  $js = 'var command = "' + $literal + '";' + [char]10 + @'
+${WINDOWS_LAUNCHER}'@
+  $hidden = @{
+    Execute = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    Argument = '//B //Nologo "' + $launcher + '"'
+  }
+  if ($stock.WorkingDirectory) { $hidden.WorkingDirectory = $stock.WorkingDirectory }
+  try {
+    Stop-Agent $task
+    [IO.File]::WriteAllText($launcher, $js, [Text.Encoding]::ASCII)
+    Set-ScheduledTask -TaskName $task -Action (New-ScheduledTaskAction @hidden) | Out-Null
+    Start-Agent $task
+  } catch {
+    $problem = $_
+    Set-ScheduledTask -TaskName $task -Action $stock -ErrorAction Continue | Out-Null
+    Start-ScheduledTask -TaskName $task -ErrorAction Continue
+    throw $problem
+  }
+}
 try {
   $archive = Join-Path $work 'pi-env.tgz'
   curl.exe -fsSL --proto '=https' --proto-redir '=https' '${archiveUrl}' -o $archive
@@ -86,24 +177,16 @@ try {
   $data = (& $piEnv paths --json | Out-String | ConvertFrom-Json).data
   if (!$data) { throw 'Could not find where pi-env keeps its files.' }
   $oldBinary = Join-Path $data 'bin\\pi-env.exe'
-  $oldAgents = { Get-Process -Name 'pi-env' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $oldBinary } }
   $enrollment = Join-Path $data 'agent.json'
-  if (Test-Path -LiteralPath $enrollment) {
-    $service = (Get-Content -LiteralPath $enrollment -Raw -Encoding UTF8 | ConvertFrom-Json).service
-    if ($service -and $service.kind -eq 'schtasks') { $oldTask = $service.name }
-  }
-  if ($oldTask) { Stop-ScheduledTask -TaskName $oldTask -ErrorAction SilentlyContinue }
-  $deadline = (Get-Date).AddSeconds(10)
-  while (@(& $oldAgents).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-  & $oldAgents | Stop-Process -Force -ErrorAction SilentlyContinue
-  $deadline = (Get-Date).AddSeconds(5)
-  while (@(& $oldAgents).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-  if (@(& $oldAgents).Count) { throw 'The installed pi-env did not stop.' }
+  $oldTask = Get-AgentTask
+  Stop-Agent $oldTask
   $gateway = '${origin.replaceAll("'", "''")}'
   if ($code) { $code | & $piEnv install --gateway $gateway --code-stdin }
   else { & $piEnv install --gateway $gateway }
   if ($LASTEXITCODE -ne 0) { throw "pi-env install exited with code $LASTEXITCODE." }
   $installed = $true
+  $task = Get-AgentTask
+  if ($task) { Hide-Agent $task }
 } finally {
   if (!$installed -and $oldTask) { Start-ScheduledTask -TaskName $oldTask -ErrorAction Continue }
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
