@@ -3,6 +3,8 @@
  * client (`RelayRuntime.result`), never pushed, so it registers no delivery adapter and no pending inputs.
  */
 import type { DoorRegistration } from "../../agent/connectors.ts";
+import { BACKGROUND_CONTEXT } from "../../agent/pi/context.ts";
+import { RelayDoc } from "./relay.ts";
 import { RELAY_BINDING } from "./requests.ts";
 
 export const relayDoor: DoorRegistration = {
@@ -17,5 +19,9 @@ export const relayDoor: DoorRegistration = {
       matchesTranscript: (text) => /^\[PiDu(?: · [^\n]+)?\]\n<relay from="pidu">\n/.test(text),
     },
   ],
+  awaited: async (read) =>
+    ((await read.snapshot(RelayDoc, BACKGROUND_CONTEXT))?.receipts ?? []).map(
+      ({ submissionId }) => submissionId,
+    ),
   rebindableKeys: [RELAY_BINDING],
 };

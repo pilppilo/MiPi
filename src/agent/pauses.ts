@@ -4,8 +4,13 @@
  * wait for the whole answer. Core cuts the response short instead and ends it as a made-up tool call (`cut-stream.ts`):
  * the run goes on, and its next step reads the message. Core code: it names no door.
  *
- * Nothing is aborted, so nothing has to be handed over: every input of the run keeps its submission, and whoever waits
- * for it (a parent, Telegram, the relay, a reminder) still gets the run's one answer. Nothing is stored either: the
+ * In the chat, what was written stays where it is, and the model goes on from there: the message that cut it says so to
+ * the model (`CUT_NOTE`), the one place that knows. An answer that leaves the chat (a parent's, Telegram's, the relay's)
+ * is only the run's last message, so its text is never cut: once it has begun it is finished, and the message is read
+ * right after it. While the model only thinks there is no text to lose, so that is cut for everyone.
+ *
+ * Nothing is aborted, so nothing has to be handed over: every input of the run keeps its submission. Nothing is stored
+ * either: the
  * message in `pi.inbox` is the only record, so a restart, a retry or a slow start is covered by looking there when a
  * response starts.
  *
@@ -17,6 +22,7 @@ import {
   GenerationTask,
   type HarnessOptions,
   hook,
+  type HookApi,
   InboxDoc,
   ProviderDoc,
   ToolTask,
@@ -30,6 +36,24 @@ type Models = Exclude<HarnessOptions["models"], () => unknown>;
 /** What the made-up call's result says: only a compaction's summary request ever reads it. */
 export const PAUSE_RESULT = "The answer stopped here to read a new message.";
 
+/**
+ * What the model reads at the end of the message that cut its answer. Without it, the half answer looks like one it
+ * finished. On the message, not on the model's own words (it would take them up as its own), and after the text, since
+ * a message begins with its stamp. The same words every time, for the prompt cache.
+ */
+export const CUT_NOTE =
+  "[This message cut off the reply you were writing above. What you had written is still on screen. Deal with this " +
+  "message first. Then, in the same reply, go on from exactly where you stopped, without repeating any of it, unless " +
+  "this message changes or ends that reply.]";
+
+const withCutNote = (message: Extract<Message, { role: "user" }>): Message => ({
+  ...message,
+  content:
+    typeof message.content === "string"
+      ? `${message.content}\n\n${CUT_NOTE}`
+      : [...message.content, { type: "text", text: CUT_NOTE }],
+});
+
 /** Whether a message is a response cut short to read a new message. The made-up call is always its only one. */
 export const isPause = (message: Message | undefined): boolean =>
   message?.role === "assistant" &&
@@ -42,19 +66,26 @@ export const isPauseResult = (message: Message | undefined): boolean =>
 /**
  * The messages as a provider gets them: a cut response is what the model said, as plain text, without the made-up call
  * and its result. Some providers refuse a call they didn't make (Gemini wants its signature on it, others its tool in
- * the request). The text stays, since the owner may have written about it ("shorter"); a cut response without any is
- * left out. The same bytes every time, for the prompt cache.
+ * the request). The text stays, since the owner may have written about it ("shorter"), and the first message after it
+ * says that it was cut (`CUT_NOTE`); a cut response without any is left out. The same bytes every time, for the prompt
+ * cache.
  */
 export function withoutPauses(messages: readonly Message[]): readonly Message[] {
   if (!messages.some((message) => isPause(message) || isPauseResult(message))) return messages;
   const cut = new Set<Message>();
+  let noted = true;
   const shown = messages.flatMap((message): Message[] => {
     if (isPauseResult(message)) return [];
+    if (message.role === "user" && !noted) {
+      noted = true;
+      return [withCutNote(message)];
+    }
     if (message.role !== "assistant" || !isPause(message)) return [message];
     const content = message.content.filter((part) => part.type === "text");
     if (content.length === 0) return [];
     const said: Message = { ...message, content, stopReason: "stop" };
     cut.add(said);
+    noted = false;
     return [said];
   });
   // Nothing came after them: the message they stopped for was taken back. The model answers again from the start, since
@@ -80,8 +111,17 @@ export class Pauses {
    * The conversation each provider session is about to answer in: set as the request is prepared and taken as it starts,
    * so only an answer is ever cut. Compaction and side calls use the same session, and don't come through here.
    */
-  readonly #next = new Map<string, { id: number; waiting: () => Promise<boolean> }>();
+  readonly #next = new Map<
+    string,
+    { id: number; waiting: () => Promise<boolean>; whole: () => Promise<boolean> }
+  >();
   readonly #wrapped = new WeakMap<Models, Models>();
+  readonly #leavesChat: (api: HookApi) => Promise<boolean>;
+
+  /** `leavesChat`: whether the running answer goes somewhere besides the chat (`answerLeavesChat`). */
+  constructor(leavesChat: (api: HookApi) => Promise<boolean>) {
+    this.#leavesChat = leavesChat;
+  }
 
   /** Cuts the response of every conversation where a commit left a message waiting to steer it. */
   observe(publication: Pick<CommitPublication, "changes">): void {
@@ -114,6 +154,7 @@ export class Pauses {
         {
           callName: PAUSE_CALL,
           waiting: next.waiting,
+          whole: next.whole,
           listen: (cut) => {
             if (cut !== undefined) {
               current = cut;
@@ -151,6 +192,7 @@ export class Pauses {
               this.#next.set(provider.sessionId, {
                 id: conversationId,
                 waiting: async () => steers(await api.snapshot(InboxDoc, conversationId, context)),
+                whole: () => this.#leavesChat(api),
               });
             }
             return undefined;

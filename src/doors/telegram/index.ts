@@ -7,6 +7,7 @@
  * Telegram destination is `{ kind: "telegram", chatId }`, the shape 0.1.0-beta.1 stored with reminders.
  */
 import type { Tx } from "../../agent/pi/durable.ts";
+import { BACKGROUND_CONTEXT } from "../../agent/pi/context.ts";
 import type { DoorRegistration, PendingInput } from "../../agent/connectors.ts";
 import type { DeliveryDestination } from "../../agent/delivery.ts";
 import { enqueueReply, TelegramOutbox } from "./outbox.ts";
@@ -80,6 +81,10 @@ export const telegramDoor: DoorRegistration = {
       return chat === undefined ? undefined : telegramDestination(chat);
     },
   },
+  awaited: async (read) =>
+    ((await read.snapshot(TelegramChannel, BACKGROUND_CONTEXT))?.inputs ?? []).map(
+      ({ submissionId }) => submissionId,
+    ),
   pending: {
     name: "telegram",
     docKinds: [TELEGRAM_DOC_KIND],

@@ -43,7 +43,7 @@ import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
 import type { DailyCapsChange } from "../protocol.ts";
-import { isPause, isPauseResult } from "./pauses.ts";
+import { isPauseResult } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
 import {
   ProviderLimits,
@@ -544,6 +544,29 @@ async function proactiveRunKind(api: HookApi): Promise<"only" | "mixed-bot" | "m
   return active.length > 0 ? "mixed" : "none";
 }
 
+/**
+ * Whether the running answer goes somewhere besides its chat (MIPI-157): to a parent bot, or to a door that pushes it or
+ * whose client reads it back. Whoever gets it there gets the run's last message alone, so its text is never cut
+ * (`pauses.ts`). Bot work and reminders whose answer stays in the chat don't count.
+ */
+export async function answerLeavesChat(
+  api: Pick<HookApi, "snapshot" | "conversationId">,
+  { awaited, delivery }: Pick<Connectors, "awaited" | "delivery">,
+): Promise<boolean> {
+  const inputs = new Set<number>(
+    (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs ?? [],
+  );
+  const pending = (await api.snapshot(Proactive, context))?.pending ?? [];
+  if (
+    pending.some(
+      ({ submissionId, destination }) => inputs.has(submissionId) && delivery.canPush(destination),
+    )
+  )
+    return true;
+  for (const read of awaited) if ((await read(api)).some((id) => inputs.has(id))) return true;
+  return false;
+}
+
 /** Whether a message may have joined the run after a tool round (`saidMidRun`): it took one, for several inputs. */
 async function mayHaveBeenJoined(api: HookApi): Promise<boolean> {
   const run = (await api.snapshot(LiveDoc, api.conversationId, context))?.run;
@@ -624,8 +647,6 @@ async function saidMidRun(
       // A failed or cut-off response isn't something it said: the retry says it again.
       if (message?.role !== "assistant" || message.stopReason !== "toolUse") continue;
       begun = true;
-      // Cut short to read a message: the answer comes again, whole.
-      if (isPause(message)) continue;
       const text = joined ? answerText(entry).trim() : "";
       if (text.length > 0 && !isNoSend(text)) said.push(text);
     }

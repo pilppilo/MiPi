@@ -7,7 +7,7 @@
  * binding on the agent's own core extension, the way untrusted tools are reached (`untrusted.ts`): nothing is shared
  * between compositions or left behind by an earlier one. Core code: it names no door and no extension.
  */
-import type { Extension, RegistrySnapshot, Tx } from "./pi/durable.ts";
+import type { Extension, HookApi, RegistrySnapshot, Tx } from "./pi/durable.ts";
 import { Delivery, type DeliveryAdapter, type DeliveryDestination } from "./delivery.ts";
 import { type OriginRegistration, Origins } from "./origin.ts";
 import { CORE_EXTENSION_NAME } from "./untrusted.ts";
@@ -47,6 +47,12 @@ export interface DoorRegistration {
   readonly origins?: readonly OriginRegistration[];
   readonly delivery?: DeliveryAdapter;
   readonly pending?: PendingSource;
+  /**
+   * The inputs whose sender gets the answer outside the chat, by submission id, read without a commit (MIPI-157): such
+   * an answer is the run's last message alone, so a new message never cuts its text (`pauses.ts`). Each door with one
+   * says so, also where it registers no pending inputs (the relay, whose client reads the answer back).
+   */
+  readonly awaited?: (read: Pick<HookApi, "snapshot">) => Promise<readonly number[]>;
   /** A conversation's own transcript as a destination: where a reply goes when no door names a place. One door. */
   readonly transcript?: (conversationId: number) => DeliveryDestination;
 }
@@ -57,6 +63,8 @@ export interface Connectors {
   readonly rebindableKeys: ReadonlySet<string>;
   readonly delivery: Delivery;
   readonly pending: readonly PendingSource[];
+  /** The doors' `DoorRegistration.awaited`. */
+  readonly awaited: readonly NonNullable<DoorRegistration["awaited"]>[];
   /** Every document kind a pending source watches. */
   readonly pendingDocKinds: ReadonlySet<string>;
   /** Where diagnostic events go: the agent's log, or nowhere (`NOOP_DIAG`) outside a Durable Object. */
@@ -124,6 +132,7 @@ export function createConnectors(
       transcripts[0],
     ),
     pending,
+    awaited: doors.flatMap(({ awaited }) => (awaited === undefined ? [] : [awaited])),
     pendingDocKinds: new Set(pending.flatMap(({ docKinds }) => docKinds)),
     diag,
     readEnv,

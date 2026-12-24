@@ -96,6 +96,9 @@ describe("playbook texts", () => {
       "also where you handed it to another bot, leave other work alone",
     );
     expect(WORKING_SECTION_TEXT).not.toContain("no more tool calls");
+    // How to go on after a cut is said where the cut is (`CUT_NOTE`), once: here it held for every chat and told the
+    // model to write again what the owner already had on screen.
+    expect(WORKING_SECTION_TEXT).not.toMatch(/again|cut/iu);
   });
 
   it("split the bots and plugs playbooks by the tools offered", () => {
