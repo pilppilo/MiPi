@@ -26,6 +26,7 @@ import {
   formatCacheHit,
   formatCost,
   formatPercent,
+  formatRowCost,
   formatTokens,
   groupByProvider,
   holdNotices,
@@ -184,12 +185,14 @@ function UsageCard({
   id,
   title,
   scope,
+  footnote,
   children,
 }: {
   readonly id: string;
   readonly title: string;
   /** What the figures cover: when, and whose. */
   readonly scope: string;
+  readonly footnote?: string;
   readonly children: ReactNode;
 }) {
   return (
@@ -198,6 +201,7 @@ function UsageCard({
         {title} · {scope}
       </h3>
       <div className="ui-group">{children}</div>
+      {footnote === undefined ? null : <Footnote>{footnote}</Footnote>}
     </section>
   );
 }
@@ -339,7 +343,7 @@ function CounterCells({
   row,
   reasoning,
 }: {
-  readonly row: UsageCounters;
+  readonly row: UsageCounters & { readonly unpriced?: true };
   readonly reasoning: boolean;
 }) {
   return (
@@ -351,7 +355,7 @@ function CounterCells({
       ) : null}
       <td>{formatCacheHit(row)}</td>
       <td>{formatTokens(row.totalTokens)}</td>
-      <td>{formatCost(row.cost)}</td>
+      <td>{formatRowCost(row)}</td>
     </>
   );
 }
@@ -366,8 +370,19 @@ interface TableProps {
 
 function ModelUsage({ usage, options }: TableProps) {
   const reasoning = reportsReasoning(usage.models);
+  const unpriced = usage.models.some((row) => row.unpriced === true);
   return (
-    <UsageCard id="usage-models-heading" title="Model usage" scope="All-time · this lane">
+    <UsageCard
+      id="usage-models-heading"
+      title="Model usage"
+      scope="All-time · this lane"
+      {...(unpriced
+        ? {
+            footnote:
+              "The daily spend cap doesn't count a model marked \"No price\". Set its price in Settings → Models & Providers, under the model's Fine-tune.",
+          }
+        : {})}
+    >
       {usage.models.length === 0 ? (
         <div className="ui-row ui-row--plain">
           <span className="ui-row-title ui-muted">No model usage recorded yet.</span>
@@ -398,7 +413,7 @@ function ModelUsage({ usage, options }: TableProps) {
                     {group.label}
                   </th>
                   <td>{formatTokens(group.totalTokens)}</td>
-                  <td>{formatCost(group.cost)}</td>
+                  <td>{formatRowCost(group)}</td>
                 </tr>
                 {group.rows.map((row) => (
                   <tr key={row.modelId}>

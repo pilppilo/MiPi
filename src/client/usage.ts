@@ -96,6 +96,8 @@ export interface UsageGroup {
   readonly rows: readonly ModelUsageRow[];
   readonly totalTokens: number;
   readonly cost: number;
+  /** Every row of it is a model with no known price. */
+  readonly unpriced: boolean;
 }
 
 /** The all-time rows by provider, in the order the agent sent them. */
@@ -110,6 +112,7 @@ export function groupByProvider(
     rows,
     totalTokens: rows.reduce((sum, row) => sum + row.totalTokens, 0),
     cost: rows.reduce((sum, row) => sum + row.cost, 0),
+    unpriced: rows.every((row) => row.unpriced === true),
   }));
 }
 
@@ -135,3 +138,9 @@ const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "U
 /** Dollars and cents; a cost too small for a cent says so rather than reading as free. */
 export const formatCost = (cost: number): string =>
   cost > 0 && cost < 0.01 ? "<$0.01" : dollars.format(cost);
+
+/** A model's or a provider's cost, or that no price is known: $0.00 would read as free (MIPI-189). */
+export const formatRowCost = (row: {
+  readonly cost: number;
+  readonly unpriced?: boolean;
+}): string => (row.unpriced === true ? "No price" : formatCost(row.cost));

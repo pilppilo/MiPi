@@ -713,6 +713,8 @@ export interface UsageCounters {
 export interface ModelUsageRow extends UsageCounters {
   readonly provider: string;
   readonly modelId: string;
+  /** No price is known for this model and its provider reported no cost: `cost` is 0 and the spend cap misses it (MIPI-189). */
+  readonly unpriced?: true;
 }
 
 /** One tool's all-time usage in this lane: what a tool result reported (a side call it made, say). */
@@ -2236,6 +2238,7 @@ const parseModelUsageRow = (value: unknown): ModelUsageRow => {
     provider: value.provider,
     modelId: value.modelId,
     ...parseUsageCounters(value, "model usage"),
+    ...(value.unpriced === true ? { unpriced: true } : {}),
   };
 };
 

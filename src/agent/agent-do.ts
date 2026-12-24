@@ -846,6 +846,7 @@ export class MipiAgent extends DurableObject<Env> {
         usage = await readUsage(this.#harness, this.#providerUsage, now, {
           fresh: false,
           laneCaps: this.#laneCaps(),
+          isUnpriced: this.#isUnpriced,
         });
       } catch (error) {
         reportError("Reading the usage for the admin status failed", error);
@@ -2102,8 +2103,12 @@ export class MipiAgent extends DurableObject<Env> {
   #readUsage(): Promise<UsageReadout> {
     return readUsage(this.#harness, this.#providerUsage, Date.now(), {
       laneCaps: this.#laneCaps(),
+      isUnpriced: this.#isUnpriced,
     });
   }
+
+  readonly #isUnpriced = (provider: string, modelId: string): boolean =>
+    this.#providers?.isUnpriced(provider, modelId) === true;
 
   #flushPendingAlarmLost(): void {
     const at = this.#pendingAlarmLost;
