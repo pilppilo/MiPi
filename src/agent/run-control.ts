@@ -27,6 +27,7 @@ import {
   AssistantEntry,
   type Conversation,
   type ConversationId,
+  type Cursor,
   defineDoc,
   type EntryId,
   type Harness,
@@ -39,6 +40,7 @@ import {
   type Tx,
 } from "./pi/durable.ts";
 import { archivedRefusal, isArchived } from "./archive.ts";
+import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 import { isPaused } from "./gates.ts";
 import { noteHalt } from "./halts.ts";
 import type { Origins } from "./origin.ts";
@@ -53,8 +55,6 @@ const context = BACKGROUND_CONTEXT;
 /** Finished Stops kept for a retried command: how many, and for how long. Unfinished ones are always kept. */
 const MAX_FINISHED = 8;
 const FINISHED_TTL_MS = 10 * 60_000;
-/** How many entries back from the note the cut-off answer is looked for: it is the run's last, or near it. */
-const HALF_ANSWER_SCAN = 50;
 
 type StopRecord = {
   readonly requestId: string;
@@ -66,8 +66,8 @@ type StopRecord = {
   readonly phase: "stopping" | "restarting" | "done";
   /** The inputs of the run to abort, for the note. Unset when none ran, and in an older build's Stop, which has none. */
   readonly aborts?: number[];
-  /** The newest entry when it was stopped: what the abort cuts off is that or comes after it. */
-  readonly abortedAfter?: number;
+  /** That run's first entry, which stays its own: it tells the run from a newer one, and where its entries begin. */
+  readonly first?: number;
   /** The workers' controls that end the run in this Stop's place, by request id. An older build aborts it itself. */
   readonly controls?: string[];
 };
@@ -201,11 +201,6 @@ export class RunControl {
           parent === undefined && work.controls.length === 0
             ? (await tx.doc(LiveDoc, conversation.id)).run
             : undefined;
-        const newest =
-          run === undefined
-            ? undefined
-            : (await tx.scanEntries({ conversationId: conversation.id, order: "descending" }, 1))
-                .items[0];
         const record: StopRecord = {
           requestId,
           conversationId: conversation.id,
@@ -213,7 +208,7 @@ export class RunControl {
           withdrawn: taken.map(textOf),
           phase: firstPhase(parent, work.controls.length > 0, run !== undefined),
           ...(run === undefined ? {} : { aborts: [...run.inputs] }),
-          ...(newest === undefined ? {} : { abortedAfter: Number(newest.id) }),
+          ...(run?.first === undefined ? {} : { first: Number(run.first) }),
           ...(work.controls.length === 0 ? {} : { controls: [...work.controls] }),
         };
         const finished = state.stops
@@ -374,14 +369,14 @@ export class RunControl {
    * the Stop, and one that started after it is not the owner's to lose. While it goes on, its model gets the note.
    */
   #prepareAbort(conversation: Conversation, stop: StopRecord): Promise<boolean> {
-    const { aborts } = stop;
+    const { aborts, first } = stop;
     // Begun by an older build, which only aborts.
     if (aborts === undefined) return Promise.resolve(true);
     return this.#harness.commit(async (tx) => {
       const { run } = await tx.doc(LiveDoc, conversation.id);
-      if (run === undefined) return false;
+      if (run === undefined || (first !== undefined && run.first !== first)) return false;
       // Its answer is settled and only its last tasks still run: nothing was cut off. Only when the Stop found it so:
-      // otherwise the stopped run answered since, or this is a newer one.
+      // one that answered since goes on to its end.
       if (run.inputs.length === 0) return aborts.length === 0;
       if (!run.inputs.some((id) => aborts.includes(id))) return false;
       await queueStopNote(tx, conversation, stopNoteId(stop), STOPPED_NOTE, this.#now());
@@ -392,33 +387,35 @@ export class RunControl {
   /**
    * The edit that gives the model the text of the answer this Stop cut off, or none. Pi Durable keeps that answer as an
    * `aborted` entry, which the chat shows and no request has. Only up to the Stop's own note: what comes after is a
-   * later run's. A host that restarted meanwhile may have left several pieces, also as the newest entry at the Stop: the
-   * last one with text is what was on screen, unless the model wrote a whole message after it.
+   * later run's. A host that restarted meanwhile may have left several pieces, also before the Stop: the last one with
+   * text is what was on screen, unless the model wrote a whole message after it.
    */
   async #keepHalfAnswer(tx: Tx, conversationId: ConversationId, stop: StopRecord) {
     const note = await tx.submissionByRequest(conversationId, stopNoteId(stop));
     // No note, nothing to go with: the run had ended, or a reset takes all of it away.
-    if (note === undefined || stop.abortedAfter === undefined) return [];
+    if (note === undefined || stop.first === undefined) return [];
     const placed = note.type === "write" && note.status === "done" ? note.entry : undefined;
-    const { items } = await tx.scanEntries(
-      {
-        conversationId,
-        order: "descending",
-        minEntryId: stop.abortedAfter as EntryId,
-        ...(placed === undefined ? {} : { maxEntryId: placed }),
-      },
-      HALF_ANSWER_SCAN,
-    );
-    for (const entry of items) {
-      const message = AssistantEntry.is(entry) ? entry.model?.[0] : undefined;
-      if (message?.role !== "assistant") continue;
-      if (message.stopReason !== "aborted") break;
-      const kept = halfAnswer(message);
-      // pi-ledger L28: an `aborted` message is left out of the context, so the text comes back as an edit.
-      if (kept !== undefined) {
-        return [{ target: entry.id, action: "replace" as const, messages: [kept] }];
+    const query = {
+      conversationId,
+      order: "descending" as const,
+      minEntryId: stop.first as EntryId,
+      ...(placed === undefined ? {} : { maxEntryId: placed }),
+    };
+    let cursor: Cursor | undefined;
+    do {
+      const page = await tx.scanEntries(query, RAW_ENTRY_BATCH, cursor);
+      for (const entry of page.items) {
+        const message = AssistantEntry.is(entry) ? entry.model?.[0] : undefined;
+        if (message?.role !== "assistant") continue;
+        if (message.stopReason !== "aborted") return [];
+        const kept = halfAnswer(message);
+        // pi-ledger L28: an `aborted` message is left out of the context, so the text comes back as an edit.
+        if (kept !== undefined) {
+          return [{ target: entry.id, action: "replace" as const, messages: [kept] }];
+        }
       }
-    }
+      cursor = page.next;
+    } while (cursor !== undefined);
     return [];
   }
 }

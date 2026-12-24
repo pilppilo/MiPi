@@ -367,28 +367,57 @@ describe("one note and one half answer per Stop (MIPI-196)", () => {
     },
   );
 
-  it("keeps what a restart cut off when the owner stops before the model wrote anything again", async () => {
-    const agent = await open(desert);
-    await agent.say("a desert story");
-    await agent.until("text");
-    await agent.harness.close(ctx);
+  it.each([1, 2, 3])(
+    "keeps what a restart cut off when the owner stops before the model wrote again (restarts: %i)",
+    async (restarts) => {
+      let agent = await open(desert);
+      await agent.say("a desert story");
+      await agent.until("text");
+      // From the first restart on the model only thinks, and each later one cuts that off too.
+      for (let count = 0; count < restarts; count++) {
+        await agent.harness.close(ctx);
+        agent = await open(
+          (last) =>
+            last.includes("desert")
+              ? fauxAssistantMessage([fauxThinking("HMM ".repeat(3000)), fauxText("Done.")])
+              : ok(),
+          agent.storage,
+        );
+        agent.harness.resume();
+        // Asked again first: until then the chat still has the piece from before the restart.
+        const { requests } = agent;
+        await expect.poll(() => requests.length).toBe(1);
+        await agent.until("thinking");
+      }
+      try {
+        await agent.runs.stop(agent.main, "stop-1");
+        const cut = (await agent.entries()).filter(({ model }) => model?.[0]?.role === "assistant");
+        expect(cut).toHaveLength(restarts + 1);
+        await (await agent.say("a river")).wait(ctx);
+        expect(agent.asked()).toEqual([...STORY, ["user", "a river"]]);
+      } finally {
+        await agent.harness.close(ctx);
+      }
+    },
+  );
 
-    const again = Promise.withResolvers<void>();
-    const after = await open((last) => {
-      if (!last.includes("desert")) return ok();
-      again.resolve();
-      return fauxAssistantMessage([fauxThinking("HMM ".repeat(3000)), fauxText("Done.")]);
-    }, agent.storage);
-    try {
-      after.harness.resume();
-      await again.promise;
-      await after.runs.stop(after.main, "stop-1");
-      await (await after.say("a river")).wait(ctx);
-      expect(after.asked()).toEqual([...STORY, ["user", "a river"]]);
-    } finally {
-      await after.harness.close(ctx);
-    }
-  });
+  it("gives back nothing of an answer the model finished in the same run", () =>
+    withOpen(
+      (last) =>
+        last.includes("desert")
+          ? fauxAssistantMessage([fauxText("DUNES"), fauxToolCall("schedule", {})], {
+              stopReason: "toolUse",
+            })
+          : last.includes("river")
+            ? ok()
+            : fauxAssistantMessage([fauxThinking("HMM ".repeat(3000)), fauxText("Done.")]),
+      async (agent) => {
+        await agent.say("a desert story");
+        await agent.until("thinking");
+        await agent.runs.stop(agent.main, "stop-1");
+        expect(await agent.left()).toEqual({ notes: 1, edits: [0] });
+      },
+    ));
 
   it("finishes while MiPi is paused when nothing else waits", () =>
     withOpen(desert, async (agent) => {
@@ -429,7 +458,12 @@ describe("one note and one half answer per Stop (MIPI-196)", () => {
     }));
 
   // A run has no inputs left once it answered and only its last tasks still run.
-  it.each(["answering", "answered"])("never stops a newer run that is %s", (state) =>
+  it.each([
+    ["answering", "answering"],
+    ["answering", "answered"],
+    ["answered", "answering"],
+    ["answered", "answered"],
+  ])("never stops a newer run (stopped while %s, the newer one is %s)", (then, state) =>
     withOpen(desert, async (agent) => {
       const first = await agent.say("a river");
       await first.wait(ctx);
@@ -444,8 +478,8 @@ describe("one note and one half answer per Stop (MIPI-196)", () => {
             conversationId: agent.main.id,
             at: Date.now(),
             withdrawn: [],
-            aborts: [first.id],
-            abortedAfter: 1,
+            aborts: then === "answered" ? [] : [first.id],
+            first: 1,
             phase: "stopping",
           },
         ];
