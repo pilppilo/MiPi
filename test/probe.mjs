@@ -127,22 +127,38 @@ try {
   await procs("stock procs"); await windows("stock windows");
   await ps("stop stock", "Stop-ScheduledTask 'pi-env'"); console.log("stock stop:", await waitGone());
   const launcher = join(data, "launch.js");
-  await ps("wrap", `$a=(Get-ScheduledTask 'pi-env').Actions[0]; $cmd='"'+$a.Execute.Trim('"')+'" '+$a.Arguments; $js='WScript.Quit(new ActiveXObject("WScript.Shell").Run('+(ConvertTo-Json $cmd -Compress)+', 0, true));'; [IO.File]::WriteAllText('${launcher}',$js,[Text.Encoding]::ASCII); $js; $n=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\\wscript.exe') -Argument '//B //Nologo "${launcher}"'; Set-ScheduledTask 'pi-env' -Action $n | Out-Null; Export-ScheduledTask 'pi-env'`);
-  for (let i = 0; i < 3; i++) {
-    await start(); await sleep(1500);
-    if (i === 0) { await procs("wrapped procs"); await windows("wrapped windows"); }
-    await info("running");
-    await ps("stop wrapped", i === 1 ? "schtasks.exe /End /TN pi-env" : "Stop-ScheduledTask 'pi-env'");
-    console.log(`WRAPPED STOP ${i}:`, await waitGone()); await info("after stop"); await procs("after stop");
-    await powershell("Get-Process pi-env,wscript -ErrorAction SilentlyContinue | Stop-Process -Force");
+  const js = String.raw`var shell = new ActiveXObject('WScript.Shell'), fso = new ActiveXObject('Scripting.FileSystemObject');
+var self = WScript.ScriptFullName, lock = self + '.' ;
+var wmi = GetObject('winmgmts:root/cimv2');
+function each(where, work) { for (var e = new Enumerator(wmi.ExecQuery('SELECT * FROM Win32_Process WHERE ' + where)); !e.atEnd(); e.moveNext()) work(e.item()); }
+if (WScript.Arguments.length) {
+  var file = WScript.Arguments(0), parent = 0;
+  each("Name='wscript.exe'", function (p) { if (p.CommandLine && p.CommandLine.indexOf(file) >= 0) parent = p.ParentProcessId; });
+  for (;;) { try { fso.DeleteFile(file); break; } catch (e) { if (!fso.FileExists(file)) break; WScript.Sleep(1000); } }
+  each("Name='pi-env.exe' AND ParentProcessId=" + parent, function (p) { p.Terminate(); });
+  WScript.Quit(0);
+}
+lock += fso.GetTempName();
+var held = fso.CreateTextFile(lock, true);
+shell.Run('"' + WScript.FullName + '" //B //Nologo "' + self + '" "' + lock + '"', 0, false);
+WScript.Quit(shell.Run(CMD, 0, true));
+`;
+  await ps("wrap", `$a=(Get-ScheduledTask 'pi-env').Actions[0]; $cmd='"'+$a.Execute.Trim('"')+'" '+$a.Arguments; $cmd; $n=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\\wscript.exe') -Argument '//B //Nologo "${launcher}"'; Set-ScheduledTask 'pi-env' -Action $n | Out-Null`);
+  writeFileSync(launcher, js.replace("CMD", JSON.stringify(`"${binary}" "agent"`)), "ascii");
+  const list = (label) => ps(label, `Get-CimInstance Win32_Process -Filter "Name='pi-env.exe' OR Name='wscript.exe'" | ForEach-Object { "$($_.ProcessId) <- $($_.ParentProcessId) $([int]($_.WorkingSetSize/1MB))MB $($_.CommandLine)" }; Get-ChildItem '${data}' -Name`);
+  for (let i = 0; i < 4; i++) {
+    await start(); await sleep(i === 2 ? 100 : 6000); if (i === 0) { await list("watched"); await windows("watched windows"); }
+    await ps("stop", i === 1 ? "schtasks.exe /End /TN pi-env" : "Stop-ScheduledTask 'pi-env'");
+    console.log(`WATCHED STOP ${i}:`, await waitGone()); await sleep(1500); await list("after stop");
   }
-  const crashed = await start(); await sleep(1000);
-  await ps("crash", `Stop-Process -Id ${crashed} -Force`); await sleep(1500); await info("after crash"); await procs("after crash");
+  const crashed = await start(); await sleep(6000);
+  await ps("crash", `Stop-Process -Id ${crashed} -Force`); await sleep(2500); await info("after crash"); await list("after crash");
   const t = Date.now(); while (!(await agents()).length && Date.now() - t < 100000) await sleep(2000);
   console.log("RESTART AFTER CRASH:", (await agents()).length, Date.now() - t);
-  await ps("rerun kept", installCommands(origin).windows); await sleep(3000); await ps("action after rerun", "(Get-ScheduledTask 'pi-env').Actions[0].Execute"); console.log("agents", await agents());
-  await ps("uninstall", `& '${binary}' uninstall`); await sleep(2000);
-  console.log("UNINSTALL data exists:", existsSync(data), "launcher:", existsSync(launcher)); await procs("after uninstall"); await ps("task left", "Get-ScheduledTask 'pi-env' -ErrorAction SilentlyContinue | Out-String");
+  // Stop then start at once: the old agent's watcher must not touch the new agent.
+  await ps("bounce", "Stop-ScheduledTask 'pi-env'; Start-ScheduledTask 'pi-env'"); await sleep(8000); await list("after bounce");
+  await ps("uninstall", `& '${binary}' uninstall`); await sleep(3000);
+  console.log("UNINSTALL data exists:", existsSync(data)); await list("after uninstall");
 } finally {
   await powershell("Stop-ScheduledTask 'pi-env' -ErrorAction SilentlyContinue; Get-Process pi-env -ErrorAction SilentlyContinue | Stop-Process -Force");
   server.close(); server.closeAllConnections(); process.exit(0);
