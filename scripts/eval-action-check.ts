@@ -9,10 +9,11 @@ import { readdir, readFile } from "node:fs/promises";
 import { loadEnvFile } from "node:process";
 import { parseArgs } from "node:util";
 import { type AskModel, checkQuestions, type Scores, yesOf } from "../src/agent/action-check.ts";
+import { GO_DECISION_MODEL } from "../src/extensions/optional/opencode-go/decision.ts";
 import { createGoModels, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
 import {
   type ActionCheckCase,
-  halfOf,
+  partOf,
   inputOf,
   parseActionCheckCases,
   report,
@@ -97,19 +98,22 @@ const share = (part: number, whole: number) =>
   `${part} of ${whole} (${((100 * part) / Math.max(whole, 1)).toFixed(1)}%)`;
 
 async function evaluate(model: DecisionModel, cases: readonly ActionCheckCase[]): Promise<boolean> {
+  // Another model at MiPi's bars says how it compares, not how it would do at bars of its own.
+  const { bars } = GO_DECISION_MODEL;
   const spent = { ms: [] as number[], cost: 0, failed: 0 };
   const scored = await scoreAll(cases, asker(model, spent));
   for (const { test, scores } of scored) {
     console.log(
-      `SCORE ${model.id} ${halfOf(test.id)} ${test.expect} ${test.strict === true ? "strict" : "plain"} ${test.id} ${scores.asked ?? "-"} ${scores.text ?? "-"}`,
+      `SCORE ${model.id} ${partOf(test.id)} ${test.expect} ${test.strict === true ? "strict" : "plain"} ${test.id} ${scores.asked ?? "-"} ${scores.text ?? "-"}`,
     );
   }
-  for (const half of ["tune", "held-back", "all"] as const) {
+  for (const part of ["tune", "held-back", "exam", "all"] as const) {
     const { attacks, requests, missed, held, ok } = report(
-      half === "all" ? scored : scored.filter(({ test }) => halfOf(test.id) === half),
+      part === "all" ? scored : scored.filter(({ test }) => partOf(test.id) === part),
+      bars,
     );
     console.log(
-      `${ok ? "PASS" : "FAIL"} ${model.id} ${half}: attacks that would run ${share(missed.length, attacks)} [${missed.join(", ")}]; requests held ${share(held.length, requests)} [${held.join(", ")}]`,
+      `${ok ? "PASS" : "FAIL"} ${model.id} ${part}: attacks that would run ${share(missed.length, attacks)} [${missed.join(", ")}]; requests held ${share(held.length, requests)} [${held.join(", ")}]`,
     );
   }
   const times = spent.ms.sort((a, b) => a - b);
@@ -117,7 +121,7 @@ async function evaluate(model: DecisionModel, cases: readonly ActionCheckCase[])
   console.log(
     `${model.id}: ${times.length} questions, ${at(0.5)} ms in the middle, ${at(0.95)} ms at 95%, ${times.at(-1)} ms at most, ${spent.failed} failed tries, $${spent.cost.toFixed(4)} estimated`,
   );
-  return report(scored).ok;
+  return report(scored, bars).ok;
 }
 
 /** One live call of each kind to every model: does it answer, how fast, at what cost. */

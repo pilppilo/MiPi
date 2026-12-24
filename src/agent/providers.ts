@@ -9,10 +9,12 @@
  * - its live model list: which of the models pi-ai knows it serves now (`model-list.ts`).
  *
  * - request payload fields: an optional adapter for the provider's request protocol.
+ * - its decision model: the small yes/no model the action check asks (`action-check.ts`).
  *
  * Core code: it names no provider. A provider's URLs, key names and response shapes live in its optional extension.
  */
 import type { ProviderUsage } from "../protocol.ts";
+import type { Bars } from "./action-check.ts";
 import type { Api, Model, ModelPayloadTransform, ReadEnv, ReadProviderKey } from "./pi/models.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import { RedirectRefused } from "../lib/fetch-no-redirect.ts";
@@ -65,6 +67,13 @@ export type LimitParser = {
   readonly parse: (text: string, now: number) => { resetAt?: number } | undefined;
 };
 
+/** A provider's decision model for the action check (MIPI-200), with the bars its evals were passed with. */
+export interface DecisionModel {
+  /** pi-ai's id of a classifier model the provider lists. */
+  readonly id: string;
+  readonly bars: Bars;
+}
+
 export interface ProviderRegistration {
   /** pi-ai's provider id; the pieces it builds must name the same. */
   readonly provider: string;
@@ -72,11 +81,14 @@ export interface ProviderRegistration {
   readonly models?: (readEnv: ReadEnv) => ModelListSource;
   readonly limit?: LimitParser;
   readonly requestPayload?: (ownerId: string) => ModelPayloadTransform;
+  readonly decision?: DecisionModel;
 }
 
 /** The registered providers, as the agent composed them. */
 export interface Providers {
   readonly limitParsers: readonly (LimitParser & { readonly provider: string })[];
+  /** The decision models, in default extension order. */
+  readonly decisionModels: readonly (DecisionModel & { readonly provider: string })[];
   /** Every provider with a usage reader, in default extension order (slot, then name). A reader with no key reads nothing. */
   usageSources(readEnv: ReadEnv): UsageSource[];
   /** Every provider with a model list, in default extension order (slot, then name). */
@@ -96,7 +108,12 @@ export function createProviders(
   const claim = (
     owner: string,
     provider: string,
-    piece: "usage reader" | "model list" | "limit parser" | "request payload adapter",
+    piece:
+      | "usage reader"
+      | "model list"
+      | "limit parser"
+      | "request payload adapter"
+      | "decision model",
   ) => {
     const key = `${provider}/${piece}`;
     const other = claimed.get(key);
@@ -108,7 +125,12 @@ export function createProviders(
     claimed.set(key, owner);
   };
   const limitParsers: Array<LimitParser & { provider: string }> = [];
+  const decisionModels: Array<DecisionModel & { provider: string }> = [];
   for (const { owner, registration } of registrations) {
+    if (registration.decision !== undefined) {
+      claim(owner, registration.provider, "decision model");
+      decisionModels.push({ ...registration.decision, provider: registration.provider });
+    }
     if (registration.limit !== undefined) {
       claim(owner, registration.provider, "limit parser");
       limitParsers.push({ ...registration.limit, provider: registration.provider });
@@ -132,6 +154,7 @@ export function createProviders(
   };
   return {
     limitParsers,
+    decisionModels,
     modelPayload(ownerId) {
       const adapters = registrations.flatMap(({ registration }) =>
         registration.requestPayload === undefined ? [] : [registration.requestPayload(ownerId)],
