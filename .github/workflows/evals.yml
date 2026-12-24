@@ -30,6 +30,10 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - run: pnpm eval:action-check --all
+        if: inputs.eval == 'action-check'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
       - run: pnpm eval:action-check --probe
         if: inputs.eval == 'decision-models'
         env:
