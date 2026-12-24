@@ -57,7 +57,7 @@ curl -fsSL 'https://mipi-staging.example.com/v1/pair/install.sh' | sh
 Invoke-Expression (Invoke-RestMethod 'https://mipi-staging.example.com/v1/pair/install.ps1')
 ```
 
-The installers use `curl` and `tar` to download and unpack the official pi-env 1.11.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
+The installers use `curl` and `tar` to download and unpack the official pi-env 1.11.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows a console window opens for a moment during the installation and closes by itself.
 
 When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code**, name the computer if you like, then approve it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer, then press **Check**: it says "Works" once a command ran there. On the PC, `pi-env status` shows `relay: connected`.
 
@@ -95,7 +95,7 @@ These last for that terminal window only; set them again in a new one.
 
 `pair` prints a one-time code (15 minutes) and the command to run on the PC for each system; with `--computer <id>` the code is for that PC and brings it back. The code goes to the install script in a variable (`MIPI_CODE`, or `$MipiCode` in PowerShell), which hands it to pi-env on stdin, never in a process's arguments.
 
-On Linux pi-env installs a systemd user service that starts at login, and turns on lingering so it runs without a session. On Windows it installs a scheduled task at logon. Upstream marks the Windows task unvalidated; on MiPi's staging test it connected and came back after a reboot, but it runs in a visible console window, and closing that window disconnects the PC. Leave the window open until the windowless fix lands (MIPI-163).
+On Linux pi-env installs a systemd user service that starts at login, and turns on lingering so it runs without a session. On Windows it installs a scheduled task at logon. Upstream marks the Windows task unvalidated; on MiPi's staging test it connected and came back after a reboot. pi-env's own task opens a console window that disconnects the PC when it is closed, so the installer has the task start pi-env through a small script, `launch.js` in pi-env's data folder, which runs it with no window. Stopping the task stops pi-env within a few seconds. A PC paired before this change gets it the next time you run the install command.
 
 `pi-env status` on the PC shows `relay: connected` once it is in, and the PC's `serverId`: the ID Settings shows. The installed program is `bin/pi-env` (`bin\pi-env.exe`) in pi-env's data folder.
 
@@ -188,7 +188,7 @@ Looking at the list of PCs, the setup status or choosing a folder with `computer
 | **Offline**                                              | Paired, but not connected: asleep, off, without a network, or pi-env isn't running. Wake it and run `pi-env status` there; if pi-env stopped, run the install command again.                                         |
 | **Revoked: pair it again**, `revoked` in `pi-env status` | It was revoked, or pi-env was uninstalled on it. **Pair again with a recovery code**; the plain install command doesn't bring it back. Activity says which it was.                                                   |
 | "… pings woke MiPi" (`fallbackPings` above 0)            | The PC's idle ping isn't the one Cloudflare answers for MiPi, so each one wakes the agent. Press **Check**, and run the install command again if the version differs. If it keeps growing, it is a bug (ledger L25). |
-| A console window on Windows                              | pi-env runs in it, and closing it disconnects the PC. Leave it open until MIPI-163 lands.                                                                                                                            |
+| A console window on Windows                              | The PC still has pi-env's own scheduled task, and closing the window disconnects it. Run the install command again: it hides pi-env for good.                                                                        |
 | "the computer has no bash to run it with"                | Install Git for Windows on that PC.                                                                                                                                                                                  |
 | Offline for good after pi-env was uninstalled on it      | pi-env 1.10.0 removes itself without telling MiPi: **Remove** the PC here ("Uninstalling pi-env on the PC" above; MIPI-166).                                                                                         |
 
@@ -199,7 +199,7 @@ The PC records (id, name, roots), the on/off switch and the activity list are in
 ## Verify (per lane)
 
 - Revoke a PC, then bring it back with **Pair again with a recovery code**: the same ID, name and folders, online again. Do this once on Linux and once on Windows, in a normal (not administrator) PowerShell window.
-- Run the plain one-liner again on a paired Windows PC, in a normal PowerShell window: it finishes without `os error 5`, and the PC comes back online.
+- Run the plain one-liner again on a paired Windows PC, in a normal PowerShell window: it finishes without `os error 5`, the PC comes back online, and no pi-env window stays open. Restart the PC and sign in: it comes back online by itself, with no window. Then `Stop-ScheduledTask pi-env` takes it offline within a few seconds, and `Start-ScheduledTask pi-env` brings it back with the same ID and folders.
 - Ask MiPi on the web to find and add a folder: the card names the path and the computer, and the folder shows in Settings only after you approve.
 - Signed out, these each answer `404` with a JSON body, never `index.html` or an owner route:
 

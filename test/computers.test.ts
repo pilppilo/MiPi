@@ -1318,6 +1318,28 @@ describe("Settings → Computers (/api/computers)", () => {
     }
   });
 
+  it("has Windows start pi-env with no window, and leaves Linux alone (MIPI-163)", async () => {
+    const l = lane();
+    const script = async (ext: string) =>
+      (await l.call(new Request(`${base}/v1/pair/install.${ext}`))).text();
+    const windows = await script("ps1");
+    expect(windows).toContain("Join-Path $env:SystemRoot 'System32\\wscript.exe'");
+    expect(windows).toContain(`Argument = '//B //Nologo "' + $launcher + '"'`);
+    expect(windows).toContain("Set-ScheduledTask -TaskName $task -Action");
+    // The task's name is the one pi-env recorded, never a fixed one.
+    expect(windows).toContain("$service.name");
+    expect(windows).not.toMatch(/-TaskName '?pi-env/);
+    // ASCII writes no byte order mark, which wscript refuses.
+    expect(windows).toContain("WriteAllText($launcher, $js, [Text.Encoding]::ASCII)");
+    const launcher = /@'\n([^]*?)\n'@/.exec(windows)![1]!;
+    expect(launcher).toContain("shell.Run(command, 0, true)");
+    // A line that starts with '@ would end the here-string early.
+    expect(launcher).not.toContain("'@");
+    // oxlint-disable-next-line no-control-regex -- ASCII, control characters included.
+    expect(launcher).toMatch(/^[\x00-\x7f]*$/);
+    expect(await script("sh")).not.toMatch(/wscript|launch\.js/);
+  });
+
   it("identifies an unconfigured relay when reviewing a device code", async () => {
     expect(relayKeyProblem(await tokenKey(() => "off"))).toContain("computers need MIPI_VAULT_KEY");
     const invalid = await tokenKey(() => "invalid");
