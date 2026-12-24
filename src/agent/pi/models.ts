@@ -794,6 +794,16 @@ function geminiCompat(id: string, api: string): Model<Api>["compat"] {
   return catalogModels("google").find((model) => model.id === bare && model.api === api)?.compat;
 }
 
+/**
+ * A custom model's price (MIPI-189): what the owner typed, 0 included, else its own provider's catalog price for the same
+ * ID, which pi-ai may have added since. Never another provider's, which bills its own. Undefined: none is known.
+ */
+function customCost(model: Extract<SeamModel, { kind: "custom" }>): Model<Api>["cost"] | undefined {
+  if (model.cost !== undefined) return model.cost;
+  const known = lookupCatalogModel(model.id, model.provider);
+  return known?.match === "provider" ? known.model.cost : undefined;
+}
+
 /** Facts for a typed or discovered ID. Only an exact match on the target provider keeps its API. */
 export function discoveredModelDefaults(
   id: string,
@@ -898,6 +908,8 @@ export class ProviderRuntime {
   #touched = new Set<string>();
   /** `provider/id` of every custom model in effect. */
   #custom = new Set<string>();
+  /** `provider/id` of the custom models no price is known for (`customCost`). */
+  #unpriced = new Set<string>();
   /** Providers on because of a setting (not by default), in settings order. */
   #configured: { id: string; name: string }[] = [];
   /** The owner's endpoint override of each built-in provider that is on with one. */
@@ -921,6 +933,9 @@ export class ProviderRuntime {
     const added = new Map<string, Model<Api>[]>();
     const overrides = new Map<string, Extract<SeamModel, { kind: "override" }>>();
     const custom = new Set<string>();
+    const unpriced = new Set<string>();
+    /** Prices the owner typed for custom models, by `provider/id`. */
+    const typed = new Map<string, Model<Api>["cost"]>();
     for (const model of config.models) {
       if (model.kind === "override") {
         overrides.set(model.provider + "/" + model.modelId, model);
@@ -929,10 +944,18 @@ export class ProviderRuntime {
       const list = added.get(model.provider) ?? [];
       list.push(this.#customModel(model, config));
       added.set(model.provider, list);
-      custom.add(model.provider + "/" + model.id);
+      const key = model.provider + "/" + model.id;
+      custom.add(key);
+      if (model.cost !== undefined) typed.set(key, model.cost);
+      if (customCost(model) === undefined) unpriced.add(key);
     }
-    const adjust = (model: Model<Api>): Model<Api> => {
-      const override = overrides.get(model.provider + "/" + model.id);
+    const adjust = (shippedModel: Model<Api>): Model<Api> => {
+      const key = shippedModel.provider + "/" + shippedModel.id;
+      // A provider offering its whole catalog lists a custom model's catalog row too, once pi-ai ships one, and that
+      // row answers: the price the owner typed goes on it as well (MIPI-189).
+      const cost = typed.get(key);
+      const model = cost === undefined ? shippedModel : { ...shippedModel, cost };
+      const override = overrides.get(key);
       if (override === undefined) return model;
       return {
         ...model,
@@ -1026,6 +1049,7 @@ export class ProviderRuntime {
     }
     this.#touched = touched;
     this.#custom = custom;
+    this.#unpriced = unpriced;
     this.#configured = configured;
     this.#endpoints = endpoints;
   }
@@ -1068,6 +1092,14 @@ export class ProviderRuntime {
     return this.#custom.has(provider + "/" + id);
   }
 
+  /**
+   * Whether the owner inserted this model with no price and its provider's catalog has none either (MIPI-189): MiPi
+   * counts its tokens at $0, unless the provider reports what it billed.
+   */
+  isUnpriced(provider: string, id: string): boolean {
+    return this.#unpriced.has(provider + "/" + id);
+  }
+
   /** Providers on because of the settings, beyond the ones with a live model list. */
   configured(): readonly { id: string; name: string }[] {
     return this.#configured;
@@ -1097,7 +1129,7 @@ export class ProviderRuntime {
       reasoning: model.reasoning,
       ...(thinkingLevelMap === undefined ? {} : { thinkingLevelMap }),
       input: [...model.input],
-      cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: customCost(model) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
       ...(compat === undefined ? {} : { compat }),

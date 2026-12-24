@@ -549,6 +549,84 @@ describe("provider settings: hot reload into the model registry", () => {
     });
   });
 
+  describe("a hand-added model's price (MIPI-189)", () => {
+    const shipped = goModels().find(({ cost }) => cost.input > 0 && cost.output > 0)!;
+    const { cost: _typed, ...unpricedModel } = gatewayModel;
+    const handAdded = {
+      ...unpricedModel,
+      provider: MODEL_PROVIDER,
+      id: shipped.id,
+      name: "Added by hand",
+      api: shipped.api as "openai-completions",
+    };
+    /** Go with a chosen list that leaves the model out, as on staging: only the hand-added row is registered. */
+    const chosen = {
+      kind: "builtin" as const,
+      id: MODEL_PROVIDER,
+      enabled: true,
+      chosenModels: goModels()
+        .map(({ id }) => id)
+        .filter((id) => id !== shipped.id)
+        .slice(0, 1),
+    };
+    const costOf = (models: ReturnType<typeof runtime>["models"], provider = MODEL_PROVIDER) =>
+      models.getModel(provider, shipped.id)!.cost;
+
+    it("falls back to its own provider's catalog price", () => {
+      const { models, providers } = runtime();
+      providers.apply({ providers: [chosen], models: [handAdded] });
+      expect(models.getModel(MODEL_PROVIDER, shipped.id)!.name).toBe("Added by hand");
+      expect(costOf(models)).toEqual(shipped.cost);
+      expect(providers.isUnpriced(MODEL_PROVIDER, shipped.id)).toBe(false);
+    });
+
+    it("keeps a price the owner typed, 0 included, with a chosen list and without one", () => {
+      const free = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      const paid = { input: 9, output: 8, cacheRead: 7, cacheWrite: 6 };
+      for (const cost of [free, paid]) {
+        for (const list of [[chosen], []]) {
+          const { models, providers } = runtime();
+          providers.apply({ providers: list, models: [{ ...handAdded, cost }] });
+          expect(costOf(models)).toEqual(cost);
+          expect(providers.isUnpriced(MODEL_PROVIDER, shipped.id)).toBe(false);
+          // Taken back: the catalog's own price again.
+          providers.apply(EMPTY_PROVIDER_CONFIG);
+          expect(costOf(models)).toEqual(shipped.cost);
+        }
+      }
+    });
+
+    it("never borrows another provider's price, and says that none is known", () => {
+      const { models, providers } = runtime();
+      providers.apply({
+        providers: [gateway],
+        models: [{ ...unpricedModel, id: shipped.id }],
+      });
+      expect(costOf(models, gateway.id)).toEqual({
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+      });
+      expect(providers.isUnpriced(gateway.id, shipped.id)).toBe(true);
+      expect(providers.isUnpriced(MODEL_PROVIDER, shipped.id)).toBe(false);
+      providers.apply({
+        providers: [gateway],
+        models: [{ ...gatewayModel, id: shipped.id }],
+      });
+      expect(providers.isUnpriced(gateway.id, shipped.id)).toBe(false);
+    });
+
+    it("can be saved again once pi-ai ships its ID, though not added anew", () => {
+      const current: ProviderConfig = { providers: [chosen], models: [handAdded] };
+      const cost = { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 };
+      expect(saveModel(current, { ...handAdded, cost }).models).toEqual([{ ...handAdded, cost }]);
+      expect(() => saveModel({ providers: [chosen], models: [] }, handAdded)).toThrow(
+        "is in pi-ai's catalog: save an override instead",
+      );
+    });
+  });
+
   it("recomputes compaction reserves from custom and overridden limits", () => {
     const { models, providers } = runtime();
     const catalog = goModels().find(({ id }) => id === DEFAULT_MODEL_ID)!;

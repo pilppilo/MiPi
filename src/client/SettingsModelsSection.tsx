@@ -2227,7 +2227,10 @@ function FineTuneModel({
                 ))}
               </Group>
             ) : null}
-            <Group caption="Pricing" footnote="Optional, dollars per million tokens.">
+            <Group
+              caption="Pricing"
+              footnote="Optional, dollars per million tokens. Leave all four empty to use the catalog's price, if it has one for this provider and ID. With no price at all, the daily spend cap doesn't count the model."
+            >
               {(
                 [
                   ["input", "Input"],

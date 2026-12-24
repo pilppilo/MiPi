@@ -175,3 +175,63 @@ test("a custom Gemini model with no version in its ID gets a thinking level, as 
   assert.equal((await thinking("gemini-2.5-flash"))?.thinkingLevel, undefined);
   assert.equal(models.getModel("gemini-proxy", "someones-own-model")?.compat, undefined);
 });
+
+test("a hand-added model with no price records its use at its provider's catalog price (MIPI-189)", async () => {
+  const id = "deepseek-v4.1-flash-fast";
+  const models = createGoModels(() => "test-key");
+  // As on staging: added by hand before pi-ai shipped the ID, so Go's chosen list leaves it out.
+  new ProviderRuntime(models).apply({
+    providers: [
+      {
+        kind: "builtin",
+        id: MODEL_PROVIDER,
+        enabled: true,
+        chosenModels: ["deepseek-v4.1-flash"],
+      },
+    ],
+    models: [
+      {
+        kind: "custom",
+        provider: MODEL_PROVIDER,
+        id,
+        name: "Added by hand",
+        api: "openai-completions",
+        contextWindow: 128_000,
+        maxTokens: 16_000,
+        reasoning: false,
+        input: ["text"],
+      },
+    ],
+  });
+  const chunk = (choice: object, more: object = {}) =>
+    `data: ${JSON.stringify({ id: "r", object: "chat.completion.chunk", created: 0, model: id, choices: [{ index: 0, ...choice }], ...more })}\n\n`;
+  const reply = await models.completeSimple(
+    models.getModel(MODEL_PROVIDER, id)!,
+    { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+    {
+      apiKey: "test-key",
+      maxRetries: 0,
+      fetch: async () =>
+        new Response(
+          chunk({ delta: { role: "assistant", content: "hi" }, finish_reason: null }) +
+            chunk(
+              { delta: {}, finish_reason: "stop" },
+              {
+                usage: {
+                  prompt_tokens: 1_000_000,
+                  completion_tokens: 100_000,
+                  total_tokens: 1_100_000,
+                },
+              },
+            ) +
+            "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    },
+  );
+  assert.equal(reply.errorMessage, undefined);
+  assert.equal(reply.usage.totalTokens, 1_100_000);
+  const { input, output } = models.getModel(MODEL_PROVIDER, id)!.cost;
+  assert.ok(input > 0 && output > 0);
+  assert.ok(Math.abs(reply.usage.cost.total - (input + output / 10)) < 1e-9);
+});

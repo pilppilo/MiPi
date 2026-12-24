@@ -367,7 +367,11 @@ export function saveModel(config: ProviderConfig, setting: ModelSetting): Provid
   const catalog = builtin ? catalogModels(setting.provider) : [];
   switch (setting.kind) {
     case "custom": {
-      if (catalog.some(({ id }) => id === setting.id)) {
+      // One the owner added before pi-ai shipped its ID can still be saved again, to change its price say (MIPI-189).
+      const saved = config.models.some(
+        (model) => model.kind === "custom" && sameModel(model, setting.provider, setting.id),
+      );
+      if (!saved && catalog.some(({ id }) => id === setting.id)) {
         throw new Error(
           `${setting.provider}/${setting.id} is in pi-ai's catalog: save an override instead`,
         );

@@ -242,6 +242,23 @@ describe("Settings → Usage", () => {
     expect(readout({})).toContain("No model usage recorded yet.");
   });
 
+  it("says a model has no price instead of $0.00, and that the spend cap misses it (MIPI-189)", () => {
+    const none = { cost: 0, unpriced: true } as const;
+    const mixed = readout({ models: [row("a", "none", none), row("a", "paid")] });
+    expect(mixed.match(/No price<\/td>/g)).toHaveLength(1);
+    // The provider's total still adds up what is priced.
+    expect(mixed.match(/\$1\.25<\/td>/g)).toHaveLength(2);
+    expect(mixed).toContain("The daily spend cap doesn&#x27;t count a model marked");
+    // Every model of a provider unpriced: its total isn't $0.00 either.
+    const all = readout({ models: [row("a", "none", none)] });
+    expect(all.match(/No price<\/td>/g)).toHaveLength(2);
+    expect(all).not.toContain("$0.00</td>");
+    // Free is a price.
+    const free = readout({ models: [row("a", "free", { cost: 0 })] });
+    expect(free).toContain("$0.00</td>");
+    expect(free).not.toContain("No price");
+  });
+
   it("adds a Reasoning column once any model reports it", () => {
     const html = readout({ models: [row("a", "m", { reasoning: 7 }), row("a", "n")] });
     expect(html).toContain('<th scope="col">Reasoning</th>');

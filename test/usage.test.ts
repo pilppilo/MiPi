@@ -572,6 +572,30 @@ describe("the readout", () => {
     }
   });
 
+  it("marks a model with no known price, unless something was counted for it (MIPI-189)", async () => {
+    const harness = await openHarness();
+    try {
+      const root = await harness.root(ctx);
+      await harness.commit(async (tx) => {
+        const ledger = await tx.doc(UsageDoc, root.id);
+        ledger.models["p/billed"] = stored({ totalTokens: 5 }, 1);
+        ledger.models["p/none"] = stored({ totalTokens: 5 }, 0);
+        ledger.models["p/unused"] = stored({}, 0);
+        ledger.models["q/free"] = stored({ totalTokens: 5 }, 0);
+      }, ctx);
+      const readout = await readUsage(harness, new ProviderUsageCache([]), NOON, {
+        fresh: false,
+        isUnpriced: (provider) => provider === "p",
+      });
+      expect(readout.models.filter((row) => row.unpriced).map(({ modelId }) => modelId)).toEqual([
+        "none",
+      ]);
+      expect(parseUsageReadout(JSON.parse(JSON.stringify(readout)))).toEqual(readout);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("splits a model key at its first slash", () => {
     expect(splitModelKey("opencode-go/kimi-k2")).toEqual({
       provider: "opencode-go",

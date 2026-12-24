@@ -234,9 +234,11 @@ export async function readUsage(
     readonly fresh?: boolean;
     /** The lane's own caps, which apply without the owner's (`spend` undefined: no cap). */
     readonly laneCaps?: LaneCaps;
+    /** Whether no price is known for a model (`ProviderRuntime.isUnpriced`). */
+    readonly isUnpriced?: (provider: string, modelId: string) => boolean;
   } = {},
 ): Promise<UsageReadout> {
-  const { laneCaps } = options;
+  const { laneCaps, isUnpriced } = options;
   const day = chicagoDay(now);
   const own = await harness.commit(async (tx) => {
     const rollup = await rollUpUsage(tx);
@@ -257,7 +259,14 @@ export async function readUsage(
         ...(laneCaps === undefined ? {} : { defaultCap: laneCaps.run }),
       },
       ...(limits.length === 0 ? {} : { limits }),
-      models: rollup.models(),
+      // A cost above 0 was priced when it was spent, or billed by the provider itself: it is shown as it counted.
+      models: rollup
+        .models()
+        .map((row) =>
+          row.cost === 0 && row.totalTokens > 0 && isUnpriced?.(row.provider, row.modelId) === true
+            ? { ...row, unpriced: true as const }
+            : row,
+        ),
       ...(tools === undefined ? {} : { tools }),
     };
   }, BACKGROUND_CONTEXT);
