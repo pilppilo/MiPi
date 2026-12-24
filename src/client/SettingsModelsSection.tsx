@@ -1204,7 +1204,8 @@ export function ProviderEditor({
   /** What a chosen catalog model's row opens. */
   function chosenEditor(modelId: string): ModelDraftEditor {
     const { model } = chosenModel(modelId);
-    if (model === undefined) return { kind: "catalog", id: modelId };
+    // One no longer offered has nothing to change, whatever limits were overridden: its page says so.
+    if (model === undefined || unoffered(modelId)) return { kind: "catalog", id: modelId };
     const copy = customModels.get(modelId);
     // One setting is stored per ID, so an override here would drop the price typed on the custom copy (MIPI-189).
     if (
@@ -1213,12 +1214,14 @@ export function ProviderEditor({
       models.get(modelId)?.kind === "override"
     )
       return { kind: "override", id: modelId };
+    // The catalog's facts, never the copy's own thinking efforts: those have no effect.
+    const { supportedThinkingLevels: _, ...own } = copy;
     return {
       kind: "custom",
       editing: true,
       priceOnly: true,
       form: customModelForm({
-        ...copy,
+        ...own,
         name: model.name,
         contextWindow: model.contextWindow,
         maxTokens: model.maxTokens,

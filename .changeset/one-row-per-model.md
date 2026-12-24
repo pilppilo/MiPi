@@ -11,7 +11,7 @@ MIPI-205: Settings and the model pickers show each model once, and leave out wha
 **Changed**
 
 - A model you added by hand leaves the pickers, and can't be picked in Telegram, once the provider's live list stops serving it. While that list can't be read, it stays.
-- When a model is both in the provider's catalog and added by hand, the catalog's version is the one shown and used, as chats already did. A price you typed still counts, and is the one thing you can change on it. A hand-added copy without a price is dropped the next time you save the provider.
+- When a model is both in the provider's catalog and added by hand, the catalog's version is the one shown and used, as chats already did. A price you typed still counts, and is the one thing you can change on it. A hand-added copy without a price is dropped the next time you save the provider, or when you clear its price.
 
 **Fixed**
 

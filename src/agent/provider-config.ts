@@ -292,20 +292,22 @@ export interface ConfigContext {
  */
 function withoutAnsweredCopies(
   models: readonly ModelSetting[],
-  setting: ProviderSetting,
+  provider: string,
+  setting: ProviderSetting | undefined,
   defaultOn: ReadonlySet<string>,
 ): readonly ModelSetting[] {
-  if (setting.kind !== "builtin") return models;
+  // No setting and not on by default: it offers nothing, so no row answers for a copy.
+  if (setting === undefined && !defaultOn.has(provider)) return models;
   const chosen = chosenFor(setting, defaultOn);
   const offered = new Set(
-    catalogModels(setting.id)
+    catalogModels(provider)
       .map(({ id }) => id)
       .filter((id) => chosen === undefined || chosen.includes(id)),
   );
   return models.filter(
     (model) =>
       model.kind !== "custom" ||
-      model.provider !== setting.id ||
+      model.provider !== provider ||
       model.cost !== undefined ||
       !offered.has(model.id),
   );
@@ -341,7 +343,7 @@ export function saveProvider(
   }
   const next = {
     providers,
-    models: withoutAnsweredCopies(config.models, saved, context.defaultOn),
+    models: withoutAnsweredCopies(config.models, saved.id, saved, context.defaultOn),
   };
   const blocked = refusedChange(config, next, context);
   if (blocked !== undefined) throw new Error(blocked);
@@ -384,8 +386,15 @@ export function deleteProvider(
   return next;
 }
 
-/** `config` with a custom model or an override added or replaced. Throws with the reason when it can't be. */
-export function saveModel(config: ProviderConfig, setting: ModelSetting): ProviderConfig {
+/**
+ * `config` with a custom model or an override added or replaced. Throws with the reason when it can't be. A custom copy
+ * saved without its price goes when the catalog's row answers for it (`withoutAnsweredCopies`).
+ */
+export function saveModel(
+  config: ProviderConfig,
+  setting: ModelSetting,
+  context: Pick<ConfigContext, "defaultOn">,
+): ProviderConfig {
   const refused = refusedModel(setting);
   if (refused !== undefined) throw new Error(refused);
   const provider = config.providers.find(({ id }) => id === setting.provider);
@@ -439,7 +448,10 @@ export function saveModel(config: ProviderConfig, setting: ModelSetting): Provid
   if (models.length > MAX_MODEL_SETTINGS) {
     throw new Error(`At most ${MAX_MODEL_SETTINGS} custom models and overrides`);
   }
-  return { providers: config.providers, models };
+  return {
+    providers: config.providers,
+    models: withoutAnsweredCopies(models, setting.provider, provider, context.defaultOn),
+  };
 }
 
 /** `config` without the model's setting. Refuses to take away a default model. */

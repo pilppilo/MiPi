@@ -3826,7 +3826,7 @@ export class MipiAgent extends DurableObject<Env> {
                   return { next, removeKey: command.providerId };
                 }
                 case "model.save":
-                  return { next: saveModel(current, command.model) };
+                  return { next: saveModel(current, command.model, context) };
                 case "model.delete":
                   return {
                     next: deleteModel(

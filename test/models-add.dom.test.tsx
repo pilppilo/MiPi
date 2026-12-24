@@ -623,6 +623,27 @@ describe("one row per model ID (MIPI-205)", () => {
     );
   });
 
+  it("shows the catalog's thinking on a priced copy's page, not the copy's own", () => {
+    const glm = withCatalog.models.find(({ id }) => id === "glm-5")!;
+    provider("opencode-go", {
+      actions: actions(),
+      keys: keys(),
+      options: go(
+        ["deepseek", "glm-5"],
+        [{ ...copy, cost, reasoning: true, supportedThinkingLevels: ["low", "max"] }],
+        {
+          models: [
+            ...withCatalog.models.filter(({ id }) => id !== "glm-5"),
+            { ...glm, reasoning: false, supportedThinkingLevels: ["off"] },
+          ],
+        },
+      ),
+    });
+    click(button("GLM 5"));
+    expect(button("Fine-tune").textContent).toContain("Effort: Off");
+    expect(button("Fine-tune").textContent).not.toContain("Low");
+  });
+
   it("unticks both the chosen row and its copy, and ticks them back as they were", async () => {
     const saved = actions();
     provider("opencode-go", {
@@ -695,6 +716,32 @@ describe("one row per model ID (MIPI-205)", () => {
       read.unmount();
       provider("opencode-go", { actions: actions(), keys: keys(), options: shown(false) });
       expect(flagged()).toEqual([]);
+    });
+
+    it("says so on its page even when both its limits were overridden", () => {
+      const limits: ModelSetting = {
+        kind: "override",
+        provider: "opencode-go",
+        modelId: "savant-free",
+        contextWindow: 64_000,
+        maxTokens: 8_000,
+      };
+      const base = shown(true);
+      provider("opencode-go", {
+        actions: actions(),
+        keys: keys(),
+        options: {
+          ...base,
+          providerConfig: {
+            ...base.providerConfig!,
+            models: [...base.providerConfig!.models, limits],
+          },
+        },
+      });
+      click(button("savant-free"));
+      expect(top().textContent).toContain("OpenCode Go no longer offers this model");
+      expect(top().textContent).not.toContain("Fine-tune");
+      expect(button("Remove model")).toBeDefined();
     });
 
     it("isn't flagged when it was only just staged, or a newer fetch has it", async () => {
