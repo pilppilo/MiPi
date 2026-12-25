@@ -139,13 +139,13 @@
     padding: 0 12px;
   }
   .session-header .mipi-logo {
-    gap: 7px;
+    gap: 11px;
   }
   .session-header .mipi-mark {
-    inline-size: 32px;
+    inline-size: 28px;
   }
   .session-header .mipi-wordmark {
-    block-size: 22px;
+    block-size: 20px;
   }
   .session-sidebar .side-row,
   .session-sidebar .bot-link {
@@ -156,9 +156,9 @@
     font-size: 16px;
   }
   .session-sidebar :is(.side-row, .side-chats .bot-link) > svg {
-    inline-size: 20px;
-    block-size: 20px;
-    margin-inline: 4px;
+    inline-size: 22px;
+    block-size: 22px;
+    margin-inline: -3.5px 9.5px;
     color: var(--muted);
   }
   .session-sidebar .side-row[aria-current="page"] > svg {

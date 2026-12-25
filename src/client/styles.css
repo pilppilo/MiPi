@@ -330,8 +330,9 @@ textarea {
 }
 
 /*
- * The sidebar has two columns (MIPI-230): logo, avatars and icons in the first, centered on the avatars, and every name
- * in the second. The header's middle is the chat header's.
+ * The sidebar has two lines (MIPI-230): the logo, headings, avatars and icons all start on the first, as drawn, and every
+ * name on the second. The logo is laid out as a bot's row is, with the avatar's size and gap. The header's middle is the
+ * chat header's.
  */
 .session-header {
   display: flex;
@@ -363,20 +364,20 @@ textarea {
   display: flex;
   color: var(--ink);
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.625rem;
 }
 
 .mipi-mark {
   display: block;
   flex: none;
-  inline-size: 1.75rem;
+  inline-size: 1.5rem;
   aspect-ratio: 165.6 / 128.8;
 }
 
 .mipi-wordmark {
   display: block;
   flex: none;
-  block-size: 1.125rem;
+  block-size: 1.0625rem;
   aspect-ratio: 1845 / 746;
   /* The dots of the "i" rise above the capitals: this puts the capitals' middle on the Dip's. */
   translate: 0 -2.6%;
@@ -402,9 +403,10 @@ textarea {
 .side-row > svg,
 .side-chats .bot-link > svg {
   flex: none;
-  inline-size: 1rem;
-  block-size: 1rem;
-  margin-inline: 0.25rem;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  /* An icon's strokes start about 3px into its box: this puts the strokes, not the box, on the line. */
+  margin-inline: -0.1875rem 0.5625rem;
 }
 
 /* A face is wider than it is high; a Legacy mark fills its square, so it is drawn smaller to look the same size. */
@@ -417,6 +419,11 @@ textarea {
 /* Over the "+" and the dots below it. */
 .sidebar-hide {
   margin-inline-end: -0.125rem;
+}
+
+/* The gear is drawn wider than the other icons. */
+.settings-toggle > svg {
+  margin-inline: -0.0625rem 0.4375rem;
 }
 
 .side-row--outlined {
@@ -570,9 +577,9 @@ textarea {
   color: var(--muted);
 }
 
-/* Its dot stands under the icons, its word under the names. */
+/* Its word stands under the names. */
 .drawer-footer .connection-dot {
-  margin-inline: 0.53125rem;
+  margin-inline-end: 1.0625rem;
 }
 
 .drawer-footer .connection-status {
@@ -902,11 +909,6 @@ textarea {
 
 .bot-profile > summary::-webkit-details-marker {
   display: none;
-}
-
-.bot-profile > summary .bot-mark--face {
-  inline-size: 1.625rem;
-  block-size: 1.625rem;
 }
 
 .bot-profile > summary h2 {

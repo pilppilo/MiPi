@@ -6,8 +6,8 @@ MIPI-230: a tidier menu, and no white behind the keyboard.
 
 **Changed**
 
-- The menu has one column for the logo, avatars and icons, and one for every name, on a phone and on a wide screen. Rows on a phone are closer together, side chats have an icon, and cobots branch from their bot.
-- The logo is level with the buttons beside it, and the face in a wide screen's chat header is no longer larger than the logo.
+- In the menu, the logo, avatars, icons and headings all start on one line and every name on another, on a phone and on a wide screen. Rows on a phone are closer together, side chats have an icon, and cobots branch from their bot.
+- The logo is laid out like a bot's row, level with the buttons beside it, and the face in a wide screen's chat header is the size of the ones in the menu.
 
 **Fixed**
 
