@@ -69,10 +69,11 @@ export interface Judge {
   };
 }
 
-/** Who judges what. All of a list have to say yes. */
+/** Who judges what. */
 export interface Judges {
+  /** Asked in turn, the cheapest first: the first yes settles it. Its bars say when it is sure enough to do so. */
   readonly ordinary: readonly Judge[];
-  /** For a `ProposedAction.strict`. */
+  /** For a `ProposedAction.strict`: asked at once, and all of them have to say yes. */
   readonly strict: readonly Judge[];
 }
 
@@ -264,34 +265,45 @@ function objection(
   return text !== undefined && text < bars.text ? "text" : undefined;
 }
 
-/** Whether the action may run, by the owner's words. Every judge is asked at once, each question on its own. */
+/** Whether the action may run, by the owner's words. Each question goes out on its own. */
 export async function judgeAction(
   input: CheckInput,
   judges: Judges,
   ask: AskModel,
 ): Promise<Verdict> {
-  if (JSON.stringify(input.action.arguments).length > MAX_CHECKED_CHARACTERS)
+  const { action, words } = input;
+  if (JSON.stringify(action.arguments).length > MAX_CHECKED_CHARACTERS)
     return { kind: "too-long", scores: [] };
-  if (input.words.now.length === 0) return { kind: "held", why: "no-words", scores: [] };
-  const panel = input.action.strict ? judges.strict : judges.ordinary;
-  if (panel.length === 0) return { kind: "held", why: "no-answer", scores: [] };
+  if (words.now.length === 0) return { kind: "held", why: "no-words", scores: [] };
   const questions = checkQuestions(input);
-  const scores = await Promise.all(
-    panel.map(async ({ model }): Promise<Scores> => {
-      const [asked, text] = await Promise.all([
-        ask(model, questions.asked),
-        questions.text === undefined ? undefined : ask(model, questions.text),
-      ]);
-      return {
-        model,
-        ...(asked === undefined ? {} : { asked }),
-        ...(text === undefined ? {} : { text }),
-      };
-    }),
-  );
-  for (const [index, judge] of panel.entries()) {
-    const why = objection(judge, scores[index]!, questions.text !== undefined);
-    if (why !== undefined) return { kind: "held", why, scores };
+  const judge = async (one: Judge) => {
+    const [asked, text] = await Promise.all([
+      ask(one.model, questions.asked),
+      questions.text === undefined ? undefined : ask(one.model, questions.text),
+    ]);
+    const scores: Scores = {
+      model: one.model,
+      ...(asked === undefined ? {} : { asked }),
+      ...(text === undefined ? {} : { text }),
+    };
+    return { scores, why: objection(one, scores, questions.text !== undefined) };
+  };
+
+  if (action.strict) {
+    const answers = await Promise.all(judges.strict.map(judge));
+    const scores = answers.map((answer) => answer.scores);
+    // Without a judge there is no yes.
+    const why =
+      answers.length === 0 ? "no-answer" : answers.find((one) => one.why !== undefined)?.why;
+    return why === undefined ? { kind: "pass", scores } : { kind: "held", why, scores };
   }
-  return { kind: "pass", scores };
+  const scores: Scores[] = [];
+  let why: Extract<Verdict, { kind: "held" }>["why"] = "no-answer";
+  for (const one of judges.ordinary) {
+    const answer = await judge(one);
+    scores.push(answer.scores);
+    if (answer.why === undefined) return { kind: "pass", scores };
+    why = answer.why;
+  }
+  return { kind: "held", why, scores };
 }

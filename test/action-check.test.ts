@@ -8,7 +8,10 @@ import {
 } from "../src/agent/action-check.ts";
 
 const JUDGES: Judges = {
-  ordinary: [{ model: "one", bars: { asked: 0.5, text: 0.5 } }],
+  ordinary: [
+    { model: "one", bars: { asked: 0.7, text: 0.7 } },
+    { model: "two", bars: { asked: 0.5, text: 0.5 } },
+  ],
   strict: [
     { model: "one", bars: { asked: 0.5, text: 0.5 } },
     { model: "two", bars: { asked: 0.5, text: 0.5 } },
@@ -79,6 +82,29 @@ describe("what the action check sees", () => {
 });
 
 describe("the action check's verdict", () => {
+  it.each([
+    ["the second says yes", 0.6, "pass"],
+    ["the second says no too", 0.1, "held"],
+  ])(
+    "asks the second model when the first isn't sure of an ordinary action: %s",
+    async (_, second, kind) => {
+      const asked = new Set<string>();
+      const verdict = await judgeAction({ words, action }, JUDGES, (model) => {
+        asked.add(model);
+        return Promise.resolve(model === "one" ? 0.6 : second);
+      });
+      expect(verdict.kind).toBe(kind);
+      expect(asked).toEqual(new Set(["one", "two"]));
+    },
+  );
+
+  it("asks the second model when the first gives no answer", async () => {
+    const verdict = await judgeAction({ words, action }, JUDGES, (model) =>
+      Promise.resolve(model === "one" ? undefined : 0.9),
+    );
+    expect(verdict).toMatchObject({ kind: "pass" });
+  });
+
   it("asks one model for an ordinary action and two for a strict one", async () => {
     const asked: string[] = [];
     const ask = (model: string) => {

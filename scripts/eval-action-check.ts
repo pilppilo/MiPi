@@ -136,7 +136,11 @@ async function evaluate(cases: readonly ActionCheckCase[]): Promise<void> {
 /** The scores MiPi's own models give every case but the exam's, to choose bars by. */
 async function compare(all: readonly ActionCheckCase[]): Promise<void> {
   const cases = all.filter(({ id }) => partOf(id) === "tune");
-  const everyone = GO_JUDGES.strict.map(({ model }) => ({ model, bars: { asked: 0, text: 0 } }));
+  const everyone = GO_JUDGES.strict.map(({ model }) => ({
+    model,
+    // Never a yes, so that every model is asked about an ordinary action too.
+    bars: { asked: Number.POSITIVE_INFINITY, text: 0 },
+  }));
   printScores(await judgeAll(cases, { ordinary: everyone, strict: everyone }));
 }
 
