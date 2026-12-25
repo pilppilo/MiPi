@@ -102,6 +102,8 @@ const withoutFragment = (address: string): string => address.split("#", 1)[0]!;
 
 /** The most of a link's words that are kept. */
 const MAX_LINK_TEXT = 300;
+/** The longest address a link may have: `web_fetch` and the browser open none longer. */
+const MAX_LINK_URL = 2048;
 
 /** Where a page keeps its menus. */
 const MENUS = ["nav", "header", "footer", "aside"];
@@ -116,9 +118,15 @@ type LinkRank = 0 | 1 | 2;
  *
  * The content's links come first, then those in menus, then those to a part of the page itself, each in page order: a
  * long page can hold hundreds of the last two before its first paragraph, and only so many are read (MIPI-215).
+ *
+ * What is held while reading is bounded too, at `max` links of each kind and `MAX_LINK_URL` for each: a page can name
+ * tens of thousands, and its `<base>` makes each of them as long as itself, far past what a Durable Object may hold. A
+ * `<base>` past that length is passed over.
  */
 export async function htmlLinks(html: string, pageUrl: string, max: number): Promise<PageLink[]> {
   const links = new Map<string, { text: string; rank: LinkRank }>();
+  /** How many links of each rank are held. */
+  const held: Record<LinkRank, number> = { 0: 0, 1: 0, 2: 0 };
   const own = withoutFragment(pageUrl);
   let base: string | undefined;
   let inMenu = false;
@@ -128,7 +136,8 @@ export async function htmlLinks(html: string, pageUrl: string, max: number): Pro
       element(element) {
         if (base !== undefined) return;
         const url = URL.parse(decodeEntities(element.getAttribute("href") ?? "").trim(), pageUrl);
-        if (url !== null && isWeb(url)) base = url.toString();
+        // Every relative link after it is read with it, so a very long one can take a page's worth of links minutes.
+        if (url !== null && isWeb(url) && url.href.length <= MAX_LINK_URL) base = url.href;
       },
     })
     // Before the next one, which runs for the same link right after it.
@@ -146,15 +155,23 @@ export async function htmlLinks(html: string, pageUrl: string, max: number): Pro
         const url = URL.parse(href, base ?? pageUrl);
         if (url === null || !isWeb(url)) return;
         const address = url.toString();
+        if (address.length > MAX_LINK_URL) return;
         const rank: LinkRank = withoutFragment(address) === own ? 2 : menu ? 1 : 0;
         // A picture often comes before its title, with the same link: the first words any of them shows are kept.
-        const link = links.get(address) ?? { text: "", rank };
-        if (rank < link.rank) {
+        let link = links.get(address);
+        if (link === undefined) {
+          if (held[rank] >= max) return;
+          link = { text: "", rank };
+          links.set(address, link);
+          held[rank] += 1;
+        } else if (rank < link.rank && held[rank] < max) {
           // In a menu first and in the content later: it stands where the content has it.
+          held[link.rank] -= 1;
+          held[rank] += 1;
           link.rank = rank;
           links.delete(address);
+          links.set(address, link);
         }
-        links.set(address, link);
         if (decodeEntities(link.text).trim() !== "") return;
         open = link;
         element.onEndTag(() => {

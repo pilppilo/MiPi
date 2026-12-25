@@ -237,6 +237,70 @@ describe("HTML to text", () => {
     ).toContain("- the battle: https://example.com/wiki/Battle\n");
   });
 
+  it("leaves out a link too long to open, however short the page writes it (MIPI-215)", async () => {
+    const link = (length: number) => `https://example.com/${"a".repeat(length - 20)}`;
+    const page = `<a href="${link(2048)}">Fits</a><a href="${link(2049)}">Too long</a>`;
+    expect(await htmlLinks(page, "https://example.com/", 10)).toEqual([
+      { text: "Fits", url: link(2048) },
+    ]);
+    // What counts is the whole address, with the page's base in it. The links after it are still read.
+    const base = `/${"b".repeat(2_020)}/`;
+    expect(
+      await htmlLinks(
+        `<base href="${base}"><a href="fits">Fits</a><a href="too-long">Too long</a><a href="/short">Short</a>`,
+        "https://example.com/",
+        10,
+      ),
+    ).toEqual([
+      { text: "Fits", url: `https://example.com${base}fits` },
+      { text: "Short", url: "https://example.com/short" },
+    ]);
+    // A base that is itself too long changes nothing.
+    expect(
+      await htmlLinks(
+        `<base href="/${"b".repeat(200_000)}/"><a href="x">X</a>`,
+        "https://example.com/a/b",
+        10,
+      ),
+    ).toEqual([{ text: "X", url: "https://example.com/a/x" }]);
+  });
+
+  it("fills in and moves links it already has when there is no room for more (MIPI-215)", async () => {
+    const read = (html: string, max: number) => htmlLinks(html, "https://example.com/", max);
+    // The menu's kind is full at two. A picture's link there still gets its words, and one that the content names
+    // later moves there with them.
+    expect(
+      await read(
+        `<nav><a href="/a"><img src="a.png"></a><a href="/b">B</a><a href="/c">C</a><a href="/a">A</a></nav>
+         <p><a href="/b">B again</a></p>`,
+        2,
+      ),
+    ).toEqual([
+      { text: "B", url: "https://example.com/b" },
+      { text: "A", url: "https://example.com/a" },
+    ]);
+    // One left out of a full menu is taken from the content.
+    expect(
+      await read(
+        `<nav><a href="/a">A</a><a href="/b">B</a><a href="/c">C</a></nav><p><a href="/c">C's own</a></p>`,
+        2,
+      ),
+    ).toEqual([
+      { text: "C's own", url: "https://example.com/c" },
+      { text: "A", url: "https://example.com/a" },
+    ]);
+    // With the content's kind full, a menu's link that the content names too moves nothing.
+    expect(
+      await read(
+        `<nav><a href="/m">M</a></nav><p><a href="/1">1</a><a href="/2">2</a><a href="/m">M</a></p>`,
+        2,
+      ),
+    ).toEqual([
+      { text: "1", url: "https://example.com/1" },
+      { text: "2", url: "https://example.com/2" },
+    ]);
+  });
+
   it("leaves unknown or broken entities as written", () => {
     expect(decodeEntities("&bogus; &#xD800; &#0; &amp;lt;")).toBe("&bogus; &#xD800; &#0; &lt;");
     // A query in a link stays one: a name needs its semicolon.
