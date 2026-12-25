@@ -24,7 +24,6 @@ describe("the approval card", () => {
         onDecide={async () => ({ ok: true })}
       />,
     );
-    expect(html).toContain("ui-dot--waiting");
     expect(html).toMatch(/<h3 id="[^"]+">Reader wants to remember<\/h3>/);
     expect(html).toContain(
       '<p class="approval-summary">Save the lesson: water the basil on Sundays</p>',
@@ -33,9 +32,26 @@ describe("the approval card", () => {
     expect(html).toMatch(
       /aria-expanded="false"[^>]*>.*Details.*title="remember">Remember<\/span> · for a side chat/,
     );
-    expect(html).toMatch(/<pre id="[^"]+" class="approval-arguments" hidden="">/);
-    expect(html).toContain('placeholder="Add a note for Reader (optional)"');
+    expect(html).toMatch(/class="approval-fold" hidden=""><pre class="approval-arguments">/);
+    expect(html).toContain('placeholder="Add a note"');
+    expect(html).toContain("Note for Reader (optional)");
     expect(html.indexOf(">Deny<")).toBeLessThan(html.indexOf(">Approve<"));
+  });
+
+  it("warns at full strength unless the reason is a setting of the owner's (MIPI-228)", () => {
+    const warns = (reasonCode?: string) =>
+      renderToStaticMarkup(
+        <ApprovalCard
+          approval={{ ...approval, ...(reasonCode === undefined ? {} : { reasonCode }) }}
+          disabled={false}
+          onDecide={async () => ({ ok: true })}
+        />,
+      ).includes('class="approval-warning"');
+    expect(warns("tool-ask-first")).toBe(false);
+    expect(warns("vault-first-use")).toBe(false);
+    for (const code of ["outside-content", "private-data", "data-going-outside", "a-new-one"])
+      expect(warns(code), code).toBe(true);
+    expect(warns()).toBe(true);
   });
 
   it("has no Details to open when there are no arguments", () => {
@@ -51,7 +67,7 @@ describe("the approval card", () => {
     expect(html).toMatch(/disabled=""[^>]*><span class="ui-pill-text">Approve</);
   });
 
-  it("shows a needs-you card with the site, Cancel, Done and Open Browser (MIPI-118)", () => {
+  it("shows a needs-you card with the site, Cancel, Done and Open browser (MIPI-118)", () => {
     const html = renderToStaticMarkup(
       <ApprovalCard
         approval={{
@@ -69,13 +85,14 @@ describe("the approval card", () => {
         onOpenBrowser={() => {}}
       />,
     );
-    expect(html).toContain("MiPi needs you in the browser on accounts.example.com");
+    expect(html).toMatch(/<h3[^>]*>MiPi needs you<\/h3>/);
+    expect(html).toContain('<code translate="no">accounts.example.com</code>');
     expect(html).toContain("enter the code");
     expect(html).toContain(">Cancel<");
     // Done here too: back in the chat after the step, the owner finishes it without going back to the Browser.
     expect(html.indexOf(">Cancel<")).toBeLessThan(html.indexOf(">Done<"));
-    expect(html.indexOf(">Done<")).toBeLessThan(html.indexOf(">Open Browser<"));
-    expect(html).toContain("then tap Done, here or in the Browser");
+    expect(html.indexOf(">Done<")).toBeLessThan(html.indexOf(">Open browser<"));
+    expect(html).toContain("then tap Done, here or in the browser");
     expect(html).not.toContain(">Approve<");
   });
 
@@ -98,7 +115,7 @@ describe("the approval card", () => {
         onDecide={async () => ({ ok: true })}
       />,
     );
-    expect(html).toContain("MiPi wants to turn on the browser");
+    expect(html).toContain("Let MiPi turn on the browser?");
     expect(html).toContain("Turn on the browser to open example.com/.");
     expect(html).toContain("50");
     expect(html.indexOf(">Keep off<")).toBeLessThan(html.indexOf(">Turn on<"));
@@ -151,6 +168,6 @@ describe("the approval card", () => {
     );
     expect(html).toMatch(/aria-expanded="false"[^>]*>.*Details/);
     expect(html).toContain("q=order-12345");
-    expect(html).toMatch(/<pre id="[^"]+" class="approval-arguments" hidden="">/);
+    expect(html).toMatch(/class="approval-fold" hidden=""><pre class="approval-arguments">/);
   });
 });

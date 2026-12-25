@@ -217,10 +217,11 @@ describe("native phone layers", () => {
         hasActivity
         activityCount={2}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
-    expect(document.body.textContent).toContain("It can use");
+    expect(document.body.textContent).toContain("What it can do");
     expect(document.body.textContent).toContain("Find things");
     expect(button("Appearance")).toBeDefined();
     expect(button("Personality")).toBeDefined();
@@ -240,6 +241,31 @@ describe("native phone layers", () => {
     expect(document.querySelectorAll(".phone-sheet-layer")).toHaveLength(1);
   });
 
+  it("leads from what is off to Settings → Computers, once (MIPI-228)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ enabled: true, computers: [] })),
+    );
+    mockedSession.current = session({
+      holds: undefined,
+      approvals: [],
+      capabilities: new Set(["computers", "bot.toolGroups", "models.configure"]),
+    } as Partial<PiSession>);
+    rootMount(<ChatSession sessionId="set-up" />);
+    click(button("Bot details"));
+    click(button("Set up your computers"));
+    passes(300);
+    await act(async () => undefined);
+    const panel = document.querySelector("#settings-panel")!;
+    expect(panel.textContent).toContain("Computers");
+    // No code came with it: nothing is filled in, previewed or approved.
+    expect([...panel.querySelectorAll("input")].every((field) => field.value === "")).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(
+      true,
+    );
+    expect(document.querySelector(".phone-sheet")).toBeNull();
+  });
+
   it("offers no Appearance to an agent with the earlier marks alone, and still draws the face (MIPI-225)", () => {
     rootMount(
       <BotSheet
@@ -250,6 +276,7 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -282,6 +309,7 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -325,6 +353,7 @@ describe("native phone layers", () => {
         onShowSystem={vi.fn()}
         onToggleActivity={vi.fn()}
         onPickSpace={vi.fn()}
+        onOpenComputers={vi.fn()}
       />
     );
     const ui = rootMount(header(session(), bot));
@@ -333,7 +362,21 @@ describe("native phone layers", () => {
     expect(button("Bots and settings, approval waiting")).toBeDefined();
     expect(ui.host.querySelector("details.bot-profile")).toBeNull();
     ui.rerender(header(session(), bot, new Map([[2, "running"]])));
-    expect(ui.host.querySelector(".conversation-state")?.textContent).toBe("Working");
+    // Only what the owner must know is a word on screen; a screen reader hears the rest (MIPI-228).
+    const word = () => ui.host.querySelector(".conversation-state")?.textContent;
+    expect(word()).toBe("Paused");
+    const awake = { holds: undefined };
+    ui.rerender(header(session(awake), bot, new Map([[2, "running"]])));
+    expect(word()).toBeUndefined();
+    expect(ui.host.querySelector('.title-pill [role="status"]')?.textContent).toBe("Working");
+    ui.rerender(header(session(awake), bot, new Map(), { approvalHere: true }));
+    expect(word()).toBe("Needs you");
+    // A cobot has no face to show that it works, so its header says it.
+    ui.rerender(header(session(awake), cobot, new Map([[3, "running"]])));
+    expect(word()).toBe("Working");
+    ui.rerender(header(session({ ...awake, status: "connecting" }), bot));
+    expect(word()).toBe("Connecting");
+    ui.rerender(header(session(), bot, new Map([[2, "running"]])));
     // The face says the same, and what only the open chat knows (MIPI-225).
     const mood = () => ui.host.querySelector(".title-pill .bot-mark")?.getAttribute("data-mood");
     expect(mood()).toBe("working");
@@ -561,6 +604,7 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -831,6 +875,7 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );

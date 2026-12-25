@@ -5,6 +5,7 @@ import {
   type Ref,
   type SubmitEvent,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -14,7 +15,7 @@ import { ConversationEffortPicker, ConversationModelPicker } from "./Conversatio
 import { sendsMessage } from "./keys.ts";
 import { PHONE_LAYOUT, PlusIcon, SendIcon, StopIcon } from "./marks.tsx";
 import { effortLevels, effortName, findModel, modelOptions } from "./models-settings.ts";
-import { ModelSheet, runningModel } from "./ModelSheet.tsx";
+import { ModelPanel, runningModel } from "./ModelSheet.tsx";
 import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
 import type { PiSession } from "./usePiSession.ts";
 
@@ -45,7 +46,7 @@ const typingLabel = (usernames: readonly string[]): string => {
  * message soon and works out what it means, and the chat shows it meanwhile.
  *
  * On a phone (MIPI-168) it is one line at rest, and opens while it is typed in or holds something. Its model and
- * thinking are one pill, which opens a sheet.
+ * thinking are one pill, which opens a panel above it (MIPI-228).
  */
 export function Composer({
   session,
@@ -62,8 +63,10 @@ export function Composer({
   const phone = useMedia(PHONE_LAYOUT);
   const [choosingFor, setChoosingFor] = useState<number>();
   const formRef = useRef<HTMLFormElement>(null);
-  /** The box had focus as the sheet opened, and gets it back: it must be open then, or the pill can't take it. */
-  const focusReturns = useRef(false);
+  const pillRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  /** The pill was pressed from the keyboard, so the panel takes the focus and gives it back. */
+  const fromKeyboard = useRef(false);
   const isConnected = session.status === "connected";
   const draft =
     activeConversationId === undefined ? "" : (session.drafts.get(activeConversationId) ?? "");
@@ -140,6 +143,7 @@ export function Composer({
   const updateDraft = (content: string): void => {
     if (activeConversationId === undefined) return;
     setError("");
+    setChoosingFor(undefined);
     session.setDraft(activeConversationId, content);
     if (!isConnected || content.length === 0) {
       stopTyping();
@@ -175,31 +179,39 @@ export function Composer({
 
   const now = phone ? runningModel(options, activeConversation) : undefined;
   const canChooseModel = now !== undefined && activeConversation !== undefined;
-  const sheetOpen =
+  const panelOpen =
     choosingFor !== undefined &&
     choosingFor === activeConversationId &&
     choosingFor === activeConversation?.id &&
     phone &&
     canChooseModel;
+  const wasOpen = useRef(false);
   useLayoutEffect(() => {
-    if (sheetOpen) return;
-    // Forget the choice when the conversation changes or a sheet can no longer be shown.
-    if (choosingFor !== undefined) setChoosingFor(undefined);
-    if (!focusReturns.current) return;
-    // Sheet has tried to return focus during its cleanup. The trigger may now be disabled or gone.
-    focusReturns.current = false;
-    setTypingHere(formRef.current?.contains(document.activeElement) === true);
-  }, [sheetOpen, choosingFor]);
+    const closed = wasOpen.current && !panelOpen;
+    wasOpen.current = panelOpen;
+    // Forget the choice when the conversation changes or the panel can no longer be shown.
+    if (!panelOpen && choosingFor !== undefined) setChoosingFor(undefined);
+    // What had the focus may have gone with the panel, which no blur says.
+    if (!closed) return;
+    const focused = document.activeElement;
+    // On the pill, an empty box must stay open for it. With a draft it is open anyway, and the owner isn't typing.
+    setTypingHere(
+      formRef.current?.contains(focused) === true &&
+        (!hasText || focused instanceof HTMLTextAreaElement),
+    );
+  }, [panelOpen, choosingFor]);
   // A current agent with none to pick: a lone thinking menu would say nothing.
   const noModels = phone && known?.models.length === 0;
   const openOnPhone =
-    (typingHere && !readOnly) || sheetOpen || hasText || busy || error !== "" || stopping;
+    (typingHere && !readOnly) || panelOpen || hasText || busy || error !== "" || stopping;
 
   return (
     <form
       ref={formRef}
       className={
-        phone ? `prompt-bar prompt-bar--phone${openOnPhone ? " is-open" : ""}` : "prompt-bar"
+        phone
+          ? `prompt-bar prompt-bar--phone${openOnPhone ? " is-open" : ""}${panelOpen ? " is-choosing" : ""}`
+          : "prompt-bar"
       }
       onSubmit={submit}
       onFocus={(event) => {
@@ -317,16 +329,18 @@ export function Composer({
         )}
         {activeConversation === undefined || noModels ? null : now !== undefined ? (
           <button
+            ref={pillRef}
             className="model-pill"
             type="button"
             aria-haspopup="dialog"
+            aria-expanded={panelOpen}
+            aria-controls={panelOpen ? panelId : undefined}
             aria-label={`Model, ${now.name}${configurable ? `, thinking ${effortName(now.effort)}` : ""}`}
             inert={!openOnPhone}
             disabled={!isConnected || readOnly}
             onClick={(event) => {
-              focusReturns.current =
-                event.currentTarget.form?.contains(document.activeElement) === true;
-              setChoosingFor(activeConversation.id);
+              fromKeyboard.current = document.activeElement === event.currentTarget;
+              setChoosingFor(panelOpen ? undefined : activeConversation.id);
             }}
           >
             <span>{now.name}</span>
@@ -399,19 +413,19 @@ export function Composer({
           </button>
         )}
       </div>
-      {sheetOpen && now !== undefined && activeConversation !== undefined ? (
-        <ModelSheet
+      {panelOpen && now !== undefined && activeConversation !== undefined ? (
+        <ModelPanel
           key={activeConversation.id}
-          name={name}
+          id={panelId}
+          pillRef={pillRef}
+          imagesAttached={images.length > 0}
+          focusInside={fromKeyboard.current}
           running={now}
           configurable={configurable}
           disabled={!isConnected || readOnly}
           onConfigure={(change) => session.configureConversation(activeConversation.id, change)}
           onRefusalSeen={session.clearError}
-          onClose={() => {
-            setChoosingFor(undefined);
-            setTypingHere(focusReturns.current);
-          }}
+          onClose={() => setChoosingFor(undefined)}
         />
       ) : null}
     </form>

@@ -41,7 +41,7 @@ Every PR in the redesign must preserve MiPi's enforced boundaries (`scripts/chec
 | Settings -> Diagnostics                                   | `diagnostics`                                                       | `SettingsPanel.tsx`, `DiagnosticsSection.tsx`                      |
 | Bot Look editor                                           | `bot.avatars`                                                       | `LookEditor.tsx`, `ChatSession.tsx`                                |
 | Stop & Steer controls (MIPI-71)                           | `run.control`                                                       | `Composer.tsx`, `Workbench.tsx`, `SessionClient`                   |
-| Strip of bots working for the open chat (MIPI-157)        | `workers`                                                           | `WorkerStatusBar.tsx`, `ChatSession.tsx`, `SessionClient`          |
+| Bar of bots working for the open chat (MIPI-157)          | `workers`                                                           | `WorkerStatusBar.tsx`, `ChatSession.tsx`, `SessionClient`          |
 | Past message search (MIPI-132)                            | `history.search`                                                    | `Ctrl/Cmd+K` palette, `SessionClient`                              |
 | Web Push toggle (MIPI-134)                                | `web.push` _(proposed; advertised only when VAPID secrets are set)_ | Settings, `SessionClient`                                          |
 
@@ -143,8 +143,6 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 | `--accent` (focus ring, activity dots)   | `--bot-text-on-light`      | `--bot-action`             | Focus outlines and activity indicators, from the bot's color (MIPI-226, below)                                                                                     |
 | `--accent-fill` (primary action buttons) | `--bot-action`             | `--bot-action`             | Send, Stop and Allow, with `--bot-ink` on them                                                                                                                     |
 | `--link`                                 | `--accent`                 | `--accent`                 | Hover is mixed 30% towards `--ink`                                                                                                                                 |
-| `--warn` (approval card surface)         | `#fdf6e7`                  | `#2b261a`                  | Approval cards                                                                                                                                                     |
-| `--warnline` (approval card border)      | `#ead9ac`                  | `#514526`                  | Approval card hairline                                                                                                                                             |
 | `--danger` (kept from baseline)          | `#b4261f`                  | `#ff8a80`                  | Not defined in artifact; retain baseline                                                                                                                           |
 | Connected dot                            | `#1a9a55`                  | `#1a9a55`                  | Same in light and dark                                                                                                                                             |
 | Bot marks                                | `bot-colors.ts` (MIPI-225) | `bot-colors.ts` (MIPI-225) | Artifact's `#4a41c4`, `#0f766e`, `#9a3412` are sample placeholders only                                                                                            |
@@ -180,7 +178,7 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 
 ### Radii and shadows
 
-- **Radii:** `6px` marks; `8px` buttons, rows, tool detail; `9px` Send/Stop; `10px` picker menu; `12px` approval card; `14px` palette; `16px` composer and owner bubble.
+- **Radii:** `6px` marks; `8px` buttons, rows, tool detail; `9px` Send/Stop; `10px` picker menu; `14px` approval card and bar of working bots; `14px` palette; `16px` composer and owner bubble.
 - **Shadows:** composer `0 4px 16px rgb(0 0 0 / 6%)`; picker menu `0 10px 30px rgb(0 0 0 / 18%)`; palette `0 20px 60px rgb(0 0 0 / 30%)`.
 
 ### Motion
@@ -196,7 +194,10 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 
 ### Built without a drawing (MIPI-129)
 
-- **Strip of working bots (MIPI-157, `workers`):** above the composer, beside "Using the browser". One row for each bot working for the open chat (a purpose bot first of all, or a bot's own cobot): a dot (green working, amber waiting for the owner, grey queued), the bot's name and its task on one line, and below it what it is doing now: the tool's plain name, "Thinking", "Waiting for approval", "Queued" or "Stopping…", with "· 2 more" for the chat's other tasks there. **Open** goes to the bot's chat, and Back returns. **Stop** ends everything this chat gave the bot, and the bot stays available. If the task only waits while the bot does something else, only the task goes. The strip never shows what a bot does for anyone else, and it goes when the work does.
+- **Bar of working bots (MIPI-157, MIPI-228, `workers`):** a flat box above the message box and as wide, `14px` corners and one thin edge, a `52px` row for each bot working for the open chat (a purpose bot first of all, or a bot's own cobot). Its mark: a ring that turns while it works, a still amber dot while it waits for the owner, a gray ring in the queue. First line: the bot's name and what it is doing now, from the tool it runs (`names.ts`: "is reading web pages", else "is using" and the tool's name), or "is thinking", "is waiting its turn", "needs your yes", "is stopping". Second line: its task, with "· 2 more" for the chat's other tasks there. **Open** goes to the bot's chat, and Back returns. The square stops everything this chat gave the bot, and the bot stays available. If the task only waits while the bot does something else, only the task goes. The bar never shows what a bot does for anyone else, and it goes when the work does.
+- **Approval cards (MIPI-228):** one flat frame for all five (`ApprovalCardParts.tsx`): `14px` corners, thin lines, a row for each fact, the buttons last. A warning is a row with an amber triangle at full strength, never small print. A reason is a warning unless its code is on the short list of routine ones (`ApprovalCard.tsx`), so a new code warns. A PC's card gives its folders a row of their own and warns with the rest of its reason. It can't show the first command: it approves a stretch of time, so the agent never sends one. The key card's seldom changed fields are under More; a port or a path shows beside the site too. Site addresses are whole, in monospace, and wrap.
+- **What a bot can do (MIPI-228):** `BotCapabilities.tsx`, a box closed at first with a one-line summary. Open, a row for each group of `names.ts` the bot has a tool of, then "Other tools" for any in no group. Tapping a row names its tools. The last line says what is off for the bot (its computers) and opens the setting. A bot with no tools "Only chats".
+- **Status words (MIPI-228):** in the menu and beside the open bot's name only "Needs you" is a word, and "Paused" beside the name. Work and unread messages are dots in the menu, one a row, the most pressing. A cobot or a side chat has no face, so its header also says "Working" or "Waiting". A screen reader still hears each state. Connection problems stay as words.
 - **Stop on a bot that works for another (MIPI-157):** the bot's own chat and the Workbench stop what it is doing now; what waits there runs next. Either way, unread messages go back to that bot's draft, and the chat that handed out the work is told.
 - **Just Send (MIPI-157, replaces the composer's queue rows, Queue for later and Send now):** one Send, with no modes. A message sent while a reply runs shows in the chat at once, below the reply, and the agent reads it soon.
   - **Waiting messages** (`pendingRows` in `sending.ts`) stand in the order they will be read: the owner's, what is still on its way, then what waits for the run's end (reminders, the relay, bots). A photo keeps this tab's own pictures until it is an entry; other tabs show `[Image]` until then.
@@ -246,7 +247,7 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 | Meter       | track `--line`; fill `#3478f6`, from `80%` `#f5a524` | same      | Usage windows, `6px` high, radius `3px` |
 | Waiting dot | `#c98a00`                                            | `#e0a100` | Approval cards and "Waiting on you"     |
 
-`--warn` and `--warnline` go away: an approval card is a `--group` card with the waiting dot. The drawings use slightly different greys for `--muted`; the token table above wins. The old token names that Settings and Workbench still use (aliased in `styles.css`) are removed in MIPI-130.
+`--warn` and `--warnline` go away: an approval card is a `--card` with `--card-edge` around it and `--card-line` between its rows (MIPI-228). The drawings use slightly different greys for `--muted`; the token table above wins. The old token names that Settings and Workbench still use (aliased in `styles.css`) are removed in MIPI-130.
 
 #### Desktop Settings
 
@@ -336,9 +337,9 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 - **Pages in a tall sheet:** the second slides in from the right while the first steps back 28%; a swipe right takes it back.
 - **Message box:** one line at rest (`54px`, radius `27px`): + and the placeholder. Focused, or holding text, pictures or an error, it opens to two lines with the model pill under the text. Send shows only when there is something to send; Stop while a reply runs; both when both apply (the running-composer rule above still holds). Pressing its buttons keeps the keyboard up. The + stays pressable on a model that can't read images and then says so.
 - **Model pill and sheet:** one pill with the model's name, then its effort in `--muted`; no effort for a model with one level. It opens a `fit` sheet: models grouped by provider, each with its context size and whether it reads images, a tick on the chosen one, and Thinking pinned below as a slider with one stop per level the model takes. Each pick saves at once and the sheet stays open. Without `models.configure` the sheet has no slider.
-- **Header:** no bar and no border. Menu, the bot's mark and name, and the space button float over the transcript, which fades out under them. "Asleep" isn't shown; Working, Waiting, Archived and connection problems are.
+- **Header:** no bar and no border. Menu, the bot's mark and name, and the space button float over the transcript, which fades out under them. Only "Needs you", "Paused" and connection problems are words (MIPI-228).
 - **Drawer:** the chat slides aside with rounded corners and follows the finger from anywhere but the first `16px`, which is Safari's own back swipe. Settings, Search and New sit in a row at the bottom; New offers Side chat or Bot. The connection shows only when it isn't connected.
-- **Bot settings:** pressing the name opens a `tall` sheet in place of the details panel: purpose, Model, Toolkit, Context, Personality, Appearance, Activity, Show system entries, and Archive, which asks in a small sheet. Everything in `ConversationDetails.tsx` keeps a home here, the "It can use" list included. A cobot or side chat has Rename instead of Personality and Appearance.
+- **Bot settings:** pressing the name opens a `tall` sheet in place of the details panel: purpose, Model, Toolkit, Context, Personality, Appearance, Activity, Show system entries, and Archive, which asks in a small sheet. Everything in `ConversationDetails.tsx` keeps a home here, "What it can do" included. A cobot or side chat has Rename instead of Personality and Appearance.
 - **Held message:** holding one for `380ms` lifts it over the blurred chat with Copy and Quote in reply. Only the last reply shows its actions in the transcript.
 - **Menus** (`ChoiceMenu`): pop out of their control with the tick on the left; same keys and roles as today.
 - **New side chat** asks its name in an alert. **New bot**, **search** and **Settings** use the same sheets and rows; search gets a ✕.
@@ -370,7 +371,7 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 - **Nothing that slid in just vanishes.** `Sheet` gives its content a `close(then)`, and the bot settings pages (`.phone-pages`) move together, under the finger and on their own.
 - **Phone pages of their own** (`BotSheetPages.tsx`, `SideChatAlert.tsx`) for Personality, Context, Toolkit and New side chat. Context keeps an explicit Save: numbers saved on leaving a field would be lost to a swipe back.
 - **Hover styles need a mouse** (`@media (hover: hover)`), or a tap leaves them lit on a touch screen.
-- **Differs from the mockup:** the drawer has no Chat row (every bot below opens in Chat), "It can use" stays, and the model page keeps "Use the agent's model and effort".
+- **Differs from the mockup:** the drawer has no Chat row (every bot below opens in Chat), what a bot can do stays, and the model page keeps "Use the agent's model and effort".
 
 #### Colours of the phone look (light / dark)
 

@@ -5,6 +5,7 @@ import {
   type CoreCapability,
 } from "../protocol.ts";
 import { resolveAvatarMood } from "./avatar-mood.ts";
+import { computersOff } from "./BotCapabilities.tsx";
 import { BotSheet } from "./BotSheet.tsx";
 import { chatDoing } from "./chat-doing.ts";
 import { useMedia } from "./useMedia.ts";
@@ -48,6 +49,8 @@ interface ChatHeaderProps {
   readonly onShowSystem: (show: boolean) => void;
   readonly onToggleActivity: () => void;
   readonly onPickSpace: (space: SpaceId) => void;
+  /** Settings → Computers, from what is off for the bot. */
+  readonly onOpenComputers: () => void;
   readonly detailsRef: RefObject<HTMLDetailsElement | null>;
 }
 
@@ -86,6 +89,7 @@ export function ChatHeader({
   onShowSystem,
   onToggleActivity,
   onPickSpace,
+  onOpenComputers,
   detailsRef,
 }: ChatHeaderProps) {
   const phone = useMedia(PHONE_LAYOUT);
@@ -129,11 +133,33 @@ export function ChatHeader({
     paused: session.holds?.held === "paused",
     archived: readOnly,
   });
-  const state = isConnected
-    ? readOnly
-      ? "Archived"
-      : botStatusLabel(botActivity)
-    : statusLabel[session.status];
+  // Only what the owner must know is a word (MIPI-228): the face shows the rest, and a screen reader hears it.
+  const word = !isConnected
+    ? statusLabel[session.status]
+    : approvalHere
+      ? "Needs you"
+      : session.holds?.held === "paused"
+        ? "Paused"
+        : !isBot && !readOnly && botActivity !== undefined
+          ? botStatusLabel(botActivity) // A cobot or a side chat has no face to show it.
+          : undefined;
+  const spoken = readOnly
+    ? "Archived"
+    : botActivity === undefined
+      ? ""
+      : botStatusLabel(botActivity);
+  const state = (
+    <span
+      className={
+        word === undefined
+          ? "visually-hidden"
+          : `conversation-state${word === "Needs you" ? " conversation-state--needs-you" : ""}${phone ? " title-state" : ""}`
+      }
+      role="status"
+    >
+      {word ?? spoken}
+    </span>
+  );
   // Where the space button leads: the next space, round to Chat again.
   const nextSpace = spaces[(spaces.findIndex(({ id }) => id === space) + 1) % spaces.length];
 
@@ -192,9 +218,7 @@ export function ChatHeader({
                 <span className="title-name">
                   {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
                 </span>
-                <span className="conversation-state title-state" role="status">
-                  {state === "Asleep" ? "" : state}
-                </span>
+                {state}
               </button>
             </h2>
             {activeSummary !== undefined && sheetFor === activeSummary.id ? (
@@ -209,6 +233,10 @@ export function ChatHeader({
                 onActivity={() => {
                   setSheetFor(undefined);
                   if (!activityOpen) onToggleActivity();
+                }}
+                onOpenComputers={() => {
+                  setSheetFor(undefined);
+                  onOpenComputers();
                 }}
                 onClose={() => setSheetFor(undefined)}
               />
@@ -295,6 +323,12 @@ export function ChatHeader({
                       ? { personality: { value: activeSummary.personality } }
                       : {})}
                     options={session.options}
+                    off={
+                      activeSummary !== undefined &&
+                      computersOff(activeSummary, session.conversations, session.capabilities)
+                        ? [{ label: "your computers", onOpen: onOpenComputers }]
+                        : []
+                    }
                     configurable={session.capabilities.has("models.configure")}
                     disabled={!isConnected || readOnly}
                     onConfigure={(change) =>
@@ -385,11 +419,7 @@ export function ChatHeader({
             </div>
           </details>
         )}
-        {!phone ? (
-          <span className="conversation-state" role="status">
-            {state}
-          </span>
-        ) : null}
+        {phone ? null : state}
         <div className="conversation-tools">
           {nextSpace === undefined || nextSpace.id === space ? null : (
             <button
