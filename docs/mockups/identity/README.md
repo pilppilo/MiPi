@@ -11,6 +11,8 @@ Open `docs/mockups/identity/index.html` in a browser. No install or build. The p
 | `phones`                                            | Three phones side by side, dark and light. Start here.              |
 | `menu`, `chat`, `approval`, `new-bot`, `chat-light` | The phone app, redrawn from the running app                         |
 | `message-box`                                       | The message box in all five states                                  |
+| `bot-settings`                                      | Bot settings, with what the bot can do in plain words               |
+| `app-icon`                                          | The installed app's icon, and the backgrounds not chosen            |
 | `appearance`                                        | Bot settings → Appearance: shape, colour and the chat colour option |
 | `model`                                             | The model sheet                                                     |
 | `chat-plans`                                        | Later, not part of MIPI-223: the bar with MIPI-174's plans          |
@@ -22,17 +24,17 @@ Open `docs/mockups/identity/index.html` in a browser. No install or build. The p
 
 ## What is here
 
-| File                                     | What it is                                                                        | In the app                      |
-| ---------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------- |
-| `assets/avatars.webp`                    | The bodies without eyes: 8 shapes down, 8 colours across, 400px each, transparent | Copy                            |
-| `assets/tokens.json`                     | The colours, by name, in the sheet's column order; the shapes in its row order    | Copy the values                 |
-| `assets/icons/`                          | App, maskable and Apple touch icons                                               | Replace `public/icons/*.png`    |
-| `assets/favicon.svg`                     | The flat mark with larger eyes, for a browser tab                                 | Replace `public/icons/mipi.svg` |
-| `assets/mark.svg`, `assets/wordmark.svg` | The flat mark, and "MiPi" as outlines (Onest 650, SIL Open Font License)          | Copy                            |
-| `assets/outlines.json`                   | Each shape as one SVG path, for a flat fallback                                   | If needed                       |
-| `face.js`                                | How an avatar moves: moods, springs, blinks                                       | Port to `src/client/`           |
-| `render/render.py`                       | Draws `avatars.webp` and the outlines again, the same to the pixel                | Leave out                       |
-| `mockup.js`, `mockup.css`, `screens/`    | The mockup's own plumbing, with sample chats and bots                             | Never port                      |
+| File                                     | What it is                                                                        | In the app                                                                                   |
+| ---------------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `assets/avatars.webp`                    | The bodies without eyes: 8 shapes down, 8 colours across, 400px each, transparent | Copy                                                                                         |
+| `assets/tokens.json`                     | The colours, by name, in the sheet's column order; the shapes in its row order    | Copy the values                                                                              |
+| `assets/icons/`                          | App icons: the dip on mint. Plain, maskable (Android) and Apple touch             | Add to `public/icons/` under these new names, and name them in the manifest and `index.html` |
+| `assets/favicon.svg`                     | The flat mark with larger eyes, for a browser tab                                 | Replace `public/icons/mipi.svg`                                                              |
+| `assets/mark.svg`, `assets/wordmark.svg` | The flat mark, and "MiPi" as outlines (Onest 650, SIL Open Font License)          | Copy                                                                                         |
+| `assets/outlines.json`                   | Each shape as one SVG path, for a flat fallback                                   | If needed                                                                                    |
+| `face.js`                                | How an avatar moves: moods, springs, blinks                                       | Port to `src/client/`                                                                        |
+| `render/render.py`                       | Draws `avatars.webp` and the outlines again, the same to the pixel                | Leave out                                                                                    |
+| `mockup.js`, `mockup.css`, `screens/`    | The mockup's own plumbing, with sample chats and bots                             | Never port                                                                                   |
 
 ## The avatar
 
@@ -70,6 +72,14 @@ A chat takes its bot's colour, in place of the violet accent.
 
 `ink` on `bubble` is at least 10.9:1 and on `action` at least 6.1:1. `action` on white is only 1.5 to 2.7:1, so never use it for text, a link or the only edge of a control on a light page: that is what `textOnLight` (at least 4.9:1) is for.
 
+### Any colour
+
+The picker keeps the app's slider: the eight colours are quick picks, and the slider gives any hue from 0 to 359. `appearance` has the code.
+
+- **Six of the colours are anchors** around the wheel: clay 17, straw 46, jade 159, sky 201, lilac 247, rose 345. A hue between two of them draws both bodies on top of each other, each turned to that hue with `hue-rotate`, the second faded in by how far along it is. So no colour jumps, and no new images are needed.
+- **The tokens** are mixed the same way, by saturation and lightness, at the picked hue. `ink` stays at least 10.8:1 on `bubble` and 5.9:1 on `action` at every hue. `textOnLight` drops to 3.4:1 around hue 60, so darken it until it reaches 4.5:1.
+- **Sand (36) and slate (211) are greyer than their neighbours,** so they are quick picks only: the slider steps over those two numbers.
+
 ## Notes for the build
 
 - Draw with one frame loop for the whole screen, never one per avatar, and only for avatars in view.
@@ -77,6 +87,7 @@ A chat takes its bot's colour, in place of the violet accent.
 - **One avatar in an open chat:** the small one in the header, with a body 32px wide. None beside messages, in the bar of working bots or on an approval card. The owner found more than one bloated.
 - **Layout and behaviour are the app's,** redrawn from the app running at `7aa4604`, except for the four pieces the owner asked to have redesigned: the menu's size, the bar of working bots, the model picker and the approval card. Where any other part of a screen differs from the app, the app is right.
 - **The message box works as `Composer.tsx` does.** Empty: + and the line, with no Send. Tapped: it opens and the model pill appears. With text: Send. While a reply runs: Stop on the line, and beside Send once there is text. Only Send, Stop and the caret change colour. `chat` lets you try it.
+- **Bot settings** says what a bot can do, not its tool names: one closed box with a one-line summary, which opens to groups in plain words. Tapping a group shows its tools' names. The groups come from the tools the bot really has: one with none isn't shown, and a tool in no group goes under "Other tools", so nothing is hidden. The last line names what is off and opens the setting for it.
 - **New bot** keeps its name, purpose and tools. New there: the row of shapes and the row of colours.
 - **The bar of working bots** is a flat box above the message box, the same width, with the approval card's 14px corners and thin edge: one 52px row per bot. Line one is the bot's name and what it's doing, line two its task. **Open** goes to that bot's chat and the square stops it, as today's two buttons do. They have no background, and a 40 by 44px touch area at least. The ring turns while it works; a still amber dot means it waits for the owner, a grey ring that it's queued.
   - "is reading web pages" comes from the tool it runs, so each tool in `names.ts` needs such a phrase; a tool without one shows "is using" and its label. Then "is thinking", "is waiting its turn", "needs your yes" and "is stopping". Never made-up status text.

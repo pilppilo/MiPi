@@ -12,7 +12,7 @@ body {
   background-size: 800% 800%;
 }
 
-/* The message box, after src/client/Composer.tsx on a phone, and its model menu. */
+/* The message box, after src/client/Composer.tsx on a phone, its model menu, and the colour slider. */
 .box {
   position: relative;
   margin: 0 12px;
@@ -228,4 +228,101 @@ body {
   .beat {
     animation: none;
   }
+}
+.hue {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.hue::-webkit-slider-runnable-track {
+  height: 14px;
+  border-radius: 7px;
+  background: linear-gradient(
+    90deg,
+    hsl(0 52% 68%),
+    hsl(15 59% 64%),
+    hsl(30 69% 65%),
+    hsl(45 80% 67%),
+    hsl(60 76% 66%),
+    hsl(75 71% 65%),
+    hsl(90 66% 64%),
+    hsl(105 61% 62%),
+    hsl(120 57% 61%),
+    hsl(135 52% 60%),
+    hsl(150 47% 58%),
+    hsl(165 44% 59%),
+    hsl(180 46% 62%),
+    hsl(195 48% 65%),
+    hsl(210 48% 68%),
+    hsl(225 47% 71%),
+    hsl(240 45% 74%),
+    hsl(255 45% 75%),
+    hsl(270 45% 74%),
+    hsl(285 45% 74%),
+    hsl(300 45% 74%),
+    hsl(315 45% 73%),
+    hsl(330 45% 73%),
+    hsl(345 45% 72%),
+    hsl(359 51% 68%)
+  );
+}
+.hue::-moz-range-track {
+  height: 14px;
+  border-radius: 7px;
+  background: linear-gradient(
+    90deg,
+    hsl(0 52% 68%),
+    hsl(15 59% 64%),
+    hsl(30 69% 65%),
+    hsl(45 80% 67%),
+    hsl(60 76% 66%),
+    hsl(75 71% 65%),
+    hsl(90 66% 64%),
+    hsl(105 61% 62%),
+    hsl(120 57% 61%),
+    hsl(135 52% 60%),
+    hsl(150 47% 58%),
+    hsl(165 44% 59%),
+    hsl(180 46% 62%),
+    hsl(195 48% 65%),
+    hsl(210 48% 68%),
+    hsl(225 47% 71%),
+    hsl(240 45% 74%),
+    hsl(255 45% 75%),
+    hsl(270 45% 74%),
+    hsl(285 45% 74%),
+    hsl(300 45% 74%),
+    hsl(315 45% 73%),
+    hsl(330 45% 73%),
+    hsl(345 45% 72%),
+    hsl(359 51% 68%)
+  );
+}
+.hue::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 26px;
+  height: 26px;
+  margin-top: -6px;
+  border-radius: 50%;
+  border: 3px solid #ffffff;
+  background: var(--now, #7db4d2);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.4);
+}
+.hue::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 3px solid #ffffff;
+  background: var(--now, #7db4d2);
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+details[open] > summary .turn {
+  transform: rotate(180deg);
 }
