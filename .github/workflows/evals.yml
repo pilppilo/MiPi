@@ -8,7 +8,7 @@ on:
       eval:
         description: Which evals to run
         type: choice
-        options: [proactive, action-check, action-check-compare, decision-models]
+        options: [proactive, action-check, action-check-compare, action-check-chat, decision-models]
         default: proactive
       model:
         description: OpenCode Go model ID override
@@ -38,6 +38,11 @@ jobs:
         if: inputs.eval == 'action-check-compare'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      - run: pnpm eval:action-check --chat "$CHAT_MODELS"
+        if: inputs.eval == 'action-check-chat'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          CHAT_MODELS: ${{ inputs.model }}
       - run: pnpm eval:action-check --probe
         if: inputs.eval == 'decision-models'
         env:
