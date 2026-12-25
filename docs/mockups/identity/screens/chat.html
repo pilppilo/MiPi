@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chat · MIPI-223</title>
+    <link rel="stylesheet" href="../mockup.css" />
+  </head>
+  <body>
+    <div id="screen">
+      <div
+        style="
+          position: relative;
+          width: 390px;
+          height: 844px;
+          box-sizing: border-box;
+          overflow: hidden;
+          background: #151517;
+          color: #f2f2f4;
+          font-family: Inter, system-ui, sans-serif;
+          font-size: 17px;
+          line-height: 1.45;
+        "
+      >
+        <div
+          style="
+            position: absolute;
+            z-index: 2;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 122px;
+            background: linear-gradient(#151517 62%, transparent);
+          "
+        ></div>
+        <div
+          style="
+            position: absolute;
+            z-index: 3;
+            top: 46px;
+            left: 14px;
+            right: 14px;
+            height: 56px;
+            display: grid;
+            grid-template-columns: 44px minmax(0, 1fr) 44px;
+            align-items: center;
+            justify-items: center;
+          "
+        >
+          <a
+            href="menu.html"
+            aria-label="Open menu"
+            style="
+              width: 44px;
+              height: 44px;
+              box-sizing: border-box;
+              border: 0;
+              padding: 0;
+              border-radius: 50%;
+              background: #2a2a2f;
+              color: #f2f2f4;
+              box-shadow:
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 4px 18px rgba(0, 0, 0, 0.08);
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              flex: none;
+              cursor: pointer;
+              text-decoration: none;
+            "
+            ><svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex: none"
+              aria-hidden="true"
+            >
+              <path d="M4 7h16M4 12h16M4 17h16" /></svg
+          ></a>
+          <h1
+            style="
+              margin: 0;
+              display: flex;
+              align-items: center;
+              gap: 9px;
+              height: 44px;
+              box-sizing: border-box;
+              padding: 0 16px 0 11px;
+              border-radius: 22px;
+              background: #2a2a2f;
+              box-shadow:
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 4px 18px rgba(0, 0, 0, 0.08);
+              font-size: 17px;
+              font-weight: 600;
+            "
+          >
+            <div
+              id="bhd"
+              data-mood="Idle"
+              data-shape="0"
+              style="position: relative; width: 32px; height: 24.5px; flex: none"
+            >
+              <div
+                data-b="1"
+                class="sp"
+                style="
+                  position: absolute;
+                  left: -6.8px;
+                  top: -11.7px;
+                  width: 45.6px;
+                  height: 45.6px;
+                  transform-origin: 50% 79%;
+                  background-position: 0% 0%;
+                "
+              >
+                <svg
+                  viewBox="-35 -42 230 230"
+                  style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible"
+                  aria-hidden="true"
+                >
+                  <path
+                    data-e="0"
+                    d="M37.74 69.50L60.26 69.50A13 13 0 0 1 49.00 89.00L49.00 89.00A13 13 0 0 1 37.74 69.50Z"
+                    fill="#062a20"
+                    stroke="#062a20"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    data-e="1"
+                    d="M99.74 69.50L122.26 69.50A13 13 0 0 1 111.00 89.00L111.00 89.00A13 13 0 0 1 99.74 69.50Z"
+                    fill="#062a20"
+                    stroke="#062a20"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </div>
+            </div>
+            MiPi
+          </h1>
+          <button
+            type="button"
+            aria-label="Workbench"
+            style="
+              width: 44px;
+              height: 44px;
+              box-sizing: border-box;
+              border: 0;
+              padding: 0;
+              border-radius: 50%;
+              background: #2a2a2f;
+              color: #f2f2f4;
+              box-shadow:
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 4px 18px rgba(0, 0, 0, 0.08);
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              flex: none;
+              cursor: pointer;
+              text-decoration: none;
+            "
+          >
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex: none"
+              aria-hidden="true"
+            >
+              <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+              <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
+              <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+              <path d="M17.250 13.500v7.500M13.500 17.250h7.500" />
+            </svg>
+          </button>
+        </div>
+        <div
+          style="
+            height: 844px;
+            box-sizing: border-box;
+            padding-bottom: 24px;
+            display: flex;
+            flex-direction: column;
+          "
+        >
+          <div
+            data-talk="1"
+            style="
+              flex: 1;
+              min-height: 0;
+              overflow-y: auto;
+              scrollbar-width: none;
+              padding: 122px 18px 20px;
+              box-sizing: border-box;
+            "
+          >
+            <div data-list="1" style="display: flex; flex-direction: column; gap: 20px">
+              <p
+                style="
+                  margin: 0;
+                  align-self: flex-end;
+                  max-width: 82%;
+                  box-sizing: border-box;
+                  padding: 10px 16px;
+                  border-radius: 22px;
+                  background: #c2e8da;
+                  color: #062a20;
+                "
+              >
+                What have I got on tomorrow? And remind me to ring the dentist.
+              </p>
+              <div>
+                <p style="margin: 0 0 8px; font-size: 14px; color: #9a9aa2">
+                  Checked your reminders
+                </p>
+                <p style="margin: 0">Two things tomorrow:</p>
+                <ul style="margin: 6px 0 10px; padding-left: 20px">
+                  <li>10:00, boiler service</li>
+                  <li>15:30, call with Sam</li>
+                </ul>
+                <p style="margin: 0">
+                  I’ll remind you about the dentist at 9:00, before it gets busy.
+                </p>
+              </div>
+              <p
+                style="
+                  margin: 0;
+                  align-self: flex-end;
+                  max-width: 82%;
+                  box-sizing: border-box;
+                  padding: 10px 16px;
+                  border-radius: 22px;
+                  background: #c2e8da;
+                  color: #062a20;
+                "
+              >
+                Perfect. Get Research to compare three quiet air purifiers for the bedroom.
+              </p>
+              <p style="margin: 0">On it. I’ve asked Research, and I’ll sum it up here.</p>
+            </div>
+          </div>
+          <div
+            data-tray="1"
+            style="
+              margin: 0 12px 8px;
+              border-radius: 14px;
+              overflow: hidden;
+              background: #222226;
+              box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+              font-size: 14px;
+              line-height: 1.35;
+            "
+          >
+            <div
+              style="
+                display: flex;
+                align-items: center;
+                gap: 9px;
+                min-height: 52px;
+                padding-left: 12px;
+              "
+            >
+              <svg
+                class="spin"
+                width="18"
+                height="18"
+                viewBox="0 0 18 18"
+                fill="none"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                style="flex: none"
+                aria-hidden="true"
+              >
+                <circle cx="9" cy="9" r="7" stroke="rgba(255,255,255,.12)" />
+                <path d="M9 2a7 7 0 0 1 7 7" stroke="#63c2a0" /></svg
+              ><span style="flex: 1; min-width: 0; display: grid"
+                ><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                  ><b style="font-weight: 600">Research</b> is reading web pages</span
+                ><span
+                  style="
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                    font-size: 12px;
+                    color: #9a9aa2;
+                  "
+                  >Compare three quiet air purifiers</span
+                ></span
+              ><span style="display: flex; align-items: center; flex: none; padding-right: 2px"
+                ><button
+                  type="button"
+                  aria-label="Open Research"
+                  style="
+                    display: flex;
+                    align-items: center;
+                    gap: 1px;
+                    flex: none;
+                    height: 44px;
+                    border: 0;
+                    padding: 0 4px 0 8px;
+                    background: transparent;
+                    color: #63c2a0;
+                    font:
+                      600 13px Inter,
+                      system-ui,
+                      sans-serif;
+                    cursor: pointer;
+                  "
+                >
+                  Open<svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M9 6l6 6-6 6" />
+                  </svg></button
+                ><button
+                  type="button"
+                  aria-label="Stop Research"
+                  style="
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex: none;
+                    width: 40px;
+                    height: 44px;
+                    border: 0;
+                    padding: 0;
+                    background: transparent;
+                    color: #9a9aa2;
+                    cursor: pointer;
+                  "
+                >
+                  <svg width="11" height="11" viewBox="0 0 10 10" aria-hidden="true">
+                    <rect width="10" height="10" rx="2" fill="currentColor" />
+                  </svg></button
+              ></span>
+            </div>
+          </div>
+          <form
+            class="box"
+            data-box="1"
+            style="
+              position: relative;
+              z-index: 2;
+              --soft: #c2e8da;
+              --panel: #242428;
+              --edge: rgba(255, 255, 255, 0.11);
+              --tick: #63c2a0;
+              --mut: #9a9aa2;
+              --quiet: rgba(255, 255, 255, 0.08);
+              --act: #63c2a0;
+              --on: #062a20;
+              background: #222226;
+              color: #f2f2f4;
+              box-shadow:
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 6px 26px rgba(0, 0, 0, 0.09);
+            "
+          >
+            <textarea
+              rows="1"
+              aria-label="Message"
+              placeholder="Message MiPi"
+              style="caret-color: #63c2a0"
+            ></textarea>
+            <div class="ctl">
+              <button type="button" class="add" aria-label="Attach images">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  style="display: block; flex: none"
+                  aria-hidden="true"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg></button
+              ><button
+                type="button"
+                class="pill"
+                aria-haspopup="dialog"
+                aria-label="Model, DeepSeek, thinking High"
+              >
+                <span>DeepSeek</span><em>High</em></button
+              ><span style="flex: 1"></span
+              ><button type="button" class="stop" aria-label="Stop">
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                  <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                </svg></button
+              ><button type="button" class="send" aria-label="Send">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  style="display: block; flex: none"
+                  aria-hidden="true"
+                >
+                  <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+                </svg>
+              </button>
+            </div>
+            <div class="menu" role="dialog" aria-label="Model and thinking">
+              <h2>Thinking</h2>
+              <div class="levels" role="radiogroup" aria-label="Thinking">
+                <button type="button" role="radio" aria-checked="false">Off</button
+                ><button type="button" role="radio" aria-checked="false">Low</button
+                ><button type="button" role="radio" aria-checked="false">Medium</button
+                ><button type="button" role="radio" aria-checked="true">High</button>
+              </div>
+              <h2>OpenCode Go</h2>
+              <div class="models" role="radiogroup" aria-label="Model">
+                <button type="button" role="radio" aria-checked="true">
+                  <span>DeepSeek</span><small>128K</small
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" />
+                  </svg></button
+                ><button type="button" role="radio" aria-checked="false">
+                  <span>GLM</span><small>200K</small
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" />
+                  </svg></button
+                ><button type="button" role="radio" aria-checked="false">
+                  <span>Kimi</span><small>256K</small
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" />
+                  </svg></button
+                ><button type="button" role="radio" aria-checked="false">
+                  <span>Qwen</span><small>1M</small
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+    <script src="../face.js"></script>
+    <script>
+      const boxes = () =>
+        document.querySelectorAll("[data-box]").forEach((box) => {
+          const text = box.querySelector("textarea"),
+            talk = box.parentElement.querySelector("[data-talk]"),
+            list = box.parentElement.querySelector("[data-list]");
+          let timer;
+          const set = (name, on) => box.classList.toggle(name, on);
+          const draw = () => {
+            const has = text.value.trim() !== "";
+            set("text", has);
+            set("open", has || box.contains(document.activeElement));
+          };
+          const pill = box.querySelector(".pill"),
+            menu = box.querySelector(".menu");
+          const pick = (on) => {
+            set("pick", on);
+            pill.setAttribute("aria-expanded", on);
+          };
+          pill.addEventListener("click", () => pick(!box.classList.contains("pick")));
+          menu.addEventListener("click", (e) => {
+            const one = e.target.closest("[role=radio]");
+            if (!one) return;
+            for (const other of one.parentElement.children)
+              other.setAttribute("aria-checked", other === one);
+            if (one.parentElement.className === "models")
+              pill.firstElementChild.textContent = one.firstElementChild.textContent;
+            else pill.lastElementChild.textContent = one.textContent;
+          });
+          const down = () => {
+            talk.scrollTop = talk.scrollHeight;
+          };
+          const stop = () => {
+            clearTimeout(timer);
+            set("run", false);
+          };
+          text.addEventListener("input", () => {
+            draw();
+            pick(false);
+          });
+          box.addEventListener("focusin", draw);
+          box.addEventListener("focusout", () =>
+            setTimeout(() => {
+              draw();
+              if (!box.contains(document.activeElement)) pick(false);
+            }),
+          );
+          box.addEventListener("mousedown", (e) => {
+            if (e.target.closest("button")) e.preventDefault();
+          });
+          box.querySelector(".stop").addEventListener("click", stop);
+          box.querySelector(".send").addEventListener("click", () => {
+            const mine = list.firstElementChild.cloneNode(false);
+            mine.textContent = text.value.trim();
+            list.append(mine);
+            text.value = "";
+            draw();
+            set("run", true);
+            clearTimeout(timer);
+            timer = setTimeout(stop, 5000);
+            down();
+          });
+          down();
+        });
+      class Component {
+        componentDidMount() {
+          const f = [...document.querySelectorAll("[data-mood]")].map((e, i) => {
+            const x = new Face(e.id, i * 0.31);
+            x.set(e.dataset.mood);
+            return x;
+          });
+          run(this, f);
+          boxes();
+        }
+        componentWillUnmount() {
+          cancelAnimationFrame(this.raf);
+        }
+        renderVals() {
+          return {};
+        }
+      }
+    </script>
+    <script src="../mockup.js"></script>
+  </body>
+</html>

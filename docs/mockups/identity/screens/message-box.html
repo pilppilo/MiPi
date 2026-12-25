@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Message box · MIPI-223</title>
+    <link rel="stylesheet" href="../mockup.css" />
+  </head>
+  <body>
+    <div id="screen">
+      <div
+        style="
+          width: 730px;
+          height: 760px;
+          box-sizing: border-box;
+          padding: 44px 40px 0;
+          background: #151517;
+          color: #f2f2f4;
+          font-family: Inter, system-ui, sans-serif;
+          line-height: 1.4;
+        "
+      >
+        <div style="display: flex; flex-direction: column; gap: 34px">
+          <div style="display: flex; align-items: flex-end; gap: 30px">
+            <div style="width: 230px; flex: none; padding-bottom: 14px">
+              <h2 style="margin: 0; font-size: 19px; font-weight: 600">Empty</h2>
+              <p style="margin: 3px 0 0; font-size: 15px; color: #9a9aa2">
+                Just + and the line. No Send.
+              </p>
+            </div>
+            <div style="width: 390px; flex: none">
+              <form
+                class="box"
+                style="
+                  position: relative;
+                  z-index: 2;
+                  --soft: #c2e8da;
+                  --panel: #242428;
+                  --edge: rgba(255, 255, 255, 0.11);
+                  --tick: #63c2a0;
+                  --mut: #9a9aa2;
+                  --quiet: rgba(255, 255, 255, 0.08);
+                  --act: #63c2a0;
+                  --on: #062a20;
+                  background: #222226;
+                  color: #f2f2f4;
+                  box-shadow:
+                    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                    0 6px 26px rgba(0, 0, 0, 0.09);
+                "
+              >
+                <textarea
+                  rows="1"
+                  aria-label="Message"
+                  placeholder="Message MiPi"
+                  style="caret-color: #63c2a0"
+                  readonly
+                ></textarea>
+                <div class="ctl">
+                  <button type="button" class="add" aria-label="Attach images">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 5v14M5 12h14" />
+                    </svg></button
+                  ><button
+                    type="button"
+                    class="pill"
+                    aria-haspopup="dialog"
+                    aria-label="Model, DeepSeek, thinking High"
+                  >
+                    <span>DeepSeek</span><em>High</em></button
+                  ><span style="flex: 1"></span
+                  ><button type="button" class="stop" aria-label="Stop">
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                      <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                    </svg></button
+                  ><button type="button" class="send" aria-label="Send">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+          <div style="display: flex; align-items: flex-end; gap: 30px">
+            <div style="width: 230px; flex: none; padding-bottom: 14px">
+              <h2 style="margin: 0; font-size: 19px; font-weight: 600">Tapped</h2>
+              <p style="margin: 3px 0 0; font-size: 15px; color: #9a9aa2">
+                It opens, and the model button appears.
+              </p>
+            </div>
+            <div style="width: 390px; flex: none">
+              <form
+                class="box open"
+                style="
+                  position: relative;
+                  z-index: 2;
+                  --soft: #c2e8da;
+                  --panel: #242428;
+                  --edge: rgba(255, 255, 255, 0.11);
+                  --tick: #63c2a0;
+                  --mut: #9a9aa2;
+                  --quiet: rgba(255, 255, 255, 0.08);
+                  --act: #63c2a0;
+                  --on: #062a20;
+                  background: #222226;
+                  color: #f2f2f4;
+                  box-shadow:
+                    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                    0 6px 26px rgba(0, 0, 0, 0.09);
+                "
+              >
+                <textarea
+                  rows="1"
+                  aria-label="Message"
+                  placeholder="Message MiPi"
+                  style="caret-color: #63c2a0"
+                  readonly
+                ></textarea>
+                <div class="ctl">
+                  <button type="button" class="add" aria-label="Attach images">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 5v14M5 12h14" />
+                    </svg></button
+                  ><button
+                    type="button"
+                    class="pill"
+                    aria-haspopup="dialog"
+                    aria-label="Model, DeepSeek, thinking High"
+                  >
+                    <span>DeepSeek</span><em>High</em></button
+                  ><span style="flex: 1"></span
+                  ><button type="button" class="stop" aria-label="Stop">
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                      <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                    </svg></button
+                  ><button type="button" class="send" aria-label="Send">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+          <div style="display: flex; align-items: flex-end; gap: 30px">
+            <div style="width: 230px; flex: none; padding-bottom: 14px">
+              <h2 style="margin: 0; font-size: 19px; font-weight: 600">With text</h2>
+              <p style="margin: 3px 0 0; font-size: 15px; color: #9a9aa2">Send appears.</p>
+            </div>
+            <div style="width: 390px; flex: none">
+              <form
+                class="box open text"
+                style="
+                  position: relative;
+                  z-index: 2;
+                  --soft: #c2e8da;
+                  --panel: #242428;
+                  --edge: rgba(255, 255, 255, 0.11);
+                  --tick: #63c2a0;
+                  --mut: #9a9aa2;
+                  --quiet: rgba(255, 255, 255, 0.08);
+                  --act: #63c2a0;
+                  --on: #062a20;
+                  background: #222226;
+                  color: #f2f2f4;
+                  box-shadow:
+                    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                    0 6px 26px rgba(0, 0, 0, 0.09);
+                "
+              >
+                <textarea
+                  rows="1"
+                  aria-label="Message"
+                  placeholder="Message MiPi"
+                  style="caret-color: #63c2a0"
+                  readonly
+                >
+Also check if any of them have a sleep mode</textarea>
+                <div class="ctl">
+                  <button type="button" class="add" aria-label="Attach images">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 5v14M5 12h14" />
+                    </svg></button
+                  ><button
+                    type="button"
+                    class="pill"
+                    aria-haspopup="dialog"
+                    aria-label="Model, DeepSeek, thinking High"
+                  >
+                    <span>DeepSeek</span><em>High</em></button
+                  ><span style="flex: 1"></span
+                  ><button type="button" class="stop" aria-label="Stop">
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                      <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                    </svg></button
+                  ><button type="button" class="send" aria-label="Send">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+          <div style="display: flex; align-items: flex-end; gap: 30px">
+            <div style="width: 230px; flex: none; padding-bottom: 14px">
+              <h2 style="margin: 0; font-size: 19px; font-weight: 600">While MiPi replies</h2>
+              <p style="margin: 3px 0 0; font-size: 15px; color: #9a9aa2">Stop, on the line.</p>
+            </div>
+            <div style="width: 390px; flex: none">
+              <form
+                class="box run"
+                style="
+                  position: relative;
+                  z-index: 2;
+                  --soft: #c2e8da;
+                  --panel: #242428;
+                  --edge: rgba(255, 255, 255, 0.11);
+                  --tick: #63c2a0;
+                  --mut: #9a9aa2;
+                  --quiet: rgba(255, 255, 255, 0.08);
+                  --act: #63c2a0;
+                  --on: #062a20;
+                  background: #222226;
+                  color: #f2f2f4;
+                  box-shadow:
+                    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                    0 6px 26px rgba(0, 0, 0, 0.09);
+                "
+              >
+                <textarea
+                  rows="1"
+                  aria-label="Message"
+                  placeholder="Message MiPi"
+                  style="caret-color: #63c2a0"
+                  readonly
+                ></textarea>
+                <div class="ctl">
+                  <button type="button" class="add" aria-label="Attach images">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 5v14M5 12h14" />
+                    </svg></button
+                  ><button
+                    type="button"
+                    class="pill"
+                    aria-haspopup="dialog"
+                    aria-label="Model, DeepSeek, thinking High"
+                  >
+                    <span>DeepSeek</span><em>High</em></button
+                  ><span style="flex: 1"></span
+                  ><button type="button" class="stop" aria-label="Stop">
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                      <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                    </svg></button
+                  ><button type="button" class="send" aria-label="Send">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+          <div style="display: flex; align-items: flex-end; gap: 30px">
+            <div style="width: 230px; flex: none; padding-bottom: 14px">
+              <h2 style="margin: 0; font-size: 19px; font-weight: 600">Reply running, with text</h2>
+              <p style="margin: 3px 0 0; font-size: 15px; color: #9a9aa2">
+                Stop steps back, Send leads.
+              </p>
+            </div>
+            <div style="width: 390px; flex: none">
+              <form
+                class="box open run text"
+                style="
+                  position: relative;
+                  z-index: 2;
+                  --soft: #c2e8da;
+                  --panel: #242428;
+                  --edge: rgba(255, 255, 255, 0.11);
+                  --tick: #63c2a0;
+                  --mut: #9a9aa2;
+                  --quiet: rgba(255, 255, 255, 0.08);
+                  --act: #63c2a0;
+                  --on: #062a20;
+                  background: #222226;
+                  color: #f2f2f4;
+                  box-shadow:
+                    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                    0 6px 26px rgba(0, 0, 0, 0.09);
+                "
+              >
+                <textarea
+                  rows="1"
+                  aria-label="Message"
+                  placeholder="Message MiPi"
+                  style="caret-color: #63c2a0"
+                  readonly
+                >
+Also check if any of them have a sleep mode</textarea>
+                <div class="ctl">
+                  <button type="button" class="add" aria-label="Attach images">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 5v14M5 12h14" />
+                    </svg></button
+                  ><button
+                    type="button"
+                    class="pill"
+                    aria-haspopup="dialog"
+                    aria-label="Model, DeepSeek, thinking High"
+                  >
+                    <span>DeepSeek</span><em>High</em></button
+                  ><span style="flex: 1"></span
+                  ><button type="button" class="stop" aria-label="Stop">
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                      <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                    </svg></button
+                  ><button type="button" class="send" aria-label="Send">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      style="display: block; flex: none"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script src="../face.js"></script>
+    <script>
+      class Component {
+        componentDidMount() {
+          const f = [...document.querySelectorAll("[data-mood]")].map((e, i) => {
+            const x = new Face(e.id, i * 0.31);
+            x.set(e.dataset.mood);
+            return x;
+          });
+          run(this, f);
+        }
+        componentWillUnmount() {
+          cancelAnimationFrame(this.raf);
+        }
+        renderVals() {
+          return {};
+        }
+      }
+    </script>
+    <script src="../mockup.js"></script>
+  </body>
+</html>
