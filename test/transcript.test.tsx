@@ -266,6 +266,42 @@ describe("formatted replies (COD-190)", () => {
     expect(html).toContain(`<code>${short}b</code>`);
   });
 
+  it("shows an address without a name short, and keeps all of it in the link", () => {
+    for (const [href, shown] of [
+      ["https://example.com/", ""],
+      ["https://example.com/billing", "/billing"],
+      ["https://example.com/billing/", "/billing"],
+      ["https://example.com/a/b", "/…/b"],
+      ["https://example.com/a/b/c/?x=1&y=2#z", "/…/c"],
+      ["https://example.com/caf%C3%A9", "/café"],
+      ["https://example.com/a%20b", "/a%20b"],
+      ["https://example.com/a%E2%80%AEb", "/a%E2%80%AEb"],
+      ["https://example.com/%FF", "/%FF"],
+      [`https://example.com/${"%C3%A9".repeat(41)}`, `/${"é".repeat(40)}…`],
+      [`https://example.com/${"a".repeat(41)}`, `/${"a".repeat(40)}…`],
+    ] as const) {
+      const escaped = href.replaceAll("&", "&amp;");
+      expect(render([entry(1, "assistant", `See ${href} now`)], [])).toContain(
+        `See <a href="${escaped}" title="${escaped}" target="_blank" rel="noopener noreferrer">example.com${shown}</a> now`,
+      );
+    }
+  });
+
+  it("puts a code block's language and its own Copy above the code", () => {
+    const html = render([entry(1, "assistant", "```ts\nlet x = 1;\n```")], []);
+    expect(html).toMatch(
+      /<div class="markdown-code"><div class="markdown-code-head"><span>ts<\/span>.*aria-label="Copy code".*<\/div><pre><code class="language-ts">let x = 1;<\/code><\/pre><\/div>/,
+    );
+  });
+
+  it("nests a list under its item, and shows tick boxes that can't be changed", () => {
+    const html = render([entry(1, "assistant", "1. one\n   - a\n2. two\n\n- [x] b\n- [ ] c")], []);
+    expect(html).toContain("<ol><li>one<ul><li>a</li></ul></li><li>two</li></ol>");
+    expect(html).toMatch(/aria-label="Done"><svg.*<\/svg><\/span><span class="markdown-done">b</);
+    expect(html).toContain('aria-label="Not done"></span><span>c</span>');
+    expect(html).not.toContain("<input");
+  });
+
   it("keeps HTML and other link schemes in a reply as text", () => {
     const html = render(
       [
