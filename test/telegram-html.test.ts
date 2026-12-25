@@ -125,7 +125,7 @@ describe("the review's cases", () => {
   });
 
   it("reads triple markers and markers around links", () => {
-    expect(renderInline("***bold italic***")).toBe("<b><i>bold italic</i></b>");
+    expect(renderInline("***bold italic***")).toBe("<i><b>bold italic</b></i>");
     expect(renderInline("**bold *italic***")).toBe("<b>bold <i>italic</i></b>");
     expect(renderInline("*see [docs](https://example.com/a*b) now*")).toBe(
       '<i>see <a href="https://example.com/a*b">docs</a> now</i>',

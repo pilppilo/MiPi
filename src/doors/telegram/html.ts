@@ -43,6 +43,8 @@ function inlineHtml(nodes: readonly Inline[]): string {
         case "em":
         case "strike":
           return `<${TAGS[node.type]}>${inlineHtml(node.children)}</${TAGS[node.type]}>`;
+        case "break":
+          return "\n";
         default: {
           const _: never = node;
           throw new Error("Unknown inline node");

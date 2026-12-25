@@ -95,6 +95,8 @@ function InlineNodes({ nodes }: { readonly nodes: readonly Inline[] }): ReactNod
             <InlineNodes nodes={node.children} />
           </s>
         );
+      case "break":
+        return <br key={index} />;
       default: {
         const _: never = node;
         throw new Error("Unknown inline node");
