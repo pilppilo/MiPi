@@ -12,7 +12,14 @@ import type { DecisionResult } from "./session/session-client.ts";
 import { vaultApi } from "./vault-api.ts";
 import { HEADER_NAME, SECRET_AUTH_TYPES, SECRET_PRESETS } from "./vault-presets.ts";
 import { accessHelp, accessLabel } from "./vault-forms.ts";
-import { CardError, CardFold, CardHead, CardRow, CardWarning } from "./ApprovalCardParts.tsx";
+import {
+  CardError,
+  CardFold,
+  CardHead,
+  CardRow,
+  CardWarning,
+  isPunycode,
+} from "./ApprovalCardParts.tsx";
 import { Pill } from "./settings-ui.tsx";
 
 /** What a method lets the bot do, in plain words. */
@@ -192,6 +199,9 @@ export function MissingSecretCard({
           const field = event.target;
           if (!(field instanceof HTMLInputElement) || field.closest("[hidden]") === null) return;
           event.preventDefault();
+          // The browser points to the first one wrong. Unless that is this field, it is in view already.
+          const fields = [...event.currentTarget.querySelectorAll("input")];
+          if (fields.find(({ validity }) => !validity.valid) !== field) return;
           setOpen("more");
           requestAnimationFrame(() => field.reportValidity());
         }}
@@ -211,13 +221,19 @@ export function MissingSecretCard({
             />
           </label>
           <CardRow label="Only for">
-            {places.map((path) => (
+            {[...new Set(places)].map((path) => (
               <code key={path} translate="no">
                 {site}
                 {path}
               </code>
             ))}
           </CardRow>
+          {isPunycode(host.trim().toLowerCase()) ? (
+            <CardWarning>
+              This address uses international characters, shown in their plain form (xn--). Check
+              that it is the site you expect.
+            </CardWarning>
+          ) : null}
           <CardFold
             label="It can"
             value={methods.length === 0 ? "Nothing yet" : methods.map(methodText).join(", ")}

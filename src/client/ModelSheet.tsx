@@ -218,12 +218,12 @@ export function ModelPanel({
       panel
         .querySelector<HTMLElement>('[role="radio"][tabindex="0"]')
         ?.focus({ preventScroll: true });
-    window.addEventListener("resize", fit);
-    window.visualViewport?.addEventListener("resize", fit);
-    return () => {
-      window.removeEventListener("resize", fit);
-      window.visualViewport?.removeEventListener("resize", fit);
-    };
+    // The chat's size follows the keyboard, to the end of its animation, and the message box grows with its text.
+    const resized = new ResizeObserver(fit);
+    resized.observe(panel.parentElement!);
+    const view = panel.closest(".conversation-view");
+    if (view !== null) resized.observe(view);
+    return () => resized.disconnect();
   }, []);
 
   const close = useEffectEvent((back: boolean) => {

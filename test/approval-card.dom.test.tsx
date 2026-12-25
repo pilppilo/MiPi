@@ -196,6 +196,28 @@ describe("a missing key's card (MIPI-228)", () => {
     expect(answer.mock.calls[0]?.[1].action).toBe("save_locked");
   });
 
+  it("opens More for a field that is wrong there, but not while the key itself is missing", async () => {
+    show();
+    const name = input("name");
+    type(name, "");
+    const more = () => row("More").getAttribute("aria-expanded");
+    act(() => void document.querySelector("form")!.reportValidity());
+    expect(more()).toBe("false");
+    type(input("value"), "a-long-enough-key");
+    act(() => void document.querySelector("form")!.reportValidity());
+    expect(more()).toBe("true");
+  });
+
+  it("warns about an address with international characters", () => {
+    show({ host: "xn--bcher-kva.example" });
+    expect(document.querySelector(".approval-warning")?.textContent).toContain(
+      "international characters",
+    );
+    cleanup();
+    show();
+    expect(document.querySelector(".approval-warning")).toBeNull();
+  });
+
   it("opens the part that holds what is wrong", async () => {
     const answer = show();
     type(input("value"), "a-long-enough-key");

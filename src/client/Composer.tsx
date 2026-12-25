@@ -192,7 +192,13 @@ export function Composer({
     // Forget the choice when the conversation changes or the panel can no longer be shown.
     if (!panelOpen && choosingFor !== undefined) setChoosingFor(undefined);
     // What had the focus may have gone with the panel, which no blur says.
-    if (closed) setTypingHere(formRef.current?.contains(document.activeElement) === true);
+    if (!closed) return;
+    const focused = document.activeElement;
+    // On the pill, an empty box must stay open for it. With a draft it is open anyway, and the owner isn't typing.
+    setTypingHere(
+      formRef.current?.contains(focused) === true &&
+        (!hasText || focused instanceof HTMLTextAreaElement),
+    );
   }, [panelOpen, choosingFor]);
   // A current agent with none to pick: a lone thinking menu would say nothing.
   const noModels = phone && known?.models.length === 0;

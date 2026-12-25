@@ -2958,6 +2958,12 @@ kbd {
   color: var(--muted);
 }
 
+.can-do-row > summary > .can-do-chevron {
+  inline-size: 0.9375rem;
+  block-size: 0.9375rem;
+}
+
+.can-do-row[open] > summary > .can-do-chevron,
 .can-do[open] > summary > .can-do-chevron {
   transform: rotate(180deg);
 }
@@ -4001,20 +4007,28 @@ kbd {
 }
 
 /* As wide as the message box under it. A card taller than the room scrolls in here, its facts and buttons with it. */
-.approval-cards--chat {
+.conversation-view > .approval-cards--chat {
+  /* The chat above gives up its room first, then these: the message box stays on the screen, also over a keyboard. */
+  flex: 0 1 auto;
   min-block-size: 0;
-  /* Never so tall that the message box leaves the screen: the header and an open box are about 15rem. */
-  max-block-size: min(38rem, 74dvh, 100dvh - 15rem);
+  max-block-size: min(38rem, 74dvh);
   margin-inline: auto;
   inline-size: min(100%, 48rem);
-  padding: 0.5rem 1.5rem 0.625rem;
+  padding: 0.5rem max(1.5rem, var(--safe-right)) 0.625rem max(1.5rem, var(--safe-left));
   overflow: auto;
   overscroll-behavior: contain;
 }
 
 @media (width < 44rem) {
-  .approval-cards--chat {
+  .conversation-view > .approval-cards--chat {
     padding-inline: calc(12px + var(--safe-left)) calc(12px + var(--safe-right));
+  }
+}
+
+/* A phone on its side with the keyboard up has room for one: the card being filled in, not the message box. */
+@media (height < 24rem) {
+  .conversation-view:has(.approval-cards--chat :is(input, select, textarea):focus) > .prompt-bar {
+    display: none;
   }
 }
 

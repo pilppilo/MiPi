@@ -241,6 +241,31 @@ describe("native phone layers", () => {
     expect(document.querySelectorAll(".phone-sheet-layer")).toHaveLength(1);
   });
 
+  it("leads from what is off to Settings → Computers, once (MIPI-228)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ enabled: true, computers: [] })),
+    );
+    mockedSession.current = session({
+      holds: undefined,
+      approvals: [],
+      capabilities: new Set(["computers", "bot.toolGroups", "models.configure"]),
+    } as Partial<PiSession>);
+    rootMount(<ChatSession sessionId="set-up" />);
+    click(button("Bot details"));
+    click(button("Set up your computers"));
+    passes(300);
+    await act(async () => undefined);
+    const panel = document.querySelector("#settings-panel")!;
+    expect(panel.textContent).toContain("Computers");
+    // No code came with it: nothing is filled in, previewed or approved.
+    expect([...panel.querySelectorAll("input")].every((field) => field.value === "")).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(
+      true,
+    );
+    expect(document.querySelector(".phone-sheet")).toBeNull();
+  });
+
   it("offers no Appearance to an agent with the earlier marks alone, and still draws the face (MIPI-225)", () => {
     rootMount(
       <BotSheet
@@ -346,6 +371,9 @@ describe("native phone layers", () => {
     expect(ui.host.querySelector('.title-pill [role="status"]')?.textContent).toBe("Working");
     ui.rerender(header(session(awake), bot, new Map(), { approvalHere: true }));
     expect(word()).toBe("Needs you");
+    // A cobot has no face to show that it works, so its header says it.
+    ui.rerender(header(session(awake), cobot, new Map([[3, "running"]])));
+    expect(word()).toBe("Working");
     ui.rerender(header(session({ ...awake, status: "connecting" }), bot));
     expect(word()).toBe("Connecting");
     ui.rerender(header(session(), bot, new Map([[2, "running"]])));

@@ -22,6 +22,12 @@ const PATHS: Readonly<Record<CapabilityId | "other", string>> = {
   other: "M5 12h.01M12 12h.01M19 12h.01",
 };
 
+const Opens = () => (
+  <svg className="can-do-chevron" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M6 9.5l6 6 6-6" />
+  </svg>
+);
+
 /** How many things the closed box names before "2 more". */
 const NAMED = 4;
 
@@ -114,9 +120,7 @@ export function BotCapabilities({
           <strong>What it can do</strong>
           <small>{summaryLine(rows.map(({ short }) => short))}</small>
         </span>
-        <svg className="can-do-chevron" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M6 9.5l6 6 6-6" />
-        </svg>
+        <Opens />
       </summary>
       {rows.map(({ id, label, detail, tools: names }) => (
         <details key={id} className="can-do-row">
@@ -128,6 +132,7 @@ export function BotCapabilities({
               {label}
               <small>{detail}</small>
             </span>
+            <Opens />
           </summary>
           <ul aria-label="Tools">
             {names.map((tool) => (

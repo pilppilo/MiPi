@@ -140,7 +140,9 @@ export function ChatHeader({
       ? "Needs you"
       : session.holds?.held === "paused"
         ? "Paused"
-        : undefined;
+        : !isBot && !readOnly && botActivity !== undefined
+          ? botStatusLabel(botActivity) // A cobot or a side chat has no face to show it.
+          : undefined;
   const spoken = readOnly
     ? "Archived"
     : botActivity === undefined

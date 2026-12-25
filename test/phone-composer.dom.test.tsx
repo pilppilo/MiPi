@@ -50,7 +50,7 @@ interface Given {
 }
 const saved = (): Promise<MutationResult> => Promise.resolve({ ok: true });
 
-function composer({
+function sessionOf({
   conversationId = 1,
   status = "connected",
   draft = "",
@@ -58,15 +58,14 @@ function composer({
   running = false,
   stopping = false,
   sendDraft = () => false,
-  readOnly = false,
   capabilities = ["run.control", "models.configure", "chat.images"],
   queued = [],
   agent,
   options = modelOptionsFixture,
   configure = saved,
   clearError = () => undefined,
-}: Given = {}): ReactNode {
-  const session = {
+}: Given = {}): PiSession {
+  return {
     status,
     capabilities: new Set(capabilities),
     activeConversationId: conversationId,
@@ -91,8 +90,16 @@ function composer({
     configureConversation: configure,
     clearError,
   } as unknown as PiSession;
-  return <ChatComposer session={session} name="Scout" readOnly={readOnly} promptRef={null} />;
 }
+
+const composer = (given: Given = {}): ReactNode => (
+  <ChatComposer
+    session={sessionOf(given)}
+    name="Scout"
+    readOnly={given.readOnly ?? false}
+    promptRef={null}
+  />
+);
 
 /** Mounts into the app's own root, which a sheet makes inert. */
 function open(given: Given = {}): ReturnType<typeof mount> {
@@ -339,6 +346,24 @@ describe("the model panel (MIPI-228)", () => {
     expect(sheet()).toBeNull();
     expect(document.activeElement).toBe(text);
     expect(isOpen(ui)).toBe(true);
+  });
+
+  it("isn't typing once the focus is back on the pill beside a draft", () => {
+    const typing = vi.fn();
+    mount(
+      <ChatComposer
+        session={sessionOf({ draft: "Hi" })}
+        name="Scout"
+        readOnly={false}
+        promptRef={null}
+        onTyping={typing}
+      />,
+    );
+    act(() => pill().focus());
+    click(pill());
+    press("Escape");
+    expect(document.activeElement).toBe(pill());
+    expect(typing).not.toHaveBeenCalledWith(true);
   });
 
   it("says which models can't read a picture that is attached", () => {

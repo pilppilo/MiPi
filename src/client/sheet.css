@@ -281,6 +281,13 @@
   text-align: center;
 }
 
+/* What is drawn is 38px high; a finger gets 44. */
+.model-panel-levels button::after {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
+}
+
 .model-panel-levels [aria-checked="true"],
 .model-panel-levels [aria-checked="true"]:hover:not(:disabled) {
   background: var(--bot-bubble);
