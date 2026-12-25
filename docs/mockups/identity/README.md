@@ -11,6 +11,7 @@ Open `docs/mockups/identity/index.html` in a browser. No install or build. The p
 | `phones`                                            | Three phones side by side, dark and light. Start here.              |
 | `menu`, `chat`, `approval`, `new-bot`, `chat-light` | The phone app, redrawn from the running app                         |
 | `message-box`                                       | The message box in all five states                                  |
+| `appearance-legacy`                                 | The same page with Legacy picked                                    |
 | `bot-settings`                                      | Bot settings, with what the bot can do in plain words               |
 | `app-icon`                                          | The installed app's icon, and the backgrounds not chosen            |
 | `appearance`                                        | Bot settings → Appearance: shape, colour and the chat colour option |
@@ -40,7 +41,7 @@ Open `docs/mockups/identity/index.html` in a browser. No install or build. The p
 
 **One rule:** every bot has the same body, satin finish and eyes. Only the top edge and the colour change.
 
-- **Shapes**, in row order: Dip (MiPi), Dome, Peak, Slope, Crown, Tabs, Crest, Flat.
+- **Shapes**, in row order: Dip (MiPi's to start with), Dome, Peak, Slope, Crown, Tabs, Crest, Flat.
 - **Eyes** are one thing: the round dot of the "i" in MiPi, cut by a flat lid. Two circles of radius 13, centred at x 49 and 111, in the view box `-35 -42 230 230`. Their height for each shape is `EYE_Y` in `face.js`. They are drawn over the picture as two SVG paths, in the colour's `ink`.
 - **No** mouths, arms, brows, accessories, white eyes or bar-shaped eyes. The owner turned each of these down: too childish, or too close to Grok Bot and OpenAI's dots.
 
@@ -55,6 +56,16 @@ Open `docs/mockups/identity/index.html` in a browser. No install or build. The p
 | Asleep    | 87%                | 0          | Settles 3.5%, slow breath                   |
 
 Keep the motion small. No bounce, spin or confetti: the owner turned those down too. With reduced motion, each mood is a still pose.
+
+### Face or Legacy
+
+Appearance offers two styles, side by side: **Face**, the avatars here, and **Legacy**, the app's earlier marks. The owner wants both kept.
+
+- **Any bot can have any shape** in either style, the Dip included.
+- **Legacy** keeps its four shapes and its letters: the first letter (the "Mi" for MiPi), none, or two letters or an emoji of the owner's own.
+- **Both take the same colours,** quick picks and slider. A legacy mark is a gradient from the colour's `action` towards its `bubble`, with the letters in `ink`, in place of today's bright gradient.
+- **Legacy marks have no moods.** They keep today's glow while the bot works. The menu's dots and "Needs you" say the rest.
+- New bot offers faces only. Legacy is in Appearance (`appearance-legacy`).
 
 ## The colours
 

@@ -189,7 +189,7 @@
                 sans-serif;
             "
           />
-          <div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px">
+          <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px">
             <sc-for list="{{ shapes }}" as="s" hint-placeholder-count="7"
               ><button
                 type="button"
@@ -570,7 +570,7 @@ Plan trips and keep my bookings in one place.</textarea>
             reset: () => this.paint({ shape: 6, hue: 17, own: true }),
             mix: () =>
               this.paint({
-                shape: 1 + Math.floor(Math.random() * 7),
+                shape: Math.floor(Math.random() * 8),
                 hue: Math.floor(Math.random() * 360),
               }),
             shapes: SH.map((name, i) => ({
@@ -579,7 +579,7 @@ Plan trips and keep my bookings in one place.</textarea>
               ring: i === s.shape ? RING : "none",
               ...body(i),
               pick: () => this.paint({ shape: i }),
-            })).slice(1),
+            })),
             colours: COL.map(([name, hue], i) => ({
               name,
               hex: TOK.act[i],
