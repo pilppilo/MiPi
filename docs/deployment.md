@@ -162,7 +162,7 @@ Every parameter is optional; `limit` defaults to 100. The answer is `{ events, h
 Each approval card shown is one `approval.requested` event with `source=gate`. Its `detail` says which tool asked (`tool`) and why (`reason`), and for a plug call also the plug (`service`) and its tool (`serviceTool`). It never holds the call's arguments, the card's words or an address. A few of the reasons:
 
 - `private-data`: the chat holds private data.
-- `outside-content`: the chat read outside content.
+- `outside-content`: the bot read outside content: in this turn on your own turns and reminders, or anywhere in the chat on a turn from the relay or another bot.
 - `always-asks`: the tool asks every time.
 - `no-grant`: a computer has no time allowed yet.
 - `browser-off`: the browser has to be turned on first.

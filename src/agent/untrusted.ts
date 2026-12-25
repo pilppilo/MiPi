@@ -17,9 +17,11 @@ import {
   type Extension,
   LiveDoc,
   type RegistrySnapshot,
+  type SubmissionId,
   type ToolRegistration,
   UserEntry,
 } from "./pi/durable.ts";
+import { type RunInput, ownersRun } from "./origin.ts";
 import { ResetEntry } from "./pi/shared.ts";
 
 /** The name of core's own extension (the preamble), which carries the composition's untrusted tools. */
@@ -287,4 +289,62 @@ export async function contextTouched(
     else mark.taintedAt = keep.taintedAt;
   }
   return taintedAt !== undefined;
+}
+
+/**
+ * The first entry of the owner's run: `run.first`, or the earliest entry its inputs were placed as when that is before
+ * it. Pi Durable gives a run that has no `first` (one an older build started) its next answer's entry, which is too late:
+ * a page read before it would be missed.
+ */
+async function runStart(
+  tx: ScanTx,
+  conversationId: ConversationId,
+  inputs: readonly RunInput[],
+): Promise<EntryId | undefined> {
+  let start = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
+  for (const { submissionId } of inputs) {
+    const entry = (await tx.submission(submissionId as SubmissionId))?.entry;
+    if (entry !== undefined && (start === undefined || entry < start)) start = entry;
+  }
+  return start;
+}
+
+/**
+ * Whether outside content counts against what the running turn asks to do (MIPI-224: reminders, memory, bots and work
+ * for them). On the owner's own run, only what that run brought in: a call to an untrusted tool or its result, or an
+ * input marked untrusted (`markInputUntrusted`). A chat that is never reset would otherwise be marked for good by one
+ * page. Any other run, the relay's or another bot's, is judged by everything the chat can still see.
+ *
+ * `inputs`: the run's own (`Origins.runInputs`).
+ */
+export async function outsideContentCounts(
+  tx: ScanTx,
+  registry: Pick<RegistrySnapshot, "extension">,
+  conversationId: ConversationId,
+  inputs: readonly RunInput[],
+): Promise<boolean> {
+  const tools = untrustedToolNames(registry);
+  if (!ownersRun(inputs)) return contextTouched(tx, conversationId, tools);
+  // First of all, also with no such tools: a marked input may have been placed since the last check.
+  const marked = await placedTaints(
+    tx,
+    conversationId,
+    await tx.doc(UntrustedMark, conversationId),
+  );
+  if (tools.size === 0 && marked.size === 0) return false;
+  const first = await runStart(tx, conversationId, inputs);
+  // The owner's inputs are always placed as entries. Were none found, this one call asks; the chat is never judged.
+  if (first === undefined) return true;
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanEntries(
+      { conversationId, minEntryId: first, order: "ascending" },
+      PAGE,
+      cursor,
+    );
+    if (page.items.some((entry) => marked.has(Number(entry.id)) || entryTouches(entry, tools)))
+      return true;
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return false;
 }

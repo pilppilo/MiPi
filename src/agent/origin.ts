@@ -56,6 +56,14 @@ export type RunInput = {
   readonly authority?: OriginRegistration["authority"];
 };
 
+/** Whether an input counts as the owner's own: typed by them, or set up by them. No registered authority: no. */
+export const ownersOwn = (authority: RunInput["authority"]): boolean =>
+  authority === "owner" || authority === "owner-automated";
+
+/** Whether a run is the owner's. Fails closed (MIPI-224): one with no inputs, or one of unknown origin, isn't. */
+export const ownersRun = (inputs: readonly RunInput[]): boolean =>
+  inputs.length > 0 && inputs.every(({ authority }) => ownersOwn(authority));
+
 const PREFIX = /^[a-z]+$/;
 
 /** The registered prefixes of one agent. */

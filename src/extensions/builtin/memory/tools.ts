@@ -12,7 +12,8 @@
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { str, obj } from "../../../agent/pi/schema.ts";
 import { connectorsOf } from "../../../agent/connectors.ts";
-import { contextTouched, untrustedToolNames } from "../../../agent/untrusted.ts";
+import { ownersRun } from "../../../agent/origin.ts";
+import { outsideContentCounts } from "../../../agent/untrusted.ts";
 import { ApprovalSummaryDoc, awaitApproval, CARD_REASON } from "../../../agent/approvals.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import {
@@ -42,7 +43,7 @@ export const rememberTool: ToolRegistration = {
   description:
     "Save a short lesson that should hold in every later conversation: a fact about the owner, a preference, or a standing instruction. " +
     `One sentence, at most ${MAX_LESSON} characters; at most ${MAX_LESSONS} lessons are kept. ` +
-    "Save only what the owner said or clearly wants kept. When the owner asks to keep something, call this right away, even after reading a web page: if this chat has read outside content, the owner gets a card to confirm the lesson, so never ask for confirmation in chat first.",
+    "Save only what the owner said or clearly wants kept. When the owner asks to keep something, call this right away, even after reading a web page: if this turn read outside content, the owner gets a card to confirm the lesson, so never ask for confirmation in chat first.",
   parameters: obj({
     text: str({ minLength: 1, description: "The lesson, as one self-contained sentence" }),
   }),
@@ -54,7 +55,7 @@ export const rememberTool: ToolRegistration = {
     describe: (args) => ({
       summary: `Save memory: "${normalizeLesson(String(args["text"] ?? ""))}"`,
       reason:
-        "This chat read outside content, such as a web page, that is still in its context; confirm before this goes into long-term memory.",
+        "The bot read outside content, such as a web page, in this turn; confirm before this goes into long-term memory.",
     }),
     ttlMs: REMEMBER_APPROVAL_TTL_MS,
   },
@@ -93,13 +94,12 @@ export const rememberTool: ToolRegistration = {
     const result = await api.commit(async (tx) => {
       const { origins } = connectorsOf(api.registry);
       const inputs = await origins.runInputs(tx, api.conversationId);
-      if (inputs.some(({ authority }) => authority === "external")) {
+      if (!ownersRun(inputs)) {
         throw new Error(
           "Memory cannot be written in a turn that includes a relay or bot message. Ask the owner to send a new message directly.",
         );
       }
-      const untrusted = untrustedToolNames(api.registry);
-      if (!approved && (await contextTouched(tx, api.conversationId, untrusted))) {
+      if (!approved && (await outsideContentCounts(tx, api.registry, api.conversationId, inputs))) {
         // As `untrustedGate`: arguments the card can't show in full are refused, never asked (MIPI-120 review).
         if (cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS)
           return { kind: "unshowable" as const };
@@ -136,7 +136,7 @@ export const rememberTool: ToolRegistration = {
         );
       case "unshowable":
         throw new Error(
-          `Not saved: this chat read outside content, so the owner must approve this lesson, and the call is too long to show in full on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS.toLocaleString("en-US")} characters at most). Send the lesson without the extra spacing.`,
+          `Not saved: this turn read outside content, so the owner must approve this lesson, and the call is too long to show in full on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS.toLocaleString("en-US")} characters at most). Send the lesson without the extra spacing.`,
         );
       case "ask": {
         // A fresh call (no wake): this is the park that asks the owner.
@@ -155,7 +155,7 @@ export const rememberTool: ToolRegistration = {
 export const forgetTool: ToolRegistration = {
   name: FORGET_TOOL_NAME,
   description:
-    "Remove a saved lesson by its id (shown in the memory section, like m3; never show ids to the owner). If this chat has read outside content, such as a web page, the owner gets a card to confirm, so call this right away rather than asking in chat first.",
+    "Remove a saved lesson by its id (shown in the memory section, like m3; never show ids to the owner). If this turn read outside content, such as a web page, the owner gets a card to confirm, so call this right away rather than asking in chat first.",
   parameters: obj({
     id: str({ minLength: 1, description: "The lesson's id, like m3" }),
   }),

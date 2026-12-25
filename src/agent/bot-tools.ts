@@ -36,7 +36,7 @@ import {
 import { type Context } from "./pi/context.ts";
 import { bool, obj, oneOf, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
-import { contextTouched, untrustedToolNames } from "./untrusted.ts";
+import { contextTouched, outsideContentCounts, untrustedToolNames } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
 import { addressSourcesOf, seenToCarry } from "./seen-addresses.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
@@ -89,14 +89,21 @@ const BotToolReceipt = defineDoc<BotToolReceiptState>({
   checkpointWhen: () => true,
 });
 
+/**
+ * An owner-only turn, a reminder's not included, whose own run read nothing from outside (MIPI-224). What the chat read
+ * in an earlier turn doesn't count, so asking again always works.
+ */
 async function requireOwner(tx: Tx, api: ToolExecutionApi): Promise<void> {
   const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
-  if (
-    inputs.length === 0 ||
-    inputs.some(({ authority }) => authority !== "owner") ||
-    (await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
-  ) {
-    throw new Error("This action requires an owner-only turn with no external tool content.");
+  if (inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner")) {
+    throw new Error(
+      "This action requires an owner-only turn. Ask the owner to send it as a message of their own.",
+    );
+  }
+  if (await outsideContentCounts(tx, api.registry, api.conversationId, inputs)) {
+    throw new Error(
+      "Not done: this turn read outside content, such as a web page, a search or a plug's answer. No reset is needed: once you have finished this answer, the owner can ask for it again in a new message, and it will work.",
+    );
   }
 }
 
@@ -841,7 +848,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_bot",
       description:
-        "Send work to a purpose bot, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
+        "Send work to a purpose bot, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. If this turn read outside content, such as a web page, the owner is asked to confirm first.",
       parameters: messageParameters,
       replay: "safe",
       // MIPI-120: a turn that read outside content asks before handing work on, so a
@@ -899,8 +906,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
                     "bot",
                   )
                 : undefined,
-            baseSummary: () =>
-              messageSummary({ name, text, mode, expectedAssignmentId: targetAssignment }, "bot"),
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -916,7 +921,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           markSent: (receipt, id) => {
             receipt.id = id;
           },
-          // As before MIPI-136: the owner approved this exact text when the chat could see a page.
+          // The owner asked for it, or approved this exact text when the run read a page. A page from an earlier turn leaves
+          // no mark either (MIPI-224): the main chat's would otherwise mark every bot it writes to.
           tainted: false,
           at: "message_bot",
         });
@@ -995,7 +1001,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       description:
         "Make a cobot: a worker of your own with a name, a purpose (its fixed instructions) and a profile (" +
         PICKABLE_PROFILES.join(" or ") +
-        `). It works for you, with your vault access, until you archive it. Give it a task to start it now; its answer arrives later as a follow-up. At most ${COBOT_LIMIT} live cobots, each with its own name. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.`,
+        `). It works for you, with your vault access, until you archive it. Give it a task to start it now; its answer arrives later as a follow-up. At most ${COBOT_LIMIT} live cobots, each with its own name. If this turn read outside content, such as a web page, the owner is asked to confirm first.`,
       parameters: obj({
         name: nameField,
         purpose: str({ minLength: 1, maxLength: MAX_BOT_PURPOSE_CHARACTERS }),
@@ -1056,7 +1062,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           const gate = await untrustedGate(api, context, {
             external: "allow",
             arguments: args,
-            baseSummary: () => cobotSummary({ name, text: task ?? purpose }, "Make the cobot"),
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -1122,7 +1127,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_cobot",
       description:
-        "Send work to one of your live cobots by name, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
+        "Send work to one of your live cobots by name, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. If this turn read outside content, such as a web page, the owner is asked to confirm first.",
       parameters: messageParameters,
       replay: "safe",
       approval: {
@@ -1163,8 +1168,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
                     "cobot",
                   )
                 : undefined,
-            baseSummary: () =>
-              messageSummary({ name, text, mode, expectedAssignmentId: targetAssignment }, "cobot"),
           });
           if (gate.kind === "return") return gate.value;
         }

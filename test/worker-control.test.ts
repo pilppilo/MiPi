@@ -961,7 +961,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
     }
   });
 
-  it("asks before a Redirect when the chat read a page or holds private data, and carries both to the replacement", async () => {
+  it("asks before a Redirect when the run brought outside content, and carries it and the private-data hosts to the replacement", async () => {
     const started = Promise.withResolvers<void>();
     const results: string[] = [];
     const { harness, main, profiles, extensions } = await open(async ({ messages }, options) => {
@@ -975,7 +975,6 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         results.push(text);
         return say("Acknowledged.");
       }
-      if (text === '"taint"') return say("Read.");
       return tool("message_cobot", {
         name: "Scout",
         text: "replacement work",
@@ -997,8 +996,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
       const worker = (await harness.conversation(workerId, ctx))!;
       const source = { host: "mail.example", sourceId: "plg_mail", shareGroup: "owner-service" };
       await harness.commit((tx) => mergeOriginEntries(tx, main.id, [source]), ctx);
-      await harness.commit((tx) => markInputUntrusted(tx, main.id, "web:taint"), ctx);
-      await send(main, "web:taint", "taint");
+      await harness.commit((tx) => markInputUntrusted(tx, main.id, "web:redirect"), ctx);
       const a = await harness.commit(
         (tx) =>
           admitBotInput(
@@ -1041,7 +1039,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
       expect(card?.summary).toContain(
         'Redirect the cobot Scout: "replacement work" (replacing assignment A)',
       );
-      expect(card?.summary).toContain("mail.example");
+      expect(card?.summary).not.toContain("mail.example");
       // Nothing is cancelled while the card waits.
       expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs).toContain(a);
       await resolveApproval(

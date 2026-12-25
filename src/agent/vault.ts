@@ -86,7 +86,7 @@ import {
 } from "./vault-connector.ts";
 import { ConversationMeta } from "./conversations.ts";
 import { connectorsOf } from "./connectors.ts";
-import type { Origins, RunInput } from "./origin.ts";
+import { type Origins, ownersOwn, ownersRun } from "./origin.ts";
 import { contextTouched, runTouched, untrustedToolNames } from "./untrusted.ts";
 import { type PrivateOriginEntry, readOriginEntries } from "./egress-lock.ts";
 import { clampRawBytes, FETCH_TIMEOUT_MS, MAX_REDIRECTS, readCapped } from "./outbound.ts";
@@ -3982,9 +3982,6 @@ export async function resolveBotId(
   }
 }
 
-const ownersOwn = (authority: RunInput["authority"]): boolean =>
-  authority === "owner" || authority === "owner-automated";
-
 const hostsOfEntries = (entries: readonly PrivateOriginEntry[]): string[] =>
   [...new Set(entries.map(({ host }) => host))].sort();
 
@@ -4024,7 +4021,7 @@ export async function turnFacts(
     untrustedRun: await contextTouched(tx, conversationId, untrustedTools, callId),
     nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
     // Fails closed (MIPI-154): an input whose registration names no authority counts as external, automated or not.
-    externalInput: inputs.length === 0 || inputs.some(({ authority }) => !ownersOwn(authority)),
+    externalInput: !ownersRun(inputs),
     externalSources: [
       ...new Set(
         inputs.filter(({ authority }) => !ownersOwn(authority)).map(({ origin }) => origin.source),
