@@ -36,6 +36,8 @@ function inlineHtml(nodes: readonly Inline[]): string {
         case "code":
           return `<code>${escapeHtml(node.text)}</code>`;
         case "link":
+          // Telegram links an address in the text by itself.
+          if (node.bare) return inlineHtml(node.children);
           return `<a href="${escapeAttribute(node.href)}">${inlineHtml(node.children)}</a>`;
         case "strong":
         case "em":

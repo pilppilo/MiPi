@@ -28,6 +28,186 @@ describe("inline markdown", () => {
   });
 });
 
+describe("addresses without a name (MIPI-216)", () => {
+  const link = (text: string, href = text) => ({
+    type: "link",
+    href,
+    bare: true,
+    children: [{ type: "text", text }],
+  });
+  const text = (value: string) => ({ type: "text", text: value });
+
+  it("links an address in a sentence, without the marks around it", () => {
+    const url = "https://example.com/a";
+    for (const after of [".", ",", "!", "?", ":", ";", ")", "]", "*", "~", "_", "_.", ")."]) {
+      expect(parseInline(`see ${url}${after} ok`), after).toEqual([
+        text("see "),
+        link(url),
+        text(`${after} ok`),
+      ]);
+    }
+    expect(parseInline("(https://en.wikipedia.org/wiki/Foo_(bar))")).toEqual([
+      text("("),
+      link("https://en.wikipedia.org/wiki/Foo_(bar)"),
+      text(")"),
+    ]);
+    expect(parseInline("http://x.dev/a_b_c and https://x.dev/*a*")).toEqual([
+      link("http://x.dev/a_b_c"),
+      text(" and "),
+      link("https://x.dev/*a"),
+      text("*"),
+    ]);
+  });
+
+  it("reads <address> whole, to its closing bracket", () => {
+    expect(parseInline("at <https://example.com/a_>.")).toEqual([
+      text("at "),
+      link("https://example.com/a_"),
+      text("."),
+    ]);
+  });
+
+  it("keeps the emphasis around an address", () => {
+    const url = "https://example.com/a_b*c";
+    for (const [marker, type] of [
+      ["**", "strong"],
+      ["__", "strong"],
+      ["~~", "strike"],
+      ["*", "em"],
+      ["_", "em"],
+    ] as const) {
+      expect(parseInline(`${marker}${url}${marker}`), marker).toEqual([
+        { type, children: [link(url)] },
+      ]);
+      expect(parseInline(`${marker}<${url}>${marker}`), marker).toEqual([
+        { type, children: [link(url)] },
+      ]);
+    }
+    expect(parseInline("**https://example.com/a**—more")).toEqual([
+      { type: "strong", children: [link("https://example.com/a")] },
+      text("—more"),
+    ]);
+  });
+
+  it("closes underscores before a word that follows directly, and reads marks after a named link", () => {
+    const url = "https://example.com/a";
+    expect(parseInline(`__${url}__—more`)).toEqual([
+      { type: "strong", children: [link(url)] },
+      text("—more"),
+    ]);
+    expect(parseInline(`[${url}](${url})_._`)).toEqual([
+      { type: "link", href: url, children: [text(url)] },
+      { type: "em", children: [text(".")] },
+    ]);
+  });
+
+  it("keeps emphasis with underscores whole around an address that holds some", () => {
+    const base = "https://example.com/a";
+    for (const url of [`${base}_/b`, `${base}_?x=1`, `${base}__?x=1`, `${base}/__init__.py`]) {
+      expect(parseInline(`_${url}_`), url).toEqual([{ type: "em", children: [link(url)] }]);
+      expect(parseInline(`__${url}__`), url).toEqual([{ type: "strong", children: [link(url)] }]);
+    }
+    expect(parseInline(`__see ${base}__—more`)).toEqual([
+      { type: "strong", children: [text("see "), link(base)] },
+      text("—more"),
+    ]);
+    expect(parseInline(`_${base}`)).toEqual([text("_"), link(base)]);
+    expect(parseInline(`xhttps://example.com/a`)).toEqual([text("xhttps://example.com/a")]);
+    expect(parseInline(`${base}_._ and ${base}_).`)).toEqual([
+      link(base),
+      text("_._ and "),
+      link(base),
+      text("_)."),
+    ]);
+    // A long run of marks is read in time.
+    expect(parseInline(`${base}${"_.".repeat(20_000)}`)[0]).toEqual(link(base));
+  });
+
+  it("leaves other schemes, bare hosts, logins, code and a link's own name as they are", () => {
+    for (const value of [
+      "javascript:alert(1)",
+      "<javascript:alert(1)>",
+      "ftp://example.com/a",
+      "example.com/a",
+      "https://",
+      "https://user:secret@example.com/a",
+      "<https://user:secret@example.com/a>",
+    ]) {
+      expect(parseInline(value), value).toEqual([text(value)]);
+    }
+    expect(parseInline("`https://example.com`")).toEqual([
+      { type: "code", text: "https://example.com" },
+    ]);
+    expect(parseInline("[**https://a.dev**](https://b.dev)")).toEqual([
+      {
+        type: "link",
+        href: "https://b.dev",
+        children: [{ type: "strong", children: [text("https://a.dev")] }],
+      },
+    ]);
+  });
+});
+
+describe("nested lists and tick boxes (MIPI-216)", () => {
+  const item = (value: string, lists: unknown[] = [], checked?: boolean) => ({
+    checked,
+    children: [{ type: "text", text: value }],
+    lists,
+  });
+  const list = (ordered: boolean, items: unknown[], start = 1) => ({
+    type: "list",
+    ordered,
+    start,
+    items,
+  });
+
+  it("keeps a numbered list counting across its bullets", () => {
+    expect(parseMarkdown("1. one\n   - a\n   - b\n2. two\n\t* c\n3. three")).toEqual([
+      list(true, [
+        item("one", [list(false, [item("a"), item("b")])]),
+        item("two", [list(false, [item("c")])]),
+        item("three"),
+      ]),
+    ]);
+  });
+
+  it("nests from two spaces more, and puts deeper items on the second level", () => {
+    expect(parseMarkdown("- a\n - b\n   - c\n      - d\n     1. e\n- f")).toEqual([
+      list(false, [
+        item("a"),
+        item("b", [list(false, [item("c"), item("d")]), list(true, [item("e")])]),
+        item("f"),
+      ]),
+    ]);
+  });
+
+  it("starts another list where the kind changes on the first level", () => {
+    expect(parseMarkdown("- a\n4. b")).toEqual([
+      list(false, [item("a")]),
+      list(true, [item("b")], 4),
+    ]);
+  });
+
+  it("reads tick boxes, and leaves a link named x and a box without text alone", () => {
+    expect(parseMarkdown("- [x] done\n- [ ] open\n  - [X] under\n- [ ]")).toEqual([
+      list(false, [
+        item("done", [], true),
+        item("open", [list(false, [item("under", [], true)])], false),
+        item("[ ]"),
+      ]),
+    ]);
+    expect(parseMarkdown("- [x](https://example.com/a)")).toMatchObject([
+      { items: [{ checked: undefined, children: [{ type: "link" }] }] },
+    ]);
+  });
+
+  it("ends a table at an indented item", () => {
+    expect(
+      parseMarkdown("| a | b |\n|---|---|\n| c | d |\n  - e | f").map(({ type }) => type),
+    ).toEqual(["table", "list"]);
+  });
+});
+
 describe("markdown blocks", () => {
   it("reads headings, paragraphs, lists, quotes, code and rules", () => {
     const blocks = parseMarkdown(
@@ -74,7 +254,7 @@ describe("markdown blocks", () => {
     expect(blocks[2]).toMatchObject({
       ordered: false,
       start: 1,
-      items: [[{ text: "one" }], [{ text: "two" }]],
+      items: [{ children: [{ text: "one" }] }, { children: [{ text: "two" }] }],
     });
     expect(blocks[3]).toMatchObject({ ordered: true, start: 3 });
     expect(blocks[4]).toMatchObject({ type: "quote", blocks: [{ type: "paragraph" }] });

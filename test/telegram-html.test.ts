@@ -146,3 +146,23 @@ describe("the review's cases", () => {
     expect(splitMarkdownForTelegram("```ts\r\nx\r\n```")).toEqual(["```ts\nx\n```"]);
   });
 });
+
+describe("addresses without a name (MIPI-216)", () => {
+  it("stay escaped text, which Telegram links by itself", () => {
+    expect(renderInline("see https://x.dev/a?b=1&c=2.")).toBe("see https://x.dev/a?b=1&amp;c=2.");
+    expect(renderInline("see <https://x.dev/a?b=1&c=2>.")).toBe("see https://x.dev/a?b=1&amp;c=2.");
+    expect(renderInline("[https://x.dev](https://x.dev/a)")).toBe(
+      '<a href="https://x.dev/a">https://x.dev</a>',
+    );
+  });
+
+  it("keep the emphasis around them", () => {
+    expect(renderInline("**https://x.dev/a** and ~~https://x.dev/b~~")).toBe(
+      "<b>https://x.dev/a</b> and <s>https://x.dev/b</s>",
+    );
+    expect(renderInline("_https://x.dev/a_/b_ and __see https://x.dev/a__—more")).toBe(
+      "<i>https://x.dev/a_/b</i> and <b>see https://x.dev/a</b>—more",
+    );
+    expect(renderInline("**https://x.dev/a**—more")).toBe("<b>https://x.dev/a</b>—more");
+  });
+});
