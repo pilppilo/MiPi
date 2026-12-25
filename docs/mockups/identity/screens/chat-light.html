@@ -256,85 +256,106 @@
           <div
             data-tray="1"
             style="
-              margin: 0 22px -20px;
-              padding-bottom: 20px;
-              border-radius: 22px 22px 0 0;
+              margin: 0 12px 8px;
+              border-radius: 14px;
               overflow: hidden;
-              background: #f4f4f6;
+              background: #ffffff;
               box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
-              font-size: 15px;
+              font-size: 14px;
               line-height: 1.35;
             "
           >
-            <div style="display: flex; align-items: center; gap: 12px; padding: 9px 10px 9px 14px">
-              <button
-                type="button"
-                aria-label="Open Research"
-                style="
-                  flex: 1;
-                  min-width: 0;
-                  display: flex;
-                  align-items: center;
-                  gap: 12px;
-                  border: 0;
-                  padding: 0;
-                  background: transparent;
-                  color: inherit;
-                  font: inherit;
-                  text-align: left;
-                  cursor: pointer;
-                "
+            <div
+              style="
+                display: flex;
+                align-items: center;
+                gap: 9px;
+                min-height: 52px;
+                padding-left: 12px;
+              "
+            >
+              <svg
+                class="spin"
+                width="18"
+                height="18"
+                viewBox="0 0 18 18"
+                fill="none"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                style="flex: none"
+                aria-hidden="true"
               >
-                <svg
-                  class="spin"
-                  width="18"
-                  height="18"
-                  viewBox="0 0 18 18"
-                  fill="none"
-                  stroke-width="2.2"
-                  stroke-linecap="round"
-                  style="flex: none"
-                  aria-hidden="true"
+                <circle cx="9" cy="9" r="7" stroke="rgba(0,0,0,.10)" />
+                <path d="M9 2a7 7 0 0 1 7 7" stroke="#2f9b78" /></svg
+              ><span style="flex: 1; min-width: 0; display: grid"
+                ><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                  ><b style="font-weight: 600">Research</b> is reading web pages</span
+                ><span
+                  style="
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                    font-size: 12px;
+                    color: #66666e;
+                  "
+                  >Compare three quiet air purifiers</span
+                ></span
+              ><span style="display: flex; align-items: center; flex: none; padding-right: 2px"
+                ><button
+                  type="button"
+                  aria-label="Open Research"
+                  style="
+                    display: flex;
+                    align-items: center;
+                    gap: 1px;
+                    flex: none;
+                    height: 44px;
+                    border: 0;
+                    padding: 0 4px 0 8px;
+                    background: transparent;
+                    color: #125240;
+                    font:
+                      600 13px Inter,
+                      system-ui,
+                      sans-serif;
+                    cursor: pointer;
+                  "
                 >
-                  <circle cx="9" cy="9" r="7" stroke="rgba(0,0,0,.10)" />
-                  <path d="M9 2a7 7 0 0 1 7 7" stroke="#2f9b78" /></svg
-                ><span style="flex: 1; min-width: 0; display: grid"
-                  ><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                    ><b style="font-weight: 600">Research</b> is reading web pages</span
-                  ><span
-                    style="
-                      overflow: hidden;
-                      text-overflow: ellipsis;
-                      white-space: nowrap;
-                      font-size: 13px;
-                      color: #66666e;
-                    "
-                    >Compare three quiet air purifiers</span
-                  ></span
-                ></button
-              ><button
-                type="button"
-                aria-label="Stop Research"
-                style="
-                  width: 34px;
-                  height: 34px;
-                  border: 0;
-                  padding: 0;
-                  border-radius: 50%;
-                  background: transparent;
-                  box-shadow: inset 0 0 0 1.5px rgba(0, 0, 0, 0.1);
-                  color: #17171a;
-                  display: flex;
-                  align-items: center;
-                  justify-content: center;
-                  flex: none;
-                  cursor: pointer;
-                "
-              >
-                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <rect width="10" height="10" rx="2" fill="currentColor" />
-                </svg>
-              </button>
+                  Open<svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M9 6l6 6-6 6" />
+                  </svg></button
+                ><button
+                  type="button"
+                  aria-label="Stop Research"
+                  style="
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    flex: none;
+                    width: 40px;
+                    height: 44px;
+                    border: 0;
+                    padding: 0;
+                    background: transparent;
+                    color: #66666e;
+                    cursor: pointer;
+                  "
+                >
+                  <svg width="11" height="11" viewBox="0 0 10 10" aria-hidden="true">
+                    <rect width="10" height="10" rx="2" fill="currentColor" />
+                  </svg></button
+              ></span>
             </div>
           </div>
           <form
