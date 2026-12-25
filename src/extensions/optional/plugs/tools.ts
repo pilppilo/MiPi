@@ -5,9 +5,10 @@
  *
  * Only a bot (MiPi, a purpose bot, or a cobot for its bot) uses plugs, and only those the owner granted it. `plug_call`
  * declares whether a call only reads (`reads.ts`), and core lets such a call run unless the owner blocked the tool
- * (MIPI-199). Until MIPI-201 the tool still asks for the rest itself. Each tool is Allow, Ask first or Block: an allowed
- * change runs whoever started the turn and whatever the chat read, unless the chat holds private data its destination may
- * not take (the egress lock, MIPI-119, weighed by each plug's trust, MIPI-154: `plugDecision`). A signed-in plug's call
+ * (MIPI-199). Until MIPI-201 the tool still asks for the rest itself. Each tool is Allow, Ask first or Block: on the
+ * owner's own turn an allowed change runs whatever the chat read, unless the chat holds private data its destination may
+ * not take (the egress lock, MIPI-119, weighed by each plug's trust, MIPI-154: `plugDecision`). On a bot's or the relay's
+ * turn it also asks while the chat can see outside content (MIPI-201). A signed-in plug's call
  * goes through the Vault (`fetchWithSecret`), which applies the secret's own policy, asks for it, audits it and scrubs
  * it; a public plug's goes out directly, by the same outbound rules.
  */
@@ -165,6 +166,8 @@ export function reasonText(
   switch (reason) {
     case "external-turn":
       return `${externalWho(input.externalSources)} started this turn, and this chat holds private data from ${held}.`;
+    case "external-turn-outside-content":
+      return `${externalWho(input.externalSources)} started this turn, and this chat has read outside content, which could be steering this call.`;
     case "data-going-outside":
       return `This chat holds private data from ${held}, and ${input.plug.name} isn't set as one of your services: it would leave them.`;
     case "non-plug-source":
@@ -246,6 +249,7 @@ function changeMark(decision: PlugDecision): string {
         case "tool-ask-first":
           return " (asks the owner)";
         case "external-turn":
+        case "external-turn-outside-content":
           return " (asks the owner: this turn didn't come from the owner)";
         case "vault-always-ask":
           return ALWAYS_ASK_MARK;
@@ -285,10 +289,14 @@ export const plugListTool: ToolRegistration = {
     if (view.plugs.length === 0) {
       return toolText("No plugs are set up for this bot. The owner adds them in Settings → Plugs.");
     }
-    const facts = await api.commit(
-      (tx) => askFacts(tx, api.registry, api.conversationId, api.callId),
-      context,
-    );
+    // This list is outside content itself, so any call made after reading it is weighed as made with some in the chat.
+    const facts = {
+      ...(await api.commit(
+        (tx) => askFacts(tx, api.registry, api.conversationId, api.callId),
+        context,
+      )),
+      untrustedRun: true,
+    };
     const blocks: string[] = [];
     for (const plug of view.plugs) {
       const tools = await toolsOf(api, context, plug);

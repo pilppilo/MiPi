@@ -118,7 +118,7 @@ For changes, plugs work like MCP connectors in Claude: each tool has a setting o
 
 Open a plug and set each tool under **Tools**; a change saves at once. **New tools** is the plug's default for any tool without a setting of its own, including ones the service adds later. It starts on **Ask first**.
 
-An allowed tool's changes run whoever started the turn (you, a reminder, or another bot) and whatever the chat read before, unless the private-data lock below asks or refuses. A Vault secret set to **Ask every time** always asks too: that's the secret's own setting, and it wins.
+On your own turn, or a reminder's, an allowed tool's changes run whatever the chat read before, unless the private-data lock below asks or refuses. On a turn the relay or another bot started, or one that reads another bot's answer, they also wait for your yes while the chat can still see outside content (a web page, a search, a plug's answer), so a page one bot read can't make changes through another bot's allowed plug (MIPI-201). A Vault secret set to **Ask every time** always asks too: that's the secret's own setting, and it wins.
 
 The card says why it asks, one reason, the most serious first: a turn the relay or another bot started, data that would leave your services, data that can't be shared, the Vault's own setting, then the tool's **Ask first**.
 
@@ -139,7 +139,7 @@ Each plug has a **Data trust**, under its settings. It decides whether its answe
 - A plug's answer is recorded with its trust when it arrives. Setting a plug to **My service** later frees nothing a chat already read; setting it back, moving it to another host or removing it locks its data again at once.
 - Moving a plug to another host sets it back to **Outside**, unless you choose a trust in the same save.
 - **A reminder or a sign-in's return** counts as yours: it runs allowed tools as you would, and asks (with a notice) where you would be asked.
-- **A change from the relay or another bot** may only ask, on one of your services with only your services' data in the chat. Any other change while the chat holds private data is refused.
+- **A change from the relay or another bot** while the chat holds private data may only ask, on one of your services with only your services' data in the chat. Any other is refused.
 - Only you set trust, in Settings. A bot adding or changing a plug from chat can't.
 - The directory suggests **My service** for Linear, GitHub, Plane and Cloudflare, and **Public results only** for Exa. It only suggests: every plug starts **Outside**.
 - Setting a plug to **My service**, or letting a trusted plug's new tools run, asks you to confirm first. It lists what would run without asking, and for GitHub offers **Set write / publishing tools to Ask first**, ticked by default.

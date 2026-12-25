@@ -1030,6 +1030,40 @@ describe("the plug tools", () => {
       void pending;
     }));
 
+  it("runs an allowed change on another bot's turn only in a chat with no outside content, and never by a page's word (MIPI-201)", () =>
+    withAgent(
+      "hold-allow",
+      async ({ addPlug, bot, decide, harness, pending, sent, server, turn }) => {
+        vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) => {
+          const request = new Request(input, init);
+          sent.push(request.clone());
+          return server.handle(request);
+        });
+        const worker = await bot("Worker");
+        await addPlug({ auth: { kind: "none" }, bots: [worker], permission: "allow" });
+        // Nothing read yet: work from another bot runs it.
+        expect((await (await turn(worker, "bot", [plugChange()]))())[0]!.isError).toBe(false);
+        // That answer is outside content. From here a change waits on a bot's work, on another bot's answer coming back,
+        // and on the relay.
+        for (const origin of ["bot", "bot:reply", "relay"]) {
+          const before = sent.length;
+          const finish = await turn(worker, origin, [plugChange()]);
+          const { ref } = await pending();
+          expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.reasonCode).toBe(
+            "external-turn-outside-content",
+          );
+          expect(sent).toHaveLength(before);
+          await decide("deny");
+          expect((await finish())[0]!.isError).toBe(true);
+          expect(sent).toHaveLength(before);
+        }
+        // The same call on the owner's own turn, and a reminder's, still runs.
+        for (const origin of ["web", "sched"]) {
+          expect((await (await turn(worker, origin, [plugChange()]))())[0]!.isError).toBe(false);
+        }
+      },
+    ));
+
   it("asks for a tool set to ask first, and never runs or lists a blocked one", () =>
     withAgent("ask-block", async ({ addPlug, bot, decide, saveSecret, sent, turn }) => {
       const writer = await bot("Writer");
@@ -1166,7 +1200,15 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
     readonly external: Outcome;
   };
   const ROWS: readonly Row[] = [
-    { held: "none", to: "mine", tool: "workitem", owner: "ran", automated: "ran", external: "ran" },
+    // The turn read the plug list, which is outside content: Allow waits on a turn that isn't the owner's (MIPI-201).
+    {
+      held: "none",
+      to: "mine",
+      tool: "workitem",
+      owner: "ran",
+      automated: "ran",
+      external: "ask:external-turn-outside-content",
+    },
     {
       held: "mineA",
       to: "mine",
@@ -1229,7 +1271,7 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       tool: "workitem",
       owner: "ran",
       automated: "ran",
-      external: "ran",
+      external: "ask:external-turn-outside-content",
     },
     // Ask first: the tool's own reason when nothing outranks it; a security reason when one does.
     {
