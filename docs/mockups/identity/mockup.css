@@ -1,0 +1,13 @@
+/* Mockup only. `.sp` is one cell of the sheet: 8 shapes down, 8 colours across. */
+body {
+  margin: 0;
+  background: #77777c;
+}
+#screen {
+  width: max-content;
+  margin: 0 auto;
+}
+.sp {
+  background-image: url("assets/avatars.webp");
+  background-size: 800% 800%;
+}

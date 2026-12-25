@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>New bot · MIPI-223</title>
+    <link rel="stylesheet" href="../mockup.css" />
+  </head>
+  <body>
+    <div id="screen">
+      <div
+        style="
+          position: relative;
+          width: 390px;
+          height: 844px;
+          box-sizing: border-box;
+          overflow: hidden;
+          background: #0b0b0c;
+          color: #f2f2f4;
+          font-family: Inter, system-ui, sans-serif;
+          font-size: 17px;
+          padding-top: 52px;
+        "
+      >
+        <div
+          style="
+            height: 792px;
+            box-sizing: border-box;
+            border-radius: 38px 38px 0 0;
+            background: #1b1b1e;
+            padding: 14px 16px 26px;
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+          "
+        >
+          <div
+            style="
+              display: grid;
+              grid-template-columns: 44px 1fr 44px;
+              align-items: center;
+              text-align: center;
+            "
+          >
+            <a
+              href="menu.html"
+              aria-label="Close"
+              style="
+                width: 44px;
+                height: 44px;
+                box-sizing: border-box;
+                border: 0;
+                padding: 0;
+                border-radius: 50%;
+                background: #2a2a2f;
+                color: #f2f2f4;
+                box-shadow:
+                  inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                  0 4px 18px rgba(0, 0, 0, 0.08);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                flex: none;
+                cursor: pointer;
+                text-decoration: none;
+              "
+              ><svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                style="display: block; flex: none"
+                aria-hidden="true"
+              >
+                <path d="M6 6l12 12M18 6L6 18" /></svg
+            ></a>
+            <h1 style="margin: 0; font-size: 17px; font-weight: 600">New bot</h1>
+            <a
+              href="menu.html"
+              aria-label="Create"
+              style="width: 44px; height: 44px; border-radius: 50%; background: {{ tint }}; color: {{ ink }}; display: flex; align-items: center; justify-content: center"
+              ><svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                style="display: block; flex: none"
+                aria-hidden="true"
+              >
+                <path d="M5 12.500l4.500 4.500L19 7.500" /></svg
+            ></a>
+          </div>
+          <button
+            type="button"
+            aria-label="Poke the bot"
+            onClick="{{ poke }}"
+            style="
+              height: 262px;
+              border: 0;
+              padding: 0;
+              background: transparent;
+              cursor: pointer;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              touch-action: manipulation;
+            "
+          >
+            <div
+              id="nmain"
+              data-shape="6"
+              style="position: relative; width: 216px; height: 165.7px; flex: none"
+            >
+              <div
+                data-b="1"
+                class="sp"
+                style="
+                  position: absolute;
+                  left: -46.2px;
+                  top: -79.1px;
+                  width: 308px;
+                  height: 308px;
+                  transform-origin: 50% 79%;
+                  background-position: 85.714% 85.714%;
+                "
+              >
+                <svg
+                  viewBox="-35 -42 230 230"
+                  style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible"
+                  aria-hidden="true"
+                >
+                  <path
+                    data-e="0"
+                    d="M37.74 73.50L60.26 73.50A13 13 0 0 1 49.00 93.00L49.00 93.00A13 13 0 0 1 37.74 73.50Z"
+                    fill="#3a1408"
+                    stroke="#3a1408"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    data-e="1"
+                    d="M99.74 73.50L122.26 73.50A13 13 0 0 1 111.00 93.00L111.00 93.00A13 13 0 0 1 99.74 73.50Z"
+                    fill="#3a1408"
+                    stroke="#3a1408"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </div>
+            </div>
+          </button>
+          <div
+            style="
+              display: flex;
+              flex-direction: column;
+              border-radius: 24px;
+              background: #28282c;
+              padding: 0 18px;
+            "
+          >
+            <label
+              for="bn"
+              style="
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                height: 52px;
+                border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+              "
+              ><span style="width: 62px; color: #9a9aa2">Name</span
+              ><input
+                id="bn"
+                value="Travel"
+                style="
+                  flex: 1;
+                  min-width: 0;
+                  border: 0;
+                  background: transparent;
+                  color: #f2f2f4;
+                  font:
+                    400 17px Inter,
+                    system-ui,
+                    sans-serif;
+                " /></label
+            ><label for="bj" style="display: flex; align-items: center; gap: 12px; height: 52px"
+              ><span style="width: 62px; color: #9a9aa2">Job</span
+              ><input
+                id="bj"
+                value="Trips and bookings"
+                style="
+                  flex: 1;
+                  min-width: 0;
+                  border: 0;
+                  background: transparent;
+                  color: #f2f2f4;
+                  font:
+                    400 17px Inter,
+                    system-ui,
+                    sans-serif;
+                "
+            /></label>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px">
+            <sc-for list="{{ shapes }}" as="s" hint-placeholder-count="8"
+              ><button
+                type="button"
+                onClick="{{ s.pick }}"
+                aria-pressed="{{ s.on }}"
+                aria-label="{{ s.name }}"
+                style="height: 74px; padding: 0; border: 0; border-radius: 18px; cursor: pointer; background: #28282c; overflow: hidden; box-shadow: {{ s.ring }}; display: flex; align-items: center; justify-content: center"
+              >
+                <span
+                  class="sp"
+                  style="display: block; flex: none; width: 80px; height: 80px; background-position: {{ s.pos }}"
+                ></span></button
+            ></sc-for>
+          </div>
+          <div
+            style="
+              margin-top: auto;
+              display: grid;
+              grid-template-columns: repeat(8, minmax(0, 1fr));
+            "
+          >
+            <sc-for list="{{ colours }}" as="c" hint-placeholder-count="8"
+              ><button
+                type="button"
+                onClick="{{ c.pick }}"
+                aria-pressed="{{ c.on }}"
+                aria-label="{{ c.name }}"
+                style="
+                  height: 48px;
+                  padding: 0;
+                  border: 0;
+                  background: transparent;
+                  cursor: pointer;
+                  display: flex;
+                  align-items: center;
+                  justify-content: center;
+                "
+              >
+                <span
+                  style="display: block; width: 31px; height: 31px; border-radius: 50%; background: {{ c.hex }}; box-shadow: {{ c.ring }}"
+                ></span></button
+            ></sc-for>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script src="../face.js"></script>
+    <script>
+      const SH = ["Dip", "Dome", "Peak", "Slope", "Crown", "Tabs", "Crest", "Flat"],
+        COL = [
+          ["Jade", "#63c2a0", "#062a20"],
+          ["Sky", "#7db4d2", "#0b2a3b"],
+          ["Rose", "#d898a8", "#3c1423"],
+          ["Straw", "#efcf6a", "#3b2606"],
+          ["Sand", "#dccbb2", "#33271a"],
+          ["Lilac", "#aaa3dc", "#1c1840"],
+          ["Clay", "#d98a6a", "#3a1408"],
+          ["Slate", "#97a3b0", "#151b23"],
+        ];
+      const pos = (c, s) => ((c / 7) * 100).toFixed(3) + "% " + ((s / 7) * 100).toFixed(3) + "%",
+        RING = "0 0 0 2px #1b1b1e, 0 0 0 4px #f2f2f4";
+      class Component {
+        state = { shape: 6, col: 6 };
+        componentDidMount() {
+          this.f = new Face("nmain", 0);
+          run(this, [this.f]);
+        }
+        componentWillUnmount() {
+          cancelAnimationFrame(this.raf);
+        }
+        paint(s) {
+          const n = { ...this.state, ...s },
+            f = this.f;
+          this.setState(s);
+          if (!f) return;
+          f.shape = n.shape;
+          f.body.style.backgroundPosition = pos(n.col, n.shape);
+          f.eyes.forEach((e) => {
+            e.setAttribute("fill", COL[n.col][2]);
+            e.setAttribute("stroke", COL[n.col][2]);
+          });
+          f.v.squash -= 0.8;
+          f.blinkUntil = f.t + 0.1;
+        }
+        renderVals() {
+          const s = this.state;
+          return {
+            tint: COL[s.col][1],
+            ink: COL[s.col][2],
+            poke: () => this.f && this.f.poke(),
+            shapes: SH.map((name, i) => ({
+              name,
+              on: i === s.shape,
+              pos: pos(s.col, i),
+              ring: i === s.shape ? RING : "none",
+              pick: () => this.paint({ shape: i }),
+            })),
+            colours: COL.map(([name, hex], i) => ({
+              name,
+              hex,
+              on: i === s.col,
+              ring: i === s.col ? RING : "none",
+              pick: () => this.paint({ col: i }),
+            })),
+          };
+        }
+      }
+    </script>
+    <script src="../mockup.js"></script>
+  </body>
+</html>
