@@ -160,7 +160,7 @@ export async function untrustedGate(
           output: [
             {
               type: "text",
-              text: `Not done: this chat read outside content, so the owner must approve this call, and it is too long to show in full on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS.toLocaleString("en-US")} characters at most). Shorten it so the owner can read every word.`,
+              text: `Not done: the bot read outside content, so the owner must approve this call, and it is too long to show in full on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS.toLocaleString("en-US")} characters at most). Shorten it so the owner can read every word.`,
             },
           ],
         },

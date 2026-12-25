@@ -319,6 +319,63 @@ describe("the owner's turns are judged by the current run (MIPI-224)", () => {
   );
 });
 
+describe("a reminder's or a plug's wake is judged by its own run too (MIPI-224)", () => {
+  it.each(["sched:1", "plug:1"])(
+    "works with no card on %s after an earlier page and private data, but never makes a bot",
+    async (requestId) => {
+      const agent = await open([
+        calls(["web_fetch", PAGE]),
+        say("Read."),
+        calls(
+          ["remember", { text: "The owner likes tea." }],
+          ["message_bot", { name: "PiDu", text: "Water the roses." }],
+          ["create_bot", { name: "Garden", purpose: "Plants", profile: "empty" }],
+        ),
+        say("Done."),
+        say("Done."),
+      ]);
+      const { harness, main } = agent;
+      try {
+        await addBot(agent, "PiDu");
+        await send(main, "web:read");
+        await harness.commit((tx) => mergeOrigins(tx, main.id, ["plane.example"]), ctx);
+        await send(main, requestId);
+        await harness.waitForIdle(ctx);
+        expect((await cards(harness)).refs).toEqual([]);
+        // Results come in the order the tools finished, not the order they were called.
+        const said = (await results(main)).slice(-3).join("\n");
+        expect(said).toContain("Remembered: The owner likes tea.");
+        expect(said).toContain("Sent work to PiDu.");
+        expect(said).toContain("requires an owner-only turn");
+        const names = (await harness.commit((tx) => liveBots(tx), ctx)).map(({ name }) => name);
+        expect(names).not.toContain("Garden");
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
+  it("asks on a plug's wake that brings outside content", async () => {
+    const agent = await open([
+      calls(["remember", { text: "The owner likes tea." }]),
+      say("Not saved."),
+    ]);
+    const { harness, main } = agent;
+    try {
+      await harness.commit((tx) => markInputUntrusted(tx, main.id, "plug:1"), ctx);
+      const submission = await main.submit(
+        { type: "input", requestId: "plug:1", content: "go" },
+        ctx,
+      );
+      expect((await denyCard(agent, harness))?.reasonCode).toBe("outside-content");
+      await submission.wait(ctx);
+      expect((await harness.snapshot(MemoryDoc, ctx))?.lessons ?? []).toEqual([]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+});
+
 describe("a run with no recorded start (MIPI-224)", () => {
   it.each([true, false])(
     "is read from the owner's first message in it, not the whole chat (page in this run: %s)",

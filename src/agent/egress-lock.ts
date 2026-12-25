@@ -4,8 +4,9 @@ import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
  * (a saved secret, a saved login, a login entered on a card) stays in the model's context, and a later request can
  * carry it out, in a query string or a message to another bot. So once a conversation has read one, its destination
  * hosts are recorded here, and what could leak it is held back: a web address is opened only if MiPi has already seen
- * it (`permission.ts`, MIPI-202), and a secret used on another host, typing into a page and the gated tools
- * (`untrusted-gate.ts`) ask the owner first. The gated tools refuse outright on a relay or bot turn.
+ * it (`permission.ts`, MIPI-202), and a secret used on another host and typing into a page ask the owner first. The gated
+ * tools (`untrusted-gate.ts`) refuse outright on a relay or bot turn; on the owner's own, private data alone doesn't
+ * make them ask (MIPI-224).
  *
  * The set lasts as long as the data can be in the context: across turns and compaction (a summary is written from the
  * data too) and a handoff reset (it carries text the model wrote), until a plain reset starts a fresh context. It
