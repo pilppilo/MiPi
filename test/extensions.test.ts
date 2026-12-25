@@ -250,13 +250,14 @@ describe("input origin", () => {
   });
 
   it("registers bot origin in core and door and reminder origins from their registrations", () => {
-    expect(createConnectors([], []).origins.prefixes()).toEqual(["bot"]);
+    expect(createConnectors([], []).origins.prefixes()).toEqual(["bot", "yes"]);
     // Bare core still has the doors, but no reminders: `sched:` means nothing there.
     const bare = composeMipi({ extensions: [] }).connectors.origins;
-    expect(bare.prefixes()).toEqual(["web", "tg", "relay", "bot"]);
+    expect(bare.prefixes()).toEqual(["web", "tg", "relay", "bot", "yes"]);
     expect(bare.originOf("sched:r1:0")).toBe(UNKNOWN_ORIGIN);
     expect(composeMipi({ extensions: [], doors: [] }).connectors.origins.prefixes()).toEqual([
       "bot",
+      "yes",
     ]);
     expect(
       () =>

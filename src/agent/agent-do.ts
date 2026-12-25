@@ -1,4 +1,4 @@
-import { admitChecked, imageBytes } from "./admission.ts";
+import { imageBytes } from "./admission.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { MAX_IMAGE, raster } from "../lib/chat-images.ts";
 import { projectedPage } from "./entry-pages.ts";

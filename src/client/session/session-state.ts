@@ -517,7 +517,13 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
   // A user message starts with its stamp (`[speaker · time]`): the owner reads the message, not the stamp.
   const stamped = first?.role === "user" ? parseStamp(rawText) : { text: rawText };
   const scheduled = first?.role === "user" ? parseScheduledInstruction(stamped.text) : undefined;
-  const role = scheduled === undefined ? messageRole(first) : "scheduled";
+  const role =
+    scheduled !== undefined
+      ? "scheduled"
+      : // MiPi's own word to the model, such as what came of a yes given with a button (MIPI-201): nobody wrote it.
+        stamped.stamp?.speaker === "system"
+        ? "system"
+        : messageRole(first);
   const text = scheduled ?? stamped.text;
   const toolCalls =
     first?.role === "assistant"

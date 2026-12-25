@@ -282,10 +282,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const unread = unreadByBot(session.conversations, ownUnread);
   const approvals = hasApprovals ? session.approvals : [];
   // Both wait for the owner: a card in the middle of a turn, or the list at the end of one (MIPI-201).
-  const waitsForOwner = [...approvals, ...session.held.filter(({ running }) => running !== true)];
-  const heldHere = session.held.filter(
-    ({ conversationId }) => conversationId === activeConversationId,
-  );
+  const held = session.capabilities.has("actions.held") ? session.held : [];
+  const waitsForOwner = [...approvals, ...held.filter(({ running }) => running !== true)];
+  const heldHere = held.filter(({ conversationId }) => conversationId === activeConversationId);
   // Unknown until the session's list arrives: the icon keeps its last number rather than blinking to none.
   const waiting =
     session.conversations.length === 0

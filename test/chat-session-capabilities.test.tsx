@@ -60,6 +60,8 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     | "usage"
     | "approvals"
     | "decideApproval"
+    | "held"
+    | "answerHeld"
   > => ({
     status: "connected",
     marks: new Map(),
@@ -81,6 +83,21 @@ vi.mock("../src/client/usePiSession.ts", () => ({
       arguments: "{}",
     })),
     decideApproval: async () => ({ ok: true }),
+    held: [
+      {
+        id: "3",
+        conversationId: 1,
+        number: 1,
+        tool: "plug_call",
+        summary: "Call post on Board",
+        reason: "post is set to Ask first.",
+        arguments: "{}",
+        expiresAt: 0,
+        // It runs: no dot of its own beside the approvals'.
+        running: true,
+      },
+    ],
+    answerHeld: async () => ({ ok: true }),
     activeConversationId: 1,
     activeConversation: {
       id: 1,
@@ -110,6 +127,7 @@ const panels = (html: string) => ({
   usage: html.includes('data-usage="on"'),
   activity: /class="[^"]*\bactivity-toggle\b/.test(html) && html.includes('id="activity-panel"'),
   approvals: html.includes('class="approval-card"'),
+  "actions.held": html.includes("held-list"),
   diagnostics: html.includes('data-diagnostics="on"'),
 });
 
@@ -137,6 +155,7 @@ describe("capability-gated panels (COD-246)", () => {
       activity: true,
       diagnostics: true,
       approvals: true,
+      "actions.held": true,
     });
   });
 
@@ -149,6 +168,7 @@ describe("capability-gated panels (COD-246)", () => {
       activity: false,
       diagnostics: false,
       approvals: false,
+      "actions.held": false,
     });
     expect(html).not.toContain("session-workspace--activity-open");
   });
@@ -163,6 +183,7 @@ describe("capability-gated panels (COD-246)", () => {
         activity: off !== "activity",
         diagnostics: off !== "diagnostics",
         approvals: off !== "approvals",
+        "actions.held": off !== "actions.held",
       });
       expect(html.includes("approval-banner")).toBe(off !== "approvals");
       expect(html.includes("bot-dot--approval")).toBe(off !== "approvals");
@@ -199,6 +220,7 @@ describe("capability-gated panels (COD-246)", () => {
       activity: false,
       diagnostics: false,
       approvals: false,
+      "actions.held": false,
     });
   });
 });

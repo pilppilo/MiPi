@@ -1233,6 +1233,7 @@ describe("Pi seam contract", () => {
       // COD-246: core's capabilities, the web door's (MIPI-39), the built-in browser's (MIPI-118) and the optional
       // extensions' (Plugs, MIPI-139; Computers, MIPI-153), sorted, in every snapshot.
       expect(snapshot.session.capabilities).toEqual([
+        "actions.held",
         "activity",
         "approvals",
         "bot.marks",
