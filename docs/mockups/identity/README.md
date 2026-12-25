@@ -6,20 +6,22 @@ The logo, the bots' avatars and the pastel chat colours the owner approved on 24
 
 Open `docs/mockups/identity/index.html` in a browser. No install or build. The phone screens link to each other: MiPi, Code and **+** in the menu, and the menu button back.
 
-| Screen                                              | Shows                                                               |
-| --------------------------------------------------- | ------------------------------------------------------------------- |
-| `phones`                                            | Three phones side by side, dark and light. Start here.              |
-| `menu`, `chat`, `approval`, `new-bot`, `chat-light` | The phone app, redrawn from the running app                         |
-| `message-box`                                       | The message box in all five states                                  |
-| `appearance-legacy`                                 | The same page with Legacy picked                                    |
-| `bot-settings`                                      | Bot settings, with what the bot can do in plain words               |
-| `app-icon`                                          | The installed app's icon, and the backgrounds not chosen            |
-| `appearance`                                        | Bot settings → Appearance: shape, colour and the chat colour option |
-| `model`                                             | The model sheet                                                     |
-| `chat-plans`                                        | Later, not part of MIPI-223: the bar with MIPI-174's plans          |
-| `moods`                                             | Every mood, one button each                                         |
-| `family`                                            | The eight shapes and colours together                               |
-| `logo`                                              | The logo on light and dark, the app icon and the flat mark, by size |
+| Screen                                                                           | Shows                                                               |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `phones`                                                                         | Three phones side by side, dark and light. Start here.              |
+| `menu`, `chat`, `approval`, `new-bot`, `chat-light`                              | The phone app, redrawn from the running app                         |
+| `message-box`                                                                    | The message box in all five states                                  |
+| `appearance-legacy`                                                              | The same page with Legacy picked                                    |
+| `bot-settings`                                                                   | Bot settings, with what the bot can do in plain words               |
+| `app-icon`                                                                       | The installed app's icon, and the backgrounds not chosen            |
+| `appearance`                                                                     | Bot settings → Appearance: shape, colour and the chat colour option |
+| `model`                                                                          | The model sheet                                                     |
+| `approval-browser-help`, `approval-browser-on`, `approval-key`, `approval-login` | The other four approval cards                                       |
+| `wide-chat`, `wide-approval`, `wide-bot`                                         | A wide screen: the bar, a card, and what a bot can do               |
+| `chat-plans`                                                                     | Later, not part of MIPI-223: the bar with MIPI-174's plans          |
+| `moods`                                                                          | Every mood, one button each                                         |
+| `family`                                                                         | The eight shapes and colours together                               |
+| `logo`                                                                           | The logo on light and dark, the app icon and the flat mark, by size |
 
 `images/` has a still of each, and `images/moods-strip.png` shows the moods side by side. With Claude, the live canvas is <https://claude.ai/artifact/VEHfZn9At1XPBm1USVtVwc>, private to the owner's account; use its pages **Phone mockup**, **Family** and **Round 8**. The earlier rounds there were turned down, so don't copy from them.
 
@@ -104,9 +106,19 @@ The picker keeps the app's slider: the eight colours are quick picks, and the sl
   - "is reading web pages" comes from the tool it runs, so each tool in `names.ts` needs such a phrase; a tool without one shows "is using" and its label. Then "is thinking", "is waiting its turn", "needs your yes" and "is stopping". Never made-up status text.
 - **The model picker** opens as a panel above the message box, not a sheet over the chat. Thinking first, with only the levels the model has, then the models by provider with their context size. The list scrolls. Picking saves at once, as today; tapping outside, typing or the pill closes it. A model that can't read images says so when a picture is attached, as today.
 - **The approval card** is flat too: 14px corners, thin lines, 13 to 15px text. The question and the expiry time, where, the first command (tap for details), for how long, the risk, then the note, Deny and Approve. The risk line is the computers extension's own and must stay.
+  - **The other four cards** (`images/approval-cards.png`) take the same frame, one row per fact, with the buttons last: `approval-browser-help` is `BrowserTakeoverCard`, `approval-browser-on` is `BrowserEnableCard`, `approval-key` is `MissingSecretCard` and `approval-login` is `LoginRequestCard`. Fields, actions and what is sent stay as today; only the look and shorter words are new.
+  - **Every case today's cards word differently keeps its meaning:** the paths a login may read, no read, a saved login, "every change asks", and a card where a warning means nothing is approved. The kit draws the ordinary case.
+  - **Warnings** are a row with the amber triangle and full-strength text, never small print: private data in the chat, outside content read before asking, a request that didn't start with the owner, and an address with international characters. `approval-browser-on` shows one.
+  - **More** on the key card holds the name, preset, site, port, header, header template and paths. If the request itself sets a port or paths, "Only for" shows them too (`api.example.com:8443/v1`), so nothing that limits or widens the key is hidden. An error opens More when the field is in there.
+  - **Site addresses** are always in full and in monospace. A long one wraps; it is never cut.
+  - A card taller than the space scrolls inside itself, as today, and the fields are 16px so an iPhone doesn't zoom in.
 - **The menu** keeps today's width, with the chat's edge showing on the right to close it, and is denser: bot rows 42px, cobot rows 36px, avatars 28px, names 16px (cobots 15px).
   - **Cobots** sit under the bot that made them, as today, joined by a thin line and with no avatar. Tapping one opens it. Helpers stay out of the menu, as today.
   - **Status is a dot at the end of the row,** as today: pulsing while it works, steady for unread. Only "Needs you" is spelled out. The words "Working", "Done" and "Asleep" are gone; the face shows those.
+- **A wide screen** (44rem and up) is drawn from the app running at `7aa4604`. The sidebar, header, message box and its two pickers stay where they are.
+  - **Sidebar:** bot rows stay 34px, as today. The phone's 42px would make them taller, not denser. Avatars 24px, cobot rows 28px with the thin line, and the same dots and "Needs you".
+  - **Header:** the state is a word beside the name only when the bot needs the owner or MiPi is paused. "Asleep" for a bot doing nothing goes.
+  - **What it can do** replaces the chips at the end of the panel under the bot's name.
 - `chat-plans` is for later: the same box once MIPI-174 gives it a checklist: tapping a row's text opens the steps, and Open still goes to the bot. MIPI-174 decides what the cards hold; this shows only how they look. Line one is then the current step. The current step take the open chat's `action` colour. A Helper (MIPI-175) has no avatar anywhere.
 - An avatar's box is square; the body fills the middle 70% of its width. In a list, size the body to 34 to 36px wide so it lines up with the text.
 - The CSP allows these files as they are (`img-src 'self'`). Serve the sheet from MiPi's own origin.

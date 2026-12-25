@@ -326,3 +326,55 @@ summary::-webkit-details-marker {
 details[open] > summary .turn {
   transform: rotate(180deg);
 }
+
+/* The approval cards that take typing: a flat field, a tick box, and what shows only with "Save to Vault" on. */
+.fld {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font:
+    400 16px Inter,
+    system-ui,
+    sans-serif;
+  text-align: right;
+}
+.fld::placeholder {
+  color: #77777f;
+  opacity: 1;
+}
+.fld:focus-visible {
+  box-shadow: inset 0 -2px 0 var(--act);
+}
+.ck {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1.5px #77777f;
+  color: transparent;
+}
+[aria-checked="true"] .ck {
+  background: var(--act);
+  color: var(--on);
+  box-shadow: none;
+}
+.kept {
+  display: none;
+}
+.saving .kept {
+  display: flex;
+}
+.saving .unsaved {
+  display: none;
+}
+.saving span.kept {
+  display: inline;
+}
