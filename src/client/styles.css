@@ -3352,18 +3352,22 @@ kbd {
   gap: 6px 12px;
 }
 
-/* What waits for the owner's yes (MIPI-201): as wide as the cards, and it scrolls inside itself. */
+/* What waits for the owner's yes (MIPI-201): as wide as the cards. Only its lines scroll, so the buttons for all of
+   them stay in view. */
 .held-list {
+  display: flex;
   flex: none;
+  flex-direction: column;
   box-sizing: border-box;
   max-block-size: min(24rem, 50dvh);
   margin: 0.5rem auto 0.625rem;
   inline-size: min(100% - 2rem - var(--safe-left) - var(--safe-right), 45rem);
-  overflow: auto;
 }
 
 .held-items {
   display: grid;
+  min-block-size: 0;
+  overflow: auto;
   gap: 12px;
   margin: 0;
   padding-inline-start: 1.5em;
