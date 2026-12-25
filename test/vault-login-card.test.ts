@@ -510,6 +510,7 @@ describe("a login from the card", () => {
         expect(results[2]).toMatchObject({ isError: true, text: "Denied by the owner." });
 
         // The run ended: the sweeper purges the row with its session, and a temporary login is never remembered.
+        await harness.waitForIdle(ctx);
         await sweeper().sweep();
         expect(sql.exec(`SELECT count(*) AS n FROM ${VAULT_EPHEMERAL_TABLE}`).one().n).toBe(0);
         expect(vault.cardGrant(id, botId)).toBeUndefined();

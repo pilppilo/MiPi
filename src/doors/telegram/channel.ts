@@ -1,4 +1,5 @@
 import { admitChecked } from "../../agent/admission.ts";
+import { admitOwner } from "../../agent/held-actions.ts";
 /**
  * The Telegram door's work inside the agent: admitting updates, commands, and draining the outbox. The Worker only
  * authenticates the webhook and parses the update (`update.ts`); the Durable Object wires this to its alarm. Turning a
@@ -534,6 +535,7 @@ export class TelegramChannelRuntime {
         }
         let id: SubmissionId;
         try {
+          // It steers a run, and a list to say yes to is only the last word in a chat where nothing runs.
           id = await admitChecked(target, tx, {
             type: "input",
             content: stampInput(
@@ -611,15 +613,21 @@ export class TelegramChannelRuntime {
       if (staged !== undefined) this.#refuseArchived(state, await tx.doc(TelegramOutbox), staged);
       return "archived";
     }
-    return admitChecked(conversation, tx, {
-      type: "input",
-      content: batchContent(this.#options.owner, this.#options.timeZone, messages),
-      requestId,
-      // Web or scheduled work may have started during the wait: then the batch joins that run.
-      whenBusy: "steer",
-      // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
-      onAbort: "keep",
-    });
+    return admitOwner(
+      conversation,
+      tx,
+      {
+        type: "input",
+        content: batchContent(this.#options.owner, this.#options.timeZone, messages),
+        requestId,
+        // Web or scheduled work may have started during the wait: then the batch joins that run.
+        whenBusy: "steer",
+        // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
+        onAbort: "keep",
+      },
+      batchText(messages),
+      this.#now(),
+    );
   }
 
   /** Drops a window whose bot was archived, with a reply saying its messages weren't sent (COD-198). */

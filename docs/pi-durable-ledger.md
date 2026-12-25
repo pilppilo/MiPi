@@ -245,6 +245,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Known gap:** a message that starts a run between the abort and the next commit has the note in its first request, but the text only from its next step.
 - **Remove when:** Pi Durable can keep an aborted answer's text in the context.
 
+### L29 · A call the owner said yes to runs as a nested tool task of a task that is no tool
+
+- **Kind:** internals
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.11.0 runs a tool only for a model's call or from another tool (`executeTool()`). A host, or a task of its own, has no way to run a tool with stored arguments.
+- **MiPi:** `startCall` in `src/agent/held-actions.ts` (MIPI-201) does what `executeTool()` does: it creates a `ToolTask` with a `nested` input, owned by the task that runs the yes, and that task's `NestedCallDoc` member, then waits for it and reads the member's result. So the call goes through validation, the `ToolTask` hooks, output limits, the replay policy and Stop like any other. It leaves out the `pi.live` slot, which it has no parent slot for. A nested result has no text for the model, so `permission.ts` keeps the call's text in its `details`. `test/held-actions.test.ts` runs, fails, stops and restarts one.
+- **Remove when:** a task or the host can call a tool with given arguments.
+
 ## Closed
 
 ### L6 · No long cache retention for Go's Anthropic-format models

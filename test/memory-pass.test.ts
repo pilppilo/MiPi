@@ -245,6 +245,8 @@ async function chat(agent: Agent, content: string, requestId: string) {
     ctx,
   );
   await (await conversation.submit({ type: "input", content, requestId }, ctx)).wait(ctx);
+  // The run's end comes just after its answer (`afterRun`), and a pass leaves a busy chat alone.
+  await conversation.waitForIdle(ctx);
   return conversation;
 }
 
@@ -457,6 +459,7 @@ describe("the memory pass", () => {
       await (
         await plain.submit({ type: "input", content: "I like milk.", requestId: "web:4" }, ctx)
       ).wait(ctx);
+      await agent.harness.waitForIdle(ctx);
       idle(agent);
       expect(await agent.pass.pass(plain.id)).toBe(false);
       expect((await marks(agent.harness))[String(plain.id)]!.entry).toBeGreaterThan(0);

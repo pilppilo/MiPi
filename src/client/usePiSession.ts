@@ -6,6 +6,7 @@ import type { Attachment } from "../lib/chat-images.ts";
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type {
+  AgentHeldAction,
   ApprovalDecision,
   ApprovalSummary,
   BotLook,
@@ -74,6 +75,8 @@ export interface PiSession {
     note?: string,
     choice?: string,
   ): Promise<DecisionResult>;
+  readonly held: readonly AgentHeldAction[];
+  answerHeld(ids: readonly string[], decision: ApprovalDecision): Promise<DecisionResult>;
   /** The diagnostic events and health Settings → Diagnostics shows (COD-236), kept apart from the transcript's state. */
   readonly diag: DiagState;
   /**
@@ -188,6 +191,7 @@ export function usePiSession(
     usageError,
     diag,
     approvals,
+    held,
     drafts,
     pictures,
     sending,
@@ -221,6 +225,8 @@ export function usePiSession(
     leaveUsage: client.leaveUsage,
     approvals,
     decideApproval: client.decideApproval,
+    held,
+    answerHeld: client.answerHeld,
     diag,
     subscribeDiag: client.subscribeDiag,
     unsubscribeDiag: client.unsubscribeDiag,

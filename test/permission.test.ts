@@ -15,10 +15,20 @@ const ctx = BACKGROUND_CONTEXT;
 
 describe("the decision", () => {
   const named = { asked: [] as string[][] };
-  const mayOpen = (answer: boolean) => async (addresses: NamedAddresses) => {
-    named.asked.push(addresses.urls.map(({ href }) => href));
-    return answer;
+  const clean = {
+    untrustedRun: false,
+    externalInput: false,
+    externalSources: [] as string[],
+    privateOrigins: [] as string[],
   };
+  const mayOpen = (answer: boolean, facts: Partial<typeof clean> = {}, alwaysAsks = false) => ({
+    mayOpen: async (addresses: NamedAddresses) => {
+      named.asked.push(addresses.urls.map(({ href }) => href));
+      return answer;
+    },
+    facts: async () => ({ ...clean, ...facts }),
+    alwaysAsks: () => alwaysAsks,
+  });
 
   it("runs a read and a step on an open page, and leaves a change to the tool, without looking at any address", async () => {
     named.asked.length = 0;
@@ -41,8 +51,10 @@ describe("the decision", () => {
     for (const action of calls) {
       expect(await decide(action, mayOpen(true))).toEqual({ kind: "run" });
       const refused = await decide(action, mayOpen(false));
-      expect(refused.kind).toBe("refuse");
-      expect(JSON.stringify(refused)).not.toContain("evil.example");
+      if (refused.kind !== "refuse") throw new Error("Expected a refusal");
+      expect(refused.reason).not.toContain("evil.example");
+      // Kept apart, for the owner's list (MIPI-201).
+      expect(refused.address).toBeDefined();
     }
     // One that could never be opened says so, and what isn't an address is left to the tool to say.
     expect(await decide({ kind: "open", address: "http://127.0.0.1/" }, mayOpen(false))).toEqual({
@@ -52,6 +64,51 @@ describe("the decision", () => {
     expect(await decide({ kind: "open", address: "nonsense" }, mayOpen(false))).toEqual({
       kind: "run",
     });
+  });
+
+  it("runs, holds or cards a change by what the owner set, who started the turn and the Vault item (MIPI-201)", async () => {
+    const change = (setting: "allow" | "ask" | "block"): CallAction => ({
+      kind: "change",
+      terms: {
+        setting,
+        service: { name: "Plane", tool: "workitem" },
+        host: "plane.example",
+        target: {},
+        ownService: false,
+        given: {},
+        vaultItem: { secretId: "sec_x", url: "https://plane.example/mcp", auditTool: "x" },
+      },
+    });
+    const bot = { externalInput: true, untrustedRun: true, externalSources: ["bot"] };
+    expect(await decide(change("allow"), mayOpen(true))).toEqual({ kind: "run" });
+    expect(await decide(change("ask"), mayOpen(true))).toMatchObject({
+      kind: "hold",
+      reason: "workitem is set to Ask first.",
+    });
+    expect(await decide(change("allow"), mayOpen(true, bot))).toMatchObject({
+      kind: "hold",
+      reason: expect.stringContaining("Another bot's message started this turn"),
+    });
+    // The tool refuses a blocked one in the owner's words.
+    expect(await decide(change("block"), mayOpen(true))).toEqual({ kind: "own" });
+    // The Vault item's own "Always ask" keeps its card, for a read too, and gives the more urgent reason.
+    for (const setting of ["allow", "ask"] as const) {
+      expect(await decide(change(setting), mayOpen(true, {}, true))).toMatchObject({
+        kind: "card",
+        reasonCode: "vault-always-ask",
+      });
+    }
+    expect(await decide(change("allow"), mayOpen(true, bot, true))).toMatchObject({
+      kind: "card",
+      reasonCode: "external-turn-outside-content",
+    });
+    const read: CallAction = {
+      kind: "read",
+      service: { name: "Plane", tool: "list" },
+      vaultItem: { secretId: "sec_x", url: "https://plane.example/mcp", auditTool: "x" },
+    };
+    expect(await decide(read, mayOpen(true))).toEqual({ kind: "run" });
+    expect(await decide(read, mayOpen(true, {}, true))).toMatchObject({ kind: "card" });
   });
 
   const wrapped = (tool: Partial<ToolRegistration>) => {
@@ -74,7 +131,13 @@ describe("the decision", () => {
       }),
     );
     const api = (fields: Partial<ToolExecutionApi> = {}) =>
-      ({ taskId: 1, now: () => 0, wake: undefined, ...fields }) as unknown as ToolExecutionApi;
+      ({
+        taskId: 1,
+        callId: "call",
+        now: () => 0,
+        wake: undefined,
+        ...fields,
+      }) as unknown as ToolExecutionApi;
     const run = (fields?: Partial<ToolExecutionApi>) =>
       extension.tools![0]!.execute({}, api(fields), ctx);
     return { api, extension, run, seen };

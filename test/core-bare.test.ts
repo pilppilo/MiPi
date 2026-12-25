@@ -42,6 +42,8 @@ describe("bare core", () => {
       "approvals",
       // What a stopped call may have done (MIPI-157): core's, for every tool that isn't safe to run again.
       "stopped-tools",
+      // Lists what waits for the owner's yes when a turn ends (MIPI-201): core's, for every conversation.
+      "held-actions",
       // Reads a message at once while the model thinks or writes (MIPI-157): core's, for every conversation.
       "pauses",
       // The tool image guard (MIPI-155): a core gate too, after approvals, so no unverified image settles.
@@ -49,8 +51,10 @@ describe("bare core", () => {
     ]);
     expect(composition.profiles.toolsFor("default")).toEqual([]);
     expect(composition.tasks.map(({ definition }) => definition.name).sort()).toEqual([
+      "app.list-held-actions",
       "app.proactive-record-run",
       "app.proactive-round-budget",
+      "app.run-held-actions",
     ]);
 
     const harness = await Harness.open(new MemoryStorage(), composition.options, ctx);

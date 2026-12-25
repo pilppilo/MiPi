@@ -1,4 +1,4 @@
-import { admitChecked, imageBytes } from "./admission.ts";
+import { imageBytes } from "./admission.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { MAX_IMAGE, raster } from "../lib/chat-images.ts";
 import { projectedPage } from "./entry-pages.ts";
@@ -90,6 +90,9 @@ import {
   replayHeld,
   restoreBot,
 } from "./archive.ts";
+import { admitOwner, answerHeld, HELD_GONE, readHeld, tellHeld } from "./held-actions.ts";
+import { HELD_DOC_KIND, HeldActions } from "./held-doc.ts";
+import { ResetEntry } from "./pi/shared.ts";
 import { nameFromFirstMessage, writeTitle } from "./titles.ts";
 import {
   AGENT_SETTINGS_KIND,
@@ -580,6 +583,8 @@ export class MipiAgent extends DurableObject<Env> {
   /** The data's fingerprint when the current export began; a different one at the end means something wrote. */
   #exportFingerprint: string | undefined;
   #activity!: WatchHandle<TaskGraph>;
+  /** What waits for the owner's yes (MIPI-201), as every tab was last sent it. A new tab reads its own. */
+  #heldShown = "[]";
   /** The pending approvals (COD-173), read off the task graph: made with each harness. */
   #approvals: ApprovalWatch | undefined;
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
@@ -2301,6 +2306,8 @@ export class MipiAgent extends DurableObject<Env> {
       this.#activity = activity;
       // A watch delivers only later frames: what is pending at open comes from its value.
       this.ctx.waitUntil(approvals.seed(activity.value, BACKGROUND_CONTEXT));
+      // A list a crash kept from being told.
+      this.ctx.waitUntil(this.#refreshHeld(harness));
       activity.start(async (call) => {
         if (call.kind !== "value") return;
         this.#broadcast({ type: "session.activity", activity: call.value });
@@ -2339,6 +2346,16 @@ export class MipiAgent extends DurableObject<Env> {
           }
           for (const [conversationId, latestEntryId] of heads) {
             this.#broadcast({ type: "conversation.head", conversationId, latestEntryId });
+          }
+          // What waits for the owner's yes: also after a reset, which clears its chat's list.
+          if (
+            publication.changes.some(
+              (change) =>
+                (change.type === "document" && change.record?.kind === HELD_DOC_KIND) ||
+                (change.type === "entry" && ResetEntry.is(change.value)),
+            )
+          ) {
+            this.ctx.waitUntil(this.#refreshHeld(harness));
           }
           const botsChanged = publication.changes.some(
             (change) =>
@@ -3149,6 +3166,32 @@ export class MipiAgent extends DurableObject<Env> {
     }
   }
 
+  /** Shows every tab what waits for the owner's yes, and tells them elsewhere when nobody is looking (MIPI-201). */
+  async #refreshHeld(harness: Harness): Promise<void> {
+    try {
+      const now = Date.now();
+      const composition = this.#composition;
+      // Most chats never hold anything: looked up first, so opening the agent or a reset adds no commit.
+      const doc = await harness.snapshot(HeldActions, BACKGROUND_CONTEXT);
+      const empty = (doc?.items.length ?? 0) === 0 && (doc?.notices.length ?? 0) === 0;
+      if (empty && this.#heldShown === "[]") return;
+      if (this.#harness !== harness || composition === undefined) return;
+      const held = await harness.commit(async (tx) => {
+        await tellHeld(tx, composition.connectors.delivery, this.#watched(), now);
+        return readHeld(tx, now);
+      }, BACKGROUND_CONTEXT);
+      // A reset in a chat where nothing waited, or a change nobody is shown yet, says nothing.
+      const shown = JSON.stringify(held);
+      if (this.#harness !== harness || shown === this.#heldShown) return;
+      this.#heldShown = shown;
+      this.#broadcast({ type: "held.list", held });
+    } catch (error) {
+      if (this.#harness === harness && this.#state.kind === "open") {
+        reportError("Refreshing what waits for the owner failed", error);
+      }
+    }
+  }
+
   async #connect(server: WebSocket): Promise<void> {
     // The web door opens the bot its binding names: MiPi, until the owner picks another (COD-197).
     const bound = await this.#harness.commit(
@@ -3165,6 +3208,10 @@ export class MipiAgent extends DurableObject<Env> {
     this.#send(server, {
       type: "approvals.list",
       approvals: (this.#approvals?.list ?? []).map(wireApprovalSummary),
+    });
+    this.#send(server, {
+      type: "held.list",
+      held: await this.#harness.commit((tx) => readHeld(tx, Date.now()), BACKGROUND_CONTEXT),
     });
     this.#send(server, { type: "bot.marks", marks: await readBotMarks(this.#harness) });
     this.#send(server, {
@@ -3596,13 +3643,14 @@ export class MipiAgent extends DurableObject<Env> {
                 imageBytes(prepared.parts),
               );
             }
-            const id = await admitChecked(conversation, tx, {
-              type: "input",
-              content: prepared ? [{ type: "text", text }, ...prepared.parts] : text,
+            const draft = {
+              type: "input" as const,
+              content: prepared ? [{ type: "text" as const, text }, ...prepared.parts] : text,
               requestId,
               // A tab that didn't know yet that a run had begun names no mode: read soon, as every other owner message.
-              whenBusy: command.mode ?? "steer",
-            });
+              whenBusy: command.mode ?? ("steer" as const),
+            };
+            const id = await admitOwner(conversation, tx, draft, command.content, Date.now());
             return { id };
           }, BACKGROUND_CONTEXT),
         );
@@ -3996,6 +4044,35 @@ export class MipiAgent extends DurableObject<Env> {
           command: command.type,
           requestId: command.requestId,
           ok: true,
+        });
+        return;
+      }
+      case "held.answer": {
+        const conversationId = await this.#exclusive(async () => {
+          // A yes starts work: armed first, as before `submit()`.
+          await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
+          const { ids, decision } = command;
+          const first = (await this.#harness.snapshot(HeldActions, BACKGROUND_CONTEXT))?.items.find(
+            ({ id }) => ids.includes(id),
+          );
+          if (first === undefined) throw new Error(HELD_GONE);
+          const conversation = await this.#requireConversation(
+            first.conversationId as ConversationId,
+          );
+          return this.#harness.commit(async (tx) => {
+            const archived = await archivedRefusal(tx, conversation.id);
+            if (archived !== undefined) throw new Error(archived);
+            const answer = await answerHeld(tx, conversation, ids, decision, Date.now());
+            if (answer !== undefined) throw new Error(answer);
+            return conversation.id;
+          }, BACKGROUND_CONTEXT);
+        });
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+          conversationId,
         });
         return;
       }

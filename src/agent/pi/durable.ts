@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { SecretRequest } from "../../lib/vault.ts";
 import type { ApprovalChoice } from "../../protocol.ts";
+import type { CallTarget } from "../../lib/call-target.ts";
 import type { Context } from "./context.ts";
 
 /** A call's arguments as a policy reads them: a model's call (pi-ai) and a nested call (Pi Durable) alike. */
@@ -92,12 +93,44 @@ export type CallAction =
    * Changes nothing. `mentions`: arguments that may name a web address, which the service they go to may open. `schema`:
    * the JSON Schema of those arguments, as text, which can say which of them are for an address.
    */
-  | { readonly kind: "read"; readonly mentions?: unknown; readonly schema?: string }
+  | {
+      readonly kind: "read";
+      readonly mentions?: unknown;
+      readonly schema?: string;
+      readonly service?: ServiceTool;
+      readonly vaultItem?: VaultItemUse;
+    }
   /** Opens one web address, as the tool will send it. */
   | { readonly kind: "open"; readonly address: string }
   /** The next step on a page that is already open, such as a click: it sends only what that page holds. */
   | { readonly kind: "step" }
-  | { readonly kind: "change" };
+  /** Changes something. Without `terms`, the tool still asks for itself, or refuses the call. */
+  | { readonly kind: "change"; readonly terms?: ChangeTerms };
+
+/** An outside service and its tool, by the names MiPi has stored for them, never as the model wrote them. */
+export type ServiceTool = { readonly name: string; readonly tool: string };
+
+/** The Vault item a call signs in with, for the item's own "Always ask" and its audit. */
+export type VaultItemUse = {
+  readonly secretId: string;
+  readonly url: string;
+  readonly auditTool: string;
+};
+
+/** What core needs to decide a change to an outside service (MIPI-201, `src/agent/change-rule.ts`). */
+export type ChangeTerms = {
+  /** What the owner set for this tool. */
+  readonly setting: "allow" | "ask" | "block";
+  readonly service: ServiceTool;
+  readonly host: string;
+  /** Which private data the destination may take beside its own. */
+  readonly target: CallTarget;
+  /** The owner set the service as one of their own. */
+  readonly ownService: boolean;
+  /** What the service itself is given, for the owner to read. */
+  readonly given: CallArguments;
+  readonly vaultItem?: VaultItemUse;
+};
 
 /**
  * A Pi Durable tool plus MiPi's metadata: `action` declares what a call does, `writesOutside` marks a tool that changes
@@ -216,6 +249,7 @@ export {
   Harness,
   InboxDoc,
   LiveDoc,
+  NestedCallDoc,
   ProviderDoc,
   recordUsage,
   section,

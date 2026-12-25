@@ -305,6 +305,7 @@ describe("Pi seam contract", () => {
       "Harness",
       "InboxDoc",
       "LiveDoc",
+      "NestedCallDoc",
       "ProviderDoc",
       "ToolTask",
       "UsageDoc",
@@ -1202,6 +1203,8 @@ describe("Pi seam contract", () => {
           }, ctx);
           finish.resolve();
           expect((await submission.wait(ctx)).status).toBe("done");
+          // The run's end comes after its answer (`afterRun`): left open, it would end after the restart below.
+          await harness.waitForIdle(ctx);
           const latestEntryId = await harness.commit((tx) => tx.latestEntryId(child), ctx);
           expect(latestEntryId).toEqual(expect.any(Number));
           return { cobot, child, latestEntryId };
@@ -1230,6 +1233,7 @@ describe("Pi seam contract", () => {
       // COD-246: core's capabilities, the web door's (MIPI-39), the built-in browser's (MIPI-118) and the optional
       // extensions' (Plugs, MIPI-139; Computers, MIPI-153), sorted, in every snapshot.
       expect(snapshot.session.capabilities).toEqual([
+        "actions.held",
         "activity",
         "approvals",
         "bot.marks",

@@ -3352,6 +3352,40 @@ kbd {
   gap: 6px 12px;
 }
 
+/* What waits for the owner's yes (MIPI-201): as wide as the cards. Only its lines scroll, so the buttons for all of
+   them stay in view. */
+.held-list {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-block-size: min(24rem, 50dvh);
+  margin: 0.5rem auto 0.625rem;
+  inline-size: min(100% - 2rem - var(--safe-left) - var(--safe-right), 45rem);
+}
+
+.held-items {
+  display: grid;
+  min-block-size: 0;
+  overflow: auto;
+  gap: 12px;
+  margin: 0;
+  padding-inline-start: 1.5em;
+}
+
+.held-item > * {
+  margin-block: 0 4px;
+}
+
+.held-item summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.held-item .approval-arguments {
+  margin-inline: 0;
+}
+
 /* On a card, the segment's own fill would vanish: it takes the page's. */
 .approval-choice .ui-segmented {
   background: var(--bg);

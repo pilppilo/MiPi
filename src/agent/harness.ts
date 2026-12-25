@@ -58,6 +58,7 @@ import { stoppedToolsExtension } from "./stopped-tools.ts";
 import type { DiagSink } from "./diag.ts";
 import { ownerName } from "../lib/identity.ts";
 import { createExtensionRoutes, type ExtensionRoutes } from "./routes.ts";
+import { heldActionsExtension } from "./held-actions.ts";
 import { createGateways, type Gateways } from "./gateways.ts";
 import { createBrowserBackends, type ReadBinding } from "./browser.ts";
 import { BrowserLane } from "./browser-lane.ts";
@@ -253,6 +254,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   const gates = [
     approvalsExtension(() => extensions.tools),
     stoppedToolsExtension(() => extensions.tools),
+    heldActionsExtension(),
     pauses.extension(),
     toolImageGuardExtension(toolImages, () => extensions.untrustedTools),
   ];

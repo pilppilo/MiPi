@@ -12,6 +12,7 @@ import { Delivery, type DeliveryAdapter, type DeliveryDestination } from "./deli
 import { type OriginRegistration, Origins } from "./origin.ts";
 import { CORE_EXTENSION_NAME } from "./untrusted.ts";
 import { BOT_ORIGIN } from "./bot-hops.ts";
+import { HELD_ORIGIN } from "./held-origin.ts";
 import { botReplyDelivery } from "./bot-messages.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import type { ReadEnv } from "./pi/models.ts";
@@ -126,6 +127,7 @@ export function createConnectors(
       ...doors.flatMap((door) => door.origins ?? []),
       ...extensionOrigins,
       BOT_ORIGIN,
+      HELD_ORIGIN,
     ]),
     rebindableKeys: new Set(doors.flatMap(({ rebindableKeys }) => rebindableKeys ?? [])),
     delivery: new Delivery(

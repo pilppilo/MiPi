@@ -203,10 +203,10 @@ export function redirectErrorProblems(files: Facts): BoundaryProblem[] {
  */
 const CARD_OWNERS = ["builtin/vault", "optional/computers", "builtin/browser"];
 
-/** Still asking for themselves until their step of MIPI-198 moves them. Only ever shrinks, and MIPI-204 removes it. */
+/** Extensions, or single files of one, still asking for themselves until their step of MIPI-198 moves them. Only ever shrinks, and MIPI-204 removes it. */
 const NOT_MOVED_YET = [
-  // MIPI-201 (changes), MIPI-203 (setup)
-  "optional/plugs",
+  // MIPI-203: setting plugs up from chat. The rest of the extension has moved.
+  "optional/plugs/manage.ts",
   // MIPI-203
   "builtin/reminders",
   "builtin/memory",
@@ -230,7 +230,7 @@ export function permissionProblems(files: Facts): BoundaryProblem[] {
   const problems: BoundaryProblem[] = [];
   for (const file of files) {
     const own = extensionOf(file.path);
-    if (own === undefined || allowed.includes(own)) continue;
+    if (own === undefined || allowed.includes(own) || allowed.includes(file.path)) continue;
     for (const name of ASKING) {
       const hit = file.words.find(({ value }) => value === name);
       if (hit === undefined) continue;

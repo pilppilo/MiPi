@@ -15,6 +15,7 @@ import {
   MAX_PROMPT_CHARACTERS,
   mainConversationId,
   parseServerEventEnvelope,
+  type AgentHeldAction,
   type ApprovalDecision,
   type ApprovalSummary,
   type BotLook,
@@ -145,6 +146,8 @@ const SETTINGS_CONNECTION_CLOSED = "The connection closed before the agent answe
 
 const NO_APPROVALS: readonly ApprovalSummary[] = [];
 const APPROVAL_CONNECTION_CLOSED = "The connection closed before the agent answered.";
+const NO_HELD: readonly AgentHeldAction[] = [];
+const HELD_UNAVAILABLE = "This agent has no list of waiting actions.";
 const APPROVALS_UNAVAILABLE = "This agent does not support approvals.";
 
 type EntryPage = Page<EntryRecord, Cursor>;
@@ -196,6 +199,8 @@ export interface SessionClientState {
   /** The diagnostic events and health Settings → Diagnostics shows (COD-236), apart from the transcript's state. */
   readonly diag: DiagState;
   readonly approvals: readonly ApprovalSummary[];
+  /** What waits for the owner's yes, or runs after it (MIPI-201), in every chat. */
+  readonly held: readonly AgentHeldAction[];
   /** The work bots are doing for one another (MIPI-157 PR 4), of every parent. */
   readonly workers: readonly WorkerSummary[];
   /** One unsent text per conversation (`drafts.ts`). */
@@ -244,6 +249,7 @@ export class SessionClient {
     usageError: undefined,
     diag: initialDiagState,
     approvals: NO_APPROVALS,
+    held: NO_HELD,
     workers: NO_WORKERS,
     drafts: NO_DRAFTS,
     pictures: new Map(),
@@ -510,8 +516,8 @@ export class SessionClient {
   #resetApprovals(message: string): void {
     for (const complete of this.#decisions.values()) complete({ ok: false, message });
     this.#decisions.clear();
-    if (this.#state.approvals !== NO_APPROVALS) {
-      this.#update({ ...this.#state, approvals: NO_APPROVALS });
+    if (this.#state.approvals !== NO_APPROVALS || this.#state.held !== NO_HELD) {
+      this.#update({ ...this.#state, approvals: NO_APPROVALS, held: NO_HELD });
     }
   }
 
@@ -619,6 +625,13 @@ export class SessionClient {
       }
       return;
     }
+    if (parsed.type === "held.list") {
+      if (this.#capabilities.has("actions.held")) {
+        const held = parsed.held.length === 0 ? NO_HELD : parsed.held;
+        if (held !== this.#state.held) this.#update({ ...this.#state, held });
+      }
+      return;
+    }
     if (parsed.type === "workers.list") {
       if (this.#capabilities.has("workers")) this.#setWorkers(parsed.workers);
       return;
@@ -634,7 +647,10 @@ export class SessionClient {
       // A settings form shows its own refusal. A bot's configure keeps the session's error line too, as before.
       if (SETTINGS_COMMANDS.has(parsed.command)) return;
     }
-    if (parsed.type === "command.result" && parsed.command === "approval.decide") {
+    if (
+      parsed.type === "command.result" &&
+      (parsed.command === "approval.decide" || parsed.command === "held.answer")
+    ) {
       const complete = this.#decisions.get(parsed.requestId);
       this.#decisions.delete(parsed.requestId);
       complete?.(parsed.ok ? { ok: true } : { ok: false, message: parsed.error.message });
@@ -1754,6 +1770,30 @@ export class SessionClient {
           ...(trimmedNote ? { note: trimmedNote } : {}),
           ...(choice === undefined ? {} : { choice }),
         });
+      } catch {
+        this.#decisions.delete(requestId);
+        resolve({ ok: false, message: APPROVAL_CONNECTION_CLOSED });
+      }
+    });
+  };
+
+  /** The owner's yes or no to calls on a chat's list. Refused (answered elsewhere, timed out), it says why. */
+  readonly answerHeld = (
+    ids: readonly string[],
+    decision: ApprovalDecision,
+  ): Promise<DecisionResult> => {
+    const transport = this.#open();
+    if (transport === undefined) {
+      return Promise.resolve({ ok: false, message: "The session is not connected." });
+    }
+    if (!this.#capabilities.has("actions.held")) {
+      return Promise.resolve({ ok: false, message: HELD_UNAVAILABLE });
+    }
+    const requestId = this.#platform.randomId();
+    return new Promise((resolve) => {
+      this.#decisions.set(requestId, resolve);
+      try {
+        this.#sendOn(transport, { type: "held.answer", requestId, ids, decision });
       } catch {
         this.#decisions.delete(requestId);
         resolve({ ok: false, message: APPROVAL_CONNECTION_CLOSED });

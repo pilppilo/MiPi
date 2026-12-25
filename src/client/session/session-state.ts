@@ -6,6 +6,8 @@ import {
   queuedInputs,
   isPauseCall,
   QUEUE_RESUMED_KIND,
+  ACTION_DONE_KIND,
+  ACTION_HELD_KIND,
   WORK_CANCELLED_KIND,
   ResetEntry,
   ToolResultEntry,
@@ -267,6 +269,7 @@ function reduceServerEvent(state: SessionState, event: ReceivedServerEvent): Ses
       };
     case "options.updated":
     case "approvals.list":
+    case "held.list":
     case "workers.list":
       return state;
     case "session.activity":
@@ -476,6 +479,10 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
     const text = first === undefined ? "" : parseStamp(messageText(first)).text;
     return { ...base, role: "system", text: text || "Work cancelled" };
   }
+  if (entry.kind === ACTION_HELD_KIND || entry.kind === ACTION_DONE_KIND) {
+    const text = first === undefined ? "" : parseStamp(messageText(first)).text;
+    return { ...base, role: "system", text };
+  }
   if (CompactionEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);
     return { ...base, role: "compaction", text: compactionSummary(text) };
@@ -510,7 +517,13 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
   // A user message starts with its stamp (`[speaker · time]`): the owner reads the message, not the stamp.
   const stamped = first?.role === "user" ? parseStamp(rawText) : { text: rawText };
   const scheduled = first?.role === "user" ? parseScheduledInstruction(stamped.text) : undefined;
-  const role = scheduled === undefined ? messageRole(first) : "scheduled";
+  const role =
+    scheduled !== undefined
+      ? "scheduled"
+      : // MiPi's own word to the model, such as what came of a yes given with a button (MIPI-201): nobody wrote it.
+        stamped.stamp?.speaker === "system"
+        ? "system"
+        : messageRole(first);
   const text = scheduled ?? stamped.text;
   const toolCalls =
     first?.role === "assistant"
