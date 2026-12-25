@@ -1,4 +1,4 @@
-import { type SubmitEvent, useId, useState } from "react";
+import { type SubmitEvent, useId, useRef, useState } from "react";
 import { ChoiceMenu } from "./ChoiceMenu.tsx";
 import {
   HTTP_METHODS,
@@ -12,7 +12,17 @@ import type { DecisionResult } from "./session/session-client.ts";
 import { vaultApi } from "./vault-api.ts";
 import { HEADER_NAME, SECRET_AUTH_TYPES, SECRET_PRESETS } from "./vault-presets.ts";
 import { accessHelp, accessLabel } from "./vault-forms.ts";
+import { CardError, CardFold, CardHead, CardRow, CardWarning } from "./ApprovalCardParts.tsx";
+import { Pill } from "./settings-ui.tsx";
 
+/** What a method lets the bot do, in plain words. */
+const methodText = (method: HttpMethod): string =>
+  `${method === "GET" || method === "HEAD" ? "Read" : method === "DELETE" ? "Delete" : "Change"} (${method})`;
+
+/**
+ * A bot needs a key the Vault doesn't have. The key and what it may be used for are in view; the fields a request
+ * seldom needs changed are under More, and what a port or a path limits the key to shows beside the site too.
+ */
 export function MissingSecretCard({
   approval,
   request,
@@ -45,6 +55,17 @@ export function MissingSecretCard({
         : SECRET_AUTH_TYPES.bearer.inject),
   );
   const [methods, setMethods] = useState(request.methods);
+  const [port, setPort] = useState(request.port === undefined ? "" : String(request.port));
+  const [pathText, setPathText] = useState(request.paths?.join(", ") ?? "");
+  const paths = pathText
+    .split(/[,\n]/)
+    .map((path) => path.trim())
+    .filter(Boolean);
+  const [open, setOpen] = useState<"methods" | "more">();
+  const fold = (which: "methods" | "more") => () => setOpen(open === which ? undefined : which);
+  const formRef = useRef<HTMLFormElement>(null);
+  /** Save locked sends the form too, but Enter in a field must always mean Save and continue. */
+  const lockedRef = useRef(false);
   // Ask on first use by default (MIPI-116): saving here approves this site, later reads on it go unasked.
   const [access, setAccess] = useState<"first-use" | "approve" | "auto">("first-use");
   const [busy, setBusy] = useState(false);
@@ -76,11 +97,6 @@ export function MissingSecretCard({
     const fields = new FormData(form);
     const field = (name: string) => String(fields.get(name) ?? "");
     const value = field("value");
-    const paths = field("path")
-      .split(/[,\n]/)
-      .map((path) => path.trim())
-      .filter(Boolean);
-    const port = field("port");
     const header = inject.header.trim();
     if (value.length < MIN_SECRET_LENGTH) {
       setError(`Enter at least ${MIN_SECRET_LENGTH} characters.`);
@@ -91,10 +107,11 @@ export function MissingSecretCard({
       !HEADER_NAME.test(header) ||
       inject.template.split("{}").length !== 2
     ) {
+      setOpen(methods.length === 0 ? "methods" : "more");
       setError("Select a method, enter a valid header name, and use {} once in its template.");
       return;
     }
-    const locked = event.nativeEvent.submitter?.getAttribute("value") === "save_locked";
+    const locked = lockedRef.current;
     const type =
       header.toLowerCase() === "authorization" && inject.template === "Bearer {}"
         ? "bearer"
@@ -139,38 +156,53 @@ export function MissingSecretCard({
     }
   }
 
+  const places = paths.length === 0 ? [""] : paths;
+  const site = `${host.trim()}${port === "" ? "" : `:${port}`}`;
+  const presetLabel = SECRET_PRESETS.find(({ id }) => id === presetId && id !== "generic")?.label;
   return (
     <article className="approval-card missing-secret-card" aria-labelledby={heading}>
-      <header>
-        <h3 id={heading}>Vault secret needed</h3>
-      </header>
-      {where === undefined ? null : <p className="approval-reason">{where}</p>}
+      <CardHead
+        id={heading}
+        title={`${botName} needs a key for ${presetLabel ?? request.host}`}
+        expiry={expiry}
+      >
+        <p className="approval-summary">{request.purpose}</p>
+      </CardHead>
+      {where === undefined ? null : <CardRow label="Asked in">{where}</CardRow>}
       {request.untrustedRun ? (
-        <p className="vault-warning" role="note">
+        <CardWarning>
           This chat read outside content, such as a web page, before asking, and the bot can still
           see it. A page can try to trick a bot into asking for a key. Enter it only if you expected
           this request.
-        </p>
+        </CardWarning>
       ) : null}
       {request.notFromOwner ? (
-        <p className="vault-warning" role="note">
+        <CardWarning>
           This request didn't start with a message from you: it came from a reminder, the relay or
           another bot.
-        </p>
+        </CardWarning>
       ) : null}
-      <p className="approval-summary">{request.purpose}</p>
-      {expiry === undefined ? null : <p className="approval-expiry">{expiry}</p>}
       <form
+        ref={formRef}
         method="post"
         action={`/api/vault/approvals/${encodeURIComponent(approval.id)}`}
         onSubmit={(event) => void save(event)}
+        onInvalidCapture={(event) => {
+          // A closed field can't show what is wrong with it: More opens, then the browser says it there.
+          const field = event.target;
+          if (!(field instanceof HTMLInputElement) || field.closest("[hidden]") === null) return;
+          event.preventDefault();
+          setOpen("more");
+          requestAnimationFrame(() => field.reportValidity());
+        }}
       >
-        <fieldset className="vault-fields" disabled={disabled || busy}>
-          <label>
-            Secret value
+        <fieldset className="approval-fields" disabled={disabled || busy}>
+          <label className="approval-row">
+            <span className="approval-row-title">Key</span>
             <input
               name="value"
               type="password"
+              placeholder="Paste it here"
               required
               autoComplete="off"
               spellCheck={false}
@@ -178,9 +210,54 @@ export function MissingSecretCard({
               maxLength={MAX_SECRET_LENGTH}
             />
           </label>
-          <div className="vault-field-grid">
-            <label>
-              Name
+          <CardRow label="Only for">
+            {places.map((path) => (
+              <code key={path} translate="no">
+                {site}
+                {path}
+              </code>
+            ))}
+          </CardRow>
+          <CardFold
+            label="It can"
+            value={methods.length === 0 ? "Nothing yet" : methods.map(methodText).join(", ")}
+            open={open === "methods"}
+            onToggle={fold("methods")}
+          >
+            {HTTP_METHODS.map((method) => (
+              <label key={method} className="approval-row approval-check">
+                <span className="approval-row-title">{methodText(method)}</span>
+                <input
+                  type="checkbox"
+                  checked={methods.includes(method)}
+                  onChange={(event) => toggleMethod(method, event.currentTarget.checked)}
+                />
+              </label>
+            ))}
+          </CardFold>
+          <div className="approval-row">
+            <span className="approval-row-title">MiPi asks</span>
+            <ChoiceMenu
+              aria-label="Bot access"
+              value={shownAccess}
+              onChange={(next) =>
+                setAccess(next === "auto" || next === "approve" ? next : "first-use")
+              }
+              options={[
+                { value: "first-use", label: accessLabel["first-use"] },
+                { value: "approve", label: accessLabel.approve },
+                ...(canAuto ? [{ value: "auto", label: accessLabel.auto }] : []),
+              ]}
+            />
+          </div>
+          <CardFold
+            label="More"
+            value="Name, site, port, header, paths"
+            open={open === "more"}
+            onToggle={fold("more")}
+          >
+            <label className="approval-row">
+              <span className="approval-row-title">Name</span>
               <input
                 name="name"
                 defaultValue={request.name ?? request.host.slice(0, 80)}
@@ -188,11 +265,10 @@ export function MissingSecretCard({
                 required
               />
             </label>
-            <label>
-              Preset
+            <div className="approval-row">
+              <span className="approval-row-title">Preset</span>
               <ChoiceMenu
                 aria-label="Preset"
-                variant="field"
                 value={presetId}
                 onChange={(choiceValue) => {
                   const selected = SECRET_PRESETS.find(({ id }) => id === choiceValue);
@@ -204,10 +280,11 @@ export function MissingSecretCard({
                 }}
                 options={SECRET_PRESETS.map(({ id, label }) => ({ value: id, label }))}
               />
-            </label>
-            <label>
-              Allowed host
+            </div>
+            <label className="approval-row">
+              <span className="approval-row-title">Allowed site</span>
               <input
+                className="is-code"
                 value={host}
                 onChange={(event) => {
                   setHost(event.currentTarget.value);
@@ -216,20 +293,21 @@ export function MissingSecretCard({
                 required
               />
             </label>
-            <label>
-              Port
+            <label className="approval-row">
+              <span className="approval-row-title">Port</span>
               <input
                 type="number"
-                name="port"
                 min={1}
                 max={65535}
                 placeholder="443"
-                defaultValue={request.port}
+                value={port}
+                onChange={(event) => setPort(event.currentTarget.value)}
               />
             </label>
-            <label>
-              Header
+            <label className="approval-row">
+              <span className="approval-row-title">Header</span>
               <input
+                className="is-code"
                 value={inject.header}
                 onChange={(event) => {
                   setInject({ ...inject, header: event.currentTarget.value });
@@ -238,9 +316,10 @@ export function MissingSecretCard({
                 required
               />
             </label>
-            <label>
-              Header template
+            <label className="approval-row">
+              <span className="approval-row-title">Header template</span>
               <input
+                className="is-code"
                 value={inject.template}
                 onChange={(event) => {
                   setInject({ ...inject, template: event.currentTarget.value });
@@ -249,66 +328,42 @@ export function MissingSecretCard({
                 required
               />
             </label>
-            <label>
-              Path prefixes
-              <input name="path" defaultValue={request.paths?.join(", ")} placeholder="Any path" />
-            </label>
-            <label>
-              Bot access
-              <ChoiceMenu
-                aria-label="Bot access"
-                variant="field"
-                value={shownAccess}
-                onChange={(choiceValue) => {
-                  const next = choiceValue;
-                  setAccess(next === "auto" || next === "approve" ? next : "first-use");
-                }}
-                options={[
-                  { value: "first-use", label: accessLabel["first-use"] },
-                  { value: "approve", label: accessLabel.approve },
-                  ...(canAuto ? [{ value: "auto", label: accessLabel.auto }] : []),
-                ]}
+            <label className="approval-row">
+              <span className="approval-row-title">Path prefixes</span>
+              <input
+                className="is-code"
+                value={pathText}
+                placeholder="Any path"
+                onChange={(event) => setPathText(event.currentTarget.value)}
               />
-              <span className="vault-muted">
-                {accessHelp[shownAccess]}
-                {shownAccess === "first-use" && remembers
-                  ? " Save & continue counts as approving this site."
-                  : ""}
-              </span>
             </label>
-          </div>
-          <fieldset className="vault-choices">
-            <legend>HTTP methods</legend>
-            {HTTP_METHODS.map((method) => (
-              <label key={method} className="vault-check">
-                <input
-                  type="checkbox"
-                  checked={methods.includes(method)}
-                  onChange={(event) => toggleMethod(method, event.currentTarget.checked)}
-                />
-                {method}
-              </label>
-            ))}
-          </fieldset>
-          <p className="approval-reason">Access is scoped to {botName}.</p>
+          </CardFold>
+          <p className="approval-reason">
+            Only {botName} can use it. {accessHelp[shownAccess]}
+            {shownAccess === "first-use" && remembers
+              ? " Save and continue counts as approving this site."
+              : ""}
+          </p>
+          <CardError>{error}</CardError>
           <div className="approval-actions">
-            <button type="submit" value="save_and_continue">
-              Save &amp; continue
-            </button>
-            <button className="approval-deny" type="submit" value="save_locked">
-              Save locked
-            </button>
-            <button className="approval-deny" type="button" onClick={() => void deny()}>
+            <Pill className="approval-first" onClick={() => void deny()}>
               Deny
-            </button>
+            </Pill>
+            <Pill
+              onClick={() => {
+                lockedRef.current = true;
+                formRef.current?.requestSubmit();
+                lockedRef.current = false;
+              }}
+            >
+              Save locked
+            </Pill>
+            <Pill primary type="submit">
+              Save and continue
+            </Pill>
           </div>
         </fieldset>
       </form>
-      {error === undefined ? null : (
-        <p className="approval-error" role="alert">
-          {error}
-        </p>
-      )}
     </article>
   );
 }
