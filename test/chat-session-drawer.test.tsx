@@ -118,6 +118,10 @@ describe("the spaces drawer on the page (COD-244)", () => {
     expect(html).toMatch(
       /<button class="drawer-scrim" type="button" tabindex="-1" aria-hidden="true">/,
     );
+    // The logo says "MiPi" once: to a screen reader through the link's name, on screen through its lettering.
+    expect(html).toMatch(
+      /<h1><a class="product-link" href="\/" aria-label="MiPi"><span class="mipi-logo" aria-hidden="true">(<svg.*?<\/svg>){2}<\/span><\/a><\/h1>/,
+    );
     // The drawer holds the bots, each with its mark, and Settings at its foot.
     expect(html).toMatch(/<aside[^>]*id="spaces-drawer"[^>]*tabindex="-1"/);
     expect(html).toMatch(

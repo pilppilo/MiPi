@@ -47,8 +47,9 @@ self.addEventListener("push", (event) => {
       tag: notification.tag,
       // A newer one with the same tag alerts again rather than replacing it silently.
       renotify: true,
-      icon: "/icons/icon-192.png",
-      badge: "/icons/icon-192.png",
+      icon: "/icons/mipi-dip-192.png",
+      // Android draws the badge as a plain silhouette, so it is white on transparent.
+      badge: "/icons/mipi-dip-badge-96.png",
       data: { conversationId: notification.conversationId },
     }),
   );

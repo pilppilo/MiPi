@@ -3,6 +3,7 @@
  * with moods (MIPI-225), or a Legacy mark, a shape with the bot's letters or an emoji (MIPI-39), whichever the owner
  * gave it.
  */
+import dipBody from "./logo-dip.webp";
 import type { SpaceId } from "./spaces.ts";
 import {
   createContext,
@@ -182,8 +183,6 @@ function LegacyMark({
   );
 }
 
-const LOGO_DOT = "#d4ccff";
-
 type MarkContent =
   | { readonly kind: "logo" }
   | { readonly kind: "letters"; readonly text: string }
@@ -224,11 +223,11 @@ const botInitial = ({ name, title }: ConversationSummary): string | null => {
 };
 
 /**
- * MiPi's logo (COD-274): the "Mi" with its dot, drawn on MiPi's own mark. Same geometry as `public/icons/mipi.svg`,
- * whose squircle spans 32–480, so the view box below fills the mark edge to edge. The strokes take the mark's ink
- * (`currentColor`), so they read on a light hue too (MIPI-39).
+ * The earlier logo (COD-274), kept as MiPi's Legacy letters: the "Mi" with its dot. It was drawn on a squircle that
+ * spans 32–480, so the view box below fills the mark edge to edge. It takes the mark's ink (`currentColor`), so it
+ * reads on any hue (MIPI-39).
  */
-function MiGlyph({ dot = "currentColor" }: { readonly dot?: string }) {
+function MiGlyph() {
   return (
     <svg className="mi-glyph" viewBox="32 32 448 448" aria-hidden="true" focusable="false">
       <g
@@ -242,16 +241,46 @@ function MiGlyph({ dot = "currentColor" }: { readonly dot?: string }) {
         <path d="M144 336V184l72 88 72-88v152" />
         <path d="M368 264v72" />
       </g>
-      <circle cx={364} cy={188} r={30} fill={dot} />
+      <circle cx={364} cy={188} r={30} fill="currentColor" />
     </svg>
   );
 }
 
-/** The logo beside the wordmark: MiPi's mark at rest, without a bot's state. */
+/**
+ * MiPi's own mark (MIPI-227): the jade Dip, whatever look the owner gave MiPi's bot. The body is the logo's own picture,
+ * cut from the design's avatar sheet, with the eyes drawn over it so they stay sharp at any size.
+ */
+export function MiPiMark() {
+  return (
+    <svg
+      className="mipi-mark"
+      viewBox="-2.8 14.35 165.6 128.8"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <image href={dipBody} x={-2.8} y={14.35} width={165.6} height={128.8} />
+      <path
+        fill="#062a20"
+        stroke="#062a20"
+        strokeWidth={2.5}
+        strokeLinejoin="round"
+        d="M37.74 69.5H60.26A13 13 0 1 1 37.74 69.5ZM99.74 69.5H122.26A13 13 0 1 1 99.74 69.5Z"
+      />
+    </svg>
+  );
+}
+
+/** The logo (MIPI-227): the mark and "MiPi" as outlines (Onest 650), so no font loads. Whatever holds it names it. */
 export function MiPiLogo() {
   return (
     <span className="mipi-logo" aria-hidden="true">
-      <MiGlyph dot={LOGO_DOT} />
+      <MiPiMark />
+      <svg className="mipi-wordmark" viewBox="0 -746 1845 746" focusable="false">
+        <path
+          fill="currentColor"
+          d="M0.0 0.0V-707.5H180.5L373.0 -358.0L563.5 -707.5H738.0V0.0H604.0V-533.0L398.0 -162.5H342.5L134.0 -533.0V0.0ZM842.5 0.0V-527.0H973.5V0.0ZM908.0 -584.0Q871.0 -584.0 848.5 -606.2Q826.0 -628.5 826.0 -664.0Q826.0 -700.0 849.5 -722.8Q873.0 -745.5 908.5 -745.5Q942.0 -745.5 966.2 -723.2Q990.5 -701.0 990.5 -664.5Q990.5 -628.5 967.2 -606.2Q944.0 -584.0 908.0 -584.0ZM1078.5 0.0V-707.5H1349.5Q1430.0 -707.5 1489.5 -683.0Q1549.0 -658.5 1581.8 -605.2Q1614.5 -552.0 1614.5 -464.5Q1614.5 -382.0 1578.2 -326.5Q1542.0 -271.0 1479.5 -243.5Q1417.0 -216.0 1337.0 -216.0H1212.5V0.0ZM1212.5 -336.0H1335.0Q1401.5 -336.0 1441.2 -367.8Q1481.0 -399.5 1481.0 -466.0Q1481.0 -524.5 1447.8 -554.2Q1414.5 -584.0 1343.5 -584.0H1212.5ZM1697.0 0.0V-527.0H1828.0V0.0ZM1762.5 -584.0Q1725.5 -584.0 1703.0 -606.2Q1680.5 -628.5 1680.5 -664.0Q1680.5 -700.0 1704.0 -722.8Q1727.5 -745.5 1763.0 -745.5Q1796.5 -745.5 1820.8 -723.2Q1845.0 -701.0 1845.0 -664.5Q1845.0 -628.5 1821.8 -606.2Q1798.5 -584.0 1762.5 -584.0Z"
+        />
+      </svg>
     </span>
   );
 }

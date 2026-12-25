@@ -243,9 +243,8 @@ export function Sidebar({
     <>
       <header className="session-header">
         <h1>
-          <a className="product-link" href="/">
-            {phone ? null : <MiPiLogo />}
-            MiPi
+          <a className="product-link" href="/" aria-label="MiPi">
+            <MiPiLogo />
           </a>
         </h1>
         <button

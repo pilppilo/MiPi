@@ -152,7 +152,9 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 ### Typography
 
 - **Body (`--font`):** `"Inter Variable"`, bundled via `@fontsource-variable/inter` (**Correction 3:** Google Fonts is blocked by CSP `default-src 'self'`), weight `400`, `15px / 1.6` (phone `15px / 1.55`); emphasis `500` and `600`.
-- **Names (`--font-names`):** `"Manrope Variable"` (`@fontsource-variable/manrope`): wordmark `700` `18px`; header name `600` `15px` (phone `16px`); empty state `600` `22px`; bot marks `700` `11px`.
+- **Names (`--font-names`):** `"Manrope Variable"` (`@fontsource-variable/manrope`): header name `600` `15px` (phone `16px`); empty state `600` `22px`; bot marks `700` `11px`.
+- **Logo (MIPI-227):** `MiPiLogo` in `marks.tsx` is the jade Dip (`MiPiMark`) and "MiPi" as SVG outlines (Onest 650), so it loads no font. Sidebar mark `32px` wide with `20px` lettering (phone `41px` and `26px`); Settings shows the mark alone at `40px`. Both stay the jade Dip whatever look MiPi's bot has.
+- **App icons (MIPI-227):** the Dip on mint, `public/icons/mipi-dip-*.png`. A changed icon needs a new file name, because Chrome only looks again when the manifest's `icons` entry changes. `mipi.svg` is the browser tab's, and `mipi-dip-badge-96.png` the white silhouette Android shows in the status bar.
 - **Monospace (`--mono`, kept from baseline):** `ui-monospace, "SF Mono", Menlo, Consolas, monospace`.
 - **UI scale:** `13px` for header status, tool rows, and composer pickers; `12px` for section labels, `Draft` tag, connection status, and shortcut hints.
 - **Touch inputs (Correction 5):** `16px` text in composer and palette inputs on touch devices so iOS does not zoom on focus.
