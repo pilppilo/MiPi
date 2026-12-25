@@ -81,7 +81,7 @@
               style="display: block; flex: none"
               aria-hidden="true"
             >
-              <path d="M4 8h16M4 16h10" /></svg
+              <path d="M4 7h16M4 12h16M4 17h16" /></svg
           ></a>
           <h1
             style="
@@ -188,117 +188,170 @@
             </svg>
           </button>
         </div>
-        <div style="padding: 122px 18px 0; display: flex; flex-direction: column; gap: 20px">
-          <p
+        <div
+          style="
+            height: 844px;
+            box-sizing: border-box;
+            padding-bottom: 24px;
+            display: flex;
+            flex-direction: column;
+          "
+        >
+          <div
+            data-talk="1"
             style="
-              margin: 0;
-              align-self: flex-end;
-              max-width: 82%;
+              flex: 1;
+              min-height: 0;
+              overflow-y: auto;
+              scrollbar-width: none;
+              padding: 122px 18px 20px;
               box-sizing: border-box;
-              padding: 10px 16px;
-              border-radius: 22px;
-              background: #d5dce3;
-              color: #151b23;
             "
           >
-            The build is red again. Can you see why?
-          </p>
-          <p style="margin: 0">
-            I think it’s one flaky test. I’d like to run the tests on your PC to be sure.
-          </p>
-          <section
-            style="
-              border-radius: 24px;
-              background: #222226;
-              box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
-              padding: 22px 18px 18px;
-              display: flex;
-              flex-direction: column;
-              align-items: center;
-              gap: 14px;
-            "
-          >
-            <div style="text-align: center">
-              <h2 style="margin: 6px 0 2px; font-size: 20px; line-height: 1.3; font-weight: 600">
-                Run a command on Desk PC?
-              </h2>
-              <p style="margin: 0; font-size: 15px; color: #9a9aa2">In the MiPi folder</p>
+            <div data-list="1" style="display: flex; flex-direction: column; gap: 20px">
+              <p
+                style="
+                  margin: 0;
+                  align-self: flex-end;
+                  max-width: 82%;
+                  box-sizing: border-box;
+                  padding: 10px 16px;
+                  border-radius: 22px;
+                  background: #d5dce3;
+                  color: #151b23;
+                "
+              >
+                The build is red again. Can you see why?
+              </p>
+              <p style="margin: 0">
+                I think it’s one flaky test. I’d like to run the tests on your PC to be sure.
+              </p>
             </div>
-            <code
-              style="
-                width: 100%;
-                box-sizing: border-box;
-                padding: 13px 16px;
-                border-radius: 14px;
-                background: #0b0b0c;
-                font:
-                  15px ui-monospace,
-                  Menlo,
-                  Consolas,
-                  monospace;
-              "
-              >pnpm test</code
-            >
+          </div>
+          <section style="margin: 0 16px 10px; border-radius: 18px; background: #26262a">
+            <div style="padding: 14px 16px 12px">
+              <div style="display: flex; align-items: center; gap: 10px">
+                <span
+                  aria-hidden="true"
+                  style="
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 50%;
+                    background: #e0a100;
+                    flex: none;
+                  "
+                ></span>
+                <h2 style="margin: 0; flex: 1; font-size: 15px; font-weight: 600">
+                  Code wants to run commands
+                </h2>
+                <span style="font-size: 13px; color: #9a9aa2">Expires at 5:18 PM</span>
+              </div>
+              <p style="margin: 8px 0 4px; font-size: 16px">
+                Change files and run commands on Desk PC
+              </p>
+              <p style="margin: 0 0 8px; font-size: 13px; color: #9a9aa2">
+                Folders: /home/me/src/app.
+              </p>
+              <div style="display: flex; align-items: center; justify-content: space-between">
+                For how long<span
+                  style="display: flex; padding: 3px; border-radius: 10px; background: #151517"
+                  ><button
+                    type="button"
+                    aria-pressed="true"
+                    style="
+                      height: 44px;
+                      border: 0;
+                      border-radius: 8px;
+                      padding: 0 12px;
+                      background: #36363b;
+                      color: #f2f2f4;
+                      font:
+                        500 14px Inter,
+                        system-ui,
+                        sans-serif;
+                      cursor: pointer;
+                    "
+                  >
+                    15 minutes</button
+                  ><button
+                    type="button"
+                    aria-pressed="false"
+                    style="
+                      height: 44px;
+                      border: 0;
+                      border-radius: 8px;
+                      padding: 0 12px;
+                      background: transparent;
+                      color: #9a9aa2;
+                      font:
+                        500 14px Inter,
+                        system-ui,
+                        sans-serif;
+                      cursor: pointer;
+                    "
+                  >
+                    1 hour
+                  </button></span
+                >
+              </div>
+            </div>
             <div
               style="
-                width: 100%;
-                box-sizing: border-box;
-                padding: 4px;
-                border-radius: 18px;
-                background: #0b0b0c;
                 display: flex;
+                align-items: center;
+                justify-content: space-between;
+                height: 44px;
+                padding: 0 16px;
+                border-top: 1px solid rgba(255, 255, 255, 0.12);
+                font-size: 15px;
               "
             >
-              <button
-                type="button"
-                aria-pressed="true"
+              Details<span
                 style="
-                  flex: 1;
-                  height: 44px;
-                  border: 0;
-                  border-radius: 14px;
-                  background: #2a2a2f;
-                  color: #f2f2f4;
-                  font:
-                    600 15px Inter,
-                    system-ui,
-                    sans-serif;
-                  cursor: pointer;
+                  display: flex;
+                  align-items: center;
+                  gap: 8px;
+                  font-size: 14px;
+                  color: #9a9aa2;
                 "
-              >
-                15 minutes</button
-              ><button
-                type="button"
-                aria-pressed="false"
-                style="
-                  flex: 1;
-                  height: 44px;
-                  border: 0;
-                  border-radius: 14px;
-                  background: transparent;
-                  color: #f2f2f4;
-                  font:
-                    400 15px Inter,
-                    system-ui,
-                    sans-serif;
-                  cursor: pointer;
-                "
-              >
-                1 hour
-              </button>
+                >Run commands<svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  style="display: block; flex: none"
+                  aria-hidden="true"
+                >
+                  <path d="M9 6l6 6-6 6" /></svg
+              ></span>
             </div>
-            <div style="width: 100%; display: flex; gap: 10px">
+            <div
+              style="
+                margin-left: 16px;
+                border-top: 1px solid rgba(255, 255, 255, 0.12);
+                padding: 11px 0;
+                font-size: 15px;
+                color: #9a9aa2;
+              "
+            >
+              Add a note for Code (optional)
+            </div>
+            <div style="display: flex; gap: 8px; padding: 10px 16px 14px">
               <button
                 type="button"
                 style="
                   flex: 1;
-                  height: 50px;
+                  height: 44px;
                   border: 0;
-                  border-radius: 25px;
-                  background: #3a3a41;
+                  border-radius: 22px;
+                  background: #36363b;
                   color: #f2f2f4;
                   font:
-                    600 17px Inter,
+                    500 14px Inter,
                     system-ui,
                     sans-serif;
                   cursor: pointer;
@@ -309,13 +362,13 @@
                 type="button"
                 style="
                   flex: 1;
-                  height: 50px;
+                  height: 44px;
                   border: 0;
-                  border-radius: 25px;
+                  border-radius: 22px;
                   background: #97a3b0;
                   color: #151b23;
                   font:
-                    600 17px Inter,
+                    500 14px Inter,
                     system-ui,
                     sans-serif;
                   cursor: pointer;
@@ -325,85 +378,112 @@
               </button>
             </div>
           </section>
-        </div>
-        <div
-          style="
-            position: absolute;
-            z-index: 3;
-            left: 12px;
-            right: 12px;
-            bottom: 24px;
-            height: 54px;
-            box-sizing: border-box;
-            padding: 0 7px 0 16px;
-            border-radius: 27px;
-            background: #222226;
-            box-shadow:
-              inset 0 0 0 1px rgba(255, 255, 255, 0.11),
-              0 4px 18px rgba(0, 0, 0, 0.08);
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            color: #9a9aa2;
-          "
-        >
-          <svg
-            width="22"
-            height="22"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="#f2f2f4"
-            stroke-width="1.9"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            style="display: block; flex: none"
-            aria-hidden="true"
-          >
-            <path d="M12 5v14M5 12h14" /></svg
-          ><span style="flex: 1">Message Code</span
-          ><button
-            type="button"
-            aria-label="Send"
+          <form
+            class="box"
+            data-box="1"
             style="
-              width: 40px;
-              height: 40px;
-              box-sizing: border-box;
-              border: 0;
-              padding: 0;
-              border-radius: 50%;
-              background: #97a3b0;
-              color: #151b23;
+              --mut: #9a9aa2;
+              --quiet: rgba(255, 255, 255, 0.08);
+              --act: #97a3b0;
+              --on: #151b23;
+              background: #222226;
+              color: #f2f2f4;
               box-shadow:
-                inset 0 0 0 1px transparent,
-                0 4px 18px rgba(0, 0, 0, 0.08);
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              flex: none;
-              cursor: pointer;
-              text-decoration: none;
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 6px 26px rgba(0, 0, 0, 0.09);
             "
           >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.9"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              style="display: block; flex: none"
-              aria-hidden="true"
-            >
-              <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
-            </svg>
-          </button>
+            <textarea
+              rows="1"
+              aria-label="Message"
+              placeholder="Message Code"
+              style="caret-color: #97a3b0"
+            ></textarea>
+            <div class="ctl">
+              <button type="button" class="add" aria-label="Attach images">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  style="display: block; flex: none"
+                  aria-hidden="true"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg></button
+              ><button type="button" class="pill" aria-label="Model, DeepSeek, thinking High">
+                <span>DeepSeek</span><em>High</em></button
+              ><span style="flex: 1"></span
+              ><button type="button" class="stop" aria-label="Stop">
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                  <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                </svg></button
+              ><button type="button" class="send" aria-label="Send">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  style="display: block; flex: none"
+                  aria-hidden="true"
+                >
+                  <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+                </svg>
+              </button>
+            </div>
+          </form>
         </div>
       </div>
     </div>
     <script src="../face.js"></script>
     <script>
+      const boxes = () =>
+        document.querySelectorAll("[data-box]").forEach((box) => {
+          const text = box.querySelector("textarea"),
+            talk = box.parentElement.querySelector("[data-talk]"),
+            list = box.parentElement.querySelector("[data-list]");
+          let timer;
+          const set = (name, on) => box.classList.toggle(name, on);
+          const draw = () => {
+            const has = text.value.trim() !== "";
+            set("text", has);
+            set("open", has || box.contains(document.activeElement));
+          };
+          const down = () => {
+            talk.scrollTop = talk.scrollHeight;
+          };
+          const stop = () => {
+            clearTimeout(timer);
+            set("run", false);
+          };
+          text.addEventListener("input", draw);
+          box.addEventListener("focusin", draw);
+          box.addEventListener("focusout", () => setTimeout(draw));
+          box.addEventListener("mousedown", (e) => {
+            if (e.target.closest("button")) e.preventDefault();
+          });
+          box.querySelector(".stop").addEventListener("click", stop);
+          box.querySelector(".send").addEventListener("click", () => {
+            const mine = list.firstElementChild.cloneNode(false);
+            mine.textContent = text.value.trim();
+            list.append(mine);
+            text.value = "";
+            draw();
+            set("run", true);
+            clearTimeout(timer);
+            timer = setTimeout(stop, 5000);
+            down();
+          });
+          down();
+        });
       class Component {
         componentDidMount() {
           const f = [...document.querySelectorAll("[data-mood]")].map((e, i) => {
@@ -412,6 +492,7 @@
             return x;
           });
           run(this, f);
+          boxes();
         }
         componentWillUnmount() {
           cancelAnimationFrame(this.raf);

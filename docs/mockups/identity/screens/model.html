@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Choosing a model · MIPI-223</title>
+    <link rel="stylesheet" href="../mockup.css" />
+  </head>
+  <body>
+    <div id="screen">
+      <div
+        style="
+          position: relative;
+          width: 390px;
+          height: 844px;
+          box-sizing: border-box;
+          overflow: hidden;
+          background: #151517;
+          color: #f2f2f4;
+          font-family: Inter, system-ui, sans-serif;
+          font-size: 17px;
+          line-height: 1.45;
+        "
+      >
+        <div
+          style="
+            position: absolute;
+            z-index: 2;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 122px;
+            background: linear-gradient(#151517 62%, transparent);
+          "
+        ></div>
+        <div
+          style="
+            position: absolute;
+            z-index: 3;
+            top: 46px;
+            left: 14px;
+            right: 14px;
+            height: 56px;
+            display: grid;
+            grid-template-columns: 44px minmax(0, 1fr) 44px;
+            align-items: center;
+            justify-items: center;
+          "
+        >
+          <a
+            href="menu.html"
+            aria-label="Open menu"
+            style="
+              width: 44px;
+              height: 44px;
+              box-sizing: border-box;
+              border: 0;
+              padding: 0;
+              border-radius: 50%;
+              background: #2a2a2f;
+              color: #f2f2f4;
+              box-shadow:
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 4px 18px rgba(0, 0, 0, 0.08);
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              flex: none;
+              cursor: pointer;
+              text-decoration: none;
+            "
+            ><svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex: none"
+              aria-hidden="true"
+            >
+              <path d="M4 7h16M4 12h16M4 17h16" /></svg
+          ></a>
+          <h1
+            style="
+              margin: 0;
+              display: flex;
+              align-items: center;
+              gap: 9px;
+              height: 44px;
+              box-sizing: border-box;
+              padding: 0 16px 0 11px;
+              border-radius: 22px;
+              background: #2a2a2f;
+              box-shadow:
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 4px 18px rgba(0, 0, 0, 0.08);
+              font-size: 17px;
+              font-weight: 600;
+            "
+          >
+            <div
+              id="mhd"
+              data-mood="Idle"
+              data-shape="0"
+              style="position: relative; width: 32px; height: 24.5px; flex: none"
+            >
+              <div
+                data-b="1"
+                class="sp"
+                style="
+                  position: absolute;
+                  left: -6.8px;
+                  top: -11.7px;
+                  width: 45.6px;
+                  height: 45.6px;
+                  transform-origin: 50% 79%;
+                  background-position: 0% 0%;
+                "
+              >
+                <svg
+                  viewBox="-35 -42 230 230"
+                  style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible"
+                  aria-hidden="true"
+                >
+                  <path
+                    data-e="0"
+                    d="M37.74 69.50L60.26 69.50A13 13 0 0 1 49.00 89.00L49.00 89.00A13 13 0 0 1 37.74 69.50Z"
+                    fill="#062a20"
+                    stroke="#062a20"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    data-e="1"
+                    d="M99.74 69.50L122.26 69.50A13 13 0 0 1 111.00 89.00L111.00 89.00A13 13 0 0 1 99.74 69.50Z"
+                    fill="#062a20"
+                    stroke="#062a20"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </div>
+            </div>
+            MiPi
+          </h1>
+          <button
+            type="button"
+            aria-label="Workbench"
+            style="
+              width: 44px;
+              height: 44px;
+              box-sizing: border-box;
+              border: 0;
+              padding: 0;
+              border-radius: 50%;
+              background: #2a2a2f;
+              color: #f2f2f4;
+              box-shadow:
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 4px 18px rgba(0, 0, 0, 0.08);
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              flex: none;
+              cursor: pointer;
+              text-decoration: none;
+            "
+          >
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex: none"
+              aria-hidden="true"
+            >
+              <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+              <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
+              <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+              <path d="M17.250 13.500v7.500M13.500 17.250h7.500" />
+            </svg>
+          </button>
+        </div>
+        <div
+          style="
+            height: 844px;
+            box-sizing: border-box;
+            padding-bottom: 24px;
+            display: flex;
+            flex-direction: column;
+          "
+        >
+          <div
+            data-talk="1"
+            style="
+              flex: 1;
+              min-height: 0;
+              overflow-y: auto;
+              scrollbar-width: none;
+              padding: 122px 18px 20px;
+              box-sizing: border-box;
+            "
+          >
+            <div data-list="1" style="display: flex; flex-direction: column; gap: 20px">
+              <p
+                style="
+                  margin: 0;
+                  align-self: flex-end;
+                  max-width: 82%;
+                  box-sizing: border-box;
+                  padding: 10px 16px;
+                  border-radius: 22px;
+                  background: #c2e8da;
+                  color: #062a20;
+                "
+              >
+                Perfect. Get Research to compare three quiet air purifiers for the bedroom.
+              </p>
+              <p style="margin: 0">On it. I’ve asked Research, and I’ll sum it up here.</p>
+            </div>
+          </div>
+          <form
+            class="box open text"
+            style="
+              --mut: #9a9aa2;
+              --quiet: rgba(255, 255, 255, 0.08);
+              --act: #63c2a0;
+              --on: #062a20;
+              background: #222226;
+              color: #f2f2f4;
+              box-shadow:
+                inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                0 6px 26px rgba(0, 0, 0, 0.09);
+            "
+          >
+            <textarea
+              rows="1"
+              aria-label="Message"
+              placeholder="Message MiPi"
+              style="caret-color: #63c2a0"
+              readonly
+            >
+Also check if any of them have a sleep mode</textarea>
+            <div class="ctl">
+              <button type="button" class="add" aria-label="Attach images">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  style="display: block; flex: none"
+                  aria-hidden="true"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg></button
+              ><button type="button" class="pill" aria-label="Model, DeepSeek, thinking High">
+                <span>DeepSeek</span><em>High</em></button
+              ><span style="flex: 1"></span
+              ><button type="button" class="stop" aria-label="Stop">
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                  <rect width="12" height="12" rx="2.5" fill="currentColor" />
+                </svg></button
+              ><button type="button" class="send" aria-label="Send">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  style="display: block; flex: none"
+                  aria-hidden="true"
+                >
+                  <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+                </svg>
+              </button>
+            </div>
+          </form>
+        </div>
+        <div style="position: absolute; z-index: 5; inset: 0; background: rgba(0, 0, 0, 0.5)"></div>
+        <section
+          aria-label="Model"
+          style="
+            position: absolute;
+            z-index: 6;
+            left: 8px;
+            right: 8px;
+            bottom: 8px;
+            border-radius: 38px;
+            background: #1b1b1e;
+            padding: 18px 16px 24px;
+            line-height: 1.3;
+          "
+        >
+          <div
+            style="
+              display: grid;
+              grid-template-columns: 44px 1fr 44px;
+              align-items: center;
+              text-align: center;
+            "
+          >
+            <a
+              href="chat.html"
+              aria-label="Close"
+              style="
+                width: 44px;
+                height: 44px;
+                box-sizing: border-box;
+                border: 0;
+                padding: 0;
+                border-radius: 50%;
+                background: #2a2a2f;
+                color: #f2f2f4;
+                box-shadow:
+                  inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                  0 4px 18px rgba(0, 0, 0, 0.08);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                flex: none;
+                cursor: pointer;
+                text-decoration: none;
+              "
+              ><svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                style="display: block; flex: none"
+                aria-hidden="true"
+              >
+                <path d="M6 6l12 12M18 6L6 18" /></svg
+            ></a>
+            <h1 style="margin: 0; font-size: 17px; font-weight: 600">
+              Model<span style="display: block; font-size: 14px; font-weight: 400; color: #9a9aa2"
+                >MiPi</span
+              >
+            </h1>
+          </div>
+          <h2
+            style="
+              margin: 16px 0 7px;
+              padding: 0 18px;
+              font-size: 14px;
+              font-weight: 400;
+              color: #9a9aa2;
+            "
+          >
+            OpenCode Go
+          </h2>
+          <div
+            style="
+              display: flex;
+              align-items: center;
+              height: 62px;
+              padding: 0 18px;
+              border-radius: 22px;
+              background: #28282c;
+            "
+          >
+            <span style="flex: 1"
+              >DeepSeek<span style="display: block; font-size: 14px; color: #9a9aa2"
+                >128K context, reads images</span
+              ></span
+            ><span style="color: #63c2a0"
+              ><svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                style="display: block; flex: none"
+                aria-hidden="true"
+              >
+                <path d="M5 12.500l4.500 4.500L19 7.500" /></svg
+            ></span>
+          </div>
+          <h2
+            style="
+              margin: 16px 0 7px;
+              padding: 0 18px;
+              font-size: 14px;
+              font-weight: 400;
+              color: #9a9aa2;
+            "
+          >
+            Gateway
+          </h2>
+          <div
+            style="
+              display: flex;
+              align-items: center;
+              height: 62px;
+              padding: 0 18px;
+              border-radius: 22px;
+              background: #28282c;
+            "
+          >
+            <span style="flex: 1"
+              >Big Model<span style="display: block; font-size: 14px; color: #9a9aa2"
+                >200K context, reads images</span
+              ></span
+            >
+          </div>
+          <div
+            style="
+              margin: 18px -16px 0;
+              border-top: 1px solid rgba(255, 255, 255, 0.12);
+              padding: 16px 22px 0;
+            "
+          >
+            <div style="display: flex; justify-content: space-between">
+              Thinking<span style="color: #9a9aa2">High</span>
+            </div>
+            <div aria-hidden="true" style="position: relative; height: 28px; margin-top: 14px">
+              <span
+                style="
+                  position: absolute;
+                  top: 11px;
+                  left: 0;
+                  right: 0;
+                  height: 6px;
+                  border-radius: 3px;
+                  background: #63c2a0;
+                "
+              ></span
+              ><span
+                style="
+                  position: absolute;
+                  right: 0;
+                  top: 0;
+                  width: 28px;
+                  height: 28px;
+                  border-radius: 50%;
+                  background: #ffffff;
+                "
+              ></span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <script src="../face.js"></script>
+    <script>
+      class Component {
+        componentDidMount() {
+          const f = [...document.querySelectorAll("[data-mood]")].map((e, i) => {
+            const x = new Face(e.id, i * 0.31);
+            x.set(e.dataset.mood);
+            return x;
+          });
+          run(this, f);
+        }
+        componentWillUnmount() {
+          cancelAnimationFrame(this.raf);
+        }
+        renderVals() {
+          return {};
+        }
+      }
+    </script>
+    <script src="../mockup.js"></script>
+  </body>
+</html>
