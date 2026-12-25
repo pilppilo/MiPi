@@ -788,7 +788,9 @@ button.ui-row:disabled {
 }
 
 .settings-app-mark > .mipi-mark {
+  display: block;
   inline-size: 40px;
+  aspect-ratio: 165.6 / 128.8;
 }
 
 .settings-app-name {
