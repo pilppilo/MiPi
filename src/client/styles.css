@@ -2886,6 +2886,8 @@ kbd {
 
 /* What a bot can do (MIPI-228): one closed box, a row for each thing, its tools one tap further. */
 .can-do {
+  /* Its lines are cut to the panel's width: they never make the panel wider. */
+  contain: inline-size;
   padding: 0 0.875rem;
   border-radius: 14px;
   background: var(--card);
@@ -2911,6 +2913,7 @@ kbd {
   align-items: center;
   gap: 0.8125rem;
   min-block-size: 3.25rem;
+  padding-block: 0.5rem;
   line-height: 1.3;
   list-style: none;
   cursor: pointer;
