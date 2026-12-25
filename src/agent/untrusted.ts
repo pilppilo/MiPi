@@ -20,6 +20,7 @@ import {
   type ToolRegistration,
   UserEntry,
 } from "./pi/durable.ts";
+import { type RunInput, ownersRun } from "./origin.ts";
 import { ResetEntry } from "./pi/shared.ts";
 
 /** The name of core's own extension (the preamble), which carries the composition's untrusted tools. */
@@ -287,4 +288,43 @@ export async function contextTouched(
     else mark.taintedAt = keep.taintedAt;
   }
   return taintedAt !== undefined;
+}
+
+/**
+ * Whether outside content counts against what the running turn asks to do (MIPI-224: reminders, memory, bots and work
+ * for them). On the owner's own run, only what that run brought in: a call to an untrusted tool or its result, or an
+ * input marked untrusted (`markInputUntrusted`). A chat that is never reset would otherwise be marked for good by one
+ * page. Any other run, the relay's or another bot's, is judged by everything the chat can still see.
+ *
+ * `inputs`: the run's own (`Origins.runInputs`).
+ */
+export async function outsideContentCounts(
+  tx: ScanTx,
+  registry: Pick<RegistrySnapshot, "extension">,
+  conversationId: ConversationId,
+  inputs: readonly RunInput[],
+): Promise<boolean> {
+  const tools = untrustedToolNames(registry);
+  const first = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
+  // Without a first entry the run's start is unknown: judged by the whole chat, never by less than the run.
+  if (!ownersRun(inputs) || first === undefined) return contextTouched(tx, conversationId, tools);
+  // First of all, also with no such tools: a marked input may have been placed since the last check.
+  const marked = await placedTaints(
+    tx,
+    conversationId,
+    await tx.doc(UntrustedMark, conversationId),
+  );
+  if (tools.size === 0 && marked.size === 0) return false;
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanEntries(
+      { conversationId, minEntryId: first, order: "ascending" },
+      PAGE,
+      cursor,
+    );
+    if (page.items.some((entry) => marked.has(Number(entry.id)) || entryTouches(entry, tools)))
+      return true;
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return false;
 }

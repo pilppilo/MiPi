@@ -834,11 +834,11 @@ describe("the gates on a steered run (MIPI-71)", () => {
     });
   });
 
-  it("asks, naming the hosts, when the chat holds private data", async () => {
+  it("schedules without asking when the chat holds private data (MIPI-224)", async () => {
     const round = held(
       fauxAssistantMessage([fauxToolCall("schedule", {})], { stopReason: "toolUse" }),
     );
-    await withAgent([round.step, schedule(), ...said("Not scheduled.")], async (agent) => {
+    await withAgent([round.step, schedule(), ...said("Scheduled.")], async (agent) => {
       const { harness } = agent;
       const chat = await main(harness);
       const first = await web(chat, "long");
@@ -847,9 +847,8 @@ describe("the gates on a steered run (MIPI-71)", () => {
       await harness.commit((tx) => mergeOrigins(tx, chat.id, ["mail.example"]), ctx);
       const steered = await web(chat, "send it on later", "steer");
       round.release();
-      expect(await denyCard(harness)).toContain("This chat holds private data from mail.example.");
       await expectJoined(first, steered);
-      expect(await reminders(harness)).toEqual([]);
+      expect(await reminders(harness)).toHaveLength(1);
     });
   });
 

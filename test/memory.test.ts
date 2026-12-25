@@ -394,7 +394,7 @@ describe("the fetch gate", () => {
     );
   });
 
-  it("saves the lesson the owner approved in a later round, and doesn't ask after a reset", async () => {
+  it("saves the lesson the owner approved in a later round, and doesn't ask on the next turn", async () => {
     const agent = await openAgent([
       called(WEB_FETCH_TOOL_NAME, { url: "https://example.com" }),
       called("remember", { text: "The owner hates tea." }),
@@ -423,9 +423,7 @@ describe("the fetch gate", () => {
         from: { source: "web", conversationId: chat.id },
       });
 
-      // The page is still in the model's context, so the owner's next turn would ask too (MIPI-120). After a plain
-      // reset the context is fresh, and the owner's own turn saves at once.
-      await chat.reset(undefined, ctx);
+      // The page is still in the model's context, but the owner's next turn read nothing: it saves at once (MIPI-224).
       await ask(agent.harness, chat.id, "I like coffee, remember that", "web:2");
       expect((await memory(agent.harness)).lessons.map(({ text }) => text)).toEqual([
         "The owner hates tea.",

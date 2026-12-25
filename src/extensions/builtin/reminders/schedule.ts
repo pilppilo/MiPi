@@ -201,7 +201,7 @@ const scheduleResult = (scheduled: ScheduledInstruction, now: number) => {
 export const scheduleTool: ToolRegistration = {
   name: SCHEDULE_TOOL_NAME,
   description:
-    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
+    "Schedule an instruction to be delivered at a later time, once or repeating. It arrives where the request came from (this Telegram chat, or this conversation on the web) as input, and is carried out with the normal tools. A repeat schedules itself every time. If this turn read outside content, such as a web page, the owner is asked to confirm first. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request.",
   parameters: obj({
     instruction: str({
       minLength: 1,
@@ -335,8 +335,6 @@ export const scheduleTool: ToolRegistration = {
       const gate = await untrustedGate(api, context, {
         external: "allow",
         arguments: args,
-        baseSummary: () =>
-          `Schedule: ${JSON.stringify(clipForCard(args.instruction))} ${scheduleTiming(args)}`.trimEnd(),
         // Only when it asks: the timing the card shows, kept for the answer (MIPI-120 review).
         beforeAsking: async (tx) => {
           if (asked !== undefined) (await tx.doc(ScheduleIntent, api.taskId)).timing = asked;

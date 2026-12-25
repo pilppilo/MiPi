@@ -242,8 +242,16 @@ It asks you first before:
   reads goes without asking, and so does a web search.
 - **Typing into a page in the browser**, with the text on the card. Clicking doesn't ask: it sends only what the page
   already holds.
-- **Scheduling, messaging another bot and forgetting a lesson**, with the sites named on the card. In a turn that came
-  from the relay or another bot these are refused outright.
+
+Reminders, memory and work for a bot don't ask for private data alone when you ask for them yourself (MIPI-224): the
+sites go along with the work, as below. In a turn that came from the relay or another bot they are refused while the
+chat holds private data.
+
+They do ask when **the same turn** read outside content, such as a web page, a search or a plug's answer. Making a bot,
+connecting a door and archiving a bot are refused in such a turn; ask again in a new message, after the answer, and it
+works. A page or an answer read in an earlier turn doesn't count, so no reset is needed. It is still in the bot's
+context, though, and could steer a later turn into a reminder, a lesson or a message to a bot that you didn't ask for.
+You can delete a reminder or a lesson again. Web addresses, plug changes, the Vault and your computers keep their own rules.
 
 The data travels with the text: a bot you message holds what the sending chat holds, a bot's answer brings back what
 its chat holds (and whether it read a web page, which then counts as one read in the receiving chat), a history search

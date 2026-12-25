@@ -1,14 +1,14 @@
 /**
  * The untrusted-turn gate (MIPI-120): a tool whose effect outlives the turn, or reaches past this conversation, asks the
  * owner first when the turn read untrusted content (a tool its extension declared untrusted, such as `web_fetch`). Text
- * from a page can then never schedule itself, hand itself to another bot, or quietly delete what the owner kept, unless
- * the owner says yes to that exact call.
+ * a turn reads can then never schedule itself, hand itself to another bot, or quietly delete what the owner kept in that
+ * turn, unless the owner says yes to that exact call.
  *
  * It is the gate `remember` has had since COD-173, as one helper: the tool declares `approval: { kind: "self" }`, calls
  * `untrustedGate` first in `execute()`, and returns its value unless it says go. On a fresh call it reads, in its own
- * commit, whether untrusted content is still in the conversation's context (`contextTouched`: not just this run, since
- * a page read earlier steers the model on the owner's next message too), so it holds across a restart; after the park it reads the owner's answer, and an
- * approved call runs without checking again. A clean owner turn goes straight through.
+ * commit, whether outside content counts (`outsideContentCounts`: this run on the owner's turns, MIPI-224, and the whole
+ * chat on any other), so it holds across a restart; after the park it reads the owner's answer, and an approved call runs
+ * without checking again. A clean owner turn goes straight through, whatever the chat read or holds from before.
  *
  * Core code: it names no tool, door or extension.
  */
@@ -29,7 +29,8 @@ import {
   type ToolPark,
   type Tx,
 } from "./pi/durable.ts";
-import { contextTouched, untrustedToolNames } from "./untrusted.ts";
+import { ownersRun } from "./origin.ts";
+import { outsideContentCounts } from "./untrusted.ts";
 import { describeOrigins, readOrigins } from "./egress-lock.ts";
 
 /** Go ahead, or return `value` from `execute()` (the park that asks, the refusal, or the owner's denial). */
@@ -39,10 +40,10 @@ export type UntrustedGate =
 
 export type UntrustedGateOptions = {
   /**
-   * A turn with a relay or bot input: `refuse` it outright (`forget`, as `remember`: what is kept comes from the owner's
-   * own message), or `allow` it like an owner turn (it still asks once the turn read untrusted content). A bot's reply
-   * is fenced and its hops are capped, and carries its chat's untrusted reads and private-data hosts across the hop
-   * (MIPI-119). Under the egress lock a relay or bot turn is refused either way.
+   * A turn with a relay or bot input, or one of unknown origin: `refuse` it outright (`forget`, as `remember`: what is
+   * kept comes from the owner's own message), or `allow` it (it still asks while the chat can see untrusted content). A
+   * bot's reply is fenced and its hops are capped, and carries its chat's untrusted reads and private-data hosts across
+   * the hop (MIPI-119). While the chat holds private data, such a turn is refused either way.
    */
   readonly external: "allow" | "refuse";
   /**
@@ -67,11 +68,6 @@ export type UntrustedGateOptions = {
    * timing its card shows). A call that goes straight through writes nothing.
    */
   readonly beforeAsking?: (tx: Tx) => Promise<void>;
-  /**
-   * The card's summary as the tool's `describe` words it. Under the egress lock (MIPI-119) the card adds the hosts the
-   * chat holds private data from, after `summary` when there is one, or after this.
-   */
-  readonly baseSummary?: () => string;
   readonly ttlMs?: number;
 };
 
@@ -104,29 +100,22 @@ export async function untrustedGate(
   }
   const check = await api.commit(async (tx): Promise<Check> => {
     const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
-    const external = inputs.some(({ authority }) => authority === "external");
+    const external = !ownersRun(inputs);
     if (options.external === "refuse" && external) return { kind: "refuse" };
-    // The egress lock (MIPI-119): while the chat holds private data, a relay or bot turn can't move it on at all, and
-    // an owner turn asks, even when nothing in this chat's own context is untrusted (the data came with a bot's reply).
+    // The egress lock (MIPI-119): while the chat holds private data, a relay or bot turn can't move it on at all. The
+    // owner's own turn may, without a card for that alone (MIPI-224): the data's hosts go along with bot work.
     const origins = await readOrigins(tx, api.conversationId);
     if (origins.length > 0 && external) return { kind: "locked", origins };
     const stop = await options.stopBeforeAsking?.(tx);
     if (stop !== undefined) return { kind: "stop", result: stop };
-    if (
-      origins.length === 0 &&
-      !(await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
-    )
+    if (!(await outsideContentCounts(tx, api.registry, api.conversationId, inputs)))
       return { kind: "clean" };
     if (cardArguments(options.arguments).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS)
       return { kind: "too-long" };
-    const own = await options.summary?.(tx);
-    const summary =
-      origins.length === 0
-        ? own
-        : `${own ?? options.baseSummary?.() ?? "Run this call"}. This chat holds private data from ${describeOrigins(origins)}.`;
+    const summary = await options.summary?.(tx);
     const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
     if (summary !== undefined) card.summary = summary;
-    card.reasonCode = origins.length > 0 ? CARD_REASON.privateData : CARD_REASON.outsideContent;
+    card.reasonCode = CARD_REASON.outsideContent;
     await options.beforeAsking?.(tx);
     return { kind: "ask" };
   }, context);
@@ -191,4 +180,4 @@ export async function untrustedGate(
 
 /** The reason an approval card gives for a call this gate stopped. */
 export const UNTRUSTED_GATE_REASON =
-  "This chat read outside content, such as a web page, and the bot can still see it. Confirm this exact call before it runs.";
+  "The bot read outside content, such as a web page, that could have led to this. Confirm this exact call before it runs.";
