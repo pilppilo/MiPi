@@ -207,6 +207,14 @@ body {
 .spin {
   animation: turn 1.1s linear infinite;
 }
+.beat {
+  animation: beat 1.6s ease-in-out infinite;
+}
+@keyframes beat {
+  50% {
+    opacity: 0.3;
+  }
+}
 @keyframes turn {
   to {
     transform: rotate(1turn);
@@ -216,7 +224,8 @@ body {
   .box {
     transition: none;
   }
-  .spin {
+  .spin,
+  .beat {
     animation: none;
   }
 }
